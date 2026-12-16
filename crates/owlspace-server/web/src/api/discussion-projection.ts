@@ -23,7 +23,7 @@ export const discussionDetailKey = (
   scope: Scope,
   domain: "channels" | "cards",
   owner: string,
-  entry: Revision,
+  entry: { id: string; revision: number | "latest" },
   generation: number,
 ) =>
   workspaceKey(

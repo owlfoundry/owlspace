@@ -1,4 +1,68 @@
 export const en = {
+  "chat.archiveChannel": "Archive channel",
+  "chat.archiveChannelDetail": "History stays readable. Posting stops.",
+  "message.edit": "Edit message",
+  "message.delete": "Delete message",
+  "message.deleteDetail": "The message will be removed from the conversation.",
+  "message.changed":
+    "The message changed. Reopen it to edit the latest version.",
+  "files.notConfigured": "File storage not configured",
+  "spaceFilesTab.currentVersion": "Current version",
+  "error.quotaUsage": "Quota exceeded · {used} used / {limit} limit",
+  "error.quotaLimit": "Quota exceeded · {limit} limit",
+  "cardNotes.openedBy": "Opened by: {name}",
+  "cardNotes.gateAssignee": "Assignee: {name}",
+  "members.removeExplicitRole": "Remove explicit role",
+  "members.fallbackAccess": "Access after removal: {access}",
+  "members.fallback.admin": "Admin",
+  "members.fallback.none": "No access",
+  "members.fallback.read": "Read only",
+  "members.fallback.write": "Write",
+  "members.inheritedOrgAccessUnknown":
+    "Organization access may still be inherited.",
+  "members.roleIncreaseWarning": "This can grant write access to a viewer.",
+  "members.removeOrganizationMember": "Remove organization member",
+  "members.removeOrganizationMemberDetail":
+    "{name} will lose access to this organization and its workspaces.",
+  "members.createLocalAccount": "Create local account",
+  "members.temporaryPasswordDetail":
+    "Copy this temporary password now. The member must change it on first sign-in.",
+  "members.workspaceCandidatesOnly":
+    "Search is limited to this workspace. Invite someone not listed.",
+  "context.memoryReplaced":
+    "This path now points to a different file. Reload it before editing.",
+  "context.staticOverrides": "Overrides reflect saved configuration",
+  "display.not_awakened": "Not awakened",
+  "display.not_scheduled": "Not scheduled",
+  "display.delivery_failed": "Delivery failed",
+  "display.approval_required": "Approval required",
+  "display.intervention_required": "Intervention required",
+  "display.execution_lease_expired": "Execution lease expired",
+  "display.channel_mention": "Mentioned in channel",
+  "display.human_dm_message": "Direct message",
+  "display.dm_reply": "Agent reply",
+  "display.card_comment_mention": "Mentioned in comment",
+  "display.agent_notify": "Agent update",
+  "display.schedule_paused": "Schedule paused",
+  "display.authority_denied": "Access denied",
+  "display.loop_guard_warning": "Approaching automatic run limit",
+  "display.loop_guard_hard_stop": "Automatic runs paused",
+  "display.workspace_wakeup_rate": "Workspace wakeup rate limit reached",
+  "display.agent_wakeup_rate": "Agent wakeup rate limit reached",
+  "display.claim_deadline_expired": "Claim timed out",
+  "display.delivery_deadline_expired": "Delivery timed out",
+  "display.executor_failed": "Execution failed",
+  "display.executor_refused": "Execution declined",
+  "runtime.newlyDetected": "Newly detected",
+  "runtime.noEnrolledMachines": "No enrolled machines yet. Run",
+  "runtime.connectionSavedUnverified": "{name} saved · Unverified",
+  "scheduleDialog.cardOnly": "Card only",
+  "scheduleDialog.clearCardWarning":
+    "Saving this board change removes the card anchor.",
+  "historyDialog.noMatchesOnPage": "No matches on this page.",
+  "targetOrder.notEligible": "Dispatch unavailable",
+  "targetOrder.noEligibleAgents": "No agents eligible for dispatch.",
+  "targetOrder.unavailableTargets": "Some targets are ineligible for dispatch.",
   "discussionBody.refreshList": "Refresh list",
   "discussionBody.unavailable": "This entry is no longer available.",
   "discussionBody.changed":
@@ -599,6 +663,8 @@ export const en = {
   "fleet.projectDefault": "Workspace default project",
   "inbox.settings": "Notification settings",
   "inbox.reminders": "Browser reminders",
+  "inbox.pushNotConfigured": "Push is not configured.",
+  "inbox.pushUnsupported": "This browser does not support Push.",
   "inbox.reminderHelp":
     "Choose which Inbox categories can send reminders to this browser.",
   "inbox.push": "Web Push",
@@ -809,6 +875,8 @@ export const en = {
   "chat.message": "Message",
   "chat.mentions": "Selected mentions",
   "chat.markRead": "Mark through the last loaded message as read",
+  "chat.olderMessages": "Earlier messages",
+  "chat.messageNotFound": "Message not found in recent history.",
   "chat.jumpLatest": "Jump to latest loaded",
   "chat.settings": "Channel settings",
   "chat.resetContext": "Reset context",
@@ -1103,7 +1171,12 @@ export const en = {
   "cardNotes.writeAComment": "Write a comment",
   "cardNotes.edited": "Edited",
   "cardNotes.commentDeleted": "Comment deleted",
+  "cardNotes.linkedCommentUnavailable":
+    "The linked comment is unavailable or was deleted.",
   "cardNotes.comment": "comment",
+  "cardNotes.editComment": "Edit comment",
+  "cardNotes.deleteCommentDetail":
+    "This comment will be removed from the discussion.",
   "cardNotes.deleteComment": "Delete comment",
   "cardNotes.confirmDelete": "Confirm delete",
   "cardNotes.pinnedSpaceFileVersion": "Pinned Space File version",
@@ -1385,10 +1458,10 @@ export const en = {
     "Notices you mark done will appear here.",
   "inbox.reopenShownNotices": "Reopen shown notices",
   "inbox.doneWithShownNotices": "Done with shown notices",
-  "members.thisOrganizationIsSuspendedMembershipChangesAre":
-    "This Organization is suspended. Membership changes are paused.",
+  "members.organizationSuspended":
+    "This organization is suspended. Existing workspace roles can still be removed.",
   "members.thisWorkspaceIsArchivedItsMembershipsAre":
-    "This Workspace is archived. Its memberships are read-only.",
+    "This Workspace is archived. Existing roles and invitations can be removed.",
   "members.yourWorkspaceAccessIsReadOnly":
     "Your Workspace access is read-only.",
   "members.manageExplicitWorkspaceMembershipGrantsOtherCollaborators":

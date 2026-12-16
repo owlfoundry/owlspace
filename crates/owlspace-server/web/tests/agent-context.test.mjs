@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Buffer } from "node:buffer";
 import { URL, URLSearchParams } from "node:url";
+import { act, createElement, useEffect } from "react";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import {
   agentContextAuthority,
   cancelInstructionConflict,
@@ -178,21 +181,204 @@ test("routing locks both tab changes and navigation while dirty drafts only bloc
   }
 });
 
-test("every memory save carries exactly one write precondition", () => {
-  const value = { path: "ada/notes.md", content: "local draft" };
-  const latest = (file) => file?.revision;
-  for (const [revision, fence] of [
-    [undefined, { create_only: true }],
-    [3, { expected_revision: 3 }],
-    [latest({ revision: 8 }), { expected_revision: 8 }],
-    [latest(null), { create_only: true }],
-  ]) {
-    const body = memoryWriteBody(value, revision);
-    assert.deepEqual(body, { ...value, ...fence });
-    assert.notEqual(
-      Object.hasOwn(body, "create_only"),
-      Object.hasOwn(body, "expected_revision"),
+test("opening, changing and closing an inherited Memory file leaves the writable draft protected", async (t) => {
+  const { vite, root } = await lifecycleHarness(t);
+  const { useMemoryDraftLock } = await vite.ssrLoadModule(
+    "/src/pages/context/Memory.tsx",
+  );
+  const { useWorkbenchLock } = await vite.ssrLoadModule(
+    "/src/pages/context/Workbench.tsx",
+  );
+  let lock;
+  let draft;
+  function InheritedEditor({ file }) {
+    const { setDirty, releaseEditor } = useMemoryDraftLock(false, lock);
+    useEffect(() => {
+      setDirty(false);
+      return releaseEditor;
+    }, [file, setDirty, releaseEditor]);
+    return null;
+  }
+  function WorkspaceProbe({ inheritedFile }) {
+    lock = useWorkbenchLock("me", { org: "org", workspace: "workspace" });
+    draft = useMemoryDraftLock(true, lock);
+    return inheritedFile
+      ? createElement(InheritedEditor, { file: inheritedFile })
+      : null;
+  }
+  const selectInherited = (inheritedFile) =>
+    act(async () =>
+      root.render(createElement(WorkspaceProbe, { inheritedFile })),
     );
+  const leaving = {
+    currentLocation: {
+      pathname: "/workspace/for-agents",
+      search: "?tab=memory",
+    },
+    nextLocation: { pathname: "/workspace/boards", search: "" },
+    historyAction: "PUSH",
+  };
+  try {
+    await selectInherited();
+    await act(async () => draft.setDirty(true));
+    for (const file of ["MEMORY.md", "other.md", undefined]) {
+      await selectInherited(file);
+      assert.equal(lock.dirty, true);
+      assert.equal(
+        blockAgentContextNavigation(leaving, lock.editing, lock.dirty),
+        true,
+      );
+    }
+    // A read-only editor cleanup also cannot release an existing editing lock.
+    await selectInherited("MEMORY.md");
+    await act(async () => lock.setEditing(true));
+    await selectInherited();
+    assert.equal(lock.editing, true);
+    await act(async () => draft.releaseEditor());
+    assert.equal(
+      blockAgentContextNavigation(leaving, lock.editing, lock.dirty),
+      false,
+    );
+  } finally {
+    await act(async () => root.unmount());
+  }
+});
+
+test("reloading a Memory create collision opens the existing file or restores the create-only draft on 404", async (t) => {
+  const target = {
+    org: "org",
+    workspace: "workspace",
+    layer: "workspace",
+    account: "me",
+  };
+  const draft = { path: "notes.md", content: "my draft" };
+  const existing = {
+    ...draft,
+    content: "published content",
+    file_id: "existing",
+    revision: 2,
+  };
+  const { vite, root } = await lifecycleHarness(t, {
+    fetch: async (request) => {
+      assert.equal(new URL(request.url).pathname, "/api/browser/auth/session");
+      return globalThis.Response.json({
+        account_id: "me",
+        csrf_token: "proof",
+        organizations: [],
+      });
+    },
+  });
+  const { useMemoryDraft } = await vite.ssrLoadModule(
+    "/src/pages/context/Memory.tsx",
+  );
+  const { useWorkbenchLock } = await vite.ssrLoadModule(
+    "/src/pages/context/Workbench.tsx",
+  );
+  const { api, queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  const { memoryQuery } = await vite.ssrLoadModule("/src/api/agent-context.ts");
+  await revalidateSession();
+  let latestStatus;
+  let collision = true;
+  const writes = [];
+  t.mock.method(api, "PUT", async (route, { body }) => {
+    assert.equal(route, contextRoutes.workspace.memory);
+    writes.push(body);
+    return collision
+      ? {
+          response: new globalThis.Response(null, { status: 409 }),
+          error: { code: "memory_exists" },
+        }
+      : {
+          response: new globalThis.Response(),
+          data: { ...body, file_id: "new", revision: 1 },
+        };
+  });
+  t.mock.method(api, "GET", async (route, { params }) => {
+    assert.equal(route, contextRoutes.workspace.memory);
+    assert.equal(params.query.path, draft.path);
+    return {
+      response: new globalThis.Response(null, { status: latestStatus }),
+      data: latestStatus === 200 ? existing : undefined,
+    };
+  });
+  const opened = [];
+  let editor;
+  let lock;
+  function Probe() {
+    lock = useWorkbenchLock("me", target);
+    editor = useMemoryDraft({
+      target,
+      lock,
+      initialPath: "",
+      items: [],
+      canWrite: true,
+      setDirty: (dirty) => lock.setDirty("memory", dirty),
+      close: () => assert.fail("reload should not close the editor"),
+      open: (path) => opened.push(path),
+    });
+    return null;
+  }
+  try {
+    for (latestStatus of [200, 403, 404]) {
+      opened.length = 0;
+      await act(async () =>
+        root.render(
+          createElement(
+            QueryClientProvider,
+            { client: queryClient },
+            createElement(Probe, { key: latestStatus }),
+          ),
+        ),
+      );
+      await act(async () => editor.update(draft));
+      await act(async () => editor.put(false));
+      assert.equal(editor.duplicate, true);
+      assert.equal(editor.draft.conflict, "save");
+      await act(async () => editor.reload());
+      if (latestStatus === 200) {
+        assert.deepEqual(opened, [draft.path]);
+        assert.equal(editor.draft, null);
+        assert.equal(lock.dirty, false);
+        assert.deepEqual(
+          queryClient.getQueryData(memoryQuery(target, draft.path).queryKey),
+          existing,
+        );
+      } else {
+        assert.deepEqual(opened, []);
+        assert.deepEqual(editor.value, draft);
+        assert.equal(lock.dirty, true);
+        assert.equal(
+          editor.draft.conflict,
+          latestStatus === 403 ? "save" : undefined,
+        );
+        if (latestStatus === 403) assert.equal(editor.error.status, 403);
+      }
+      assert.equal(editor.duplicate, latestStatus === 403);
+    }
+    collision = false;
+    await act(async () => editor.put(false));
+    assert.deepEqual(opened, [draft.path]);
+    assert.deepEqual(
+      writes,
+      Array.from({ length: 4 }, () => ({ ...draft, create_only: true })),
+    );
+  } finally {
+    await act(async () => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("memory replacement carries file identity and revision; creation carries neither", () => {
+  const value = { path: "ada/notes.md", content: "local draft" };
+  assert.deepEqual(memoryWriteBody(value), { ...value, create_only: true });
+  for (const revision of [3, 8]) {
+    assert.deepEqual(memoryWriteBody(value, { file_id: "file-a", revision }), {
+      ...value,
+      expected_file_id: "file-a",
+      expected_revision: revision,
+    });
   }
 });
 

@@ -1,4 +1,4 @@
-import { useRef, useState, type ReactNode } from "react";
+import { useCallback, useRef, useState, type ReactNode } from "react";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
 import {
   Button,
@@ -30,16 +30,17 @@ export function useWorkbenchLock(
   const [drafts, setDrafts] = useState<Partial<Record<ContextTab, boolean>>>(
     {},
   );
+  const setDirty = useCallback((tab: ContextTab, dirty: boolean) => {
+    setDrafts((previous) =>
+      !!previous[tab] === dirty ? previous : { ...previous, [tab]: dirty },
+    );
+  }, []);
   return {
     pending,
     editing,
     setEditing,
     dirty: Object.values(drafts).some(Boolean),
-    setDirty(tab: ContextTab, dirty: boolean) {
-      setDrafts((previous) =>
-        !!previous[tab] === dirty ? previous : { ...previous, [tab]: dirty },
-      );
-    },
+    setDirty,
     locked: () => lock.current || editing,
     async run(job: (_proof: ContextProof) => Promise<void>) {
       if (lock.current) return;

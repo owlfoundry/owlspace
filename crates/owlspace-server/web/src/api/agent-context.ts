@@ -15,14 +15,7 @@ import {
 
 export type ContextProof = () => { "x-owlspace-csrf": string };
 
-export class ContextError extends ApiError {
-  readonly code: string | undefined;
-
-  constructor(status: number, code?: string) {
-    super(status);
-    this.code = code;
-  }
-}
+export class ContextError extends ApiError {}
 function check(result: {
   response: Response;
   error?: { code: string } | undefined;
@@ -45,6 +38,7 @@ const spacePath = ({ org, workspace }: ContextTarget) => ({ org, workspace });
 
 export const instructionsQuery = (target: ContextTarget) =>
   queryOptions({
+    meta: { clearOnAccessLoss: true },
     queryKey: contextQueryKey(target, "instructions"),
     queryFn: async ({ signal }) => {
       const { org, layer } = target;
@@ -135,6 +129,7 @@ export const instructionFailure = (error: unknown) =>
 
 export const memoriesQuery = (target: ContextTarget) =>
   queryOptions({
+    meta: { clearOnAccessLoss: true },
     queryKey: contextQueryKey(target, "memory"),
     queryFn: async ({ signal }) => {
       const scope = target.layer;
@@ -153,6 +148,7 @@ export const memoriesQuery = (target: ContextTarget) =>
   });
 export function memoryQuery(target: ContextTarget, path: string) {
   return queryOptions({
+    meta: { clearOnAccessLoss: true },
     queryKey: contextQueryKey(target, "memory", path),
     queryFn: async ({ signal }) => fetchMemory(target, path, signal),
   });
@@ -199,11 +195,15 @@ export async function saveMemory(
 export async function deleteMemory(
   target: ContextTarget,
   path: string,
-  expected_revision: number,
+  fence: { file_id: string; revision: number },
   proof: ContextProof,
 ) {
   const scope = target.layer;
-  const query = { path, expected_revision };
+  const query = {
+    path,
+    expected_revision: fence.revision,
+    expected_file_id: fence.file_id,
+  };
   check(
     contextBase(scope) === "workspace"
       ? await api.DELETE(contextRoutes.workspace.memory, {
@@ -219,6 +219,7 @@ export async function deleteMemory(
 
 export const skillsQuery = (target: ContextTarget) =>
   queryOptions({
+    meta: { clearOnAccessLoss: true },
     queryKey: contextQueryKey(target, "skills"),
     queryFn: async ({ signal }) => {
       const query = { scope: target.layer };
@@ -237,6 +238,7 @@ export const skillsQuery = (target: ContextTarget) =>
   });
 export const skillQuery = (target: ContextTarget, skill: string) =>
   queryOptions({
+    meta: { clearOnAccessLoss: true },
     queryKey: contextQueryKey(target, "skills", skill),
     queryFn: async ({ signal }) => fetchSkill(target, skill, signal),
   });

@@ -172,6 +172,7 @@ export function usePeople(scope: Scope) {
     ),
     roster: readable(roster) ?? [],
     agents: agents.flatMap((query) => readable(query) ?? []),
+    agentsReady: machines.isSuccess && agents.every((query) => query.isSuccess),
   };
 }
 export type People = ReturnType<typeof usePeople>;

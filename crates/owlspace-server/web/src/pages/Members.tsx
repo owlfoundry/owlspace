@@ -1,3 +1,4 @@
+import { workspaceRoleFallback } from "../api/membership-fallback";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { SegmentedControl } from "../components/ui";
 import { ValidationError } from "../i18n/validation-error.ts";
@@ -5,7 +6,11 @@ import { formatDate } from "../i18n/locale";
 import { useState } from "react";
 import { useLocale, type Translate } from "../i18n/provider";
 import { roleLabels } from "../i18n/labels";
-import { authorized, OperationForm } from "../components/ui/Operations";
+import {
+  authorized,
+  ConfirmAction,
+  OperationForm,
+} from "../components/ui/Operations";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useNavigate } from "react-router";
 import { openDm, refreshDiscussions } from "../api/discussions";
@@ -28,6 +33,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Input,
   Pill,
   Select,
   Skeleton,
@@ -88,7 +94,7 @@ export function Members({
       {(readOnly || workspace.effective_role === "viewer") && (
         <p className="callout">
           {org.suspended
-            ? t("members.thisOrganizationIsSuspendedMembershipChangesAre")
+            ? t("members.organizationSuspended")
             : workspace.lifecycle !== "active"
               ? t("members.thisWorkspaceIsArchivedItsMembershipsAre")
               : t("members.yourWorkspaceAccessIsReadOnly")}
@@ -99,7 +105,10 @@ export function Members({
           path={path}
           viewAdmin={workspaceAdmin}
           editable={allowWorkspace}
+          revocable={workspaceAdmin && workspace.lifecycle !== "deleted"}
           canListOrg={organizationAdmin}
+          defaultAccess={workspace.default_access}
+          goToInvites={() => setTab("invites")}
           self={session.account_id}
           startDm={
             readOnly
@@ -123,6 +132,7 @@ export function Members({
           path={path}
           scope="workspace"
           editable={allowWorkspace}
+          revocable={!org.suspended && workspace.lifecycle !== "deleted"}
         />
       )}
     </>
@@ -189,7 +199,10 @@ function WorkspaceMembers({
   path,
   viewAdmin,
   editable,
+  revocable,
   canListOrg,
+  defaultAccess,
+  goToInvites,
   self,
   startDm,
   dmPending,
@@ -197,7 +210,10 @@ function WorkspaceMembers({
   path: ScopePath;
   viewAdmin: boolean;
   editable: boolean;
+  revocable: boolean;
   canListOrg: boolean;
+  defaultAccess: Schema<"DefaultAccess">;
+  goToInvites: () => void;
   self: string;
   startDm: ((_id: string) => void) | undefined;
   dmPending: boolean;
@@ -235,13 +251,23 @@ function WorkspaceMembers({
       return result;
     },
   });
-  const orgMembers = useOrgMembers(path, canListOrg && editable);
+  const orgMembers = useOrgMembers(path, canListOrg && (editable || revocable));
   const action = useAction();
   const [target, setTarget] = useState<{
     account_id: string;
     display_name: string;
     role?: Schema<"WorkspaceRole">;
   } | null>(null);
+  const [removing, setRemoving] = useState(false);
+  const fallback = target?.role
+    ? workspaceRoleFallback(
+        defaultAccess,
+        target.role,
+        readable(orgMembers)?.find(
+          ({ account_id }) => account_id === target.account_id,
+        )?.role,
+      )
+    : null;
   const explicit = viewAdmin ? readable(query) : undefined;
   const people = readable(roster);
   const existing = new Set(explicit?.map((person) => person.account_id));
@@ -258,8 +284,12 @@ function WorkspaceMembers({
     ...(explicit ?? []),
     ...(people ?? []).filter((person) => !existing.has(person.account_id)),
   ];
-  const finish = async () => {
+  const closeRoleDialog = () => {
     setTarget(null);
+    setRemoving(false);
+  };
+  const finish = async () => {
+    closeRoleDialog();
     await Promise.all([
       client.invalidateQueries({ queryKey: key }),
       client.invalidateQueries({ queryKey: ["roster", path] }),
@@ -335,13 +365,34 @@ function WorkspaceMembers({
                       {t("chat.message")}
                     </Button>
                   )}
-                {editable && person.account_id !== self && "role" in person && (
-                  <ActionMenu label={t("common.moreActions")}>
-                    <Button variant="quiet" onClick={() => setTarget(person)}>
-                      {t("members.editRole")}
-                    </Button>
-                  </ActionMenu>
-                )}
+                {(editable || revocable) &&
+                  person.account_id !== self &&
+                  "role" in person && (
+                    <ActionMenu label={t("common.moreActions")}>
+                      {editable && (
+                        <Button
+                          variant="quiet"
+                          onClick={() => {
+                            setRemoving(false);
+                            setTarget(person);
+                          }}
+                        >
+                          {t("members.editRole")}
+                        </Button>
+                      )}
+                      {revocable && (
+                        <Button
+                          variant="quiet-danger"
+                          onClick={() => {
+                            setRemoving(true);
+                            setTarget(person);
+                          }}
+                        >
+                          {t("members.removeExplicitRole")}
+                        </Button>
+                      )}
+                    </ActionMenu>
+                  )}
               </div>
             </li>
           ))}
@@ -364,7 +415,13 @@ function WorkspaceMembers({
             void set(field(data, "account"), readRole(data));
           }}
         >
-          <Field label={t("members.organizationMember")}>
+          <Field
+            label={t(
+              canListOrg
+                ? "members.organizationMember"
+                : "members.workspaceMembers",
+            )}
+          >
             <Combobox name="account" required>
               <Option value="">{t("members.chooseAMember")}</Option>
               {candidates.map((person) => (
@@ -382,33 +439,50 @@ function WorkspaceMembers({
           </Button>
         </form>
       )}
+      {editable && !canListOrg && explicit !== undefined && (
+        <div className="row collab-wrap">
+          <small className="muted">
+            {t("members.workspaceCandidatesOnly")}
+          </small>
+          <Button variant="quiet" onClick={goToInvites}>
+            {t("members.invitationLinks")}
+          </Button>
+        </div>
+      )}
       {!target && <ErrorState error={action.error} />}
       <Dialog
-        open={editable && !accessLost(query.error) && target !== null}
-        close={() => setTarget(null)}
-        title={t("members.editWorkspaceAccess")}
+        open={
+          (removing ? revocable : editable) &&
+          !accessLost(query.error) &&
+          target !== null
+        }
+        close={closeRoleDialog}
+        title={t(
+          removing
+            ? "members.removeExplicitRole"
+            : "members.editWorkspaceAccess",
+        )}
+        dismissible={!action.pending}
       >
-        {target && (
-          <form
-            className="stack"
-            onSubmit={(event) => {
-              event.preventDefault();
-              void set(
-                target.account_id,
-                readRole(new FormData(event.currentTarget)),
-              );
-            }}
-          >
-            <p>{target.display_name}</p>
-            <Field label={t("members.workspaceRole")}>
-              <Select name="role" defaultValue={target.role}>
-                {roleChoices(t)}
-              </Select>
-            </Field>
+        {target && removing && fallback ? (
+          <div className="stack">
+            <strong>{target.display_name}</strong>
+            <p>
+              {fallback.effective === "unknown"
+                ? t("members.inheritedOrgAccessUnknown")
+                : t("members.fallbackAccess", {
+                    access: t(`members.fallback.${fallback.effective}`),
+                  })}
+            </p>
+            {fallback.increasesAccess && (
+              <p className="callout" role="alert">
+                <strong>{t("members.roleIncreaseWarning")}</strong>
+              </p>
+            )}
             <ErrorState error={action.error} />
             <div className="row">
-              <Button variant="primary" type="submit" disabled={action.pending}>
-                {t("members.saveRole")}
+              <Button disabled={action.pending} onClick={closeRoleDialog}>
+                {t("common.cancel")}
               </Button>
               <Button
                 variant="danger"
@@ -431,10 +505,41 @@ function WorkspaceMembers({
                   })
                 }
               >
-                {t("members.removeWorkspaceAccess")}
+                {t("members.removeExplicitRole")}
               </Button>
             </div>
-          </form>
+          </div>
+        ) : (
+          target &&
+          editable && (
+            <form
+              className="stack"
+              onSubmit={(event) => {
+                event.preventDefault();
+                void set(
+                  target.account_id,
+                  readRole(new FormData(event.currentTarget)),
+                );
+              }}
+            >
+              <p>{target.display_name}</p>
+              <Field label={t("members.workspaceRole")}>
+                <Select name="role" defaultValue={target.role}>
+                  {roleChoices(t)}
+                </Select>
+              </Field>
+              <ErrorState error={action.error} />
+              <div className="row">
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={action.pending}
+                >
+                  {t("members.saveRole")}
+                </Button>
+              </div>
+            </form>
+          )
         )}
       </Dialog>
     </section>
@@ -456,6 +561,8 @@ function OrgMembers({
 }) {
   const { t } = useLocale();
   const [edit, setEdit] = useState<Schema<"OrgMembership"> | null>(null);
+  const [remove, setRemove] = useState<Schema<"OrgMembership"> | null>(null);
+  const [create, setCreate] = useState(false);
   const members = useOrgMembers(path);
   const denied = accessLost(members.error);
   const [reset, setReset] = useState<Schema<"OrgMembership"> | null>(null);
@@ -463,7 +570,14 @@ function OrgMembers({
   const action = useAction();
   return (
     <section className="section">
-      <h2>{t("org.members")}</h2>
+      <div className="row spread">
+        <h2>{t("org.members")}</h2>
+        {editable && canReset && !denied && (
+          <Button variant="primary" onClick={() => setCreate(true)}>
+            {t("members.createLocalAccount")}
+          </Button>
+        )}
+      </div>
       {members.isPending && <Skeleton />}
       <ErrorState error={members.error} again={() => void members.refetch()} />
       <ul className="people">
@@ -479,9 +593,17 @@ function OrgMembers({
                 (owner ||
                   person.role === "member" ||
                   person.role === "viewer") && (
-                  <Button variant="quiet" onClick={() => setEdit(person)}>
-                    {t("org.changeRole")}
-                  </Button>
+                  <ActionMenu label={t("common.moreActions")}>
+                    <Button variant="quiet" onClick={() => setEdit(person)}>
+                      {t("org.changeRole")}
+                    </Button>
+                    <Button
+                      variant="quiet-danger"
+                      onClick={() => setRemove(person)}
+                    >
+                      {t("members.removeOrganizationMember")}
+                    </Button>
+                  </ActionMenu>
                 )}
               {editable && canReset && person.account_id !== self && (
                 <Button
@@ -498,6 +620,37 @@ function OrgMembers({
           </li>
         ))}
       </ul>
+      {editable && !denied && remove && (
+        <ConfirmAction
+          title={t("members.removeOrganizationMember")}
+          label={t("members.removeOrganizationMember")}
+          detail={t("members.removeOrganizationMemberDetail", {
+            name: remove.display_name,
+          })}
+          close={() => setRemove(null)}
+          perform={async () => {
+            ensureOk(
+              (
+                await api.DELETE(
+                  "/api/browser/organizations/{org}/members/{account}",
+                  {
+                    params: {
+                      path: { org: path.org, account: remove.account_id },
+                    },
+                  },
+                )
+              ).response,
+            );
+            await members.refetch();
+          }}
+        />
+      )}
+      {editable && canReset && !denied && create && (
+        <CreateLocalAccount
+          close={() => setCreate(false)}
+          refresh={() => members.refetch()}
+        />
+      )}
       {editable && !denied && edit && (
         <Dialog open close={() => setEdit(null)} title={t("org.changeRole")}>
           <OperationForm
@@ -583,14 +736,69 @@ function OrgMembers({
   );
 }
 
+function CreateLocalAccount({
+  close,
+  refresh,
+}: {
+  close: () => void;
+  refresh: () => Promise<unknown>;
+}) {
+  const { t } = useLocale();
+  const [temporaryPassword, setTemporaryPassword] = useState<string>();
+  const [pending, setPending] = useState(false);
+  return (
+    <Dialog
+      open
+      close={close}
+      title={t("members.createLocalAccount")}
+      dismissible={!pending}
+    >
+      {temporaryPassword ? (
+        <>
+          <p>{t("members.temporaryPasswordDetail")}</p>
+          <CodeBlock code={temporaryPassword} />
+        </>
+      ) : (
+        <OperationForm
+          label={t("members.createLocalAccount")}
+          onPendingChange={setPending}
+          onSubmit={async (data) => {
+            const password = crypto.randomUUID();
+            required(
+              await api.POST("/api/browser/accounts", {
+                body: {
+                  display_name: field(data, "name"),
+                  email: field(data, "email"),
+                  password,
+                },
+              }),
+            );
+            setTemporaryPassword(password);
+            void refresh();
+          }}
+        >
+          <Field label={t("auth.name")}>
+            <Input autoFocus name="name" autoComplete="off" required />
+          </Field>
+          <Field label={t("auth.email")}>
+            <Input type="email" name="email" autoComplete="off" required />
+          </Field>
+        </OperationForm>
+      )}
+    </Dialog>
+  );
+}
+
 function Invites({
   path,
   scope,
   editable,
+  revocable = editable,
 }: {
   path: ScopePath;
   scope: "organization" | "workspace";
   editable: boolean;
+  revocable?: boolean;
 }) {
   const { locale, t } = useLocale();
   const action = useAction();
@@ -615,6 +823,7 @@ function Invites({
   });
   const visibleInvites = readable(invites);
   const manage = editable && !accessLost(invites.error);
+  const canRevoke = revocable && !accessLost(invites.error);
   return (
     <section className="section">
       <div className="row spread">
@@ -660,7 +869,7 @@ function Invites({
                   </small>
                 )}
               </div>
-              {manage && (
+              {canRevoke && (
                 <Button
                   variant="quiet"
                   disabled={action.pending}

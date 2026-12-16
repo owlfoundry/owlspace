@@ -29,6 +29,8 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
   const canDelete = defaults ? orgAdmin : workspaceAdmin;
   const writable =
     canDelete && (defaults ? !org.suspended : !isReadOnly(org, workspace));
+  const maintainable =
+    canDelete && !org.suspended && workspace.lifecycle !== "deleted";
   const hooks = useQuery({
     queryKey: hookKey(scope, defaults),
     enabled: canDelete,
@@ -82,7 +84,7 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
             </div>
           )}
           {!defaults && (
-            <WorkspaceInheritance scope={scope} writable={writable} />
+            <WorkspaceInheritance scope={scope} writable={maintainable} />
           )}
           <p className="muted">
             {defaults
@@ -103,7 +105,7 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
                     key={entry.id}
                     entry={entry}
                     catalog={result.event_types}
-                    writable={writable}
+                    writable={maintainable}
                     canDelete={canDelete}
                   />
                 ))}
@@ -114,7 +116,7 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
                 detail={t("webhooks.chooseADestinationAndTheEventsIt")}
               />
             ))}
-          {create && result && (
+          {writable && create && result && (
             <RegistrationForm
               scope={scope}
               defaults={defaults}

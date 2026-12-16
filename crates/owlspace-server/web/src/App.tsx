@@ -40,10 +40,15 @@ import {
 import { OAuthConsent } from "./pages/OAuthConsent";
 import { Members, OrganizationMemberships } from "./pages/Members";
 import { OrganizationWorkspaces } from "./pages/OrganizationWorkspaces";
-import { Account, WorkspaceSettings } from "./pages/Workspace";
+import {
+  Account,
+  CreateOrganization,
+  WorkspaceSettings,
+} from "./pages/Workspace";
 import {
   agentContextPath,
   defaultWorkspace,
+  inboxWorkspace,
   settingsPath,
   rememberedReturn,
   rememberReturn,
@@ -128,7 +133,44 @@ function AvailableWorkspaces({
       )
     : undefined;
   const organizations = scopedOrg ? [scopedOrg] : session.organizations;
+  const [createOrganization, setCreateOrganization] = useState(false);
   const defaultScope = defaultWorkspace(organizations);
+  const currentScope = resolveWorkspace(
+    pathname,
+    tenancy,
+    session.organizations,
+  );
+  const activeWorkspaceId =
+    currentScope?.workspace.lifecycle === "active"
+      ? currentScope.workspace.workspace_id
+      : undefined;
+  const inboxKey = `owlspace.inbox-workspace.${session.account_id}`;
+  useEffect(() => {
+    if (!activeWorkspaceId) return;
+    try {
+      sessionStorage.setItem(inboxKey, activeWorkspaceId);
+    } catch {
+      /* Workspace fallback works with storage disabled. */
+    }
+  }, [activeWorkspaceId, inboxKey]);
+  if (pathname === "/inbox") {
+    let recent: string | null = null;
+    try {
+      recent = sessionStorage.getItem(inboxKey);
+    } catch {
+      /* Use the fallback. */
+    }
+    const inbox = inboxWorkspace(organizations, recent);
+    if (inbox)
+      return (
+        <Navigate
+          replace
+          to={
+            workspacePath(tenancy, inbox.org, inbox.workspace, "inbox") + search
+          }
+        />
+      );
+  }
   if (defaultScope && (pathname === "/" || scopedOrg)) {
     return (
       <DefaultLanding
@@ -140,10 +182,7 @@ function AvailableWorkspaces({
       />
     );
   }
-  const scope =
-    pathname === "/inbox" && defaultScope
-      ? { ...defaultScope, section: "inbox" as const, reference: undefined }
-      : resolveWorkspace(pathname, tenancy, session.organizations);
+  const scope = currentScope;
   if (scope) {
     const props = { org: scope.org, workspace: scope.workspace, tenancy };
     const authority = workspaceCapabilities(scope.org, scope.workspace);
@@ -393,6 +432,17 @@ function AvailableWorkspaces({
             )),
           )}
           {scopedOrg && <Link to="/">{t("app.allAccessibleWorkspaces")}</Link>}
+        </>
+      )}
+      {tenancy === "multi_organization" && (
+        <>
+          <Button variant="primary" onClick={() => setCreateOrganization(true)}>
+            {t("workspace.createOrganization")}
+          </Button>
+          <CreateOrganization
+            open={createOrganization}
+            close={() => setCreateOrganization(false)}
+          />
         </>
       )}
       <Link to="/account">{t("app.accountAmpTheme")}</Link>

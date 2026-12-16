@@ -1,6 +1,6 @@
 import { reviewedRevision } from "../../api/revision-draft";
 import { useRef, useState } from "react";
-import { ApiError } from "../../api/session";
+import { ApiError, QuotaError } from "../../api/session";
 
 export function useAction() {
   const lock = useRef(false);
@@ -24,7 +24,9 @@ export function useAction() {
 }
 
 export const isRevisionConflict = (error: unknown) =>
-  error instanceof ApiError && error.status === 409;
+  error instanceof ApiError &&
+  error.status === 409 &&
+  !(error instanceof QuotaError);
 
 export function useRevisionDraft<T extends { revision: number }>(latest?: T) {
   const [initial] = useState(latest);

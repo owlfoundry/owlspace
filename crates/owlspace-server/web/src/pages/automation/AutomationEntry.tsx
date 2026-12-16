@@ -33,12 +33,14 @@ export function Entry({
   kind,
   entry,
   agents,
+  agentsReady,
   writable,
 }: {
   scope: Scope;
   kind: Kind;
   entry: Config;
   agents: Agent[];
+  agentsReady: boolean;
   writable: boolean;
 }) {
   const { locale, t } = useLocale();
@@ -159,6 +161,7 @@ export function Entry({
           kind={kind}
           entry={entry}
           agents={agents}
+          agentsReady={agentsReady}
           close={() => setDialog(undefined)}
         />
       )}

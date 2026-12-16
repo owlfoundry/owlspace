@@ -2,9 +2,10 @@ import { useLocale } from "../i18n/provider";
 import type { Schema } from "../api/session";
 import { Combobox, Icon, WorkspaceMark } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
-import { defaultWorkspace, workspacePath } from "../routes";
+import { defaultWorkspace, inboxWorkspace, workspacePath } from "../routes";
 
 const createWorkspace = "create-workspace";
+const createOrganization = "create-organization";
 
 export function WorkspaceSwitcher({
   org,
@@ -12,12 +13,16 @@ export function WorkspaceSwitcher({
   tenancy,
   organizations,
   allowCreate,
+  inbox,
   create,
+  createOrg,
   open,
 }: WorkspaceProps & {
   organizations: Schema<"SessionContext">["organizations"];
   allowCreate: boolean;
+  inbox: boolean;
   create: () => void;
+  createOrg: () => void;
   open: (_path: string) => void;
 }) {
   const { t } = useLocale();
@@ -33,7 +38,10 @@ export function WorkspaceSwitcher({
             return;
           }
           const next = org.workspaces.find((item) => item.workspace_id === id);
-          if (next) open(workspacePath(tenancy, org, next));
+          if (next)
+            open(
+              workspacePath(tenancy, org, next, inbox ? "inbox" : undefined),
+            );
         }}
         options={[
           ...org.workspaces.map((item) => ({
@@ -50,7 +58,6 @@ export function WorkspaceSwitcher({
                 {
                   value: createWorkspace,
                   label: t("workspace.createWorkspace"),
-                  group: "Actions",
                   icon: <Icon name="plus" />,
                 },
               ]
@@ -63,21 +70,38 @@ export function WorkspaceSwitcher({
           className="organization-switcher"
           value={org.organization_id}
           onValueChange={(id) => {
-            const next = defaultWorkspace(
-              organizations.filter(
-                (candidate) => candidate.organization_id === id,
-              ),
+            if (id === createOrganization) {
+              createOrg();
+              return;
+            }
+            const candidates = organizations.filter(
+              (candidate) => candidate.organization_id === id,
             );
+            const next = inbox
+              ? inboxWorkspace(candidates)
+              : defaultWorkspace(candidates);
             open(
               next
-                ? workspacePath(tenancy, next.org, next.workspace)
+                ? workspacePath(
+                    tenancy,
+                    next.org,
+                    next.workspace,
+                    inbox ? "inbox" : undefined,
+                  )
                 : `/organization/${id}`,
             );
           }}
-          options={organizations.map((candidate) => ({
-            value: candidate.organization_id,
-            label: candidate.name,
-          }))}
+          options={[
+            ...organizations.map((candidate) => ({
+              value: candidate.organization_id,
+              label: candidate.name,
+            })),
+            {
+              value: createOrganization,
+              label: t("workspace.createOrganization"),
+              icon: <Icon name="plus" />,
+            },
+          ]}
         />
       )}
     </div>

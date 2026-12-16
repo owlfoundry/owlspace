@@ -7,25 +7,24 @@ import {
   Combobox,
   Option,
 } from "../../components/ui";
-import { type Agent, agentLabel } from "./model";
+import { type Agent, agentLabel, canTargetAutomation } from "./model";
 
 export function TargetOrder({
   agents,
+  agentsReady,
   ids,
   set,
   disabled,
 }: {
   agents: Agent[];
+  agentsReady: boolean;
   ids: string[];
   set: (_ids: string[]) => void;
   disabled: boolean;
 }) {
   const { t } = useLocale();
   const remaining = agents.filter(
-    (agent) =>
-      agent.credential_active &&
-      agent.delivery_purposes.includes("automation") &&
-      !ids.includes(agent.agent_id),
+    (agent) => canTargetAutomation(agent) && !ids.includes(agent.agent_id),
   );
   function move(index: number, amount: number) {
     const next = [...ids];
@@ -56,6 +55,14 @@ export function TargetOrder({
                   }
                 />
                 {agentLabel(agents, id)}
+                {agentsReady &&
+                  !canTargetAutomation(
+                    agents.find((agent) => agent.agent_id === id),
+                  ) && (
+                    <small className="muted">
+                      {t("targetOrder.notEligible")}
+                    </small>
+                  )}
               </span>
               <div className="row collab-wrap">
                 <Button
@@ -111,10 +118,8 @@ export function TargetOrder({
           </Combobox>
         </Field>
       )}
-      {!ids.length && !remaining.length && (
-        <p className="muted">
-          {t("targetOrder.noAgentsWithTheAutomationDeliveryPurpose")}
-        </p>
+      {agentsReady && !ids.length && !remaining.length && (
+        <p className="muted">{t("targetOrder.noEligibleAgents")}</p>
       )}
     </fieldset>
   );

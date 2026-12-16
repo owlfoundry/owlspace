@@ -22,7 +22,7 @@ export function Automation({ org, workspace }: WorkspaceProps) {
   const [create, setCreate] = useState(false);
   const kind = search.get("show") === "triggers" ? "event_trigger" : "schedule";
   const isSchedule = kind === "schedule";
-  const { agents } = usePeople(scope);
+  const { agents, agentsReady } = usePeople(scope);
   const query = useQuery({
     queryKey: workspaceKey(scope, "automation", kind),
     queryFn: async ({ signal }): Promise<Config[]> =>
@@ -69,6 +69,7 @@ export function Automation({ org, workspace }: WorkspaceProps) {
               kind={kind}
               entry={entry}
               agents={agents}
+              agentsReady={agentsReady}
               writable={writable}
             />
           ))}
@@ -92,6 +93,7 @@ export function Automation({ org, workspace }: WorkspaceProps) {
           scope={scope}
           kind={kind}
           agents={agents}
+          agentsReady={agentsReady}
           close={() => setCreate(false)}
         />
       )}

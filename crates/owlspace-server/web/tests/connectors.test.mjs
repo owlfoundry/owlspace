@@ -853,7 +853,10 @@ test("OAuthNotice binds the stored return to the initiating account and current 
     expires_at: expires,
   });
   assert.equal(render("robin"), "");
-  assert.equal(readConnectorNotice("connected", "alex", expires), null);
+  assert.deepEqual(readConnectorNotice("connected", "alex", expires), {
+    oauth: "connected",
+    source: null,
+  });
   assert.match(render("alex"), /settings\/connectors\?scope=organization/);
   const { source } = readConnectorNotice("connected", "alex");
   assert.equal(
@@ -882,7 +885,8 @@ test("OAuthNotice binds the stored return to the initiating account and current 
     { org, workspace, scope: "organization" },
     new Date(0).toISOString(),
   );
-  assert.equal(render("alex"), "");
+  assert.match(render("alex"), /role="status"/);
+  assert.doesNotMatch(render("alex"), /scope=organization/);
   clearIdentity(false);
   assert.equal(storage.size, 0);
   assert.equal(readConnectorNotice("error", "robin").source, null);

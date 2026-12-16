@@ -10,17 +10,19 @@ export function SafeMarkdown({
   body,
   linked = [],
   cardLink,
+  cardLinkState,
 }: {
   body: string;
   linked?: Linked[];
   cardLink?: (_id: string) => string;
+  cardLinkState?: unknown;
 }) {
-  const chip = (card: Linked, key?: number) =>
+  const chip = (card: Linked, hash = "") =>
     cardLink ? (
       <Link
-        key={key}
         className="inline-card-link"
-        to={cardLink(card.card_id)}
+        to={`${cardLink(card.card_id)}${hash}`}
+        state={cardLinkState}
         title={card.title}
       >
         <bdi dir="ltr">#{card.card_number}</bdi>
@@ -59,12 +61,18 @@ export function SafeMarkdown({
             )
             .map((part, index) => {
               const suffix = part.match(/[.,;!?]+$/)?.[0] ?? "";
+              const href = part.slice(0, part.length - suffix.length);
               const match = part.startsWith("#")
                 ? linked.find((card) => `#${card.card_number}` === part)
-                : fromHref(part.slice(0, part.length - suffix.length));
+                : fromHref(href);
               return match ? (
                 <span key={index}>
-                  {chip(match)}
+                  {chip(
+                    match,
+                    part.startsWith("#")
+                      ? ""
+                      : new URL(href, location.origin).hash,
+                  )}
                   {suffix}
                 </span>
               ) : (
@@ -94,7 +102,7 @@ export function SafeMarkdown({
           a: ({ href, children }) => {
             const linkedCard = fromHref(href ?? "");
             return linkedCard ? (
-              chip(linkedCard)
+              chip(linkedCard, new URL(href ?? "", location.origin).hash)
             ) : href ? (
               <FragmentLink href={href} rel="noreferrer">
                 {children}

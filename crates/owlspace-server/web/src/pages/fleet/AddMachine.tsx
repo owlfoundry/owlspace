@@ -11,6 +11,7 @@ import {
   ErrorState,
   Field,
   Option,
+  Pill,
   SegmentedControl,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
@@ -22,6 +23,7 @@ import { AddCloudMachine } from "./AddConnection";
 type AddMachineProps = WorkspaceProps & {
   close: () => void;
   refresh: () => Promise<unknown>;
+  machinesReady: boolean;
   machines: readonly { id: string; name: string; attached: boolean }[];
   addAgent?: (_id: string) => void;
   reviewAttachment?: (_id: string) => void;
@@ -83,6 +85,7 @@ function AddLocalMachine({
   close,
   refresh,
   machines,
+  machinesReady,
   addAgent,
   reviewAttachment,
   render,
@@ -95,6 +98,7 @@ function AddLocalMachine({
   const [pending, setPending] = useState(false);
   const [exit, setExit] = useState<() => void>();
   const [refreshed, setRefreshed] = useState(false);
+  const [known, setKnown] = useState<ReadonlySet<string>>();
   const [selection, setSelection] = useState("");
   const update = useAction();
   const machine = machines.find(({ id }) => id === selection);
@@ -112,12 +116,13 @@ function AddLocalMachine({
             code={enrollMachineCommand(location.origin, token)}
             singleLine
           />
-          {refreshed && (
+          {refreshed && machinesReady && (
             <>
-              <p className="muted" role="status">
-                {t("runtime.chooseEnrolledMachine")}
-              </p>
-              {machines.length > 0 && (
+              {machines.length === 0 ? (
+                <p className="muted" role="status">
+                  {t("runtime.noEnrolledMachines")} <code>owlspace doctor</code>
+                </p>
+              ) : (
                 <Field label={t("runtime.pickMachine")}>
                   <Combobox
                     value={selection}
@@ -126,15 +131,29 @@ function AddLocalMachine({
                   >
                     <Option value="">{t("card.choose")}</Option>
                     {machines.map(({ id, name, attached }) => (
-                      <Option key={id} value={id}>
+                      <Option
+                        key={id}
+                        value={id}
+                        description={`${id.slice(0, 8)}${attached ? ` · ${t("runtime.workspaceAttached")}` : ""}`}
+                      >
                         {name}
-                        {attached ? ` · ${t("runtime.workspaceAttached")}` : ""}
+                        {known &&
+                          !known.has(id) &&
+                          ` · ${t("runtime.newlyDetected")}`}
                       </Option>
                     ))}
                   </Combobox>
                 </Field>
               )}
             </>
+          )}
+          {machine && (
+            <div className="row">
+              <code>{machine.id.slice(0, 8)}</code>
+              {known && !known.has(machine.id) && (
+                <Pill>{t("runtime.newlyDetected")}</Pill>
+              )}
+            </div>
           )}
           <ErrorState error={update.error} />
           {exit && (
@@ -210,6 +229,7 @@ function AddLocalMachine({
               ),
             );
             setPending(false);
+            if (machinesReady) setKnown(new Set(machines.map(({ id }) => id)));
             setToken(result.code);
           }}
         >
