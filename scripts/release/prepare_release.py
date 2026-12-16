@@ -7,10 +7,21 @@ import argparse
 import json
 import re
 import sys
+import tarfile
+import zipfile
 from dataclasses import dataclass
+from hashlib import file_digest
 from pathlib import Path
 
 CARGO_DEV_VERSION = "0.0.0-dev"
+CLI_TARGETS: dict[str, str] = {
+    "x86_64-unknown-linux-musl": "tar.gz",
+    "aarch64-unknown-linux-musl": "tar.gz",
+    "x86_64-apple-darwin": "tar.gz",
+    "aarch64-apple-darwin": "tar.gz",
+    "x86_64-pc-windows-msvc": "zip",
+    "aarch64-pc-windows-msvc": "zip",
+}
 
 NUMERIC_ID = r"(?:0|[1-9][0-9]*)"
 RC_ID = r"[1-9][0-9]*"
@@ -30,6 +41,7 @@ INTERNAL_DEPENDENCIES: tuple[tuple[str, str], ...] = (
     ("crates/owlspace-cli/Cargo.toml", "owlspace-client"),
     ("crates/owlspace-cli/Cargo.toml", "owlspace-types"),
     ("crates/owlspace-server/Cargo.toml", "owlspace-types"),
+    ("crates/owlspace-server/Cargo.toml", "owlspace-client"),
 )
 
 
@@ -52,6 +64,10 @@ def validate_release_version(version: str) -> tuple[str, bool]:
         raise PrepareError(
             f"invalid release version {version!r}; expected X.Y.Z or X.Y.Z-rc.N (N >= 1)"
         )
+    # semver::Version stores each core component as a u64.
+    for part in match.group("core").split("."):
+        if len(part) > 20 or int(part) >= 2**64:
+            raise PrepareError(f"invalid release version {version!r}; a core component exceeds u64")
     return version, match.group("rc") is not None
 
 
@@ -232,6 +248,72 @@ def render_pinned_compose(root: Path, version: str, output_dir: Path) -> list[Pa
     return written
 
 
+def cli_archive_name(version: str, target: str) -> str:
+    validate_release_version(version)
+    if target not in CLI_TARGETS:
+        raise PrepareError(f"unsupported CLI target: {target}")
+    return f"owlspace-{version}-{target}.{CLI_TARGETS[target]}"
+
+
+def package_cli(root: Path, version: str, target: str, executable: Path, directory: Path) -> Path:
+    name = cli_archive_name(version, target)
+    extension = CLI_TARGETS[target]
+    wrapper = name.removesuffix(f".{extension}")
+    license_file = root / "LICENSE-BSD-3-Clause"
+    directory.mkdir(parents=True, exist_ok=True)
+    path = directory / name
+    if extension == "zip":
+        with zipfile.ZipFile(path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            archive.write(executable, arcname=f"{wrapper}/owlspace.exe")
+            archive.write(license_file, arcname=f"{wrapper}/LICENSE")
+    else:
+        # The CLI needs regular ustar members, not platform-specific PAX metadata.
+        with tarfile.open(path, "w:gz", format=tarfile.USTAR_FORMAT) as archive:
+            archive.add(executable, arcname=f"{wrapper}/owlspace", recursive=False)
+            archive.add(license_file, arcname=f"{wrapper}/LICENSE", recursive=False)
+    return path
+
+
+def sha256_file(path: Path) -> str:
+    with path.open("rb") as asset:
+        return file_digest(asset, "sha256").hexdigest()
+
+
+def generate_manifest(version: str, directory: Path) -> Path:
+    targets = []
+    for target in CLI_TARGETS:
+        name = cli_archive_name(version, target)
+        path = directory / name
+        if not path.is_file() or path.is_symlink():
+            raise PrepareError(f"missing regular CLI archive: {path}")
+        targets.append({"target": target, "archive_name": name, "sha256": sha256_file(path)})
+    manifest = directory / "release-manifest.json"
+    manifest.write_text(
+        json.dumps({
+            "version": version,
+            "breaking": False,
+            "min_auto_upgrade_from": None,
+            "targets": targets,
+        }, indent=2) + "\n",
+        encoding="utf-8",
+    )
+    return manifest
+
+
+def generate_checksums(directory: Path) -> Path:
+    checksums = directory / "SHA256SUMS"
+    paths = sorted(path for path in directory.iterdir() if path != checksums)
+    lines = []
+    for path in paths:
+        if not path.is_file() or path.is_symlink():
+            continue
+        if any(char in path.name for char in "\\\\\r\n"):
+            raise PrepareError(f"invalid release asset filename: {path.name!r}")
+        lines.append(f"{sha256_file(path)}  {path.name}\n")
+    checksums.write_text("".join(lines), encoding="utf-8", newline="\n")
+    return checksums
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Prepare and validate OwlSpace release versions.")
     parser.add_argument("--root", type=Path, default=Path("."), help="Repository root directory")
@@ -263,6 +345,20 @@ def main(argv: list[str] | None = None) -> int:
         metavar=("VERSION", "OUTPUT_DIR"),
         help="Render release-pinned self-host Docker Compose attachments",
     )
+    group.add_argument(
+        "--package-cli",
+        nargs=4,
+        metavar=("VERSION", "TARGET", "EXECUTABLE", "OUTPUT_DIR"),
+        help="Package a built CLI executable and its license",
+    )
+    group.add_argument(
+        "--generate-manifest", nargs=2, metavar=("VERSION", "ASSETS_DIR"),
+        help="Write the upgrade manifest from the six CLI archives",
+    )
+    group.add_argument(
+        "--generate-checksums", type=Path, metavar="ASSETS_DIR",
+        help="Hash the final release assets (excluding SHA256SUMS itself)",
+    )
     args = parser.parse_args(argv)
 
     try:
@@ -287,7 +383,15 @@ def main(argv: list[str] | None = None) -> int:
         elif args.render_compose is not None:
             version, out_dir = args.render_compose
             render_pinned_compose(args.root, version, Path(out_dir))
-    except PrepareError as error:
+        elif args.package_cli is not None:
+            version, target, executable, out_dir = args.package_cli
+            package_cli(args.root, version, target, Path(executable), Path(out_dir))
+        elif args.generate_manifest is not None:
+            version, assets_dir = args.generate_manifest
+            generate_manifest(version, Path(assets_dir))
+        elif args.generate_checksums is not None:
+            generate_checksums(args.generate_checksums)
+    except (OSError, PrepareError) as error:
         print(f"error: {error}", file=sys.stderr)
         return 1
     return 0

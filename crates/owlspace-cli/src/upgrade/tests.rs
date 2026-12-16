@@ -117,6 +117,50 @@ fn breaker_defers_only_failed_version_and_manual_retry_still_checks_archive() {
     ));
 }
 
+#[test]
+fn recording_installed_source_changes_only_provenance() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap().join("state");
+    let home = StateHome::open(root.clone()).unwrap();
+    home.update_config(|config| config.upgrade.mode = Mode::Off)
+        .unwrap();
+    let config = fs::read(root.join("config.toml")).unwrap();
+    let tx = UpgradeTransaction {
+        id: Uuid::new_v4(),
+        phase: UpgradePhase::Swapping,
+        executable: root.join("owlspace"),
+        version: Version::new(2, 0, 0),
+        previous_version: Version::new(1, 0, 0),
+        installed_source: Some(Source::Github),
+        old_sha256: [1; 32],
+        new_sha256: [2; 32],
+        restart_service: true,
+        daemon_generation: Some(Uuid::new_v4()),
+    };
+    let state = UpgradeState {
+        available: Some(update("2.0.0")),
+        failed_version: Some(Version::new(2, 0, 0)),
+        interrupted_swap: Some(tx),
+        ..UpgradeState::default()
+    };
+    home.lock_upgrade().unwrap().save(&state).unwrap();
+    let mut expected = serde_json::to_value(state).unwrap();
+    for (arg, source) in [
+        (InstalledSourceArg::Cdn, "cdn"),
+        (InstalledSourceArg::Github, "github"),
+    ] {
+        if let Err(failure) = record_installed_source(&home, arg) {
+            panic!("could not record {source}: {}", failure.message);
+        }
+        expected["installed_source"] = json!(source);
+        assert_eq!(
+            serde_json::to_value(home.upgrade().unwrap().unwrap()).unwrap(),
+            expected
+        );
+        assert_eq!(fs::read(root.join("config.toml")).unwrap(), config);
+    }
+}
+
 #[cfg(unix)]
 #[test]
 fn symlinked_standalone_path_cannot_schedule_automatic_replacement_of_external_binary() {

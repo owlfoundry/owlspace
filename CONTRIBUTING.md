@@ -133,19 +133,19 @@ git tag v0.1.0 && git push origin v0.1.0
 
 When triggered:
 
-1. **Validation & Changelog:** Verifies `origin/main` ancestry (for branch triggers), tag immutability, and `0.0.0-dev` sentinels, then renders structured release notes from Git first-parent history and PR labels (`breaking-change`, `enhancement`, `bug`, `documentation`, `chore`, `skip-changelog`, automatically applied by [PR Labels](.github/workflows/pr-labels.yml)). Optional curated highlights can be placed at `.github/release-notes/v<version>.md`. Preview notes locally with:
+1. **Validation & Changelog:** Verifies `origin/main` ancestry (for branch triggers), the published migration baseline against `origin/main`, tag immutability, and `0.0.0-dev` sentinels, then renders structured release notes from Git first-parent history and PR labels (`breaking-change`, `enhancement`, `bug`, `documentation`, `chore`, `skip-changelog`, automatically applied by [PR Labels](.github/workflows/pr-labels.yml)). Optional curated highlights can be placed at `.github/release-notes/v<version>.md`. Preview notes locally with:
 
    ```bash
    python3 scripts/release/generate_changelog.py --version 0.1.0 --offline
    ```
 
-2. **Native Binaries & Cache Reuse:** Compiles `owlspace` and `owlspace-server` natively on `ubuntu-24.04` (`x86_64`), `ubuntu-24.04-arm` (`aarch64`), `macos-15` (`aarch64`), and `windows-2025` (`x86_64`), reusing warmed `main` Cargo release caches (`Swatinem/rust-cache`). Linux `amd64` also exports exact-version Browser, Machine, and Internal OpenAPI 3.1 JSON files.
+2. **Native Binaries & API Contracts:** Builds and tests six native `owlspace` targets: statically linked Linux musl (`x86_64`, `aarch64`), macOS (`x86_64`, `aarch64`), and Windows MSVC (`x86_64`, `aarch64`). Separate Linux GNU builds produce `owlspace-server` for `amd64` and `arm64`. The `amd64` job exports exact-version Browser, Machine, Internal, and Webhook OpenAPI 3.1 JSON files.
 
 3. **crates.io Publication:** Publishes in dependency order (`owlspace-types` -> `owlspace-client` -> `owlspace-cli` -> `owlspace-server`) using crates.io Trusted Publishing (OIDC via `rust-lang/crates-io-auth-action@v1`) inside the protected `release` GitHub Environment (restricted to `release/v*` branches and `v*` tags), with zero long-lived registry secrets. Publication is checksum-idempotent on reruns.
 
 4. **Container Images (`ghcr.io/owlfoundry/owlspace`):** Packages the already-compiled native Linux `amd64` and `arm64` binaries into a non-root `debian:trixie-slim` image with `tini` (zero Rust compilation under QEMU), smoke-tests against PostgreSQL 17, and pushes `<version>` (plus `latest` for stable releases; release candidates never advance `latest`). Pushes to `main` touching Rust or Docker inputs publish `ghcr.io/owlfoundry/owlspace:dev` via [Development Images](.github/workflows/images.yml).
 
-5. **GitHub Release:** Publishes the immutable `v<version>` GitHub Release with release notes, cross-platform archives, OpenAPI JSON contracts, release-pinned self-host Compose manifests, and `SHA256SUMS`.
+5. **GitHub Release:** Publishes the immutable `v<version>` GitHub Release with release notes, native archives, `install.sh`, `install.ps1`, `release-manifest.json`, all four OpenAPI contracts, both release-pinned Compose manifests and their environment and TOML templates, and `SHA256SUMS`. GitHub Artifact Attestations record SLSA build provenance for the final release files.
 
 ## Licensing
 

@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """Validate SQLx Core migration names, append order, and published SHA-256 digests.
 
-The optional migrations/baseline-manifest.json maps each published SQL filename
-in the locked prefix to its lowercase SHA-256 digest. Absent or {} is unlocked.
+The required migrations/baseline-manifest.json maps each published SQL filename
+in the locked prefix to its lowercase SHA-256 digest.
 """
 
 from __future__ import annotations
@@ -97,7 +97,11 @@ def check_migrations(root: Path, base_ref: str | None = None) -> int:
             raise ValueError(f"{entry.name!r}: expected a regular migration file")
     current = migration_versions(entry.name for entry in entries)
     manifest = directory / BASELINE
-    hashes = baseline_hashes(manifest.read_bytes()) if manifest.exists() else {}
+    if not manifest.exists():
+        raise ValueError(f"{BASELINE}: the published baseline manifest is required")
+    hashes = baseline_hashes(manifest.read_bytes())
+    if not hashes:
+        raise ValueError(f"{BASELINE}: the published baseline must not be empty")
     if base_ref is not None:
         base_versions, base_hashes = base_migrations(root, base_ref)
         for name, digest in base_hashes.items():
