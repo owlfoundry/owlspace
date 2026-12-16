@@ -9,7 +9,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use owlspace_server::{
-    authority::HumanCaller,
+    authority::{DefaultAccess, HumanCaller, WorkspaceLifecycle},
     automation::{
         calendar::Timing,
         schedules::{ScheduleFields, Schedules},
@@ -71,6 +71,7 @@ struct Remote {
     created_contexts: HashMap<Uuid, RemoteContextRef>,
     context_attempts: Vec<ContextCreateAttempt>,
     lose_create_receipt: bool,
+    submit_error: Option<CloudDriverError>,
     pause_at: Option<PauseAt>,
     stop_unknown: bool,
     observation: Observation,
@@ -194,6 +195,9 @@ impl CloudAgentDriver for Fake {
         Box::pin(async move {
             let (context_ref, pause) = {
                 let mut remote = self.remote.lock().unwrap();
+                if let Some(error) = remote.submit_error {
+                    return Err(error);
+                }
                 if let Some((_, context, _)) = remote
                     .turns
                     .iter()
@@ -1341,6 +1345,7 @@ async fn cloud_runtime_approval_policies_and_intervention() {
     };
     let fake = Fake::default();
     let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let mut projected = Vec::new();
     for (auto, observation, want, reason) in [
         (true, Observation::Approval, "succeeded", None),
         (
@@ -1389,11 +1394,238 @@ async fn cloud_runtime_approval_policies_and_intervention() {
         if want == "succeeded" {
             assert_eq!(remote_run.as_deref(), Some("successor"));
         }
+        projected.push((path, id, reason));
+    }
+    let aged = sqlx::query("UPDATE cloud_delivery_runs SET updated_at=now()-interval '35 days',stop_confirmed_at=now()-interval '35 days'
+        WHERE stop_confirmed_at IS NOT NULL").execute(&pool).await.unwrap().rows_affected();
+    assert_eq!(aged, 3);
+    f.jobs.run_maintenance(Some(20)).await.unwrap();
+    let retained: i64 = sqlx::query_scalar("SELECT count(*) FROM cloud_delivery_runs")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        retained, 2,
+        "only exact attempts that supply an intervention are retained"
+    );
+    for (path, id, reason) in projected {
+        let snapshot = expect(
+            call(&f.app, Method::GET, &path, Value::Null, Some(&owner)).await,
+            StatusCode::OK,
+        )
+        .await;
+        assert_eq!(snapshot["task_status"]["delivery_id"], json!(id));
+        assert_eq!(
+            snapshot["task_status"]["intervention_reason"],
+            json!(reason)
+        );
     }
     let remote = fake.remote.lock().unwrap();
     assert_eq!(remote.approvals.len(), 1);
     assert_eq!(remote.stops.len(), 2);
     assert!(remote.observations.contains(&"successor".into()));
+}
+
+#[tokio::test]
+async fn cloud_retention_preserves_channel_mention_intervention() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let channel = channel(&f, agent).await;
+    let id = attention(&f, &channel, agent, "needs an operator").await;
+    fake.remote.lock().unwrap().observation = Observation::Intervention;
+    to_state(&f, id, "failed").await;
+    let message: Uuid = sqlx::query_scalar(
+        "UPDATE deliveries SET updated_at=now()-interval '35 days' WHERE id=$1 RETURNING source_id",
+    )
+    .bind(id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let aged = sqlx::query("UPDATE cloud_delivery_runs SET updated_at=now()-interval '35 days',stop_confirmed_at=now()-interval '35 days'
+        WHERE delivery_id=$1 AND stop_confirmed_at IS NOT NULL").bind(id).execute(&pool).await.unwrap().rows_affected();
+    assert_eq!(aged, 1);
+
+    f.jobs.run_maintenance(Some(20)).await.unwrap();
+    let path = format!(
+        "{BROWSER}/organizations/{}/workspaces/{}/channels/{}/messages/{message}",
+        f.scope.organization_id, f.scope.workspace_id, channel.id
+    );
+    let snapshot = expect(
+        call(&f.app, Method::GET, &path, Value::Null, Some(&owner)).await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(
+        snapshot["mention_deliveries"],
+        json!([{"agent_id": agent, "status": "failed", "reason": "intervention_required"}])
+    );
+}
+
+#[tokio::test]
+async fn cloud_rejection_confirms_quiescence_and_allows_workspace_purge() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (mut f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let authority = f.auth.authority();
+    let caller = HumanCaller {
+        account_id: f.owner,
+    };
+    let mut tx = f.auth.begin().await.unwrap();
+    f.scope = authority
+        .create_workspace(
+            &mut tx,
+            caller,
+            f.scope.organization_id,
+            "Rejected run",
+            DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    fake.remote.lock().unwrap().submit_error = Some(CloudDriverError::Unavailable);
+    let (card, delivery) = dispatch_card(&f, agent).await;
+    for _ in 0..4 {
+        tick(&f.jobs).await;
+    }
+    let unresolved: (bool, bool) = sqlx::query_as(
+        "SELECT turn_submit_started_at IS NOT NULL,stop_confirmed_at IS NULL
+        FROM cloud_delivery_runs WHERE delivery_id=$1",
+    )
+    .bind(delivery)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unresolved, (true, true));
+    fake.remote.lock().unwrap().submit_error = Some(CloudDriverError::Rejected);
+    to_state(&f, delivery, "failed").await;
+    let confirmed: bool = sqlx::query_scalar(
+        "SELECT stop_confirmed_at IS NOT NULL FROM cloud_delivery_runs WHERE delivery_id=$1",
+    )
+    .bind(delivery)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(confirmed);
+    let mut tx = f.auth.begin().await.unwrap();
+    authority
+        .set_workspace_lifecycle(&mut tx, caller, f.scope, WorkspaceLifecycle::Delete)
+        .await
+        .unwrap()
+        .commit(tx, authority)
+        .await
+        .unwrap();
+    assert_deleted_workspace_run_purged(&f, card.id, delivery).await;
+}
+
+async fn assert_deleted_workspace_run_purged(f: &Fixture, card: Uuid, delivery: Uuid) {
+    sqlx::query("UPDATE workspaces SET deleted_at=now()-interval '25 hours' WHERE id=$1")
+        .bind(f.scope.workspace_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    f.jobs.run_maintenance(Some(32)).await.unwrap();
+    let purged: bool = sqlx::query_scalar(
+        "SELECT cleanup_completed_at IS NOT NULL
+        AND NOT EXISTS (SELECT FROM cards WHERE id=$2)
+        AND NOT EXISTS (SELECT FROM cloud_delivery_runs WHERE delivery_id=$3)
+        FROM workspaces WHERE id=$1 AND status='deleted'",
+    )
+    .bind(f.scope.workspace_id)
+    .bind(card)
+    .bind(delivery)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(purged);
+}
+
+#[tokio::test]
+async fn cloud_cancelled_unsent_plan_confirms_stop_and_allows_workspace_purge() {
+    for (empty_first, operation) in [(false, "submit"), (true, "create")] {
+        let Some((_db, url, pool)) = common::postgres_migrated().await else {
+            return;
+        };
+        let fake = Fake {
+            empty_first,
+            ..Fake::default()
+        };
+        let (mut f, owner) =
+            fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+        let authority = f.auth.authority();
+        let caller = HumanCaller {
+            account_id: f.owner,
+        };
+        let mut tx = f.auth.begin().await.unwrap();
+        f.scope = authority
+            .create_workspace(
+                &mut tx,
+                caller,
+                f.scope.organization_id,
+                "Unsent plan",
+                DefaultAccess::Write,
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+        let (card, delivery) = dispatch_card(&f, agent).await;
+        let mut planned = false;
+        for _ in 0..4 {
+            tick(&f.jobs).await;
+            planned = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM cloud_delivery_runs WHERE delivery_id=$1
+                AND external_operation=$2 AND state='submitting'
+                AND context_create_started_at IS NULL AND turn_submit_started_at IS NULL)",
+            )
+            .bind(delivery)
+            .bind(operation)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            if planned {
+                break;
+            }
+        }
+        assert!(planned, "{operation} was recorded but not dispatched");
+
+        let mut tx = f.auth.begin().await.unwrap();
+        authority
+            .set_workspace_lifecycle(&mut tx, caller, f.scope, WorkspaceLifecycle::Delete)
+            .await
+            .unwrap()
+            .commit(tx, authority)
+            .await
+            .unwrap();
+        for _ in 0..4 {
+            tick(&f.jobs).await;
+        }
+        let stopped: bool = sqlx::query_scalar(
+            "SELECT state IN ('stopped','superseded','failed') AND next_poll_at IS NULL
+            AND external_operation IS NULL AND context_create_started_at IS NULL
+            AND turn_submit_started_at IS NULL AND stop_confirmed_at IS NOT NULL
+            FROM cloud_delivery_runs WHERE delivery_id=$1",
+        )
+        .bind(delivery)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert!(stopped, "{operation} stopped without reaching the provider");
+        {
+            let remote = fake.remote.lock().unwrap();
+            assert_eq!(remote.context_attempts, []);
+            assert_eq!(remote.turns, []);
+            assert_eq!(remote.observations, Vec::<String>::new());
+            assert_eq!(remote.stops.len(), 0);
+        }
+        assert_deleted_workspace_run_purged(&f, card.id, delivery).await;
+    }
 }
 
 #[tokio::test]

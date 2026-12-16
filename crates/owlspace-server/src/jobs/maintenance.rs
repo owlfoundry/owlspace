@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use sqlx::{AssertSqlSafe, PgPool};
 use time::OffsetDateTime;
 use tokio::time::{Instant, timeout_at};
@@ -19,12 +21,12 @@ use crate::{
 
 use super::{
     JobError, JobRunner,
-    pass::{ArchiveCursor, AutomationCursor, Batch},
+    pass::{ArchiveCursor, AuditCursor, AutomationCursor, Batch},
 };
 
 #[derive(Clone, Copy, sqlx::FromRow)]
 struct ArchiveCandidate {
-    expires_at: OffsetDateTime,
+    expires_at: Option<OffsetDateTime>,
     completed_at: OffsetDateTime,
     organization_id: Uuid,
     workspace_id: Uuid,
@@ -44,12 +46,20 @@ pub(super) async fn archive_terminal(
 ) -> Result<Batch, JobError> {
     let predicate = auto_archive_predicate("$1");
     let scan_limit = i64::from((4 * batch_size).max(64));
-    let query = format!("SELECT c.completed_at,c.organization_id,c.workspace_id,c.id,
-            c.completed_at + {ARCHIVE_THRESHOLD} * interval '24 hours' AS expires_at
+    let query = format!(
+        "WITH page AS MATERIALIZED (
+        SELECT c.completed_at,c.organization_id,c.workspace_id,c.id FROM cards c
+        WHERE c.archived_at IS NULL AND c.completed_at <= $1
+          AND (c.completed_at,c.organization_id,c.workspace_id,c.id)>
+              (COALESCE($3::timestamptz,'-infinity'),$4::uuid,$5::uuid,$6::uuid)
+        ORDER BY c.completed_at,c.organization_id,c.workspace_id,c.id LIMIT $2
+    ) SELECT p.*, eligible.expires_at FROM page p LEFT JOIN LATERAL (
+        SELECT c.completed_at + {ARCHIVE_THRESHOLD} * interval '24 hours' AS expires_at
         FROM cards c {CARD_JOINS} {ARCHIVE_WORKSPACE_JOIN}
-        WHERE {predicate}
-          AND ($3::timestamptz IS NULL OR (c.completed_at,c.organization_id,c.workspace_id,c.id)>($3,$4,$5,$6))
-        ORDER BY c.completed_at,c.organization_id,c.workspace_id,c.id LIMIT $2");
+        WHERE (c.organization_id,c.workspace_id,c.id)=(p.organization_id,p.workspace_id,p.id)
+          AND {predicate}
+    ) eligible ON true ORDER BY p.completed_at,p.organization_id,p.workspace_id,p.id"
+    );
     let candidates: Vec<ArchiveCandidate> = sqlx::query_as(AssertSqlSafe(query))
         .bind(cutoff)
         .bind(scan_limit)
@@ -59,14 +69,14 @@ pub(super) async fn archive_terminal(
         .bind(cursor.card_id)
         .fetch_all(pool)
         .await?;
-    let oldest_expiry = candidates.iter().map(|row| row.expires_at).min();
+    let oldest_expiry = candidates.iter().filter_map(|row| row.expires_at).min();
     let mut batch = Batch {
         oldest_expiry,
         ..Batch::default()
     };
-    let mut busy_orgs = Vec::new();
-    let mut busy_workspaces = Vec::new();
-    let mut suspended = Vec::new();
+    let mut busy_orgs = HashSet::new();
+    let mut busy_workspaces = HashSet::new();
+    let mut suspended = HashSet::new();
     let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1200);
     let count = candidates.len();
     for (index, candidate) in candidates.into_iter().enumerate() {
@@ -80,6 +90,9 @@ pub(super) async fn archive_terminal(
         cursor.organization_id = Some(candidate.organization_id);
         cursor.workspace_id = Some(candidate.workspace_id);
         cursor.card_id = Some(candidate.id);
+        if candidate.expires_at.is_none() {
+            continue;
+        }
         let scope = WorkspaceScope {
             organization_id: candidate.organization_id,
             workspace_id: candidate.workspace_id,
@@ -93,7 +106,7 @@ pub(super) async fn archive_terminal(
         let mut tx = pool.begin_with(ISOLATION).await?;
         if !try_lock_maintenance_org(&mut tx, scope.organization_id).await? {
             batch.blocked = true;
-            busy_orgs.push(scope.organization_id);
+            busy_orgs.insert(scope.organization_id);
             tx.rollback().await?;
             continue;
         }
@@ -103,7 +116,7 @@ pub(super) async fn archive_terminal(
         {
             Ok(()) => (),
             Err(AuthorityError::OrganizationSuspended) => {
-                suspended.push(scope.organization_id);
+                suspended.insert(scope.organization_id);
                 tx.rollback().await?;
                 continue;
             }
@@ -114,7 +127,7 @@ pub(super) async fn archive_terminal(
             .map_err(KanbanError::from)?
         {
             batch.blocked = true;
-            busy_workspaces.push(scope.workspace_id);
+            busy_workspaces.insert(scope.workspace_id);
             tx.rollback().await?;
             continue;
         }
@@ -647,4 +660,195 @@ async fn prune_terminal_run(
     } else {
         TerminalPrune::Pruned(expiry)
     })
+}
+
+pub(super) async fn prune_cloud_bindings(
+    pool: &PgPool,
+    cutoff: OffsetDateTime,
+    limit: u32,
+) -> sqlx::Result<Batch> {
+    let mut tx = pool.begin().await?;
+    let candidates: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(
+        "SELECT b.organization_id,b.workspace_id,b.id FROM cloud_context_bindings b
+         WHERE b.isolated_at <= $1 - interval '30 days' AND NOT EXISTS (
+            SELECT 1 FROM cloud_delivery_runs r
+             WHERE (r.organization_id,r.workspace_id,r.context_binding_id)=(b.organization_id,b.workspace_id,b.id))
+         ORDER BY b.isolated_at,b.id LIMIT $2",
+    )
+    .bind(cutoff)
+    .bind(i64::from(limit))
+    .fetch_all(&mut *tx)
+    .await?;
+    let count = candidates.len();
+    let (mut orgs, mut workspaces, mut ids) = (Vec::new(), Vec::new(), Vec::new());
+    for (org, workspace, id) in candidates {
+        orgs.push(org);
+        workspaces.push(workspace);
+        ids.push(id);
+    }
+    let (orgs, workspaces, ids) = sqlx::query_as::<_, (Vec<Uuid>, Vec<Uuid>, Vec<Uuid>)>(
+        "SELECT COALESCE(array_agg(organization_id),'{}'),COALESCE(array_agg(workspace_id),'{}'),COALESCE(array_agg(id),'{}')
+          FROM (SELECT b.organization_id,b.workspace_id,b.id FROM cloud_context_bindings b
+            JOIN unnest($1::uuid[],$2::uuid[],$3::uuid[]) AS k(org,workspace,id)
+             ON (b.organization_id,b.workspace_id,b.id)=(k.org,k.workspace,k.id)
+            ORDER BY b.organization_id,b.workspace_id,b.id FOR UPDATE OF b SKIP LOCKED) locked",
+    )
+    .bind(orgs).bind(workspaces).bind(ids).fetch_one(&mut *tx).await?;
+    // The binding lock excludes new FK references; recheck using the next statement's snapshot.
+    let processed = sqlx::query("DELETE FROM cloud_context_bindings b USING unnest($1::uuid[],$2::uuid[],$3::uuid[]) k(org,workspace,id)
+        WHERE (b.organization_id,b.workspace_id,b.id)=(k.org,k.workspace,k.id) AND NOT EXISTS (
+            SELECT 1 FROM cloud_delivery_runs r
+             WHERE (r.organization_id,r.workspace_id,r.context_binding_id)=(b.organization_id,b.workspace_id,b.id))")
+        .bind(orgs).bind(workspaces).bind(ids).execute(&mut *tx).await?.rows_affected();
+    tx.commit().await?;
+    Ok(Batch::counted(processed, count as u64, limit))
+}
+
+const DELIVERY_ELIGIBLE: &str = "e.purpose IN ('work','attention')
+    AND e.state IN ('succeeded','failed','superseded') AND e.updated_at <= $1 - interval '30 days'
+    AND EXISTS (SELECT 1 FROM deliveries d
+        WHERE (d.organization_id,d.workspace_id,COALESCE(d.card_id,d.channel_id),d.target_agent_id)
+            =(e.organization_id,e.workspace_id,COALESCE(e.card_id,e.channel_id),e.target_agent_id)
+        AND d.purpose IN ('work','attention') AND d.state IN ('succeeded','failed','superseded')
+        AND (d.reserved_at,d.id)>(e.reserved_at,e.id))
+    AND (e.purpose <> 'work' OR EXISTS (SELECT 1 FROM deliveries d
+        WHERE (d.organization_id,d.workspace_id,d.card_id,d.target_agent_id)
+            =(e.organization_id,e.workspace_id,e.card_id,e.target_agent_id)
+        AND d.purpose='work' AND d.state IN ('succeeded','failed','superseded')
+        AND (d.reserved_at,d.id)>(e.reserved_at,e.id)))
+    AND (e.input_kind <> 'explicit_mention' OR EXISTS (SELECT 1 FROM deliveries d
+        WHERE (d.organization_id,d.workspace_id,d.source_kind,d.source_id,d.target_agent_id)
+            =(e.organization_id,e.workspace_id,e.source_kind,e.source_id,e.target_agent_id)
+        AND d.purpose='attention' AND d.input_kind='explicit_mention'
+        AND d.state IN ('succeeded','failed','superseded') AND (d.reserved_at,d.id)>(e.reserved_at,e.id)))
+    AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE (d.organization_id,d.workspace_id)=(e.organization_id,e.workspace_id)
+        AND (d.retry_of_delivery_id=e.id OR d.parked_blocker_delivery_id=e.id)
+        AND d.state NOT IN ('succeeded','failed','superseded'))
+    AND NOT EXISTS (SELECT 1 FROM cloud_delivery_runs r
+        WHERE (r.organization_id,r.workspace_id,r.delivery_id)=(e.organization_id,e.workspace_id,e.id)
+        AND r.state NOT IN ('succeeded','failed','superseded','stopped'))";
+
+pub(super) async fn prune_deliveries(
+    pool: &PgPool,
+    cutoff: OffsetDateTime,
+    limit: u32,
+) -> Result<Batch, JobError> {
+    let candidates: Vec<(Uuid, Uuid, Uuid)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT e.organization_id,e.workspace_id,e.id FROM deliveries e WHERE {DELIVERY_ELIGIBLE}
+         ORDER BY e.updated_at,e.id LIMIT $2"
+    )))
+    .bind(cutoff)
+    .bind(i64::from(limit))
+    .fetch_all(pool)
+    .await?;
+    let count = candidates.len();
+    let mut processed = 0;
+    let mut scopes = std::collections::BTreeMap::<_, Vec<_>>::new();
+    for (org, workspace, id) in candidates {
+        scopes.entry((org, workspace)).or_default().push(id);
+    }
+    for ((organization_id, workspace_id), ids) in scopes {
+        let mut tx = pool.begin().await?;
+        let scope = WorkspaceScope {
+            organization_id,
+            workspace_id,
+        };
+        if !try_lock_workspace(&mut tx, scope)
+            .await
+            .map_err(KanbanError::from)?
+        {
+            continue;
+        }
+        sqlx::query("SET LOCAL lock_timeout = '35ms'")
+            .execute(&mut *tx)
+            .await?;
+        let removed = sqlx::query(AssertSqlSafe(format!(
+            "WITH locked AS (SELECT e.id FROM deliveries e
+                WHERE (e.organization_id,e.workspace_id)=($2,$3) AND e.id=ANY($4) AND {DELIVERY_ELIGIBLE}
+                FOR UPDATE OF e SKIP LOCKED)
+             DELETE FROM deliveries e USING locked l WHERE (e.organization_id,e.workspace_id,e.id)=($2,$3,l.id)")))
+            .bind(cutoff).bind(organization_id).bind(workspace_id).bind(ids).execute(&mut *tx).await;
+        match removed {
+            Ok(removed) => {
+                tx.commit().await?;
+                processed += removed.rows_affected();
+            }
+            Err(error) if lock_busy(&error) => (),
+            Err(error) => return Err(error.into()),
+        }
+    }
+    Ok(Batch::counted(processed, count as u64, limit))
+}
+
+pub(super) async fn prune_audit(
+    pool: &PgPool,
+    authority: &Authority,
+    cutoff: OffsetDateTime,
+    limit: u32,
+    mut cursor: AuditCursor,
+) -> Result<Batch, JobError> {
+    const ORGANIZATIONS: i64 = 16;
+    let organizations: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM organizations o WHERE ($1::uuid IS NULL OR id > $1) AND EXISTS (
+            SELECT 1 FROM audit_events e WHERE e.organization_id=o.id AND e.occurred_at <= $2 - interval '1 day')
+         ORDER BY id LIMIT $3",
+    )
+    .bind(cursor.after).bind(cutoff).bind(ORGANIZATIONS).fetch_all(pool).await?;
+    let mut batch = Batch::default();
+    let mut remaining = i64::from(limit.min(1000));
+    for org in &organizations {
+        if remaining == 0 {
+            batch.more_possible = true;
+            batch.audit = Some(cursor);
+            return Ok(batch);
+        }
+        let mut tx = pool.begin().await?;
+        if !try_lock_maintenance_org(&mut tx, *org).await? {
+            batch.blocked = true;
+            cursor.revisit = true;
+            cursor.after = Some(*org);
+            continue;
+        }
+        let Some(days) = authority
+            .usage_limits(&mut tx, *org)
+            .await
+            .map_err(KanbanError::from)?
+            .audit_retention_days
+        else {
+            cursor.after = Some(*org);
+            continue;
+        };
+        let (candidates, processed): (i64, i64) = sqlx::query_as(
+            "WITH candidates AS MATERIALIZED (
+                SELECT id FROM audit_events WHERE organization_id=$1 AND occurred_at <= $2 - $3 * interval '24 hours'
+                ORDER BY occurred_at,id LIMIT $4
+             ), locked AS (SELECT e.id FROM audit_events e JOIN candidates c USING (id) FOR UPDATE OF e SKIP LOCKED),
+             removed AS (DELETE FROM audit_events e USING locked l WHERE e.id=l.id RETURNING 1)
+             SELECT (SELECT count(*) FROM candidates),count(*) FROM removed",
+        ).bind(org).bind(cutoff).bind(f64::from(days)).bind(remaining).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        batch.processed += processed.cast_unsigned();
+        remaining -= processed;
+        if processed < candidates {
+            batch.blocked = true;
+            cursor.revisit = true;
+        } else if remaining == 0 {
+            // The cap cut into this Organization. Continue here before advancing.
+            batch.more_possible = true;
+            batch.audit = Some(cursor);
+            return Ok(batch);
+        }
+        cursor.after = Some(*org);
+    }
+    batch.more_possible =
+        organizations.len() == usize::try_from(ORGANIZATIONS).expect("fixed batch");
+    if batch.more_possible {
+        batch.audit = Some(cursor);
+    } else if cursor.revisit {
+        // Reaching the tail schedules a delayed retry from the beginning, even if
+        // the skipped rows were encountered in a previous maintenance slice.
+        batch.blocked = true;
+        batch.audit = Some(AuditCursor::default());
+    }
+    Ok(batch)
 }

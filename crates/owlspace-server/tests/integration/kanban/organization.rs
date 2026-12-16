@@ -1060,6 +1060,11 @@ async fn maintenance_archives_oldest_eligible_terminal_cards_and_records_system_
     ] {
         archive_age(&f.pool, id, days).await;
     }
+    // A complete raw candidate page is ineligible owing to Board policy.
+    sqlx::query("INSERT INTO cards (organization_id,workspace_id,id,card_number,board_id,column_id,title,position,completed_at)
+        SELECT $1,$2,gen_random_uuid(),1000+i,$3,$4,'Ineligible prefix',1000+i, now()-interval '90 days'
+        FROM generate_series(1,64) i")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(off.board_id).bind(off.column_id).execute(&f.pool).await.unwrap();
     let completed_at = archive_age(&f.pool, eligible.id, 12).await;
     let before = f.column(eligible.board_id, eligible.column_id).await;
     assert_eq!(f.jobs.run_maintenance(Some(1)).await.unwrap().processed, 2);

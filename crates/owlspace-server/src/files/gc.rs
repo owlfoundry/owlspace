@@ -1,11 +1,16 @@
 //! Durable mark, lease, external delete, and retry. No payload I/O holds a transaction.
 
+use std::collections::HashSet;
+
 use sqlx::PgConnection;
 use time::{Duration, OffsetDateTime};
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
-use crate::authority::{AuthorityError, lock_busy};
+use crate::{
+    authority::{AuthorityError, lock_busy},
+    jobs::scan::{Queue, Scan},
+};
 
 use super::{
     FileError, Result, SpaceFiles, SpaceVersion, VersionRef, WorkspaceScope,
@@ -13,7 +18,7 @@ use super::{
     store::{COPY_TIMEOUT, StoreError},
 };
 
-const BLOB_PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
+const FILE_PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) async fn enqueue(
     db: &mut PgConnection,
@@ -46,19 +51,26 @@ pub(super) async fn enqueue_batch(
     Ok(())
 }
 
-pub(super) async fn enqueue_uncertain_copy(
+pub(super) async fn enqueue_candidate(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     key: &str,
-    not_before: OffsetDateTime,
+    now: OffsetDateTime,
+    expires: OffsetDateTime,
+    local: bool,
 ) -> Result<()> {
-    // Client timeout is not evidence that the store stopped processing the CopyObject request.
+    if local {
+        // The collector holds the candidate's local I/O guard before leasing and deleting it.
+        return enqueue(db, scope, key, now).await;
+    }
+    // Client timeout is not evidence that the object store stopped processing CopyObject.
+    let after_copy = now.max(expires) + COPY_TIMEOUT;
     mark(
         db,
         scope,
         key,
-        not_before,
-        Some(not_before + Duration::days(1)),
+        after_copy,
+        Some(after_copy + Duration::days(1)),
     )
     .await
 }
@@ -84,12 +96,11 @@ async fn mark(
     Ok(())
 }
 
-/// The caller owns the Organization and Workspace fences. Reclaim metadata and quota before
-/// commit; stage jobs still wait for any previously issued upload target to expire.
-pub(crate) async fn retire_deleted_workspace(
+/// Release quota at the lifecycle commit. Payload retirement walks the tombstone in bounded batches.
+pub(crate) async fn release_deleted_workspace_usage(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-) -> std::result::Result<(), sqlx::Error> {
+) -> sqlx::Result<()> {
     sqlx::query(
         "UPDATE workspace_usage SET space_files_bytes = 0, space_files_reserved_bytes = 0,
             chat_files_bytes = 0, chat_files_reserved_bytes = 0
@@ -97,60 +108,66 @@ pub(crate) async fn retire_deleted_workspace(
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
-    .execute(&mut *db)
+    .execute(db)
     .await?;
-    let cancelled: Vec<(String, Option<String>, OffsetDateTime)> = sqlx::query_as(
-        "UPDATE upload_intents SET status = 'cancelled'
-        WHERE (organization_id, workspace_id) = ($1,$2) AND status IN ('pending','publishing')
-        RETURNING stage_key,candidate_key,expires_at",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .fetch_all(&mut *db)
-    .await?;
-    sqlx::query(
-        "UPDATE space_paths SET current_version_id = NULL, updated_at = statement_timestamp()
-        WHERE (organization_id, workspace_id) = ($1,$2) AND current_version_id IS NOT NULL",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .execute(&mut *db)
-    .await?;
-    let now: OffsetDateTime = sqlx::query_scalar("SELECT clock_timestamp()")
-        .fetch_one(&mut *db)
-        .await?;
-    let mut jobs: Vec<(String, OffsetDateTime, Option<OffsetDateTime>)> = sqlx::query_as(
-        "UPDATE space_file_versions SET deleted_at = $3, retirement_requested_at = COALESCE(retirement_requested_at,$3)
-        WHERE (organization_id, workspace_id) = ($1,$2) AND deleted_at IS NULL
-        RETURNING storage_key, GREATEST($3,read_pinned_until), NULL::timestamptz",
-    ).bind(scope.organization_id).bind(scope.workspace_id).bind(now).fetch_all(&mut *db).await?;
-    let attachments: Vec<String> = sqlx::query_scalar(
-        "UPDATE attachments SET deleted_at = $3
-        WHERE (organization_id,workspace_id) = ($1,$2) AND deleted_at IS NULL RETURNING storage_key",
-    ).bind(scope.organization_id).bind(scope.workspace_id).bind(now).fetch_all(&mut *db).await?;
-    jobs.extend(attachments.into_iter().map(|key| (key, now, None)));
-    for (stage, candidate, expires) in cancelled {
-        jobs.push((stage, expires, None));
+    Ok(())
+}
+
+// Only the tombstone worker retires a deleted Workspace's payloads. Accounting was
+// refunded when the Workspace became inaccessible, so this does not adjust usage.
+async fn queue_workspace_payloads(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    limit: i64,
+) -> Result<bool> {
+    let now = intents::now(db).await?;
+    let rows: Vec<(String, Option<String>, OffsetDateTime, bool)> = sqlx::query_as("WITH batch AS (
+        SELECT intent_id FROM upload_intents WHERE (organization_id,workspace_id)=($1,$2)
+        AND status IN ('pending','publishing') ORDER BY intent_id LIMIT $3 FOR UPDATE
+    ) UPDATE upload_intents i SET status='cancelled',local_copy_reserved=i.local_copy_reserved AND i.candidate_key IS NOT NULL
+      FROM batch b WHERE i.intent_id=b.intent_id RETURNING i.stage_key,i.candidate_key,i.expires_at,i.local_copy_reserved")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(limit).fetch_all(&mut *db).await?;
+    for (stage, candidate, expires, local) in &rows {
+        enqueue(db, scope, stage, *expires).await?;
         if let Some(candidate) = candidate {
-            let after_copy =
-                expires.max(now) + Duration::try_from(COPY_TIMEOUT).expect("fixed COPY_TIMEOUT");
-            jobs.push((candidate, after_copy, Some(after_copy + Duration::days(1))));
+            enqueue_candidate(db, scope, candidate, now, *expires, *local).await?;
         }
     }
-    let mut keys = Vec::with_capacity(jobs.len());
-    let mut deadlines = Vec::with_capacity(jobs.len());
-    let mut rechecks = Vec::with_capacity(jobs.len());
-    for (key, deadline, recheck) in jobs {
-        keys.push(key);
-        deadlines.push(deadline);
-        rechecks.push(recheck);
+    let versions = sqlx::query("WITH batch AS (
+        SELECT ctid FROM space_file_versions WHERE (organization_id,workspace_id)=($1,$2)
+          AND deleted_at IS NULL LIMIT $3 FOR UPDATE
+    ), retired AS (
+        UPDATE space_file_versions v SET deleted_at=$4, retirement_requested_at=COALESCE(retirement_requested_at,$4)
+        FROM batch b WHERE v.ctid=b.ctid RETURNING v.storage_key,GREATEST($4,v.read_pinned_until) AS not_before
+    ) INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before)
+      SELECT storage_key,$1,$2,not_before FROM retired ORDER BY storage_key ON CONFLICT (storage_key) DO NOTHING")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(limit).bind(now).execute(&mut *db).await?.rows_affected();
+    let attachments = sqlx::query("WITH batch AS (
+        SELECT ctid FROM attachments WHERE (organization_id,workspace_id)=($1,$2)
+          AND deleted_at IS NULL LIMIT $3 FOR UPDATE
+    ), retired AS (
+        UPDATE attachments a SET deleted_at=$4 FROM batch b WHERE a.ctid=b.ctid RETURNING a.storage_key
+    ) INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before)
+      SELECT storage_key,$1,$2,$4 FROM retired ORDER BY storage_key ON CONFLICT (storage_key) DO NOTHING")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(limit).bind(now).execute(&mut *db).await?.rows_affected();
+    if rows.len() as u64 >= limit.cast_unsigned()
+        || versions >= limit.cast_unsigned()
+        || attachments >= limit.cast_unsigned()
+    {
+        return Ok(false);
     }
-    sqlx::query("INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before,recheck_at)
-        SELECT key,$1,$2,deadline,recheck FROM unnest($3::text[],$4::timestamptz[],$5::timestamptz[]) AS jobs(key,deadline,recheck)
-        ORDER BY key ON CONFLICT (storage_key) DO NOTHING")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(keys).bind(deadlines).bind(rechecks)
-        .execute(db).await?;
-    Ok(())
+    // A previously queued job can make an INSERT a no-op; verify the metadata frontier.
+    let done = sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM space_file_versions
+        WHERE (organization_id,workspace_id)=($1,$2) AND deleted_at IS NULL)
+        AND NOT EXISTS (SELECT 1 FROM attachments WHERE (organization_id,workspace_id)=($1,$2) AND deleted_at IS NULL)")
+        .bind(scope.organization_id).bind(scope.workspace_id).fetch_one(db).await?;
+    Ok(done)
+}
+
+#[derive(sqlx::FromRow)]
+struct ExpiryCandidate {
+    organization_id: Uuid,
+    workspace_id: Uuid,
 }
 
 #[derive(sqlx::FromRow)]
@@ -178,104 +195,333 @@ pub struct FileJobs {
 impl SpaceFiles {
     /// Process a bounded batch of expired intents and due payload deletion work.
     pub async fn run_file_jobs(&self, batch: u32) -> Result<FileJobs> {
-        let limit = i64::from(batch.clamp(1, 1000));
-        let mut processed = self.expire_intents(limit).await?;
-        let deadline = Instant::now() + BLOB_PASS_BUDGET;
-        let candidates: Vec<GcJob> = sqlx::query_as(
-            "SELECT storage_key, organization_id, workspace_id FROM blob_gc_jobs
-            WHERE GREATEST(not_before, lease_until) <= statement_timestamp()
-            ORDER BY GREATEST(not_before, lease_until), storage_key LIMIT $1",
+        let limit = batch.clamp(1, 1000);
+        let deadline = Instant::now() + FILE_PASS_BUDGET;
+        let mut processed = 0;
+        let next_wake_at = match timeout_at(
+            deadline,
+            self.file_job_pass(limit, deadline, &mut processed),
         )
-        .bind(limit)
-        .fetch_all(&self.pool)
-        .await?;
-        for job in candidates {
-            if Instant::now() >= deadline {
-                break;
-            }
-            if let Some(lease) = self.lease_blob(&job).await? {
-                let result = if Instant::now() >= deadline {
-                    Err(StoreError::Timeout)
-                } else {
-                    timeout_at(deadline, self.store.delete(&job.storage_key))
-                        .await
-                        .unwrap_or(Err(StoreError::Timeout))
-                };
-                let error = result.err();
-                if let Some(error) = error {
-                    tracing::warn!(%error, key = %job.storage_key, "retrying file payload GC");
-                    sqlx::query("UPDATE blob_gc_jobs SET lease_until = NULL, last_error = $5,
-                        not_before = clock_timestamp() + make_interval(secs => LEAST(3600, 5 * (1 << LEAST(attempts, 10))))
-                        WHERE (organization_id, workspace_id, storage_key, lease_until) = ($1,$2,$3,$4)")
-                        .bind(job.organization_id).bind(job.workspace_id).bind(&job.storage_key).bind(lease)
-                        .bind(error.to_string()).execute(&self.pool).await?;
-                } else {
-                    processed += self.complete_blob(&job, lease).await?;
-                }
-            }
-        }
-        let next_wake_at = sqlx::query_scalar(
-            "SELECT LEAST(
-            (SELECT MIN(expires_at) FROM upload_intents WHERE status IN ('pending', 'publishing')),
-            (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs))",
-        )
-        .fetch_one(&self.pool)
-        .await?;
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) => Some(OffsetDateTime::now_utc()),
+        };
         Ok(FileJobs {
             processed,
             next_wake_at,
         })
     }
 
+    async fn file_job_pass(
+        &self,
+        limit: u32,
+        deadline: Instant,
+        processed: &mut u64,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut busy = HashSet::new();
+        self.retire_workspace_payloads(i64::from(limit), &mut busy)
+            .await?;
+        // Yield at a row boundary to checkpoint expiry before handing off to blob GC.
+        let expiry_deadline = deadline - FILE_PASS_BUDGET / 2;
+        self.expire_intents(limit, expiry_deadline, &mut busy, processed)
+            .await?;
+        let retry = self
+            .collect_due_blobs(limit, deadline, &mut busy, processed)
+            .await?;
+        let next: Option<OffsetDateTime> = sqlx::query_scalar(
+            "SELECT LEAST(
+            (SELECT MIN(expires_at) FROM upload_intents WHERE status IN ('pending', 'publishing')),
+            (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs),
+            (SELECT MIN(deleted_at) FROM workspaces WHERE status='deleted' AND files_retired_at IS NULL))",
+        ).fetch_one(&self.pool).await?;
+        if retry || !busy.is_empty() {
+            let now = OffsetDateTime::now_utc();
+            let retry_at = now + Duration::seconds(1);
+            return Ok(Some(
+                next.filter(|&at| at > now)
+                    .map_or(retry_at, |at| at.min(retry_at)),
+            ));
+        }
+        Ok(next)
+    }
+
+    async fn collect_due_blobs(
+        &self,
+        mut remaining: u32,
+        deadline: Instant,
+        busy: &mut HashSet<(Uuid, Uuid)>,
+        processed: &mut u64,
+    ) -> Result<bool> {
+        let mut scan = Scan::open(&self.pool, Queue::FileBlob).await?;
+        let mut writing = false;
+        // Leave time to persist a timed-out delete's retry and compute the next database wake.
+        let delete_deadline = deadline - std::time::Duration::from_millis(150);
+        // Limit skipped rows per call and checkpoint the attempted prefix for the next Core.
+        let mut visits = remaining.saturating_add(32);
+        'scan: while remaining > 0 && visits > 0 && Instant::now() < delete_deadline {
+            let candidates = scan
+                .page::<GcJob>(&self.pool, ",storage_key", remaining.min(visits))
+                .await?;
+            if candidates.is_empty() {
+                break;
+            }
+            for (key, job) in candidates {
+                if Instant::now() >= delete_deadline {
+                    break 'scan;
+                }
+                scan.advance(key);
+                visits -= 1;
+                let scope = (job.organization_id, job.workspace_id);
+                if busy.contains(&scope) {
+                    continue;
+                }
+                let writer = if self.store.is_local() {
+                    let Some(writer) = self.local_writers.try_claim(&job.storage_key) else {
+                        writing = true;
+                        continue;
+                    };
+                    Some(writer)
+                } else {
+                    None
+                };
+                let lease = match self.lease_blob(&job).await {
+                    Ok(lease) => lease,
+                    Err(FileError::Database(error)) if lock_busy(&error) => {
+                        busy.insert(scope);
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
+                remaining -= 1;
+                let Some(lease) = lease else { continue };
+                let result = timeout_at(delete_deadline, async {
+                    if let Some(writer) = writer {
+                        let store = self.store.clone();
+                        let key = job.storage_key.clone();
+                        tokio::spawn(async move {
+                            let _writer = writer;
+                            store.delete(&key).await
+                        })
+                        .await
+                        .map_err(|_| StoreError::Timeout)?
+                    } else {
+                        self.store.delete(&job.storage_key).await
+                    }
+                })
+                .await
+                .unwrap_or(Err(StoreError::Timeout));
+                let settled = if let Err(error) = result {
+                    self.retry_blob(&job, lease, &error).await.map(|()| 0)
+                } else {
+                    self.complete_blob(&job, lease).await
+                };
+                match settled {
+                    Ok(count) => *processed += count,
+                    Err(FileError::Database(error)) if lock_busy(&error) => {
+                        busy.insert(scope);
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+        scan.save(&self.pool, writing || !busy.is_empty()).await?;
+        Ok(writing)
+    }
+
+    async fn retry_blob(
+        &self,
+        job: &GcJob,
+        lease: OffsetDateTime,
+        error: &StoreError,
+    ) -> Result<()> {
+        tracing::warn!(%error, key = %job.storage_key, "retrying file payload GC");
+        let mut tx = self.gc_transaction().await?;
+        sqlx::query("UPDATE blob_gc_jobs SET lease_until = NULL, last_error = $5,
+            not_before = clock_timestamp() + make_interval(secs => LEAST(3600, 5 * (1 << LEAST(attempts, 10))))
+            WHERE (organization_id, workspace_id, storage_key, lease_until) = ($1,$2,$3,$4)")
+            .bind(job.organization_id).bind(job.workspace_id).bind(&job.storage_key).bind(lease)
+            .bind(error.to_string()).execute(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    pub(super) async fn reclaim_local_stage(&self, scope: WorkspaceScope, key: &str) {
+        let Some(writer) = self.local_writers.try_claim(key) else {
+            return;
+        };
+        let files = self.clone();
+        let key = key.to_owned();
+        // The committed job remains the fallback if this request disconnects or the filesystem fails.
+        let cleanup = tokio::spawn(async move {
+            let _writer = writer;
+            files.store.delete(&key).await?;
+            let mut tx = files.gc_transaction().await?;
+            sqlx::query(
+                "WITH removed AS (
+                DELETE FROM blob_gc_jobs WHERE (organization_id,workspace_id,storage_key)=($1,$2,$3)
+                RETURNING storage_key
+            ) UPDATE upload_intents SET local_stage_reserved=false FROM removed
+              WHERE (organization_id,workspace_id,stage_key)=($1,$2,removed.storage_key)
+              AND status='cancelled' AND local_stage_reserved",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(&key)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            Ok::<_, FileError>(())
+        });
+        if let Ok(Ok(Err(error))) =
+            tokio::time::timeout(std::time::Duration::from_millis(300), cleanup).await
+        {
+            tracing::debug!(%error, "local cancelled stage remains queued for GC");
+        }
+    }
+
+    async fn gc_transaction(&self) -> Result<sqlx::Transaction<'_, sqlx::Postgres>> {
+        let mut tx = self.begin().await?;
+        sqlx::query("SET LOCAL lock_timeout = '35ms'")
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
+    }
+
     async fn complete_blob(&self, job: &GcJob, lease: OffsetDateTime) -> Result<u64> {
         // Keep a durable second sweep for uncertain copies, even when the first delete found no object.
-        let rows = sqlx::query("WITH rescheduled AS (
+        let mut tx = self.gc_transaction().await?;
+        let count: i64 = sqlx::query_scalar("WITH rescheduled AS (
               UPDATE blob_gc_jobs SET not_before = GREATEST(recheck_at, clock_timestamp() + interval '1 hour'), lease_until = NULL, recheck_at = NULL, last_error = NULL
               WHERE (organization_id, workspace_id, storage_key, lease_until) = ($1,$2,$3,$4) AND recheck_at IS NOT NULL RETURNING 1
             ), removed AS (
               DELETE FROM blob_gc_jobs WHERE (organization_id, workspace_id, storage_key, lease_until) = ($1,$2,$3,$4)
-              AND recheck_at IS NULL RETURNING 1
-            ) SELECT 1 FROM rescheduled UNION ALL SELECT 1 FROM removed")
-            .bind(job.organization_id).bind(job.workspace_id).bind(&job.storage_key).bind(lease).fetch_all(&self.pool).await?;
-        Ok(rows.len() as u64)
+              AND recheck_at IS NULL RETURNING storage_key
+            ), released AS (
+              UPDATE upload_intents i SET local_stage_reserved = local_stage_reserved AND stage_key<>r.storage_key,
+                  local_copy_reserved = local_copy_reserved AND candidate_key IS DISTINCT FROM r.storage_key
+              FROM removed r WHERE (i.organization_id,i.workspace_id)=($1,$2)
+                AND ((i.stage_key=r.storage_key AND i.local_stage_reserved) OR (i.candidate_key=r.storage_key AND i.local_copy_reserved))
+            ) SELECT (SELECT count(*) FROM rescheduled) + (SELECT count(*) FROM removed)")
+            .bind(job.organization_id).bind(job.workspace_id).bind(&job.storage_key).bind(lease).fetch_one(&mut *tx).await?;
+        tx.commit().await?;
+        Ok(count.cast_unsigned())
     }
 
-    async fn expire_intents(&self, limit: i64) -> Result<u64> {
-        let scopes: Vec<(Uuid, Uuid)> = sqlx::query_as("SELECT organization_id, workspace_id FROM upload_intents
-            WHERE expires_at <= statement_timestamp() AND status IN ('pending', 'publishing')
-            GROUP BY organization_id, workspace_id ORDER BY min(expires_at), organization_id, workspace_id LIMIT $1")
-            .bind(limit).fetch_all(&self.pool).await?;
-        let mut remaining = limit;
-        for (organization_id, workspace_id) in scopes {
-            if remaining == 0 {
+    async fn retire_workspace_payloads(
+        &self,
+        limit: i64,
+        busy: &mut HashSet<(Uuid, Uuid)>,
+    ) -> Result<()> {
+        let mut tx = self.gc_transaction().await?;
+        let workspace: Option<(Uuid, Uuid)> = sqlx::query_as(
+            "SELECT organization_id,id FROM workspaces
+            WHERE status='deleted' AND files_retired_at IS NULL
+            ORDER BY deleted_at,organization_id,id LIMIT 1 FOR UPDATE SKIP LOCKED",
+        )
+        .fetch_optional(&mut *tx)
+        .await?;
+        let Some((organization_id, workspace_id)) = workspace else {
+            return Ok(());
+        };
+        let scope = WorkspaceScope {
+            organization_id,
+            workspace_id,
+        };
+        match queue_workspace_payloads(&mut tx, scope, limit).await {
+            Ok(done) => {
+                if done {
+                    sqlx::query("UPDATE workspaces SET files_retired_at=statement_timestamp() WHERE (organization_id,id)=($1,$2)")
+                        .bind(organization_id).bind(workspace_id).execute(&mut *tx).await?;
+                }
+                tx.commit().await?;
+            }
+            Err(FileError::Database(error)) if lock_busy(&error) => {
+                busy.insert((organization_id, workspace_id));
+            }
+            Err(error) => return Err(error),
+        }
+        Ok(())
+    }
+
+    async fn expire_intents(
+        &self,
+        mut remaining: u32,
+        deadline: Instant,
+        busy: &mut HashSet<(Uuid, Uuid)>,
+        processed: &mut u64,
+    ) -> Result<()> {
+        let mut scan = Scan::open(&self.pool, Queue::FileIntent).await?;
+        let mut visited = HashSet::new();
+        let mut visits = remaining.saturating_add(32);
+        'scan: while remaining > 0 && visits > 0 && Instant::now() < deadline {
+            let candidates = scan
+                .page::<ExpiryCandidate>(&self.pool, "", remaining.min(visits))
+                .await?;
+            if candidates.is_empty() {
                 break;
             }
-            let scope = WorkspaceScope {
-                organization_id,
-                workspace_id,
-            };
-            let mut tx = self.begin().await?;
-            if locked_workspace_deleted(&mut tx, scope).await?.is_none() {
-                continue;
+            for (
+                key,
+                ExpiryCandidate {
+                    organization_id,
+                    workspace_id,
+                },
+            ) in candidates
+            {
+                if remaining == 0 || Instant::now() >= deadline {
+                    break 'scan;
+                }
+                scan.advance(key);
+                visits -= 1;
+                let pair = (organization_id, workspace_id);
+                if busy.contains(&pair) || !visited.insert(pair) {
+                    continue;
+                }
+                let scope = WorkspaceScope {
+                    organization_id,
+                    workspace_id,
+                };
+                match self.expire_scope(scope, i64::from(remaining)).await {
+                    Ok(count) => {
+                        remaining -= u32::try_from(count).expect("bounded expiry batch");
+                        *processed += count.cast_unsigned();
+                    }
+                    Err(FileError::Database(error)) if lock_busy(&error) => {
+                        busy.insert(pair);
+                    }
+                    Err(error) => return Err(error),
+                }
             }
-            intents::usage(&mut tx, scope).await?;
-            let changes = super::StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
-            let now = intents::now(&mut tx).await?;
-            let expired: Vec<UploadRow> = sqlx::query_as("SELECT * FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
-                AND expires_at <= $3 AND status IN ('pending', 'publishing') ORDER BY intent_id LIMIT $4 FOR UPDATE")
-                .bind(organization_id).bind(workspace_id).bind(now).bind(remaining).fetch_all(&mut *tx).await?;
-            for intent in &expired {
-                intents::finish(&mut tx, scope, intent, Outcome::Expire, now).await?;
-            }
-            changes.commit(tx, &self.authority).await?;
-            remaining -= i64::try_from(expired.len()).unwrap_or(remaining);
         }
-        Ok((limit - remaining).cast_unsigned())
+        scan.save(&self.pool, !busy.is_empty()).await?;
+        Ok(())
+    }
+
+    async fn expire_scope(&self, scope: WorkspaceScope, limit: i64) -> Result<i64> {
+        let mut tx = self.gc_transaction().await?;
+        if locked_workspace_deleted(&mut tx, scope)
+            .await?
+            .is_none_or(|deleted| deleted)
+        {
+            return Ok(0);
+        }
+        intents::usage(&mut tx, scope).await?;
+        let changes = super::StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
+        let now = intents::now(&mut tx).await?;
+        let expired: Vec<UploadRow> = sqlx::query_as("SELECT * FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
+            AND expires_at <= $3 AND status IN ('pending', 'publishing') ORDER BY intent_id LIMIT $4 FOR UPDATE")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(now).bind(limit).fetch_all(&mut *tx).await?;
+        for intent in &expired {
+            intents::finish(&mut tx, scope, intent, Outcome::Expire, now).await?;
+        }
+        changes.commit(tx, &self.authority).await?;
+        Ok(i64::try_from(expired.len()).expect("bounded intent expiry"))
     }
 
     async fn lease_blob(&self, job: &GcJob) -> Result<Option<OffsetDateTime>> {
         let scope = job.scope();
-        let mut tx = self.begin().await?;
+        let mut tx = self.gc_transaction().await?;
         let Some(deleted_workspace) = locked_workspace_deleted(&mut tx, scope).await? else {
             return Ok(None);
         };
@@ -423,7 +669,7 @@ impl SpaceFiles {
         }
         let removed = sqlx::query("DELETE FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
             AND intent_id IN (SELECT intent_id FROM upload_intents WHERE (organization_id, workspace_id) = ($1,$2)
-                AND status NOT IN ('pending','publishing') AND GREATEST(created_at, expires_at, admitted_at) < $3
+                AND status NOT IN ('pending','publishing') AND NOT (local_stage_reserved OR local_copy_reserved) AND GREATEST(created_at, expires_at, admitted_at) < $3
                 ORDER BY intent_id LIMIT $4 FOR UPDATE)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(cutoff).bind(limit).execute(&mut *tx).await?.rows_affected();
         tx.commit().await?;

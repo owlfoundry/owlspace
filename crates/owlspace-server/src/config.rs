@@ -17,6 +17,8 @@ use thiserror::Error;
 
 use crate::{MigrationMode, SchedulerMode, ServerMode, files::store::ObjectStore};
 
+pub(crate) const AUDIT_RETENTION_DAYS: std::ops::RangeInclusive<u32> = 1..=36_500;
+
 const STORAGE_KEY: &str = "OWLSPACE_STORAGE_S3_ACCESS_KEY";
 const STORAGE_SECRET: &str = "OWLSPACE_STORAGE_S3_SECRET_KEY";
 
@@ -200,6 +202,10 @@ struct SettingsPatch {
     #[arg(long)]
     max_active_event_triggers: Option<u32>,
 
+    /// Audit event retention in days (kept indefinitely if omitted).
+    #[arg(long)]
+    audit_retention_days: Option<u32>,
+
     /// TCP address to bind.
     #[arg(long)]
     bind: Option<SocketAddr>,
@@ -251,6 +257,9 @@ impl SettingsPatch {
             })?,
             max_active_event_triggers: cli_or_env(self.max_active_event_triggers, || {
                 parse_env(env, "OWLSPACE_MAX_ACTIVE_EVENT_TRIGGERS", str::parse::<u32>)
+            })?,
+            audit_retention_days: cli_or_env(self.audit_retention_days, || {
+                parse_env(env, "OWLSPACE_AUDIT_RETENTION_DAYS", str::parse::<u32>)
             })?,
             bind: cli_or_env(self.bind, || {
                 parse_env(env, "OWLSPACE_BIND", SocketAddr::from_str)
@@ -471,6 +480,8 @@ pub struct ServerConfig {
     pub scheduler_max_wait: Option<Duration>,
     /// Optional active event-trigger cap per Workspace.
     pub max_active_event_triggers: Option<u32>,
+    /// Audit events are kept indefinitely when no retention is configured.
+    pub audit_retention_days: Option<u32>,
     /// TCP listener address.
     pub bind: SocketAddr,
     /// Startup migration behavior for Core and All modes.
@@ -517,6 +528,7 @@ impl Default for ServerConfig {
             maintenance_interval: Some(Duration::from_hours(6)),
             scheduler_max_wait: Some(Duration::from_secs(60)),
             max_active_event_triggers: None,
+            audit_retention_days: None,
             bind: SocketAddr::from((Ipv4Addr::LOCALHOST, 8080)),
             migration_mode: MigrationMode::Verify,
             auth_local_password_enabled: true,
@@ -626,6 +638,9 @@ pub enum ConfigError {
     /// The selected file is malformed or contains an unknown setting.
     #[error("invalid TOML configuration (check syntax and field names/types)")]
     InvalidToml,
+    /// Audit retention is outside the supported range.
+    #[error("audit_retention_days (OWLSPACE_AUDIT_RETENTION_DAYS) must be in 1..=36500")]
+    AuditRetentionDays,
     /// The pool size is outside the supported deployment range.
     #[error("db_max_connections (OWLSPACE_DB_MAX_CONNECTIONS) must be in 1..=32")]
     DatabasePoolSize,
@@ -742,6 +757,7 @@ impl ServerConfig {
             parse_env(&env, "OWLSPACE_GATEWAY_INTERNAL_BIND", SocketAddr::from_str)?
                 .or(file.gateway_internal_bind);
         config.validate_scheduler()?;
+        config.validate_audit_retention()?;
         config.public_origin = env_text(&env, "OWLSPACE_PUBLIC_ORIGIN")?
             .or(file.public_origin)
             .unwrap_or(config.public_origin);
@@ -845,6 +861,7 @@ impl ServerConfig {
         self.max_active_event_triggers = layer
             .max_active_event_triggers
             .or(self.max_active_event_triggers);
+        self.audit_retention_days = layer.audit_retention_days.or(self.audit_retention_days);
         self.bind = layer.bind.unwrap_or(self.bind);
         self.migration_mode = layer.migration_mode.unwrap_or(self.migration_mode);
         self.auth_local_password_enabled = layer
@@ -856,6 +873,16 @@ impl ServerConfig {
         self.auth_local_signup_enabled = layer
             .auth_local_signup_enabled
             .unwrap_or(self.auth_local_signup_enabled);
+    }
+
+    pub(crate) fn validate_audit_retention(&self) -> Result<(), ConfigError> {
+        if self
+            .audit_retention_days
+            .is_some_and(|days| !AUDIT_RETENTION_DAYS.contains(&days))
+        {
+            return Err(ConfigError::AuditRetentionDays);
+        }
+        Ok(())
     }
 
     pub(crate) fn validate_scheduler(&self) -> Result<(), ConfigError> {
@@ -1047,6 +1074,43 @@ mod tests {
                 Some("duration is too large")
             );
         }
+    }
+
+    #[test]
+    fn audit_retention_is_optional_positive_and_follows_config_precedence() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), "[server]\naudit_retention_days = 7").unwrap();
+        let path = file.path().to_str().unwrap();
+        let env = [("OWLSPACE_AUDIT_RETENTION_DAYS", "30")];
+        assert_eq!(load(&[], &[]).unwrap().audit_retention_days, None);
+        assert_eq!(
+            load(&["--config", path], &[]).unwrap().audit_retention_days,
+            Some(7)
+        );
+        assert_eq!(
+            load(&["--config", path], &env)
+                .unwrap()
+                .audit_retention_days,
+            Some(30)
+        );
+        assert_eq!(
+            load(&["--config", path, "--audit-retention-days", "1"], &env)
+                .unwrap()
+                .audit_retention_days,
+            Some(1)
+        );
+        for invalid in ["0", "36501", "4294967295"] {
+            assert!(matches!(
+                load(&["--audit-retention-days", invalid], &[]),
+                Err(ConfigError::AuditRetentionDays)
+            ));
+        }
+        assert_eq!(
+            load(&["--audit-retention-days", "36500"], &[])
+                .unwrap()
+                .audit_retention_days,
+            Some(36_500)
+        );
     }
 
     #[test]

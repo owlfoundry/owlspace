@@ -250,6 +250,8 @@ impl SpaceFiles {
                     issued,
                     1,
                 )?;
+                self.check_local_staging(&mut tx, scope, limits, upload.size_bytes)
+                    .await?;
                 intents::insert(
                     &mut tx,
                     scope,
@@ -260,6 +262,7 @@ impl SpaceFiles {
                         target: None,
                         owner_operation_id: Some(owner_operation),
                         expires_at: now + limits.chat_intent_ttl,
+                        local: self.store.is_local(),
                     },
                 )
                 .await?
@@ -592,16 +595,17 @@ impl SpaceFiles {
         };
         upload.validate()?;
         let changes = StorageChanges::capture(&mut tx, &self.authority, [target]).await?;
-        let reservation = Self::reserve_space(
-            &mut tx,
-            target,
-            actor,
-            limits,
-            &path,
-            request.expected_revision,
-            upload,
-        )
-        .await;
+        let reservation = self
+            .reserve_space(
+                &mut tx,
+                target,
+                actor,
+                limits,
+                &path,
+                request.expected_revision,
+                upload,
+            )
+            .await;
         let intent = match reservation {
             Ok(intent) => intent,
             Err(error) => return Err(self.rollback_file_error(tx, target, error).await),

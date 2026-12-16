@@ -563,6 +563,18 @@ impl Operation<'_, '_> {
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card).fetch_one(&mut **self.tx).await?)
     }
 
+    pub(super) async fn move_dependents(
+        &mut self,
+        card: Uuid,
+        to: super::Location,
+    ) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar(concat!("SELECT d.card_id FROM cards c JOIN card_dependencies d
+            ON (d.organization_id,d.workspace_id,d.prerequisite_id)=(c.organization_id,c.workspace_id,c.id)
+            WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND ", super::terminal_crossing!("$4", "$5")))
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card)
+            .bind(to.board.id).bind(to.column.id).fetch_all(&mut **self.tx).await?)
+    }
+
     pub(super) async fn adjacent_cards(&mut self, card: Uuid) -> Result<Vec<Uuid>> {
         Ok(sqlx::query_scalar("SELECT prerequisite_id FROM card_dependencies
             WHERE (organization_id,workspace_id,card_id)=($1,$2,$3) UNION SELECT card_id FROM card_dependencies

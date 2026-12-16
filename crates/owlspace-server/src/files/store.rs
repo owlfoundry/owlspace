@@ -1,7 +1,7 @@
 //! Payload I/O. Callers reserve a fresh key in PostgreSQL before copying bytes to it.
 
 use std::{
-    io,
+    io::{self, Read as _, Write as _},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -105,6 +105,10 @@ pub struct VerifiedBlob {
 }
 
 impl ObjectStore {
+    pub(super) const fn is_local(&self) -> bool {
+        matches!(self, Self::Local(_))
+    }
+
     /// Configure an S3-compatible path-style endpoint and its pre-existing private bucket.
     pub fn s3(
         endpoint: Url,
@@ -168,6 +172,18 @@ impl ObjectStore {
         size: i64,
         digest: &str,
     ) -> Result<VerifiedBlob, StoreError> {
+        self.seal_copy_guarded(stage, candidate, size, digest, None)
+            .await
+    }
+
+    pub(super) async fn seal_copy_guarded(
+        &self,
+        stage: &str,
+        candidate: &str,
+        size: i64,
+        digest: &str,
+        writers: Option<CopyWriters>,
+    ) -> Result<VerifiedBlob, StoreError> {
         validate_key(stage)?;
         validate_key(candidate)?;
         let expected = checksum(digest)?;
@@ -176,12 +192,16 @@ impl ObjectStore {
         }
         match self {
             Self::Local(root) => {
-                tokio::time::timeout(
-                    COPY_TIMEOUT,
-                    local_copy(root, stage, candidate, size, digest),
-                )
-                .await
-                .map_err(|_| StoreError::Timeout)??;
+                let (root, stage, candidate, digest) = (
+                    root.clone(),
+                    stage.to_owned(),
+                    candidate.to_owned(),
+                    digest.to_owned(),
+                );
+                wait_local_copy(COPY_TIMEOUT, writers, move || {
+                    local_copy(&root, &stage, &candidate, size, &digest)
+                })
+                .await?;
             }
             Self::S3(s3) => {
                 tokio::time::timeout(COPY_TIMEOUT, s3.copy(stage, candidate, size, &expected))
@@ -345,6 +365,39 @@ fn local_stage_dir(root: &Path, key: &str) -> PathBuf {
     root.join(format!(".{key}.upload"))
 }
 
+#[derive(Clone, Default)]
+pub(super) struct LocalWriters(std::sync::Arc<std::sync::Mutex<std::collections::HashSet<String>>>);
+
+pub(super) struct LocalWriter {
+    writers: LocalWriters,
+    key: String,
+}
+
+pub(super) type CopyWriters = (Option<LocalWriter>, LocalWriter);
+
+impl LocalWriters {
+    pub(super) fn try_claim(&self, key: &str) -> Option<LocalWriter> {
+        self.0
+            .lock()
+            .expect("local payload writers")
+            .insert(key.to_owned())
+            .then(|| LocalWriter {
+                writers: self.clone(),
+                key: key.to_owned(),
+            })
+    }
+}
+
+impl Drop for LocalWriter {
+    fn drop(&mut self) {
+        self.writers
+            .0
+            .lock()
+            .expect("local payload writers")
+            .remove(&self.key);
+    }
+}
+
 /// Unique temp files share a staging-key directory so GC can recover after a process dies.
 pub(super) struct LocalStage(PathBuf);
 
@@ -360,7 +413,7 @@ impl LocalStage {
 
     pub(super) async fn install(self, root: &Path, key: &str) -> Result<(), StoreError> {
         validate_key(key)?;
-        fs::hard_link(&self.0, root.join(key)).await?;
+        std::fs::hard_link(&self.0, root.join(key))?;
         sync_dir(root).await
     }
 }
@@ -511,27 +564,39 @@ fn checksum(digest: &str) -> Result<String, StoreError> {
     Ok(STANDARD.encode(bytes))
 }
 
-async fn local_copy(
-    root: &std::path::Path,
+async fn wait_local_copy(
+    timeout: Duration,
+    writers: Option<CopyWriters>,
+    copy: impl FnOnce() -> Result<(), StoreError> + Send + 'static,
+) -> Result<(), StoreError> {
+    // The caller can stop waiting, but GC must stay fenced until the disk worker exits.
+    let worker = tokio::task::spawn_blocking(move || {
+        let _writers = writers;
+        copy()
+    });
+    tokio::time::timeout(timeout, worker)
+        .await
+        .map_err(|_| StoreError::Timeout)?
+        .map_err(|_| StoreError::Timeout)?
+}
+
+fn local_copy(
+    root: &Path,
     stage: &str,
     candidate: &str,
     size: i64,
     expected: &str,
 ) -> Result<(), StoreError> {
-    let mut source = fs::File::open(root.join(stage)).await?;
+    let mut source = std::fs::File::open(root.join(stage))?;
     // Use the reserved candidate key for the temporary path too; GC can clean it after a crash.
     let temp = root.join(format!(".{candidate}.copy"));
-    let mut output = fs::OpenOptions::new()
-        .create_new(true)
-        .write(true)
-        .open(&temp)
-        .await?;
-    let result = async {
+    let mut output = std::fs::File::create_new(&temp)?;
+    let result = (|| {
         let mut count = 0_i64;
         let mut hash = Sha256::new();
         let mut buffer = vec![0; 64 * 1024];
         loop {
-            let read = source.read(&mut buffer).await?;
+            let read = source.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
@@ -540,19 +605,20 @@ async fn local_copy(
                 return Err(StoreError::Verification);
             }
             hash.update(&buffer[..read]);
-            output.write_all(&buffer[..read]).await?;
+            output.write_all(&buffer[..read])?;
         }
         if count != size || hex::encode(hash.finalize()) != expected {
             return Err(StoreError::Verification);
         }
-        output.sync_all().await?;
-        fs::hard_link(&temp, root.join(candidate)).await?;
+        output.sync_all()?;
+        std::fs::hard_link(&temp, root.join(candidate))?;
         // File contents and the final directory entry must survive before SQL publication.
-        sync_dir(root).await
-    }
-    .await;
+        #[cfg(unix)]
+        std::fs::File::open(root)?.sync_all()?;
+        Ok(())
+    })();
     drop(output);
-    let _ = fs::remove_file(temp).await;
+    let _ = std::fs::remove_file(temp);
     result
 }
 
@@ -560,4 +626,60 @@ pub(crate) fn isolated_host(storage: &str, app: &str) -> bool {
     !storage
         .trim_end_matches('.')
         .eq_ignore_ascii_case(app.trim_end_matches('.'))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn local_copy_timeout_keeps_writers_until_disk_completion() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().to_owned();
+        let stage = format!("stage-{}", Uuid::new_v4());
+        let candidate = Uuid::new_v4().to_string();
+        std::fs::write(path.join(&stage), b"payload").unwrap();
+        let writers = LocalWriters::default();
+        let keys = (
+            Some(writers.try_claim(&stage).unwrap()),
+            writers.try_claim(&candidate).unwrap(),
+        );
+        let (release, delayed) = tokio::sync::oneshot::channel();
+        let copy_stage = stage.clone();
+        let copy_candidate = candidate.clone();
+        let result = wait_local_copy(Duration::ZERO, Some(keys), move || {
+            delayed.blocking_recv().unwrap();
+            local_copy(
+                &path,
+                &copy_stage,
+                &copy_candidate,
+                7,
+                &hex::encode(Sha256::digest(b"payload")),
+            )
+        })
+        .await;
+        assert!(matches!(result, Err(StoreError::Timeout)));
+        assert!(writers.try_claim(&stage).is_none());
+        assert!(writers.try_claim(&candidate).is_none());
+        assert!(!root.path().join(&candidate).exists());
+
+        release.send(()).unwrap();
+        let _collector = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                if let Some(guard) = writers.try_claim(&candidate) {
+                    break guard;
+                }
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("the disk worker released the candidate guard");
+        assert_eq!(
+            std::fs::read(root.path().join(&candidate)).unwrap(),
+            b"payload"
+        );
+        let store = ObjectStore::Local(root.path().to_owned());
+        store.delete(&candidate).await.unwrap();
+        assert!(!root.path().join(&candidate).exists());
+    }
 }

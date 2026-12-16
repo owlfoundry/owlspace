@@ -119,6 +119,8 @@ CREATE TABLE upload_intents (
     declared_size_bytes bigint NOT NULL CHECK (declared_size_bytes >= 0),
     declared_sha256 text NOT NULL CHECK (declared_sha256 ~ '^[0-9a-f]{64}$'),
     stage_key text NOT NULL UNIQUE,
+    local_stage_reserved boolean NOT NULL DEFAULT false,
+    local_copy_reserved boolean NOT NULL DEFAULT false,
     candidate_key text UNIQUE,
     status text NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'publishing', 'completed', 'cancelled', 'expired', 'failed')),
     claim_generation bigint NOT NULL DEFAULT 0 CHECK (claim_generation >= 0),
@@ -132,7 +134,10 @@ CREATE TABLE upload_intents (
     CHECK ((pool = 'space_files' AND canonical_path IS NOT NULL AND expected_revision IS NOT NULL AND owner_operation_id IS NULL)
         OR (pool = 'chat_files' AND canonical_path IS NULL AND expected_revision IS NULL AND owner_operation_id IS NOT NULL))
 );
-CREATE INDEX upload_intents_expiry ON upload_intents (expires_at, intent_id)
+CREATE INDEX upload_intents_local_staging ON upload_intents (organization_id)
+    INCLUDE (declared_size_bytes, local_stage_reserved, local_copy_reserved)
+    WHERE local_stage_reserved OR local_copy_reserved;
+CREATE INDEX upload_intents_expiry ON upload_intents (expires_at, organization_id, workspace_id, intent_id)
     WHERE status IN ('pending', 'publishing');
 CREATE INDEX upload_intents_workspace ON upload_intents (organization_id, workspace_id, pool, created_at);
 CREATE INDEX upload_intents_chat_account_window_idx
@@ -146,6 +151,7 @@ CREATE UNIQUE INDEX upload_intents_operation ON upload_intents
 
 CREATE TABLE blob_gc_jobs (
     storage_key text PRIMARY KEY,
+    id uuid NOT NULL DEFAULT gen_random_uuid(),
     organization_id uuid NOT NULL,
     workspace_id uuid NOT NULL,
     not_before timestamptz NOT NULL,
@@ -156,7 +162,8 @@ CREATE TABLE blob_gc_jobs (
     created_at timestamptz NOT NULL DEFAULT clock_timestamp(),
     FOREIGN KEY (organization_id, workspace_id) REFERENCES workspaces (organization_id, id) ON DELETE CASCADE
 );
-CREATE INDEX blob_gc_jobs_due ON blob_gc_jobs ((GREATEST(not_before, lease_until)), storage_key);
+CREATE INDEX blob_gc_jobs_scope ON blob_gc_jobs (organization_id, workspace_id);
+CREATE INDEX blob_gc_jobs_due ON blob_gc_jobs ((GREATEST(not_before, lease_until)), organization_id, workspace_id, id);
 
 CREATE TABLE attachments (
     organization_id uuid NOT NULL,
@@ -451,7 +458,8 @@ CREATE TABLE deliveries (
     FOREIGN KEY (organization_id, workspace_id, channel_id) REFERENCES channels,
     FOREIGN KEY (organization_id, workspace_id, project_id) REFERENCES workspace_projects,
     FOREIGN KEY (organization_id, workspace_id, card_id, work_claim_id) REFERENCES work_claims,
-    FOREIGN KEY (organization_id, workspace_id, parked_blocker_delivery_id) REFERENCES deliveries,
+    -- Live blocker and retry references are protected by the Workspace fence.
+    -- Terminal history keeps original identifiers after the referenced rows expire.
     CHECK (
         (actor_kind = 'member' AND num_nonnulls(actor_account_id, actor_principal_id) = 1)
         OR (actor_kind = 'agent' AND actor_account_id IS NULL AND actor_principal_id IS NOT NULL)
@@ -470,8 +478,6 @@ CREATE TABLE deliveries (
     )),
     CONSTRAINT deliveries_check11 CHECK (state NOT IN ('succeeded', 'failed', 'superseded') OR
         num_nonnulls(retry_at, claim_by, attempt_lease_until, lease_until) = 0),
-    FOREIGN KEY (organization_id, workspace_id, retry_of_delivery_id)
-        REFERENCES deliveries (organization_id, workspace_id, id),
     CONSTRAINT deliveries_replay_pair_check CHECK ((replay_from_seq IS NULL) = (replay_to_seq IS NULL)),
     CONSTRAINT deliveries_replay_range_check CHECK (replay_from_seq IS NULL OR (
         channel_id IS NOT NULL AND retry_of_delivery_id IS NOT NULL AND replay_from_seq >= 0 AND replay_from_seq <= replay_to_seq
@@ -497,6 +503,11 @@ CREATE TABLE deliveries (
                 replay_from_seq, replay_to_seq) = 0)
     )
 );
+CREATE INDEX deliveries_terminal_age ON deliveries (updated_at, id)
+    WHERE purpose IN ('work','attention') AND state IN ('succeeded','failed','superseded');
+CREATE INDEX deliveries_terminal_anchor ON deliveries
+    (organization_id, workspace_id, (COALESCE(card_id,channel_id)), target_agent_id, reserved_at DESC, id DESC)
+    WHERE purpose IN ('work','attention') AND state IN ('succeeded','failed','superseded');
 CREATE UNIQUE INDEX deliveries_terminal_op_idx ON deliveries
     (organization_id, workspace_id, target_agent_id, terminal_operation_id)
     WHERE terminal_operation_id IS NOT NULL;
@@ -749,6 +760,7 @@ CREATE TABLE maintenance_pass (
     archive_workspace_id uuid,
     archive_card_id uuid,
     archive_revisit boolean NOT NULL DEFAULT false,
+    audit_cursor jsonb NOT NULL DEFAULT '{"after":null,"revisit":false}',
     automation_cursor jsonb NOT NULL DEFAULT '{"after":null,"revisit":false}',
     CHECK ((lease_token IS NULL) = (lease_until IS NULL)),
     CHECK ((replay_organization_id IS NULL) = (replay_workspace_id IS NULL))
@@ -758,7 +770,7 @@ INSERT INTO maintenance_pass DEFAULT VALUES;
 
 -- A non-authoritative fairness hint. A deleted or rescheduled cursor item remains a valid key.
 CREATE TABLE due_scan_cursors (
-    queue text PRIMARY KEY CHECK (queue IN ('dispatch', 'status', 'schedule', 'trigger')),
+    queue text PRIMARY KEY CHECK (queue IN ('dispatch', 'status', 'schedule', 'trigger', 'file-intent', 'file-blob')),
     generation bigint NOT NULL DEFAULT 0,
     due_at timestamptz,
     organization_id uuid,
@@ -769,4 +781,9 @@ CREATE TABLE due_scan_cursors (
     CHECK (due_at <= pass_cutoff)
 );
 
-INSERT INTO due_scan_cursors (queue) VALUES ('dispatch'), ('status'), ('schedule'), ('trigger');
+INSERT INTO due_scan_cursors (queue) VALUES ('dispatch'), ('status'), ('schedule'), ('trigger'), ('file-intent'), ('file-blob');
+
+CREATE INDEX workspaces_deleted_cleanup ON workspaces (deleted_at, organization_id, id)
+    WHERE status='deleted' AND cleanup_completed_at IS NULL;
+CREATE INDEX workspaces_deleted_file_retirement ON workspaces (deleted_at, organization_id, id)
+    WHERE status='deleted' AND files_retired_at IS NULL;

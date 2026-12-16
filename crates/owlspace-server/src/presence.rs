@@ -32,7 +32,7 @@ macro_rules! visible_sql {
 }
 pub(crate) use visible_sql;
 
-#[derive(Clone, Copy, sqlx::FromRow)]
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, sqlx::FromRow)]
 pub(crate) struct Key {
     pub organization_id: Uuid,
     pub workspace_id: Uuid,
@@ -87,35 +87,39 @@ pub(crate) async fn workspace_keys(
 }
 
 #[derive(Default)]
-pub(crate) struct Before(Vec<(Key, bool)>);
+pub(crate) struct Before {
+    keys: Vec<Key>,
+    online: BTreeSet<Key>,
+}
 
 impl Before {
     pub(crate) async fn capture(db: &mut PgConnection, keys: Vec<Key>) -> sqlx::Result<Self> {
-        let mut values = Vec::with_capacity(keys.len());
-        for key in keys {
-            values.push((key, visible(db, key).await?));
-        }
-        Ok(Self(values))
+        let online = visible(db, &keys).await?;
+        Ok(Self { keys, online })
     }
 
     pub(crate) async fn changes(self, db: &mut PgConnection) -> sqlx::Result<Changes> {
-        let mut changes = Changes::default();
-        for (key, old) in self.0 {
-            if old != visible(db, key).await? {
-                changes.0.insert((key.workspace_id, key.organization_id));
-            }
-        }
-        Ok(changes)
+        let online = visible(db, &self.keys).await?;
+        Ok(Changes(
+            self.online
+                .symmetric_difference(&online)
+                .map(|key| (key.workspace_id, key.organization_id))
+                .collect(),
+        ))
     }
 }
 
-async fn visible(db: &mut PgConnection, key: Key) -> sqlx::Result<bool> {
-    sqlx::query_scalar(concat!("SELECT ", visible_sql!("$1", "$2", "$3")))
-        .bind(key.organization_id)
-        .bind(key.workspace_id)
-        .bind(key.account)
-        .fetch_one(db)
-        .await
+async fn visible(db: &mut PgConnection, keys: &[Key]) -> sqlx::Result<BTreeSet<Key>> {
+    if keys.is_empty() {
+        return Ok(BTreeSet::new());
+    }
+    let orgs: Vec<_> = keys.iter().map(|key| key.organization_id).collect();
+    let workspaces: Vec<_> = keys.iter().map(|key| key.workspace_id).collect();
+    let accounts: Vec<_> = keys.iter().map(|key| key.account).collect();
+    Ok(sqlx::query_as(concat!(
+        "SELECT k.* FROM unnest($1::uuid[],$2::uuid[],$3::uuid[]) AS k(organization_id,workspace_id,account_id) WHERE ",
+        visible_sql!("k.organization_id", "k.workspace_id", "k.account_id")
+    )).bind(orgs).bind(workspaces).bind(accounts).fetch_all(db).await?.into_iter().collect())
 }
 
 /// A Workspace presence invalidation accumulated by an authority mutation.

@@ -292,6 +292,7 @@ pub struct SpaceFiles {
     pool: PgPool,
     authority: Authority,
     store: ObjectStore,
+    local_writers: store::LocalWriters,
     references: Arc<dyn FileReferences>,
 }
 
@@ -436,6 +437,7 @@ impl SpaceFiles {
             pool,
             authority,
             store,
+            local_writers: store::LocalWriters::default(),
             references: Arc::new(crate::kanban::attachments::References),
         }
     }
@@ -675,16 +677,17 @@ impl SpaceFiles {
         upload.validate()?;
         let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
         let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
-        let reservation = Self::reserve_space(
-            &mut tx,
-            scope,
-            actor,
-            limits,
-            path,
-            expected_revision,
-            upload,
-        )
-        .await;
+        let reservation = self
+            .reserve_space(
+                &mut tx,
+                scope,
+                actor,
+                limits,
+                path,
+                expected_revision,
+                upload,
+            )
+            .await;
         let intent = match reservation {
             Ok(intent) => intent,
             Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
@@ -695,7 +698,12 @@ impl SpaceFiles {
         self.upload_target(intent, now)
     }
 
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "Scoped storage reservation and checked upload input"
+    )]
     async fn reserve_space(
+        &self,
         db: &mut PgConnection,
         scope: WorkspaceScope,
         actor: FileActor,
@@ -721,6 +729,8 @@ impl SpaceFiles {
             .map_or(0, |value| value.revision);
         revision(expected_revision, current)?;
         check_space_quota(db, scope, limits, usage, upload.size_bytes, true).await?;
+        self.check_local_staging(db, scope, limits, upload.size_bytes)
+            .await?;
         let expires_at = intents::now(db).await? + Duration::minutes(15);
         intents::insert(
             db,
@@ -732,6 +742,7 @@ impl SpaceFiles {
                 target: Some((path, expected_revision)),
                 owner_operation_id: None,
                 expires_at,
+                local: self.store.is_local(),
             },
         )
         .await
@@ -778,6 +789,20 @@ impl SpaceFiles {
         let ObjectStore::Local(root) = &self.store else {
             return Err(FileError::NotFound);
         };
+        let (intent, now) = self
+            .local_upload_admission(caller, scope, id, owner)
+            .await?;
+        intent.check_live(now, "pending")?;
+        let writer = self
+            .local_writers
+            .try_claim(&intent.stage_key)
+            .ok_or(FileError::IntentUnavailable)?;
+        if tokio::fs::try_exists(root.join(&intent.stage_key))
+            .await
+            .map_err(StoreError::Io)?
+        {
+            return Err(FileError::IntentUnavailable);
+        }
         let check_started = tokio::time::Instant::now();
         let (intent, now) = self
             .local_upload_admission(caller, scope, id, owner)
@@ -816,6 +841,8 @@ impl SpaceFiles {
                 error => error.into(),
             })?;
 
+        drop(writer);
+
         // If cancellation, expiry or Workspace deletion won, that transition owns stage GC.
         // A publisher may already have claimed or consumed our exact, immutable staging object.
         let (live, now) = self
@@ -826,6 +853,47 @@ impl SpaceFiles {
             "publishing" => live.check_live(now, "publishing"),
             _ => live.check_live(now, "pending"),
         }
+    }
+
+    /// Logical quotas already serialize reservation creation on the Organization row.
+    async fn check_local_staging(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        limits: FileLimits,
+        size: i64,
+    ) -> Result<()> {
+        const FLOOR: i64 = 1024 * 1024 * 1024;
+        if !self.store.is_local() {
+            return Ok(());
+        }
+        let org_limit = if let Some(bytes) = limits.space_files_organization_bytes {
+            bytes
+        } else {
+            let workspaces: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM workspaces WHERE organization_id=$1 AND status<>'deleted'",
+            )
+            .bind(scope.organization_id)
+            .fetch_one(&mut *db)
+            .await?;
+            limits
+                .space_files_workspace_bytes
+                .unwrap_or(10 * FLOOR)
+                .saturating_mul(workspaces)
+        };
+        let cap = org_limit
+            .saturating_add(limits.chat_files_pool_bytes)
+            .saturating_mul(2)
+            .max(FLOOR);
+        let reserved = sqlx::query_scalar(
+            "SELECT COALESCE(sum(declared_size_bytes::numeric *
+            (local_stage_reserved::int + local_copy_reserved::int)),0)::bigint FROM upload_intents
+            WHERE organization_id=$1 AND (local_stage_reserved OR local_copy_reserved)",
+        )
+        .bind(scope.organization_id)
+        .fetch_one(db)
+        .await?;
+        quota("local_staging_bytes", cap, reserved, size.saturating_mul(2))
     }
 
     async fn local_upload_admission(
@@ -875,7 +943,11 @@ impl SpaceFiles {
             let now = intents::now(&mut tx).await?;
             intents::finish(&mut tx, scope, &intent, Outcome::Cancel, now).await?;
         }
+        let cleanup = intent.active() || intent.status == "cancelled";
         changes.commit(tx, &self.authority).await?;
+        if cleanup && self.store.is_local() {
+            self.reclaim_local_stage(scope, &intent.stage_key).await;
+        }
         Ok(())
     }
 
@@ -939,7 +1011,33 @@ impl SpaceFiles {
         claim: &UploadRow,
         source: &str,
     ) -> Result<VerifiedBlob> {
+        let candidate = claim
+            .candidate_key
+            .as_deref()
+            .ok_or(FileError::IntentUnavailable)?;
+        let local_keys = if self.store.is_local() {
+            // Uploaded stages can still be retired. A published attachment is immutable
+            // and may be read by several independent promotions at once.
+            let stage = if source == claim.stage_key {
+                Some(
+                    self.local_writers
+                        .try_claim(source)
+                        .ok_or(FileError::IntentUnavailable)?,
+                )
+            } else {
+                None
+            };
+            Some((
+                stage,
+                self.local_writers
+                    .try_claim(candidate)
+                    .ok_or(FileError::IntentUnavailable)?,
+            ))
+        } else {
+            None
+        };
         // A later item in a Chat batch may have been cancelled while an earlier copy ran.
+        // For local copies, hold both keys across the fresh check and the copy itself.
         let live: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM upload_intents
             WHERE (organization_id, workspace_id, intent_id, claim_generation) = ($1,$2,$3,$4)
@@ -954,17 +1052,14 @@ impl SpaceFiles {
         if !live {
             return Err(FileError::IntentUnavailable);
         }
-        let candidate = claim
-            .candidate_key
-            .as_deref()
-            .ok_or(FileError::IntentUnavailable)?;
         Ok(self
             .store
-            .seal_copy(
+            .seal_copy_guarded(
                 source,
                 candidate,
                 claim.declared_size_bytes,
                 &claim.declared_sha256,
+                local_keys,
             )
             .await?)
     }
@@ -1362,6 +1457,7 @@ async fn check_space_quota(
 pub(crate) fn quota_scope(metric: &str) -> &'static str {
     match metric {
         "space_files_organization_bytes"
+        | "local_staging_bytes"
         | "chat_files_reserved_bytes"
         | "chat_files_pool_bytes"
         | "chat_pending_per_actor"

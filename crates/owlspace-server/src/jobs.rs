@@ -6,6 +6,7 @@ mod pass;
 mod routes;
 pub(crate) mod scan;
 mod wake;
+mod workspace_cleanup;
 
 use std::{future::Future, pin::Pin, sync::Arc, time::Duration as WallDuration};
 

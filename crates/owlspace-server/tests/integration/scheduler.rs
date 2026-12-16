@@ -1279,3 +1279,270 @@ async fn failed_due_tick_returns_the_concurrent_file_gc_wake_header() {
     .unwrap();
     assert_eq!(wake, gc_due, "keep the wake committed by file retirement");
 }
+
+#[tokio::test]
+async fn maintenance_prunes_terminal_oauth_and_pat_but_keeps_recent_and_live_authority() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (account, org, workspace) = seed_cleanup_organization(&pool).await;
+    sqlx::query("INSERT INTO oauth_clients (client_id,registration_method,token_endpoint_auth_method,client_name,redirect_uris,created_at)
+        SELECT name,'dcr','none',name,ARRAY[]::text[],now()-interval '31 days'
+        FROM unnest(ARRAY['expired','revoked','recent','active','unused']) name")
+        .execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO oauth_grants (id,organization_id,account_id,client_id,resource,expires_at,revoked_at)
+        SELECT gen_random_uuid(),$1,$2,client,'resource',now()+days*interval '24 hours',now()+revoked*interval '24 hours'
+        FROM (VALUES ('expired',-31,NULL::int),('revoked',30,-31),('recent',-29,NULL),('active',2,NULL)) t(client,days,revoked)")
+        .bind(org).bind(account).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO oauth_grant_workspaces (organization_id,grant_id,workspace_id,scope)
+        SELECT organization_id,id,$1,'read' FROM oauth_grants",
+    )
+    .bind(workspace)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO oauth_auth_codes(id,organization_id,grant_id,verifier,redirect_uri,code_challenge_s256,expires_at)
+        SELECT gen_random_uuid(),organization_id,id,decode(repeat('ab',32),'hex'),'https://example.test',decode(repeat('ab',32),'hex'),now()+interval '5 minutes'
+        FROM oauth_grants WHERE client_id='active'").execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO personal_access_tokens (id,account_id,organization_id,verifier,label,surface,expires_at,revoked_at)
+        SELECT gen_random_uuid(),$2,$1,decode(repeat('ab',32),'hex'),label,'all',now()+days*interval '24 hours',now()+revoked*interval '24 hours'
+        FROM (VALUES ('expired',-31,NULL::int),('revoked',30,-31),('recent',-29,NULL),('permanent',NULL,NULL)) t(label,days,revoked)")
+        .bind(org).bind(account).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO personal_access_token_workspaces (organization_id,token_id,workspace_id,scope)
+        SELECT organization_id,id,$1,'read' FROM personal_access_tokens",
+    )
+    .bind(workspace)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let runner = ServerBuilder::single_organization(config(url))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    for _ in 0..3 {
+        ready_maintenance_retry(&pool).await;
+        runner.run_maintenance(Some(1)).await.unwrap();
+    }
+    for query in [
+        "SELECT client_id FROM oauth_clients ORDER BY client_id",
+        "SELECT client_id FROM oauth_grants ORDER BY client_id",
+    ] {
+        assert_eq!(
+            sqlx::query_scalar::<_, String>(query)
+                .fetch_all(&pool)
+                .await
+                .unwrap(),
+            ["active", "recent"]
+        );
+    }
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT label FROM personal_access_tokens ORDER BY label")
+            .fetch_all(&pool)
+            .await
+            .unwrap(),
+        ["permanent", "recent"]
+    );
+    let retained: (i64,i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM oauth_grant_workspaces),
+        (SELECT count(*) FROM personal_access_token_workspaces),(SELECT count(*) FROM oauth_auth_codes)")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(retained, (2, 2, 1));
+}
+
+#[tokio::test]
+async fn maintenance_audit_defaults_to_indefinite_and_honors_deployment_and_org_policy() {
+    use owlspace_server::authority::AuthorityLimits;
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (account, org, _) = seed_cleanup_organization(&pool).await;
+    sqlx::query("INSERT INTO audit_events(id,organization_id,actor_account_id,operation,target_id,occurred_at)
+        SELECT gen_random_uuid(),$1,$2,label,$2,now()-days*interval '24 hours' FROM (VALUES ('old',40),('medium',5),('fresh',0)) t(label,days)")
+        .bind(org).bind(account).execute(&pool).await.unwrap();
+    let runner = ServerBuilder::single_organization(config(url.clone()))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    runner.run_maintenance(Some(20)).await.unwrap();
+    let remaining = || {
+        sqlx::query_scalar::<_,String>("SELECT operation FROM audit_events WHERE operation IN ('old','medium','fresh') ORDER BY operation").fetch_all(&pool)
+    };
+    assert_eq!(remaining().await.unwrap(), ["fresh", "medium", "old"]);
+    let deployment = ServerConfig {
+        audit_retention_days: Some(30),
+        ..config(url.clone())
+    };
+    let runner = ServerBuilder::single_organization(deployment.clone())
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    next_maintenance_window(&pool).await;
+    runner.run_maintenance(Some(20)).await.unwrap();
+    assert_eq!(remaining().await.unwrap(), ["fresh", "medium"]);
+    let runner = ServerBuilder::single_organization(deployment)
+        .with_quota_policy(AuthorityLimits {
+            audit_retention_days: Some(1),
+            ..AuthorityLimits::default()
+        })
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    next_maintenance_window(&pool).await;
+    runner.run_maintenance(Some(20)).await.unwrap();
+    assert_eq!(remaining().await.unwrap(), ["fresh"]);
+}
+
+#[tokio::test]
+async fn maintenance_audit_retries_busy_organizations_and_locked_rows() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (account, org, _) = seed_cleanup_organization(&pool).await;
+    sqlx::query("INSERT INTO audit_events(id,organization_id,actor_account_id,operation,target_id,occurred_at)
+        SELECT gen_random_uuid(),$1,$2,'retention-test',$2,now()-n*interval '1 day' FROM generate_series(3,5) n")
+        .bind(org).bind(account).execute(&pool).await.unwrap();
+    let runner = ServerBuilder::single_organization(ServerConfig {
+        audit_retention_days: Some(1),
+        ..config(url)
+    })
+    .build_server()
+    .await
+    .unwrap()
+    .jobs
+    .unwrap();
+    let count = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM audit_events WHERE operation='retention-test'",
+        )
+        .fetch_one(&pool)
+    };
+    let mut busy = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR UPDATE")
+        .bind(org)
+        .execute(&mut *busy)
+        .await
+        .unwrap();
+    let sweep = runner.run_maintenance(Some(2)).await.unwrap();
+    assert!(sweep.next_wake_at.is_some());
+    assert_eq!(count().await.unwrap(), 3);
+    busy.rollback().await.unwrap();
+
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM audit_events WHERE operation='retention-test' ORDER BY occurred_at LIMIT 1 FOR UPDATE")
+        .execute(&mut *held).await.unwrap();
+    ready_maintenance_retry(&pool).await;
+    let sweep = runner.run_due_jobs(Some(2)).await.unwrap();
+    assert!(sweep.next_wake_at.is_some());
+    assert!(count().await.unwrap() < 3, "an unlocked row made progress");
+    assert!(
+        count().await.unwrap() > 0,
+        "the locked row still needs a retry"
+    );
+    held.rollback().await.unwrap();
+    ready_maintenance_retry(&pool).await;
+    runner.run_due_jobs(Some(2)).await.unwrap();
+    assert_eq!(count().await.unwrap(), 0);
+}
+
+#[tokio::test]
+async fn maintenance_keeps_workspace_tombstone_and_drains_aged_business_rows_in_batches() {
+    use owlspace_server::authority::{DefaultAccess, HumanCaller, WorkspaceLifecycle};
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (account, org, home) = seed_cleanup_organization(&pool).await;
+    let runner = ServerBuilder::single_organization(config(url))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    let authority = &owlspace_server::authority::Authority::new(
+        owlspace_types::TenancyMode::SingleOrganization,
+    );
+    let caller = HumanCaller {
+        account_id: account,
+    };
+    let mut tx = pool.begin().await.unwrap();
+    let deleted = authority
+        .create_workspace(
+            &mut tx,
+            caller,
+            org,
+            "Billing tombstone",
+            DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let setup = "INSERT INTO memory_files (organization_id,workspace_id,id,scope,path,content,byte_len,updated_by_account_id)
+        SELECT $1,$2,gen_random_uuid(),'workspace', name,'body',4,$3 FROM unnest(ARRAY['a.md','b.md','c.md']) name";
+    for workspace in [home, deleted.workspace_id] {
+        sqlx::query(setup)
+            .bind(org)
+            .bind(workspace)
+            .bind(account)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    let mut tx = pool.begin().await.unwrap();
+    authority
+        .set_workspace_lifecycle(&mut tx, caller, deleted, WorkspaceLifecycle::Delete)
+        .await
+        .unwrap()
+        .commit(tx, authority)
+        .await
+        .unwrap();
+    let memory = || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM memory_files WHERE (organization_id,workspace_id)=($1,$2)",
+        )
+        .bind(org)
+        .bind(deleted.workspace_id)
+        .fetch_one(&pool)
+    };
+    runner.run_maintenance(Some(1)).await.unwrap();
+    assert_eq!(memory().await.unwrap(), 3);
+    sqlx::query("UPDATE workspaces SET deleted_at=now()-interval '25 hours' WHERE id=$1")
+        .bind(deleted.workspace_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before) VALUES ('later',$1,$2,now()+interval '1 day')")
+        .bind(org).bind(deleted.workspace_id).execute(&pool).await.unwrap();
+    next_maintenance_window(&pool).await;
+    runner.run_maintenance(Some(1)).await.unwrap();
+    assert_eq!(memory().await.unwrap(), 3);
+    sqlx::query("DELETE FROM blob_gc_jobs WHERE storage_key='later'")
+        .execute(&pool)
+        .await
+        .unwrap();
+    next_maintenance_window(&pool).await;
+    for _ in 0..3 {
+        ready_maintenance_retry(&pool).await;
+        runner.run_maintenance(Some(1)).await.unwrap();
+    }
+    assert_eq!(memory().await.unwrap(), 0);
+    let row: (String, String, bool) = sqlx::query_as(
+        "SELECT name,status,cleanup_completed_at IS NOT NULL FROM workspaces WHERE id=$1",
+    )
+    .bind(deleted.workspace_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(row, ("Billing tombstone".into(), "deleted".into(), true));
+    let kept: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM memory_files WHERE workspace_id=$1), (SELECT count(*) FROM audit_events WHERE target_id=$2)")
+        .bind(home).bind(deleted.workspace_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(kept.0, 3);
+    assert!(kept.1 >= 1);
+}

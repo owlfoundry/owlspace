@@ -1227,22 +1227,41 @@ async fn chat_admission_expiry_fifo_and_cross_workspace_copy_share_transactional
             .await,
         Err(FileError::Authority(AuthorityError::Denied))
     ));
-    let copied = files
-        .promote_chat_file(
+    let copy_uri = uri(target, "copy");
+    let other_uri = uri(target, "another-copy");
+    let (copied, other) = tokio::join!(
+        files.promote_chat_file(
             caller,
             &Discussion,
             source,
             target,
             Promotion {
-                uri: &uri(target, "copy"),
+                uri: &copy_uri,
                 expected_revision: 0,
                 operation_id: "good-copy",
-            },
+            }
+        ),
+        files.promote_chat_file(
+            caller,
+            &Discussion,
+            source,
+            target,
+            Promotion {
+                uri: &other_uri,
+                expected_revision: 0,
+                operation_id: "another-good-copy",
+            }
         )
-        .await
-        .unwrap();
+    );
+    let (copied, other) = (copied.unwrap(), other.unwrap());
+    assert_ne!(copied.storage_key, other.storage_key);
     assert_ne!(copied.storage_key, admitted.storage_key);
-    for key in [&copied.storage_key, &admitted.storage_key] {
+    assert_ne!(other.storage_key, admitted.storage_key);
+    for key in [
+        &copied.storage_key,
+        &other.storage_key,
+        &admitted.storage_key,
+    ] {
         assert_eq!(
             tokio::fs::read(root.path().join(key)).await.unwrap(),
             b"12345678"
@@ -1250,7 +1269,7 @@ async fn chat_admission_expiry_fifo_and_cross_workspace_copy_share_transactional
     }
     assert_eq!(
         files.usage(caller, target).await.unwrap().space_files_bytes,
-        8
+        16
     );
     assert_eq!(
         files.usage(caller, scope).await.unwrap().chat_files_bytes,
@@ -1624,12 +1643,19 @@ async fn soft_deleted_workspace_reclaims_org_quota_and_collects_all_payloads() {
             .fetch_one(&pool)
             .await
             .unwrap();
-    assert_eq!(status, "cancelled");
+    assert_eq!(status, "publishing", "payload retirement is a due job");
     let reused = publish_local(&files, &f, root.path(), "reused", b"twelvebytes!").await;
     assert_eq!(reused.size_bytes, 12);
 
-    assert_eq!(files.run_file_jobs(100).await.unwrap().processed, 1);
+    assert_eq!(files.run_file_jobs(100).await.unwrap().processed, 2);
+    let status: String = sqlx::query_scalar("SELECT status FROM upload_intents WHERE intent_id=$1")
+        .bind(uploading.intent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "cancelled");
     assert!(!root.path().join(&version.storage_key).exists());
+    assert!(!root.path().join(&candidate).exists());
     assert!(root.path().join(&uploading.stage_key).exists());
     force_jobs_due(&pool).await;
     files.run_file_jobs(100).await.unwrap();
@@ -1726,4 +1752,359 @@ async fn chat_publication_with_available_capacity_skips_every_eviction_page() {
             .chat_files_bytes,
         12
     );
+}
+
+#[tokio::test]
+async fn local_stage_has_one_writer_and_cancel_removes_payload_after_refunding_quota() {
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(&pool, FileLimits::default()).await;
+    let root = tempfile::tempdir().unwrap();
+    let files = SpaceFiles::new(
+        pool.clone(),
+        f.authority.clone(),
+        ObjectStore::Local(root.path().into()),
+    );
+    let bytes = b"the only upload";
+    let intent = reserve(&files, f.caller(), f.scope, "file", 0, "single", bytes).await;
+    let (reading, started) = tokio::sync::oneshot::channel();
+    let (proceed, resume) = tokio::sync::oneshot::channel();
+    let stream = Box::pin(futures_util::stream::once(async move {
+        reading.send(()).unwrap();
+        resume.await.unwrap();
+        Ok::<_, std::io::Error>(bytes.as_slice())
+    }));
+    let stage = files.stage_local_upload(f.caller(), f.scope, intent.intent_id, stream);
+    let contenders = async {
+        started.await.unwrap();
+        let other = reserve(&files, f.caller(), f.scope, "other", 0, "independent", b"x").await;
+        files
+            .stage_local_upload(
+                f.caller(),
+                f.scope,
+                other.intent_id,
+                futures_util::stream::iter([Ok(b"x")]),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            files
+                .stage_local_upload(
+                    f.caller(),
+                    f.scope,
+                    intent.intent_id,
+                    futures_util::stream::iter([Ok(bytes)])
+                )
+                .await,
+            Err(FileError::IntentUnavailable)
+        ));
+        proceed.send(()).unwrap();
+    };
+    let (result, ()) = tokio::join!(stage, contenders);
+    result.unwrap();
+    assert_eq!(
+        tokio::fs::read(root.path().join(&intent.stage_key))
+            .await
+            .unwrap(),
+        bytes
+    );
+    files
+        .cancel_upload_intent(f.caller(), f.scope, intent.intent_id)
+        .await
+        .unwrap();
+    assert!(!root.path().join(&intent.stage_key).exists());
+    let (reserved, stage_held, gc): (i64,bool,bool) = sqlx::query_as("SELECT u.space_files_reserved_bytes,i.local_stage_reserved,
+        EXISTS (SELECT 1 FROM blob_gc_jobs b WHERE b.storage_key=i.stage_key)
+        FROM upload_intents i JOIN workspace_usage u USING (organization_id,workspace_id) WHERE i.intent_id=$1")
+        .bind(intent.intent_id).fetch_one(&pool).await.unwrap();
+    assert_eq!((reserved, stage_held, gc), (1, false, false));
+}
+
+#[tokio::test]
+async fn local_staging_cap_counts_cancelled_payloads_until_delete_succeeds() {
+    const SIZE: i64 = 768 * 1024 * 1024;
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(
+        &pool,
+        FileLimits {
+            space_files_organization_bytes: Some(SIZE),
+            chat_files_pool_bytes: 128 * 1024 * 1024,
+            ..FileLimits::default()
+        },
+    )
+    .await;
+    let root = tempfile::tempdir().unwrap();
+    let files = SpaceFiles::new(
+        pool.clone(),
+        f.authority.clone(),
+        ObjectStore::Local(root.path().into()),
+    );
+    let digest = digest(b"declared bytes do not need to be written to test admission");
+    let path = uri(f.scope, "staging");
+    let create = |operation| {
+        files.create_upload_intent(
+            f.caller(),
+            f.scope,
+            SpaceUpload {
+                uri: &path,
+                expected_revision: 0,
+                upload: upload(operation, SIZE, &digest),
+            },
+        )
+    };
+    let intent = create("first").await.unwrap();
+    let obstruction = root.path().join(&intent.stage_key);
+    tokio::fs::create_dir(&obstruction).await.unwrap(); // A non-file at this key causes deletion to fail.
+    files
+        .cancel_upload_intent(f.caller(), f.scope, intent.intent_id)
+        .await
+        .unwrap();
+    let held: (i64,bool,bool) = sqlx::query_as("SELECT u.space_files_reserved_bytes,i.local_stage_reserved,i.local_copy_reserved
+        FROM upload_intents i JOIN workspace_usage u USING (organization_id,workspace_id) WHERE i.intent_id=$1")
+        .bind(intent.intent_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(held, (0, true, false));
+    assert!(matches!(
+        create("second").await,
+        Err(FileError::Quota {
+            limit: "local_staging_bytes",
+            ..
+        })
+    ));
+    tokio::fs::remove_dir(obstruction).await.unwrap();
+    files
+        .cancel_upload_intent(f.caller(), f.scope, intent.intent_id)
+        .await
+        .unwrap();
+    assert!(create("second").await.is_ok());
+}
+
+#[tokio::test]
+async fn local_candidate_releases_physical_staging_capacity_on_first_sweep() {
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(&pool, FileLimits::default()).await;
+    let root = tempfile::tempdir().unwrap();
+    let files = SpaceFiles::new(
+        pool.clone(),
+        f.authority.clone(),
+        ObjectStore::Local(root.path().into()),
+    );
+    let intent = reserve(
+        &files,
+        f.caller(),
+        f.scope,
+        "cancel-copy",
+        0,
+        "cancel-copy",
+        b"file",
+    )
+    .await;
+    let key = Uuid::new_v4().to_string();
+    sqlx::query("UPDATE upload_intents SET status='publishing',candidate_key=$2,claim_generation=1 WHERE intent_id=$1")
+        .bind(intent.intent_id).bind(&key).execute(&pool).await.unwrap();
+    tokio::fs::write(root.path().join(&key), b"file")
+        .await
+        .unwrap();
+    files
+        .cancel_upload_intent(f.caller(), f.scope, intent.intent_id)
+        .await
+        .unwrap();
+    let due: bool = sqlx::query_scalar(
+        "SELECT recheck_at IS NULL AND not_before <= now() FROM blob_gc_jobs WHERE storage_key=$1",
+    )
+    .bind(&key)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(due);
+    files.run_file_jobs(10).await.unwrap();
+    let released: bool = sqlx::query_scalar("SELECT NOT local_copy_reserved AND NOT EXISTS
+        (SELECT 1 FROM blob_gc_jobs WHERE storage_key=i.candidate_key) FROM upload_intents i WHERE i.intent_id=$1")
+        .bind(intent.intent_id).fetch_one(&pool).await.unwrap();
+    assert!(released);
+    assert!(!root.path().join(key).exists());
+}
+
+#[tokio::test]
+async fn file_gc_prefix_progress_survives_replacement_core_and_wraps() {
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(&pool, FileLimits::default()).await;
+    let healthy = f.workspace(&pool).await;
+    let root = tempfile::tempdir().unwrap();
+    let core = || {
+        SpaceFiles::new(
+            pool.clone(),
+            f.authority.clone(),
+            ObjectStore::Local(root.path().into()),
+        )
+    };
+    let files = core();
+    for n in 0..36 {
+        let name = format!("busy-{n}");
+        reserve(&files, f.caller(), f.scope, &name, 0, &name, b"a").await;
+    }
+    let ready = reserve(&files, f.caller(), healthy, "ready", 0, "ready", b"b").await;
+    sqlx::query("UPDATE upload_intents SET expires_at=now()-CASE WHEN workspace_id=$1 THEN interval '3 hours' ELSE interval '1 hour' END")
+        .bind(f.scope.workspace_id).execute(&pool).await.unwrap();
+    sqlx::query(
+        "INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before)
+        SELECT gen_random_uuid()::text,$1,$2,now()-interval '3 hours' FROM generate_series(1,36)",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let ready_blob = Uuid::new_v4().to_string();
+    tokio::fs::write(root.path().join(&ready_blob), b"retired")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before)
+        VALUES ($1,$2,$3,now()-interval '2 hours')",
+    )
+    .bind(&ready_blob)
+    .bind(healthy.organization_id)
+    .bind(healthy.workspace_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut guard = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(f.scope.workspace_id)
+        .execute(&mut *guard)
+        .await
+        .unwrap();
+    assert_eq!(files.run_file_jobs(1).await.unwrap().processed, 0);
+    assert!(root.path().join(&ready_blob).exists());
+
+    let replacement = core();
+    assert_eq!(replacement.run_file_jobs(1).await.unwrap().processed, 2);
+    assert!(!root.path().join(&ready_blob).exists());
+    let status: String = sqlx::query_scalar("SELECT status FROM upload_intents WHERE intent_id=$1")
+        .bind(ready.intent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(status, "expired");
+    guard.rollback().await.unwrap();
+    for _ in 0..3 {
+        replacement.run_file_jobs(100).await.unwrap();
+    }
+    let left: (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM upload_intents WHERE status='pending'),(SELECT count(*) FROM blob_gc_jobs)")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(left, (0, 0));
+}
+
+#[tokio::test]
+async fn file_gc_checkpoints_busy_expiry_before_collecting_blobs() {
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(&pool, FileLimits::default()).await;
+    let root = tempfile::tempdir().unwrap();
+    let files = SpaceFiles::new(
+        pool.clone(),
+        f.authority.clone(),
+        ObjectStore::Local(root.path().into()),
+    );
+    // Each distinct scope takes a lock timeout. Their prefix would use the full pass.
+    let busy = sqlx::query("WITH busy AS (
+        INSERT INTO workspaces (organization_id,id,name)
+        SELECT $1,gen_random_uuid(),'Busy' FROM generate_series(1,180) RETURNING id
+    ) INSERT INTO upload_intents (intent_id,organization_id,workspace_id,pool,actor_account_id,
+        operation_id,canonical_path,expected_revision,content_type,declared_size_bytes,declared_sha256,stage_key,expires_at)
+    SELECT gen_random_uuid(),$1,id,'space_files',$2,'expired','expired',0,'application/octet-stream',
+        1,repeat('0',64),'stage-'||gen_random_uuid()::text,now()-interval '1 hour' FROM busy")
+        .bind(f.scope.organization_id).bind(f.account).execute(&pool).await.unwrap();
+    assert_eq!(busy.rows_affected(), 180);
+    let key = Uuid::new_v4().to_string();
+    tokio::fs::write(root.path().join(&key), b"retired")
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before)
+        VALUES ($1,$2,$3,now()-interval '1 hour')",
+    )
+    .bind(&key)
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut locked = pool.begin().await.unwrap();
+    let rows =
+        sqlx::query("SELECT id FROM workspaces WHERE organization_id=$1 AND id<>$2 FOR UPDATE")
+            .bind(f.scope.organization_id)
+            .bind(f.scope.workspace_id)
+            .fetch_all(&mut *locked)
+            .await
+            .unwrap();
+    assert_eq!(rows.len(), 180);
+
+    assert_eq!(files.run_file_jobs(180).await.unwrap().processed, 1);
+    let checkpointed: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+        SELECT 1 FROM due_scan_cursors c JOIN upload_intents i ON i.intent_id=c.id
+        WHERE c.queue='file-intent' AND c.generation>0 AND i.status='pending')",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(checkpointed, "expiry saved its busy prefix before yielding");
+    assert!(
+        !root.path().join(key).exists(),
+        "blob GC ran in the same pass"
+    );
+    locked.rollback().await.unwrap();
+}
+
+#[tokio::test]
+async fn file_gc_skips_busy_workspaces_and_visits_healthy_payloads() {
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(&pool, FileLimits::default()).await;
+    let healthy = f.workspace(&pool).await;
+    let root = tempfile::tempdir().unwrap();
+    let files = SpaceFiles::new(
+        pool.clone(),
+        f.authority.clone(),
+        ObjectStore::Local(root.path().into()),
+    );
+    let busy_key = Uuid::new_v4().to_string();
+    let ready_key = Uuid::new_v4().to_string();
+    for (scope, key, hours) in [(f.scope, &busy_key, 2_i32), (healthy, &ready_key, 1)] {
+        tokio::fs::write(root.path().join(key), b"retired")
+            .await
+            .unwrap();
+        sqlx::query("INSERT INTO blob_gc_jobs(storage_key,organization_id,workspace_id,not_before) VALUES ($1,$2,$3,now()-make_interval(hours=>$4))")
+            .bind(key).bind(scope.organization_id).bind(scope.workspace_id).bind(hours).execute(&pool).await.unwrap();
+    }
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(f.scope.workspace_id)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    let batch = tokio::time::timeout(std::time::Duration::from_secs(2), files.run_file_jobs(1))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(batch.processed, 1);
+    assert!(
+        batch
+            .next_wake_at
+            .is_some_and(|wake| wake > OffsetDateTime::now_utc())
+    );
+    assert!(!root.path().join(ready_key).exists());
+    assert!(root.path().join(busy_key).exists());
+    lock.rollback().await.unwrap();
+    assert_eq!(files.run_file_jobs(10).await.unwrap().processed, 1);
 }

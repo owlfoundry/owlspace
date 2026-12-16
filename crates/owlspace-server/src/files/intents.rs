@@ -25,6 +25,7 @@ pub(super) struct UploadRow {
     pub declared_sha256: String,
     pub stage_key: String,
     pub candidate_key: Option<String>,
+    pub local_copy_reserved: bool,
     pub status: String,
     pub claim_generation: i64,
     pub expires_at: OffsetDateTime,
@@ -159,7 +160,7 @@ pub(super) async fn complete_chat_batch(
     ids: &[Uuid],
 ) -> Result<()> {
     let (completed, bytes): (i64, i64) = sqlx::query_as("WITH completed AS MATERIALIZED (
-            UPDATE upload_intents SET status='completed',admitted_at=clock_timestamp(),result_version_id=NULL
+            UPDATE upload_intents SET status='completed',admitted_at=clock_timestamp(),result_version_id=NULL,local_copy_reserved=false
             WHERE (organization_id,workspace_id)=($1,$2) AND intent_id=ANY($3)
                 AND status='publishing' AND expires_at>clock_timestamp()
             RETURNING stage_key,expires_at,declared_size_bytes
@@ -194,6 +195,7 @@ pub(super) struct Reservation<'a> {
     pub target: Option<(&'a str, i64)>,
     pub owner_operation_id: Option<&'a str>,
     pub expires_at: OffsetDateTime,
+    pub local: bool,
 }
 
 pub(super) async fn insert(
@@ -205,11 +207,11 @@ pub(super) async fn insert(
     let (path, revision) = req.target.unzip();
     let intent: UploadRow = sqlx::query_as("INSERT INTO upload_intents
         (intent_id, organization_id, workspace_id, pool, actor_account_id, actor_principal_id, operation_id,
-        canonical_path, expected_revision, content_type, declared_size_bytes, declared_sha256, stage_key, expires_at, owner_operation_id)
-        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15) RETURNING *")
+        canonical_path, expected_revision, content_type, declared_size_bytes, declared_sha256, stage_key, expires_at, owner_operation_id, local_stage_reserved, local_copy_reserved)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$16) RETURNING *")
         .bind(Uuid::new_v4()).bind(scope.organization_id).bind(scope.workspace_id).bind(req.pool).bind(account).bind(principal)
         .bind(req.upload.operation_id).bind(path).bind(revision).bind(req.upload.content_type).bind(req.upload.size_bytes)
-        .bind(req.upload.sha256).bind(format!("stage-{}", Uuid::new_v4())).bind(req.expires_at).bind(req.owner_operation_id).fetch_one(&mut *db).await?;
+        .bind(req.upload.sha256).bind(format!("stage-{}", Uuid::new_v4())).bind(req.expires_at).bind(req.owner_operation_id).bind(req.local).fetch_one(&mut *db).await?;
     adjust(db, scope, intent.pool, 0, intent.declared_size_bytes).await?;
     Ok(intent)
 }
@@ -292,7 +294,8 @@ pub(super) async fn finish(
         Outcome::Fail => ("failed", None, None),
     };
     let updated = sqlx::query(
-        "UPDATE upload_intents SET status = $4, admitted_at = CASE WHEN $5::boolean THEN clock_timestamp() END, result_version_id = $6
+        "UPDATE upload_intents SET status = $4, admitted_at = CASE WHEN $5::boolean THEN clock_timestamp() END, result_version_id = $6,
+            local_copy_reserved = local_copy_reserved AND NOT $5 AND candidate_key IS NOT NULL
         WHERE (organization_id, workspace_id, intent_id) = ($1, $2, $3)
         AND (NOT $5 OR (status = 'publishing' AND expires_at > clock_timestamp()))",
     )
@@ -324,9 +327,15 @@ pub(super) async fn finish(
     if admitted.is_none()
         && let Some(key) = &intent.candidate_key
     {
-        // The external copy may still be returning after cancellation or expiry.
-        let after_copy = now.max(intent.expires_at) + super::store::COPY_TIMEOUT;
-        super::gc::enqueue_uncertain_copy(db, scope, key, after_copy).await?;
+        super::gc::enqueue_candidate(
+            db,
+            scope,
+            key,
+            now,
+            intent.expires_at,
+            intent.local_copy_reserved,
+        )
+        .await?;
     }
     Ok(())
 }

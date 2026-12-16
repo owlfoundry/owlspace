@@ -18,7 +18,8 @@ use super::{DueJobOutcome, JobError, JobRunner, maintenance};
 pub(super) const WINDOW: Duration = Duration::from_hours(6);
 const SLICE: Duration = Duration::from_secs(12);
 const LEASE_SECONDS: u32 = 30;
-const MAX_BATCHES: usize = 32;
+// Leave room for productive repeats even when each kind needs an initial visit.
+const MAX_BATCHES: usize = KINDS.len() + 12;
 const AUTOMATION_MASK: i32 = {
     let mut index = 0;
     while !matches!(KINDS[index], Kind::Automation) {
@@ -94,6 +95,34 @@ const KINDS: &[Kind] = &[
         "e.expires_at <= $2",
         "e.expires_at, e.state_hash",
     ),
+    Kind::Rows(
+        "OAuthGrant",
+        "oauth_grants",
+        "LEAST(e.revoked_at,e.expires_at) <= $2 - interval '30 days'",
+        "LEAST(e.revoked_at,e.expires_at), e.id",
+    ),
+    Kind::Rows(
+        "PersonalAccessToken",
+        "personal_access_tokens",
+        "LEAST(e.revoked_at,e.expires_at) <= $2 - interval '30 days'",
+        "LEAST(e.revoked_at,e.expires_at), e.id",
+    ),
+    Kind::Rows(
+        "CloudDeliveryRun",
+        "cloud_delivery_runs",
+        "e.state IN ('succeeded','failed','superseded','stopped') AND e.stop_confirmed_at IS NOT NULL
+          AND GREATEST(e.updated_at,e.stop_confirmed_at) <= $2 - interval '30 days'
+          AND NOT (COALESCE(e.last_error IN ('approval_required','intervention_required'),false) AND EXISTS (
+              SELECT 1 FROM deliveries d
+              WHERE (d.organization_id,d.workspace_id,d.id,d.attempt_generation,d.claim_generation,d.terminal_operation_id)=
+                    (e.organization_id,e.workspace_id,e.delivery_id,e.attempt_generation,e.claim_generation,e.terminal_operation_id)
+                AND d.state='failed' AND d.reason='executor_failed'))",
+        "GREATEST(e.updated_at,e.stop_confirmed_at), e.delivery_id",
+    ),
+    Kind::CloudBinding,
+    Kind::Delivery,
+    Kind::Audit,
+    Kind::DeletedWorkspace,
 ];
 
 #[derive(Clone, Copy)]
@@ -108,6 +137,10 @@ enum Kind {
     OAuth,
     Automation,
     Extensions,
+    CloudBinding,
+    Delivery,
+    Audit,
+    DeletedWorkspace,
 }
 
 impl Kind {
@@ -124,6 +157,10 @@ impl Kind {
             Self::OAuth => "OAuth",
             Self::Automation => "AutomationRun",
             Self::Extensions => "Extensions",
+            Self::CloudBinding => "CloudContextBinding",
+            Self::Delivery => "Delivery",
+            Self::Audit => "AuditEvent",
+            Self::DeletedWorkspace => "DeletedWorkspace",
         }
     }
 }
@@ -138,6 +175,7 @@ pub(super) struct Batch {
     pub(super) automation: Option<AutomationCursor>,
     pub(super) archive: Option<ArchiveCursor>,
     pub(super) next_extension: Option<i32>,
+    pub(super) audit: Option<AuditCursor>,
 }
 
 impl Batch {
@@ -172,6 +210,12 @@ pub(super) struct AutomationCursor {
     pub(super) revisit: bool,
 }
 
+#[derive(Default, Clone, Copy, serde::Deserialize, serde::Serialize)]
+pub(super) struct AuditCursor {
+    pub(super) after: Option<Uuid>,
+    pub(super) revisit: bool,
+}
+
 #[derive(sqlx::FromRow)]
 struct Pass {
     cutoff_at: OffsetDateTime,
@@ -181,6 +225,7 @@ struct Pass {
     lease_token: Uuid,
     replay_organization_id: Option<Uuid>,
     replay_workspace_id: Option<Uuid>,
+    audit_cursor: sqlx::types::Json<AuditCursor>,
     #[sqlx(flatten)]
     archive: ArchiveCursor,
     automation_cursor: sqlx::types::Json<AutomationCursor>,
@@ -211,6 +256,7 @@ impl Pass {
             next_extension=CASE WHEN new_window THEN 0 ELSE next_extension END,
             replay_organization_id=CASE WHEN NOT new_window THEN replay_organization_id END,
             replay_workspace_id=CASE WHEN NOT new_window THEN replay_workspace_id END,
+            audit_cursor=CASE WHEN new_window THEN '{\"after\":null,\"revisit\":false}'::jsonb ELSE audit_cursor END,
             archive_completed_at=CASE WHEN NOT new_window THEN archive_completed_at END,
             archive_organization_id=CASE WHEN NOT new_window THEN archive_organization_id END,
             archive_workspace_id=CASE WHEN NOT new_window THEN archive_workspace_id END,
@@ -220,7 +266,7 @@ impl Pass {
             lease_token=gen_random_uuid(),lease_until=statement_timestamp()+$3*interval '1 second'
          FROM eligible WHERE singleton
          RETURNING cutoff_at,next_kind,remaining_kinds,next_extension,lease_token,replay_organization_id,replay_workspace_id,
-            archive_completed_at,archive_organization_id,archive_workspace_id,archive_card_id,archive_revisit,automation_cursor",
+            archive_completed_at,archive_organization_id,archive_workspace_id,archive_card_id,archive_revisit,automation_cursor,audit_cursor",
     ).bind(seconds).bind(mask).bind(f64::from(LEASE_SECONDS)).fetch_optional(pool).await
     }
 
@@ -229,7 +275,7 @@ impl Pass {
             "UPDATE maintenance_pass SET next_kind=$2,remaining_kinds=$3,
                 replay_organization_id=$4,replay_workspace_id=$5,
                 archive_completed_at=$6,archive_organization_id=$7,archive_workspace_id=$8,
-                archive_card_id=$9,archive_revisit=$10,next_extension=$11,automation_cursor=$12
+                archive_card_id=$9,archive_revisit=$10,next_extension=$11,automation_cursor=$12,audit_cursor=$13
              WHERE singleton AND lease_token=$1 AND lease_until>clock_timestamp()",
         )
         .bind(self.lease_token)
@@ -244,6 +290,7 @@ impl Pass {
         .bind(self.archive.revisit)
         .bind(self.next_extension)
         .bind(self.automation_cursor)
+        .bind(self.audit_cursor)
         .execute(pool)
         .await?
         .rows_affected()
@@ -397,7 +444,8 @@ async fn slice(
                 || (batch.processed == 0
                     && batch.archive.is_none()
                     && batch.cursor.is_none()
-                    && batch.automation.is_none()))
+                    && batch.automation.is_none()
+                    && batch.audit.is_none()))
         {
             stalled |= 1 << index;
         }
@@ -436,6 +484,9 @@ async fn slice(
         if let Some((org, workspace)) = batch.cursor {
             pass.replay_organization_id = Some(org);
             pass.replay_workspace_id = Some(workspace);
+        }
+        if let Some(cursor) = batch.audit {
+            pass.audit_cursor = sqlx::types::Json(cursor);
         }
         if let Some(archive) = batch.archive {
             pass.archive = archive;
@@ -485,6 +536,13 @@ async fn run_batch(
     let batch = match kind {
         Kind::Rows(_, table, condition, order) => {
             prune_rows(pool, cutoff, limit, table, condition, order).await?
+        }
+        Kind::DeletedWorkspace => super::workspace_cleanup::purge(pool, cutoff, limit).await?,
+        Kind::CloudBinding => maintenance::prune_cloud_bindings(pool, cutoff, limit).await?,
+        Kind::Delivery => maintenance::prune_deliveries(pool, cutoff, limit.min(100)).await?,
+        Kind::Audit => {
+            maintenance::prune_audit(pool, &jobs.authority, cutoff, limit, pass.audit_cursor.0)
+                .await?
         }
         Kind::Replay => replay(pool, pass, limit.min(500)).await?,
         Kind::Observations => prune_observations(pool, cutoff, limit.min(500)).await?,
@@ -561,7 +619,11 @@ async fn prune_rows(
     condition: &str,
     order: &str,
 ) -> sqlx::Result<Batch> {
-    let (candidates, processed, oldest): (i64, i64, Option<OffsetDateTime>) = sqlx::query_as(AssertSqlSafe(format!(
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '35ms'")
+        .execute(&mut *tx)
+        .await?;
+    let rows = sqlx::query_as::<_, (i64, i64, Option<OffsetDateTime>)>(AssertSqlSafe(format!(
         "WITH candidates AS MATERIALIZED (
             SELECT e.ctid AS tid,{age} AS age FROM {table} e WHERE {condition} ORDER BY {order} LIMIT $1
          ), locked AS (
@@ -575,9 +637,22 @@ async fn prune_rows(
             "notifications" => "e.archived_at + interval '30 days'",
             "notification_deliveries" => "e.finished_at + interval '30 days'",
             "password_reset_tokens" => "least(e.expires_at, e.consumed_at)",
+            "oauth_grants" | "personal_access_tokens" => "LEAST(e.revoked_at,e.expires_at) + interval '30 days'",
+            "cloud_delivery_runs" => "GREATEST(e.updated_at,e.stop_confirmed_at) + interval '30 days'",
             _ => order.split(',').next().expect("retention time column"),
         },
-    ))).bind(i64::from(limit)).bind(cutoff).fetch_one(pool).await?;
+    ))).bind(i64::from(limit)).bind(cutoff).fetch_one(&mut *tx).await;
+    let (candidates, processed, oldest) = match rows {
+        Ok(rows) => rows,
+        Err(error) if lock_busy(&error) => {
+            return Ok(Batch {
+                blocked: true,
+                ..Batch::default()
+            });
+        }
+        Err(error) => return Err(error),
+    };
+    tx.commit().await?;
     Ok(Batch {
         oldest_expiry: oldest,
         ..Batch::counted(processed.cast_unsigned(), candidates.cast_unsigned(), limit)

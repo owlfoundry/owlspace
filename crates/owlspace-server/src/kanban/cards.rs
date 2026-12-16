@@ -282,7 +282,10 @@ impl Operation<'_, '_> {
         } else {
             Vec::new()
         };
-        let mut footprint = self.adjacent_cards(expected.id).await?;
+        let mut footprint = match &action {
+            CardAction::Move { to, .. } => self.move_dependents(expected.id, *to).await?,
+            _ => self.adjacent_cards(expected.id).await?,
+        };
         footprint.push(expected.id);
         if let CardAction::AddPrerequisite(id) = &action {
             footprint.push(*id);

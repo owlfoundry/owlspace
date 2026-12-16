@@ -20,6 +20,7 @@ CREATE TABLE connectors (
     last_error text,
     server_instructions text,
     configuration_revision bigint NOT NULL DEFAULT 1 CHECK (configuration_revision >= 1),
+    tool_count bigint NOT NULL DEFAULT 0 CHECK (tool_count >= 0),
     catalog_revision bigint NOT NULL DEFAULT 0 CHECK (catalog_revision >= 0),
     catalog_refreshed_at timestamptz,
     token_version bigint NOT NULL DEFAULT 0 CHECK (token_version >= 0),
