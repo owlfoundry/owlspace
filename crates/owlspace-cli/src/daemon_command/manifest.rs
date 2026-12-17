@@ -44,7 +44,7 @@ pub(super) fn manifest(
             LAUNCHD_RESTART,
         ),
         Platform::Scheduler => format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n<RegistrationInfo><Description>{}</Description></RegistrationInfo>\n<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId></LogonTrigger></Triggers>\n<Principals><Principal id=\"User\"><UserId>{}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>\n<Actions Context=\"User\"><Exec><Command>{}</Command><Arguments>daemon --service-root {}</Arguments></Exec></Actions>\n</Task>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n<RegistrationInfo><Description>{}</Description></RegistrationInfo>\n<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId></LogonTrigger></Triggers>\n<Principals><Principal id=\"User\"><UserId>{}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>\n<Actions Context=\"User\"><Exec><Command>{}</Command><Arguments>daemon --service-root {}</Arguments></Exec></Actions>\n</Task>\n",
             xml(owner),
             xml(sid),
             xml(sid),
@@ -52,6 +52,13 @@ pub(super) fn manifest(
             xml(&windows_arg(root)),
         ),
     })
+}
+
+pub(super) fn scheduler_xml_bytes(text: &str) -> Vec<u8> {
+    [0xff, 0xfe]
+        .into_iter()
+        .chain(text.encode_utf16().flat_map(u16::to_le_bytes))
+        .collect()
 }
 
 fn launchd_plist(label: &str, arguments: &[&str], comment: &str, settings: &str) -> String {
@@ -212,4 +219,27 @@ fn manifests_quote_paths_without_adding_arguments_or_xml_elements() {
         )
         .is_err()
     );
+}
+
+#[test]
+fn scheduler_manifest_round_trips_as_utf16le() {
+    let task = manifest(
+        Platform::Scheduler,
+        Path::new(r"C:\工具 & Twin 🦉\owlspace.exe"),
+        Path::new(r"D:\資料 & État"),
+        "OwlSpace <local>",
+        "S-1-5-21-42",
+    )
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    assert!(task.starts_with("<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n"));
+    assert!(task.contains(r"<Command>C:\工具 &amp; Twin 🦉\owlspace.exe</Command>"));
+    assert!(task.contains(r"&quot;D:\資料 &amp; État&quot;"));
+    assert!(task.contains("<Description>OwlSpace &lt;local&gt;</Description>"));
+
+    let bytes = scheduler_xml_bytes(&task);
+    let payload = bytes.strip_prefix(&[0xff, 0xfe]).expect("UTF-16LE BOM");
+    let (units, remainder) = payload.as_chunks::<2>();
+    assert_eq!(remainder, [] as [u8; 0]);
+    let units: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
+    assert_eq!(String::from_utf16(&units).unwrap(), task);
 }
