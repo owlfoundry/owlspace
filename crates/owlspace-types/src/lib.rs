@@ -908,13 +908,18 @@ fn openapi_json<D: OpenApi>(plane: &str) -> serde_json::Value {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::LazyLock;
+
     use super::{
         browser_openapi_json, internal_openapi_json, machine_openapi_json, webhook_openapi_json,
     };
 
+    static BROWSER_OPENAPI: LazyLock<serde_json::Value> = LazyLock::new(browser_openapi_json);
+    static MACHINE_OPENAPI: LazyLock<serde_json::Value> = LazyLock::new(machine_openapi_json);
+
     #[test]
     fn browser_contract_isolates_internal_paths_and_includes_ws_hint() {
-        let doc = browser_openapi_json();
+        let doc = &*BROWSER_OPENAPI;
         assert_eq!(doc["x-owlspace-plane"], "browser");
         let paths = doc["paths"].as_object().expect("paths object");
         assert!(paths.contains_key("/api/browser/capabilities"));
@@ -929,7 +934,7 @@ mod tests {
 
     #[test]
     fn browser_setup_and_consent_contracts_describe_the_api_not_the_spa() {
-        let document = browser_openapi_json();
+        let document = &*BROWSER_OPENAPI;
         let paths = document["paths"].as_object().unwrap();
         assert!(!paths.contains_key("/setup"));
         assert!(
@@ -964,8 +969,8 @@ mod tests {
 
     #[test]
     fn machine_contract_has_optional_mcp_url_and_no_browser_descriptors() {
-        let doc = machine_openapi_json();
-        assert_eq!(doc, machine_openapi_json());
+        let doc = &*MACHINE_OPENAPI;
+        assert_eq!(doc, &machine_openapi_json());
         assert_eq!(doc["x-owlspace-plane"], "machine");
         let paths = doc["paths"].as_object().expect("paths object");
         assert!(paths.keys().all(|path| path.starts_with("/api/machine/")));
@@ -999,7 +1004,7 @@ mod tests {
 
     #[test]
     fn file_contract_keeps_cookieless_download_and_replay_in_their_own_surfaces() {
-        let browser = browser_openapi_json();
+        let browser = &*BROWSER_OPENAPI;
         let browser_paths = &browser["paths"];
         let browser_root = "/api/browser/organizations/{org}/workspaces/{workspace}";
         assert_eq!(
@@ -1009,7 +1014,7 @@ mod tests {
         assert!(browser_paths[format!("{browser_root}/space-files")]["get"]["responses"]["200"]
             ["headers"].get("x-owlspace-replay-cursor").is_some());
 
-        let machine = machine_openapi_json();
+        let machine = &*MACHINE_OPENAPI;
         let machine_paths = &machine["paths"];
         let machine_root = "/api/machine/organizations/{org}/workspaces/{workspace}";
         let listing = &machine_paths[format!("{machine_root}/space-files")]["get"];
@@ -1027,8 +1032,8 @@ mod tests {
 
     #[test]
     fn kanban_contract_separates_browser_and_agent_operations() {
-        let browser = browser_openapi_json();
-        let machine = machine_openapi_json();
+        let browser = &*BROWSER_OPENAPI;
+        let machine = &*MACHINE_OPENAPI;
         let b = "/api/browser/organizations/{org}/workspaces/{workspace}";
         let m = "/api/machine/organizations/{org}/workspaces/{workspace}";
         let path = "/cards/{card}";
@@ -1067,8 +1072,8 @@ mod tests {
     #[test]
     fn saved_views_contract_uses_csv_lists_and_browser_only_policy_writes() {
         for (surface, doc) in [
-            ("browser", browser_openapi_json()),
-            ("machine", machine_openapi_json()),
+            ("browser", &*BROWSER_OPENAPI),
+            ("machine", &*MACHINE_OPENAPI),
         ] {
             let browser = surface == "browser";
             let prefix = format!("/api/{surface}/organizations/{{org}}/workspaces/{{workspace}}");
@@ -1119,8 +1124,8 @@ mod tests {
     #[test]
     fn kanban_attachment_write_conflicts_include_workflow_and_file_errors() {
         for (surface, doc) in [
-            ("browser", browser_openapi_json()),
-            ("machine", machine_openapi_json()),
+            ("browser", &*BROWSER_OPENAPI),
+            ("machine", &*MACHINE_OPENAPI),
         ] {
             let prefix = format!("/api/{surface}/organizations/{{org}}/workspaces/{{workspace}}");
             for (method, path) in [
@@ -1147,8 +1152,8 @@ mod tests {
 
     #[test]
     fn channel_contract_separates_credentials_cursors_and_conflict_schemas() {
-        let browser = browser_openapi_json();
-        let machine = machine_openapi_json();
+        let browser = &*BROWSER_OPENAPI;
+        let machine = &*MACHINE_OPENAPI;
         let b = "/api/browser/organizations/{org}/workspaces/{workspace}";
         let m = "/api/machine/organizations/{org}/workspaces/{workspace}";
         let timeline = "/channels/{channel}/messages";

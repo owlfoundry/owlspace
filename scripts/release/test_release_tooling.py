@@ -296,7 +296,7 @@ def test_binstall_metadata_matches_packaged_cli() -> None:
         payload = b"binstall fixture\n"
         fixture = root / "fixture"
         fixture.write_bytes(payload)
-        for target in pr.CLI_TARGETS:
+        for index, target in enumerate(pr.CLI_TARGETS):
             options = {**metadata, **metadata.get("overrides", {}).get(target, {})}
             is_windows = target.endswith("-windows-msvc")
             assert options["pkg-fmt"] == ("zip" if is_windows else "tgz"), target
@@ -309,10 +309,13 @@ def test_binstall_metadata_matches_packaged_cli() -> None:
                 for key in ("pkg-url", "bin-dir")
             )
             assets = root / target
-            subprocess.run([
-                sys.executable, str(SCRIPTS / "prepare_release.py"), "--root", str(REPO),
-                "--package-cli", version, target, str(fixture), str(assets),
-            ], check=True, timeout=10)
+            if index == 0:
+                subprocess.run([
+                    sys.executable, str(SCRIPTS / "prepare_release.py"), "--root", str(REPO),
+                    "--package-cli", version, target, str(fixture), str(assets),
+                ], check=True, timeout=10)
+            else:
+                pr.package_cli(REPO, version, target, fixture, assets)
             archive, = assets.iterdir()
             assert url == f"{GITHUB_URL}/download/v{version}/{archive.name}", target
             if is_windows:

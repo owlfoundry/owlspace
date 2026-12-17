@@ -207,6 +207,12 @@ fn claude(mode: &str, args: &[String]) {
             r#"{{"type":"result","session_id":"{id}","user_message_uuid":{input},"is_error":true,"subtype":"error_during_execution"}}"#
         ));
     } else {
+        if Path::new(".fixture-hold").exists() {
+            // The daemon waits for real assistant activity before releasing this turn.
+            send(format!(
+                r#"{{"type":"assistant","session_id":"{id}","parent_tool_use_id":null}}"#
+            ));
+        }
         hold();
         send(success);
     }
@@ -613,12 +619,8 @@ fn locator(args: &[String], flag: &str) {
             send("fixture terminal output ".repeat(32));
         }
         if env::var_os("OWLSPACE_HOME").is_some() {
-            let started = std::time::Instant::now();
-            while !Path::new(".fixture-release").exists()
-                && started.elapsed() < Duration::from_secs(10)
-            {
-                thread::sleep(Duration::from_millis(10));
-            }
+            wait_for(".fixture-release");
+            fs::write(".fixture-released", "").unwrap();
             return;
         }
     }
@@ -635,11 +637,7 @@ fn wait_for(file: &str) {
 
 fn hold() {
     if Path::new(".fixture-hold").exists() {
-        let started = std::time::Instant::now();
-        while !Path::new(".fixture-release").exists() && started.elapsed() < Duration::from_secs(10)
-        {
-            thread::sleep(Duration::from_millis(10));
-        }
+        wait_for(".fixture-release");
     }
 }
 

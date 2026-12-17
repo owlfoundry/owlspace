@@ -159,7 +159,7 @@ async fn finish_dm(
     )
 }
 
-async fn dm_lifecycle(channel: Channel) {
+async fn dm_lifecycle(channel: Channel, reset_context: bool) {
     let Some(h) = Harness::load_with(false, Some(channel)).await else {
         return;
     };
@@ -171,33 +171,37 @@ async fn dm_lifecycle(channel: Channel) {
     let (first, id) = finish_dm(&h, &project, dm, 1, &[]).await;
     let (_, resumed) = finish_dm(&h, &project, dm, 1, &[first]).await;
     assert_eq!(resumed, id);
-    let reset = h
-        .browser(
-            Method::POST,
-            &format!("/channels/{dm}/reset-thread"),
-            json!({"expected_thread_epoch":1}),
-            StatusCode::OK,
-        )
-        .await;
-    assert_eq!(reset["message"]["thread_epoch"], 2);
-    let (_, fresh) = finish_dm(&h, &project, dm, 2, &[]).await;
-    assert_ne!(fresh, id);
+    // The daemon selects a thread by channel and epoch before invoking any adapter.
+    // Claude covers that reset path; each adapter still starts and resumes a real turn.
+    if reset_context {
+        let reset = h
+            .browser(
+                Method::POST,
+                &format!("/channels/{dm}/reset-thread"),
+                json!({"expected_thread_epoch":1}),
+                StatusCode::OK,
+            )
+            .await;
+        assert_eq!(reset["message"]["thread_epoch"], 2);
+        let (_, fresh) = finish_dm(&h, &project, dm, 2, &[]).await;
+        assert_ne!(fresh, id);
+    }
     h.stop(daemon).await;
 }
 
 #[tokio::test]
 async fn pg17_cli_daemon_native_claude_resumes_and_resets_context() {
-    Box::pin(dm_lifecycle(CLAUDE)).await;
+    Box::pin(dm_lifecycle(CLAUDE, true)).await;
 }
 
 #[tokio::test]
-async fn pg17_cli_daemon_native_codex_resumes_and_resets_context() {
-    Box::pin(dm_lifecycle(CODEX)).await;
+async fn pg17_cli_daemon_native_codex_resumes_context() {
+    Box::pin(dm_lifecycle(CODEX, false)).await;
 }
 
 #[tokio::test]
-async fn pg17_cli_daemon_native_acp_resumes_and_resets_context() {
-    Box::pin(dm_lifecycle(ACP)).await;
+async fn pg17_cli_daemon_native_acp_resumes_context() {
+    Box::pin(dm_lifecycle(ACP, false)).await;
 }
 
 #[tokio::test]
@@ -332,6 +336,10 @@ async fn pg17_cli_daemon_native_pty_adopts_real_fenced_fetch() {
         (state == "failed").then_some(())
     })
     .await;
+    assert!(
+        project.join(".fixture-released").is_file(),
+        "the PTY fixture must have observed release before the terminal exit"
+    );
     h.stop(daemon).await;
 }
 

@@ -338,8 +338,12 @@ mod tests {
                     remaining -= len;
                 }
             };
-            let (result, ()) =
-                tokio::join!(json(client.request(method, "/"), Surface::General), server);
+            let both = Box::pin(async {
+                tokio::join!(json(client.request(method, "/"), Surface::General), server)
+            });
+            let (result, ()) = tokio::time::timeout(Duration::from_secs(10), both)
+                .await
+                .expect("client and streaming test server must both finish");
             result
         }
 

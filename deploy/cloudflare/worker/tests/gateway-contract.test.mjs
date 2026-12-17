@@ -27,12 +27,19 @@ const browserHeaders = (member, site = origin) => ({
   cookie: `session=${member}`,
 });
 
+const deadlineMs = 7_000;
+
 async function until(check, description) {
-  const deadline = Date.now() + 7_000;
-  while (Date.now() < deadline) {
-    const result = await check();
-    if (result) return result;
-    await delay(15);
+  const signal = AbortSignal.timeout(deadlineMs);
+  try {
+    while (!signal.aborted) {
+      const result = await check(signal);
+      signal.throwIfAborted();
+      if (result) return result;
+      await delay(15, undefined, { signal });
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
   }
   assert.fail(`Timed out waiting for ${description}`);
 }
@@ -296,19 +303,21 @@ async function gateway(t, mode, core, retries = 2) {
       );
     }
   }
-  const probe = (url) =>
-    fetch(url, { signal: AbortSignal.timeout(500) }).catch(() => null);
+  const probe = (url, signal) =>
+    fetch(url, {
+      signal: AbortSignal.any([signal, AbortSignal.timeout(500)]),
+    }).catch(() => null);
   try {
-    await until(async () => {
+    await until(async (signal) => {
       assert.ifError(spawnError);
       assert.equal(child.exitCode, null, output);
-      const publicHealth = await probe(`${address}/healthz`);
+      const publicHealth = await probe(`${address}/healthz`, signal);
       if (!publicHealth) return false;
       const healthy = publicHealth.ok;
       await publicHealth.body?.cancel();
       if (!healthy || mode !== "rust") return healthy;
       // The private listener binds separately. Any HTTP response proves the bind.
-      const privateHealth = await probe(`${privateAddress}/healthz`);
+      const privateHealth = await probe(`${privateAddress}/healthz`, signal);
       await privateHealth?.body?.cancel();
       return privateHealth !== null && child.exitCode === null;
     }, `Gateway (${mode}) health at ${address}`);
@@ -343,23 +352,29 @@ async function stop(child) {
 }
 
 function dial(address, path, headers) {
-  return new WebSocket(address.replace(/^http/, "ws") + path, { headers });
+  return new WebSocket(address.replace(/^http/, "ws") + path, {
+    headers,
+    handshakeTimeout: deadlineMs,
+  });
 }
 
 async function rejectSocket(address, path, headers, status) {
   const socket = dial(address, path, headers);
-  const [response] = await new Promise((resolve, reject) => {
-    socket.once("open", () => reject(new Error("unexpected upgrade")));
-    socket.once("error", reject);
-    socket.once("unexpected-response", (_request, reply) => {
-      reply.resume();
-      resolve([reply]);
+  try {
+    const response = await new Promise((resolve, reject) => {
+      socket.once("open", () => reject(new Error("unexpected upgrade")));
+      socket.once("error", reject);
+      socket.once("unexpected-response", (_request, reply) => {
+        reply.resume();
+        resolve(reply);
+      });
     });
-  });
-  assert.equal(response.statusCode, status);
-  socket.removeAllListeners("error");
-  socket.on("error", () => {});
-  socket.terminate();
+    assert.equal(response.statusCode, status);
+  } finally {
+    // Terminating an unfinished upgrade can emit an error after settlement.
+    socket.on("error", () => {});
+    socket.terminate();
+  }
 }
 
 async function connect(t, address, path, headers) {
@@ -375,11 +390,18 @@ async function connect(t, address, path, headers) {
   return { socket, inbox, upgrade };
 }
 
-function command(address, action, input, authorization = bearer) {
+function command(
+  address,
+  action,
+  input,
+  authorization = bearer,
+  signal = AbortSignal.timeout(deadlineMs),
+) {
   return fetch(`${address}/internal/ws/${action}`, {
     method: "POST",
     headers: { authorization, "content-type": "application/json" },
     body: JSON.stringify(input),
+    signal,
   });
 }
 
@@ -410,8 +432,14 @@ async function newestOpen(core, kind) {
 }
 
 async function waitPush(privateAddress, input, count) {
-  await until(async () => {
-    const response = await command(privateAddress, "push", input);
+  await until(async (signal) => {
+    const response = await command(
+      privateAddress,
+      "push",
+      input,
+      bearer,
+      signal,
+    );
     if (response.status === 503) {
       await response.body?.cancel();
       return false;
@@ -1024,17 +1052,18 @@ async function* sseFrames(stream) {
 }
 
 async function schedulerContract(address, state) {
-  const alarm = async () => (await fetch(`${address}/__fixture/alarm`)).json();
+  const alarm = async (signal = AbortSignal.timeout(deadlineMs)) =>
+    (await fetch(`${address}/__fixture/alarm`, { signal })).json();
   const set = (at) =>
     fetch(`${address}/__fixture/alarm?at=${at}`, { method: "POST" });
   await until(
-    async () => (await alarm()) === Date.parse(state.hint),
+    async (signal) => (await alarm(signal)) === Date.parse(state.hint),
     "hint-driven alarm",
   );
   const beforeFallback = Date.now();
   await result(await fetch(`${address}/api/failure`, { method: "POST" }), 503);
-  await until(async () => {
-    const deadline = await alarm();
+  await until(async (signal) => {
+    const deadline = await alarm(signal);
     return (
       deadline >= beforeFallback + 29_000 && deadline <= Date.now() + 31_000
     );
@@ -1054,10 +1083,12 @@ async function schedulerContract(address, state) {
     );
     assert.equal(await alarm(), earlier);
     tick.release();
-    const completions = async () =>
-      (await fetch(`${address}/__fixture/scheduler-completions`)).json();
+    const completions = async (signal) =>
+      (
+        await fetch(`${address}/__fixture/scheduler-completions`, { signal })
+      ).json();
     await until(
-      async () => (await completions()).alarms === 1,
+      async (signal) => (await completions(signal)).alarms === 1,
       "completion of the paused Core tick alarm",
     );
     assert.equal(await alarm(), earlier);
@@ -1068,7 +1099,7 @@ async function schedulerContract(address, state) {
         200,
       );
       await until(
-        async () => (await completions()).maintenance === count,
+        async (signal) => (await completions(signal)).maintenance === count,
         `maintenance ${count} completed`,
       );
       assert.equal(state.sweeps, count);

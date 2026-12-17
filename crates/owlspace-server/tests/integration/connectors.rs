@@ -1316,7 +1316,7 @@ async fn mcp_reports_executed_when_upstream_result_cannot_fit_response_envelope(
     assert_eq!(service.state.calls.load(Ordering::SeqCst), 1);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "current_thread")]
 async fn remote_call_deadline_reports_unknown_without_retry() {
     let Some((_db, f)) = make_fixture(true, false).await else {
         return;
@@ -1334,19 +1334,69 @@ async fn remote_call_deadline_reports_unknown_without_retry() {
     )
     .await;
     let token = pat(&f, &browser, "write").await;
+    let budget = Duration::from_secs(45);
+    let watchdog = std::time::Instant::now() + Duration::from_secs(15);
+    let earliest_deadline = tokio::time::Instant::now() + budget;
+    let mut request = std::pin::pin!(mcp(
+        &f,
+        &token,
+        "call_connector_tool",
+        call_args("warehouse", json!({"block":true})),
+    ));
+    tokio::select! {
+        response = &mut request => panic!("call returned before the upstream blocked: {response}"),
+        seen = tokio::time::timeout(Duration::from_secs(10), service.state.seen_call.acquire()) => {
+            seen.expect("the real MCP handshake and submission must finish").unwrap().forget();
+        }
+    }
+    let latest_deadline = tokio::time::Instant::now() + budget;
+    assert_eq!(service.state.calls.load(Ordering::SeqCst), 1);
+
+    // The timer started between entry and upstream submission. Jump to just
+    // before its earliest deadline, then give real I/O a chance to finish: a
+    // single poll could miss an early timeout still writing its audit event.
+    tokio::time::pause();
+    let before_deadline = (earliest_deadline - tokio::time::Instant::now())
+        .checked_sub(Duration::from_millis(250))
+        .expect("the handshake must leave time before the earliest deadline");
+    tokio::time::advance(before_deadline).await;
+    tokio::time::resume();
+    let tick = Duration::from_millis(1);
+    tokio::select! {
+        biased;
+        () = tokio::time::sleep_until(earliest_deadline - tick) => {},
+        response = &mut request => panic!("call completed before the 45s deadline: {response}"),
+    }
+
+    // Cross the latest possible deadline and resume before polling real I/O.
+    tokio::time::pause();
+    tokio::time::advance(
+        latest_deadline.saturating_duration_since(tokio::time::Instant::now()) + tick,
+    )
+    .await;
+    tokio::time::resume();
+
     let response = tokio::time::timeout(
-        Duration::from_secs(55),
-        mcp(
-            &f,
-            &token,
-            "call_connector_tool",
-            call_args("warehouse", json!({"block":true})),
-        ),
+        watchdog
+            .saturating_duration_since(std::time::Instant::now())
+            .min(Duration::from_secs(5)),
+        request,
     )
     .await
-    .expect("the production deadline must return a tool result");
-    assert_eq!(structured(&response)["outcome_unknown"], true, "{response}");
+    .expect("crossing the production deadline must return a tool result");
+    assert_eq!(response["result"]["isError"], true);
+    let result = structured(&response);
+    assert_eq!(result["code"], "connector_call_failed", "{response}");
+    assert_eq!(result["outcome_unknown"], true, "{response}");
+    assert_eq!(result.get("executed"), Some(&Value::Null), "{response}");
     assert_eq!(service.state.calls.load(Ordering::SeqCst), 1);
+    let audits: Vec<Value> =
+        sqlx::query_scalar("SELECT details FROM audit_events WHERE operation='connector.call'")
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(audits.len(), 1, "{audits:?}");
+    assert_eq!(audits[0]["outcome"], "outcome_unknown");
 }
 
 #[tokio::test]
@@ -4102,11 +4152,17 @@ mod composio {
             recreated
         );
         let toolkit = format!("{}/composio/toolkits/warehouse", org_path(&f));
+        let before = mock.state.lock().unwrap().requests.len();
         api(&f, &admin, Method::GET, &toolkit, Value::Null, Status::OK).await;
-        assert_eq!(
-            mock.state.lock().unwrap().requests.last().unwrap().key,
-            DIFFERENT_PROJECT
-        );
+        let peer = mock.state.lock().unwrap();
+        let mut requests = peer.requests[before..]
+            .iter()
+            .filter(|request| {
+                request.method == Method::GET && request.path == "/toolkits/warehouse"
+            })
+            .peekable();
+        assert!(requests.peek().is_some(), "expected a new toolkit lookup");
+        assert!(requests.all(|request| request.key == DIFFERENT_PROJECT));
     }
 
     #[tokio::test]
