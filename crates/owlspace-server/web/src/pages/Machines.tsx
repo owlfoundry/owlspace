@@ -3,6 +3,7 @@ import { useCallback, useRef, useState } from "react";
 import { Link, useNavigate, useSearchParams } from "react-router";
 import { workspaceCapabilities } from "../api/capabilities";
 import { attachMachine, cloudOrg } from "../api/cloud";
+import { availableHarnesses } from "../api/runtime-commands";
 import { api, ensureOk, required, type Schema } from "../api/session";
 import { readable } from "../api/workspace";
 import {
@@ -934,13 +935,26 @@ export function MachinesPage(props: FleetProps) {
           }
           close={close}
           refresh={refresh}
+          refreshError={attached.error ?? registrations.error}
           machinesReady={registrations.isSuccess}
-          machines={all.filter(
-            (row) =>
-              row.kind === "local" &&
-              row.own &&
-              row.registration?.credential_active,
-          )}
+          machines={all
+            .filter(
+              (row) =>
+                row.kind === "local" &&
+                row.own &&
+                row.registration?.credential_active,
+            )
+            .map((row) => ({
+              id: row.id,
+              name: row.name,
+              attached: row.attached,
+              reported: Boolean(
+                row.registration?.observed_runtime_capabilities,
+              ),
+              harnesses: availableHarnesses(
+                row.registration?.observed_runtime_capabilities?.harnesses,
+              ),
+            }))}
           {...(authority.workspaceWrite && {
             addAgent: navigateToAgent,
             reviewAttachment: (id: string) => {

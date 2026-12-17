@@ -9,19 +9,20 @@ import type { ReactNode } from "react";
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { useLayoutEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api, ensureOk, required, type Schema } from "../../api/session";
 import {
   authorizedData,
   ConfirmAction,
-  SecretContent,
   OperationForm,
 } from "../../components/ui/Operations";
 import {
   Button,
+  CodeBlock,
   Dialog,
   ErrorState,
   Field,
+  Icon,
   Input,
   Skeleton,
   Pill,
@@ -40,6 +41,11 @@ import {
   type BindingPath,
 } from "./Runtime";
 import { CopyAgentInstructions } from "./CopyAgentInstructions";
+import {
+  deriveAgentOnboardingState,
+  startVisibilityPolling,
+  type AgentOnboardingState,
+} from "./onboarding-state";
 
 export function SchedulingInstructions({
   path,
@@ -192,33 +198,195 @@ function HarnessField({
   );
 }
 
+type IssuedConnection = { path: AgentPath; code: string; harness: string };
+
+function useAgentConnectionStatus(
+  reveal: IssuedConnection | undefined,
+  refresh: () => unknown,
+) {
+  const bindingPath: BindingPath = reveal
+    ? {
+        org: reveal.path.org,
+        workspace: reveal.path.workspace,
+        machine: reveal.path.machine,
+      }
+    : { org: "", workspace: "", machine: "" };
+  const binding = useQuery({
+    ...machineBindingOptions(bindingPath),
+    enabled: Boolean(reveal),
+    refetchOnWindowFocus: false,
+  });
+  const agent = reveal
+    ? binding.data?.agents.find((row) => row.agent_id === reveal.path.agent)
+    : undefined;
+  const state = deriveAgentOnboardingState({
+    codeIssued: Boolean(reveal),
+    agent,
+  });
+  const manualRefresh = useAction();
+  const refetchRef = useRef(binding.refetch);
+  refetchRef.current = binding.refetch;
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  const syncedCode = useRef<string | undefined>(undefined);
+
+  useEffect(() => {
+    if (!state.shouldPoll) return;
+    return startVisibilityPolling({
+      poll: () => refetchRef.current(),
+    });
+  }, [state.shouldPoll]);
+
+  useEffect(() => {
+    if (!reveal || !state.connected) return;
+    if (syncedCode.current === reveal.code) return;
+    syncedCode.current = reveal.code;
+    void refreshRef.current();
+  }, [reveal, state.connected]);
+
+  const refreshNow = () => {
+    void manualRefresh.run(async () => {
+      await refetchRef.current();
+    });
+  };
+
+  return {
+    state,
+    agent,
+    error: manualRefresh.error ?? binding.error,
+    refreshing: manualRefresh.pending,
+    refreshNow,
+  };
+}
+
 function ConnectionInstructions({
   connection,
+  status,
+  agent,
+  error,
+  refreshing,
+  onRefresh,
+  warn,
+  cancelWarn,
+  confirmClose,
   close,
 }: {
   connection: IssuedConnection;
+  status: AgentOnboardingState;
+  agent: Schema<"AgentRegistration"> | undefined;
+  error: unknown;
+  refreshing: boolean;
+  onRefresh: () => void;
+  warn: boolean;
+  cancelWarn: () => void;
+  confirmClose: () => void;
   close: () => void;
 }) {
   const { t } = useLocale();
   const { path, code, harness } = connection;
-  const { machine, workspace, agent } = path;
+  const { machine, workspace, agent: agentId } = path;
+  const statusTone =
+    status.phase === "online"
+      ? "connected"
+      : status.phase === "connected"
+        ? "enrolled"
+        : "waiting";
   return (
-    <SecretContent
-      reveal={{
-        label: t("runtime.connectAgent"),
-        command: agentConnectCommand(workspace, agent, code, harness),
-      }}
-      close={close}
-    >
-      <CopyAgentInstructions
-        prompt={agentConnectionPrompt(machine, workspace, agent, code, harness)}
-        detail={t("runtime.connectAgentInstructions")}
-      />
-    </SecretContent>
+    <div className="stack">
+      {!status.connected && (
+        <p className="muted onboarding-lead">{t("secrets.copyNow")}</p>
+      )}
+      <div className="onboarding-paths">
+        <section className="onboarding-panel" aria-label={t("secrets.command")}>
+          <div className="onboarding-panel-head">
+            <h3>{t("runtime.terminal")}</h3>
+          </div>
+          <p className="muted onboarding-note">
+            {t("fleet.runOnTargetMachine")}
+          </p>
+          <CodeBlock
+            code={agentConnectCommand(workspace, agentId, code, harness)}
+            singleLine
+          />
+        </section>
+        <CopyAgentInstructions
+          prompt={agentConnectionPrompt(
+            machine,
+            workspace,
+            agentId,
+            code,
+            harness,
+          )}
+          detail={t("runtime.connectAgentInstructions")}
+          primary={!status.connected}
+        />
+      </div>
+      <section
+        className="onboarding-status"
+        data-state={statusTone}
+        role="status"
+        aria-live="polite"
+      >
+        {status.phase === "waiting" ? (
+          <div className="onboarding-status-row">
+            <div className="onboarding-status-copy-group">
+              <span className="onboarding-dot" aria-hidden="true" />
+              <div className="onboarding-status-text">
+                <strong>{t("runtime.waitingForAgentConnection")}</strong>
+              </div>
+            </div>
+            <Button size="sm" pending={refreshing} onClick={onRefresh}>
+              {t("runtime.refreshStatus")}
+            </Button>
+          </div>
+        ) : (
+          <>
+            <div className="onboarding-status-row">
+              <div className="onboarding-status-identity">
+                <Icon name="check" className="onboarding-status-icon" />
+                <strong>
+                  <bdi>{agent?.name ?? agentId.slice(0, 8)}</bdi>
+                </strong>
+                <Pill
+                  tone={
+                    status.presence === "online" || status.presence === "busy"
+                      ? "success"
+                      : "neutral"
+                  }
+                >
+                  {codeLabel(t, status.presence ?? "offline")}
+                </Pill>
+              </div>
+              {status.phase === "connected" && (
+                <Button size="sm" pending={refreshing} onClick={onRefresh}>
+                  {t("runtime.refreshStatus")}
+                </Button>
+              )}
+            </div>
+            <p className="onboarding-status-copy">
+              {status.phase === "online"
+                ? t("runtime.agentConnectedReady")
+                : t("runtime.agentConnectedWaitingOnline")}
+            </p>
+          </>
+        )}
+      </section>
+      <ErrorState error={error} again={onRefresh} />
+      {warn ? (
+        <CodeCloseWarning cancel={cancelWarn} close={confirmClose} />
+      ) : (
+        <div className="form-actions">
+          <Button
+            variant={status.connected ? "primary" : "secondary"}
+            onClick={close}
+          >
+            {t("common.done")}
+          </Button>
+        </div>
+      )}
+    </div>
   );
 }
-
-type IssuedConnection = { path: AgentPath; code: string; harness: string };
 
 function ConnectCodeDialog({
   path,
@@ -236,21 +404,35 @@ function ConnectCodeDialog({
   const [issuing, setIssuing] = useState(false);
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [warn, setWarn] = useState(false);
-  const exit = () => (reveal ? setWarn(true) : close());
+  const connection = useAgentConnectionStatus(reveal, refresh);
+
+  useEffect(() => {
+    if (!connection.state.shouldWarnOnClose && warn) setWarn(false);
+  }, [connection.state.shouldWarnOnClose, warn]);
+
+  const exit = () =>
+    connection.state.shouldWarnOnClose ? setWarn(true) : close();
   return (
     <Dialog
       title={t("runtime.connectAgent")}
       open
       close={exit}
       dismissible={!issuing}
+      kind="agent-setup"
     >
       {reveal ? (
-        <>
-          <ConnectionInstructions connection={reveal} close={exit} />
-          {warn && (
-            <CodeCloseWarning cancel={() => setWarn(false)} close={close} />
-          )}
-        </>
+        <ConnectionInstructions
+          connection={reveal}
+          status={connection.state}
+          agent={connection.agent}
+          error={connection.error}
+          refreshing={connection.refreshing}
+          onRefresh={connection.refreshNow}
+          warn={warn}
+          cancelWarn={() => setWarn(false)}
+          confirmClose={close}
+          close={exit}
+        />
       ) : (
         <OperationForm
           label={t("runtime.generateToken")}
@@ -298,7 +480,7 @@ function CodeCloseWarning({
   const { t } = useLocale();
   return (
     <div className="stack" role="alert">
-      <p>{t("runtime.tokenCloseWarning")}</p>
+      <p className="callout">{t("runtime.tokenCloseWarning")}</p>
       <div className="form-actions">
         <Button onClick={cancel}>{t("common.cancel")}</Button>
         <Button variant="danger" onClick={close}>
@@ -344,8 +526,14 @@ export function RegisterAgent({
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [issuing, setIssuing] = useState(false);
   const [warn, setWarn] = useState(false);
+  const connection = useAgentConnectionStatus(reveal, refresh);
+
+  useEffect(() => {
+    if (!connection.state.shouldWarnOnClose && warn) setWarn(false);
+  }, [connection.state.shouldWarnOnClose, warn]);
+
   function exit() {
-    if (reveal) setWarn(true);
+    if (connection.state.shouldWarnOnClose) setWarn(true);
     else close();
   }
   const state = { close: exit, locked: issuing };
@@ -353,10 +541,18 @@ export function RegisterAgent({
     onDialogState?.(state);
   });
   const content = reveal ? (
-    <>
-      <ConnectionInstructions connection={reveal} close={exit} />
-      {warn && <CodeCloseWarning cancel={() => setWarn(false)} close={close} />}
-    </>
+    <ConnectionInstructions
+      connection={reveal}
+      status={connection.state}
+      agent={connection.agent}
+      error={connection.error}
+      refreshing={connection.refreshing}
+      onRefresh={connection.refreshNow}
+      warn={warn}
+      cancelWarn={() => setWarn(false)}
+      confirmClose={close}
+      close={exit}
+    />
   ) : (
     <>
       <p className="muted">
@@ -370,7 +566,6 @@ export function RegisterAgent({
       <OperationForm
         onPendingChange={setIssuing}
         label={t("agents.registerAgent")}
-
         onSubmit={async (form) => {
           const name = field(form, "name").trim();
           if (!name) throw new ValidationError("validation.agentName");
@@ -413,6 +608,9 @@ export function RegisterAgent({
             <HarnessPicker harnesses={harnesses} disabled={pending} />
             <fieldset className="scope-choices">
               <legend>{t("agents.agentPermissions")}</legend>
+              <p className="muted scope-hint">
+                {t("runtime.agentPermissionsHint")}
+              </p>
               {permissions.map(({ value, label }) => (
                 <label key={value} className="row scope-choice">
                   <Checkbox
@@ -437,6 +635,7 @@ export function RegisterAgent({
       open
       close={exit}
       dismissible={!issuing}
+      kind="agent-setup"
     >
       {content}
     </Dialog>
