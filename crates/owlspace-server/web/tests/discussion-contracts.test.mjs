@@ -875,6 +875,7 @@ test(
     };
     const external = [];
     const aReady = Promise.withResolvers();
+    const aFirstReservation = Promise.withResolvers();
     const bReady = Promise.withResolvers();
     const bFinish = Promise.withResolvers();
     const { vite, root } = await lifecycleHarness(t, {
@@ -922,7 +923,10 @@ test(
       const index = Number(options.body.operation_id.split("-").at(-1));
       const id = `${card}-${index}`;
       reservations.push({ id, options });
-      if (id === "A-0") await lateReservation.promise;
+      if (id === "A-0") {
+        aFirstReservation.resolve();
+        await lateReservation.promise;
+      }
       return {
         response: new globalThis.Response(null, { status: 201 }),
         data: {
@@ -961,7 +965,8 @@ test(
           "A",
           Array.from({ length: 6 }, (_, index) => file(index)),
         );
-        await aReady.promise;
+        // Checksums finish independently: three uploads can start before A-0 reserves.
+        await Promise.all([aReady.promise, aFirstReservation.promise]);
         // The other entry point cannot dispatch a second cohort while this one is active.
         await uploads.run(async () =>
           assert.fail("a second entry point bypassed the shared slot"),
