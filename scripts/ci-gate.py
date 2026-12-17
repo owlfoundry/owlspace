@@ -9,10 +9,12 @@ import subprocess
 import sys
 
 
-IMAGE_INPUTS = (
+# PR smoke tests follow the server build. CLI and client manifests are needed
+# to load the workspace; their sources are outside the server's build graph.
+# Development image publication has its own broader paths in images.yml.
+PR_IMAGE_INPUTS = (
     "Cargo.*", "rust-toolchain.toml", ".cargo/*", "Dockerfile*", ".dockerignore", "LICENSE",
-    "crates/owlspace-types/*", "crates/owlspace-client/Cargo.toml", "crates/owlspace-client/src/*",
-    "crates/owlspace-cli/Cargo.toml", "crates/owlspace-cli/src/*",
+    "crates/owlspace-types/*", "crates/owlspace-client/Cargo.toml", "crates/owlspace-cli/Cargo.toml",
     "crates/owlspace-server/Cargo.toml", "crates/owlspace-server/build.rs",
     "crates/owlspace-server/migrations/*", "crates/owlspace-server/src/*",
     "crates/owlspace-server/web/*", "scripts/docker/*", "deploy/self-host/*",
@@ -32,6 +34,24 @@ COMPONENT_INPUTS = {
     "site": ("site/*", ".github/workflows/site*.yml"),
 }
 DISPATCH_INPUTS = {".github/workflows/ci.yml", "scripts/ci-gate.py"}
+NATIVE_PLATFORM_INPUTS = (
+    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/*",
+    "crates/owlspace-types/*", "crates/owlspace-client/*", "crates/owlspace-cli/*",
+    ".github/workflows/rust.yml",
+)
+PACKAGE_INPUTS = (
+    # The three client-side crates use Cargo's default packaging, including tests.
+    *NATIVE_PLATFORM_INPUTS,
+    "README.md", "LICENSE*", ".gitignore", "Makefile", "scripts/release/*", ".github/workflows/release.yml",
+    # owlspace-server's explicit package include list and the inputs that build web/dist.
+    "crates/owlspace-server/Cargo.toml", "crates/owlspace-server/build.rs", "crates/owlspace-server/src/*",
+    "crates/owlspace-server/migrations/*", "crates/owlspace-server/skills/*",
+    "crates/owlspace-server/web/dist/*", "crates/owlspace-server/web/src/*", "crates/owlspace-server/web/public/*",
+    "crates/owlspace-server/web/index.html", "crates/owlspace-server/web/vite.config.ts",
+    "crates/owlspace-server/web/tsconfig.json", "crates/owlspace-server/web/scripts/hash-dist.mjs",
+    "crates/owlspace-server/web/package.json", "crates/owlspace-server/web/pnpm-lock.yaml",
+    "crates/owlspace-server/web/pnpm-workspace.yaml",
+)
 
 
 def matches(path, patterns):
@@ -40,24 +60,30 @@ def matches(path, patterns):
 
 
 def image_input(path):
-    # The server embeds these Markdown assets in the binary. Keep the other
-    # image inputs and exclusions in sync with .github/workflows/images.yml.
+    # The server embeds these Markdown assets in the binary.
     return path.startswith("crates/owlspace-server/skills/") or (
-        matches(path, IMAGE_INPUTS)
+        matches(path, PR_IMAGE_INPUTS)
         and not path.endswith(".md")
         and not path.startswith("crates/owlspace-server/web/tests/")
     )
 
 
 def select_checks(paths, event, run_all=False):
-    run_all = run_all or bool(DISPATCH_INPUTS.intersection(paths))
+    run_all = run_all or event == "workflow_dispatch" or not DISPATCH_INPUTS.isdisjoint(paths)
     checks = {job: run_all or any(matches(path, pats) for path in paths) for job, pats in COMPONENT_INPUTS.items()}
     checks["image"] = "none"
+    # Package and native platform checks are inputs to the reusable Rust workflow.
     if event == "pull_request":
+        checks["package"] = run_all or any(matches(path, PACKAGE_INPUTS) for path in paths)
+        checks["native_platforms"] = run_all or any(matches(path, NATIVE_PLATFORM_INPUTS) for path in paths)
+        checks["rust"] |= checks["package"] or checks["native_platforms"]
         if any(matches(path, SOURCE_IMAGE_INPUTS) and image_input(path) for path in paths):
             checks["image"] = "source"
         elif run_all or any(map(image_input, paths)):
             checks["image"] = "prebuilt"
+    else:
+        checks["package"] = checks["rust"]
+        checks["native_platforms"] = checks["rust"]
     return checks
 
 
@@ -97,25 +123,51 @@ def changed_paths(base):
     return set(os.fsdecode(diff).split("\0")) - {""}
 
 
-def verify_checks(needs):
-    outputs = needs["changes"]["outputs"]
-    required = dict.fromkeys(("changes", "hygiene", "workflows"), True)
-    required.update({job: {"true": True, "false": False}.get(outputs.get(job)) for job in COMPONENT_INPUTS})
-    image_mode = outputs.get("image")
-    if image_mode not in {"none", "prebuilt", "source"}:
-        required["image"] = None
-    else:
-        required["image"] = image_mode == "source"
-        if image_mode == "prebuilt" and required["rust"] is not None:
-            required["rust"] = True
+def dispatch_flag(decisions, name):
+    value = decisions.get(name)
+    if value not in ("true", "false"):
+        raise ValueError(f"{name}: expected 'true' or 'false', got {value!r}")
+    return value == "true"
 
+
+def verify_results(needs, required):
     failed = False
     for job, should_run in required.items():
-        result = needs[job]["result"]
-        expected = {True: "success", False: "skipped"}.get(should_run)
-        print(f"{job}: {result} (expected {expected or 'a valid dispatch decision'})")
+        result = needs.get(job, {}).get("result")
+        expected = "success" if should_run else "skipped"
+        print(f"{job}: {result} (expected {expected})")
         failed |= result != expected
+    if unexpected := needs.keys() - required.keys():
+        print(f"Unexpected check results: {', '.join(sorted(unexpected))}")
+        failed = True
     return int(failed)
+
+
+def verify_checks(needs):
+    outputs = needs.get("changes", {}).get("outputs", {})
+    required = dict.fromkeys(("changes", "hygiene", "workflows"), True)
+    required.update({job: dispatch_flag(outputs, job) for job in COMPONENT_INPUTS})
+    package = dispatch_flag(outputs, "package")
+    native_platforms = dispatch_flag(outputs, "native_platforms")
+    if (package or native_platforms) and not required["rust"]:
+        raise ValueError("package and native_platforms require the full Rust workflow")
+
+    image_mode = outputs.get("image")
+    if image_mode not in ("none", "prebuilt", "source"):
+        raise ValueError(f"image: expected 'none', 'prebuilt', or 'source', got {image_mode!r}")
+    required["image"] = image_mode == "source"
+    required["rust"] |= image_mode == "prebuilt"
+    return verify_results(needs, required)
+
+
+def verify_rust_checks(needs, decisions):
+    run_rust = dispatch_flag(decisions, "RUN_RUST")
+    required = dict.fromkeys(("checks", "rust", "cli-linux", "worker", "deny"), run_rust)
+    required["build-linux"] = True
+    required["package"] = dispatch_flag(decisions, "RUN_PACKAGE")
+    required["cli-platforms"] = dispatch_flag(decisions, "NATIVE_PLATFORMS")
+    required["image"] = dispatch_flag(decisions, "SMOKE_IMAGE")
+    return verify_results(needs, required)
 
 
 def main():
@@ -132,8 +184,10 @@ def main():
             return 0
         case ["verify"]:
             return verify_checks(json.loads(os.environ["CI_NEEDS"]))
+        case ["verify-rust"]:
+            return verify_rust_checks(json.loads(os.environ["CI_NEEDS"]), os.environ)
         case _:
-            sys.exit("usage: ci-gate.py {base|paths} EVENT BASE | verify")
+            sys.exit("usage: ci-gate.py {base|paths} EVENT BASE | {verify|verify-rust}")
 
 
 if __name__ == "__main__":

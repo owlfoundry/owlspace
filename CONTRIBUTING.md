@@ -38,7 +38,9 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make dev-up`           | Start local PostgreSQL 17 (`dev/compose.yml`; override `OWLSPACE_DEV_POSTGRES_PORT` per worktree). |
 | `make check`            | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
 
-`make test-pg` starts a disposable PostgreSQL 17 container unless `OWLSPACE_TEST_POSTGRES_URL` points to an existing test instance. Use a dedicated instance and a PostgreSQL superuser: the suite creates test databases, roles, and a shared `owlspace_template` database. Recreate the test instance when switching to a different set of migrations.
+Choose focused checks for the changed behavior and affected consumers. Report what ran and any missing coverage, including checks blocked by unavailable infrastructure. Repository CI runs the full set of applicable gates.
+
+`make test-pg` starts a disposable PostgreSQL 17 container unless `OWLSPACE_TEST_POSTGRES_URL` points to an existing test instance. Use a dedicated instance and a PostgreSQL superuser: the suite creates test databases, roles, and a shared `owlspace_template_<migration-fingerprint>` database. Without PostgreSQL, ordinary `cargo test` can skip database-backed integration tests and still pass. Report PostgreSQL coverage only when those tests ran against a real instance.
 
 Source builds of `owlspace-server` require the bundle produced by `make web-install web-build`. The packaged crate already includes the bundle; no Node.js process runs during Cargo compilation.
 

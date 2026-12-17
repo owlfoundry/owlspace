@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      # Keep these production inputs in sync with scripts/ci-gate.py.
+      # Development image publication keeps broader inputs than PR image smoke in scripts/ci-gate.py.
       - "Cargo.*"
       - "rust-toolchain.toml"
       - ".cargo/**"

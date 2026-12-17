@@ -54,4 +54,6 @@ Run the shared Gateway/Core contract suite against the Rust Gateway and `wrangle
 
 Exercise Remote MCP through both proxies with current and compatibility protocol revisions. Check OAuth discovery and audience binding, live-scope revocation, refresh reuse, current Agent authorization, `AutomationWrite` RBAC and audit logging, server-side Loop Guard checks, and static Skill manifests. For the CLI, follow the [cross-platform test matrix](spec/10-pwa-ui-operations-and-tech-stack.md#cli-release-and-cross-platform-ci).
 
-Wait for observable state or drive a controllable clock. Use fixed sleeps only when elapsed time is the behavior under test. Report missing infrastructure separately from passing tests.
+Share expensive read-only inputs and give each test isolated mutable state. Wait for observable state or drive a controllable clock. Match unordered concurrent arrivals by business key; assert order only where the contract guarantees it. Use fixed sleeps only when elapsed time is the behavior under test.
+
+When changing shard composition or test runtime, compare equivalent coverage on the same runner with the same parallelism. Check both the slowest shard and total runtime, and update `scripts/ci-server-test-times.tsv` from measured test durations. Report missing infrastructure separately from passing tests.

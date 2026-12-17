@@ -44,6 +44,8 @@ Read the owning specification and relevant engineering guidance before changing 
 
 ### Checks
 
-- Follow [local validation](CONTRIBUTING.md#local-validation) for checks available in this checkout.
-- Use the [testing strategy](DEVELOPMENT.md#testing-strategy) to choose coverage for authorization, persistence, scheduling, and transport changes.
-- Report the checks that ran and any material gaps.
+- Count coverage across the repository. When consolidating tests, identify the remaining assertion that protects each required behavior.
+- Use the [testing strategy](DEVELOPMENT.md#testing-strategy) to choose the cheapest layer that exposes the regression. Use real databases, subprocesses, native platforms, browsers, and containers for boundaries only they can exercise.
+- Validate declarative configuration with linters, schemas, and contract exports. Test executable routing and failure propagation without mirroring YAML expressions, step names, or path lists.
+- Scope expensive PR jobs to their direct inputs. Keep full applicable coverage on `main`, manual, and release workflows.
+- Follow [local validation](CONTRIBUTING.md#local-validation) and report the checks that ran and any material gaps.
