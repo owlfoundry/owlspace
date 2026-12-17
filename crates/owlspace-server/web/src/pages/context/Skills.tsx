@@ -1,5 +1,6 @@
+import { readable } from "../../api/workspace";
 import { useMemo, useRef, useState, type DragEvent } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   createSkill,
   deleteSkill,
@@ -45,6 +46,8 @@ import { useLocale } from "../../i18n/provider";
 import { ValidationError } from "../../i18n/validation-error";
 import {
   Badge,
+  contextLayerTarget,
+  inheritedTargets,
   Conflict,
   MarkdownWorkbench,
   QueryState,
@@ -66,16 +69,11 @@ const textFile = (path: string, text = ""): SkillFile => ({
 });
 
 export function Skills(props: ModuleProps) {
-  const { target, lock, canWrite, workspaceRead } = props;
+  const { target, lock, canWrite, inheritanceWorkspace } = props;
   const { t } = useLocale();
   const list = useQuery(skillsQuery(target));
-  const org = useQuery({
-    ...skillsQuery({ ...target, layer: "organization" }),
-    enabled: target.layer !== "organization",
-  });
-  const workspace = useQuery({
-    ...skillsQuery({ ...target, layer: "workspace" }),
-    enabled: workspaceRead && target.layer === "personal",
+  const inheritedQueries = useQueries({
+    queries: inheritedTargets(props).map(skillsQuery),
   });
   const newKey = useRef(0);
   const [selection, setSelection] = useState<Selection | null>(null);
@@ -95,14 +93,10 @@ export function Skills(props: ModuleProps) {
       setSelection(next);
       setDirty(false);
     });
-  if (!list.data)
+  const local = readable(list);
+  if (!local)
     return <QueryState error={list.error} retry={() => void list.refetch()} />;
-  const local = list.data;
-  const inheritedQueries = [
-    ...(target.layer !== "organization" ? [org] : []),
-    ...(target.layer === "personal" && workspaceRead ? [workspace] : []),
-  ];
-  const inherited = inheritedQueries.flatMap((query) => query.data ?? []);
+  const inherited = inheritedQueries.flatMap((query) => readable(query) ?? []);
   const related = skillOverrides([...local, ...inherited]);
   const room = local.length < skillLimits.count;
   const create = () =>
@@ -124,6 +118,10 @@ export function Skills(props: ModuleProps) {
         }),
     );
   }
+  const selectedTarget =
+    selection?.kind === "skill"
+      ? contextLayerTarget(target, selection.skill.scope, inheritanceWorkspace)
+      : null;
   const selected = selection?.kind === "skill" ? selection.skill : null;
   function open(skill: Summary) {
     if (selected?.id !== skill.id) choose({ kind: "skill", skill });
@@ -218,8 +216,11 @@ export function Skills(props: ModuleProps) {
                 </Button>
                 {inherit && (
                   <div className="context-inherited-skills">
+                    {inheritanceWorkspace && (
+                      <p className="muted">{inheritanceWorkspace.name}</p>
+                    )}
                     {inheritedQueries
-                      .filter((query) => !query.data)
+                      .filter((query) => !readable(query))
                       .map((query, i) => (
                         <QueryState
                           key={i}
@@ -236,7 +237,7 @@ export function Skills(props: ModuleProps) {
                         pending={lock.pending}
                       />
                     ) : (
-                      inheritedQueries.every((query) => query.data) && (
+                      inheritedQueries.every((query) => readable(query)) && (
                         <p className="context-muted">
                           {t("context.noInheritedSkills")}
                         </p>
@@ -275,18 +276,20 @@ export function Skills(props: ModuleProps) {
                     open={(skill) => setSelection({ kind: "skill", skill })}
                   />
                 ) : (
-                  <SkillDetail
-                    {...props}
-                    key={selection.skill.id}
-                    target={{ ...target, layer: selection.skill.scope }}
-                    canWrite={
-                      canWrite && selection.skill.scope === target.layer
-                    }
-                    id={selection.skill.id}
-                    setDirty={setDirty}
-                    close={() => setSelection(null)}
-                    open={(skill) => setSelection({ kind: "skill", skill })}
-                  />
+                  selectedTarget && (
+                    <SkillDetail
+                      {...props}
+                      key={selection.skill.id}
+                      target={selectedTarget}
+                      canWrite={
+                        canWrite && selection.skill.scope === target.layer
+                      }
+                      id={selection.skill.id}
+                      setDirty={setDirty}
+                      close={() => setSelection(null)}
+                      open={(skill) => setSelection({ kind: "skill", skill })}
+                    />
+                  )
                 )}
               </>
             ) : (
@@ -310,7 +313,7 @@ export function Skills(props: ModuleProps) {
           {inherit && (
             <div className="context-inherited-body">
               {inheritedQueries
-                .filter((query) => !query.data)
+                .filter((query) => !readable(query))
                 .map((query, i) => (
                   <QueryState
                     key={i}
@@ -327,7 +330,7 @@ export function Skills(props: ModuleProps) {
                   pending={lock.pending}
                 />
               ) : (
-                inheritedQueries.every((query) => query.data) && (
+                inheritedQueries.every((query) => readable(query)) && (
                   <p className="context-muted">
                     {t("context.noInheritedSkills")}
                   </p>
@@ -451,11 +454,12 @@ type EditorProps = ModuleProps & {
 };
 function SkillDetail({ id, ...props }: EditorProps & { id: string }) {
   const query = useQuery(skillQuery(props.target, id));
-  if (!query.data)
+  const current = readable(query);
+  if (!current)
     return (
       <QueryState error={query.error} retry={() => void query.refetch()} />
     );
-  return <SkillEditor {...props} current={query.data} />;
+  return <SkillEditor {...props} current={current} />;
 }
 
 function SkillEditor({

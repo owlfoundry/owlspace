@@ -1,3 +1,4 @@
+import type { WebhookScope } from "./model";
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useLocale } from "../../i18n/provider";
 import { draftLocked } from "../../components/ui/draft-lock";
@@ -5,7 +6,6 @@ import { useState } from "react";
 import { EventPicker } from "./EventPicker";
 import { FormActions, SettingsCard, SettingRow } from "../../components/ui";
 import { api, required } from "../../api/session";
-import { type Scope } from "../../api/workspace";
 import {
   Button,
   Dialog,
@@ -27,13 +27,11 @@ import {
 
 export function RegistrationForm({
   scope,
-  defaults,
   catalog,
   entry: latest,
   close,
 }: {
-  scope: Scope;
-  defaults: boolean;
+  scope: WebhookScope;
   catalog: string[];
   entry?: Webhook;
   close: () => void;
@@ -82,7 +80,7 @@ export function RegistrationForm({
                 enabled,
                 ...(signing_secret ? { signing_secret } : {}),
               };
-              const result = defaults
+              const result = !("workspace" in scope)
                 ? await api.PATCH(orgRegistration, {
                     params: { path: { org: scope.org, webhook: entry.id } },
                     body,
@@ -93,14 +91,14 @@ export function RegistrationForm({
                   });
               if (result.response.status === 409) {
                 draft.reject();
-                await refreshHooks(scope, defaults);
+                await refreshHooks(scope);
                 return;
               }
               required(result);
             } else {
               const body = { url, signing_secret, enabled, event_types };
               required(
-                defaults
+                !("workspace" in scope)
                   ? await api.POST(orgApi, {
                       params: { path: { org: scope.org } },
                       body,
@@ -109,7 +107,7 @@ export function RegistrationForm({
               );
             }
             close();
-            await refreshHooks(scope, defaults);
+            await refreshHooks(scope);
           });
         }}
       >
@@ -204,7 +202,7 @@ export function RegistrationForm({
             revision={draft.revision}
             latestRevision={latest.revision}
             acceptLatest={draft.acceptLatest}
-            refresh={() => refreshHooks(scope, defaults)}
+            refresh={() => refreshHooks(scope)}
           >
             <dl className="collab-facts">
               <dt>{t("deliveryHistory.status")}</dt>

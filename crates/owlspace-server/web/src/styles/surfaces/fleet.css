@@ -31,6 +31,11 @@
   padding-block-start: 16px;
   border-block-start: 1px solid var(--owl-border);
 }
+.operation-section.dispatch-groups {
+  margin-block-start: 0;
+  padding-block-start: 0;
+  border-block-start: 0;
+}
 .operation-section-head {
   margin-block-end: 4px;
 }
@@ -279,4 +284,37 @@ ul.runtime-section > li + li {
 .cloud-catalog-resource {
   min-inline-size: 0;
   overflow-wrap: anywhere;
+}
+
+.attached-machines,
+.machine-agent-summary {
+  display: grid;
+  gap: 8px;
+  padding-block: 10px;
+  border-block-end: 1px solid var(--owl-border);
+}
+
+.attached-machines h2 {
+  font-size: 14px;
+  margin: 0;
+}
+
+.machine-agent-summary {
+  padding-inline: 8px;
+  background: var(--owl-sidebar);
+  border-block-end: 0;
+  border-radius: 8px;
+}
+
+.machine-workspace-summary,
+.group-principal {
+  overflow-wrap: anywhere;
+}
+
+.machines-page > .settings-card + .settings-card {
+  margin-block-start: 12px;
+}
+
+.machines-page .machine-row {
+  padding-inline: 14px;
 }

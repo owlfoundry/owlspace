@@ -13,10 +13,12 @@ export const wsRegistration = `${wsApi}/{webhook}` as const;
 
 export type Webhook = Schema<"OutboundWebhook">;
 
-export const hookKey = (scope: Scope, defaults: boolean) =>
-  defaults
-    ? ["organization-webhooks", scope.org]
-    : workspaceKey(scope, "webhooks");
+export type WebhookScope = Scope | { org: string };
 
-export const refreshHooks = (scope: Scope, defaults: boolean) =>
-  queryClient.invalidateQueries({ queryKey: hookKey(scope, defaults) });
+export const hookKey = (scope: WebhookScope) =>
+  "workspace" in scope
+    ? workspaceKey(scope, "webhooks")
+    : ["webhook-defaults", scope.org];
+
+export const refreshHooks = (scope: WebhookScope) =>
+  queryClient.invalidateQueries({ queryKey: hookKey(scope) });

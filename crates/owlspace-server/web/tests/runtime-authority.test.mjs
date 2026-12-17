@@ -1,8 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
 import {
   InfiniteQueryObserver,
   QueryClient,
+  QueryClientProvider,
   QueryObserver,
 } from "@tanstack/react-query";
 import { fileURLToPath, URL } from "node:url";
@@ -87,6 +90,7 @@ test("Org admin demotion cancels stale Runtime queries and disables binding read
   const { workspaceMachineOptions } = await vite.ssrLoadModule(
     "/src/components/ProjectPicker.tsx",
   );
+  const { hookKey } = await vite.ssrLoadModule("/src/pages/webhooks/model.ts");
   const { cardsOptions } = await vite.ssrLoadModule("/src/api/boards.ts");
   const { api } = await vite.ssrLoadModule("/src/api/session.ts");
   const scope = { org: "design", workspace: "studio" };
@@ -97,6 +101,9 @@ test("Org admin demotion cancels stale Runtime queries and disables binding read
     catalogOptions({ org: scope.org, machine_id: "machine" }),
     workspaceMachineOptions(scope),
     machineBindingOptions({ ...scope, machine: "machine" }),
+    { queryKey: ["workspace-groups", scope] },
+    { queryKey: ["org-members", scope.org] },
+    { queryKey: hookKey({ org: scope.org }) },
   ];
   const publicKey = cardsOptions(scope).queryKey;
   const client = new QueryClient();
@@ -1263,6 +1270,124 @@ test("production discussion queries erase denied bodies, attachments and child c
         assert.deepEqual(queryClient.getQueryData(key), attachment);
     }
     stop();
+  }
+  queryClient.clear();
+});
+
+test("a validated deployment link stays same-origin after path normalization", async (t) => {
+  const vite = await applicationModules(t);
+  const { sameOriginPath } = await vite.ssrLoadModule(
+    "/src/shell/AppShell.tsx",
+  );
+  assert.equal(
+    sameOriginPath("/section/..//outside.test/settings?mode=review#anchor"),
+    "https://owlspace.test//outside.test/settings?mode=review#anchor",
+  );
+  assert.equal(
+    sameOriginPath("/billing/orgs/1?mode=review#anchor"),
+    "https://owlspace.test/billing/orgs/1?mode=review#anchor",
+  );
+  assert.equal(sameOriginPath("//outside.test/settings"), null);
+  assert.equal(sameOriginPath("https://outside.test/settings"), null);
+});
+
+test("switching to a second Machine loads that editor's data and writes only to its instruction route", async (t) => {
+  const vite = await applicationModules(t);
+  const { api, queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const {
+    SchedulingInstructions,
+    schedulingInstructionsOptions,
+    updateSchedulingInstructions,
+  } = await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+  const a = { org: "design", workspace: "studio", machine: "a" };
+  const b = { ...a, machine: "b" };
+  const get = t.mock.method(api, "GET", (_route, { params: { path } }) => ({
+    data: { instructions: `Loaded ${path.machine}` },
+    response: new globalThis.Response(),
+  }));
+  const put = t.mock.method(api, "PUT", () => ({
+    response: new globalThis.Response(null, { status: 204 }),
+  }));
+  await queryClient.fetchQuery(schedulingInstructionsOptions(a));
+  await queryClient.fetchQuery(schedulingInstructionsOptions(b));
+  const editor = (path) =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(SchedulingInstructions, { path, edit: true }),
+      ),
+    );
+  assert.match(editor(a), /Loaded a/);
+  assert.match(editor(b), /Loaded b/);
+  assert.doesNotMatch(editor(b), /Loaded a/);
+  await updateSchedulingInstructions(b, "Edited b");
+  assert.equal(get.mock.callCount(), 2);
+  assert.deepEqual(
+    put.mock.calls.map(({ arguments: args }) => args),
+    [
+      [
+        "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions",
+        { params: { path: b }, body: { instructions: "Edited b" } },
+      ],
+    ],
+  );
+  queryClient.clear();
+});
+
+test("a denied runtime read clears instructions, connections, bindings, catalog, and webhook before a network retry", async (t) => {
+  const vite = await applicationModules(t);
+  const { api, queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { readable } = await vite.ssrLoadModule("/src/api/workspace.ts");
+  const { schedulingInstructionsOptions } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Agents.tsx",
+  );
+  const { cloudBindingOptions } = await vite.ssrLoadModule(
+    "/src/pages/cloud/CloudAgents.tsx",
+  );
+  const { cloudConnectionsOptions } = await vite.ssrLoadModule(
+    "/src/pages/cloud/Connections.tsx",
+  );
+  const { cloudWebhookOptions } = await vite.ssrLoadModule(
+    "/src/pages/cloud/CloudWebhook.tsx",
+  );
+  const { catalogOptions } = await vite.ssrLoadModule(
+    "/src/pages/cloud/Catalog.tsx",
+  );
+  const scope = { org: "design", workspace: "studio" };
+  const machine = { org: scope.org, machine_id: "machine" };
+  const privateValue = { text: "authorized payload" };
+  let response = "success";
+  t.mock.method(api, "GET", () => {
+    if (response === "network error") throw new TypeError("network error");
+    if (response === "denied")
+      return { response: new globalThis.Response(null, { status: 403 }) };
+    return { data: privateValue, response: new globalThis.Response() };
+  });
+  for (const option of [
+    schedulingInstructionsOptions({ ...scope, machine: machine.machine_id }),
+    cloudConnectionsOptions(scope.org),
+    cloudBindingOptions(scope, machine.machine_id, "agent"),
+    catalogOptions(machine),
+    cloudWebhookOptions(machine),
+  ]) {
+    response = "success";
+    assert.deepEqual(await queryClient.fetchQuery(option), privateValue);
+    const observer = new QueryObserver(queryClient, option);
+    const stop = observer.subscribe(() => {});
+    try {
+      assert.deepEqual(readable(observer.getCurrentResult()), privateValue);
+      response = "denied";
+      const denied = await observer.refetch();
+      assert.equal(denied.error.status, 403);
+      assert.equal(queryClient.getQueryData(option.queryKey), undefined);
+      response = "network error";
+      const failed = await observer.refetch();
+      assert.equal(failed.error.message, "network error");
+      assert.equal(readable(failed), undefined);
+    } finally {
+      stop();
+    }
   }
   queryClient.clear();
 });

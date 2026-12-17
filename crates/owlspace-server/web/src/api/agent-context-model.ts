@@ -11,9 +11,10 @@ export type ContextLayer = Schema<"MemoryScope">;
 export type ContextTarget = {
   org: string;
   account: string;
-  workspace: string;
-  layer: ContextLayer;
-};
+} & (
+  | { workspace: string; layer: "workspace" }
+  | { workspace?: never; layer: Exclude<ContextLayer, "workspace"> }
+);
 export const contextTabs = ["instructions", "memory", "skills"] as const;
 export type ContextTab = (typeof contextTabs)[number];
 export const contextTab = (value: string | null): ContextTab =>
@@ -21,19 +22,23 @@ export const contextTab = (value: string | null): ContextTab =>
 
 export function agentContextAuthority(
   org: OrgAuthority,
-  workspace: WorkspaceAuthority,
+  workspace: WorkspaceAuthority | undefined,
   layer: ContextLayer,
 ) {
-  const capabilities = workspaceCapabilities(org, workspace);
+  const capabilities = workspace
+    ? workspaceCapabilities(org, workspace)
+    : undefined;
+  const organizationAdmin = org.role === "owner" || org.role === "admin";
   return {
-    workspaceShortcut: capabilities.workspaceWrite,
-    organizationShortcut: capabilities.organizationAdmin,
+    workspaceShortcut:
+      !!capabilities && (capabilities.workspaceMember || organizationAdmin),
+    organizationShortcut: organizationAdmin,
     canWrite:
       layer === "organization"
-        ? capabilities.organizationWrite
+        ? organizationAdmin && !org.suspended
         : layer === "workspace"
-          ? capabilities.workspaceWrite
-          : capabilities.organizationMember && !org.suspended,
+          ? !!capabilities?.workspaceWrite
+          : org.role !== "viewer" && !org.suspended,
   };
 }
 

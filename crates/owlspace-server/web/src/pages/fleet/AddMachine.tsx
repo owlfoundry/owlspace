@@ -5,7 +5,6 @@ import {
 } from "../../api/runtime-commands";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { api, required } from "../../api/session";
-import { workspaceCapabilities } from "../../api/capabilities";
 import {
   Button,
   Checkbox,
@@ -32,7 +31,8 @@ import {
 } from "./onboarding-state";
 import { runtimeName } from "./Runtime";
 
-type AddMachineProps = WorkspaceProps & {
+type AddMachineProps = Pick<WorkspaceProps, "org"> & {
+  workspace?: WorkspaceProps["workspace"] | undefined;
   close: () => void;
   refresh: () => Promise<unknown>;
   refreshError?: unknown;
@@ -48,33 +48,20 @@ export function AddMachine(
   props: AddMachineProps & { initial: "local" | "cloud" },
 ) {
   const { t } = useLocale();
-  const { organizationWrite, machineEnroll } = workspaceCapabilities(
-    props.org,
-    props.workspace,
-  );
-  const [source, setSource] = useState(props.initial);
-  const kind = organizationWrite ? source : "local";
+  const kind = props.initial;
   const [cloudLocked, setCloudLocked] = useState(false);
   const render = (content: ReactNode, state: SetupState) => (
     <Dialog
-      title={t("runtime.addMachine")}
+      title={t(
+        kind === "local"
+          ? "runtime.enrollMachineTitle"
+          : "runtime.connectService",
+      )}
       open
       close={state.close}
       dismissible={!state.pending}
       kind="machine-setup"
     >
-      {organizationWrite && machineEnroll && !state.issued && (
-        <SegmentedControl
-          label={t("runtime.machineType")}
-          value={kind}
-          disabled={state.pending}
-          onChange={setSource}
-          options={[
-            { value: "local", label: t("runtime.local") },
-            { value: "cloud", label: t("runtime.cloudMachine") },
-          ]}
-        />
-      )}
       {content}
     </Dialog>
   );
@@ -174,7 +161,6 @@ function AddLocalMachine({
   render: (_content: ReactNode, _state: SetupState) => ReactNode;
 }) {
   const { t } = useLocale();
-  const { workspaceWrite } = workspaceCapabilities(org, workspace);
   const [token, setToken] = useState<string>();
   const [pending, setPending] = useState(false);
   const [exit, setExit] = useState<() => void>();
@@ -228,7 +214,8 @@ function AddLocalMachine({
   const pickerOptions =
     onboarding.detected.length > 1 ? onboarding.detected : machines;
   const hasNextAction = Boolean(
-    machine && (addAgent || (!machine.attached && reviewAttachment)),
+    machine &&
+    ((machine.attached && addAgent) || (!machine.attached && reviewAttachment)),
   );
   const fallbackSelectPrompt =
     !known && refreshed && machinesReady && machines.length > 0;
@@ -408,13 +395,13 @@ function AddLocalMachine({
                 </Button>
                 {machine && !machine.attached && reviewAttachment && (
                   <Button
-                    variant={addAgent ? "secondary" : "primary"}
+                    variant="primary"
                     onClick={() => proceed(() => reviewAttachment(machine.id))}
                   >
                     {t("fleet.attachToWorkspace")}
                   </Button>
                 )}
-                {machine && addAgent && (
+                {machine?.attached && addAgent && (
                   <Button
                     variant="primary"
                     onClick={() => proceed(() => addAgent(machine.id))}
@@ -444,7 +431,7 @@ function AddLocalMachine({
                   body: {
                     kind: "local_daemon",
                     workspace_ids:
-                      workspaceWrite && form.has("attach")
+                      workspace && form.has("attach")
                         ? [workspace.workspace_id]
                         : [],
                   },
@@ -459,7 +446,7 @@ function AddLocalMachine({
           {(locked) => (
             <>
               <p>{t("runtime.enrollAsAgentUser")}</p>
-              {workspaceWrite && (
+              {workspace && (
                 <label className="row scope-choice">
                   <Checkbox name="attach" disabled={locked} defaultChecked />
                   {t("fleet.attachOnEnroll", { workspace: workspace.name })}

@@ -1,3 +1,4 @@
+import { readable } from "../../api/workspace";
 import { useState } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { cloudOrg } from "../../api/cloud";
@@ -18,6 +19,7 @@ type Path = { org: string; machine_id: string };
 export const catalogOptions = (path: Path) =>
   queryOptions({
     queryKey: ["cloud-catalog", path.org, path.machine_id],
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${cloudOrg}/catalog/{machine_id}`, {
@@ -86,8 +88,9 @@ export function Catalog({ path, writable }: { path: Path; writable: boolean }) {
   const [copied, setCopied] = useState("");
   const [search, setSearch] = useState("");
   const { t, locale } = useLocale();
-  const refreshed = read.data?.refreshed_at;
-  const catalog = read.data?.catalog;
+  const data = readable(read);
+  const refreshed = data?.refreshed_at;
+  const catalog = data?.catalog;
   const resources = catalog
     ? groups(catalog).map(
         ([label, items]) =>
@@ -133,7 +136,7 @@ export function Catalog({ path, writable }: { path: Path; writable: boolean }) {
         again={() => void read.refetch()}
       />
       {read.isPending && <Skeleton label={t("cloud.catalogPending")} />}
-      {read.data && !catalog && (
+      {data && !catalog && (
         <p className="muted">{t("cloud.catalogNotRefreshed")}</p>
       )}
       {catalog && (

@@ -5,6 +5,7 @@ import { api, queryClient, required, type Schema } from "../../api/session";
 export const cloudConnectionsOptions = (org: string) =>
   queryOptions({
     queryKey: ["cloud-connections", org],
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${cloudOrg}/connections`, {

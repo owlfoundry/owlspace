@@ -1,7 +1,7 @@
+import type { WebhookScope } from "./model";
 import { useLocale } from "../../i18n/provider";
 import { useState } from "react";
 import { api, ensureOk } from "../../api/session";
-import { type Scope } from "../../api/workspace";
 import { Button, Pill } from "../../components/ui";
 import { RevisionDelete } from "../../components/ui/RevisionDialogs";
 import {
@@ -15,14 +15,12 @@ import { RegistrationForm } from "./WebhookDialog";
 
 export function Registration({
   scope,
-  defaults,
   entry,
   catalog,
   writable,
   canDelete,
 }: {
-  scope: Scope;
-  defaults: boolean;
+  scope: WebhookScope;
   entry: Webhook;
   catalog: string[];
   writable: boolean;
@@ -62,7 +60,6 @@ export function Registration({
       {mode === "deliveries" && (
         <Deliveries
           scope={scope}
-          defaults={defaults}
           entry={entry}
           close={() => setMode(undefined)}
         />
@@ -70,7 +67,6 @@ export function Registration({
       {mode === "edit" && (
         <RegistrationForm
           scope={scope}
-          defaults={defaults}
           entry={entry}
           catalog={catalog}
           close={() => setMode(undefined)}
@@ -82,10 +78,10 @@ export function Registration({
           close={() => setMode(undefined)}
           title={t("registration.deleteWebhook")}
           label={t("registration.deleteWebhook")}
-          refresh={() => refreshHooks(scope, defaults)}
+          refresh={() => refreshHooks(scope)}
           remove={async (revision) => {
             const query = { expected_revision: revision };
-            const result = defaults
+            const result = !("workspace" in scope)
               ? await api.DELETE(orgRegistration, {
                   params: {
                     path: { org: scope.org, webhook: entry.id },

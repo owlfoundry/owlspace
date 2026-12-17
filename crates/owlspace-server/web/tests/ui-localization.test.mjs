@@ -30,3 +30,31 @@ test("locale translators substitute localized context in the selected catalog", 
     );
   }
 });
+
+test("settings and runtime states have distinct localized scope and action copy", () => {
+  for (const locale of ["en", "zh"]) {
+    const t = translator(locale);
+    assert.equal(
+      new Set([
+        t("settings.personal"),
+        t("settings.workspace"),
+        t("settings.organization"),
+      ]).size,
+      3,
+    );
+    assert.equal(
+      new Set([
+        t("runtime.noMachinesAttached"),
+        t("runtime.noMachinesAvailable"),
+        t("runtime.noAgentsYet"),
+      ]).size,
+      3,
+    );
+    assert.match(t("groups.memberCount", { count: 17 }), /17/);
+    assert.match(
+      t("settings.backNamed", { workspace: "Research" }),
+      /Research/,
+    );
+  }
+  assert.equal(translator("zh")("runtime.noAgentsYet"), "尚无 Agent");
+});

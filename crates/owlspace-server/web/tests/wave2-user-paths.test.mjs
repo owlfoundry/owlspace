@@ -23,7 +23,12 @@ import { workspaceRoleFallback } from "../src/api/membership-fallback.ts";
 import { completeSetup, setupQueryKey } from "../src/api/setup-cache.ts";
 import { workspaceKey } from "../src/api/workspace-cache.ts";
 import { refreshWorkspaceQueries } from "../src/api/realtime-policy.ts";
-import { inboxWorkspace } from "../src/routes.ts";
+import {
+  inboxWorkspace,
+  readRecentWorkspace,
+  recentWorkspaceKey,
+  blockAgentContextNavigation,
+} from "../src/routes.ts";
 
 test("setup completion immediately enables login on the same fresh QueryClient", async () => {
   for (const status of [201, 404, 409]) {
@@ -293,4 +298,65 @@ test("generic Inbox prefers the last reachable active workspace and supports non
     org: other,
     workspace: other.workspaces[0],
   });
+});
+
+test("scope switching looks up recent Workspace within the target Organization only", (t) => {
+  const a = {
+    workspaces: [
+      { workspace_id: "alpha", lifecycle: "active", is_default: true },
+    ],
+  };
+  const b = {
+    workspaces: [
+      { workspace_id: "bravo", lifecycle: "active", is_default: false },
+    ],
+  };
+  const original = Object.getOwnPropertyDescriptor(
+    globalThis,
+    "sessionStorage",
+  );
+  const storage = new Map([[recentWorkspaceKey("alice"), "alpha"]]);
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: { getItem: (key) => storage.get(key) ?? null },
+  });
+  t.after(() =>
+    original
+      ? Object.defineProperty(globalThis, "sessionStorage", original)
+      : delete globalThis.sessionStorage,
+  );
+  assert.equal(readRecentWorkspace("another-account"), null);
+  const userRecent = readRecentWorkspace("alice");
+  assert.equal(
+    inboxWorkspace([a, b], userRecent)?.workspace.workspace_id,
+    "alpha",
+  );
+  assert.equal(
+    inboxWorkspace([b], userRecent)?.workspace.workspace_id,
+    "bravo",
+  );
+  assert.equal(
+    inboxWorkspace(
+      [{ workspaces: [{ ...b.workspaces[0], lifecycle: "archived" }] }],
+      userRecent,
+    ),
+    null,
+  );
+  const currentLocation = {
+    pathname: "/alpha/settings/agent-context",
+    search: "?tab=memory",
+  };
+  const nextLocation = {
+    ...currentLocation,
+    pathname: "/bravo/settings/agent-context",
+  };
+  assert.equal(
+    blockAgentContextNavigation(
+      { currentLocation, nextLocation, historyAction: "PUSH" },
+      false,
+      true,
+    ),
+    true,
+  );
+  assert.equal(readRecentWorkspace("alice"), "alpha");
 });

@@ -20,7 +20,8 @@ export function AddCloudMachine({
   changed,
   addAgent,
   onLock,
-}: WorkspaceProps & {
+}: Pick<WorkspaceProps, "org"> & {
+  workspace?: WorkspaceProps["workspace"] | undefined;
   close: () => void;
   changed: () => void;
   onLock: (_pending: boolean) => void;
@@ -50,7 +51,8 @@ export function AddCloudMachine({
           </p>
           <div className="form-actions">
             <Button onClick={close}>{t("common.close")}</Button>
-            {addAgent &&
+            {workspace &&
+              addAgent &&
               created.workspace_ids.includes(workspace.workspace_id) && (
                 <Button
                   variant="primary"
@@ -91,7 +93,7 @@ export function AddCloudMachine({
             key={provider}
             org={org}
             kind={provider}
-            workspace={workspace.workspace_id}
+            {...(workspace ? { workspace: workspace.workspace_id } : {})}
             cancel={close}
             onPendingChange={(locked) => {
               setPending(locked);

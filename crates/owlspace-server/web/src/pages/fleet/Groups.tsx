@@ -1,12 +1,19 @@
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useLocale } from "../../i18n/provider";
 import { useQueries, useQuery } from "@tanstack/react-query";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { useState } from "react";
 import { api, ensureOk, required, type Schema } from "../../api/session";
-import type { ProjectScope } from "../../components/ProjectPicker";
+import { readable } from "../../api/workspace";
+import { WorkspaceHeading } from "../Workspace";
+import {
+  workspaceMachineOptions,
+  type ProjectScope,
+} from "../../components/ProjectPicker";
 import { ConfirmAction } from "../../components/ui/Operations";
 import {
   Button,
+  EmptyState,
   Dialog,
   ErrorState,
   Field,
@@ -31,11 +38,11 @@ function GroupName({
   scope: ProjectScope;
   group?: Group | undefined;
   close: () => void;
-  refresh: () => void;
+  refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
   const action = useAction();
-  const title = group ? "Rename Group" : "Create Group";
+  const title = t(group ? "groups.renameGroup" : "groups.createGroup");
   return (
     <Dialog
       title={title}
@@ -67,7 +74,7 @@ function GroupName({
                   )
               ).response,
             );
-            refresh();
+            await refresh();
             close();
           });
         }}
@@ -95,15 +102,20 @@ function GroupControls({
   group,
   machines,
   editable,
+  defaultAccess,
+  agentsPath,
   refresh,
 }: {
   scope: ProjectScope;
   group: Group;
   machines: Machine[];
   editable: boolean;
+  defaultAccess: Schema<"DefaultAccess">;
+  agentsPath: (_id: string) => string;
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
+  const where = useLocation();
   const [dialog, setDialog] = useState<"rename" | "delete" | null>(null);
   const [remove, setRemove] = useState<{
     kind: "machine" | "principal";
@@ -113,6 +125,7 @@ function GroupControls({
   const action = useAction();
   const memberships = useQuery({
     queryKey: ["fleet-group-memberships", scope],
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
         await api.GET(
@@ -128,13 +141,13 @@ function GroupControls({
     ),
   });
   const members = new Map<string, string>(
-    memberships.data?.map((member) => [
+    readable(memberships)?.map((member) => [
       member.principal_id,
       member.display_name,
     ]),
   );
   for (const binding of agentBindings)
-    for (const agent of binding.data?.agents ?? [])
+    for (const agent of readable(binding)?.agents ?? [])
       members.set(agent.agent_id, t("fleet.namedAgent", { name: agent.name }));
   const candidates = Array.from(members).filter(
     ([id]) => !group.principal_ids.includes(id),
@@ -142,7 +155,9 @@ function GroupControls({
   const ungranted = machines.filter(
     (machine) =>
       !group.machine_grants.some(
-        (grant) => grant.machine_id === machine.machine_id,
+        (grant) =>
+          grant.machine_id === machine.machine_id &&
+          !(grant.automatic && defaultAccess !== "write"),
       ),
   );
   const path = { ...scope, group: group.group_id };
@@ -159,75 +174,7 @@ function GroupControls({
         </div>
       )}
       <div className="operation-card stack">
-        <h3>{t("groups.machineDispatchGrants")}</h3>
-        {group.machine_grants.length === 0 && (
-          <p className="muted">{t("groups.noMachinesGranted")}</p>
-        )}
-        {group.machine_grants.map((grant) => {
-          const name =
-            machines.find((machine) => machine.machine_id === grant.machine_id)
-              ?.name ?? grant.machine_id;
-          return (
-            <div className="row spread operation-wrap" key={grant.machine_id}>
-              <span>
-                {name} {grant.automatic && <Pill>{t("groups.automatic")}</Pill>}
-              </span>
-              {editable && (
-                <Button
-                  variant="quiet"
-                  onClick={() =>
-                    setRemove({ kind: "machine", id: grant.machine_id, name })
-                  }
-                >
-                  {t("groups.removeGrant")}
-                </Button>
-              )}
-            </div>
-          );
-        })}
-        {editable && ungranted.length > 0 && (
-          <form
-            className="row operation-wrap group-control-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              const machine = field(
-                new FormData(event.currentTarget),
-                "machine",
-              );
-              if (!machine) return;
-              void action.run(async () => {
-                ensureOk(
-                  (
-                    await api.PUT(
-                      "/api/browser/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}",
-                      { params: { path: { ...path, machine } } },
-                    )
-                  ).response,
-                );
-                await refresh();
-              });
-            }}
-          >
-            <Field label={t("groups.machineToGrant")}>
-              <Combobox name="machine" defaultValue="" required>
-                <Option value="" disabled>
-                  {t("groups.chooseAMachine")}
-                </Option>
-                {ungranted.map((machine) => (
-                  <Option key={machine.machine_id} value={machine.machine_id}>
-                    {machine.name}
-                  </Option>
-                ))}
-              </Combobox>
-            </Field>
-            <Button type="submit" disabled={action.pending}>
-              {t("groups.grantDispatch")}
-            </Button>
-          </form>
-        )}
-      </div>
-      <div className="operation-card stack">
-        <h3>{t("groups.explicitGroupMembers")}</h3>
+        <h3>{t("groups.whoCanDispatch")}</h3>
         <ErrorState
           error={
             memberships.error ??
@@ -236,12 +183,18 @@ function GroupControls({
         />
         {group.principal_ids.length === 0 && (
           <p className="muted">
-            {t("groups.noExplicitMembersWorkspaceDefaultAccessApplies")}
+            {t(
+              group.name === "default"
+                ? "groups.noExplicitMembersWorkspaceDefaultAccessApplies"
+                : "groups.noExplicitMembers",
+            )}
           </p>
         )}
         {group.principal_ids.map((id) => (
           <div className="row spread operation-wrap" key={id}>
-            <span>{members.get(id) ?? <code>{id}</code>}</span>
+            <span className="group-principal">
+              {members.get(id)} <code>{id}</code>
+            </span>
             {editable && (
               <Button
                 variant="quiet"
@@ -299,13 +252,110 @@ function GroupControls({
           </form>
         )}
       </div>
+      <div className="operation-card stack">
+        <h3>{t("groups.grantedMachines")}</h3>
+        {group.machine_grants.length === 0 && (
+          <p className="muted">{t("groups.noMachinesGranted")}</p>
+        )}
+        {group.machine_grants.map((grant) => {
+          const name =
+            machines.find((machine) => machine.machine_id === grant.machine_id)
+              ?.name ?? grant.machine_id;
+          return (
+            <div className="row spread operation-wrap" key={grant.machine_id}>
+              <span>
+                {machines.some(
+                  ({ machine_id }) => machine_id === grant.machine_id,
+                ) ? (
+                  <Link to={agentsPath(grant.machine_id)} state={where.state}>
+                    {name}
+                  </Link>
+                ) : (
+                  name
+                )}
+                {grant.automatic && (
+                  <Pill
+                    tone={defaultAccess === "write" ? "neutral" : "warning"}
+                  >
+                    {t(
+                      defaultAccess === "write"
+                        ? "groups.automatic"
+                        : "groups.inactiveAutomatic",
+                    )}
+                  </Pill>
+                )}
+              </span>
+              {editable && (
+                <Button
+                  variant="quiet"
+                  onClick={() =>
+                    setRemove({ kind: "machine", id: grant.machine_id, name })
+                  }
+                >
+                  {t("groups.removeGrant")}
+                </Button>
+              )}
+            </div>
+          );
+        })}
+        {group.name !== "default" && group.machine_grants.length > 0 && (
+          <p className="muted">{t("groups.overlapHint")}</p>
+        )}
+        {editable && ungranted.length > 0 && (
+          <form
+            className="row operation-wrap group-control-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const machine = field(
+                new FormData(event.currentTarget),
+                "machine",
+              );
+              if (!machine) return;
+              void action.run(async () => {
+                ensureOk(
+                  (
+                    await api.PUT(
+                      "/api/browser/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}",
+                      { params: { path: { ...path, machine } } },
+                    )
+                  ).response,
+                );
+                await refresh();
+              });
+            }}
+          >
+            <Field label={t("groups.machineToGrant")}>
+              <Combobox name="machine" defaultValue="" required>
+                <Option value="" disabled>
+                  {t("groups.chooseAMachine")}
+                </Option>
+                {ungranted.map((machine) => (
+                  <Option key={machine.machine_id} value={machine.machine_id}>
+                    {machine.name}
+                    {group.machine_grants.some(
+                      (grant) =>
+                        grant.machine_id === machine.machine_id &&
+                        grant.automatic,
+                    )
+                      ? ` · ${t("groups.explicitGrant")}`
+                      : ""}
+                  </Option>
+                ))}
+              </Combobox>
+            </Field>
+            <Button type="submit" disabled={action.pending}>
+              {t("groups.grantDispatch")}
+            </Button>
+          </form>
+        )}
+      </div>
       <ErrorState error={action.error} />
       {dialog === "rename" && (
         <GroupName
           scope={scope}
           group={group}
           close={() => setDialog(null)}
-          refresh={() => void refresh()}
+          refresh={refresh}
         />
       )}
       {dialog === "delete" && (
@@ -363,16 +413,25 @@ function GroupControls({
 
 export function DispatchGroups({
   scope,
-  machines,
   editable,
+  defaultAccess,
+  agentsPath,
+  refresh,
 }: {
   scope: ProjectScope;
-  machines: Machine[];
   editable: boolean;
+  defaultAccess: Schema<"DefaultAccess">;
+  agentsPath: (_id: string) => string;
+  refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
+  const [params] = useSearchParams();
+  const machine = params.get("machine");
+  const projection = useQuery(workspaceMachineOptions(scope));
+  const machines = readable(projection);
   const groups = useQuery({
     queryKey: ["workspace-groups", scope],
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
         await api.GET(
@@ -382,70 +441,112 @@ export function DispatchGroups({
       ),
   });
   const [create, setCreate] = useState(false);
-  const [expanded, setExpanded] = useState<string | null>(null);
+  const [expanded, setExpanded] = useState<string | null>();
+  const rows = (readable(groups) ?? []).toSorted(
+    (a, b) =>
+      Number(b.name === "default") - Number(a.name === "default") ||
+      a.name.localeCompare(b.name),
+  );
+  const filterName = machines?.find(
+    ({ machine_id }) => machine_id === machine,
+  )?.name;
   return (
-    <section className="operation-section">
-      <header className="row spread operation-wrap operation-section-head">
-        <div>
-          <h2>{t("groups.dispatchGroups")}</h2>
-        </div>
+    <section className="operation-section dispatch-groups">
+      <WorkspaceHeading
+        title={t("settings.dispatchGroups")}
+        detail={t("groups.subtitle")}
+      >
         {editable && (
-          <Button onClick={() => setCreate(true)}>
+          <Button variant="primary" onClick={() => setCreate(true)}>
             {t("groups.createGroup")}
           </Button>
         )}
-      </header>
-      {groups.isPending && <Skeleton label={t("groups.loadingGroups")} />}
+      </WorkspaceHeading>
+      {filterName && (
+        <p className="muted">{t("groups.forMachine", { name: filterName })}</p>
+      )}
+      <ErrorState
+        error={projection.error}
+        again={() => void projection.refetch()}
+      />
+      {projection.isPending ? (
+        <Skeleton label={t("runtime.loadingMachines")} />
+      ) : (
+        groups.isPending && <Skeleton label={t("groups.loadingGroups")} />
+      )}
       <ErrorState error={groups.error} again={() => void groups.refetch()} />
-      {!!groups.data?.length && (
+      {machines && groups.isSuccess && !rows.length && (
+        <EmptyState variant="section" title={t("groups.noGroups")} />
+      )}
+      {machines && rows.length > 0 && (
         <ul className="operation-list">
-          {groups.data.map((group) => (
-            <li key={group.group_id} className="operation-card stack">
-              <div className="row spread operation-wrap">
-                <div>
-                  <strong>{group.name}</strong>
-                  <p className="muted">
-                    {group.machine_grants.length} {t("groups.machine")}{" "}
-                    {group.machine_grants.length === 1
-                      ? t("groups.grant")
-                      : t("groups.grants")}{" "}
-                    · {group.principal_ids.length} {t("groups.explicit")}{" "}
-                    {group.principal_ids.length === 1
-                      ? t("settings.member2")
-                      : t("groups.members")}
-                  </p>
+          {rows.map((group) => {
+            const matches = group.machine_grants.some(
+              ({ machine_id }) => machine_id === machine,
+            );
+            const open =
+              expanded === undefined
+                ? matches ||
+                  (group.name === "default" &&
+                    !rows.some((row) =>
+                      row.machine_grants.some(
+                        ({ machine_id }) => machine_id === machine,
+                      ),
+                    ))
+                : expanded === group.group_id;
+            return (
+              <li key={group.group_id} className="operation-card stack">
+                <div className="row spread operation-wrap">
+                  <div>
+                    <strong>
+                      {group.name === "default"
+                        ? t("groups.defaultGroup")
+                        : group.name}
+                    </strong>
+                    <p className="muted">
+                      {t(
+                        group.machine_grants.length === 1
+                          ? "groups.grantCountOne"
+                          : "groups.grantCount",
+                        { count: group.machine_grants.length },
+                      )}{" "}
+                      ·{" "}
+                      {t(
+                        group.principal_ids.length === 1
+                          ? "groups.memberCountOne"
+                          : "groups.memberCount",
+                        { count: group.principal_ids.length },
+                      )}
+                    </p>
+                  </div>
+                  <Button
+                    aria-expanded={open}
+                    onClick={() => setExpanded(open ? null : group.group_id)}
+                  >
+                    {t(open ? "groups.hideGroup" : "groups.viewGroup")}
+                  </Button>
                 </div>
-                <Button
-                  aria-expanded={expanded === group.group_id}
-                  onClick={() =>
-                    setExpanded((id) =>
-                      id === group.group_id ? null : group.group_id,
-                    )
-                  }
-                >
-                  {expanded === group.group_id
-                    ? t("groups.hideGroup")
-                    : t("groups.viewGroup")}
-                </Button>
-              </div>
-              {expanded === group.group_id && (
-                <GroupControls
-                  scope={scope}
-                  group={group}
-                  machines={machines}
-                  editable={editable}
-                  refresh={groups.refetch}
-                />
-              )}
-            </li>
-          ))}
+                {open && (
+                  <GroupControls
+                    scope={scope}
+                    group={group}
+                    machines={machines}
+                    editable={editable}
+                    defaultAccess={defaultAccess}
+                    agentsPath={agentsPath}
+                    refresh={refresh}
+                  />
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
       {create && (
         <GroupName
           scope={scope}
           close={() => setCreate(false)}
-          refresh={() => void groups.refetch()}
+          refresh={refresh}
         />
       )}
     </section>

@@ -1,8 +1,6 @@
 import { useLocale } from "../i18n/provider";
-import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useSearchParams } from "react-router";
 import { api, required } from "../api/session";
 import { readable } from "../api/workspace";
 import { Button, EmptyState, ErrorState, Skeleton } from "../components/ui";
@@ -12,36 +10,40 @@ import {
   WorkspaceHeading,
   type WorkspaceProps,
 } from "./Workspace";
-import { hookKey, orgApi, wsApi } from "./webhooks/model";
+import { hookKey, orgApi, wsApi, type WebhookScope } from "./webhooks/model";
 import { WorkspaceInheritance } from "./webhooks/WorkspaceInheritance";
 import { Registration } from "./webhooks/Registration";
 import { RegistrationForm } from "./webhooks/WebhookDialog";
 
-export function Webhooks({ org, workspace }: WorkspaceProps) {
+export function Webhooks({
+  org,
+  workspace,
+}: {
+  org: WorkspaceProps["org"];
+  workspace?: WorkspaceProps["workspace"];
+}) {
   const { t } = useLocale();
-  const scope = { org: org.organization_id, workspace: workspace.workspace_id };
-  const orgAdmin = isOrgAdmin(org);
-  const workspaceAdmin = workspace.effective_role === "admin";
-  const [search, setSearch] = useSearchParams();
+  const scope: WebhookScope = workspace
+    ? { org: org.organization_id, workspace: workspace.workspace_id }
+    : { org: org.organization_id };
+  const defaults = !("workspace" in scope);
+  const canDelete = workspace
+    ? workspace.effective_role === "admin"
+    : isOrgAdmin(org);
   const [create, setCreate] = useState(false);
-  const defaults =
-    orgAdmin && (search.get("scope") === "organization" || !workspaceAdmin);
-  const canDelete = defaults ? orgAdmin : workspaceAdmin;
   const writable =
-    canDelete && (defaults ? !org.suspended : !isReadOnly(org, workspace));
+    canDelete && (workspace ? !isReadOnly(org, workspace) : !org.suspended);
   const maintainable =
-    canDelete && !org.suspended && workspace.lifecycle !== "deleted";
+    canDelete && !org.suspended && workspace?.lifecycle !== "deleted";
   const hooks = useQuery({
-    queryKey: hookKey(scope, defaults),
+    queryKey: hookKey(scope),
+    meta: { clearOnAccessLoss: true },
     enabled: canDelete,
     queryFn: async ({ signal }) =>
       required(
-        defaults
-          ? await api.GET(orgApi, {
-              params: { path: { org: scope.org } },
-              signal,
-            })
-          : await api.GET(wsApi, { params: { path: scope }, signal }),
+        "workspace" in scope
+          ? await api.GET(wsApi, { params: { path: scope }, signal })
+          : await api.GET(orgApi, { params: { path: scope }, signal }),
       ),
   });
   const result = readable(hooks);
@@ -63,31 +65,11 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
         />
       ) : (
         <>
-          {orgAdmin && workspaceAdmin && (
-            <div className="collab-tabs">
-              <SegmentedControl
-                label={t("webhooks.webhookScope")}
-                value={defaults ? "organization" : "workspace"}
-                options={[
-                  { value: "workspace", label: t("workspace") },
-                  {
-                    value: "organization",
-                    label: t("webhooks.organizationDefaults"),
-                  },
-                ]}
-                onChange={(next) =>
-                  setSearch(
-                    next === "organization" ? { scope: "organization" } : {},
-                  )
-                }
-              />
-            </div>
-          )}
-          {!defaults && (
+          {"workspace" in scope && (
             <WorkspaceInheritance scope={scope} writable={maintainable} />
           )}
           <p className="muted">
-            {defaults
+            {defaults || !workspace
               ? t("webhook.orgDetail", { name: org.name })
               : t("webhook.workspaceDetail", { name: workspace.name })}
           </p>
@@ -101,7 +83,6 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
                 {result.webhooks.map((entry) => (
                   <Registration
                     scope={scope}
-                    defaults={defaults}
                     key={entry.id}
                     entry={entry}
                     catalog={result.event_types}
@@ -120,7 +101,6 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
           {writable && create && result && (
             <RegistrationForm
               scope={scope}
-              defaults={defaults}
               catalog={result.event_types}
               close={() => setCreate(false)}
             />

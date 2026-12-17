@@ -1,3 +1,4 @@
+import { readable } from "../../api/workspace";
 import { useState } from "react";
 import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
@@ -40,7 +41,7 @@ import {
   QueryState,
   useSelectionGuard,
   useWorkbenchAction,
-  visibleInherited,
+  inheritedTargets,
   type ModuleProps,
 } from "./Workbench";
 
@@ -83,11 +84,12 @@ function InstructionEditor({ target, canWrite, lock }: ModuleProps) {
   const [confirm, setConfirm] = useState<InstructionItem | null>(null);
   const action = useWorkbenchAction(lock);
   const guard = useSelectionGuard(!!draft, lock.pending || !!conflict);
-  if (!query.data)
+  const currentList = readable(query);
+  if (!currentList)
     return (
       <QueryState error={query.error} retry={() => void query.refetch()} />
     );
-  const list = query.data;
+  const list = currentList;
   const selected = selectedInstruction(list.items, selection, editor);
   const creating = !!draft && !draft.base;
   const value = draft?.fields ?? (selected ? fieldsOf(selected) : blank);
@@ -617,13 +619,14 @@ function EnableSwitch({
   );
 }
 
-function InheritedInstructions({ target, workspaceRead, lock }: ModuleProps) {
+function InheritedInstructions(props: ModuleProps) {
+  const { inheritanceWorkspace, lock } = props;
   const { t } = useLocale();
   const [inheritedOpen, setInheritedOpen] = useState(false);
-  const inherited = visibleInherited(target.layer, workspaceRead);
+  const inherited = inheritedTargets(props);
   const queries = useQueries({
-    queries: inherited.map((layer) => ({
-      ...instructionsQuery({ ...target, layer }),
+    queries: inherited.map((scope) => ({
+      ...instructionsQuery(scope),
       enabled: inheritedOpen,
     })),
   });
@@ -642,15 +645,19 @@ function InheritedInstructions({ target, workspaceRead, lock }: ModuleProps) {
       </summary>
       {inheritedOpen && (
         <div className="context-inherited-body">
-          {inherited.map((layer, index) => {
+          {inherited.map(({ layer }, index) => {
             const query = queries[index]!;
-            const items = query.data?.items.filter((item) => item.enabled);
+            const items = readable(query)?.items.filter((item) => item.enabled);
             return (
               <section
                 key={layer}
                 className="context-inherited-layer context-instruction-inherited"
               >
-                <h3>{t(layer)}</h3>
+                <h3>
+                  {layer === "workspace"
+                    ? inheritanceWorkspace?.name
+                    : t(layer)}
+                </h3>
                 {items ? (
                   items.length ? (
                     items.map((item) => (

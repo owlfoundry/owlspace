@@ -70,7 +70,6 @@ export function ConnectionFields({
     Schema<"CloudWorkspaceScope">
   >("selected_workspaces");
   const [advanced, setAdvanced] = useState(!!connection?.external_scope_id);
-  const [moreWorkspaces, setMoreWorkspaces] = useState(false);
   const [rotate, setRotate] = useState(false);
   const [dirty, setDirty] = useState(false);
   return (
@@ -224,7 +223,7 @@ export function ConnectionFields({
               </div>
             </div>
           )}
-          {!connection && org.workspaces.length > 1 && (
+          {!connection && (
             <fieldset className="machine-form-disclosure stack">
               <legend>{t("runtime.workspaceScope")}</legend>
               <SegmentedControl
@@ -235,7 +234,7 @@ export function ConnectionFields({
                 options={[
                   {
                     value: "selected_workspaces",
-                    label: t("runtime.thisWorkspace"),
+                    label: t("runtime.selectedWorkspaces"),
                   },
                   {
                     value: "all_workspaces",
@@ -254,16 +253,7 @@ export function ConnectionFields({
                         })
                       : t("runtime.unassignedMachine")}
                   </p>
-                  <Button
-                    variant="quiet"
-                    className="machine-disclosure"
-                    aria-expanded={moreWorkspaces}
-                    disabled={locked}
-                    onClick={() => setMoreWorkspaces(!moreWorkspaces)}
-                  >
-                    {t("runtime.chooseWorkspaces")}
-                  </Button>
-                  {moreWorkspaces && writable.length > 0 && (
+                  {writable.length > 0 && (
                     <div className="scope-choices">
                       {writable.map((item) => (
                         <label

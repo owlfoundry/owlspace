@@ -1,78 +1,106 @@
 import { Icon } from "../components/ui";
-import type { ComponentProps } from "react";
-import { NavLink } from "react-router";
-import { workspaceCapabilities } from "../api/capabilities";
+import { NavLink, useLocation } from "react-router";
 import { useLocale } from "../i18n/provider";
-import type { WorkspaceProps } from "../pages/Workspace";
-import { settingsPath, workspacePath } from "../routes";
-import { visibleSettings, type SettingPage } from "./settings";
+import {
+  organizationSettingsPath,
+  personalSettingsPath,
+  settingsPath,
+  settingsTargetPath,
+  type Org,
+  type SettingsTarget,
+  type Tenancy,
+  type Workspace,
+} from "../routes";
+import { scopeLabels, visibleSettings } from "./settings";
 
-const icons: Record<SettingPage, ComponentProps<typeof Icon>["name"]> = {
-  account: "mention",
-  credentials: "lock",
-  agents: "search",
-  machines: "monitor",
-  connectors: "link",
-  general: "settings",
-  "agent-context": "sliders",
-  "org-agent-context": "sliders",
-  members: "mail",
-  automation: "check",
-  webhooks: "globe",
-  limits: "file",
-  organization: "folder",
-};
+export function useSettingsEntry(account: string) {
+  const where = useLocation();
+  return { returnTo: `${where.pathname}${where.search}${where.hash}`, account };
+}
 
-export function SettingsNav({
+export function settingsDestinations(
+  tenancy: Tenancy,
+  org?: Org,
+  workspace?: Workspace,
+) {
+  return {
+    personal: personalSettingsPath(tenancy, org),
+    workspace:
+      org && workspace ? settingsPath(tenancy, org, workspace) : undefined,
+    organization: org ? organizationSettingsPath(tenancy, org) : undefined,
+  };
+}
+
+export function SettingsCrossLinks({
+  tenancy,
   org,
   workspace,
-  tenancy,
-  page,
+  exclude,
+  state,
   close,
-}: WorkspaceProps & {
-  page: string | undefined;
+}: {
+  tenancy: Tenancy;
+  org?: Org | undefined;
+  workspace?: Workspace | undefined;
+  exclude?: SettingsTarget["scope"];
+  state: unknown;
   close: () => void;
 }) {
   const { t } = useLocale();
-  const links = visibleSettings(workspaceCapabilities(org, workspace));
-  return (
-    <div className="settings-nav-stack">
+  const destinations = settingsDestinations(tenancy, org, workspace);
+  return (["workspace", "organization"] as const).map((scope) => {
+    const to = destinations[scope];
+    return to && scope !== exclude ? (
       <NavLink
-        className="nav-link settings-back"
-        aria-label={t("settings.back")}
-        to={workspacePath(tenancy, org, workspace, "boards")}
+        key={scope}
+        to={to}
+        state={state}
         onClick={close}
+        className="nav-link"
+        title={t(scopeLabels[scope])}
       >
-        <span aria-hidden="true">←</span>{" "}
-        <span className="settings-link-text">{t("settings.back")}</span>
+        <Icon name={scope === "organization" ? "folder" : "settings"} />
+        <span>{t(scopeLabels[scope])}</span>
       </NavLink>
-      <nav aria-label={t("settings")} className="settings-nav">
-        {(
-          ["personal", "settings.runtime", "workspace", "organization"] as const
-        ).map((group) => {
-          const items = links.filter((link) => link.group === group);
-          return items.length ? (
-            <section key={group} className="nav-group">
-              <h2 className="nav-label">{t(group)}</h2>
-              {items.map((item) => (
-                <NavLink
-                  key={item.page}
-                  end
-                  className="nav-link"
-                  aria-label={t(item.key)}
-                  title={t(item.key)}
-                  data-current-section={page === item.page || undefined}
-                  to={settingsPath(tenancy, org, workspace, item.page)}
-                  onClick={close}
-                >
-                  <Icon name={icons[item.page]} />
-                  <span className="settings-link-text">{t(item.key)}</span>
-                </NavLink>
-              ))}
-            </section>
-          ) : null;
-        })}
-      </nav>
-    </div>
+    ) : null;
+  });
+}
+
+export function SettingsNav({
+  target,
+  tenancy,
+  state,
+  close,
+}: {
+  target: SettingsTarget;
+  tenancy: Tenancy;
+  state: unknown;
+  close: () => void;
+}) {
+  const { t } = useLocale();
+  return (
+    <nav aria-label={t(scopeLabels[target.scope])} className="settings-nav">
+      {visibleSettings(target.scope, {
+        org: target.org,
+        workspace: target.scope === "workspace" ? target.workspace : undefined,
+      }).map(([page, label, icon]) => (
+        <NavLink
+          key={page}
+          end
+          to={settingsTargetPath(tenancy, {
+            ...target,
+            page,
+          } as SettingsTarget)}
+          state={state}
+          onClick={close}
+          className="nav-link"
+          title={t(label)}
+          data-current-section={target.page === page || undefined}
+        >
+          <Icon name={icon} />
+          <span>{t(label)}</span>
+        </NavLink>
+      ))}
+    </nav>
   );
 }

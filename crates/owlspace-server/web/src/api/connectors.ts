@@ -4,7 +4,13 @@ import { workspaceApi, type Scope } from "./workspace";
 import { ValidationError } from "../i18n/validation-error";
 
 export type ConnectorScope = Schema<"ConnectorScope">;
-export type ConnectorLocation = Scope & { scope: ConnectorScope };
+export type ConnectorLocation =
+  | (Scope & { scope: "workspace" })
+  | {
+      org: string;
+      scope: Exclude<ConnectorScope, "workspace">;
+      workspace?: never;
+    };
 const organization = "/api/browser/organizations/{org}/connectors";
 const workspace = `${workspaceApi}/connectors` as const;
 const config = `${organization}/composio/config` as const;
@@ -17,7 +23,7 @@ const collection = ({
 const target = (location: ConnectorLocation, connector: string) => ({
   base: collection(location),
   params: {
-    path: { org: location.org, workspace: location.workspace, connector },
+    path: { ...connectorAuthorityScope(location), connector },
   },
 });
 
@@ -73,10 +79,10 @@ export async function listConnectors(
   location: ConnectorLocation,
   signal: AbortSignal,
 ) {
-  const { org, workspace, scope } = location;
+  const { scope } = location;
   return required(
     await api.GET(collection(location), {
-      params: { path: { org, workspace }, query: { scope } },
+      params: { path: connectorAuthorityScope(location), query: { scope } },
       signal,
     }),
   );
@@ -101,10 +107,9 @@ export async function createConnector(
   location: ConnectorLocation,
   body: Schema<"CreateConnector">,
 ) {
-  const { org, workspace } = location;
   return connectorWrite(
     await api.POST(collection(location), {
-      params: { path: { org, workspace } },
+      params: { path: connectorAuthorityScope(location) },
       body,
     }),
   );

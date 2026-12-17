@@ -1,10 +1,4 @@
-import { workspaceCapabilities } from "./api/capabilities";
 import { useLocale } from "./i18n/provider";
-import {
-  isSettingPage,
-  visibleSettings,
-  type SettingPage,
-} from "./shell/settings";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router";
 import {
@@ -13,13 +7,7 @@ import {
   useIdentityEpoch,
   type Schema,
 } from "./api/session";
-import {
-  Button,
-  EmptyState,
-  ErrorState,
-  SettingsCard,
-  Skeleton,
-} from "./components/ui";
+import { Button, EmptyState, ErrorState, Skeleton } from "./components/ui";
 import { useAction } from "./components/ui/action";
 import {
   AuthFrame,
@@ -32,52 +20,24 @@ import {
   Signup,
   signOut,
 } from "./pages/Auth";
-import { AccountTabs, Credentials } from "./pages/Credentials";
-import {
-  ConnectorOAuthNotice,
-  forgetConnectorReturn,
-} from "./pages/connectors/OAuthNotice";
+import { forgetConnectorReturn } from "./pages/connectors/OAuthNotice";
 import { OAuthConsent } from "./pages/OAuthConsent";
-import { Members, OrganizationMemberships } from "./pages/Members";
-import { OrganizationWorkspaces } from "./pages/OrganizationWorkspaces";
+import { CreateOrganization } from "./pages/Workspace";
 import {
-  Account,
-  CreateOrganization,
-  WorkspaceSettings,
-} from "./pages/Workspace";
-import {
-  agentContextPath,
   defaultWorkspace,
   inboxWorkspace,
-  settingsPath,
+  recentWorkspaceKey,
+  readRecentWorkspace,
+  resolveSettings,
+  settingsEntry,
   rememberedReturn,
   rememberReturn,
   resolveWorkspace,
   safeReturn,
   workspacePath,
 } from "./routes";
-import { SurfaceSkeleton } from "./components/ui/Loading";
 import { AppShell } from "./shell/AppShell";
-
-const AgentContext = lazy(() =>
-  import("./pages/AgentContext").then(({ AgentContext }) => ({
-    default: AgentContext,
-  })),
-);
-const AgentsPage = lazy(() =>
-  import("./pages/Fleet").then(({ AgentsPage }) => ({ default: AgentsPage })),
-);
-const MachinesPage = lazy(() =>
-  import("./pages/Machines").then(({ MachinesPage }) => ({
-    default: MachinesPage,
-  })),
-);
-
-const Connectors = lazy(() =>
-  import("./pages/Connectors").then(({ Connectors }) => ({
-    default: Connectors,
-  })),
-);
+import { SettingsExperience } from "./pages/SettingsExperience";
 
 const Boards = lazy(() =>
   import("./pages/Boards").then(({ Boards }) => ({ default: Boards })),
@@ -85,16 +45,6 @@ const Boards = lazy(() =>
 
 const Inbox = lazy(() =>
   import("./pages/Inbox").then(({ Inbox }) => ({ default: Inbox })),
-);
-
-const Automation = lazy(() =>
-  import("./pages/Automation").then(({ Automation }) => ({
-    default: Automation,
-  })),
-);
-
-const Webhooks = lazy(() =>
-  import("./pages/Webhooks").then(({ Webhooks }) => ({ default: Webhooks })),
 );
 
 const Discussions = lazy(() =>
@@ -120,31 +70,40 @@ function AvailableWorkspaces({
   session: Schema<"SessionContext">;
   capabilities: Schema<"CapabilitiesResponse">;
 }) {
-  const { pathname, search } = useLocation();
-  const [navigationLocked, setNavigationLocked] = useState(false);
-  const [contextDirty, setContextDirty] = useState(false);
+  const where = useLocation();
+  const { pathname, search } = where;
   const { t } = useLocale();
   const logout = useAction();
   const tenancy = capabilities.tenancy_mode;
-  const scopedOrg = pathname.startsWith("/organization/")
-    ? session.organizations.find(
-        ({ organization_id }) =>
-          pathname === `/organization/${organization_id}`,
-      )
-    : undefined;
+  const scopedOrg =
+    tenancy === "multi_organization"
+      ? session.organizations.find(
+          ({ organization_id }) =>
+            pathname === `/organization/${organization_id}`,
+        )
+      : undefined;
   const organizations = scopedOrg ? [scopedOrg] : session.organizations;
   const [createOrganization, setCreateOrganization] = useState(false);
-  const defaultScope = defaultWorkspace(organizations);
-  const currentScope = resolveWorkspace(
+  const recent = readRecentWorkspace(session.account_id);
+  const settings = resolveSettings(
     pathname,
+    search,
     tenancy,
     session.organizations,
+    recent,
+    settingsEntry(
+      tenancy,
+      session.organizations,
+      session.account_id,
+      where.state,
+    ).org,
   );
+  const scope = resolveWorkspace(pathname, tenancy, session.organizations);
   const activeWorkspaceId =
-    currentScope?.workspace.lifecycle === "active"
-      ? currentScope.workspace.workspace_id
+    scope?.workspace.lifecycle === "active" && !settings?.redirect
+      ? scope.workspace.workspace_id
       : undefined;
-  const inboxKey = `owlspace.inbox-workspace.${session.account_id}`;
+  const inboxKey = recentWorkspaceKey(session.account_id);
   useEffect(() => {
     if (!activeWorkspaceId) return;
     try {
@@ -154,12 +113,6 @@ function AvailableWorkspaces({
     }
   }, [activeWorkspaceId, inboxKey]);
   if (pathname === "/inbox") {
-    let recent: string | null = null;
-    try {
-      recent = sessionStorage.getItem(inboxKey);
-    } catch {
-      /* Use the fallback. */
-    }
     const inbox = inboxWorkspace(organizations, recent);
     if (inbox)
       return (
@@ -171,21 +124,30 @@ function AvailableWorkspaces({
         />
       );
   }
-  if (defaultScope && (pathname === "/" || scopedOrg)) {
+  if (pathname === "/") {
+    const fallback =
+      defaultWorkspace(organizations) ?? inboxWorkspace(organizations);
     return (
       <DefaultLanding
-        fallback={workspacePath(
-          tenancy,
-          defaultScope.org,
-          defaultScope.workspace,
-        )}
+        fallback={
+          fallback
+            ? workspacePath(tenancy, fallback.org, fallback.workspace, "boards")
+            : "/workspaces"
+        }
       />
     );
   }
-  const scope = currentScope;
-  if (scope) {
+  if (settings)
+    return (
+      <SettingsExperience
+        resolution={settings}
+        session={session}
+        capabilities={capabilities}
+        recent={recent}
+      />
+    );
+  if (scope && scope.section !== "settings" && scope.section !== "for-agents") {
     const props = { org: scope.org, workspace: scope.workspace, tenancy };
-    const authority = workspaceCapabilities(scope.org, scope.workspace);
     if (pathname === workspacePath(tenancy, scope.org, scope.workspace))
       return (
         <Navigate
@@ -193,33 +155,16 @@ function AvailableWorkspaces({
           to={workspacePath(tenancy, scope.org, scope.workspace, "boards")}
         />
       );
-    if (scope.section === "settings" && !scope.reference) {
-      const page = authority.workspaceAdmin ? "general" : "account";
-      return (
-        <Navigate
-          replace
-          to={settingsPath(tenancy, scope.org, scope.workspace, page) + search}
-        />
-      );
-    }
-    const page =
-      scope.section === "settings" && isSettingPage(scope.reference ?? "")
-        ? (scope.reference as SettingPage)
-        : undefined;
-    const allowSettings =
-      page && visibleSettings(authority).some((item) => item.page === page);
     return (
       <AppShell
         {...props}
         section={scope.section}
         reference={scope.reference}
-        navigationLocked={navigationLocked}
-        contextDirty={contextDirty}
         session={session}
         capabilities={capabilities}
       >
         <div
-          key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section === "cards" ? "boards" : scope.section}:${page ?? ""}`}
+          key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section === "cards" ? "boards" : scope.section}`}
         >
           <Suspense
             fallback={
@@ -255,143 +200,14 @@ function AvailableWorkspaces({
                 account={session.account_id}
               />
             )}
-            {scope.section === "for-agents" && (
-              <AgentContext
-                {...props}
-                account={session.account_id}
-                onLockChange={setNavigationLocked}
-                onDirtyChange={setContextDirty}
-              />
-            )}
             {scope.section === "files" && (
               <Files {...props} account={session.account_id} />
             )}
           </Suspense>
-          {page && !allowSettings && (
-            <EmptyState
-              title={t("settings.denied")}
-              detail={t("settings.deniedDetail")}
-            >
-              <Link to={settingsPath(tenancy, scope.org, scope.workspace)}>
-                {t("settings.account")}
-              </Link>
-            </EmptyState>
-          )}
-          {allowSettings && (
-            <Suspense fallback={<SurfaceSkeleton kind="settings" />}>
-              {page === "automation" && <Automation {...props} />}
-              {page === "webhooks" && <Webhooks {...props} />}
-              {page === "connectors" && (
-                <Connectors {...props} account={session.account_id} />
-              )}
-              {page === "agents" && (
-                <AgentsPage
-                  {...props}
-
-                  account={session.account_id}
-                />
-              )}
-              {page === "machines" && (
-                <MachinesPage {...props} account={session.account_id} />
-              )}
-              {page === "members" && <Members {...props} session={session} />}
-              {(page === "general" || page === "limits") && (
-                <WorkspaceSettings {...props} page={page} />
-              )}
-              {page === "agent-context" && (
-                <AgentContext
-                  {...props}
-                  account={session.account_id}
-                  onLockChange={setNavigationLocked}
-                  onDirtyChange={setContextDirty}
-                  layer="workspace"
-                />
-              )}
-              {page === "org-agent-context" && (
-                <AgentContext
-                  {...props}
-                  account={session.account_id}
-                  onLockChange={setNavigationLocked}
-                  onDirtyChange={setContextDirty}
-                  layer="organization"
-                />
-              )}
-              {page === "organization" && (
-                <WorkspaceSettings {...props} page="organization">
-                  <SettingsCard
-                    title={t("settings.agentContext")}
-                    detail={t("context.organizationSettingsHint")}
-                  >
-                    <Link
-                      to={agentContextPath(
-                        tenancy,
-                        scope.org,
-                        scope.workspace,
-                        "organization",
-                        "instructions",
-                      )}
-                    >
-                      {t("context.open.organization")} →
-                    </Link>
-                  </SettingsCard>
-                  <OrganizationWorkspaces {...props} />
-                  <SettingsCard
-                    title={t("settings.machines")}
-                    detail={t("runtime.orgMachinesDescription")}
-                  >
-                    <Link
-                      to={`${settingsPath(tenancy, scope.org, scope.workspace, "machines")}${scope.org.workspaces.length > 1 ? "?view=org" : ""}`}
-                    >
-                      {t("runtime.manageMachines")} →
-                    </Link>
-                  </SettingsCard>
-                  <OrganizationMemberships
-                    {...props}
-                    session={session}
-                    passwordReset={capabilities.auth_local_password}
-                  />
-                </WorkspaceSettings>
-              )}
-              {page === "account" && (
-                <Account
-                  session={session}
-                  local={capabilities.auth_local_password}
-                />
-              )}
-              {page === "credentials" && (
-                <Credentials
-                  session={session}
-                  capabilities={capabilities}
-                  initialOrg={scope.org}
-                />
-              )}
-            </Suspense>
-          )}
         </div>
       </AppShell>
     );
   }
-  if (pathname === "/account" || pathname === "/account/credentials")
-    return (
-      <AuthFrame title={t("app.yourPreferences")}>
-        <AccountTabs profile="/account" credentials="/account/credentials" />
-        {pathname === "/account" ? (
-          <>
-            <ConnectorOAuthNotice
-              account={session.account_id}
-              organizations={session.organizations}
-              tenancy={tenancy}
-            />
-            <Account
-              session={session}
-              local={capabilities.auth_local_password}
-            />
-          </>
-        ) : (
-          <Credentials session={session} capabilities={capabilities} />
-        )}
-      </AuthFrame>
-    );
   const empty = session.organizations.length === 0;
   return (
     <AuthFrame
@@ -416,22 +232,26 @@ function AvailableWorkspaces({
       ) : (
         <>
           <p className="muted">
-            {pathname === "/" || scopedOrg
+            {pathname === "/workspaces" || scopedOrg
               ? t("app.noAccessibleDefaultWorkspaceWasFoundChoose")
               : t("app.thisLinkDoesNotPointToA")}
           </p>
           {organizations.flatMap((org) =>
-            org.workspaces.map((ws) => (
-              <Link
-                className="button"
-                key={ws.workspace_id}
-                to={workspacePath(tenancy, org, ws)}
-              >
-                {org.name} / {ws.name}
-              </Link>
-            )),
+            org.workspaces
+              .filter(({ lifecycle }) => lifecycle !== "deleted")
+              .map((ws) => (
+                <Link
+                  className="button"
+                  key={ws.workspace_id}
+                  to={workspacePath(tenancy, org, ws)}
+                >
+                  {org.name} / {ws.name}
+                </Link>
+              )),
           )}
-          {scopedOrg && <Link to="/">{t("app.allAccessibleWorkspaces")}</Link>}
+          {scopedOrg && (
+            <Link to="/workspaces">{t("app.allAccessibleWorkspaces")}</Link>
+          )}
         </>
       )}
       {tenancy === "multi_organization" && (

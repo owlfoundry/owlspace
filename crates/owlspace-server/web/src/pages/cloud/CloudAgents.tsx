@@ -47,6 +47,7 @@ export function cloudBindingOptions(
       scope.workspace,
       agent,
     ] as const,
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }: { signal: AbortSignal }) =>
       required(
         await api.GET(`${cloudWork}/binding/{agent_id}`, {
@@ -72,6 +73,7 @@ export function CloudAgentSetup({
   refresh,
   embed,
   onDialogState,
+  nextSteps,
 }: {
   scope: Scope;
   machine: string;
@@ -89,6 +91,7 @@ export function CloudAgentSetup({
     _content: ReactNode,
     _state: { close: () => void; locked: boolean },
   ) => ReactNode;
+  nextSteps?: ReactNode;
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
 }) {
   const { t } = useLocale();
@@ -153,8 +156,9 @@ export function CloudAgentSetup({
   const content = (
     <>
       {!agent && effective?.verified_at ? (
-        <div className="row spread">
+        <div className="row spread operation-wrap">
           <Pill tone="success">{t("cloud.verified")}</Pill>
+          {nextSteps}
           <FormActions>
             <Button onClick={exit}>{t("common.done")}</Button>
           </FormActions>
