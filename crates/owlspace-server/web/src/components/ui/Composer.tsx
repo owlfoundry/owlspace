@@ -6,6 +6,7 @@ import { Icon } from "./Icon";
 import { Combobox, type Choice } from "./Select";
 
 export function Composer({
+  variant = "form",
   label,
   textarea,
   tools,
@@ -16,6 +17,7 @@ export function Composer({
   busy,
   onSubmit,
 }: {
+  variant?: "form" | "chat";
   label: string;
   textarea: ComponentPropsWithRef<"textarea">;
   tools?: ReactNode;
@@ -34,7 +36,7 @@ export function Composer({
         onSubmit();
       }}
     >
-      <div className="composer">
+      <div className={`composer composer--${variant}`}>
         <Textarea aria-label={label} rows={3} {...textarea} />
         {attachments && (
           <div className="composer-attachments">{attachments}</div>
@@ -45,6 +47,7 @@ export function Composer({
             type="submit"
             variant="primary"
             size="sm"
+            icon={variant === "chat" ? <Icon name="send" /> : undefined}
             pending={busy ?? false}
             disabled={submitDisabled ?? false}
           >

@@ -5,6 +5,7 @@ import { useLocale } from "../../i18n/provider";
 import type { StaticKey } from "../../i18n/translate";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "./Button";
+import { Icon, type IconName } from "./Icon";
 import { copyText } from "./clipboard";
 import type { LabelSwatch } from "../../lib/labelColor";
 import { StatusIcon } from "./StatusIcon";
@@ -168,26 +169,27 @@ export function Dialog({
 export function EmptyState({
   title,
   detail,
+  variant = "page",
+  icon,
   children,
 }: {
   title: string;
-  detail: string;
+  detail?: string;
+  variant?: "page" | "section" | "filtered";
+  icon?: IconName;
   children?: ReactNode;
 }) {
+  const Heading = variant === "section" ? "h3" : "h2";
   return (
-    <section className="empty">
-      <svg viewBox="0 0 56 40" fill="none" aria-hidden="true">
-        <rect x="4" y="5" width="48" height="30" rx="4" stroke="currentColor" />
-        <path
-          d="M5 13h46M21 14v20m-10-15h5m10 0h10m-10 6h15"
-          stroke="currentColor"
-          strokeLinecap="round"
-        />
-        <circle cx="10" cy="9" r="1" fill="currentColor" />
-      </svg>
-      <h2>{title}</h2>
-      <p>{detail}</p>
-      {children}
+    <section className={`empty empty--${variant}`}>
+      {variant === "page" && icon && (
+        <span className="empty-icon" aria-hidden="true">
+          <Icon name={icon} />
+        </span>
+      )}
+      <Heading>{title}</Heading>
+      {detail && <p>{detail}</p>}
+      {children && <div className="empty-actions">{children}</div>}
     </section>
   );
 }

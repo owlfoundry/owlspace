@@ -492,21 +492,32 @@ export function MessageRow({
     if (ownDialog && (!canEdit || ownDialog.generation !== generation))
       setOwnDialog(undefined);
   }, [ownDialog, canEdit, generation]);
-  const ownActions = canEdit
-    ? (["edit", "delete"] as const).map((kind) => (
+  const ownActions = (icons: boolean) =>
+    canEdit &&
+    (["edit", "delete"] as const).map((kind) => {
+      const label = t(kind === "edit" ? "message.edit" : "message.delete");
+      return (
         <Button
           key={kind}
           variant={kind === "delete" ? "quiet-danger" : "quiet"}
+          className={icons ? "message-action" : undefined}
+          icon={
+            icons ? (
+              <Icon name={kind === "edit" ? "edit" : "trash"} />
+            ) : undefined
+          }
+          aria-label={icons ? label : undefined}
+          title={icons ? label : undefined}
           disabled={!body.complete}
           onClick={() =>
             body.complete &&
             setOwnDialog({ kind, message: body.complete, generation })
           }
         >
-          {t(kind === "edit" ? "message.edit" : "message.delete")}
+          {!icons && label}
         </Button>
-      ))
-    : null;
+      );
+    });
   const reviewed =
     dialog &&
     body.reviewed &&
@@ -626,16 +637,30 @@ export function MessageRow({
                 ))}
               </ul>
             )}
+            <span className="sr-only" role="status">
+              {body.copied ? t("common.copied") : ""}
+            </span>
             <div className="discussion-message-actions">
-              <div className="message-actions-desktop">
-                <ActionMenu label={t("common.moreActions")}>
-                  {ownActions}
-                  <DiscussionCopyButton state={body} />
-                </ActionMenu>
+              <div
+                className="message-actions-desktop"
+                role="group"
+                aria-label={t("message.actions")}
+              >
+                <Button
+                  variant="quiet"
+                  className="message-action"
+                  icon={<Icon name={body.copied ? "check" : "copy"} />}
+                  aria-label={t("discussionBody.copy")}
+                  title={t(
+                    body.copied ? "common.copied" : "discussionBody.copy",
+                  )}
+                  disabled={!body.complete?.body || body.copyPending}
+                  onClick={body.copy}
+                />
                 {canWrite && owns && canSend && (
                   <Button
                     variant="quiet"
-                    size="sm"
+                    className="message-action"
                     icon={<Icon name="link" />}
                     aria-label={t("message.linkCard")}
                     title={t("message.linkCard")}
@@ -646,18 +671,19 @@ export function MessageRow({
                 {canWrite && (
                   <Button
                     variant="quiet"
-                    size="sm"
-                    icon={<Icon name="plus" />}
+                    className="message-action"
+                    icon={<Icon name="cardPlus" />}
                     aria-label={t("message.createCardFromMessage")}
                     title={t("message.createCardFromMessage")}
                     disabled={!body.complete}
                     onClick={() => open("create")}
                   />
                 )}
+                {ownActions(true)}
               </div>
               <div className="message-actions-mobile">
                 <ActionMenu label={t("common.moreActions")}>
-                  {ownActions}
+                  {ownActions(false)}
                   <DiscussionCopyButton state={body} />
                   {canWrite && owns && canSend && (
                     <Button

@@ -1,3 +1,4 @@
+import { ListPage } from "../components/layout/PageLayout";
 import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, useLocation, useNavigate } from "react-router";
@@ -100,7 +101,7 @@ export function Boards({
         <BoardList scope={scope} props={props} writable={writable} />
       )
     ) : (
-      <div className="product-page">
+      <ListPage className="product-page">
         <Button variant="quiet" onClick={back}>
           {t("boards.back")}
         </Button>
@@ -112,7 +113,7 @@ export function Boards({
             again={() => void cardQuery.refetch()}
           />
         )}
-      </div>
+      </ListPage>
     );
   return (
     <BoardSurface

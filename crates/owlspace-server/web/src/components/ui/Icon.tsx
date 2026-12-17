@@ -70,13 +70,38 @@ const shapes = {
   link: (
     <path d="m7 4 1.5-1.5a3 3 0 0 1 4 4L11 8M5 8 3.5 9.5a3 3 0 0 0 4 4L9 12m-3-2 4-4" />
   ),
+  edit: <path d="m3 10 7.9-7.9 3 3L6 13H3zm6.5-6.5 3 3" />,
+  trash: (
+    <path d="M2.5 4.5h11m-7.5 0V2.8h4v1.7m2 0-.7 8.7H4.7L4 4.5m2.5 2.2v4m3-4v4" />
+  ),
+  send: <path d="m2 2 12 6-12 6 2-6-2-6Zm2 6h10" />,
+  boards: <path d="M2.5 3h11v10h-11zM6.2 3v10M9.8 3v10" />,
+  inbox: <path d="M2 9 4.5 3h7L14 9v4H2V9h3.3l1.2 1.5h3L10.7 9H14" />,
+  chat: <path d="M2 3h12v8H7l-4 2.5V11H2zM5 6.8h6" />,
+  cards: <path d="M2.5 5h9v8h-9zM5 3h8.5v8M5 8h4m-4 2.5h3" />,
+  cardPlus: <path d="M7 13H2.5V3h11v4M5 6h6M5 8.5h2m4.5 0v5m-2.5-2.5h5" />,
+  bot: (
+    <path d="M3 5h10v8H3zM8 5V2.5M6.5 2.5h3M1.5 8v2m13-2v2M6 8.5h.1m3.8 0h.1" />
+  ),
+  building: (
+    <path d="M3.5 13.5V4l9-1.5v11h-9ZM6 6.5h.1m3.8 0h.1M6 9h.1m3.8 0h.1M8 13.5V11" />
+  ),
+  user: (
+    <>
+      <circle cx="8" cy="5" r="2.5" />
+      <path d="M3 13.5v-1a3 3 0 0 1 3-3h4a3 3 0 0 1 3 3v1" />
+    </>
+  ),
+  server: <path d="M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.1M5 11h.1" />,
 } satisfies Record<string, ReactNode>;
+
+export type IconName = keyof typeof shapes;
 
 export function Icon({
   name,
   className = "",
 }: {
-  name: keyof typeof shapes;
+  name: IconName;
   className?: string;
 }) {
   return (

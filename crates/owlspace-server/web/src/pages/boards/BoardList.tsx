@@ -1,3 +1,4 @@
+import { ListPage } from "../../components/layout/PageLayout";
 import { boardViewNameLimit, scalarCount } from "../../api/text-limits";
 import { ValidationError } from "../../i18n/validation-error";
 import { WorkBar } from "../../shell/WorkBar";
@@ -16,6 +17,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Icon,
   Input,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
@@ -33,6 +35,8 @@ export function BoardList({
 }) {
   const { t } = useLocale();
   const boards = useQuery(boardsOptions(scope));
+  const items = readable(boards);
+  const empty = items?.length === 0;
   const [create, setCreate] = useState(false);
   const action = useAction();
   const navigate = useNavigate();
@@ -43,7 +47,7 @@ export function BoardList({
     "boards",
   );
   return (
-    <div className="product-page board-directory">
+    <ListPage className="product-page board-directory">
       <WorkBar title={<strong>{t("nav.boards")}</strong>}>
         <div className="product-actions">
           <Link
@@ -52,7 +56,7 @@ export function BoardList({
           >
             {t("boardList.allWorkspaceCards")}
           </Link>
-          {writable && (
+          {writable && !empty && (
             <Button variant="primary" onClick={() => setCreate(true)}>
               {t("board.new")}
             </Button>
@@ -61,22 +65,29 @@ export function BoardList({
       </WorkBar>
       <ErrorState error={boards.error} again={() => void boards.refetch()} />
       {boards.isPending && <SurfaceSkeleton kind="board" />}
-      {readable(boards)?.length === 0 && (
+      {empty && (
         <EmptyState
+          icon="boards"
           title={t("board.noBoards")}
           detail={
             writable
               ? t("boardList.createABoardToOrganizeWorkInto")
               : t("boardList.boardsAppearHereWhenAColleagueCreates")
           }
-        />
+        >
+          {writable && (
+            <Button variant="primary" onClick={() => setCreate(true)}>
+              {t("board.create")}
+            </Button>
+          )}
+        </EmptyState>
       )}
       <ul className="board-index">
-        {readable(boards)?.map((board) => (
+        {items?.map((board) => (
           <li key={board.id}>
             <Link to={`${base}/${board.id}`}>
               <span className="board-index-icon" aria-hidden="true">
-                ▥
+                <Icon name="boards" />
               </span>
               <strong>{board.name}</strong>
               <span aria-hidden="true">→</span>
@@ -117,6 +128,6 @@ export function BoardList({
           </Button>
         </form>
       </Dialog>
-    </div>
+    </ListPage>
   );
 }

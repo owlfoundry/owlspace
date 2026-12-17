@@ -1,3 +1,4 @@
+import { ListPage } from "../components/layout/PageLayout";
 import { useCapabilities } from "../api/session";
 import { WorkBar } from "../shell/WorkBar";
 import { useLocale } from "../i18n/provider";
@@ -27,7 +28,7 @@ export function Files({
   const chat = params.get("show") === "chat";
   const [upload, setUpload] = useState(false);
   return (
-    <div className="collab-surface files-page">
+    <ListPage className="files-page">
       <WorkBar>
         {enabled && !chat && writable && (
           <Button variant="primary" onClick={() => setUpload(true)}>
@@ -65,7 +66,7 @@ export function Files({
           canDelete={canDelete}
         />
       ) : (
-        <EmptyState title={t("files.notConfigured")} detail="" />
+        <EmptyState icon="folder" title={t("files.notConfigured")} />
       )}
       {enabled && !chat && writable && upload && (
         <Upload
@@ -74,6 +75,6 @@ export function Files({
           close={() => setUpload(false)}
         />
       )}
-    </div>
+    </ListPage>
   );
 }

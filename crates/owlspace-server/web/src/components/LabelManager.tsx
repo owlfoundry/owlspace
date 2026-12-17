@@ -213,7 +213,11 @@ export function LabelManager({
     <>
       <ErrorState error={query.error} />
       {!labels.length && !query.isPending && !query.isError ? (
-        <EmptyState title={t("labels.empty")} detail={t("labels.emptyHelp")} />
+        <EmptyState
+          variant="section"
+          title={t("labels.empty")}
+          detail={t("labels.emptyHelp")}
+        />
       ) : (
         <ul className="definition-list">
           {labels.map((label) => (

@@ -88,6 +88,7 @@ export function SpaceFilesTab({
           </ul>
         ) : (
           <EmptyState
+            icon="folder"
             title={t("files.noSpace")}
             detail={t("spaceFilesTab.publishAFileToShareItWith")}
           />

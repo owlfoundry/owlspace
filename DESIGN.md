@@ -90,9 +90,20 @@ The React primitives in [`site/src/components/ui/`](site/src/components/ui/) tak
 
 An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named decision owner, a question, and explicit resolution. Put the question and action in Card detail and the inbox; show a short amber cue on the Board. Keep a waiting dependency neutral and name the prerequisite. The [handoff contract](spec/04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates) owns legal destinations and the authority to resolve.
 
+### Page archetypes
+
+| Layout         | Use                                                                                                                 |
+| -------------- | ------------------------------------------------------------------------------------------------------------------- |
+| `CanvasPage`   | Full-bleed Board and discussion views. The canvas or timeline owns its scrolling; `WorkBar` supplies shell actions. |
+| `ListPage`     | Centered work lists up to `1040px`, with shared gutters and toolbar spacing.                                        |
+| `SettingsPage` | Settings up to `800px`, with shared gutters and a steady stack of sections.                                         |
+| `AuthFrame`    | Centered sign-in and onboarding, outside the workspace shell.                                                       |
+
+The PWA imports domain styles from `src/styles/surfaces/`. Shared primitives own their controls' borders, radii, and interaction states. Feature CSS styles layout and explicit feature classes; it never restyles shared Button, ActionMenu, Dialog, or Combobox internals through a broad descendant selector.
+
 ### Empty, loading, and error states
 
-- **Empty:** Name what is empty and why. Offer one relevant action when available; an empty Column needs only a quiet message. Keep filtered-out results distinct from a new Board.
+- **Empty:** Use `EmptyState` with one of three variants. `page` centers a meaningful title, optional semantic icon and detail, and a relevant action. `section` keeps a compact, icon-free message inside a card or panel. `filtered` shows a compact zero-match message and a clear-filters action. An empty Column needs only a quiet message.
 - **Loading:** Preserve pane geometry with static neutral placeholders. Mark the loading region busy and keep stale results readable while refreshing; do not flash an empty state.
 - **Error / conflict:** Show the affected item, what was saved if known, and the next safe action. Keep drafts, provide retry or compare where applicable, and avoid rolling back unrelated UI. Announce a meaningful status change once.
 

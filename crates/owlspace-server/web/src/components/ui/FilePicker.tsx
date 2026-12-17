@@ -185,24 +185,35 @@ export function InlineFileTrigger({
       >
         {text}
       </Button>
-      {attachments.length > 0 && (
-        <div className="picker-chips">
-          {attachments.map((attachment) => (
-            <button
-              className="picker-chip"
-              key={attachment.key}
-              type="button"
-              disabled={disabled}
-              title={attachment.detail}
-              aria-label={t("common.removeNamed", { name: attachment.name })}
-              onClick={attachment.remove}
-            >
-              <span>{attachment.name}</span>
-              <Icon name="close" />
-            </button>
-          ))}
-        </div>
-      )}
+      <AttachmentChips attachments={attachments} disabled={disabled} />
     </div>
   );
+}
+
+export function AttachmentChips({
+  attachments,
+  disabled,
+}: {
+  attachments: readonly AttachmentChip[];
+  disabled?: boolean | undefined;
+}) {
+  const { t } = useLocale();
+  return attachments.length > 0 ? (
+    <div className="picker-chips">
+      {attachments.map((attachment) => (
+        <button
+          className="picker-chip"
+          key={attachment.key}
+          type="button"
+          disabled={disabled}
+          title={attachment.detail}
+          aria-label={t("common.removeNamed", { name: attachment.name })}
+          onClick={attachment.remove}
+        >
+          <span>{attachment.name}</span>
+          <Icon name="close" />
+        </button>
+      ))}
+    </div>
+  ) : null;
 }

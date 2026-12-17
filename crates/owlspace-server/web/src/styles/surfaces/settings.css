@@ -1,0 +1,97 @@
+.settings-stack > .settings-card + .settings-card {
+  margin-block-start: 12px;
+}
+.settings-card-content > .project-picker {
+  padding: 14px 16px;
+}
+.settings-form {
+  inline-size: min(100%, 370px);
+}
+.settings-form > .button {
+  align-self: start;
+}
+.credential-list .operation-card > .row:first-child {
+  align-items: start;
+}
+.credential-list .eyebrow {
+  color: var(--owl-subtle);
+  margin-block-end: 4px;
+}
+.credential-facts {
+  margin-block: 16px 12px;
+}
+.credential-setup {
+  font-size: 12px;
+  margin-block-start: 12px;
+}
+.credential-scopes .pill {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+.settings-fields {
+  border: 0;
+  margin-inline: 0;
+  padding-inline: 0;
+  min-inline-size: 0;
+}
+.settings-fields:not(.column-settings) {
+  padding-block: 0;
+}
+.settings-fields.column-settings {
+  border-block-end: 1px solid var(--owl-border);
+}
+.settings-fields .product-conflict {
+  flex-basis: 100%;
+}
+.settings-rows > .button {
+  display: flex;
+  width: fit-content;
+  margin: 0 16px 12px;
+  margin-inline-start: auto;
+}
+.settings-rows > :is(.error, .product-conflict) {
+  margin: 0 16px 12px;
+}
+.account-identity {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 16px;
+}
+.account-identity-body {
+  flex: 1;
+  min-inline-size: 0;
+  display: grid;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.account-identity-body > strong {
+  font-size: 16px;
+}
+.password-form .form-actions {
+  justify-content: end;
+}
+.organization-workspaces > li {
+  padding-inline: 12px;
+}
+.guard-mode {
+  justify-items: end;
+}
+.runtime-page .settings-card-content > :is(p, .row, section) {
+  padding-inline: 14px;
+}
+.runtime-page .settings-card-content > :is(p, .row, section):last-child {
+  padding-block-end: 12px;
+}
+.runtime-page
+  .settings-card-content
+  > :is(p, .row, section)
+  + :is(p, .row, section) {
+  margin-block-start: 10px;
+}
+.instructions-form > .button {
+  align-self: start;
+}
+.organization-defaults {
+  margin-block-start: 20px;
+}

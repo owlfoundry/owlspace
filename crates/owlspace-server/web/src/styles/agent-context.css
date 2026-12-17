@@ -1,11 +1,5 @@
 .agent-context {
-  width: min(100%, 71rem);
-  margin-inline: auto;
   color: var(--owl-ink);
-}
-.shell--work .agent-context {
-  max-inline-size: 1024px;
-  padding: clamp(24px, 3vw, 33px) clamp(16px, 4vw, 44px) 56px;
 }
 .context-header,
 .context-title,
@@ -97,48 +91,13 @@
   padding-block: 1rem 2rem;
 }
 .context-scope-line,
-.context-muted,
-.context-empty p {
+.context-muted {
   margin: 0;
   color: var(--owl-muted);
   font-size: 0.86rem;
 }
 .context-resource-head {
   min-height: 1.4rem;
-}
-.context-empty {
-  min-height: clamp(15rem, 35vh, 24rem);
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  gap: 0.55rem;
-  text-align: center;
-  padding: 2rem 1rem;
-  background: var(--owl-surface);
-  border: 1px solid var(--owl-border);
-  border-radius: 0.65rem;
-}
-.context-empty-icon {
-  display: grid;
-  place-items: center;
-  width: 2.65rem;
-  height: 2.65rem;
-  color: var(--owl-accent);
-  border: 1px solid var(--owl-border);
-  border-radius: 0.65rem;
-}
-.context-empty-icon svg {
-  width: 1.35rem;
-  height: 1.35rem;
-}
-.context-empty h2 {
-  font-size: 1.08rem;
-  margin: 0.2rem 0 0;
-}
-.context-empty .context-actions {
-  justify-content: center;
-  margin-top: 0.35rem;
 }
 .context-master {
   min-width: 0;
@@ -165,9 +124,6 @@
 .context-master-detail {
   min-width: 0;
   padding: clamp(0.65rem, 1.8vw, 1.2rem);
-}
-.context-master-detail > .context-empty {
-  border: 0;
 }
 .context-menu-heading {
   min-height: 2.8rem;

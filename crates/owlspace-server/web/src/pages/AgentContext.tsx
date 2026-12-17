@@ -19,6 +19,7 @@ import { Instructions } from "./context/Instructions";
 import { Memory } from "./context/Memory";
 import { Skills } from "./context/Skills";
 import { Badge, useWorkbenchLock } from "./context/Workbench";
+import { ListPage } from "../components/layout/PageLayout";
 import "../styles/agent-context.css";
 
 export function AgentContext({
@@ -115,8 +116,9 @@ export function AgentContext({
     go(next);
     document.getElementById(`${id}-${next}`)?.focus();
   }
+  const Page = layer === "personal" ? ListPage : "div";
   return (
-    <div className="agent-context">
+    <Page className="agent-context">
       <header className="context-header">
         <div className="context-title">
           <h1>
@@ -200,6 +202,6 @@ export function AgentContext({
             ))}
         </div>
       ))}
-    </div>
+    </Page>
   );
 }

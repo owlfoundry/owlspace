@@ -58,6 +58,12 @@ export function useDiscussionBody<T extends Detail>({
   const [changed, setChanged] = useState<number>();
   const listRefresh = useAction();
   const copy = useAction();
+  const [copied, setCopied] = useState<{ target: string }>();
+  useEffect(() => {
+    if (!copied) return;
+    const timer = setTimeout(() => setCopied(undefined), 1400);
+    return () => clearTimeout(timer);
+  }, [copied]);
   const reloadList = () =>
     listRefresh.run(async () => {
       await refresh();
@@ -80,8 +86,13 @@ export function useDiscussionBody<T extends Detail>({
     truncated,
     copy: () => {
       if (complete?.body)
-        void copy.run(() => navigator.clipboard.writeText(complete.body));
+        void copy.run(async () => {
+          setCopied(undefined);
+          await navigator.clipboard.writeText(complete.body);
+          setCopied({ target });
+        });
     },
+    copied: !!complete && copied?.target === target,
     copyPending: copy.pending,
     copyError: copy.error,
     reviewed,

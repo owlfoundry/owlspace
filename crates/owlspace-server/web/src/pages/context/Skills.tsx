@@ -31,7 +31,14 @@ import {
 } from "../../api/agent-context-frontmatter";
 import { formatBytes } from "../../api/format";
 import type { Schema } from "../../api/session";
-import { Button, ErrorState, Field, Icon, Input } from "../../components/ui";
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  Field,
+  Icon,
+  Input,
+} from "../../components/ui";
 import { InlineFileTrigger } from "../../components/ui/FilePicker";
 import { ConfirmAction } from "../../components/ui/Operations";
 import { useLocale } from "../../i18n/provider";
@@ -39,7 +46,6 @@ import { ValidationError } from "../../i18n/validation-error";
 import {
   Badge,
   Conflict,
-  Empty,
   MarkdownWorkbench,
   QueryState,
   useSelectionGuard,
@@ -148,7 +154,7 @@ export function Skills(props: ModuleProps) {
               : undefined
           }
         >
-          <Empty
+          <EmptyState
             icon="sliders"
             title={t("context.skillsEmpty")}
             detail={t("context.skillsHint")}
@@ -165,7 +171,7 @@ export function Skills(props: ModuleProps) {
                 {picker}
               </>
             )}
-          </Empty>
+          </EmptyState>
         </div>
       )}
       {(local.length > 0 || selection) && (
@@ -284,7 +290,7 @@ export function Skills(props: ModuleProps) {
                 )}
               </>
             ) : (
-              <Empty icon="file" title={t("context.chooseSkill")} />
+              <EmptyState variant="section" title={t("context.chooseSkill")} />
             )}
           </div>
         </div>

@@ -6,6 +6,7 @@ import { api, ensureOk, required, type Schema } from "../api/session";
 import {
   Button,
   Dialog,
+  EmptyState,
   ErrorState,
   Field,
   Input,
@@ -349,7 +350,10 @@ export function ProjectPicker({
         again={() => void machines.refetch()}
       />
       {localMachines?.length === 0 && (
-        <p className="muted">{t("projectPicker.noLocalMachinesAreAttached")}</p>
+        <EmptyState
+          variant="section"
+          title={t("projectPicker.noLocalMachinesAreAttached")}
+        />
       )}
       {!!localMachines?.length && (
         <ul className="operation-list">

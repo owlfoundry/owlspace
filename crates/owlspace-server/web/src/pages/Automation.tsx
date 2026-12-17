@@ -76,6 +76,7 @@ export function Automation({ org, workspace }: WorkspaceProps) {
         </ul>
       ) : (
         <EmptyState
+          variant="section"
           title={
             isSchedule
               ? t("automation.noSchedules")

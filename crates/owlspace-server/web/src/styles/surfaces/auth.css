@@ -1,0 +1,158 @@
+.entry {
+  min-block-size: 100dvh;
+  display: grid;
+  grid-template-rows: minmax(min-content, 1fr) auto;
+  padding-inline: 16px;
+}
+.entry-center {
+  align-self: center;
+  justify-self: center;
+  display: grid;
+  inline-size: 100%;
+  gap: 20px;
+  padding-block: 24px;
+}
+.entry-brand {
+  display: grid;
+  justify-items: center;
+  text-align: center;
+  gap: 8px;
+}
+.entry-brand img {
+  margin-block-end: 8px;
+}
+.entry-brand h1 {
+  font-size: 24px;
+  line-height: 30px;
+  margin: 0;
+  font-weight: 650;
+}
+.entry-brand :is(.lead, .eyebrow) {
+  margin: 0;
+}
+.entry-card {
+  display: grid;
+  gap: 16px;
+  inline-size: min(100%, 400px);
+  margin-inline: auto;
+  padding: clamp(20px, 5vw, 28px);
+  background: var(--owl-surface);
+  border: 1px solid var(--owl-border);
+  border-radius: 14px;
+  box-shadow: var(--owl-elevation);
+}
+.entry-footer {
+  min-block-size: 48px;
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding-block: 4px;
+}
+.entry-footer .picker {
+  inline-size: auto;
+}
+.entry-footer .picker-trigger {
+  border-color: transparent;
+  background: transparent;
+}
+.sign-in-methods,
+.sign-in-methods > form {
+  display: grid;
+  gap: 16px;
+}
+.sign-in-methods .control,
+.sign-in-methods button[type="submit"],
+.auth-provider {
+  min-block-size: 42px;
+  inline-size: 100%;
+  max-inline-size: none;
+}
+.auth-provider-list {
+  display: grid;
+  gap: 8px;
+}
+.auth-provider {
+  display: grid;
+  grid-template-columns: 18px 1fr 18px;
+  gap: 6px;
+  text-align: center;
+}
+.auth-provider svg {
+  inline-size: 18px;
+  block-size: 18px;
+}
+.auth-provider small {
+  grid-column: 2;
+  font-weight: 400;
+}
+.auth-or {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--owl-muted);
+  font-size: 12px;
+}
+.auth-or::before,
+.auth-or::after {
+  content: "";
+  flex: 1;
+  block-size: 1px;
+  background: var(--owl-border);
+}
+.auth-password-input {
+  position: relative;
+}
+.auth-password-input .control {
+  padding-inline-end: 46px;
+}
+.auth-password-input > button {
+  position: absolute;
+  inset-inline-end: 4px;
+  inset-block: 4px;
+}
+.entry-foot {
+  color: var(--owl-muted);
+  border-block-start: 1px solid var(--owl-border);
+  padding-block-start: 14px;
+  font-size: 13px;
+}
+.command-hint {
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.entry-card--wide {
+  inline-size: min(100%, 520px);
+  padding: 24px;
+}
+.consent-account {
+  padding-block: 8px;
+  border-block: 1px solid var(--owl-border);
+}
+.consent-client {
+  background: var(--owl-sidebar);
+  overflow-wrap: anywhere;
+}
+.consent-client > .row > strong {
+  font-size: 16px;
+}
+.consent-client .operation-facts {
+  grid-template-columns: 1fr;
+  margin-block-start: 12px;
+}
+.verified-actions {
+  justify-content: flex-end;
+  border-block-start: 1px solid var(--owl-border);
+  padding-block-start: 12px;
+}
+.consent-client code {
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  white-space: normal;
+}
+.consent-expiry {
+  flex: 1 1 100%;
+  text-align: start;
+  text-wrap: pretty;
+}

@@ -348,6 +348,7 @@ function CredentialList({
       {pending && <Skeleton label={t("credentials.loadingCredentials")} />}
       {!pending && !error && !entries.length && (
         <EmptyState
+          variant="section"
           title={t("credentials.noCredentialsIssued")}
           detail={t("credentials.createACredentialForAClientOr")}
         />
@@ -533,6 +534,7 @@ export function Credentials({
         />
       ) : (
         <EmptyState
+          variant="section"
           title={t("credentials.noOrganizationAccess")}
           detail={t("credentials.joinAnOrganizationBeforeCreatingCredentials")}
         />

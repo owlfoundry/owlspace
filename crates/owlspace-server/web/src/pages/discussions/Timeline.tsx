@@ -33,6 +33,7 @@ import { ProjectPicker } from "../../components/ProjectPicker";
 import { formatBytes } from "../../api/format";
 import {
   AgentBadge,
+  AttachmentChips,
   Avatar,
   Composer,
   InlineFileTrigger,
@@ -166,6 +167,7 @@ function Compose({
   const locked = action.pending || uncertain;
   return (
     <Composer
+      variant="chat"
       label={t("chat.message")}
       textarea={{
         ref: textarea,
@@ -199,26 +201,45 @@ function Compose({
       submitDisabled={!file && !draft.trim()}
       busy={action.pending}
       attachments={
-        mentions.length > 0 && (
-          <div className="picker-chips" aria-label={t("chat.mentions")}>
-            {mentions.map((mention) => (
-              <button
-                className="picker-chip"
-                key={`${mention.kind}:${mention.id}`}
-                type="button"
+        (file || mentions.length > 0) && (
+          <>
+            {file && (
+              <AttachmentChips
                 disabled={locked}
-                aria-label={t("chat.removeMention", { name: mention.label })}
-                onClick={() =>
-                  setMentions((items) =>
-                    items.filter(({ id }) => id !== mention.id),
-                  )
-                }
-              >
-                <span>@{mention.label}</span>
-                <Icon name="close" />
-              </button>
-            ))}
-          </div>
+                attachments={[
+                  {
+                    key: file.name,
+                    name: file.name,
+                    detail: formatBytes(file.size, locale),
+                    remove: () => setFile(null),
+                  },
+                ]}
+              />
+            )}
+            {mentions.length > 0 && (
+              <div className="picker-chips" aria-label={t("chat.mentions")}>
+                {mentions.map((mention) => (
+                  <button
+                    className="picker-chip"
+                    key={`${mention.kind}:${mention.id}`}
+                    type="button"
+                    disabled={locked}
+                    aria-label={t("chat.removeMention", {
+                      name: mention.label,
+                    })}
+                    onClick={() =>
+                      setMentions((items) =>
+                        items.filter(({ id }) => id !== mention.id),
+                      )
+                    }
+                  >
+                    <span>@{mention.label}</span>
+                    <Icon name="close" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
         )
       }
       tools={
@@ -229,18 +250,6 @@ function Compose({
                 disabled={locked}
                 multiple={false}
                 onFiles={([next]) => setFile(next ?? null)}
-                attachments={
-                  file
-                    ? [
-                        {
-                          key: file.name,
-                          name: file.name,
-                          detail: formatBytes(file.size, locale),
-                          remove: () => setFile(null),
-                        },
-                      ]
-                    : []
-                }
               />
             ) : (
               <small className="muted">{t("files.notConfigured")}</small>
@@ -366,14 +375,6 @@ function AgentActivity({
   );
 }
 
-function timelineScroller(history: HTMLDivElement) {
-  // The history is its own viewport in the desktop shell. On smaller
-  // screens, the entire discussion participates in document scrolling.
-  return getComputedStyle(history).overflowY === "visible"
-    ? (document.scrollingElement ?? history)
-    : history;
-}
-
 export function Timeline({
   path,
   channel,
@@ -488,30 +489,15 @@ export function Timeline({
     void fetchPreviousPage({ cancelRefetch: false });
   }
   function jumpToLatest() {
-    const panel = viewport.current;
-    if (!panel) return;
-    const scroller = timelineScroller(panel);
+    const scroller = viewport.current;
+    if (!scroller) return;
     scroller.scrollTop = scroller.scrollHeight;
     stickToEnd.current = true;
     setJump(false);
   }
-  useEffect(() => {
-    const update = () => {
-      const panel = viewport.current;
-      if (!panel) return;
-      const scroller = timelineScroller(panel);
-      if (scroller === panel) return;
-      stickToEnd.current =
-        scroller.scrollHeight - scroller.scrollTop - scroller.clientHeight < 42;
-      if (stickToEnd.current) setJump(false);
-    };
-    window.addEventListener("scroll", update, { passive: true });
-    return () => window.removeEventListener("scroll", update);
-  }, []);
   useLayoutEffect(() => {
-    const panel = viewport.current;
-    if (!panel) return;
-    const scroller = timelineScroller(panel);
+    const scroller = viewport.current;
+    if (!scroller) return;
     const initial = tail.current === undefined;
     const appended = lastRead !== undefined && lastRead > (tail.current ?? 0);
     const prepend = prependAnchor.current;
@@ -559,6 +545,7 @@ export function Timeline({
   if (accessLost(history.error))
     return (
       <EmptyState
+        icon="chat"
         title={t("chat.unavailable")}
         detail={t("timeline.theCurrentAccountNoLongerHasAccess")}
       />
@@ -683,7 +670,7 @@ export function Timeline({
           <ErrorState error={action.error ?? history.error} />
           {history.isPending && <SurfaceSkeleton kind="timeline" />}
           {history.isSuccess && !entries.length && (
-            <EmptyState title={t("chat.noMessages")} detail="" />
+            <EmptyState icon="chat" title={t("chat.noMessages")} />
           )}
           <RefreshCue
             active={
@@ -788,24 +775,26 @@ export function Timeline({
             {t("chat.jumpLatest")} ↓
           </Button>
         )}
-        {canSend ? (
-          <Compose
-            path={path}
-            channel={channel}
-            account={account}
-            people={people}
-            canWrite={canWrite}
-            attachmentsEnabled={attachmentsEnabled}
-            onSent={async () => {
-              jumpToLatest();
-              if (lastRead !== undefined && !history.isFetching)
-                await history.fetchNextPage({ cancelRefetch: false });
-            }}
-            onError={onError}
-          />
-        ) : (
-          <aside className="notice">{t("chat.readOnly")}</aside>
-        )}
+        <div className="discussion-compose-gutter">
+          {canSend ? (
+            <Compose
+              path={path}
+              channel={channel}
+              account={account}
+              people={people}
+              canWrite={canWrite}
+              attachmentsEnabled={attachmentsEnabled}
+              onSent={async () => {
+                jumpToLatest();
+                if (lastRead !== undefined && !history.isFetching)
+                  await history.fetchNextPage({ cancelRefetch: false });
+              }}
+              onError={onError}
+            />
+          ) : (
+            <aside className="notice">{t("chat.readOnly")}</aside>
+          )}
+        </div>
       </div>
       {settings && manager && (
         <ChannelSettings

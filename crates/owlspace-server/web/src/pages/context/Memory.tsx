@@ -21,13 +21,19 @@ import {
 } from "../../api/agent-context-model";
 import { formatBytes } from "../../api/format";
 import type { Schema } from "../../api/session";
-import { Button, ErrorState, Field, Icon, Input } from "../../components/ui";
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  Field,
+  Icon,
+  Input,
+} from "../../components/ui";
 import { ConfirmAction, Time } from "../../components/ui/Operations";
 import { useLocale } from "../../i18n/provider";
 import {
   Badge,
   Conflict,
-  Empty,
   MarkdownWorkbench,
   QueryState,
   useSelectionGuard,
@@ -146,7 +152,7 @@ function MemoryWorkbench(props: ModuleProps) {
     select({ kind: "new", path, key: ++newKey.current });
   if (!items.length && !selection)
     return (
-      <Empty
+      <EmptyState
         icon="folder"
         title={t("context.memoryEmpty")}
         detail={t("context.memoryHint")}
@@ -165,7 +171,7 @@ function MemoryWorkbench(props: ModuleProps) {
             </Button>
           </>
         )}
-      </Empty>
+      </EmptyState>
     );
   return (
     <div className={`context-master ${selection ? "context-has-detail" : ""}`}>
@@ -289,7 +295,7 @@ function MemoryWorkbench(props: ModuleProps) {
             )}
           </>
         ) : (
-          <Empty icon="file" title={t("context.chooseFile")} />
+          <EmptyState variant="section" title={t("context.chooseFile")} />
         )}
       </div>
       {guard.dialog}

@@ -19,7 +19,17 @@ import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/primitives.css";
 import "./styles/shell.css";
-import "./styles/surfaces.css";
+import "./styles/surfaces/layout.css";
+import "./styles/surfaces/auth.css";
+import "./styles/surfaces/navigation.css";
+import "./styles/surfaces/settings.css";
+import "./styles/surfaces/fleet.css";
+import "./styles/surfaces/boards.css";
+import "./styles/surfaces/cards.css";
+import "./styles/surfaces/inbox.css";
+import "./styles/surfaces/discussions.css";
+import "./styles/surfaces/files.css";
+import "./styles/surfaces/automation.css";
 import "./styles/cloud.css";
 import "./styles/connectors.css";
 

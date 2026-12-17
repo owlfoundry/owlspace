@@ -112,6 +112,7 @@ export function Webhooks({ org, workspace }: WorkspaceProps) {
               </ul>
             ) : (
               <EmptyState
+                variant="section"
                 title={t("webhooks.noWebhooksRegistered")}
                 detail={t("webhooks.chooseADestinationAndTheEventsIt")}
               />

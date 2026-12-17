@@ -471,13 +471,8 @@ a.nav-label:hover {
     overflow: auto;
     overscroll-behavior: contain;
   }
-  .shell--work .shell-page > :has(.board-page, .discussion-page) {
+  .shell--work .shell-page > :has(> .canvas-page) {
     overflow: hidden;
-  }
-  .shell--work .board-page {
-    display: grid;
-    grid-template-rows: minmax(0, 1fr);
-    block-size: 100%;
   }
 }
 @media (width < 1024px) {
@@ -485,13 +480,19 @@ a.nav-label:hover {
     max-inline-size: none;
     padding: 0;
   }
-  .shell--work .discussion-history {
-    overflow: visible;
+  .shell--work:has(.discussion-surface[data-selected-thread]) .shell-main {
+    display: grid;
+    block-size: 100dvh;
+    grid-template-rows: auto minmax(0, 1fr);
   }
-  .shell--work .timeline-jump {
-    position: fixed;
-    inset-block-end: max(10px, env(safe-area-inset-bottom));
-    z-index: 1;
+  .shell--work:has(.discussion-surface[data-selected-thread]) .content {
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    margin-inline: 0;
+  }
+  .shell--work .shell-page:has(.discussion-surface[data-selected-thread]) > div,
+  .discussion-surface[data-selected-thread] {
+    block-size: 100%;
   }
 }
 .shell--work .board-tools {
@@ -501,10 +502,8 @@ a.nav-label:hover {
   padding: 4px 12px;
 }
 .shell--settings .content {
-  max-inline-size: 880px;
-}
-.shell--settings .settings-page {
   max-inline-size: none;
+  padding: 0;
 }
 .topbar-title-override:empty,
 .topbar-context:has(.topbar-title-override:not(:empty)) .topbar-title-default,
@@ -614,16 +613,10 @@ a.nav-label:hover {
   .shell:not(.shell--collapsed) {
     grid-template-columns: 248px minmax(0, 1fr);
   }
-  .shell--settings .content {
-    max-inline-size: 960px;
-  }
 }
 @media (1024px <= width < 1280px) {
   .shell {
     grid-template-columns: 64px minmax(0, 1fr);
-  }
-  .shell--settings .content {
-    max-inline-size: 840px;
   }
   .mobile-menu {
     display: inline-flex;
@@ -655,17 +648,9 @@ a.nav-label:hover {
     display: none;
   }
 }
-@media (768px <= width < 1024px) {
-  .shell--settings .content {
-    padding-inline: 24px;
-  }
-}
 @media (width < 768px) {
   dialog[data-dialog-kind="navigation"][open] {
     inline-size: min(320px, calc(100vw - 24px));
-  }
-  .shell--settings .content {
-    padding-inline: 16px;
   }
   .mobile-sidebar .nav-link {
     min-block-size: 44px;
