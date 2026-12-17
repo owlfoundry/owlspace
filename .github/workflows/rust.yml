@@ -78,6 +78,8 @@ jobs:
     if: github.event_name == 'workflow_dispatch' || inputs.run-package
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - uses: actions/checkout@v7
         with:
@@ -86,14 +88,32 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show active-toolchain
 
+      - name: Cache Cargo artifacts for the unpacked crate check
+        uses: Swatinem/rust-cache@v2
+        with:
+          shared-key: owlspace-ci-package-linux-amd64
+          workspaces: . -> target/package/check-target
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
       - uses: actions/setup-node@v7
         with:
           node-version: "24"
 
-      - name: Verify migrations and embedded assets in the unpacked crate
+      - name: Enable Corepack pnpm and locate its store
+        id: pnpm
+        working-directory: crates/owlspace-server/web
         run: |
           corepack enable pnpm
-          make web-install release-check
+          printf 'store=%s\n' "$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache pnpm store
+        uses: actions/cache@v6
+        with:
+          path: ${{ steps.pnpm.outputs.store }}
+          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml') }}
+
+      - name: Verify migrations and embedded assets in the unpacked crate
+        run: make web-install release-check
 
   build-linux:
     name: Build Linux server and Rust test artifacts

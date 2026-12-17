@@ -34,6 +34,7 @@ COMPONENT_INPUTS = {
     "site": ("site/*", ".github/workflows/site*.yml"),
 }
 DISPATCH_INPUTS = {".github/workflows/ci.yml", "scripts/ci-gate.py"}
+FULL_CHECK_EVENTS = {"schedule", "workflow_dispatch"}
 NATIVE_PLATFORM_INPUTS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/*",
     "crates/owlspace-types/*", "crates/owlspace-client/*", "crates/owlspace-cli/*",
@@ -69,26 +70,23 @@ def image_input(path):
 
 
 def select_checks(paths, event, run_all=False):
-    run_all = run_all or event == "workflow_dispatch" or not DISPATCH_INPUTS.isdisjoint(paths)
+    run_all = run_all or event in FULL_CHECK_EVENTS or not DISPATCH_INPUTS.isdisjoint(paths)
     checks = {job: run_all or any(matches(path, pats) for path in paths) for job, pats in COMPONENT_INPUTS.items()}
-    checks["image"] = "none"
     # Package and native platform checks are inputs to the reusable Rust workflow.
+    checks["package"] = run_all or any(matches(path, PACKAGE_INPUTS) for path in paths)
+    checks["native_platforms"] = run_all or any(matches(path, NATIVE_PLATFORM_INPUTS) for path in paths)
+    checks["rust"] |= checks["package"] or checks["native_platforms"]
+    checks["image"] = "none"
     if event == "pull_request":
-        checks["package"] = run_all or any(matches(path, PACKAGE_INPUTS) for path in paths)
-        checks["native_platforms"] = run_all or any(matches(path, NATIVE_PLATFORM_INPUTS) for path in paths)
-        checks["rust"] |= checks["package"] or checks["native_platforms"]
         if any(matches(path, SOURCE_IMAGE_INPUTS) and image_input(path) for path in paths):
             checks["image"] = "source"
         elif run_all or any(map(image_input, paths)):
             checks["image"] = "prebuilt"
-    else:
-        checks["package"] = checks["rust"]
-        checks["native_platforms"] = checks["rust"]
     return checks
 
 
 def resolve_base(event, base):
-    if event == "workflow_dispatch" or (event == "push" and base == "0" * 40):
+    if event in FULL_CHECK_EVENTS or (event == "push" and base == "0" * 40):
         return None
     if not re.fullmatch(r"[0-9a-f]{40}", base):
         raise ValueError(f"{event}: expected a base commit SHA, got {base!r}")
