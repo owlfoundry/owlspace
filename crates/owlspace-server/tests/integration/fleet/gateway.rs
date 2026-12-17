@@ -20,7 +20,8 @@ struct Callback {
     pool: PgPool,
     kick: Arc<AtomicU16>,
     push: Arc<AtomicU16>,
-    writes: Arc<Mutex<Vec<Value>>>,
+    kicks: Arc<Mutex<Vec<Value>>>,
+    pushes: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Callback {
@@ -29,7 +30,8 @@ impl Callback {
             pool: pool.clone(),
             kick: Arc::new(AtomicU16::new(200)),
             push: Arc::new(AtomicU16::new(200)),
-            writes: Arc::default(),
+            kicks: Arc::default(),
+            pushes: Arc::default(),
         };
         let router = Router::new()
             .route("/internal/ws/kick", post(receive_kick))
@@ -78,8 +80,12 @@ async fn callback(
     .execute(&state.pool)
     .await
     .unwrap();
-    let status = if push { &state.push } else { &state.kick };
-    state.writes.lock().unwrap().push(input);
+    let (status, requests) = if push {
+        (&state.push, &state.pushes)
+    } else {
+        (&state.kick, &state.kicks)
+    };
+    requests.lock().unwrap().push(input);
     match status.load(Ordering::SeqCst) {
         200 => Json(json!({"delivered": 1})).into_response(),
         410 => (S::GONE, Json(json!({"reason":"epoch_mismatch"}))).into_response(),
@@ -93,6 +99,18 @@ async fn callback(
 
 fn epoch(carrier: &Value) -> i64 {
     carrier["epoch"].as_i64().unwrap()
+}
+
+fn assert_binding_push(callback: &Callback, carrier: &Value, version: i64) {
+    let pushes = std::mem::take(&mut *callback.pushes.lock().unwrap());
+    let [push] = pushes.as_slice() else {
+        panic!("expected one binding push, got {pushes:?}");
+    };
+    assert_eq!(epoch(push), epoch(carrier));
+    assert_eq!(
+        push["frame"],
+        json!({"type":"bindings_changed","binding_version":version})
+    );
 }
 
 async fn browser_reservation(
@@ -354,7 +372,8 @@ async fn browser_sessions_reserve_local_or_tagged_recipients_and_kick_inline() {
         tick(&f).await,
         json!({"processed": 6, "next_wake_at": null})
     );
-    assert_eq!(callback.writes.lock().unwrap().len(), 12);
+    assert_eq!(callback.kicks.lock().unwrap().len(), 12);
+    assert!(callback.pushes.lock().unwrap().is_empty());
     event(&f.app, &local, "ws_closed", S::NO_CONTENT).await;
     event(&f.app, &local, "ws_closed", S::NO_CONTENT).await;
     server.abort();
@@ -671,26 +690,21 @@ async fn machine_ack_retry_and_revocation_are_epoch_fenced() {
     callback.push.store(503, Ordering::SeqCst);
     let outcome = tick(&f).await;
     assert_eq!(outcome["processed"], 3);
-    assert!(
-        callback
-            .writes
-            .lock()
-            .unwrap()
-            .iter()
-            .all(|item| epoch(item) != epoch(&old))
-    );
+    // Three jobs include a local-only kick for `old`. The two HTTP requests can arrive
+    // in either order; the exact counts and epochs also exclude `old` from both.
+    let kicks = std::mem::take(&mut *callback.kicks.lock().unwrap());
+    let [kick] = kicks.as_slice() else {
+        panic!("expected one remote kick, got {kicks:?}");
+    };
+    assert_eq!(epoch(kick), epoch(&late));
+    assert_binding_push(&callback, &replacement, version);
     assert!(outcome["next_wake_at"].as_str().is_some());
     assert!(!kicked(&pool, &replacement).await);
     assert_eq!(machine_state(&pool, id).await.1, 0);
-    let pushed = callback.writes.lock().unwrap().last().unwrap().clone();
-    assert_eq!(pushed["epoch"], epoch(&replacement));
-    assert_eq!(
-        pushed["frame"],
-        json!({"type":"bindings_changed","binding_version":version})
-    );
     callback.push.store(200, Ordering::SeqCst);
     due_now(&pool, id).await;
     assert_eq!(tick(&f).await["processed"], 1);
+    assert_binding_push(&callback, &replacement, version);
     assert!(machine_state(&pool, id).await.2.is_some()); // A socket write is not an ACK.
     expect(
         acknowledge(&f.app, &replacement, json!(version)).await,
@@ -724,10 +738,8 @@ async fn machine_ack_retry_and_revocation_are_epoch_fenced() {
         .unwrap();
     assert_eq!(renamed["workspace_name"], "Renamed carrier workspace");
     tick(&f).await;
-    assert_eq!(
-        callback.writes.lock().unwrap().last().unwrap()["frame"],
-        json!({"type":"bindings_changed","binding_version":version+1})
-    );
+    assert_binding_push(&callback, &replacement, version + 1);
+    assert!(callback.kicks.lock().unwrap().is_empty());
     expect(
         acknowledge(&f.app, &replacement, json!(version + 1)).await,
         S::NO_CONTENT,
@@ -1005,14 +1017,11 @@ async fn registering_or_removing_an_agent_invalidates_acknowledged_bindings_once
             }
         );
 
-        callback.writes.lock().unwrap().clear();
+        callback.kicks.lock().unwrap().clear();
+        callback.pushes.lock().unwrap().clear();
         tick(&f).await;
-        let pushed = callback.writes.lock().unwrap().clone();
-        assert_eq!(pushed.len(), 1);
-        assert_eq!(
-            pushed[0]["frame"],
-            json!({"type":"bindings_changed","binding_version":expected})
-        );
+        assert_binding_push(&callback, &carrier, expected);
+        assert!(callback.kicks.lock().unwrap().is_empty());
         expect(
             acknowledge(&f.app, &carrier, json!(expected)).await,
             S::NO_CONTENT,
