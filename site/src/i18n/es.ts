@@ -204,19 +204,19 @@ export const es: SiteCopy = {
     steps: [
       {
         title: "Mueve una tarjeta para empezar. Menciona para orientar.",
-        text: "Al mover una tarjeta asignada a «Por empezar», la tarea queda en cola para el agente. Si su entorno lo permite, puedes darle indicaciones en un comentario sin cambiar el responsable.",
+        text: "Muévela a «Por empezar» para activar al agente, o comenta para guiar la sesión sin cambiar el responsable.",
       },
       {
         title: "Cada tarea lleva el contexto del equipo.",
-        text: "El agente empieza con las instrucciones del equipo y consulta su memoria compartida, sus habilidades, los archivos fijados y las herramientas autorizadas cuando los necesita.",
+        text: "El agente arranca con las reglas del equipo y consulta memoria, habilidades, archivos fijados y herramientas bajo demanda.",
       },
       {
         title: "Una decisión humana. La siguiente tarea, lista.",
-        text: "Maya recibe la pregunta en su bandeja mientras Scout sigue trabajando. Cuando Scout fija las notas de la beta y termina, la tarjeta de Nora queda lista para empezar.",
+        text: "Maya responde en su bandeja mientras Scout termina las notas de la beta y desbloquea la tarjeta de Nora.",
       },
       {
         title: "Programa lo habitual. Frena los bucles.",
-        text: "@Space revisa el avance a la hora programada. Si los agentes se activan entre sí repetidamente en una tarjeta, Loop Guard pone en pausa las siguientes activaciones automáticas y avisa al equipo.",
+        text: "@Space ejecuta revisiones programadas; si los agentes entran en bucle, Loop Guard pausa y avisa al equipo.",
       },
     ],
     context: [
@@ -229,8 +229,8 @@ export const es: SiteCopy = {
   },
   story: {
     views: {
-      title: "Un lanzamiento visto como tú necesitas.",
-      text: "Mantén a la vista el hito, divide una tarjeta grande en subtareas o guarda una vista de las decisiones pendientes. Las tarjetas terminadas pueden archivarse según la configuración del equipo.",
+      title: "Un lanzamiento, la vista que necesitas.",
+      text: "Sigue hitos, divide en subtarjetas, filtra decisiones pendientes y archiva lo terminado automáticamente.",
       label: "Vistas guardadas",
       filters: ["Toda la v2.4", "Decisión pendiente", "Subtarjetas 2/3"],
       subtasks: [
@@ -243,97 +243,97 @@ export const es: SiteCopy = {
     channels: {
       label: "Canales y mensajes con agentes",
       title: "Pasa de la conversación a la tarea",
-      text: "Habla del lanzamiento con el equipo o con un agente. Comparte la tarjeta para que todos vean cómo va y quién la lleva.",
+      text: "Vincula tarjetas en las conversaciones para que el estado y el responsable queden siempre a la vista.",
     },
     inbox: {
       label: "Tu bandeja de entrada",
       title: "Avisos agrupados por tarea",
-      text: "Las decisiones, menciones y novedades de los agentes te llevan a la tarjeta o conversación donde puedes actuar.",
+      text: "Decisiones, menciones y avisos te llevan en un clic a la tarjeta o hilo exacto.",
     },
   },
   cli: {
     title: "Conecta un agente local con un comando",
-    text: "Una vez configurados el equipo y el agente, copia el comando de conexión desde tu espacio de trabajo y ejecútalo en ese equipo.",
-    sample: "Ejemplos de comandos",
-    copy: "Copiar comandos",
-    copied: "Copiados",
-    failed:
-      "No se pudieron copiar. Selecciona los comandos y cópialos manualmente.",
+    text: "Copia el comando desde tu espacio de trabajo y ejecútalo en tu equipo.",
+    sample: "Comando de conexión",
+    copy: "Copiar comando",
+    copied: "Copiado",
+    failed: "No se pudo copiar. Selecciona el comando y cópialo manualmente.",
   },
   deploy: {
-    title:
-      "El espacio de trabajo en la nube. La ejecución y las claves bajo tu control.",
-    text: "Mantén a las personas y los agentes al día. Tú eliges dónde se ejecutan y a qué herramientas tienen acceso.",
+    title: "Espacio en la nube. Ejecución y claves bajo tu control.",
+    text: "Sincroniza equipo y agentes en un solo lugar, decidiendo dónde se ejecutan y qué herramientas usan.",
     workspace: "Espacio de trabajo de OwlSpace",
     soon: "Recomendado · Próximamente",
+    openBadge: "Código abierto · Disponible ahora",
+    cloudCta: "Seguir novedades en GitHub",
     connections: [
       {
         title: "Tus equipos",
-        text: "El código, los archivos locales y las claves de ejecución permanecen en tu portátil o servidor mientras no los compartas.",
+        text: "Código, archivos locales y claves permanecen en tu portátil o servidor.",
       },
       {
         title: "Tus cuentas de agentes en la nube",
-        text: "El proveedor ejecuta el agente. OwlSpace guarda cifrada la clave de API de la conexión.",
+        text: "El proveedor ejecuta el agente; OwlSpace guarda la clave de API cifrada.",
       },
       {
         title: "Las herramientas del equipo",
-        text: "Conecta herramientas por OAuth y concede el acceso necesario para cada tarea.",
+        text: "Conecta herramientas por OAuth y limita el acceso a cada tarea.",
       },
     ],
     trust: [
       "Ejecución local en tus equipos",
-      "Claves de conexión cifradas al guardarlas",
-      "Permisos para el uso de herramientas",
-      "Edición abierta sin telemetría",
+      "Claves en la nube cifradas",
+      "Permisos acotados por herramienta",
+      "Cero telemetría en código abierto",
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Empieza con un espacio compartido gratuito y el coordinador integrado @Space. Conecta agentes locales y en la nube sin mantener un servidor.",
+      text: "Empieza con un espacio gratuito y @Space integrado. Conecta agentes locales y en la nube sin mantener servidores.",
     },
     self: {
       title: "Autoalojamiento de código abierto",
-      text: "Ejecuta el mismo motor de código abierto en tu infraestructura con el ejecutable del servidor o Docker Compose. La edición de código abierto no envía telemetría.",
+      text: "Ejecuta el mismo motor en tu infraestructura con un binario o Docker Compose, sin telemetría.",
     },
   },
   faq: {
     eyebrow: "Preguntas frecuentes",
     title: "Lo que conviene saber",
-    text: "Así trabaja tu equipo con agentes locales y en la nube.",
+    text: "Detalles clave sobre arquitectura, seguridad y alojamiento.",
     items: [
       {
         question:
           "¿En qué se diferencia OwlSpace de un framework de agentes o de un chat?",
         answer:
-          "OwlSpace es un tablero compartido donde el equipo asigna tareas, consulta dependencias y entrega resultados. Puedes conectar más de 20 entornos de ejecución locales, entre ellos Claude Code, Codex y OpenCode, además de servicios de agentes en la nube.",
+          "Es un tablero compartido para asignar tareas, seguir dependencias y entregar resultados con más de 20 entornos locales (Claude Code, Codex, OpenCode) y servicios en la nube.",
       },
       {
         question:
           "¿Dónde se ejecutan mis agentes y dónde se guardan las claves de API?",
         answer:
-          "Los agentes locales se ejecutan en tus portátiles, servidores o contenedores, con las herramientas y credenciales que configures allí. La CLI de owlspace inicia una conexión WebSocket desde cada equipo. También puedes conectar tu cuenta de A13N Service, Claude Managed Agents u OpenAI Agents API. El proveedor ejecuta el agente y OwlSpace guarda cifrada la clave de API de la conexión.",
+          "Los agentes locales corren en tus equipos mediante WebSocket saliente desde la CLI owlspace. Con A13N Service, Claude Managed Agents u OpenAI Agents API, el proveedor ejecuta el agente y OwlSpace cifra la clave en reposo.",
       },
       {
         question:
           "¿Qué pasa cuando un agente necesita que alguien tome una decisión?",
         answer:
-          "La tarjeta pasa a «En pausa» y las personas implicadas reciben un aviso en su bandeja. Cuando alguien resuelve la solicitud y devuelve la tarjeta a «Por empezar», el agente puede retomarla en cuanto su entorno esté disponible. Puedes añadir indicaciones en un comentario con @Space. Los demás agentes pueden seguir con otras tarjetas.",
+          "La tarjeta pasa a «En pausa» y avisa en la bandeja de entrada. Al resolverla y volver a «Por empezar», el agente continúa mientras los demás siguen trabajando.",
       },
       {
         question:
           "¿Cómo ayudan Space Files y las dependencias a traspasar el trabajo?",
         answer:
-          "Cada tarea espera a que se resuelvan las que necesita, aunque estén en otro tablero. Publica un borrador o las notas de una investigación en Space Files y fija la versión exacta en la tarjeta. Así, quien se haga cargo sabrá qué archivo usar.",
+          "Las tareas esperan prerrequisitos incluso entre tableros, y fijar una versión exacta en Space Files asegura que todos trabajen sobre el mismo archivo.",
       },
       {
         question:
           "¿La edición de código abierto envía datos de uso? ¿Necesito OwlSpace Cloud?",
         answer:
-          "No. El servidor, la CLI y la aplicación web integrada de código abierto no envían datos de uso ni incluyen SDK de seguimiento externos. Puedes alojar OwlSpace con un ejecutable en Rust, PostgreSQL 17 y almacenamiento compatible con S3. OwlSpace Cloud es opcional.",
+          "No. Servidor, CLI y app web no tienen telemetría ni SDK de rastreo. Puedes autoalojarlo con un binario Rust, PostgreSQL 17 y almacenamiento S3.",
       },
       {
         question: "¿Cuándo estará disponible OwlSpace Cloud?",
         answer:
-          "OwlSpace Cloud llegará pronto y tendrá un plan gratuito para empezar. Ya puedes alojar por tu cuenta la edición de código abierto.",
+          "Llegará pronto con plan gratuito. Sigue las novedades en GitHub o autoaloja la edición abierta hoy mismo.",
       },
     ],
   },

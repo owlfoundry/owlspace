@@ -58,7 +58,7 @@ const groups = [
   </div>
   <div class="execution-map" data-reveal>
     <div class="map-hub">
-      <img src="/favicon.svg" width="40" height="40" alt="" />
+      <img src="/favicon.svg" width="38" height="38" alt="" />
       <div>
         <h3>{deploy.workspace}</h3>
         <p>
@@ -110,25 +110,33 @@ const groups = [
       ))}
     </ul>
   </div>
-  <div class="engineering-split" data-reveal data-stagger="1">
-    <div class="cli-preview">
+  <div class="cli-section" data-reveal>
+    <div class="cli-copy">
+      <p class="eyebrow cli-eyebrow">
+        <span class="hero-status" aria-hidden="true"></span>
+        <bdi dir="ltr">CLI · WebSocket</bdi>
+      </p>
       <h3>{copy.cli.title}</h3>
       <p>{copy.cli.text}</p>
-      <div data-owl-cli data-props={JSON.stringify(copy.cli)}>
-        <CliShowcase cli={copy.cli} />
-      </div>
     </div>
-    <ul class="trust-list">
+    <div
+      class="cli-stage dark-stage"
+      data-owl-cli
+      data-props={JSON.stringify(copy.cli)}
+    >
+      <CliShowcase cli={copy.cli} />
+    </div>
+    <ul class="trust-strip">
       {deploy.trust.map((item) => (
         <li>
           <DemoIcon name="check" />
-          {item}
+          <span>{item}</span>
         </li>
       ))}
     </ul>
   </div>
-  <div class="deploy-options">
-    <article class="deploy-cloud" data-reveal data-stagger="1">
+  <div class="deploy-options" data-reveal>
+    <article class="deploy-cloud">
       <p class="ui-pill">
         <span class="hero-status" aria-hidden="true"></span>
         {deploy.soon}
@@ -137,8 +145,19 @@ const groups = [
         <bdi dir="ltr">{deploy.cloud.title}</bdi>
       </h3>
       <p>{deploy.cloud.text}</p>
+      <div class="deploy-links">
+        <a class="text-link deploy-link--accent" href={repo}>
+          <GitHubIcon className="ui-icon" />
+          {deploy.cloudCta}
+          <DemoIcon name="arrow" />
+        </a>
+      </div>
     </article>
-    <article data-reveal data-stagger="2">
+    <article class="deploy-self">
+      <p class="ui-pill deploy-pill--open">
+        <DemoIcon name="check" />
+        {deploy.openBadge}
+      </p>
       <h3>{deploy.self.title}</h3>
       <p>{deploy.self.text}</p>
       <div class="deploy-links">

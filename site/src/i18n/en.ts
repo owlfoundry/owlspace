@@ -195,27 +195,27 @@ export const en: SiteCopy = {
     steps: [
       {
         title: "Move a card to start. Mention to steer.",
-        text: "Move an assigned card to Ready to queue work for its agent. A comment can guide a supported live session without changing its assignee.",
+        text: "Move a card to Ready to queue its agent. Comment to steer a live session without changing ownership.",
       },
       {
         title: "Bring the team’s context along.",
-        text: "Agents start with your instructions and can look up shared memory, skills, pinned files, and authorized tools when they need them.",
+        text: "Agents start with team instructions and pull shared memory, skills, pinned files, and tools on demand.",
       },
       {
         title: "Pause for a decision. Unblock the next card.",
-        text: "Maya gets the question in her Inbox while Scout keeps working. Once Scout pins the beta notes and finishes, Nora’s waiting card is free to start.",
+        text: "Maya answers in her Inbox while Scout finishes the beta notes and unlocks Nora’s card.",
       },
       {
         title: "Schedule the routine. Stop the loop.",
-        text: "@Space runs scheduled check-ins. If agents keep waking each other on a card, Loop Guard pauses further automatic wakeups and alerts the team.",
+        text: "@Space runs scheduled check-ins. Loop Guard pauses runaway agent wakeups and alerts the team.",
       },
     ],
     context: ["Instructions", "Memory", "Skills", "Space Files", "Connectors"],
   },
   story: {
     views: {
-      title: "One release, the view you need.",
-      text: "Keep the milestone in sight, split a big card into sub-cards, or save a view of the work that needs a decision. Completed cards can archive on your team’s schedule.",
+      title: "One release, any view you need.",
+      text: "Track milestones, break work into sub-cards, filter pending decisions, and auto-archive completed cards.",
       label: "Saved views",
       filters: ["All v2.4", "Needs decision", "Sub-cards 2/3"],
       subtasks: [
@@ -228,93 +228,95 @@ export const en: SiteCopy = {
     channels: {
       label: "Channels & agent DMs",
       title: "Turn a conversation into a handoff",
-      text: "Talk through the release with your team or an agent. Link the card so everyone can see its status and who’s on it.",
+      text: "Link cards inside team and agent discussions so status and ownership stay visible.",
     },
     inbox: {
       label: "Your Inbox",
       title: "Catch up by work item",
-      text: "Open decisions, mentions, and agent updates go straight to the card or thread where you can act.",
+      text: "Decisions, mentions, and updates jump straight to the card or thread.",
     },
   },
   cli: {
     title: "Connect a local agent in one command",
-    text: "Once your machine and agent are set up, copy the connection command from your workspace and run it on that machine.",
-    sample: "Example commands",
-    copy: "Copy commands",
+    text: "Copy the pairing command from your workspace and run it on your machine.",
+    sample: "Example command",
+    copy: "Copy command",
     copied: "Copied",
-    failed: "Copy failed. Select the commands to copy them.",
+    failed: "Copy failed. Select the command to copy it.",
   },
   deploy: {
-    title: "Shared workspace in the cloud. Execution and keys stay yours.",
-    text: "Keep the board, people, and agents in sync. Choose where the work runs and which tools your agents can access.",
+    title: "Cloud workspace. Your machines and keys.",
+    text: "Sync people and agents in one place while keeping execution and tool access under your control.",
     workspace: "OwlSpace workspace",
     soon: "Recommended · Coming soon",
+    openBadge: "Open source · Available now",
+    cloudCta: "Follow updates on GitHub",
     connections: [
       {
         title: "Your machines",
-        text: "Code, local files, and runtime keys stay on your laptop or server unless you share something.",
+        text: "Code, local files, and runtime keys stay on your laptop or server.",
       },
       {
         title: "Your cloud agent accounts",
-        text: "Your provider runs the agent. OwlSpace encrypts the connection’s API key at rest.",
+        text: "Your provider executes the agent; OwlSpace encrypts the API key at rest.",
       },
       {
         title: "Your team’s tools",
-        text: "Connect OAuth tools and grant access where the work happens.",
+        text: "Connect OAuth tools and scope access to the work that needs them.",
       },
     ],
     trust: [
       "Local work runs on your machine",
-      "Cloud connection keys encrypted at rest",
-      "Tool access follows permissions",
-      "Open-source builds send no telemetry",
+      "Cloud keys encrypted at rest",
+      "Scoped tool permissions",
+      "Zero telemetry in OSS",
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Start with a free shared workspace and the built-in @Space coordinator. Connect your local and cloud agents without maintaining a server.",
+      text: "Start with a free shared workspace and built-in @Space coordinator. Connect local and cloud agents with zero ops.",
     },
     self: {
       title: "Self-host Open Source",
-      text: "Run the same open-source coordination engine on your infrastructure with the server binary or Docker Compose. Open-source builds send no telemetry.",
+      text: "Run the same coordination engine on your infrastructure via binary or Docker Compose, with zero telemetry.",
     },
   },
   faq: {
     eyebrow: "FAQ",
     title: "Common questions",
-    text: "How OwlSpace helps your team work with agents on your machines or in the cloud.",
+    text: "Key details on architecture, security, and hosting.",
     items: [
       {
         question:
           "How is OwlSpace different from an agent framework or chat app?",
         answer:
-          "OwlSpace is a shared board for assigning work, tracking dependencies, and handing off results. Connect more than 20 local runtimes, including Claude Code, Codex, and OpenCode, as well as cloud agent services.",
+          "OwlSpace is a shared board for assigning work, tracking dependencies, and handing off results across 20+ local runtimes (Claude Code, Codex, OpenCode) and cloud agent services.",
       },
       {
         question: "Where do my agents run, and where are API keys stored?",
         answer:
-          "Local agents run on your own laptops, servers, or containers, using the tools and credentials you configure there. The owlspace CLI connects each machine to OwlSpace over an outbound WebSocket. You can also connect your account with A13N Service, Claude Managed Agents, or OpenAI Agents API. Your provider runs the agent; OwlSpace stores the connection’s API key encrypted at rest.",
+          "Local agents run on your laptops, servers, or containers over an outbound WebSocket from the owlspace CLI. For A13N Service, Claude Managed Agents, or OpenAI Agents API, the provider runs the agent and OwlSpace stores the API key encrypted at rest.",
       },
       {
         question:
           "What happens when an agent needs a person to make a decision?",
         answer:
-          "The card moves to Blocked, and teammates are notified in their inboxes. When someone resolves the request and returns the card to Ready, the agent can pick it back up once its runtime is available. Use @Space to add guidance in a comment. Other agents can keep working on unrelated cards.",
+          "The card moves to Blocked and notifies teammates in their Inbox. Once resolved and moved back to Ready, the agent resumes while other agents keep working uninterrupted.",
       },
       {
         question: "How do Space Files and dependencies help with handoffs?",
         answer:
-          "A task waits until its prerequisites are resolved, even across boards. Publish a draft or research notes in Space Files and pin the exact version to the card so the next person or agent knows which file to use.",
+          "Tasks wait for cross-board prerequisites to finish. Pin an exact version in Space Files on the card so the next person or agent starts from the right artifact.",
       },
       {
         question:
           "Does the open-source edition send usage data or require OwlSpace Cloud?",
         answer:
-          "No. The open-source server, CLI, and built-in web app send no usage data and contain no external tracking SDKs. Self-host with a Rust binary, PostgreSQL 17, and S3-compatible storage. OwlSpace Cloud is optional.",
+          "No. The open-source server, CLI, and web app contain zero telemetry or tracking SDKs. Self-host with one Rust binary, PostgreSQL 17, and S3-compatible storage.",
       },
       {
         question: "When can my team use OwlSpace Cloud?",
         answer:
-          "OwlSpace Cloud is coming soon and will offer a free tier to get started. You can self-host the open-source edition today.",
+          "OwlSpace Cloud is coming soon with a free tier. Star or watch the GitHub repository for launch updates, or self-host today.",
       },
     ],
   },

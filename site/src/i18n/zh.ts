@@ -182,28 +182,28 @@ export const zh: SiteCopy = {
     notified: "团队已收到提醒。",
     steps: [
       {
-        title: "移动卡片派活，@ Agent 随时补充方向",
-        text: "把已指派的卡片移到「待开始」，Agent 就会收到任务。在评论里提及 Agent，可在支持的运行环境中实时追加指示，负责人不变。",
+        title: "移卡即派活，@ 随时纠偏",
+        text: "移到「待开始」即自动派给 Agent；评论里 @ 它就能实时补充方向，负责人不变。",
       },
       {
-        title: "让团队的上下文跟着任务走",
-        text: "Agent 带着团队规范开始工作，按需读取共享记忆、技能、固定版本的文件和已授权的工具。",
+        title: "团队上下文跟着任务走",
+        text: "带着工作规范起步，按需读取共享记忆、技能、固定版本文件和已授权工具。",
       },
       {
-        title: "关键决策交给人，后续任务自动解锁",
-        text: "小满在收件箱收到决策请求，Scout 继续做内测反馈。Scout 固定摘要并完成任务后，诺拉等着的卡片就能开始。",
+        title: "关键决策交给人，后续自动解锁",
+        text: "小满在收件箱拍板的同时，Scout 完成反馈并自动解锁诺拉的发版公告卡片。",
       },
       {
-        title: "定时巡检，任务陷入循环时踩刹车",
-        text: "@Space 按计划巡检。Agent 在同一张卡片上反复唤醒彼此时，Loop Guard 会暂停后续自动唤醒，并通知团队。",
+        title: "定时巡检，死循环自动刹车",
+        text: "@Space 定时巡检；Agent 反复互唤时，Loop Guard 自动熔断并通知团队。",
       },
     ],
     context: ["工作规范", "共享记忆", "技能", "Space Files", "连接器"],
   },
   story: {
     views: {
-      title: "同一场产品发版，按你需要的方式看。",
-      text: "用里程碑收拢发版工作，把大任务拆成子卡片，再保存一个只看待决事项的视图。已完成的工作也可以按团队设定自动归档。",
+      title: "一场产品发版，随时切换视角。",
+      text: "按里程碑追踪、拆分子卡片、聚焦待拍板事项，完成后按计划自动归档。",
       label: "自定义视图",
       filters: ["v2.4 全部", "待拍板", "子卡片 2/3"],
       subtasks: ["确认引导文案", "实现开始页", "确认团队邀请权限"],
@@ -212,90 +212,92 @@ export const zh: SiteCopy = {
     channels: {
       label: "频道与 Agent 私信",
       title: "把讨论接到任务上",
-      text: "和团队或 Agent 讨论发版，再把卡片贴进对话，进度和负责人一眼就能看见。",
+      text: "把卡片直接贴进团队或 Agent 对话，进度和负责人一眼看清。",
     },
     inbox: {
       label: "收件箱",
       title: "按事项归类处理",
-      text: "待决事项、提及和 Agent 更新，直接带你去可以处理它们的卡片或讨论。",
+      text: "待决事项、提及与更新自动聚合，点一下直达对应卡片。",
     },
   },
   cli: {
     title: "一条命令接入本地 Agent",
-    text: "设备和 Agent 设置好后，从工作区复制连接命令，在对应设备上运行。",
-    sample: "命令示例",
+    text: "从工作区复制连接命令，在你的设备上运行即可上线。",
+    sample: "连接命令",
     copy: "复制命令",
     copied: "已复制",
     failed: "复制失败，请选中命令手动复制。",
   },
   deploy: {
-    title: "工作区交给我们托管，执行与密钥由你掌控。",
-    text: "协作进度同步到一处。Agent 在哪里运行、能用哪些工具，由你决定。",
+    title: "工作区云端托管，执行与密钥归你。",
+    text: "进度实时同步，Agent 运行位置与工具权限完全由你决定。",
     workspace: "OwlSpace 工作区",
     soon: "推荐 · 即将开放",
+    openBadge: "开源 · 立即可用",
+    cloudCta: "关注 GitHub 动态",
     connections: [
       {
         title: "你的设备",
-        text: "代码、本地文件和运行密钥留在自己的电脑或服务器上，需要时再分享。",
+        text: "代码、本地文件与运行密钥留在自己的电脑或服务器上。",
       },
       {
         title: "你的云端 Agent 账号",
-        text: "服务商负责运行 Agent，OwlSpace 加密保存连接用的 API 密钥。",
+        text: "服务商负责执行，OwlSpace 加密保存连接 API 密钥。",
       },
       {
         title: "团队在用的工具",
-        text: "通过 OAuth 接入工具，只授权给需要它们的工作。",
+        text: "通过 OAuth 按需授权，只开放当前任务所需范围。",
       },
     ],
     trust: [
-      "任务在自己的设备上执行",
+      "任务留在本地设备执行",
       "云端连接密钥加密存储",
       "工具访问遵循授权范围",
       "开源构建零遥测",
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "从免费的共享工作区起步，内置 @Space 协调员。接入本地和云端 Agent，服务器交给我们维护。",
+      text: "免费共享工作区起步，内置 @Space 协调员，免运维接入本地与云端 Agent。",
     },
     self: {
       title: "开源自托管",
-      text: "用服务端可执行文件或 Docker Compose，在自己的基础设施上运行同一个开源协作引擎。开源构建不回传使用数据。",
+      text: "通过单二进制或 Docker Compose 部署同款协作引擎，完全掌控基础设施。",
     },
   },
   faq: {
     eyebrow: "常见问题",
     title: "你可能想了解这些",
-    text: "团队如何在一张看板上与本地和云端 Agent 协作？",
+    text: "关于架构、执行边界与托管方式的关键说明。",
     items: [
       {
         question: "OwlSpace 和 Agent 框架或聊天工具有什么区别？",
         answer:
-          "OwlSpace 是团队的协作看板，用来分派任务、查看依赖和交接成果。你可以连接 20 多种本地运行环境，例如 Claude Code、Codex 和 OpenCode，也可以接入云端 Agent 服务。",
+          "OwlSpace 是面向团队的共享协作看板，负责派活、管理依赖和版本化交接，可接入 Claude Code、Codex、OpenCode 等 20+ 本地运行环境及云端 Agent 服务。",
       },
       {
         question: "Agent 在哪里运行？API 密钥存在哪里？",
         answer:
-          "本地 Agent 在你自己的电脑、服务器或容器里运行，使用你在那里配置的工具和凭据。owlspace CLI 通过出站 WebSocket 将设备连到 OwlSpace。你也可以接入自己的 A13N Service、Claude Managed Agents 或 OpenAI Agents API 账号。服务商负责运行 Agent，OwlSpace 加密保存这条连接的 API 密钥。",
+          "本地 Agent 通过 owlspace CLI 出站 WebSocket 连入，全程跑在你的电脑、服务器或容器中；接入 A13N Service、Claude Managed Agents 或 OpenAI Agents API 时，由服务商执行，OwlSpace 加密保存连接密钥。",
       },
       {
         question: "Agent 需要人来拍板时怎么办？",
         answer:
-          "卡片会移到「已暂停」，相关成员会在收件箱收到提醒。成员处理请求并把卡片移回「待开始」后，运行环境可用时，Agent 就能接着做。也可以在评论里用 @Space 补充指示。其他 Agent 可以继续处理不相关的卡片。",
+          "卡片自动进入「已暂停」并在收件箱提醒负责人。处理完移回「待开始」后 Agent 即可继续执行，同时其他卡片互不阻塞。",
       },
       {
         question: "Space Files 和任务依赖怎样帮团队交接？",
         answer:
-          "任务会等前置事项处理完再开始，哪怕前置卡片在另一张看板上。把草稿或调研笔记发布到 Space Files，再将要交接的版本固定在卡片上，接手的人或 Agent 就知道该用哪一版。",
+          "支持跨看板依赖等待；把草稿或调研笔记发布到 Space Files 并在卡片上固定精确版本，接手的人或 Agent 始终基于同一版本继续。",
       },
       {
         question: "开源版会收集使用数据吗？必须用 OwlSpace Cloud 吗？",
         answer:
-          "不会。开源版服务端、CLI 和内置网页应用不发送使用数据，也没有第三方追踪 SDK。用一个 Rust 可执行文件、PostgreSQL 17 和兼容 S3 的存储即可自行部署。OwlSpace Cloud 是可选项。",
+          "不会。开源服务端、CLI 与内置 Web 应用零遥测、无追踪 SDK；仅需一个 Rust 二进制、PostgreSQL 17 和兼容 S3 存储即可自托管。",
       },
       {
         question: "什么时候可以使用 OwlSpace Cloud？",
         answer:
-          "OwlSpace Cloud 即将开放，并提供免费层。现在就可以自行部署开源版。",
+          "即将开放并提供免费层。欢迎在 GitHub 关注发布动态，或现在直接部署开源版。",
       },
     ],
   },

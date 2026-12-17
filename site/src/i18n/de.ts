@@ -199,21 +199,20 @@ export const de: SiteCopy = {
     notified: "Das Team wird informiert.",
     steps: [
       {
-        title:
-          "Karte verschieben, um zu starten. Agenten per Erwähnung lenken.",
-        text: "Eine zugewiesene Karte auf „Bereit“ kommt in die Warteschlange des Agenten. Bei einer kompatiblen laufenden Sitzung kannst du per Kommentar nachsteuern, ohne die Zuständigkeit zu ändern.",
+        title: "Karte verschieben zum Start. Per Erwähnung lenken.",
+        text: "Auf „Bereit“ ziehen startet den Agenten; ein Kommentar steuert laufende Sitzungen ohne Zuständigkeitswechsel.",
       },
       {
         title: "Der Kontext des Teams kommt mit.",
-        text: "Agenten starten mit den Team-Anweisungen und können auf das gemeinsame Gedächtnis, Skills, angeheftete Dateien und freigegebene Werkzeuge zugreifen.",
+        text: "Agenten starten mit Team-Anweisungen und rufen Gedächtnis, Skills, angeheftete Dateien und Werkzeuge bei Bedarf ab.",
       },
       {
-        title: "Menschen entscheiden. Die nächste Karte wird startklar.",
-        text: "Maya bekommt die Frage in ihren Posteingang, während Scout weiterarbeitet. Sobald Scout die Beta-Notizen anheftet und fertig ist, kann Nora loslegen.",
+        title: "Menschen entscheiden. Die nächste Karte wird frei.",
+        text: "Maya antwortet im Posteingang, während Scout die Beta-Notizen abschließt und Noras Karte freigibt.",
       },
       {
         title: "Routinen planen. Endlosschleifen stoppen.",
-        text: "@Space prüft den Fortschritt nach Zeitplan. Wenn Agenten sich auf einer Karte ständig gegenseitig auslösen, pausiert Loop Guard weitere automatische Starts und benachrichtigt das Team.",
+        text: "@Space prüft nach Zeitplan; bei gegenseitigen Auslösern pausiert Loop Guard und benachrichtigt das Team.",
       },
     ],
     context: [
@@ -227,7 +226,7 @@ export const de: SiteCopy = {
   story: {
     views: {
       title: "Ein Release, deine passende Ansicht.",
-      text: "Behalte den Meilenstein im Blick, teile eine große Karte in Unterkarten oder speichere eine Ansicht für offene Entscheidungen. Erledigte Karten lassen sich nach dem Zeitplan des Teams archivieren.",
+      text: "Meilensteine verfolgen, Unterkarten pflegen, offene Entscheidungen filtern und erledigte Karten automatisch archivieren.",
       label: "Gespeicherte Ansichten",
       filters: ["Alles für v2.4", "Entscheidung offen", "Unterkarten 2/3"],
       subtasks: [
@@ -240,96 +239,97 @@ export const de: SiteCopy = {
     channels: {
       label: "Kanäle und Chats mit Agenten",
       title: "Vom Gespräch zur Aufgabe",
-      text: "Besprich den Release mit dem Team oder einem Agenten. Teile die Karte, damit alle den Stand und die Zuständigkeit sehen.",
+      text: "Verlinke Karten direkt in Gesprächen, damit Stand und Zuständigkeit sofort klar sind.",
     },
     inbox: {
       label: "Dein Posteingang",
       title: "Nach Aufgabe gruppiert",
-      text: "Entscheidungen, Erwähnungen und Meldungen führen zur Karte oder zum Gespräch, in dem du reagieren kannst.",
+      text: "Entscheidungen, Erwähnungen und Updates führen direkt zur passenden Karte.",
     },
   },
   cli: {
-    title: "Verbinde einen lokalen Agenten mit einem Befehl",
-    text: "Wenn Rechner und Agent eingerichtet sind, kopiere den Verbindungsbefehl aus deinem Arbeitsbereich und führe ihn auf dem Rechner aus.",
-    sample: "Beispielbefehle",
-    copy: "Befehle kopieren",
+    title: "Lokalen Agenten mit einem Befehl verbinden",
+    text: "Verbindungsbefehl aus dem Arbeitsbereich kopieren und auf deinem Rechner ausführen.",
+    sample: "Verbindungsbefehl",
+    copy: "Befehl kopieren",
     copied: "Kopiert",
     failed:
-      "Kopieren fehlgeschlagen. Markiere die Befehle und kopiere sie von Hand.",
+      "Kopieren fehlgeschlagen. Markiere den Befehl und kopiere ihn von Hand.",
   },
   deploy: {
-    title:
-      "Der Arbeitsbereich in der Cloud. Ausführung und Schlüssel in deiner Hand.",
-    text: "Das Team und seine Agenten bleiben auf dem gleichen Stand. Du bestimmst, wo sie laufen und auf welche Werkzeuge sie zugreifen.",
+    title: "Arbeitsbereich in der Cloud. Ausführung und Schlüssel bei dir.",
+    text: "Team und Agenten bleiben synchron – du bestimmst Laufzeitort und Werkzeugrechte.",
     workspace: "OwlSpace-Arbeitsbereich",
     soon: "Empfohlen · Demnächst",
+    openBadge: "Open Source · Sofort verfügbar",
+    cloudCta: "Updates auf GitHub verfolgen",
     connections: [
       {
         title: "Deine Rechner",
-        text: "Code, lokale Dateien und Laufzeitschlüssel bleiben auf deinem Rechner oder Server, bis du sie teilst.",
+        text: "Code, lokale Dateien und Laufzeitschlüssel bleiben auf deinem Gerät oder Server.",
       },
       {
-        title: "Deine Konten bei Cloud-Agentendiensten",
-        text: "Dein Anbieter führt den Agenten aus. OwlSpace speichert den API-Schlüssel der Verbindung verschlüsselt.",
+        title: "Deine Cloud-Agentenkonten",
+        text: "Dein Anbieter führt den Agenten aus; OwlSpace speichert den API-Schlüssel verschlüsselt.",
       },
       {
         title: "Die Werkzeuge deines Teams",
-        text: "Verbinde Werkzeuge per OAuth und gib sie gezielt für die Arbeit frei.",
+        text: "Per OAuth anbinden und Zugriffsrechte gezielt pro Aufgabe freigeben.",
       },
     ],
     trust: [
       "Lokale Arbeit läuft auf deinem Rechner",
-      "Cloud-Verbindungsschlüssel verschlüsselt gespeichert",
+      "Cloud-Schlüssel verschlüsselt gespeichert",
       "Werkzeugzugriff nach Berechtigung",
-      "Open Source ohne Telemetrie",
+      "Null Telemetrie in Open Source",
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Starte mit einem kostenlosen gemeinsamen Arbeitsbereich und dem eingebauten Koordinator @Space. Verbinde lokale und Cloud-Agenten, ohne selbst einen Server zu betreiben.",
+      text: "Kostenlos starten mit gemeinsamem Arbeitsbereich und @Space. Lokale und Cloud-Agenten ohne Serverbetrieb verbinden.",
     },
     self: {
       title: "Open Source selbst hosten",
-      text: "Betreibe dieselbe Open-Source-Koordination auf deiner eigenen Infrastruktur, mit der Server-Programmdatei oder Docker Compose. Die Open-Source-Version sendet keine Telemetrie.",
+      text: "Dieselbe Koordinations-Engine per Binärdatei oder Docker Compose auf deiner Infrastruktur, ganz ohne Telemetrie.",
     },
   },
   faq: {
     eyebrow: "FAQ",
     title: "Häufige Fragen",
-    text: "So arbeitet dein Team mit Agenten auf eigenen Rechnern und in der Cloud.",
+    text: "Das Wichtigste zu Architektur, Sicherheit und Betrieb.",
     items: [
       {
         question:
           "Wie unterscheidet sich OwlSpace von einem Agenten-Framework oder einer Chat-App?",
         answer:
-          "OwlSpace ist ein gemeinsames Board für Aufgaben, Abhängigkeiten und Übergaben. Du kannst mehr als 20 lokale Laufzeitumgebungen wie Claude Code, Codex und OpenCode sowie Agentendienste in der Cloud anbinden.",
+          "OwlSpace ist ein gemeinsames Board für Aufgaben, Abhängigkeiten und Übergaben über mehr als 20 lokale Laufzeiten (Claude Code, Codex, OpenCode) und Cloud-Agenten.",
       },
       {
         question:
           "Wo laufen meine Agenten, und wo werden API-Schlüssel gespeichert?",
         answer:
-          "Lokale Agenten laufen auf deinen Laptops, Servern oder in deinen Containern. Sie nutzen die Werkzeuge und Zugangsdaten, die du dort eingerichtet hast. Die owlspace-CLI baut von jedem Rechner aus eine WebSocket-Verbindung auf. Du kannst auch dein Konto bei A13N Service, Claude Managed Agents oder OpenAI Agents API verbinden. Dein Anbieter führt den Agenten aus, und OwlSpace speichert den API-Schlüssel der Verbindung verschlüsselt.",
+          "Lokale Agenten laufen über einen ausgehenden WebSocket der owlspace-CLI auf deinen Rechnern. Bei A13N Service, Claude Managed Agents oder OpenAI Agents API führt der Anbieter aus und OwlSpace verschlüsselt den Schlüssel.",
       },
       {
         question:
           "Was passiert, wenn ein Agent eine Entscheidung von einem Menschen braucht?",
         answer:
-          "Die Karte wechselt auf „Pausiert“, und die zuständigen Teammitglieder erhalten eine Meldung im Posteingang. Sobald jemand die Anfrage klärt und die Karte zurück auf „Bereit“ setzt, kann der Agent sie übernehmen, wenn seine Laufzeitumgebung verfügbar ist. Über @Space kannst du im Kommentar Hinweise ergänzen. Andere Agenten arbeiten unabhängig davon weiter.",
+          "Die Karte wechselt auf „Pausiert“ und meldet sich im Posteingang. Nach Klärung und Rückgabe auf „Bereit“ arbeitet der Agent weiter, ohne andere Karten zu blockieren.",
       },
       {
         question: "Wie helfen Space Files und Abhängigkeiten bei der Übergabe?",
         answer:
-          "Eine Aufgabe wartet, bis ihre Vorarbeiten erledigt oder geschlossen sind – auch über Boardgrenzen hinweg. Lege Entwürfe oder Recherchenotizen in Space Files ab und hefte die gewünschte Version an die Karte. So wissen die nächsten Bearbeitenden, welche Datei sie verwenden sollen.",
+          "Aufgaben warten auch boardübergreifend auf Vorarbeiten; angeheftete Space-Files-Versionen stellen sicher, dass alle mit dem richtigen Stand weiterarbeiten.",
       },
       {
         question:
           "Sendet die Open-Source-Version Nutzungsdaten? Ist OwlSpace Cloud Pflicht?",
         answer:
-          "Nein. Der Open-Source-Server, die CLI und die integrierte Web-App senden keine Nutzungsdaten und enthalten keine externen Tracking-SDKs. Mit einer Rust-Programmdatei, PostgreSQL 17 und S3-kompatiblem Speicher kannst du OwlSpace selbst hosten. OwlSpace Cloud ist optional.",
+          "Nein. Server, CLI und Web-App sind frei von Telemetrie und Tracking-SDKs. Selbst hosten gelingt mit einer Rust-Binärdatei, PostgreSQL 17 und S3-Speicher.",
       },
       {
         question: "Wann kann mein Team OwlSpace Cloud nutzen?",
         answer:
-          "OwlSpace Cloud kommt bald und bietet einen kostenlosen Einstieg. Die Open-Source-Version kannst du schon heute selbst betreiben.",
+          "Bald, inklusive kostenlosem Einstieg. Verfolge Updates auf GitHub oder hoste die Open-Source-Version schon heute.",
       },
     ],
   },

@@ -196,19 +196,19 @@ export const ptBr: SiteCopy = {
     steps: [
       {
         title: "Mova o cartão para começar. Mencione para orientar.",
-        text: "Ao mover um cartão atribuído para «A fazer», a tarefa entra na fila do agente. Em ambientes compatíveis, um comentário muda a orientação em tempo real sem trocar o responsável.",
+        text: "Mova para «A fazer» para acionar o agente, ou comente para ajustar o rumo sem trocar o responsável.",
       },
       {
         title: "O contexto da equipe acompanha a tarefa.",
-        text: "Os agentes recebem as instruções da equipe e consultam memória compartilhada, habilidades, arquivos fixados e ferramentas autorizadas conforme a necessidade.",
+        text: "Agentes iniciam com as instruções do time e puxam memória, habilidades, arquivos fixados e ferramentas sob demanda.",
       },
       {
         title: "Uma pessoa decide. O próximo cartão fica livre.",
-        text: "Maia recebe a pergunta na caixa de entrada enquanto Scout segue trabalhando. Quando Scout fixa as notas do beta e conclui a tarefa, Nora pode começar a dela.",
+        text: "Maia responde na caixa de entrada enquanto Scout conclui as notas do beta e libera o cartão de Nora.",
       },
       {
         title: "Agende a rotina. Interrompa o ciclo.",
-        text: "@Space confere o progresso na hora marcada. Se os agentes acionam uns aos outros sem parar em um cartão, o Loop Guard pausa os próximos acionamentos automáticos e avisa a equipe.",
+        text: "@Space faz revisões programadas; se os agentes entrarem em ciclo, o Loop Guard pausa e avisa a equipe.",
       },
     ],
     context: [
@@ -221,8 +221,8 @@ export const ptBr: SiteCopy = {
   },
   story: {
     views: {
-      title: "Uma versão, a visualização de que você precisa.",
-      text: "Acompanhe o marco, divida um cartão grande em subcartões ou salve uma visualização das decisões pendentes. Cartões concluídos podem ser arquivados no prazo definido pela equipe.",
+      title: "Uma versão, a visão que você precisa.",
+      text: "Acompanhe marcos, divida em subcartões, filtre decisões pendentes e arquive concluídos automaticamente.",
       label: "Visualizações salvas",
       filters: ["Toda a v2.4", "Decisão pendente", "Subcartões 2/3"],
       subtasks: [
@@ -235,96 +235,96 @@ export const ptBr: SiteCopy = {
     channels: {
       label: "Canais e mensagens com agentes",
       title: "Da conversa para a tarefa",
-      text: "Converse sobre o lançamento com a equipe ou com um agente. Compartilhe o cartão para todos verem o andamento e quem está cuidando dele.",
+      text: "Vincule cartões nas conversas para manter o andamento e o responsável sempre visíveis.",
     },
     inbox: {
       label: "Sua caixa de entrada",
       title: "Avisos agrupados por tarefa",
-      text: "Decisões, menções e novidades dos agentes levam ao cartão ou à conversa em que você pode agir.",
+      text: "Decisões, menções e novidades levam em um clique ao cartão ou conversa certa.",
     },
   },
   cli: {
     title: "Conecte um agente local com um comando",
-    text: "Depois de configurar a máquina e o agente, copie o comando de conexão do seu espaço de trabalho e execute nessa máquina.",
-    sample: "Exemplos de comandos",
-    copy: "Copiar comandos",
-    copied: "Copiados",
-    failed:
-      "Não foi possível copiar. Selecione os comandos e copie manualmente.",
+    text: "Copie o comando do espaço de trabalho e execute na sua máquina.",
+    sample: "Comando de conexão",
+    copy: "Copiar comando",
+    copied: "Copiado",
+    failed: "Não foi possível copiar. Selecione o comando e copie manualmente.",
   },
   deploy: {
-    title:
-      "O espaço de trabalho na nuvem. A execução e as chaves sob seu controle.",
-    text: "Mantenha a equipe e os agentes em sintonia. Você escolhe onde eles rodam e quais ferramentas podem usar.",
+    title: "Espaço na nuvem. Execução e chaves sob seu controle.",
+    text: "Sincronize equipe e agentes em um só lugar, escolhendo onde rodam e quais ferramentas acessam.",
     workspace: "Espaço de trabalho do OwlSpace",
     soon: "Recomendado · Em breve",
+    openBadge: "Código aberto · Disponível agora",
+    cloudCta: "Acompanhar no GitHub",
     connections: [
       {
         title: "Suas máquinas",
-        text: "O código, os arquivos locais e as chaves de execução ficam no seu computador ou servidor até que você decida compartilhá-los.",
+        text: "Código, arquivos locais e chaves de execução ficam no seu computador ou servidor.",
       },
       {
         title: "Suas contas de agentes na nuvem",
-        text: "O provedor executa o agente. O OwlSpace guarda a chave de API da conexão de forma criptografada.",
+        text: "O provedor executa o agente; o OwlSpace criptografa a chave de API em repouso.",
       },
       {
         title: "As ferramentas da equipe",
-        text: "Conecte ferramentas via OAuth e autorize o acesso na medida certa para o trabalho.",
+        text: "Conecte via OAuth e limite o acesso ao trabalho que precisa delas.",
       },
     ],
     trust: [
       "Execução local na sua máquina",
-      "Chaves de conexão armazenadas com criptografia",
-      "Acesso a ferramentas conforme as permissões",
-      "Versão aberta sem telemetria",
+      "Chaves na nuvem criptografadas",
+      "Permissões restritas por ferramenta",
+      "Zero telemetria no código aberto",
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Comece com um espaço de trabalho gratuito e o coordenador @Space integrado. Conecte agentes locais e na nuvem sem administrar servidor.",
+      text: "Comece grátis com espaço compartilhado e @Space integrado. Conecte agentes locais e na nuvem sem gerenciar servidor.",
     },
     self: {
       title: "Hospedagem própria de código aberto",
-      text: "Rode o mesmo motor de código aberto na sua infraestrutura com o executável do servidor ou Docker Compose. A versão de código aberto não envia telemetria.",
+      text: "Rode o mesmo motor na sua infraestrutura via binário ou Docker Compose, sem telemetria.",
     },
   },
   faq: {
     eyebrow: "Perguntas frequentes",
     title: "O que vale saber",
-    text: "Veja como sua equipe trabalha com agentes locais e na nuvem.",
+    text: "Pontos essenciais sobre arquitetura, segurança e hospedagem.",
     items: [
       {
         question:
           "Qual é a diferença entre o OwlSpace e um framework de agentes ou um chat?",
         answer:
-          "O OwlSpace é um quadro compartilhado para distribuir tarefas, acompanhar dependências e passar o trabalho adiante. Você pode conectar mais de 20 ambientes de execução locais, incluindo Claude Code, Codex e OpenCode, além de serviços de agentes na nuvem.",
+          "É um quadro compartilhado para delegar tarefas, acompanhar dependências e passar resultados entre mais de 20 ambientes locais (Claude Code, Codex, OpenCode) e agentes na nuvem.",
       },
       {
         question: "Onde meus agentes rodam e onde ficam as chaves de API?",
         answer:
-          "Agentes locais rodam nos seus notebooks, servidores ou contêineres e usam as ferramentas e credenciais que você configurar ali. A CLI owlspace inicia uma conexão WebSocket a partir de cada máquina. Você também pode conectar sua conta do A13N Service, Claude Managed Agents ou OpenAI Agents API. O provedor executa o agente, e o OwlSpace guarda a chave de API da conexão de forma criptografada.",
+          "Agentes locais rodam nas suas máquinas por WebSocket de saída da CLI owlspace. No A13N Service, Claude Managed Agents ou OpenAI Agents API, o provedor executa e o OwlSpace criptografa a chave.",
       },
       {
         question:
           "O que acontece quando um agente precisa que alguém tome uma decisão?",
         answer:
-          "O cartão vai para “Em pausa”, e as pessoas envolvidas recebem um aviso na caixa de entrada. Quando alguém resolve a solicitação e devolve o cartão para “A fazer”, o agente pode retomar o trabalho assim que seu ambiente estiver disponível. Você também pode usar @Space em um comentário para dar mais instruções. Os outros agentes podem seguir com seus cartões.",
+          "O cartão vai para “Em pausa” com aviso na caixa de entrada. Ao resolver e voltar para “A fazer”, o agente retoma enquanto outros seguem sem bloqueio.",
       },
       {
         question:
           "Como Space Files e dependências ajudam a passar o trabalho adiante?",
         answer:
-          "Uma tarefa espera que os pré-requisitos sejam resolvidos, mesmo em outro quadro. Publique o rascunho ou as anotações da pesquisa no Space Files e fixe a versão certa no cartão. Assim, quem assumir a tarefa sabe qual arquivo usar.",
+          "Tarefas aguardam pré-requisitos até entre quadros diferentes, e fixar uma versão exata no Space Files garante o arquivo certo para quem assume.",
       },
       {
         question:
           "A edição de código aberto envia dados de uso? Preciso do OwlSpace Cloud?",
         answer:
-          "Não. O servidor, a CLI e o aplicativo web integrado de código aberto não enviam dados de uso nem incluem SDKs externos de rastreamento. Para hospedar o OwlSpace por conta própria, use um executável em Rust, PostgreSQL 17 e armazenamento compatível com S3. O OwlSpace Cloud é opcional.",
+          "Não. Servidor, CLI e app web não têm telemetria nem SDKs de rastreamento. Hospede com um binário Rust, PostgreSQL 17 e armazenamento S3.",
       },
       {
         question: "Quando a equipe poderá usar o OwlSpace Cloud?",
         answer:
-          "O OwlSpace Cloud chega em breve com um plano gratuito para começar. A versão de código aberto já pode ser hospedada por conta própria.",
+          "Em breve, com plano gratuito. Acompanhe os lançamentos no GitHub ou hospede a versão aberta hoje.",
       },
     ],
   },

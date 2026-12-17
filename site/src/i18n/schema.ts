@@ -280,6 +280,8 @@ export interface SiteCopy {
     self: Titled;
     cloud: Titled;
     soon: string;
+    openBadge: string;
+    cloudCta: string;
   };
   faq: {
     eyebrow: string;

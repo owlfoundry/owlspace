@@ -3,6 +3,7 @@ import type { SiteCopy } from "../i18n";
 import { DemoAgent } from "./DemoAgent";
 import { DemoCardMeta, DemoIcon, DemoPerson } from "./DemoVisuals";
 import { SavedViewsPreview } from "./SavedViewsPreview";
+import { StoryInboxPreview } from "./StoryInboxPreview";
 import { StatusIcon } from "./ui/StatusIcon";
 import { demoCards } from "./workspace-demo";
 
@@ -12,6 +13,7 @@ interface Props {
 const { copy } = Astro.props;
 const { demo, story } = copy;
 const viewsProps = { copy: story.views, demo };
+const inboxProps = { demo };
 ---
 
 <section
@@ -19,7 +21,7 @@ const viewsProps = { copy: story.views, demo };
   class="wide-shell workflow-story"
   aria-labelledby="workflow-title"
 >
-  <article class="bento-card bento-card--featured" data-reveal>
+  <div class="story-feature" data-reveal>
     <div class="section-copy">
       <p class="eyebrow">
         <span aria-hidden="true">03</span>
@@ -30,12 +32,16 @@ const viewsProps = { copy: story.views, demo };
       </h2>
       <p>{story.views.text}</p>
     </div>
-    <div data-owl-views data-props={JSON.stringify(viewsProps)}>
+    <div
+      class="story-feature-stage"
+      data-owl-views
+      data-props={JSON.stringify(viewsProps)}
+    >
       <SavedViewsPreview {...viewsProps} />
     </div>
-  </article>
-  <div class="story-bento">
-    <article class="bento-card" data-reveal data-stagger="1">
+  </div>
+  <div class="story-columns">
+    <div class="story-column" data-reveal data-stagger="1">
       <div class="section-copy">
         <p class="eyebrow">
           <DemoIcon name="chat" />
@@ -57,7 +63,7 @@ const viewsProps = { copy: story.views, demo };
           <p>{demo.channelView.messages[0]}</p>
         </div>
         <div class="story-message">
-          <DemoAgent demo={demo} agent="space" state="ready" />
+          <DemoAgent demo={demo} agent="space" state="running" />
           <p>{demo.channelView.messages[1]}</p>
           <a class="story-card-link" href="#story-campaign-card">
             <StatusIcon kind="blocked" />
@@ -70,8 +76,8 @@ const viewsProps = { copy: story.views, demo };
           </a>
         </div>
       </div>
-    </article>
-    <article class="bento-card" data-reveal data-stagger="2">
+    </div>
+    <div class="story-column" data-reveal data-stagger="2">
       <div class="section-copy">
         <p class="eyebrow">
           <DemoIcon name="inbox" />
@@ -80,60 +86,9 @@ const viewsProps = { copy: story.views, demo };
         <h3 class="display-title">{story.inbox.title}</h3>
         <p>{story.inbox.text}</p>
       </div>
-      <div class="story-window">
-        <div class="story-window-header">
-          <DemoIcon name="inbox" />
-          {demo.inbox}
-          <span class="ui-pill">
-            <bdi dir="ltr">3</bdi>
-          </span>
-        </div>
-        <ul class="story-inbox">
-          <li>
-            <a href="#story-campaign-card" class="story-inbox-decision">
-              <span class="story-row-icon">
-                <StatusIcon kind="blocked" />
-              </span>
-              <span>
-                <strong>
-                  <bdi dir="ltr">{demoCards.onboarding.id}</bdi>{" "}
-                  {demo.cards.onboarding.title}
-                </strong>
-                <span class="swatch-pill" data-swatch="amber">
-                  {demo.gate.label}
-                </span>
-              </span>
-            </a>
-          </li>
-          <li>
-            <div>
-              <span class="story-row-icon" aria-hidden="true">
-                @
-              </span>
-              <span>
-                <strong>
-                  <bdi dir="ltr">#release</bdi>
-                </strong>
-                <small>{demo.inboxView.items.channelMention}</small>
-              </span>
-            </div>
-          </li>
-          <li>
-            <div>
-              <span class="story-row-icon">
-                <StatusIcon kind="done" />
-              </span>
-              <span>
-                <strong>
-                  <bdi dir="ltr">{demoCards.release.id}</bdi>{" "}
-                  {demo.cards.release.title}
-                </strong>
-                <small>{demo.inboxView.items.updateWorking}</small>
-              </span>
-            </div>
-          </li>
-        </ul>
+      <div data-owl-story-inbox data-props={JSON.stringify(inboxProps)}>
+        <StoryInboxPreview {...inboxProps} />
       </div>
-    </article>
+    </div>
   </div>
 </section>
