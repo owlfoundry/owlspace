@@ -121,7 +121,9 @@ Root guides describe the repository as it exists today. Mark planned capabilitie
 
 Keep source crate versions and internal exact dependencies at the `0.0.0-dev` sentinel on `main`. Do not commit release version bumps; the [Release workflow](.github/workflows/release.yml) injects the canonical version into `Cargo.toml` and `Cargo.lock` inside an ephemeral checkout.
 
-Use canonical SemVer `X.Y.Z` for stable releases or `X.Y.Z-rc.N` (`N >= 1`, no leading zeros) for release candidates. Trigger a release from a verified `main` commit by pushing a release branch (or tag):
+Use canonical SemVer `X.Y.Z` for stable releases or `X.Y.Z-rc.N` (`N >= 1`, no leading zeros) for release candidates. To rehearse a release, run **Release** from GitHub Actions with the intended `version` and `dry_run: true`. Download the `release-assets` artifact within one day and check it with `sha256sum --check --strict SHA256SUMS`. The rehearsal runs the native installers, server builds, OpenAPI export, and local PostgreSQL 17 image smoke without attestations or publication.
+
+Cloud and the official download mirror are synchronized separately after OSS publication. Trigger a real OSS release from a verified `main` commit by pushing a release branch (or tag):
 
 ```bash
 # Preferred branch-push trigger (ephemeral branch is removed automatically after release succeeds):

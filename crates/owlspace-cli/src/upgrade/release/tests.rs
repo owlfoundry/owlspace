@@ -95,7 +95,14 @@ fn routing_pins_sources_prioritizes_override_and_rejects_unsafe_urls() {
     assert!(fallback.is_none());
     assert_eq!(
         endpoint.url(MANIFEST, None).unwrap().as_str(),
-        "http://127.0.0.1:8081/fixture/release-manifest.json"
+        "http://127.0.0.1:8081/fixture/latest/release-manifest.json"
+    );
+    assert_eq!(
+        endpoint
+            .url(SUMS, Some(&Version::new(1, 2, 3)))
+            .unwrap()
+            .as_str(),
+        "http://127.0.0.1:8081/fixture/v1.2.3/SHA256SUMS"
     );
     assert!(valid_mirror("http://[::1]/mirror").is_ok());
     for rejected in [
@@ -195,7 +202,12 @@ async fn fixture_requires_dual_verification_and_sends_no_credentials() {
     archive.read_to_end(&mut actual).unwrap();
     assert_eq!(actual, bytes);
     let headers = fixture.requests.lock().unwrap().clone();
-    for (request, path) in headers.iter().zip([MANIFEST, SUMS, &name]) {
+    assert_eq!(headers.len(), 3);
+    for (request, path) in headers.iter().zip([
+        format!("latest/{MANIFEST}"),
+        format!("v1.2.3/{SUMS}"),
+        format!("v1.2.3/{name}"),
+    ]) {
         assert!(
             request.starts_with(&format!("GET /{path} HTTP/1.1\r\n")),
             "{request}"

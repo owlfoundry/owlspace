@@ -7,11 +7,13 @@ import argparse
 import json
 import os
 import platform
+import re
 import shutil
 import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 import zipfile
 from contextlib import contextmanager
 from functools import partial
@@ -282,12 +284,63 @@ def test_final_release_assets() -> None:
             raise AssertionError("generating a manifest with an incomplete matrix must fail")
 
 
+def test_binstall_metadata_matches_packaged_cli() -> None:
+    manifest = tomllib.loads((REPO / "crates/owlspace-cli/Cargo.toml").read_text(encoding="utf-8"))
+    metadata = manifest["package"]["metadata"]["binstall"]
+    workspace = tomllib.loads((REPO / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]
+    package = manifest["package"]
+    repo = workspace["repository"] if package["repository"] == {"workspace": True} else package["repository"]
+    version = "0.1.0-rc.1"
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        payload = b"binstall fixture\n"
+        fixture = root / "fixture"
+        fixture.write_bytes(payload)
+        for target in pr.CLI_TARGETS:
+            options = {**metadata, **metadata.get("overrides", {}).get(target, {})}
+            is_windows = target.endswith("-windows-msvc")
+            assert options["pkg-fmt"] == ("zip" if is_windows else "tgz"), target
+            values = {
+                "repo": repo, "version": version, "target": target, "bin": manifest["bin"][0]["name"],
+                "binary-ext": ".exe" if is_windows else "",
+            }
+            url, member = (
+                re.sub(r"\{\s*([\w-]+)\s*\}", lambda match: values[match[1]], options[key])
+                for key in ("pkg-url", "bin-dir")
+            )
+            assets = root / target
+            subprocess.run([
+                sys.executable, str(SCRIPTS / "prepare_release.py"), "--root", str(REPO),
+                "--package-cli", version, target, str(fixture), str(assets),
+            ], check=True, timeout=10)
+            archive, = assets.iterdir()
+            assert url == f"{GITHUB_URL}/download/v{version}/{archive.name}", target
+            if is_windows:
+                with zipfile.ZipFile(archive) as zipped:
+                    assert zipped.read(member) == payload
+            else:
+                with tarfile.open(archive, "r:gz") as tarball:
+                    binary = tarball.extractfile(member)
+                    assert binary is not None and binary.read() == payload
+
+
 def native_target() -> str:
     arch = {"arm64": "aarch64", "aarch64": "aarch64", "amd64": "x86_64", "x86_64": "x86_64"}[
         platform.machine().lower()
     ]
     vendor_os = {"Darwin": "apple-darwin", "Linux": "unknown-linux-musl", "Windows": "pc-windows-msvc"}
     return f"{arch}-{vendor_os[platform.system()]}"
+
+
+def publish_mirror(root: Path, assets: Path, version: str) -> Path:
+    """Publish the versioned directory before updating the latest metadata."""
+    tagged = shutil.copytree(assets, root / f"v{version}")
+    latest = root / "latest"
+    latest.mkdir(exist_ok=True)
+    for name in ("release-manifest.json", "SHA256SUMS"):
+        if (tagged / name).exists():
+            shutil.copy2(tagged / name, latest / name)
+    return tagged
 
 
 @contextmanager
@@ -323,7 +376,8 @@ def install_command() -> list[str]:
 def isolated_install(root: Path) -> tuple[dict[str, str], Path]:
     home = root / "home with spaces"
     home.mkdir()
-    env = dict(os.environ, HOME=str(home), LOCALAPPDATA=str(home), OWLSPACE_HOME=str(root / "state"))
+    env = dict(os.environ, HOME=str(home), LOCALAPPDATA=str(home), OWLSPACE_HOME=str(root / "state"), SHELL="/bin/sh")
+    env.pop("OWLSPACE_INSTALL_SOURCE", None)
     executable = home / ("Programs/OwlSpace/owlspace.exe" if os.name == "nt" else ".local/bin/owlspace")
     return env, executable
 
@@ -337,12 +391,16 @@ def run_command(args, env, *, success=True):
 def verify_native_install(root: Path, archive: Path, version: str) -> None:
     env, executable = isolated_install(root)
     mirror = root / "mirror"
-    mirror.mkdir()
-    asset = mirror / archive.name
-    shutil.copyfile(archive, asset)
-    pr.generate_checksums(mirror)
+    assets = root / "native-assets"
+    assets.mkdir()
+    shutil.copyfile(archive, assets / archive.name)
+    pr.generate_checksums(assets)
+    asset = publish_mirror(mirror, assets, version) / archive.name
     with release_mirror(mirror) as (url, requests):
         command = [*install_command(), "--version", f"v{version}", "--source", "cdn", "--no-daemon", "--base-url", url]
+        if os.name == "nt":
+            # Native install smoke may run on a developer's Windows account.
+            command.append("-NoModifyPath")
         result = run_command(command, env)
         assert str(executable) in result.stdout and "registration skipped" in result.stdout
         assert run_command([executable, "--version"], env).stdout.strip() == f"owlspace {version}"
@@ -364,7 +422,8 @@ def verify_native_install(root: Path, archive: Path, version: str) -> None:
             assert "Verified existing" not in denied.stdout and "source was not recorded" not in denied.stderr
             assert executable.stat().st_ino == inode and not os.access(executable, os.X_OK)
             attempts += 1
-        repaired = run_command(command, env)
+        latest_command = [arg for arg in command if arg not in ("--version", f"v{version}")]
+        repaired = run_command(latest_command, env)
         assert "Verified existing" in repaired.stdout and "registration skipped" in repaired.stdout
         assert executable.stat().st_ino == inode
         assert run_command([executable, "--version"], env).stdout.strip() == f"owlspace {version}"
@@ -381,7 +440,11 @@ def verify_native_install(root: Path, archive: Path, version: str) -> None:
         assert "SHA-256 mismatch" in output.stderr
         assert executable.stat().st_ino == inode and pr.sha256_file(executable) == modified
         assert not list(executable.parent.glob(".owlspace-install*"))
-        assert requests == [(f"/{name}", None, None) for name in ("SHA256SUMS", archive.name) * attempts]
+        expected_paths = [path for _ in range(attempts) for path in (
+            f"/v{version}/SHA256SUMS", f"/v{version}/{archive.name}",
+        )]
+        expected_paths[(attempts - 3) * 2] = "/latest/SHA256SUMS"
+        assert requests == [(path, None, None) for path in expected_paths]
     assert expected != modified
     assert not Path(env["OWLSPACE_HOME"]).exists()  # Custom mirrors never initialize installation provenance.
     executable.write_bytes(original)
@@ -415,8 +478,10 @@ esac
             PATH=f"{managed}{os.pathsep}{os.environ['PATH']}", FIXTURE_DAEMON_LOG=str(daemon_log),
         )
         pr.generate_checksums(assets)
-        with release_mirror(assets) as (url, requests):
-            command = [*install_command(), "--base-url", url]
+        mirror = root / "supervisor-mirror"
+        tagged = publish_mirror(mirror, assets, "0.1.0")
+        with release_mirror(mirror) as (url, requests):
+            command = [*install_command(), "--base-url", url, "--no-modify-path"]
             output = run_command(command, env, success=False)
             assert "Package-managed" in output.stderr and not requests
             output = run_command([*command, "--force"], env)
@@ -430,8 +495,10 @@ esac
             assert daemon_log.read_text().splitlines() == ["install attempted"]
             changed = root / "changed-fixture"
             changed.write_bytes(old_bytes + b"\n# Same version, different verified bytes.\n")
-            pr.package_cli(REPO, "0.1.0", native_target(), changed, assets)
-            pr.generate_checksums(assets)
+            # A changed archive under the same version is deliberate for this conflict test.
+            pr.package_cli(REPO, "0.1.0", native_target(), changed, tagged)
+            pr.generate_checksums(tagged)
+            shutil.copy2(tagged / "SHA256SUMS", mirror / "latest/SHA256SUMS")
             running = subprocess.Popen([original, "daemon"], env=env)
             try:
                 output = run_command([*command, "--force"], env, success=False)
@@ -450,6 +517,130 @@ esac
             original.unlink()
             output = run_command([*command, "--force", "--version", "1.2.3"], env, success=False)
             assert "Release unavailable" in output.stderr
+
+
+def test_shell_updates_known_profiles_idempotently() -> None:
+    if os.name == "nt":
+        return
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp).resolve()
+        cli = root / "fixture"
+        cli.write_text("#!/bin/sh\necho 'owlspace 0.1.0'\n", encoding="utf-8")
+        cli.chmod(0o755)
+        assets = root / "assets"
+        pr.package_cli(REPO, "0.1.0", native_target(), cli, assets)
+        pr.generate_checksums(assets)
+        mirror = root / "mirror"
+        publish_mirror(mirror, assets, "0.1.0")
+        marker = b"# Added by OwlSpace installer"
+        with release_mirror(mirror) as (url, _requests):
+            command = [*install_command(), "--no-daemon", "--base-url", url]
+            for shell, profiles in (
+                ("bash", (".bashrc", ".bash_profile")), ("zsh", ("zsh/.zshenv",)),
+                ("zsh", ("zsh/.zshrc",)), ("fish", ("config/fish/config.fish",)), ("sh", (".profile",)),
+            ):
+                case_root = root / Path(profiles[0]).name
+                case_root.mkdir()
+                env, executable = isolated_install(case_root)
+                home = Path(env["HOME"])
+                env.update(SHELL=f"/bin/{shell}", ZDOTDIR=str(home / "zsh"), XDG_CONFIG_HOME=str(home / "config"))
+                (home / "zsh").mkdir()  # Existing non-default zsh configuration directory.
+                if shell == "bash" or profiles[0].endswith(".zshrc"):
+                    (home / profiles[-1]).write_bytes(b"# Existing profile without a final newline")
+                before = {p.relative_to(home): p.read_bytes() for p in home.rglob("*") if p.is_file()}
+                run_command([*command, "--no-modify-path"], env)
+                assert before == {p.relative_to(home): p.read_bytes() for p in home.rglob("*") if p.is_file() and p != executable}
+                result = run_command(command, env)
+                hint = "fish_add_path" if shell == "fish" else "export PATH="
+                assert hint in result.stdout and "PATH resolves owlspace to nothing" in result.stderr
+                for relative in profiles:
+                    data = (home / relative).read_bytes()
+                    assert data.startswith(before.get(Path(relative), b"")) and data.count(marker) == 1
+                run_command(command, env)
+                for relative in profiles:
+                    assert (home / relative).read_bytes().count(marker) == 1
+                if shell != "fish":
+                    profile = home / profiles[0]
+                    output = run_command([
+                        "sh", "-c", '. "$1"; . "$1"; printf "%s\\n" "$PATH"', "sh", profile,
+                    ], env)
+                    assert output.stdout.strip() == f"{env['PATH']}{os.pathsep}{executable.parent}"
+
+            case_root = root / "existing"
+            case_root.mkdir()
+            env, executable = isolated_install(case_root)
+            profile = Path(env["HOME"]) / ".profile"
+            env["PATH"] += f"{os.pathsep}{executable.parent}"
+            result = run_command(command, env)
+            assert not profile.exists() and f"PATH resolves owlspace to {executable}" in result.stdout
+            env["PATH"] = env["PATH"].rsplit(os.pathsep, 1)[0]
+            for existing in (
+                b'export PATH="$PATH:$HOME/.local/bin"\n',
+                b'export PATH="${HOME}/.local/bin:${PATH}"  # Existing export\n',
+            ):
+                profile.write_bytes(existing)
+                run_command(command, env)
+                assert profile.read_bytes() == existing
+            for ignored in (
+                b'# export PATH="$HOME/.local/bin:$PATH"\n'
+                b'alias foo="$HOME/.local/bin/foo"\n'
+                b'PATH="$PATH"; alias bar="$HOME/.local/bin"\n'
+                b'export PATH="$PATH:$HOME/.local/bin-tools" # ~/.local/bin\n',
+                b'export PATH="$PATH:~/.local/bin"\n',
+                b'PATH="$HOME/.local/bin:$PATH" true\n',
+            ):
+                profile.write_bytes(ignored)
+                run_command(command, env)
+                patched = profile.read_bytes()
+                assert patched.startswith(ignored) and patched.count(marker) == 1
+                run_command(command, env)
+                assert profile.read_bytes() == patched
+                output = run_command([
+                    "sh", "-c", '. "$1"; . "$1"; printf "%s\\n" "$PATH"', "sh", profile,
+                ], env)
+                assert output.stdout.strip().split(os.pathsep).count(str(executable.parent)) == 1
+            profile.unlink()
+            destination = root / "symlink-target"
+            destination.write_bytes(b"# User-owned file\n")
+            profile.symlink_to(destination)
+            result = run_command(command, env)
+            assert "Skipped non-regular shell profile" in result.stderr and profile.is_symlink()
+            assert destination.read_bytes() == b"# User-owned file\n"
+
+            external = root / "outside-config"
+            external.mkdir()
+            (external / "config.fish").write_bytes(b"# External fish config\n")
+            (external / ".zshrc").write_bytes(b"# External zsh config\n")
+            before = {path.name: path.read_bytes() for path in external.iterdir()}
+            for shell, relative, variables in (
+                ("fish", ".config/fish", {}),
+                ("fish", ".config", {}),
+                ("fish", "custom-config", {"XDG_CONFIG_HOME": "custom-config"}),
+                ("zsh", "dotfiles", {"ZDOTDIR": "dotfiles"}),
+            ):
+                case_root = root / Path(relative).name
+                case_root.mkdir()
+                env, _executable = isolated_install(case_root)
+                env.pop("XDG_CONFIG_HOME", None)
+                home = Path(env["HOME"])
+                env.update({key: str(home / value) for key, value in variables.items()})
+                env["SHELL"] = f"/bin/{shell}"
+                link = home / relative
+                link.parent.mkdir(parents=True, exist_ok=True)
+                link.symlink_to(external, target_is_directory=True)
+                result = run_command(command, env)
+                assert "Skipped unsafe shell profile directory" in result.stderr
+                assert "Configure PATH manually" in result.stderr and link.is_symlink()
+                assert {path.name: path.read_bytes() for path in external.iterdir()} == before
+
+            case_root = root / "contains:path-separator"
+            case_root.mkdir()
+            env, executable = isolated_install(case_root)
+            result = run_command(command, env)
+            assert "PATH separator ':'" in result.stderr and f"Run: '{executable}'" in result.stderr
+            assert "export PATH" not in result.stdout + result.stderr and "Add " not in result.stderr
+            assert not (Path(env["HOME"]) / ".profile").exists()
+            assert run_command([executable, "--version"], env).stdout.strip() == "owlspace 0.1.0"
 
 
 def curl_fixture(root: Path, env: dict[str, str], responses: dict) -> tuple[dict[str, str], Path]:
@@ -488,12 +679,13 @@ GITHUB_URL = "https://github.com/owlfoundry/owlspace/releases"
 def github_fixture(archive: Path, version: str) -> dict:
     responses = {}
     for name in ("SHA256SUMS", archive.name):
-        latest = f"{GITHUB_URL}/latest/download/{name}"
         tagged = f"{GITHUB_URL}/download/v{version}/{name}"
         objects = f"https://objects.githubusercontent.com/assets/{name}"
         asset = f"https://release-assets.githubusercontent.com/assets/{name}"
+        if name == "SHA256SUMS":
+            responses[f"{GITHUB_URL}/latest/download/{name}"] = (302, tagged, "")
         responses.update({
-            latest: (302, tagged, ""), tagged: (302, objects, ""),
+            tagged: (302, objects, ""),
             objects: (307, asset, ""), asset: (200, "", str(archive.parent / name)),
         })
     return responses
@@ -513,7 +705,7 @@ if [ "$1" = --version ]; then echo 'owlspace 0.1.0'; else printf '%s\\n' "$*" > 
         archive = pr.package_cli(REPO, "0.1.0", native_target(), cli, root / "assets")
         pr.generate_checksums(archive.parent)
         env["FIXTURE_RECORD_CALL"] = str(root / "record-call")
-        command = [*install_command(), "--no-daemon"]
+        command = [*install_command(), "--no-daemon", "--no-modify-path"]
         routes = github_fixture(archive, "0.1.0")
         latest = f"{GITHUB_URL}/latest/download/SHA256SUMS"
         first_asset = f"https://objects.githubusercontent.com/assets/SHA256SUMS"
@@ -535,29 +727,42 @@ if [ "$1" = --version ]; then echo 'owlspace 0.1.0'; else printf '%s\\n' "$*" > 
         assert requests.read_text().splitlines() == [*list(routes)[:2], *([first_asset] * 4)]
 
         for options, base in ((["--source", "cdn"], CDN_URL), (["--base-url", "https://mirror.invalid"], "https://mirror.invalid")):
-            candidate = f"{base}/SHA256SUMS"
+            candidate = f"{base}/latest/SHA256SUMS"
             mocked, requests = curl_fixture(root, env, {candidate: (302, latest, "")})
             result = run_command([*command, *options], mocked, success=False)
             assert "Unexpected redirect" in result.stderr
             assert requests.read_text().splitlines() == [candidate]
         assert not executable.exists()
 
-        cdn = f"{CDN_URL}/SHA256SUMS"
+        cdn = f"{CDN_URL}/latest/SHA256SUMS"
         mocked, requests = curl_fixture(root, env, {cdn: (503, "", ""), **routes})
-        run_command(command, mocked)
-        assert requests.read_text().splitlines() == [cdn, *routes]
-        assert (root / "record-call").read_text().strip() == "upgrade --record-installed-source github"
+        result = run_command([*command, "--source", "cdn"], mocked, success=False)
+        assert "Release unavailable" in result.stderr and requests.read_text().splitlines() == [cdn]
+        assert not executable.exists()
+
+        for args, install_env, expected in (
+            ([], env, list(routes)),
+            (["--version", "0.1.0"], env, list(routes)[1:]),
+            (["--source", "auto"], dict(env, OWLSPACE_INSTALL_SOURCE="cdn"), list(routes)),
+        ):
+            mocked, requests = curl_fixture(root, install_env, routes)
+            run_command([*command, *args], mocked)
+            assert requests.read_text().splitlines() == expected
+            assert (root / "record-call").read_text().strip() == "upgrade --record-installed-source github"
 
 
 def verify_cdn_first_install(root: Path, archive: Path) -> None:
     root.mkdir()
     env, executable = isolated_install(root)
+    tagged = f"{CDN_URL}/v0.1.0"
+    latest_sums = f"{CDN_URL}/latest/SHA256SUMS"
     routes = {
-        f"{CDN_URL}/{name}": (200, "", str(archive.parent / name))
-        for name in ("SHA256SUMS", archive.name)
+        latest_sums: (200, "", str(archive.parent / "SHA256SUMS")),
+        f"{tagged}/SHA256SUMS": (200, "", str(archive.parent / "SHA256SUMS")),
+        f"{tagged}/{archive.name}": (200, "", str(archive)),
     }
-    mocked, requests = curl_fixture(root, env, routes)
-    command = [*install_command(), "--source", "cdn", "--no-daemon"]
+    mocked, requests = curl_fixture(root, dict(env, OWLSPACE_INSTALL_SOURCE="cdn"), routes)
+    command = [*install_command(), "--no-daemon", "--no-modify-path"]
     run_command(command, mocked)
     state = Path(env["OWLSPACE_HOME"])
     assert not list((state / "profiles").iterdir())
@@ -565,10 +770,11 @@ def verify_cdn_first_install(root: Path, archive: Path) -> None:
     assert json.loads(journal.read_text())["installed_source"] == "cdn"
     inode = executable.stat().st_ino
     journal.unlink()  # An identical rerun can repair missing provenance without overwriting the executable.
-    run_command(command, mocked)
+    run_command([*command, "--source", "cdn", "--version", "0.1.0"], mocked)
     assert executable.stat().st_ino == inode
     assert json.loads(journal.read_text())["installed_source"] == "cdn"
-    assert requests.read_text().splitlines() == list(routes) * 2
+    assert requests.read_text().splitlines() == [latest_sums, f"{tagged}/{archive.name}",
+                                                f"{tagged}/SHA256SUMS", f"{tagged}/{archive.name}"]
     run_command([executable, "upgrade", "--record-installed-source", "auto"], mocked, success=False)
     run_command([executable, "upgrade", "--record-installed-source", "github", "--check"], mocked, success=False)
     assert json.loads(journal.read_text())["installed_source"] == "cdn"
@@ -613,11 +819,13 @@ def verify_real_upgrade(old: Path, new: Path) -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         env, executable = isolated_install(root)
-        first = package_release(root / "initial", "0.1.0", native=old)
-        second = package_release(root / "next", "0.1.1", native=new)
+        initial = package_release(root / "initial", "0.1.0", native=old)
+        next_asset = package_release(root / "next", "0.1.1", native=new)
+        mirror = root / "mirror"
+        first = publish_mirror(mirror, initial.parent, "0.1.0") / initial.name
         verify_cdn_first_install(root / "official-cdn", first)
         preserved = seed_upgrade_state(Path(env["OWLSPACE_HOME"]))
-        with release_mirror(first.parent) as (url, requests):
+        with release_mirror(mirror) as (url, requests):
             command = [*install_command(), "--no-daemon", "--base-url", url]
             run_command(command, env)
             assert run_command([executable, "--version"], env).stdout.strip() == "owlspace 0.1.0"
@@ -629,8 +837,9 @@ def verify_real_upgrade(old: Path, new: Path) -> None:
             assert "SHA-256 mismatch" in run_command(command, env, success=False).stderr
             assert pr.sha256_file(executable) == pr.sha256_file(old)
             assert executable.stat().st_ino == before
-            assert requests == [(f"/{name}", None, None) for name in ("SHA256SUMS", first.name) * 2]
-        with release_mirror(second.parent) as (url, requests):
+            assert requests == [(path, None, None) for path in ("/latest/SHA256SUMS", f"/v0.1.0/{first.name}") * 2]
+        second = publish_mirror(mirror, next_asset.parent, "0.1.1") / next_asset.name
+        with release_mirror(mirror) as (url, requests):
             reinstall = [*install_command(), "--no-daemon", "--base-url", url]
             assert "owlspace upgrade" in run_command(reinstall, env, success=False).stderr
             assert executable.stat().st_ino == before and pr.sha256_file(executable) == pr.sha256_file(old)
@@ -645,8 +854,11 @@ def verify_real_upgrade(old: Path, new: Path) -> None:
             checksums.write_text(original, encoding="utf-8")
             data = json.loads(run_command(command, env).stdout)["data"]
             assert data == {"state": "upgraded", "version": "0.1.1", "service_restarted": False}
-            names = ("release-manifest.json", "SHA256SUMS")
-            assert requests == [(f"/{name}", None, None) for name in ("SHA256SUMS", second.name, *names, *names, second.name)]
+            upgrade_paths = ("/latest/release-manifest.json", "/v0.1.1/SHA256SUMS")
+            archive_path = f"/v0.1.1/{second.name}"
+            assert requests == [(path, None, None) for path in (
+                "/latest/SHA256SUMS", archive_path, *upgrade_paths, *upgrade_paths, archive_path,
+            )]
         assert run_command([executable, "--version"], env).stdout.strip() == "owlspace 0.1.1"
         assert pr.sha256_file(executable) == pr.sha256_file(new)
         assert executable.stat().st_ino != before
@@ -654,6 +866,13 @@ def verify_real_upgrade(old: Path, new: Path) -> None:
         for path, original in preserved.items():
             assert path.read_bytes() == original, path
     print("real CLI: CDN provenance, mirror 0.1.0 install, checksum and direct replacement rejection, verified 0.1.1 upgrade with state intact")
+
+
+def verify_windows_path() -> None:
+    command = install_command()
+    command[-1] = str(SCRIPTS / "test_install_path.ps1")
+    result = run_command(command, os.environ)
+    assert "Windows PATH verified" in result.stdout
 
 
 def main() -> int:
@@ -666,12 +885,15 @@ def main() -> int:
         version, archive = args.installer_smoke
         with tempfile.TemporaryDirectory() as tmp:
             verify_native_install(Path(tmp).resolve(), Path(archive), version)
+        if os.name == "nt":
+            verify_windows_path()
         print(f"native installer verified for {version}")
         return 0
     if args.upgrade_e2e:
         verify_real_upgrade(*args.upgrade_e2e)
         return 0
     tests = (
+        test_binstall_metadata_matches_packaged_cli,
         test_validate_release_version,
         test_parse_release_ref_branch_and_tag,
         test_apply_release_version_and_render_compose,
@@ -680,6 +902,7 @@ def main() -> int:
         test_initial_release_notes,
         test_final_release_assets,
         test_shell_install_and_supervisor_failure,
+        test_shell_updates_known_profiles_idempotently,
         test_shell_checks_each_redirect_and_rejects_foreign_hosts,
     )
     for test in tests:

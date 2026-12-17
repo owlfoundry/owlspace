@@ -159,7 +159,10 @@ impl Endpoint {
 
     fn url(&self, file: &str, version: Option<&Version>) -> Result<Url, Error> {
         match self {
-            Self::Mirror(base, _) => base.join(file),
+            Self::Mirror(base, _) => base.join(&match version {
+                Some(version) => format!("v{version}/{file}"),
+                None => format!("latest/{file}"),
+            }),
             Self::GitHub => Url::parse(&match version {
                 Some(version) => format!("{GITHUB}download/v{version}/{file}"),
                 None => format!("{GITHUB}latest/download/{file}"),
