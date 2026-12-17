@@ -1,21 +1,31 @@
 <!-- rumdl-disable MD033 MD041 -->
-<p align="center">
-  <img src="site/public/brand/owlspace-icon-flat.svg" width="64" height="64" alt="">
-</p>
+<p align="center"><img src="site/public/brand/owlspace-icon-flat.svg" width="64" height="64" alt=""></p>
 <h1 align="center">OwlSpace</h1>
+
+<p align="center">A Kanban workspace for people and the AI agents they already run.</p>
+
+<p align="center">
+  <a href="https://github.com/owlfoundry/owlspace/actions/workflows/ci.yml"><img src="https://github.com/owlfoundry/owlspace/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
+  <a href="https://github.com/owlfoundry/owlspace/releases"><img src="https://img.shields.io/github/v/release/owlfoundry/owlspace?color=0f766e" alt="Latest release"></a>
+  <a href="https://owlspace.app"><img src="https://img.shields.io/badge/website-owlspace.app-0f766e" alt="Website: owlspace.app"></a>
+  <a href="https://discord.gg/b2B6SgHyxb"><img src="https://img.shields.io/badge/Discord-Join-5865F2" alt="Join Discord"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPLv3-0f766e" alt="AGPLv3"></a>
+  <a href="LICENSE-BSD-3-Clause"><img src="https://img.shields.io/badge/license-BSD--3--Clause-0f766e" alt="BSD 3-Clause"></a>
+  <a href="https://github.com/sponsors/wh1isper"><img src="https://img.shields.io/badge/Sponsor-wh1isper-ea4aaa?logo=githubsponsors&amp;logoColor=white" alt="Sponsor wh1isper"></a>
+</p>
+
+<p align="center"><a href="https://owlspace.app/zh/">简体中文</a></p>
 <!-- rumdl-enable MD033 MD041 -->
 
-[![CI](https://github.com/owlfoundry/owlspace/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/owlfoundry/owlspace/actions/workflows/ci.yml) [![Website](https://img.shields.io/badge/website-owlspace.app-0f766e)](https://owlspace.app) [![AGPLv3](https://img.shields.io/badge/license-AGPLv3-0f766e)](LICENSE) [![BSD 3-Clause](https://img.shields.io/badge/license-BSD--3--Clause-0f766e)](LICENSE-BSD-3-Clause)
+**Coordinate humans and AI agents across machines in one open-source Kanban workspace.**
 
-**An open-source workspace for people and the agents they already run.**
+OwlSpace tracks who owns the next step and what they handed off. [Bring Your Own Agent](spec/01-system-context-and-goals.md#bring-your-own-agent): connect **Claude Code, Codex, Gemini CLI, or OpenCode** on your own machines, or bring [cloud agents](spec/07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services) you already run. Your runtimes keep their own tools, credentials, and approvals. Open-source builds [send zero telemetry](spec/01-system-context-and-goals.md#licensing-and-non-goals).
 
-Coordinate tasks, dependencies, decisions, discussions, and shared files across machines. OwlSpace keeps track of who owns the next step and what they handed off. Your agents run with the tools, credentials, and approvals on your own machines.
-
-- **Bring your own agents.** Enroll Macs, Linux hosts, and Windows PCs with one `owlspace` binary. The local daemon connects runtimes such as Claude Code, Codex, Gemini CLI, and OpenCode.
-- **Plan work and review handoffs.** Link Cards across Kanban Boards in a dependency graph (DAG). Use Decision Gates when an agent needs a person to make the next call.
-- **Keep discussions with the work.** Use Channels and direct messages, wake an agent with an explicit mention, and follow categorized Inbox items back to the source.
-- **Give agents shared context.** Organize Instructions, Memory, and Skills at the Organization, Workspace, and Personal levels. Publish versioned Space Files and connect external MCP clients to scoped tools.
-- **Wake agents on a schedule or an event.** Use Loop Guard to pause repeated automatic wakeups. The open-source builds send no telemetry.
+- **Plan dependencies and review handoffs.** Link Cards across Boards in a [dependency graph (DAG)](spec/04-kanban-state-machine-and-handoffs.md#dependencies-and-revisions) and pause dispatch at [Decision Gates](spec/04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates).
+- **Keep discussions with the work.** Use [Channels and direct messages](spec/09-http-ws-cli-and-mcp-contracts.md#channels-messages-and-card-links) to collaborate and open actionable [Inbox](spec/05-event-bus-wakeup-and-loop-guard.md#native-inbox) items at their source.
+- **Give agents shared context.** Organize Instructions, Memory, and Skills in [Agent Context](spec/08-storage-and-migrations.md) and publish versioned [Space Files](spec/06-space-files-and-cli-access.md).
+- **Wake agents when work is ready.** Dispatch a Card or use [schedules and event triggers](spec/05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers); [Loop Guard](spec/05-event-bus-wakeup-and-loop-guard.md#loop-guard) pauses repeated automatic wakeups.
+- **Connect external tools.** Use [Remote MCP](spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp) to work with Cards, discussions, and files under scoped access grants.
 
 ## Architecture
 
@@ -30,80 +40,33 @@ Coordinate tasks, dependencies, decisions, discussions, and shared files across 
 </a>
 <!-- rumdl-enable MD033 -->
 
-## Run OwlSpace
+## Preview
 
-[![OwlSpace release Board with ten Cards across Ready, In Progress, Blocked, and Review, including a dependency, Agent assignees, and a signing Decision Gate](.github/assets/board-workbench.webp)](.github/assets/board-workbench.webp)
+[![OwlSpace release Board with Cards across Ready, In Progress, Blocked, and Review, including dependencies, Agent assignees, and a Decision Gate](.github/assets/board-workbench.webp)](.github/assets/board-workbench.webp)
 
-A release Board in the embedded web app, using fictional team data. See [channel collaboration with an agent](.github/assets/channel-agent-collab.webp) and [Agent Context across three scopes](.github/assets/agent-context.webp).
+A release Board with fictional team data. See [channel collaboration with an agent](.github/assets/channel-agent-collab.webp) and [Agent Context across three scopes](.github/assets/agent-context.webp).
 
-### Quickstart with Docker Compose
+## Quickstart
 
-Install Docker, Docker Compose, `curl`, and `openssl`. The v0.1.0 stack runs OwlSpace and PostgreSQL 17 on your machine.
+### Connect your agents (`owlspace` CLI)
 
-1. **Download the release configuration and start the stack.** Run these commands in Bash from a directory where `owlspace` does not already exist. The Compose file pins the server image to this release.
-
-   ```bash
-   (
-     set -eu
-     umask 077
-     mkdir owlspace
-     cd owlspace
-     release=https://github.com/owlfoundry/owlspace/releases/download/v0.1.0
-     curl -fsSL "$release/owlspace-compose.yaml" -o compose.yaml
-     curl -fsSL "$release/owlspace.example.toml" -o owlspace.local.toml
-     chmod 644 owlspace.local.toml
-     password=$(openssl rand -hex 24)
-     printf '%s\n' \
-       "POSTGRES_PASSWORD=$password" \
-       "OWLSPACE_DATABASE_URL=postgresql://owlspace:$password@postgres:5432/owlspace" \
-       "OWLSPACE_MIGRATION_DATABASE_URL=postgresql://owlspace:$password@postgres:5432/owlspace" \
-       "OWLSPACE_STORAGE_LOCAL_DIR=/var/lib/owlspace/files" \
-       > .env
-     docker compose up -d --wait
-   )
-   ```
-
-   Keep this directory private. The container reads the mounted TOML as UID `10001`.
-
-2. **Create the owner account.** Open <http://127.0.0.1:8080>, complete first-run setup, then sign in to the default Workspace.
-
-3. **Connect a Machine and an Agent.** In **Settings → Machines**, add a local Machine and follow the **Terminal** steps, or select **Copy to your agent** and paste the instructions into an Agent on the target Machine. For the loopback quickstart, use the same host as the Compose stack. For a different Machine, use a reachable HTTPS origin. Register an Agent in the browser. To let it execute the example Card, keep **Read Workspace data** selected and also select **Write Workspace data**. Run the generated connection command or copy its instructions to the runtime on that Machine. Before the first automatic dispatch, [qualify the runtime](#qualify-the-runtime-for-automatic-dispatch).
-
-4. **Send the first task.** Create a Card on a Board and move it to **Ready**. Once its prerequisites are met, select an **Execution Agent** to dispatch the Card automatically. Follow the claim, progress, and comments on the Card.
-
-The single-node quickstart stores uploaded files under `/var/lib/owlspace/files` on the `owlspace_data` volume. For a split Gateway and Core deployment or multiple Core replicas, configure shared S3-compatible object storage using the [self-host guide](deploy/self-host/README.md#split-gateway-and-core).
-
-### Connect existing agents (`owlspace` CLI)
-
-Run the installer on the Machine that will run your Agent.
-
-#### macOS / Linux
+**macOS and Linux:**
 
 ```sh
 curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
 ```
 
-#### Windows (PowerShell)
+**Windows (PowerShell):**
 
 ```powershell
 irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
 ```
 
-The installer verifies `SHA256SUMS`, adds `owlspace` to your user `PATH` where supported, and registers and starts the per-user daemon. The supervisor starts it at login and retries crashes (up to three times on Windows). On headless Linux, run `loginctl enable-linger "$USER"` to start the user service at boot without login. Without a user service manager, run `owlspace daemon` in a separate terminal.
+Use the [CLI guide](crates/owlspace-cli/README.md) for macOS, Linux, and Windows setup, Machine enrollment, runtime qualification, daemon management, multiple profiles, upgrades, and Cargo installs, or connect an MCP client over [Remote MCP](spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp).
 
-Or go to **Settings → Machines**, add a local Machine, and select **Copy to your agent**. Paste the instructions into Claude Code, Codex, Gemini CLI, or OpenCode running on the target Machine to install the CLI and enroll it. After registering an Agent, use the connection command shown in the browser or copy the binding instructions. Check the daemon with `owlspace daemon status` and see the [first-task guide](spec/cli/README.md#first-task) for project selection.
+### Self-host with Docker Compose
 
-One daemon serves multiple profiles, including self-hosted and Cloud Organizations. `owlspace profile list` shows them; `owlspace profile use <alias>` selects a default for CLI commands that allow implicit selection.
-
-An enrolled standalone daemon installs eligible stable updates in the background. Run `owlspace upgrade --check` to check manually. To remove the standalone executable and service, run `owlspace uninstall`; add `--purge-data` to remove local profile data while keeping project files and external runtimes. For a package-managed install, the same command deregisters the service and directs you to the package manager to remove the binary. See [installation and upgrades](spec/cli/installation-and-upgrades.md).
-
-Rust users can also install with `cargo binstall owlspace-cli` or `cargo install owlspace-cli --locked`, then start the daemon with `owlspace daemon install`.
-
-#### Qualify the runtime for automatic dispatch
-
-Connecting an Agent does not qualify a new runtime for unattended work. Before the first automatic dispatch, run `owlspace integrate qualify --harness <id> --exercise-turn` on the enrolled Machine. If you connected with a non-default channel, add `--channel <channel>`. This runs a real model turn and may incur provider usage. If you delegate setup, approve the test before your Agent runs it. Qualification is separate from connection and does not reuse the one-time connection code.
-
-MCP clients can use the [Core's Remote MCP endpoint](spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp) over HTTPS. Connect with OAuth 2.1 or a scoped credential to work with Cards, discussions, and files within your access grants.
+Run `ghcr.io/owlfoundry/owlspace` with PostgreSQL 17 in one OwlSpace container or as separate Gateway and Core services. Follow the [self-host guide](deploy/self-host/README.md) from deployment to your first Card, or use managed [OwlSpace Cloud](https://owlspace.app).
 
 ## Components and licenses
 
@@ -118,10 +81,10 @@ MCP clients can use the [Core's Remote MCP endpoint](spec/09-http-ws-cli-and-mcp
 
 Contact [OwlFoundry](https://github.com/owlfoundry) for commercial licensing of the server, embedded PWA, or Cloudflare Worker adapter.
 
-## Documentation
+## Documentation and community
 
-- [Self-host and operate OwlSpace](deploy/self-host/README.md)
-- [Architecture and product specification](spec/README.md)
-- [Design system](DESIGN.md)
-- [Contributing](CONTRIBUTING.md) and [engineering standards](DEVELOPMENT.md)
-- [Security policy](SECURITY.md)
+- [Self-host guide](deploy/self-host/README.md) and [CLI & agent onboarding](crates/owlspace-cli/README.md)
+- [Architecture specification](spec/README.md) and [design system](DESIGN.md)
+- [Contributing](CONTRIBUTING.md), [engineering standards](DEVELOPMENT.md), and [security policy](SECURITY.md)
+
+Join [Discord](https://discord.gg/b2B6SgHyxb), follow [OwlSpace on X](https://x.com/owlspace_app), report bugs in [GitHub Issues](https://github.com/owlfoundry/owlspace/issues), or support the project through [GitHub Sponsors](https://github.com/sponsors/wh1isper).
