@@ -149,6 +149,34 @@
 [data-dialog-kind="machine-setup"] .dialog-content > .segmented {
   margin-block-end: 4px;
 }
+.machine-terminal,
+.agent-instructions {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+}
+.machine-terminal-steps {
+  list-style: decimal outside;
+  padding-inline-start: 24px;
+}
+.machine-terminal-steps li::marker {
+  color: var(--owl-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.machine-terminal-steps li + li {
+  margin-block-start: 8px;
+}
+.machine-terminal-steps li > :not(:first-child) {
+  margin-block-start: 4px;
+}
+.machine-terminal-steps strong + .muted {
+  margin-inline-start: 8px;
+  font-size: 12px;
+}
+.agent-instructions {
+  padding-block-start: 12px;
+  border-block-start: 1px solid var(--owl-border);
+}
 .machine-form-disclosure {
   min-inline-size: 0;
   margin: 0;

@@ -357,6 +357,22 @@ export const en = {
   "runtime.chooseWorkspaces": "Choose workspaces",
   "runtime.optionalAdvanced": "Advanced (optional)",
   "runtime.machineType": "Machine type",
+  "runtime.terminal": "Terminal",
+  "runtime.targetPlatform": "Target operating system",
+  "runtime.platformUnix": "macOS / Linux",
+  "runtime.platformWindows": "Windows (PowerShell)",
+  "runtime.installCli": "Install OwlSpace CLI",
+  "runtime.ifNotInstalled": "If not already installed",
+  "runtime.enrollMachine": "Enroll this Machine",
+  "runtime.enrollAsAgentUser":
+    "Use the account that will run your Agent on the target Machine.",
+  "runtime.enrollDaemonHint": "If the daemon is not running:",
+  "runtime.copyToAgent": "Copy to your agent",
+  "runtime.agentInstructions": "Instructions for your Agent",
+  "runtime.machineAgentInstructions":
+    "Paste into an Agent on the target Machine to install OwlSpace and enroll it.",
+  "runtime.connectAgentInstructions":
+    "Paste into the runtime on the enrolled Machine to complete the connection.",
   "runtime.cloudMachine": "Cloud",
   "runtime.connectAgent": "Connect Agent",
   "runtime.noActiveCredential": "No active credential",

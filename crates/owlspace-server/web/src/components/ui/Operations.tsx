@@ -113,9 +113,11 @@ export function SecretReveal({
 export function SecretContent({
   reveal,
   close,
+  children,
 }: {
   reveal: Reveal;
   close: () => void;
+  children?: ReactNode;
 }) {
   const { t } = useLocale();
   return (
@@ -130,6 +132,7 @@ export function SecretContent({
           <CodeBlock code={reveal.value} />
         </div>
       )}
+      {children}
       <FormActions>
         <Button onClick={close}>{t("common.done")}</Button>
       </FormActions>
