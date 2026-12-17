@@ -363,16 +363,43 @@ export const en = {
   "runtime.platformWindows": "Windows (PowerShell)",
   "runtime.installCli": "Install OwlSpace CLI",
   "runtime.ifNotInstalled": "If not already installed",
+  "runtime.installAutoDaemon":
+    "Installs the CLI and automatically registers and starts the background daemon.",
   "runtime.enrollMachine": "Enroll this Machine",
   "runtime.enrollAsAgentUser":
     "Use the account that will run your Agent on the target Machine.",
-  "runtime.enrollDaemonHint": "If the daemon is not running:",
+  "runtime.enrollDaemonHint":
+    "No user service manager? Start the daemon in the foreground:",
   "runtime.copyToAgent": "Copy to your agent",
+  "runtime.copyToAgentTitle": "Let your agent do it",
+  "runtime.previewPrompt": "Preview prompt",
+  "runtime.hidePrompt": "Hide prompt",
+  "runtime.copyFailedFallbackHint":
+    "Clipboard access was blocked. Copy the instructions below manually.",
   "runtime.agentInstructions": "Instructions for your Agent",
   "runtime.machineAgentInstructions":
-    "Paste into an Agent on the target Machine to install OwlSpace and enroll it.",
+    "Paste into Claude Code, Codex, OpenClaw, or another coding agent on the target Machine to install and enroll OwlSpace.",
   "runtime.connectAgentInstructions":
-    "Paste into the runtime on the enrolled Machine to complete the connection.",
+    "Paste into your coding agent on the enrolled Machine to connect this runtime.",
+  "runtime.waitingForMachine": "Waiting for Machine to enroll…",
+  "runtime.multipleMachinesDetected":
+    "{count} new Machines detected — select the Machine you just enrolled.",
+  "runtime.machineEnrolledWaitingReport":
+    "Machine enrolled — waiting for runtime report…",
+  "runtime.machineDaemonFallbackHint":
+    "If no report arrives, run owlspace daemon or owlspace doctor on the Machine.",
+  "runtime.runtimeReportPending": "Awaiting report",
+  "runtime.runtimeReported": "Runtime reported",
+  "runtime.machineReadyDetail":
+    "Runtime report received — ready to add an Agent.",
+  "runtime.machineReadyAttachDetail":
+    "Runtime report received. Attach this Machine to the Workspace or continue to add an Agent.",
+  "runtime.waitingForAgentConnection": "Waiting for runtime to connect…",
+  "runtime.agentConnectedWaitingOnline":
+    "Credential activated — waiting for runtime to come online…",
+  "runtime.agentConnectedReady": "Runtime connected and ready.",
+  "runtime.agentPermissionsHint":
+    "Select Write Workspace data as well if this Agent should update Cards or reply in Channels.",
   "runtime.cloudMachine": "Cloud",
   "runtime.connectAgent": "Connect Agent",
   "runtime.noActiveCredential": "No active credential",
