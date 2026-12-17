@@ -1878,6 +1878,21 @@ async fn local_staging_cap_counts_cancelled_payloads_until_delete_succeeds() {
         .cancel_upload_intent(f.caller(), f.scope, intent.intent_id)
         .await
         .unwrap();
+    // Request-side cleanup can outlive cancellation. Do not run a GC sweep here.
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        while sqlx::query_scalar::<_, bool>(
+            "SELECT local_stage_reserved FROM upload_intents WHERE intent_id = $1",
+        )
+        .bind(intent.intent_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+        {
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("cancellation cleanup did not release the local staging reservation");
     assert!(create("second").await.is_ok());
 }
 

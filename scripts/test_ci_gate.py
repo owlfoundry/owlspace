@@ -61,17 +61,22 @@ def test_pr_path_dispatch():
         ), path
 
 
-def test_non_pr_path_dispatch():
-    for event, paths, expected in (
-        ("push", {"docs/guide.md", ".gitignore"}, dispatch()),
-        ("push", {"site/scripts/sweep-previews.sh"}, dispatch("site")),
-        ("push", {"deploy/self-host/compose.yaml", "Dockerfile"}, dispatch()),
-        ("push", {"deploy/cloudflare/worker/src/index.ts"}, dispatch("rust", "package", "native_platforms")),
-        ("push", {"scripts/ci-server-test-times.tsv"}, dispatch("rust", "package", "native_platforms")),
-        ("push", {"crates/owlspace-server/src/lib.rs"}, dispatch("rust", "package", "native_platforms")),
-        ("workflow_dispatch", set(), dispatch("rust", "web", "site", "package", "native_platforms")),
+def test_main_push_path_dispatch():
+    for paths, expected in (
+        (("docs/guide.md", "deploy/self-host/compose.yaml", "Dockerfile"), dispatch()),
+        (("site/scripts/sweep-previews.sh",), dispatch("site")),
+        (("deploy/cloudflare/worker/src/index.ts", "scripts/ci-server-test-times.tsv",
+          "crates/owlspace-server/tests/integration/files.rs"), dispatch("rust")),
+        (("crates/owlspace-server/web/tests/source.test.mjs",), dispatch("rust", "web")),
+        (("crates/owlspace-server/src/lib.rs", ".gitignore"), dispatch("rust", "package")),
+        (("crates/owlspace-server/web/src/App.tsx",), dispatch("rust", "web", "package")),
+        (("crates/owlspace-cli/src/main.rs", ".github/workflows/rust.yml"),
+         dispatch("rust", "package", "native_platforms")),
+        ((".github/workflows/ci.yml", "scripts/ci-gate.py"),
+         dispatch("rust", "web", "site", "package", "native_platforms")),
     ):
-        assert ci["select_checks"](paths, event) == expected, (event, paths)
+        for path in paths:
+            assert ci["select_checks"]({path}, "push") == expected, path
 
 
 def test_git_diff_keeps_both_sides_of_cross_component_renames():
@@ -127,10 +132,8 @@ def test_missing_base_recovers_only_for_push():
         assert fallback.returncode == 0 and "unavailable at origin" in fallback.stderr, fallback
         assert read_dispatch(fallback) == dispatch("rust", "web", "site", "package", "native_platforms")
         zero_base = run("paths", "push", "0" * 40)
-        manual = run("paths", "workflow_dispatch", "")
-        for all_checks in (zero_base, manual):
-            assert all_checks.returncode == 0, all_checks
-            assert read_dispatch(all_checks) == read_dispatch(fallback)
+        assert zero_base.returncode == 0, zero_base
+        assert read_dispatch(zero_base) == read_dispatch(fallback)
         no_base = run("base", "push", missing)
         assert no_base.returncode == 0 and not no_base.stdout.strip(), no_base
 
@@ -222,11 +225,35 @@ def test_inner_verifier():
                 assert result.returncode == 1 and f"CI Gate: {job}:" in result.stderr, (job, invalid, result)
 
 
+def test_full_dispatch_through_both_verifiers():
+    passing = ("changes", "hygiene", "workflows", "rust", "web", "site")
+    rust_jobs = ("checks", "package", "build-linux", "rust", "cli-linux", "worker", "cli-platforms", "deny")
+    for event in ("schedule", "workflow_dispatch"):
+        base = subprocess.run([sys.executable, SCRIPT, "base", event, ""], capture_output=True, text=True)
+        assert base.returncode == 0 and not base.stdout.strip(), base
+        result = subprocess.run([sys.executable, SCRIPT, "paths", event, ""], capture_output=True, text=True)
+        assert result.returncode == 0, result
+        outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
+        assert read_dispatch(result) == dispatch("rust", "web", "site", "package", "native_platforms")
+        # Full-check events must select the matrix even without a fallback from Git.
+        assert ci["select_checks"]({"Dockerfile"}, event) == read_dispatch(result)
+
+        needs = needs_results((*passing, "image"), passing)
+        needs["changes"]["outputs"] = outputs
+        assert_wrong_results_rejected(ci["verify_checks"], needs)
+
+        decisions = dict(RUN_RUST=outputs["rust"], RUN_PACKAGE=outputs["package"],
+                         NATIVE_PLATFORMS=outputs["native_platforms"], SMOKE_IMAGE="false")
+        needs = needs_results((*rust_jobs, "image"), rust_jobs)
+        assert_wrong_results_rejected(lambda results: ci["verify_rust_checks"](results, decisions), needs)
+
+
 if __name__ == "__main__":
     test_pr_path_dispatch()
-    test_non_pr_path_dispatch()
+    test_main_push_path_dispatch()
     test_git_diff_keeps_both_sides_of_cross_component_renames()
     test_missing_base_recovers_only_for_push()
     test_outer_verifier()
     test_inner_verifier()
+    test_full_dispatch_through_both_verifiers()
     print("CI dispatch and required check outcomes passed")
