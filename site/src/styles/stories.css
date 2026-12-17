@@ -8,7 +8,7 @@
   --stage-glow: rgb(25 110 98 / 0.32);
   --monitor-glow: rgb(91 201 185 / 0.11);
   display: grid;
-  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   align-items: center;
   gap: clamp(22px, 4vw, 56px);
   padding: clamp(18px, 3.8vw, 52px);
@@ -505,9 +505,9 @@
 
 .story-feature {
   display: grid;
-  grid-template-columns: minmax(0, 0.86fr) minmax(0, 1.14fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   align-items: center;
-  gap: clamp(28px, 5vw, 72px);
+  gap: var(--grid-gap);
 }
 .story-feature h2.display-title {
   font-size: clamp(28px, 3.2vw, 44px);
@@ -531,7 +531,6 @@
 .story-columns {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: clamp(32px, 5vw, 72px);
   margin-block-start: var(--block-gap);
   padding-block-start: var(--block-gap);
   border-block-start: 1px solid var(--owl-border);
@@ -542,9 +541,11 @@
   align-items: start;
   gap: 22px;
   min-inline-size: 0;
+  padding-inline-end: var(--split-pad);
 }
 .story-column + .story-column {
-  padding-inline-start: clamp(28px, 4vw, 56px);
+  padding-inline-start: var(--split-pad);
+  padding-inline-end: 0;
   border-inline-start: 1px solid var(--owl-border);
 }
 .story-column h3.display-title {
@@ -1031,9 +1032,9 @@
 }
 .cli-section {
   display: grid;
-  grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   align-items: center;
-  gap: 28px clamp(28px, 4.5vw, 64px);
+  gap: 28px var(--grid-gap);
   margin-block-start: var(--block-gap);
   padding-block-start: var(--block-gap);
   border-block-start: 1px solid var(--owl-border);
@@ -1210,10 +1211,10 @@
   padding-block: var(--block-gap) 4px;
 }
 .deploy-options .deploy-cloud {
-  padding-inline: 0 clamp(24px, 4vw, 56px);
+  padding-inline: 0 var(--split-pad);
 }
 .deploy-options .deploy-self {
-  padding-inline: clamp(24px, 4vw, 56px) 0;
+  padding-inline: var(--split-pad) 0;
   border-inline-start: 1px solid var(--owl-border);
 }
 .deploy-options h3 {
@@ -1286,9 +1287,13 @@
   .deploy-options {
     grid-template-columns: minmax(0, 1fr);
   }
+  .story-column {
+    padding-inline-end: 0;
+  }
   .story-column + .story-column {
     padding-inline-start: 0;
     padding-block-start: 32px;
+    margin-block-start: 32px;
     border-inline-start: 0;
     border-block-start: 1px solid var(--owl-border);
   }

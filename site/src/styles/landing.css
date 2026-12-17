@@ -2,6 +2,8 @@
   --section-gap: clamp(88px, 10vw, 140px);
   --block-gap: clamp(44px, 5vw, 68px);
   --head-gap: clamp(32px, 4vw, 48px);
+  --grid-gap: clamp(28px, 4.5vw, 64px);
+  --split-pad: clamp(24px, 3.5vw, 48px);
   margin-inline: auto;
   inline-size: min(calc(100% - 2 * var(--site-gutter)), 1280px);
 }
@@ -736,10 +738,13 @@
 }
 .story-head {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 0.68fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   align-items: end;
-  gap: clamp(16px, 5vw, 76px);
+  gap: var(--grid-gap);
   margin-block-end: var(--head-gap);
+}
+.story-head h2.display-title {
+  font-size: clamp(28px, 3.2vw, 44px);
 }
 .section-copy > p:last-child,
 .story-text {
@@ -769,9 +774,9 @@
 }
 .faq-layout {
   display: grid;
-  grid-template-columns: minmax(0, 0.72fr) minmax(0, 1.28fr);
+  grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
   align-items: start;
-  gap: clamp(24px, 5vw, 72px);
+  gap: var(--grid-gap);
 }
 .faq-head {
   position: sticky;
