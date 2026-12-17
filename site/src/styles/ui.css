@@ -121,6 +121,11 @@
   color: var(--owl-surface);
   border-color: transparent;
 }
+.ui-mark--agent[data-swatch] {
+  background: var(--swatch-bg);
+  color: var(--swatch-ink);
+  border-color: var(--swatch-border);
+}
 .ui-agent-dot {
   position: absolute;
   inset-inline-end: -3px;
@@ -340,4 +345,50 @@ button.ui-card--gate:hover,
 .ui-code-prompt {
   user-select: none;
   color: var(--owl-subtle);
+}
+
+.ui-mark--human[data-avatar-tone] {
+  color: var(--swatch-ink);
+  background: var(--swatch-bg);
+  border-color: var(--swatch-border);
+}
+.ui-card-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 6px;
+  max-inline-size: 100%;
+}
+.swatch-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 1px 6px;
+  max-inline-size: 100%;
+  border: 1px solid var(--swatch-border);
+  border-radius: 20px;
+  color: var(--swatch-ink);
+  background: var(--swatch-bg);
+  font-size: 11px;
+  font-weight: 570;
+  line-height: 1.5;
+}
+.swatch-dot {
+  inline-size: 6px;
+  block-size: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--swatch-dot);
+}
+.priority-icon[data-priority="low"] {
+  color: var(--owl-subtle);
+}
+.priority-icon[data-priority="medium"] {
+  color: var(--owl-info);
+}
+.priority-icon[data-priority="high"] {
+  color: var(--owl-warning);
+}
+.priority-icon[data-priority="urgent"] {
+  color: var(--owl-danger);
 }

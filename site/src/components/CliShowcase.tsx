@@ -4,10 +4,7 @@ import { CheckIcon, CopyIcon } from "./Icons";
 import { Button, CodeBlock } from "./ui/Primitives";
 
 const commands = [
-  "owlspace enroll https://space.example --profile studio",
-  "owlspace daemon status",
-  "owlspace integrate install openclaw",
-  "owlspace fs ls",
+  "owlspace integrate connect --workspace WORKSPACE_ID --agent AGENT_ID --token CODE",
 ];
 
 export function CliShowcase({ cli }: { cli: SiteCopy["cli"] }) {

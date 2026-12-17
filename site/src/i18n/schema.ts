@@ -115,7 +115,7 @@ export function localeUrl(
 }
 
 export type DemoCardKey =
-  "report" | "outreach" | "research" | "campaign" | "interviews";
+  "release" | "polish" | "feedback" | "onboarding" | "brand";
 export type DemoColumn = "ready" | "active" | "blocked" | "done";
 
 type Story = { label: string; title: string; text: string };
@@ -125,7 +125,8 @@ export interface SiteCopy {
   meta: { title: string; description: string; ogAlt: string };
   nav: {
     workflow: string;
-    architecture: string;
+    capabilities: string;
+    faq: string;
     deploy: string;
     language: string;
     theme: string;
@@ -134,13 +135,16 @@ export interface SiteCopy {
   };
   hero: {
     title: string;
-    titleContinuation?: string;
     text: string;
     github: string;
+    explore: string;
     spec: string;
     availability: string;
   };
   demo: {
+    labels: Record<DemoCardKey, string>;
+    priority: Record<"low" | "medium" | "high" | "urgent", string>;
+    subcards: string;
     people: { maya: string; nora: string; leo: string };
     name: string;
     workspace: string;
@@ -168,10 +172,10 @@ export interface SiteCopy {
       finish: string;
       assign: string;
       assigned: string;
-      outreachAssigned: string;
+      polishAssigned: string;
       resumed: string;
-      researchHandoff: string;
-      reportUnlocked: string;
+      feedbackHandoff: string;
+      releaseUnlocked: string;
     };
     inboxView: {
       categories: {
@@ -209,7 +213,7 @@ export interface SiteCopy {
         | "drafting"
         | "waiting"
         | "revising"
-        | "outreach"
+        | "polish"
         | "reviewing"
         | "writing"
         | "handoff",
@@ -236,24 +240,30 @@ export interface SiteCopy {
   };
   runtimes: string;
   runtimePause: string;
-  story: {
-    lifecycle: Titled;
-    feedback: string;
-    assigned: string;
-    flowTriggered: string;
-    versionPinned: string;
-    channels: Story & { messages: [string, string] };
-    inbox: Story & { items: [string, string, string] };
-    schedule: string;
-    automation: Story;
-    fleet: Story;
-    machines: [string, string, string];
+  mechanism: {
+    title: string;
+    steps: [Titled, Titled, Titled, Titled];
+    board: string;
+    engine: string;
+    steering: string;
+    retained: string;
+    packet: string;
+    context: [string, string, string, string, string];
+    releaseRules: string;
+    parallel: string;
+    scheduled: string;
+    stopped: string;
+    notified: string;
   };
-  extras: {
-    privacy: Titled;
-    pwa: Titled;
-    mcp: Titled;
-    keyboard: Titled;
+  story: {
+    views: Titled & {
+      label: string;
+      filters: [string, string, string];
+      subtasks: [string, string, string];
+      archive: string;
+    };
+    channels: Story;
+    inbox: Story;
   };
   cli: Titled & {
     sample: string;
@@ -261,16 +271,12 @@ export interface SiteCopy {
     copied: string;
     failed: string;
   };
-  architecture: {
-    title: string;
-    text: string;
-    endpoints: [string, string];
-    gateway: Titled;
-    core: Titled;
-    data: [string, string];
-  };
   deploy: {
     title: string;
+    text: string;
+    workspace: string;
+    connections: [Titled, Titled, Titled];
+    trust: [string, string, string, string];
     self: Titled;
     cloud: Titled;
     soon: string;

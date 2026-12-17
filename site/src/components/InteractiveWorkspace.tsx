@@ -7,7 +7,7 @@ import {
 } from "react";
 import type { DemoCardKey, DemoColumn, SiteCopy } from "../i18n/schema";
 import { DemoAgent } from "./DemoAgent";
-import { DemoIcon, DemoPerson } from "./DemoVisuals";
+import { DemoCardMeta, DemoIcon, DemoPerson } from "./DemoVisuals";
 import { RotateIcon } from "./Icons";
 import { RuntimeDock } from "./RuntimeDock";
 import {
@@ -23,6 +23,7 @@ import {
 } from "./ui/Primitives";
 import { StatusIcon } from "./ui/StatusIcon";
 import {
+  demoCards as items,
   initialScenario,
   scenarioAgent,
   scenarioColumns,
@@ -30,34 +31,17 @@ import {
   scenarioInboxItems,
   scenarioReducer,
   steps,
+  releaseVersion,
   type DemoInboxId,
   type DemoView,
   type ScenarioAction,
 } from "./workspace-demo";
 
-const items = {
-  report: { id: "#24", owner: "nora" },
-  outreach: { id: "#19", owner: "maya" },
-  research: {
-    id: "#15",
-    owner: "scout",
-    machine: "research-box",
-    file: "interview-notes.md",
-  },
-  campaign: {
-    id: "#21",
-    owner: "scribe",
-    machine: "studio-laptop",
-    file: "campaign-brief.md",
-  },
-  interviews: { id: "#12", owner: "nora", file: "interview-notes.md" },
-} as const;
-
 const detailId = "demo-card-detail";
 const viewTitleId = "demo-view-title";
 const motionQuery = "(prefers-reduced-motion: reduce)";
 const delay = [800, 2850, 2700, 3150];
-const researchHandoffDelay = 700;
+const feedbackHandoffDelay = 700;
 const flightId = "owl-card-flight";
 
 export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
@@ -68,8 +52,8 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     playing,
     selected,
     pressing,
-    researchDone,
-    outreachAssigned,
+    feedbackDone,
+    polishAssigned,
   } = state;
   const [visible, setVisible] = useState(false);
   const [reduced, setReduced] = useState(false);
@@ -88,16 +72,16 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   )!;
   const item = items[selected];
   const copy = demo.preview;
-  const researchView = view === "board" && selected === "research";
-  const boardTitle = researchView ? demo.otherBoard : demo.board;
+  const feedbackView = view === "board" && selected === "feedback";
+  const boardTitle = feedbackView ? demo.otherBoard : demo.board;
   const viewTitle = {
     board: boardTitle,
     inbox: demo.inbox,
-    channel: "product",
+    channel: "release",
     dm: "@Space",
   }[view];
   const caption =
-    step === 3 && !researchDone
+    step === 3 && !feedbackDone
       ? copy.resumed
       : step
         ? copy.beats[step - 1]
@@ -107,7 +91,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     visible && playingMotion
       ? step === 0
         ? "pickup"
-        : step === 2 && selected === "campaign"
+        : step === 2 && selected === "onboarding"
           ? "approve"
           : null
       : null;
@@ -155,6 +139,10 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
       setVisible(false);
       return;
     }
+    if (!("IntersectionObserver" in window)) {
+      setVisible(true);
+      return;
+    }
     const observer = new IntersectionObserver(
       ([entry]) => {
         setVisible(Boolean(entry?.isIntersecting));
@@ -172,12 +160,12 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
       () => apply({ type: "tick" }),
       pressing
         ? 320
-        : step === 3 && !researchDone
-          ? researchHandoffDelay
+        : step === 3 && !feedbackDone
+          ? feedbackHandoffDelay
           : delay[step],
     );
     return () => window.clearTimeout(timer);
-  }, [visible, playingMotion, pressing, step, researchDone]);
+  }, [visible, playingMotion, pressing, step, feedbackDone]);
 
   useLayoutEffect(() => {
     const scroll = board.current;
@@ -203,10 +191,18 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     for (const { card, x, y } of moves) {
       card.animate(
         [
-          { transform: `translate3d(${x}px, ${y}px, 0)` },
-          { transform: "translate3d(0, 0, 0)" },
+          { transform: `translate3d(${x}px, ${y}px, 0) scale(1)` },
+          {
+            transform: `translate3d(${x * 0.42}px, ${y * 0.42 - 6}px, 0) scale(1.018)`,
+            offset: 0.42,
+          },
+          { transform: "translate3d(0, 0, 0) scale(1)" },
         ],
-        { id: flightId, duration: 420, easing: "cubic-bezier(0.2, 0, 0, 1)" },
+        {
+          id: flightId,
+          duration: 480,
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        },
       );
     }
     if (revealCard.current) {
@@ -247,7 +243,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
       return;
     const target = surface.querySelector<HTMLElement>(
       cursorTarget === "pickup"
-        ? '[data-demo-card="campaign"] button'
+        ? '[data-demo-card="onboarding"] button'
         : ".demo-approve",
     );
     if (!target) return;
@@ -327,7 +323,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     ) : (
       <DemoPerson
         demo={demo}
-        person={owner === "scout" || owner === "scribe" ? "maya" : owner}
+        person={owner === "scout" || owner === "builder" ? "maya" : owner}
       />
     );
   }
@@ -345,7 +341,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   function inboxAction(id: DemoInboxId) {
     if (id === "channelMention") navigate("channel");
     else if (id === "dmReply") navigate("dm");
-    else selectCard(id === "gate" ? "campaign" : "report");
+    else selectCard(id === "gate" ? "onboarding" : "release");
   }
 
   const inboxBadge = scenarioInboxBadge(state);
@@ -356,7 +352,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
       category: "action",
       icon: <StatusIcon kind="blocked" />,
       text: inboxCopy.items.actionReady,
-      card: "campaign",
+      card: "onboarding",
     },
     {
       id: "channelMention",
@@ -374,10 +370,10 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
       id: "update",
       category: "update",
       icon: <StatusIcon kind="done" />,
-      text: researchDone
+      text: feedbackDone
         ? inboxCopy.items.updateDone
         : inboxCopy.items.updateWorking,
-      card: "report",
+      card: "release",
     },
   ] as const;
   const visibleInboxItems = scenarioInboxItems(state);
@@ -392,12 +388,8 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
           <Avatar mark={demo.dmView.you.slice(0, 1)} name={demo.dmView.you} />,
         ]
       : [
+          <DemoPerson demo={demo} person="maya" />,
           <DemoAgent demo={demo} agent="space" state="ready" />,
-          <DemoAgent
-            demo={demo}
-            agent="scribe"
-            state={step === 1 || step === 3 ? "running" : "ready"}
-          />,
           <DemoPerson demo={demo} person="nora" />,
         ];
 
@@ -457,11 +449,11 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                 type="button"
                 className="sidebar-nav-button"
                 aria-current={
-                  view === "board" && !researchView ? "page" : undefined
+                  view === "board" && !feedbackView ? "page" : undefined
                 }
                 onClick={() => {
-                  if (selected === "research")
-                    apply({ type: "select", card: "campaign" });
+                  if (selected === "feedback")
+                    apply({ type: "select", card: "onboarding" });
                   else navigate("board");
                 }}
               >
@@ -471,9 +463,9 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
               <button
                 type="button"
                 className="sidebar-nav-button"
-                aria-current={researchView ? "page" : undefined}
+                aria-current={feedbackView ? "page" : undefined}
                 onClick={() => {
-                  apply({ type: "select", card: "research" });
+                  apply({ type: "select", card: "feedback" });
                 }}
               >
                 <DemoIcon name="board" />
@@ -493,7 +485,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                 onClick={() => navigate("channel")}
               >
                 <DemoIcon name="hash" />
-                <span>product</span>
+                <bdi dir="ltr">release</bdi>
                 {!state.channelRead && (
                   <span className="nav-cue" aria-label="unread">
                     @
@@ -520,7 +512,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   className="presence-dot presence-dot--busy"
                   aria-hidden="true"
                 />
-                <bdi dir="ltr">@Scribe</bdi>
+                <bdi dir="ltr">@Builder</bdi>
               </span>
             </div>
             <div className="workspace-nav workspace-nav--resources">
@@ -567,6 +559,11 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                       viewTitle
                     )}
                   </h2>
+                  {view === "board" && (
+                    <Pill>
+                      <bdi dir="ltr">{releaseVersion}</bdi>
+                    </Pill>
+                  )}
                 </>
               }
               actions={
@@ -586,7 +583,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   <Button
                     className="demo-attention"
                     variant="quiet"
-                    onClick={() => selectCard("campaign")}
+                    onClick={() => selectCard("onboarding")}
                   >
                     <StatusIcon kind="blocked" />
                     {demo.gate.cue}
@@ -594,7 +591,11 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                 ) : undefined
               }
             />
-            <div className="scenario-bar" data-beat={step}>
+            <div
+              className="scenario-bar"
+              data-beat={step}
+              data-playing={visible && playingMotion}
+            >
               <div
                 className="scenario-steps"
                 role="group"
@@ -666,7 +667,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                         className="demo-card"
                         key={key}
                         data-demo-card={key}
-                        data-unlocked={key === "report" && researchDone}
+                        data-unlocked={key === "release" && feedbackDone}
                         data-running-agent={
                           column === "active" &&
                           Boolean(scenarioAgent(state, key))
@@ -675,6 +676,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                         <Card
                           identifier={items[key].id}
                           title={demo.cards[key].title}
+                          metadata={<DemoCardMeta demo={demo} card={key} />}
                           selected={key === selected}
                           gated={column === "blocked"}
                           context={
@@ -683,8 +685,8 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                                 <StatusIcon kind="blocked" />
                                 {demo.gate.cue}
                               </>
-                            ) : key === "report" ? (
-                              researchDone ? (
+                            ) : key === "release" ? (
+                              feedbackDone ? (
                                 <>
                                   <StatusIcon kind="ready" />
                                   {copy.unlocked}
@@ -694,15 +696,15 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                                   <DemoIcon name="link" />
                                   {demo.dependency}{" "}
                                   <bdi className="ui-id" dir="ltr">
-                                    {items.research.id}
+                                    {items.feedback.id}
                                   </bdi>
                                 </>
                               )
-                            ) : key === "research" && researchDone ? (
+                            ) : key === "feedback" && feedbackDone ? (
                               <>
                                 <DemoIcon name="file" />
                                 <bdi className="ui-id" dir="ltr">
-                                  interview-notes.md v2
+                                  feedback-notes.md v2
                                 </bdi>
                               </>
                             ) : undefined
@@ -714,7 +716,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                         </Card>
                       </div>
                     ))}
-                    {columns[column].length === 0 && (
+                    {column === "blocked" && columns[column].length === 0 && (
                       <p className="column-empty">{demo.gate.empty}</p>
                     )}
                   </Column>
@@ -730,6 +732,9 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                 <bdi dir="ltr" className="ui-id">
                   {item.id}
                 </bdi>
+                <Pill>
+                  <bdi dir="ltr">{releaseVersion}</bdi>
+                </Pill>
                 <span>
                   <StatusIcon kind={activeColumn} />
                   {demo.columns[activeColumn]}
@@ -762,10 +767,10 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                 </BlockingGate>
               ) : (
                 <p className="detail-body">
-                  {researchDone && selected === "research"
-                    ? copy.researchHandoff
-                    : researchDone && selected === "report"
-                      ? copy.reportUnlocked
+                  {feedbackDone && selected === "feedback"
+                    ? copy.feedbackHandoff
+                    : feedbackDone && selected === "release"
+                      ? copy.releaseUnlocked
                       : demo.cards[selected].text}
                 </p>
               )}
@@ -774,46 +779,45 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   <dt>{demo.owner}</dt>
                   <dd>{identity(selected, activeColumn)}</dd>
                 </div>
-                {selected === "report" && (
+                {selected === "release" && (
                   <div>
-                    <dt>{researchDone ? copy.unlocked : demo.dependency}</dt>
+                    <dt>{feedbackDone ? copy.unlocked : demo.dependency}</dt>
                     <dd>
                       <Pill>
                         <bdi dir="ltr" className="ui-id">
-                          {items.research.id}
+                          {items.feedback.id}
                         </bdi>
                       </Pill>
                     </dd>
                   </div>
                 )}
                 {(("machine" in item &&
-                  (selected !== "campaign" || step > 0)) ||
-                  (selected === "outreach" && outreachAssigned)) && (
+                  (selected !== "onboarding" || step > 0)) ||
+                  (selected === "polish" && polishAssigned)) && (
                   <div>
                     <dt>{demo.machine}</dt>
                     <dd>
                       <bdi dir="ltr" className="ui-id">
-                        {"machine" in item ? item.machine : "studio-laptop"}
+                        {"machine" in item ? item.machine : "macbook-pro"}
                       </bdi>
                     </dd>
                   </div>
                 )}
                 {"file" in item &&
-                  (selected !== "research" || researchDone) && (
+                  (selected !== "feedback" || feedbackDone) && (
                     <div>
                       <dt>
-                        {selected === "research" ? copy.pinned : demo.file}
+                        {selected === "feedback" ? copy.pinned : demo.file}
                       </dt>
                       <dd>
                         <bdi dir="ltr" className="ui-id">
                           {item.file}
-                          {selected === "research" && " v2"}
                         </bdi>
                       </dd>
                     </div>
                   )}
               </dl>
-              {selected === "campaign" && (step === 1 || step >= 3) && (
+              {selected === "onboarding" && (step === 1 || step >= 3) && (
                 <ol
                   className="detail-activity"
                   key={step === 1 ? "claim" : "approval"}
@@ -828,11 +832,11 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   </li>
                 </ol>
               )}
-              {selected === "research" &&
-                (researchDone ? (
+              {selected === "feedback" &&
+                (feedbackDone ? (
                   <p className="detail-activity">
                     <span>
-                      <bdi dir="ltr">{items.report.id}</bdi> · {copy.unlocked}
+                      <bdi dir="ltr">{items.release.id}</bdi> · {copy.unlocked}
                     </span>
                   </p>
                 ) : (
@@ -841,19 +845,19 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                     onClick={() =>
                       act(
                         "finish",
-                        `${demo.columns.done}. ${items.report.id}: ${copy.unlocked}`,
+                        `${demo.columns.done}. ${items.release.id}: ${copy.unlocked}`,
                       )
                     }
                   >
                     {copy.finish}
                   </Button>
                 ))}
-              {selected === "outreach" && !outreachAssigned && (
+              {selected === "polish" && !polishAssigned && (
                 <Button
                   className="detail-action"
-                  onClick={() => act("assign", copy.outreachAssigned)}
+                  onClick={() => act("assign", copy.polishAssigned)}
                 >
-                  {copy.assign} <bdi dir="ltr">Scribe</bdi>
+                  {copy.assign} <bdi dir="ltr">Builder</bdi>
                 </Button>
               )}
             </aside>
@@ -920,14 +924,14 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
               <button
                 type="button"
                 className="conversation-card-link"
-                onClick={() => selectCard("campaign")}
+                onClick={() => selectCard("onboarding")}
               >
                 <DemoIcon name="link" />
                 <bdi className="ui-id" dir="ltr">
-                  {items.campaign.id}
+                  {items.onboarding.id}
                 </bdi>
                 <span aria-hidden="true">·</span>
-                <span>{demo.cards.campaign.title}</span>
+                <span>{demo.cards.onboarding.title}</span>
               </button>
             </div>
             <p className="conversation-composer">

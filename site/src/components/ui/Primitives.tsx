@@ -26,10 +26,22 @@ export function Pill({ children }: { children: ReactNode }) {
   return <span className="ui-pill">{children}</span>;
 }
 
-export function Avatar({ mark, name }: { mark: ReactNode; name: string }) {
+export function Avatar({
+  mark,
+  name,
+  tone,
+}: {
+  mark: ReactNode;
+  name: string;
+  tone?: number;
+}) {
   return (
     <span className="ui-identity">
-      <span className="ui-mark ui-mark--human" aria-hidden="true">
+      <span
+        className="ui-mark ui-mark--human"
+        data-avatar-tone={tone}
+        aria-hidden="true"
+      >
         {mark}
       </span>
       <span>{name}</span>
@@ -44,15 +56,21 @@ export function AgentBadge({
   name,
   state,
   statusLabel,
+  swatch,
 }: {
   mark: ReactNode;
   name: string;
   state: AgentState;
   statusLabel: string;
+  swatch?: string;
 }) {
   return (
     <span className="ui-identity">
-      <span className="ui-mark ui-mark--agent" aria-hidden="true">
+      <span
+        className="ui-mark ui-mark--agent"
+        data-swatch={swatch}
+        aria-hidden="true"
+      >
         {mark}
         <span className={`ui-agent-dot ui-agent-dot--${state}`} />
       </span>
@@ -66,6 +84,7 @@ export function Card({
   identifier,
   title,
   context,
+  metadata,
   children,
   selected = false,
   gated = false,
@@ -76,6 +95,7 @@ export function Card({
   identifier: string;
   title: string;
   context?: ReactNode;
+  metadata?: ReactNode;
   children: ReactNode;
   selected?: boolean;
   gated?: boolean;
@@ -93,6 +113,7 @@ export function Card({
       </bdi>
       <span className="ui-card-title">{title}</span>
       {context && <span className="ui-card-context">{context}</span>}
+      {metadata && <span className="ui-card-meta">{metadata}</span>}
       <span className="ui-card-owner">{children}</span>
     </>
   );

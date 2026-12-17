@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  initialMechanism,
+  mechanismReducer,
+  savedViewContent,
+} from "../src/components/landing-demos.ts";
+import {
   initialScenario,
   scenarioAgent,
   scenarioCardColumn,
@@ -12,35 +17,35 @@ import {
   scenarioRuntime,
 } from "../src/components/workspace-demo.ts";
 
-test("autoplay shows pickup, a human decision, and the research handoff", () => {
+test("autoplay shows pickup, a human decision, and the feedback handoff", () => {
   assert.deepEqual(scenarioColumns(initialScenario).ready, [
-    "campaign",
-    "report",
-    "outreach",
+    "onboarding",
+    "release",
+    "polish",
   ]);
   const pickup = scenarioReducer(initialScenario, { type: "tick" });
-  assert.ok(scenarioColumns(pickup).active.includes("campaign"));
+  assert.ok(scenarioColumns(pickup).active.includes("onboarding"));
   const gate = scenarioReducer(pickup, { type: "tick" });
-  assert.deepEqual(scenarioColumns(gate).blocked, ["campaign"]);
+  assert.deepEqual(scenarioColumns(gate).blocked, ["onboarding"]);
   assert.equal(scenarioInboxBadge(gate).hasGate, true);
   const press = scenarioReducer(gate, { type: "tick" });
   assert.equal(press.pressing, true);
-  assert.deepEqual(scenarioColumns(press).blocked, ["campaign"]);
-  assert.equal(scenarioRuntime(gate).scribe.status, "waiting");
+  assert.deepEqual(scenarioColumns(press).blocked, ["onboarding"]);
+  assert.equal(scenarioRuntime(gate).builder.status, "waiting");
   assert.equal(scenarioRuntime(gate).scout.status, "running");
   assert.equal(scenarioRuntime(gate).scout.activity, "writing");
   const approved = scenarioReducer(press, { type: "tick" });
   assert.equal(approved.step, 3);
-  assert.ok(scenarioColumns(approved).active.includes("campaign"));
-  assert.ok(scenarioColumns(approved).active.includes("research"));
-  assert.equal(scenarioRuntime(approved).scribe.status, "running");
+  assert.ok(scenarioColumns(approved).active.includes("onboarding"));
+  assert.ok(scenarioColumns(approved).active.includes("feedback"));
+  assert.equal(scenarioRuntime(approved).builder.status, "running");
   assert.equal(scenarioRuntime(approved).scout.status, "running");
   const handoff = scenarioReducer(approved, { type: "tick" });
   assert.equal(handoff.step, 3);
   assert.equal(scenarioRuntime(handoff).scout.status, "ready");
   assert.equal(scenarioRuntime(handoff).scout.activity, "handoff");
-  assert.ok(scenarioColumns(handoff).done.includes("research"));
-  assert.ok(scenarioColumns(handoff).ready.includes("report"));
+  assert.ok(scenarioColumns(handoff).done.includes("feedback"));
+  assert.ok(scenarioColumns(handoff).ready.includes("release"));
 });
 
 test("manual takeover preserves progress and permits independent actions", () => {
@@ -52,12 +57,12 @@ test("manual takeover preserves progress and permits independent actions", () =>
   assert.equal(paused.pressing, false);
   assert.equal(scenarioReducer(paused, { type: "tick" }), paused);
   const approved = scenarioReducer(paused, { type: "approve" });
-  assert.ok(scenarioColumns(approved).active.includes("campaign"));
-  assert.equal(approved.researchDone, false);
+  assert.ok(scenarioColumns(approved).active.includes("onboarding"));
+  assert.equal(approved.feedbackDone, false);
   const finished = scenarioReducer(approved, { type: "finish" });
-  assert.equal(finished.researchDone, true);
+  assert.equal(finished.feedbackDone, true);
   const assigned = scenarioReducer(finished, { type: "assign" });
-  assert.ok(scenarioColumns(assigned).active.includes("outreach"));
+  assert.ok(scenarioColumns(assigned).active.includes("polish"));
   assert.deepEqual(scenarioReducer(assigned, { type: "reset" }), {
     ...initialScenario,
     playing: false,
@@ -65,20 +70,20 @@ test("manual takeover preserves progress and permits independent actions", () =>
 });
 
 test("runtime pods follow manual work, not the autoplay beat", () => {
-  assert.equal(scenarioAgent(initialScenario, "campaign"), undefined);
-  assert.equal(scenarioRuntime(initialScenario).scribe.status, "ready");
+  assert.equal(scenarioAgent(initialScenario, "onboarding"), undefined);
+  assert.equal(scenarioRuntime(initialScenario).builder.status, "ready");
   const blocked = scenarioReducer(initialScenario, { type: "jump", step: 2 });
   const assigned = scenarioReducer(blocked, { type: "assign" });
-  assert.deepEqual(scenarioRuntime(assigned).scribe, {
-    card: "outreach",
-    activity: "outreach",
+  assert.deepEqual(scenarioRuntime(assigned).builder, {
+    card: "polish",
+    activity: "polish",
     status: "running",
   });
-  assert.equal(scenarioAgent(assigned, "outreach"), "scribe");
+  assert.equal(scenarioAgent(assigned, "polish"), "builder");
   const approved = scenarioReducer(assigned, { type: "approve" });
   const selected = scenarioReducer(approved, {
     type: "select",
-    card: "research",
+    card: "feedback",
   });
   assert.equal(scenarioAgent(selected, selected.selected), "scout");
   assert.equal(scenarioReducer(selected, { type: "tick" }), selected);
@@ -89,7 +94,7 @@ test("runtime pods follow manual work, not the autoplay beat", () => {
   );
   const settled = scenarioReducer(assigned, { type: "jump", step: 3 });
   assert.equal(scenarioRuntime(settled).scout.status, "ready");
-  assert.equal(scenarioRuntime(settled).scribe.card, "outreach");
+  assert.equal(scenarioRuntime(settled).builder.card, "polish");
 });
 
 test("Inbox rows toggle independently, including the open Blocking Gate", () => {
@@ -106,7 +111,7 @@ test("Inbox rows toggle independently, including the open Blocking Gate", () => 
   assert.deepEqual(gateDone.doneInbox, ["channelMention", "gate"]);
   assert.deepEqual(scenarioInboxIds(gateDone), ["dmReply", "update"]);
   assert.equal(scenarioInboxBadge(gateDone).count, 2);
-  assert.equal(scenarioCardColumn(gateDone, "campaign"), "blocked");
+  assert.equal(scenarioCardColumn(gateDone, "onboarding"), "blocked");
 
   const gateRestored = scenarioReducer(gateDone, {
     type: "toggleInbox",
@@ -140,7 +145,7 @@ test("surface switching, inbox triage, and card deep links stay synchronized", (
   const approvedInInbox = scenarioReducer(inInbox, { type: "approve" });
   assert.equal(approvedInInbox.view, "inbox");
   assert.equal(approvedInInbox.step, 3);
-  assert.equal(scenarioCardColumn(approvedInInbox, "campaign"), "active");
+  assert.equal(scenarioCardColumn(approvedInInbox, "onboarding"), "active");
   assert.equal(scenarioInboxBadge(approvedInInbox).hasGate, false);
   assert.ok(!scenarioInboxItems(approvedInInbox).includes("gate"));
 
@@ -153,7 +158,7 @@ test("surface switching, inbox triage, and card deep links stay synchronized", (
   const restored = scenarioReducer(cleared, { type: "restoreInbox" });
   assert.equal(scenarioInboxIds(restored).length, 3);
 
-  // Visiting #product clears its unread mention badge; clicking #21 jumps to Board.
+  // Visiting #release clears its unread mention badge; clicking #21 jumps to Board.
   assert.equal(restored.channelRead, false);
   const inChannel = scenarioReducer(restored, {
     type: "navigate",
@@ -164,10 +169,10 @@ test("surface switching, inbox triage, and card deep links stay synchronized", (
 
   const opened = scenarioReducer(inChannel, {
     type: "openCard",
-    card: "campaign",
+    card: "onboarding",
   });
   assert.equal(opened.view, "board");
-  assert.equal(opened.selected, "campaign");
+  assert.equal(opened.selected, "onboarding");
 
   // Resuming autoplay from DM returns cleanly to the Board.
   const inDm = scenarioReducer(opened, { type: "navigate", view: "dm" });
@@ -175,4 +180,49 @@ test("surface switching, inbox triage, and card deep links stay synchronized", (
   const resumed = scenarioReducer(inDm, { type: "resume" });
   assert.equal(resumed.view, "board");
   assert.equal(resumed.playing, true);
+});
+
+test("mechanism autoplay visits each scene and loops to dispatch", () => {
+  let state = initialMechanism;
+  for (const next of [1, 2, 3, 0]) {
+    state = mechanismReducer(state, { type: "elapsed", step: state.step });
+    assert.equal(state.step, next);
+  }
+  assert.deepEqual(state, initialMechanism);
+});
+
+test("mechanism selection pauses the story until playback is resumed", () => {
+  const selected = mechanismReducer(initialMechanism, {
+    type: "select",
+    step: 2,
+  });
+  assert.deepEqual(selected, { step: 2, autoplay: false });
+  assert.equal(
+    mechanismReducer(selected, { type: "elapsed", step: 2 }),
+    selected,
+  );
+  const resumed = mechanismReducer(selected, { type: "toggle" });
+  assert.equal(
+    mechanismReducer(resumed, { type: "elapsed", step: 0 }),
+    resumed,
+  );
+  assert.equal(mechanismReducer(resumed, { type: "elapsed", step: 2 }).step, 3);
+});
+
+test("saved views keep the linked onboarding Card while showing different work", () => {
+  assert.deepEqual(savedViewContent("all"), {
+    cards: ["onboarding", "polish", "release"],
+    showSubcards: false,
+    showArchive: true,
+  });
+  assert.deepEqual(savedViewContent("decisions"), {
+    cards: ["onboarding"],
+    showSubcards: false,
+    showArchive: false,
+  });
+  assert.deepEqual(savedViewContent("subcards"), {
+    cards: ["onboarding"],
+    showSubcards: true,
+    showArchive: false,
+  });
 });

@@ -1,14 +1,16 @@
 ---
 import { localeMeta, type Locale, type SiteCopy } from "../i18n";
 import BaseLayout from "../layouts/BaseLayout.astro";
-import { CliShowcase } from "./CliShowcase";
+import DeploymentStory from "./DeploymentStory.astro";
+import { MechanismStage } from "./MechanismStage";
+import "../styles/stories.css";
 import SiteFooter from "./SiteFooter.astro";
 import { DemoIcon } from "./DemoVisuals";
 import WorkflowStory from "./WorkflowStory.astro";
 import { HeaderControls } from "./HeaderControls";
 import { GitHubIcon } from "./Icons";
 import { InteractiveWorkspace } from "./InteractiveWorkspace";
-import { buttonClass, Kbd } from "./ui/Primitives";
+import { buttonClass } from "./ui/Primitives";
 
 interface Props {
   locale: Locale;
@@ -18,6 +20,7 @@ const { locale, copy } = Astro.props;
 const repo = "https://github.com/owlfoundry/owlspace";
 const spec = `${repo}/tree/main/spec`;
 const home = localeMeta(locale).prefix;
+const mechanismProps = { copy: copy.mechanism, demo: copy.demo };
 const headerProps = {
   locale,
   theme: copy.nav.theme,
@@ -66,9 +69,10 @@ const closingAgents = {
         <bdi>OwlSpace</bdi>
       </a>
       <nav class="header-nav">
-        <a href="#capabilities">{copy.nav.workflow}</a>
-        <a href="#architecture">{copy.nav.architecture}</a>
+        <a href="#mechanism">{copy.nav.workflow}</a>
+        <a href="#capabilities">{copy.nav.capabilities}</a>
         <a href="#deploy">{copy.nav.deploy}</a>
+        <a href="#faq">{copy.nav.faq}</a>
       </nav>
       <div class="header-actions">
         <div data-owl-header data-props={JSON.stringify(headerProps)}>
@@ -81,7 +85,7 @@ const closingAgents = {
         >
           <GitHubIcon className="ui-icon" />
         </a>
-        <a href={repo} class="pill-button header-cta">
+        <a href="#deploy" class="site-button header-cta">
           {copy.nav.cta}
         </a>
       </div>
@@ -91,7 +95,7 @@ const closingAgents = {
     <section class="hero" aria-labelledby="hero-title">
       <div class="wide-shell hero-intro">
         <div class="hero-emblem">
-          <a class="hero-chip" href={repo}>
+          <a class="hero-chip" href="#deploy">
             <span class="hero-status" aria-hidden="true"></span>
             {copy.hero.availability}
             <DemoIcon name="arrow" />
@@ -99,24 +103,19 @@ const closingAgents = {
         </div>
         <h1 id="hero-title" class="display-title">
           {copy.hero.title}
-          {copy.hero.titleContinuation && (
-            <span class="hero-title-continuation">
-              {copy.hero.titleContinuation}
-            </span>
-          )}
         </h1>
         <p class="hero-lede">{copy.hero.text}</p>
         <div class="hero-actions">
-          <a class="pill-button pill-button--large" href={repo}>
-            <GitHubIcon className="ui-icon" />
-            {copy.hero.github}
+          <a class="site-button site-button--large" href="#mechanism">
+            {copy.hero.explore}
+            <DemoIcon name="arrow" />
           </a>
           <a
-            class="pill-button pill-button--large pill-button--soft"
-            href={spec}
+            class="site-button site-button--large site-button--secondary"
+            href={repo}
           >
-            {copy.hero.spec}
-            <DemoIcon name="arrow" />
+            <GitHubIcon className="ui-icon" />
+            {copy.hero.github}
           </a>
         </div>
       </div>
@@ -170,131 +169,23 @@ const closingAgents = {
         </div>
       </div>
     </section>
-    <WorkflowStory copy={copy} />
-    <section class="wide-shell architecture" id="architecture" data-reveal>
-      <div class="story-head">
-        <div>
-          <p class="eyebrow">
-            <span aria-hidden="true">02</span>
-            {copy.nav.architecture}
-          </p>
-          <h2 class="display-title">{copy.architecture.title}</h2>
-        </div>
-        <div class="story-text">
-          <p>{copy.architecture.text}</p>
-          <a href={spec} class="text-link">
-            {copy.hero.spec}
-            <DemoIcon name="arrow" />
-          </a>
-        </div>
-      </div>
-      <div class="architecture-map">
-        <div class="map-pair">
-          <span>
-            <DemoIcon name="board" />
-            {copy.architecture.endpoints[0]}
-          </span>
-          <span>
-            <DemoIcon name="fleet" />
-            {copy.architecture.endpoints[1]}
-          </span>
-        </div>
-        <span class="map-arrow">
-          <DemoIcon name="arrow" />
-        </span>
-        <div class="map-node">
-          <p>{copy.architecture.gateway.title}</p>
-          <span>{copy.architecture.gateway.text}</span>
-        </div>
-        <span class="map-arrow">
-          <DemoIcon name="arrow" />
-        </span>
-        <div class="map-node">
-          <p>{copy.architecture.core.title}</p>
-          <span>{copy.architecture.core.text}</span>
-        </div>
-        <span class="map-arrow">
-          <DemoIcon name="arrow" />
-        </span>
-        <div class="map-pair">
-          <span>
-            <bdi>PostgreSQL</bdi>
-          </span>
-          <span>
-            <DemoIcon name="files" />
-            {copy.architecture.data[1]}
-          </span>
-        </div>
-      </div>
-      <div class="engineering-split">
-        <div class="extras-grid">
-          <div>
-            <DemoIcon name="shield" />
-            <h3>{copy.extras.privacy.title}</h3>
-            <p>{copy.extras.privacy.text}</p>
-          </div>
-          <div>
-            <DemoIcon name="fleet" />
-            <h3>{copy.extras.pwa.title}</h3>
-            <p>{copy.extras.pwa.text}</p>
-          </div>
-          <div>
-            <DemoIcon name="terminal" />
-            <h3>{copy.extras.mcp.title}</h3>
-            <p>{copy.extras.mcp.text}</p>
-          </div>
-          <div>
-            <Kbd>⌘ K</Kbd>
-            <h3>{copy.extras.keyboard.title}</h3>
-            <p>{copy.extras.keyboard.text}</p>
-          </div>
-        </div>
-        <div class="cli-preview">
-          <h3>{copy.cli.title}</h3>
-          <p>{copy.cli.text}</p>
-          <div data-owl-cli data-props={JSON.stringify(copy.cli)}>
-            <CliShowcase cli={copy.cli} />
-          </div>
-        </div>
+    <section
+      id="mechanism"
+      class="wide-shell mechanism-section"
+      aria-labelledby="mechanism-title"
+      data-reveal
+    >
+      <div data-owl-mechanism data-props={JSON.stringify(mechanismProps)}>
+        <MechanismStage {...mechanismProps} />
       </div>
     </section>
-    <section class="wide-shell deployment" id="deploy">
-      <div data-reveal>
-        <div class="story-head">
-          <div>
-            <p class="eyebrow">
-              <span aria-hidden="true">03</span>
-              {copy.nav.deploy}
-            </p>
-            <h2 class="display-title">{copy.deploy.title}</h2>
-          </div>
-        </div>
-        <div>
-          <div class="deploy-options">
-            <div>
-              <h3>{copy.deploy.self.title}</h3>
-              <p>{copy.deploy.self.text}</p>
-              <a class="text-link" href={repo}>
-                {copy.hero.github}
-                <DemoIcon name="arrow" />
-              </a>
-            </div>
-            <div>
-              <h3>
-                <bdi>{copy.deploy.cloud.title}</bdi>
-              </h3>
-              <p>{copy.deploy.cloud.text}</p>
-              <span class="ui-pill">{copy.deploy.soon}</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </section>
+    <WorkflowStory {copy} />
+    <DeploymentStory {copy} {repo} {spec} />
     <section class="wide-shell faq" id="faq" data-reveal>
       <div class="story-head">
         <div>
           <p class="eyebrow">
-            <span aria-hidden="true">04</span>
+            <span aria-hidden="true">05</span>
             {copy.faq.eyebrow}
           </p>
           <h2 class="display-title">{copy.faq.title}</h2>
@@ -349,13 +240,13 @@ const closingAgents = {
         </div>
         <h2 class="display-title">{copy.finale.title}</h2>
         <div class="hero-actions">
-          <a class="pill-button pill-button--large" href={repo}>
+          <a class="site-button site-button--large" href="#deploy">
+            {copy.nav.cta}
+            <DemoIcon name="arrow" />
+          </a>
+          <a class="text-link" href={repo}>
             <GitHubIcon className="ui-icon" />
             {copy.hero.github}
-          </a>
-          <a class="text-link" href={spec}>
-            {copy.hero.spec}
-            <DemoIcon name="arrow" />
           </a>
         </div>
       </div>
@@ -369,12 +260,18 @@ const closingAgents = {
     hydrateHeader,
     hydrateWorkspace,
     hydrateCliWhenVisible,
+    hydrateMechanismWhenVisible,
+    hydrateViewsWhenVisible,
   } from "./hydrate";
   import { startMotion } from "./motion";
   startMotion();
   const header = document.querySelector<HTMLElement>("[data-owl-header]");
   const workspace = document.querySelector<HTMLElement>("[data-owl-workspace]");
   const cli = document.querySelector<HTMLElement>("[data-owl-cli]");
+  const mechanism = document.querySelector<HTMLElement>("[data-owl-mechanism]");
+  const views = document.querySelector<HTMLElement>("[data-owl-views]");
+  if (mechanism) hydrateMechanismWhenVisible(mechanism);
+  if (views) hydrateViewsWhenVisible(views);
   if (header) void hydrateHeader(header);
   if (workspace) void hydrateWorkspace(workspace);
   if (cli) hydrateCliWhenVisible(cli);

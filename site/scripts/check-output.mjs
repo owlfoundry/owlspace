@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import process from "node:process";
 import console from "node:console";
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
 import { LOCALES, localeMeta, localeUrl } from "../src/i18n/schema.ts";
 
@@ -15,6 +15,8 @@ const legalPages = [
   ["/terms/", "Terms of Service"],
 ];
 const legalPaths = legalPages.map(([path]) => path);
+const landingFragments = ["mechanism", "capabilities", "deploy", "faq"];
+const sharedCardTarget = "story-campaign-card";
 const parsed = JSON.parse(
   execFileSync(
     process.env.PYTHON || "python3",
@@ -39,7 +41,23 @@ assert.deepEqual(
   ].sort(),
   "one sitemap entry per locale and legal page",
 );
-assert.ok(read("llms.txt").includes(localeUrl("en")), "llms.txt");
+const llms = read("llms.txt");
+for (const section of ["", ...landingFragments.map((key) => `#${key}`)]) {
+  const href = new URL(section, localeUrl("en")).href;
+  assert.ok(
+    llms.split("\n").some((line) => line.endsWith(`: ${href}`)),
+    `llms.txt: ${href}`,
+  );
+}
+const assets = readdirSync(new URL("../dist/_astro/", import.meta.url));
+assert.ok(
+  assets.some((file) => /geist.*\.woff2$/i.test(file)),
+  "local Geist fonts",
+);
+assert.ok(
+  !assets.some((file) => /newsreader/i.test(file)),
+  "no legacy display font assets",
+);
 
 const header = read("_headers").match(
   /^\s*Content-Security-Policy:\s*(.+)$/im,
@@ -214,16 +232,21 @@ for (const code of LOCALES) {
       languageLinks.includes(localeMeta(locale).prefix),
       `${code}: header link for ${locale}`,
     );
-  const ids = new Set(elements.map(([, { id }]) => id));
-  assert.ok(ids.has("faq"), `${code}: FAQ fragment target`);
+  const ids = elements.map(([, { id }]) => id).filter(Boolean);
   const anchors = inTag("a");
-  const campaignCard = "story-campaign-card";
-  assert.ok(ids.has(campaignCard), `${code}: campaign Card fragment target`);
-  assert.ok(
-    anchors.filter(({ href }) => href === `#${campaignCard}`).length >= 2,
-    `${code}: both workflow stories link to the campaign Card`,
-  );
-  assertFragments(anchors, ids, code);
+  for (const key of [...landingFragments, sharedCardTarget]) {
+    assert.equal(
+      ids.filter((id) => id === key).length,
+      1,
+      `${code}: unique #${key} target`,
+    );
+    const references = anchors.filter(({ href }) => href === `#${key}`);
+    assert.ok(
+      references.length >= (key === sharedCardTarget ? 2 : 1),
+      `${code}: links to #${key}`,
+    );
+  }
+  assertFragments(anchors, new Set(ids), code);
 
   const entries = urls.filter(({ location }) => location === localeUrl(code));
   assert.equal(entries.length, 1, `${code}: sitemap entry`);
@@ -315,6 +338,7 @@ for (const [path, heading] of legalPages) {
 }
 
 const notFound = parsed["404.html"];
+assertPageAssets(notFound, "404");
 assert.ok(
   notFound.elements.some(
     ([tag, attrs]) =>
@@ -330,5 +354,5 @@ assert.ok(
 );
 
 console.log(
-  `Verified ${LOCALES.length} locale pages, ${legalPages.length} legal pages, 404, sitemap, and CSP-compatible assets.`,
+  `Verified ${LOCALES.length} locale pages, ${legalPages.length} legal pages, 404, sitemap, llms.txt, and CSP-compatible assets.`,
 );

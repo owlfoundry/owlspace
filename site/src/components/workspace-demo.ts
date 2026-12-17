@@ -12,8 +12,8 @@ export type Scenario = {
   selected: DemoCardKey;
   playing: boolean;
   pressing: boolean;
-  outreachAssigned: boolean;
-  researchDone: boolean;
+  polishAssigned: boolean;
+  feedbackDone: boolean;
   doneInbox: readonly DemoInboxId[];
   channelRead: boolean;
 };
@@ -21,11 +21,11 @@ export type Scenario = {
 export const initialScenario: Scenario = {
   step: 0,
   view: "board",
-  selected: "campaign",
+  selected: "onboarding",
   playing: true,
   pressing: false,
-  outreachAssigned: false,
-  researchDone: false,
+  polishAssigned: false,
+  feedbackDone: false,
   doneInbox: [],
   channelRead: false,
 };
@@ -99,8 +99,8 @@ export function scenarioReducer(
         ...state,
         view: "board",
         step: action.step,
-        selected: action.step === 3 ? "research" : "campaign",
-        researchDone: action.step === 3,
+        selected: action.step === 3 ? "feedback" : "onboarding",
+        feedbackDone: action.step === 3,
         doneInbox:
           action.step === 2
             ? state.doneInbox.filter((id) => id !== "gate")
@@ -113,13 +113,13 @@ export function scenarioReducer(
         ? { ...state, step: 3, playing: false, pressing: false }
         : state;
     case "finish":
-      return state.researchDone
+      return state.feedbackDone
         ? state
-        : { ...state, researchDone: true, playing: false, pressing: false };
+        : { ...state, feedbackDone: true, playing: false, pressing: false };
     case "assign":
       return {
         ...state,
-        outreachAssigned: true,
+        polishAssigned: true,
         playing: false,
         pressing: false,
       };
@@ -129,16 +129,16 @@ export function scenarioReducer(
       if (state.step === 2 && !state.pressing)
         return { ...state, pressing: true };
       if (state.step === 2)
-        return { ...state, step: 3, pressing: false, selected: "campaign" };
-      if (state.step === 3 && !state.researchDone)
-        return { ...state, researchDone: true, selected: "research" };
+        return { ...state, step: 3, pressing: false, selected: "onboarding" };
+      if (state.step === 3 && !state.feedbackDone)
+        return { ...state, feedbackDone: true, selected: "feedback" };
       const step = state.step === 3 ? 0 : state.step === 0 ? 1 : 2;
       return {
         ...state,
         step,
         pressing: false,
-        selected: "campaign",
-        researchDone: step !== 0 && state.researchDone,
+        selected: "onboarding",
+        feedbackDone: step !== 0 && state.feedbackDone,
         doneInbox:
           step === 2
             ? state.doneInbox.filter((id) => id !== "gate")
@@ -153,20 +153,17 @@ export function scenarioColumns(
 ): Record<DemoColumn, DemoCardKey[]> {
   return {
     ready: [
-      ...(state.step === 0 ? (["campaign"] as const) : []),
-      "report",
-      ...(state.outreachAssigned ? [] : (["outreach"] as const)),
+      ...(state.step === 0 ? (["onboarding"] as const) : []),
+      "release",
+      ...(state.polishAssigned ? [] : (["polish"] as const)),
     ],
     active: [
-      ...(state.step === 1 || state.step >= 3 ? (["campaign"] as const) : []),
-      ...(state.researchDone ? [] : (["research"] as const)),
-      ...(state.outreachAssigned ? (["outreach"] as const) : []),
+      ...(state.step === 1 || state.step >= 3 ? (["onboarding"] as const) : []),
+      ...(state.feedbackDone ? [] : (["feedback"] as const)),
+      ...(state.polishAssigned ? (["polish"] as const) : []),
     ],
-    blocked: state.step === 2 ? ["campaign"] : [],
-    done: [
-      ...(state.researchDone ? (["research"] as const) : []),
-      "interviews",
-    ],
+    blocked: state.step === 2 ? ["onboarding"] : [],
+    done: [...(state.feedbackDone ? (["feedback"] as const) : []), "brand"],
   };
 }
 
@@ -199,17 +196,17 @@ export function scenarioInboxBadge(state: Scenario) {
 }
 
 export function scenarioAgent(state: Scenario, card: DemoCardKey) {
-  if (card === "research") return "scout";
+  if (card === "feedback") return "scout";
   if (
-    (card === "campaign" && state.step !== 0) ||
-    (card === "outreach" && state.outreachAssigned)
+    (card === "onboarding" && state.step !== 0) ||
+    (card === "polish" && state.polishAssigned)
   )
-    return "scribe";
+    return "builder";
 }
 
 export function scenarioRuntime(state: Scenario) {
-  const scribe = state.outreachAssigned
-    ? "outreach"
+  const builder = state.polishAssigned
+    ? "polish"
     : state.step === 0
       ? "ready"
       : state.step === 1
@@ -217,26 +214,56 @@ export function scenarioRuntime(state: Scenario) {
         : state.step === 2
           ? "waiting"
           : "revising";
-  const scout = state.researchDone
+  const scout = state.feedbackDone
     ? "handoff"
     : state.step >= 2
       ? "writing"
       : "reviewing";
   return {
-    scribe: {
-      activity: scribe,
+    builder: {
+      activity: builder,
       status:
-        scribe === "ready"
+        builder === "ready"
           ? "ready"
-          : scribe === "waiting"
+          : builder === "waiting"
             ? "waiting"
             : "running",
-      card: state.outreachAssigned ? "outreach" : "campaign",
+      card: state.polishAssigned ? "polish" : "onboarding",
     },
     scout: {
       activity: scout,
       status: scout === "handoff" ? "ready" : "running",
-      card: "research",
+      card: "feedback",
     },
   } as const;
 }
+
+export const releaseVersion = "v2.4";
+export const subcardProgress = "2/3";
+export const demoCards = {
+  release: { id: "#24", owner: "nora", priority: "medium", swatch: "violet" },
+  polish: { id: "#19", owner: "leo", priority: "high", swatch: "blue" },
+  feedback: {
+    id: "#15",
+    owner: "scout",
+    priority: "medium",
+    swatch: "indigo",
+    machine: "dev-box",
+    file: "feedback-notes.md v2",
+  },
+  onboarding: {
+    id: "#21",
+    owner: "builder",
+    priority: "urgent",
+    swatch: "teal",
+    machine: "macbook-pro",
+    file: "onboarding-spec.md v3",
+  },
+  brand: {
+    id: "#12",
+    owner: "leo",
+    priority: "low",
+    swatch: "emerald",
+    file: "brand-kit.zip v1",
+  },
+} as const;

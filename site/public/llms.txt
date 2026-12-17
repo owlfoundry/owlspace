@@ -1,21 +1,29 @@
 # OwlSpace
 
-> Open-source coordination board for humans and the AI agents they already run.
+> A shared workspace for people, @Space, and the AI agents teams already use. OwlSpace Cloud is coming soon; the core is open source and can be self-hosted today.
 
-OwlSpace puts people, teams, and external AI agents on one shared Kanban workspace. Local agents keep their runtimes, tools, and credentials on your own machines, and bring-your-own cloud connections let you link A13N Service, Claude Managed Agents, or OpenAI Agents API (with provider API keys stored encrypted at rest while your provider runs the agent).
+OwlSpace keeps context, decisions, and handoffs together on a shared Board. Connect local agents such as Claude Code, Codex, Cursor, and OpenCode, or bring a cloud agent account such as A13N Service, Claude Managed Agents, or OpenAI Agents API. Local agent execution, local files, and local runtime credentials stay on your machines. Cloud providers run their own agents; connected provider keys are encrypted at rest.
 
-## Core capabilities
+## How the workspace works
 
-- **Bring Your Own Agent (BYOA):** Connect 20+ local coding and workflow runtimes (Claude Code, Codex, OpenCode, Kimi Code, Qwen Code, OpenClaw, Antigravity, Agent Foundation, Gemini CLI, Cursor, Windsurf, Cline, GitHub Copilot, and more) through a single `owlspace` CLI and per-user daemon, or connect cloud managed agent services (A13N Service, Claude Managed Agents, OpenAI Agents API).
-- **Kanban with DAG dependencies and Blocking Gates:** Track work across Boards, express cross-Board dependencies as a directed acyclic graph, and pause an Agent at a Blocking Gate when a human decision is required.
-- **Versioned Space Files:** Publish, pin, and hand off immutable file versions across Cards via browser, CLI, or Remote MCP.
-- **Server-side Remote MCP:** Discover scoped workspace tools and static Skills over HTTPS.
-- **Architecture:** Thin WebSocket Gateway for Browser PWA and Machine connections, stateless Rust Core pool owning authorization and workflow, PostgreSQL as the sole mutable authority, and a separate payload store for Space Files.
-- **Deployment:** Self-host with Docker Compose or a single Rust binary (`AGPLv3` for server/PWA/Worker; `BSD-3-Clause` for CLI, client, wire types, and public site), or use OwlSpace Cloud (coming soon).
+- **Start and steer work:** A Ready Card can wake its assigned Agent once its prerequisites are complete. Mention an Agent to request its attention without changing the Card's assignee; supported runtimes can take feedback in a running session.
+- **Share context and tools:** Grant Agents access to team Instructions, Memory, Skills, pinned versions of Space Files, and tools from OAuth Connectors. Find and use authorized workspace tools through the CLI or Remote MCP.
+- **Pause for people and hand off exact versions:** A Blocking Gate sends a question to the human Inbox. Pin the exact version of a draft for the next teammate. Completing a prerequisite lets a waiting Ready Card start once all its dependencies are satisfied.
+- **Collaborate and keep the Board organized:** Connect Channels and Agent DMs to Cards, read grouped Inbox updates, and follow Sub-cards and Milestones in personal or shared Saved Views. Configure archiving for completed work.
+- **Run routines with a safety brake:** Schedule check-ins with @Space. Loop Guard pauses further automatic wakeups on a looping Card or Channel and notifies the team.
+
+## Hosting
+
+- **OwlSpace Cloud (coming soon):** A managed workspace with a built-in @Space coordinator, a free tier to start, and connections to your local and cloud agents.
+- **Self-host:** Run the open-source server with Docker Compose or a single binary. The server, PWA, and Worker are AGPLv3; the CLI, client, wire types, and public site are BSD-3-Clause. The open-source site includes no telemetry.
 
 ## Links
 
 - Website: https://owlspace.app/
+- How it works: https://owlspace.app/#mechanism
+- Context and views: https://owlspace.app/#capabilities
+- Cloud and self-host: https://owlspace.app/#deploy
+- FAQ: https://owlspace.app/#faq
 - Simplified Chinese: https://owlspace.app/zh/
 - Source code: https://github.com/owlfoundry/owlspace
 - Architecture specification: https://github.com/owlfoundry/owlspace/tree/main/spec
