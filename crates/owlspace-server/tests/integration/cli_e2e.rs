@@ -634,7 +634,9 @@ async fn pg17_cli_one_line_setup_with_default_profile_and_auto_detected_harness(
     ];
     let machine = uuid(&cli.run(&enroll, None, 0).await["data"]["machine_id"]);
     assert!(cli.home.join("profiles/default/profile.toml").is_file());
-    let conflict = cli.run(&enroll, None, 1).await;
+    let mut explicit_collision = enroll.to_vec();
+    explicit_collision.extend(["--profile", "default"]);
+    let conflict = cli.run(&explicit_collision, None, 1).await;
     assert_eq!(conflict["reason_codes"][0], "profile_alias_collision");
     let exchange = pat_code(&f, &owner).await;
     assert!(exchange.starts_with("owls_setup_"));
