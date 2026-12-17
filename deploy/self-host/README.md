@@ -10,9 +10,38 @@ These manifests run `ghcr.io/owlfoundry/owlspace` and PostgreSQL 17. The combine
 
 ## Quickstart
 
-For a GitHub Release, save `owlspace-compose.yaml` as `compose.yaml` or `owlspace-compose-split.yaml` as `compose.split.yaml`. Save `owlspace.env.example` as `.env.example`, and keep the names of `owlspace.example.toml` and `owlspace-gateway.example.toml`. Leave `OWLSPACE_IMAGE_TAG` unset to use the release's pinned image tag.
+Install Docker, Docker Compose, and `curl`. Start the combined stack from a release or from your checkout, then [complete first-run setup](#first-run-setup).
 
-From `deploy/self-host` or your release deployment directory, prepare the configuration and start the combined stack:
+### From a GitHub Release
+
+With Bash and `openssl` installed, run these commands from a directory where `owlspace` does not already exist. The Compose manifest from [v0.1.0](https://github.com/owlfoundry/owlspace/releases/tag/v0.1.0) pins the server image to that release. Leave `OWLSPACE_IMAGE_TAG` unset to keep the pin.
+
+```bash
+(
+  set -eu
+  umask 077
+  mkdir owlspace
+  cd owlspace
+  release=https://github.com/owlfoundry/owlspace/releases/download/v0.1.0
+  curl -fsSL "$release/owlspace-compose.yaml" -o compose.yaml
+  curl -fsSL "$release/owlspace.example.toml" -o owlspace.local.toml
+  chmod 0644 owlspace.local.toml
+  password=$(openssl rand -hex 24)
+  printf '%s\n' \
+    "POSTGRES_PASSWORD=$password" \
+    "OWLSPACE_DATABASE_URL=postgresql://owlspace:$password@postgres:5432/owlspace" \
+    "OWLSPACE_MIGRATION_DATABASE_URL=postgresql://owlspace:$password@postgres:5432/owlspace" \
+    "OWLSPACE_STORAGE_LOCAL_DIR=/var/lib/owlspace/files" \
+    > .env
+  docker compose up -d --wait
+)
+```
+
+For a split deployment from the same release, save `owlspace-compose-split.yaml` as `compose.split.yaml` and `owlspace.env.example` as `.env.example`. Keep the names of `owlspace.example.toml` and `owlspace-gateway.example.toml`, then follow [Split Gateway and Core](#split-gateway-and-core) in your release deployment directory.
+
+### From a repository checkout
+
+From `deploy/self-host`, prepare the configuration:
 
 ```bash
 umask 077
@@ -20,14 +49,23 @@ cp .env.example .env
 chmod 0600 .env
 cp owlspace.example.toml owlspace.local.toml
 chmod 0644 owlspace.local.toml
-docker compose config --quiet
-docker compose up -d --wait
-curl --fail http://127.0.0.1:8080/readyz
 ```
 
-Open `http://127.0.0.1:8080` in a browser and complete **First-run setup**. The `/setup` screen submits `POST /api/browser/setup` (`201 Created`). Sign in with the new owner account. Space Files uses `/var/lib/owlspace/files` on the persistent `owlspace_data` volume. The PostgreSQL data lives on the separate `owlspace_postgres_data` volume.
+The copied password is for a loopback-only trial. For an actual deployment, set a strong `POSTGRES_PASSWORD` in `.env` **before starting the stack**. The example `.env` derives both PostgreSQL URLs from `POSTGRES_*`; `openssl rand -hex 24` generates a password that needs no escaping. Percent-encode reserved characters when supplying URLs manually. Changing `.env` alone does not rotate the password in an initialized PostgreSQL volume.
 
-The copied password is for a loopback-only trial. Choose a strong `POSTGRES_PASSWORD` **before initializing the database** for an actual deployment. The example `.env` derives both PostgreSQL URLs from `POSTGRES_*`; a random hex password works without escaping. Percent-encode reserved characters when supplying URLs manually. Changing `.env` alone does not rotate the password in an initialized PostgreSQL volume.
+```bash
+docker compose config --quiet
+docker compose up -d --wait
+```
+
+### First-run setup
+
+Keep the deployment directory private. The container reads the mounted TOML as UID `10001`. Space Files uses `/var/lib/owlspace/files` on the persistent `owlspace_data` volume; PostgreSQL uses the separate `owlspace_postgres_data` volume. Use shared S3-compatible object storage for a [split deployment](#split-gateway-and-core) or multiple Core replicas.
+
+1. **Open OwlSpace.** Check the combined stack with `curl --fail http://127.0.0.1:8080/readyz`, then open <http://127.0.0.1:8080> in a browser.
+2. **Create the owner account.** Complete **First-run setup** and sign in to the default Workspace. The `/setup` screen submits `POST /api/browser/setup` (`201 Created`).
+3. **Connect a Machine and an Agent.** Follow the [CLI onboarding guide](../../crates/owlspace-cli/README.md#enroll-a-machine-and-connect-an-agent). Use the Compose host for the loopback quickstart or a reachable HTTPS origin for a different Machine. Keep **Read Workspace data** selected and grant **Write Workspace data** so the Agent can update the example Card. Before automatic dispatch, [qualify the runtime](../../crates/owlspace-cli/README.md#qualify-the-runtime-for-automatic-dispatch).
+4. **Dispatch the first Card.** Create a Card on a Board and move it to **Ready**. Once its prerequisites are met, select an **Execution Agent** to dispatch it automatically. Follow the claim, progress, and comments on the Card.
 
 For remote access, terminate TLS at a reverse proxy and set `OWLSPACE_PUBLIC_ORIGIN` to the exact external origin (scheme, host, and port; no path). Keep the default loopback binding when the proxy is on the same host, finish setup before enabling public ingress, and keep `/internal/` private. If you change `OWLSPACE_PORT` for loopback use, change the origin to match. Compose probes the fixed container ports; change the mappings and health checks together if you change those listeners.
 
