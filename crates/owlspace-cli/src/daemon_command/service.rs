@@ -23,7 +23,7 @@ use crate::{Failure, Result};
 
 use super::{
     control_failure,
-    manifest::{LAUNCHD_LABEL, Platform, manifest},
+    manifest::{LAUNCHD_LABEL, Platform, manifest, scheduler_xml_bytes},
 };
 
 const WAIT: Duration = Duration::from_secs(12);
@@ -186,13 +186,7 @@ impl<'a> Service<'a> {
             }
             Platform::Launchd => (),
             Platform::Scheduler => {
-                let file = tempfile::Builder::new()
-                    .suffix(".xml")
-                    .tempfile_in(self.home.run_dir())
-                    .map_err(|_| failure("Cannot stage the user task XML."))?;
-                (&file)
-                    .write_all(text.as_bytes())
-                    .map_err(|_| failure("Cannot write the user task XML."))?;
+                let xml_path = stage_scheduler_xml(&self.home.run_dir(), &text)?;
                 checked(
                     "schtasks.exe",
                     &[
@@ -200,7 +194,7 @@ impl<'a> Service<'a> {
                         "/TN",
                         &task_name()?,
                         "/XML",
-                        path_str(file.path())?,
+                        path_str(&xml_path)?,
                         "/F",
                     ],
                 )
@@ -530,6 +524,17 @@ impl<'a> Service<'a> {
     }
 }
 
+fn stage_scheduler_xml(dir: &Path, text: &str) -> Result<tempfile::TempPath> {
+    let mut file = tempfile::Builder::new()
+        .suffix(".xml")
+        .tempfile_in(dir)
+        .map_err(|_| failure("Cannot stage the user task XML."))?;
+    file.write_all(&scheduler_xml_bytes(text))
+        .map_err(|_| failure("Cannot write the user task XML."))?;
+    // schtasks needs the writer closed. TempPath keeps cleanup on both success and error.
+    Ok(file.into_temp_path())
+}
+
 fn write_manifest(path: &Path, contents: &str) -> Result<()> {
     let parent = path
         .parent()
@@ -674,4 +679,46 @@ fn launchd_print_separates_backoff_absence_and_query_failure() {
     assert_eq!(inspect(113, "", "Could not find service").unwrap(), None);
     assert!(inspect(113, "", "Operation not permitted").is_err());
     assert!(inspect(1, "", "Could not find service").is_err());
+}
+
+#[test]
+fn staged_scheduler_xml_is_closed_and_removed_on_drop() {
+    const TEXT: &str = "<?xml version=\"1.0\" encoding=\"UTF-16\"?>\n<Task>工具 &amp; 🦉</Task>";
+    let dir = tempfile::tempdir().unwrap();
+    let xml_path =
+        stage_scheduler_xml(dir.path(), TEXT).unwrap_or_else(|error| panic!("{}", error.message));
+    let path = xml_path.to_path_buf();
+    assert_eq!(path.parent(), Some(dir.path()));
+    assert_eq!(
+        path.extension().and_then(std::ffi::OsStr::to_str),
+        Some("xml")
+    );
+
+    let mut options = fs::OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        // An open writer would make this exclusive open fail with a sharing violation.
+        options.share_mode(0);
+    }
+    let mut bytes = Vec::new();
+    {
+        use std::io::Read as _;
+        options
+            .open(&path)
+            .unwrap()
+            .read_to_end(&mut bytes)
+            .unwrap();
+    }
+    let payload = bytes.strip_prefix(&[0xff, 0xfe]).expect("UTF-16LE BOM");
+    let (units, remainder) = payload.as_chunks::<2>();
+    assert_eq!(remainder, [] as [u8; 0]);
+    let units: Vec<_> = units.iter().copied().map(u16::from_le_bytes).collect();
+    assert_eq!(String::from_utf16(&units).unwrap(), TEXT);
+    drop(xml_path);
+    assert_eq!(
+        fs::symlink_metadata(path).unwrap_err().kind(),
+        io::ErrorKind::NotFound
+    );
 }
