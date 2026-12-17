@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use clap::Subcommand;
-use owlspace_client::{SpaceFileList, SpaceFileUpload, WorkspaceClient};
-use owlspace_types::kanban::PromoteAttachment;
+use owlspace_client::{AttachmentQuery, SpaceFileList, SpaceFileUpload, WorkspaceClient};
+use owlspace_types::kanban::{AttachmentOwnerKind, PromoteAttachment};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -18,6 +18,14 @@ pub(super) enum Command {
         prefix: Option<String>,
         #[arg(long)]
         after: Option<String>,
+    },
+    Attachments {
+        #[arg(long)]
+        cursor: Option<String>,
+        #[arg(long)]
+        limit: Option<u16>,
+        #[arg(long, value_enum)]
+        owner_kind: Option<OwnerKind>,
     },
     Stat {
         /// Workspace-relative path.
@@ -52,6 +60,21 @@ pub(super) enum Command {
     Chat(Chat),
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+pub(super) enum OwnerKind {
+    CardComment,
+    ChannelMessage,
+}
+
+impl From<OwnerKind> for AttachmentOwnerKind {
+    fn from(value: OwnerKind) -> Self {
+        match value {
+            OwnerKind::CardComment => Self::CardComment,
+            OwnerKind::ChannelMessage => Self::ChannelMessage,
+        }
+    }
+}
+
 #[derive(Subcommand)]
 pub(super) enum Chat {
     Download {
@@ -82,7 +105,10 @@ fn digest(value: &str) -> std::result::Result<String, &'static str> {
 }
 
 pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
-    let write = !matches!(command, Command::Ls { .. } | Command::Stat { .. });
+    let write = !matches!(
+        command,
+        Command::Ls { .. } | Command::Stat { .. } | Command::Attachments { .. }
+    );
     let workspace = context.workspace(write, Authority::Workspace).await?;
     with_workspace!(&workspace, client => execute(context, client, command).await)
 }
@@ -97,6 +123,19 @@ async fn execute<C>(
     command: Command,
 ) -> Result {
     match command {
+        Command::Attachments {
+            cursor,
+            limit,
+            owner_kind,
+        } => encode(
+            client
+                .list_attachments(&AttachmentQuery {
+                    cursor: cursor.as_deref(),
+                    limit,
+                    owner_kind: owner_kind.map(Into::into),
+                })
+                .await?,
+        ),
         Command::Ls { prefix, after } => encode(
             client
                 .list_space_files(&SpaceFileList {

@@ -33,12 +33,12 @@ fn invoke(
     http: &Client,
     replica: &Replica,
     token: &str,
-    tool: &str,
+    target: (&str, &str),
     args: &Value,
 ) -> RequestBuilder {
     post(http, replica, LEGACY).bearer_auth(token).json(&legacy(
         "tools/call",
-        &json!({"name": tool, "arguments": args}),
+        &super::call_params(target, args.clone()),
     ))
 }
 
@@ -73,7 +73,15 @@ async fn retryable_tool_keys_share_header_validation_and_receipts() {
     let http = Client::new();
     let args = json!({"workspace_id": scope.workspace_id, "card_id": card["id"],
         "expected_revision": card["revision"], "body": "One comment"});
-    let comment = |args: &Value| invoke(&http, &replica, &token, "add_card_comment", args);
+    let comment = |args: &Value| {
+        invoke(
+            &http,
+            &replica,
+            &token,
+            ("call_write_tool", "kanban.add_card_comment"),
+            args,
+        )
+    };
 
     invalid(
         &rpc(comment(&args)).await,
@@ -245,6 +253,10 @@ async fn schedule_once(auth: &AuthService, scope: WorkspaceScope, actor: HumanCa
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the coherence of the end-to-end fixture and assertions"
+)]
 async fn managed_agent_notify_checks_live_claim_and_owner_authority_and_replays_once() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -293,7 +305,15 @@ async fn managed_agent_notify_checks_live_claim_and_owner_authority_and_replays_
     let run = offer.automation_run_id.unwrap();
     let replica = serve(f.app.clone()).await;
     let http = Client::new();
-    let notify = |token, args: &Value| invoke(&http, &replica, token, "agent_notify", args);
+    let notify = |token, args: &Value| {
+        invoke(
+            &http,
+            &replica,
+            token,
+            ("call_write_tool", "automation.agent_notify"),
+            args,
+        )
+    };
     let args = json!({"workspace_id": f.scope.workspace_id, "schedule_run_id": run,
         "fence": {"attempt_generation": offer.attempt_generation, "claim_generation": lease.claim_generation},
         "summary": "Managed result", "needs_attention": true, "idempotency_key": "managed-notice"});
@@ -381,7 +401,15 @@ async fn local_agent_notify_requires_current_gateway_epoch() {
     let claim = api.claim(binding, reqwest::StatusCode::OK).await;
     let replica = serve(gateway.app.clone()).await;
     let http = Client::new();
-    let notify = |args: &Value| invoke(&http, &replica, &token, "agent_notify", args);
+    let notify = |args: &Value| {
+        invoke(
+            &http,
+            &replica,
+            &token,
+            ("call_write_tool", "automation.agent_notify"),
+            args,
+        )
+    };
     let mut args = json!({"workspace_id": f.scope.workspace_id, "schedule_run_id": wake["automation_run_id"],
         "fence": {"attempt_generation": attempt, "claim_generation": claim["claim_generation"]},
         "summary": "Local result", "idempotency_key": "local-notice"});

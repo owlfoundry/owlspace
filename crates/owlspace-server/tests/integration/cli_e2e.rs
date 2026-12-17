@@ -2035,6 +2035,21 @@ async fn file_commands(cli: &Cli, pat: &WorkspaceClient<ScopedPat>, scratch: &Pa
         .await
         .unwrap();
     let attachment = attachments[0].id.to_string();
+    let listed = cli
+        .scoped(
+            &[
+                "fs",
+                "attachments",
+                "--owner-kind",
+                "card-comment",
+                "--limit",
+                "1",
+            ],
+            None,
+            0,
+        )
+        .await;
+    assert_eq!(listed["data"]["items"][0]["id"], attachment);
     let chat = scratch.join("chat.txt");
     let chat_path = chat.to_str().unwrap();
     let wrong_digest = "0".repeat(64);
@@ -2240,5 +2255,156 @@ async fn runtime_config_commands(cli: &Cli, agent: Uuid) {
     assert_eq!(
         effective["data"]["agents"][0]["effective"]["harness"],
         "codex"
+    );
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the coherence of the end-to-end fixture and assertions"
+)]
+async fn pg17_cli_shortcut_resolves_identity_and_stops_on_ambiguity_or_conflict() {
+    use owlspace_types::kanban::ColumnCategory;
+
+    let Some(binary) = cli_binary() else { return };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, _) = kanban::server_fixture(url, pool, None).await;
+    let scratch = tempfile::tempdir().unwrap();
+    let cli = Cli {
+        binary,
+        home: scratch.path().join("cli-home"),
+        workspace: f.scope.workspace_id,
+    };
+    let writes = Arc::new(AtomicUsize::new(0));
+    let counter = writes.clone();
+    let db = f.pool.clone();
+    let (origin, _server) = serve(f.app.clone().layer(middleware::from_fn(
+        move |request: Request, next: Next| {
+            let counter = counter.clone();
+            let db = db.clone();
+            async move {
+                if request.method() == Method::PUT
+                    && let Some((_, tail)) = request.uri().path().split_once("/cards/")
+                    && let Some(card) = tail.strip_suffix("/assignees")
+                {
+                    let card: Uuid = card.parse().unwrap();
+                    if counter.fetch_add(1, Ordering::SeqCst) == 0 {
+                        sqlx::query("UPDATE cards SET revision=revision+1 WHERE id=$1")
+                            .bind(card)
+                            .execute(&db)
+                            .await
+                            .unwrap();
+                    }
+                }
+                next.run(request).await
+            }
+        },
+    )))
+    .await;
+    let owner = owner(&f).await;
+    let (machine, pat) = setup_profiles(&cli, &f, &owner, &origin).await;
+    let identity = cli.run(&["+whoami", "--profile", ALIAS], None, 0).await;
+    assert_eq!(identity["data"]["actor_kind"], "human");
+    assert!(identity["scope"]["workspace_id"].is_null());
+    let (first, token) = register_agent(&f, &owner, machine).await;
+    let (second, _) = register_agent(&f, &owner, machine).await;
+    let agent = cli
+        .run(
+            &[
+                "+whoami",
+                "--profile",
+                ALIAS,
+                "--agent",
+                &first.to_string(),
+                "--agent-secret-stdin",
+            ],
+            Some(&token),
+            0,
+        )
+        .await;
+    assert_eq!(agent["data"]["agent"]["agent_id"], json!(first));
+    let board = f.board("Shortcut Board").await;
+    let client = OwlSpaceClient::new(&origin)
+        .unwrap()
+        .workspace_pat(
+            f.scope.organization_id,
+            cli.workspace,
+            ScopedPat::new(&cli.stored_secret("owls_pat_"), &pat).unwrap(),
+        )
+        .unwrap();
+    let card = create_card(
+        &cli,
+        &client,
+        board,
+        ColumnCategory::Backlog,
+        "Assignment fences",
+    )
+    .await;
+    let card_id = card["id"].as_str().unwrap();
+    let ambiguous = cli
+        .scoped(&["card", "+assign", card_id, "--add", "CLI Agent"], None, 2)
+        .await;
+    assert_eq!(ambiguous["reason_codes"], json!(["scope_ambiguous"]));
+    assert_eq!(writes.load(Ordering::SeqCst), 0);
+    let latest = cli
+        .scoped(
+            &["card", "+assign", card_id, "--add", &first.to_string()],
+            None,
+            1,
+        )
+        .await;
+    assert_eq!(latest["reason_codes"], json!(["revision_conflict"]));
+    assert_eq!(
+        latest["data"]["current_state"]["revision"],
+        latest["data"]["current_revision"]
+    );
+    assert!(latest["data"]["current_revision"].is_i64());
+    assert_eq!(
+        writes.load(Ordering::SeqCst),
+        1,
+        "do not retry an automatically fenced write"
+    );
+    let card = client.get_card(card_id, Some(true)).await.unwrap();
+    assert_eq!(card.assignee_principal_ids, [] as [Uuid; 0]);
+    assert_ne!(first, second);
+    repeated_channel_shortcut_posts(&cli, &client).await;
+}
+
+async fn repeated_channel_shortcut_posts(cli: &Cli, client: &WorkspaceClient<ScopedPat>) {
+    let channels = client.list_channels().await.unwrap();
+    let channel = channels
+        .iter()
+        .find(|entry| entry.channel.is_default)
+        .unwrap()
+        .channel
+        .id
+        .to_string();
+    let args = [
+        "channel",
+        "+send",
+        "--channel",
+        &channel,
+        "--body",
+        "Same text",
+    ];
+    let first = cli.scoped(&args, None, 0).await;
+    let second = cli.scoped(&args, None, 0).await;
+    assert_eq!(
+        second["data"]["message"]["seq"].as_i64().unwrap(),
+        first["data"]["message"]["seq"].as_i64().unwrap() + 1
+    );
+    let mut args = args.to_vec();
+    args.extend(["--idempotency-key", "retry-the-same-operation"]);
+    let sent = cli.scoped(&args, None, 0).await;
+    let replay = cli.scoped(&args, None, 0).await;
+    assert_eq!(
+        sent["data"]["message"]["seq"].as_i64().unwrap(),
+        second["data"]["message"]["seq"].as_i64().unwrap() + 1
+    );
+    assert_eq!(
+        sent["data"]["message"]["id"],
+        replay["data"]["message"]["id"]
     );
 }

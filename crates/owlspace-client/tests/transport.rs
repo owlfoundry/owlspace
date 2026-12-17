@@ -812,9 +812,9 @@ async fn connector_mcp_accepts_json_and_sse_and_preserves_tool_failures() {
         "list_connector_tools",
         "discover_connector_tools",
         "describe_connector_tool",
-        "call_connector_tool",
-        "call_connector_tool",
-        "call_connector_tool",
+        "call_tool",
+        "call_tool",
+        "call_tool",
     ];
     let outcomes = ["needs_auth", "outcome_unknown", "response_too_large"];
     let (origin, mock) = mock_http(names.len(), move |index, request| {
@@ -826,9 +826,13 @@ async fn connector_mcp_accepts_json_and_sse_and_preserves_tool_failures() {
         let body = request.json();
         assert_eq!(body["jsonrpc"], "2.0");
         assert_eq!(body["method"], "tools/call");
-        assert_eq!(body["params"]["name"], names[index]);
-        let args = &body["params"]["arguments"];
-        assert_eq!(args["workspace_id"], json!(WS));
+        let expected_meta = if index < 4 { "call_read_tool" } else { "call_write_tool" };
+        assert_eq!(body["params"]["name"], expected_meta);
+        let envelope = &body["params"]["arguments"];
+        assert_eq!(envelope["tool"], format!("connectors.{}", names[index]));
+        assert_eq!(envelope["workspace_id"], json!(WS));
+        let args = &envelope["arguments"];
+        assert!(args.get("workspace_id").is_none());
         assert_eq!(args["delivery_id"], json!(INTENT));
         assert_eq!(args["scope"], "personal");
         if index == 0 {
@@ -1026,9 +1030,11 @@ async fn connector_mcp_checks_final_serialized_bytes_before_network() {
         delivery_id: None,
     };
     let base = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-        "name":"call_connector_tool","arguments":{
-            "scope":"workspace","connector":"test","tool":"inspect","delivery_id":null,
-            "workspace_id":WS,"arguments":{"text":""},
+        "name":"call_write_tool","arguments":{
+            "tool":"connectors.call_tool","workspace_id":WS,"arguments":{
+                "scope":"workspace","connector":"test","tool":"inspect","delivery_id":null,
+                "arguments":{"text":""},
+            },
         }
     }})
     .to_string()

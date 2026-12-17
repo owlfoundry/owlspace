@@ -351,6 +351,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
             agents: (1..=2049)
                 .map(|id| MachineBindingAgent {
                     agent_id: Uuid::from_u128(id),
+                    name: "Test Agent".into(),
                     desired_runtime_config: Some(if id == 2049 {
                         AgentRuntimeConfig {
                             channel: Some("incompatible".into()),

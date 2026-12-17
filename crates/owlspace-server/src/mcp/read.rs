@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::Server;
+use super::{Server, collaboration};
 use crate::{
     auth::{
         AuthError, BearerSurface, McpCaller, McpPrincipal, VisibleWorkspace, board_rows,
@@ -28,46 +28,29 @@ pub(super) const LIMIT: i64 = 50;
 const INLINE_BYTES: usize = 128 * 1024;
 const INLINE_HELP: &str =
     "This Space File cannot be inlined as bounded UTF-8 text; use the Space File download tool.";
-const TOOLS: &[&str] = &[
-    "list_workspaces",
-    "list_boards",
-    "list_columns",
-    "list_cards",
-    "get_card",
-    "list_channels",
-    "get_channel_messages",
-    "get_channel_message",
-    "get_card_comment",
-    "list_space_files",
-    "list_schedules",
-    "list_event_triggers",
-];
 
 fn uuid_header(suffix: &str) -> Value {
     json!({"type": "string", "format": "uuid", "x-mcp-header": suffix})
 }
 
-pub(super) fn tools() -> Vec<Tool> {
-    TOOLS.iter().filter_map(|name| tool(name)).collect()
-}
-
 pub(super) fn tool(name: &str) -> Option<Tool> {
     let mut properties = Map::new();
     let mut required = Vec::new();
-    if name != "list_workspaces" {
+    if !matches!(name, "whoami" | "list_workspaces") {
         properties.insert("workspace_id".into(), uuid_header("Workspace-Id"));
         required.push("workspace_id");
     }
-    if name.starts_with("list_") {
+    if name.starts_with("list_") || name == "whoami" {
         properties.insert("cursor".into(), json!({"type": "string"}));
     }
-    if name.starts_with("list_") || name == "get_channel_messages" {
+    if name.starts_with("list_") || matches!(name, "get_channel_messages" | "whoami") {
         properties.insert(
             "limit".into(),
             json!({"type": "integer", "minimum": 1, "maximum": 50, "default": 50}),
         );
     }
     let description = match name {
+        "whoami" => "Inspect the live identity and capabilities of the presented credential.",
         "list_workspaces" => "List Workspaces accessible with this credential.",
         "list_boards" => "List active Boards in an authorized Workspace.",
         "list_schedules" => "List visible schedules in the Workspace. Continue with next_cursor.",
@@ -81,16 +64,20 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
         }
         "list_cards" => {
             properties.insert("board_id".into(), uuid_header("Board-Id"));
-            "List active Cards across a Workspace or in one Board. Continue with next_cursor."
+            properties.extend(
+                collaboration::card_filters()
+                    .as_object()
+                    .expect("card filters")
+                    .clone(),
+            );
+            "List Cards with Workspace, Board, Saved View or inline filters. Continue with next_cursor."
         }
         "get_card" => {
             properties.insert("card_id".into(), json!({"type": "string", "description": "Card UUID or a Workspace reference such as #42.", "x-mcp-header": "Card-Id"}));
             required.push("card_id");
             "Read a Card's details, assignees, prerequisites, Blocking Gate, and visible linked discussions."
         }
-        "list_channels" => {
-            "List visible public and private Channels and Agent DMs in an authorized Workspace."
-        }
+        "list_channels" => "List visible Channels and DMs in an authorized Workspace.",
         "get_channel_messages" => {
             properties.insert("channel_id".into(), uuid_header("Channel-Id"));
             properties.insert(
@@ -98,7 +85,7 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
                 json!({"type": "integer", "minimum": 0, "default": 0}),
             );
             required.push("channel_id");
-            "Read visible Channel or Agent DM messages in sequence order. Continue with next_after_seq."
+            "Read visible Channel and DM messages in sequence order. Continue with next_after_seq."
         }
         "get_channel_message" | "get_card_comment" => {
             let is_message = name == "get_channel_message";
@@ -640,6 +627,20 @@ impl Server {
         budget: Option<super::ToolResponseBudget>,
     ) -> Result<CallToolResult, ErrorData> {
         let (summary, data) = match request.name.as_ref() {
+            "whoami" => {
+                let query = arguments(&request)?;
+                let identity = self
+                    .auth
+                    .whoami(
+                        caller.token.expose(),
+                        BearerSurface::Mcp,
+                        &self.cursor,
+                        query,
+                    )
+                    .await
+                    .map_err(failure)?;
+                ("Current identity", serialized(identity)?)
+            }
             "list_workspaces" => {
                 let args: Workspaces = arguments(&request)?;
                 let page = self
@@ -703,39 +704,99 @@ impl Server {
                 )
             }
             "list_cards" => {
-                let args: Cards = arguments(&request)?;
+                let mut filters = request.arguments.clone().unwrap_or_default();
+                let selector: Map<_, _> = ["workspace_id", "board_id", "cursor", "limit"]
+                    .into_iter()
+                    .filter_map(|name| filters.remove(name).map(|value| (name.to_owned(), value)))
+                    .collect();
+                let args: Cards = serde_json::from_value(Value::Object(selector))
+                    .map_err(|_| invalid("Invalid Card list selectors"))?;
                 let limit = limit(args.limit)?;
                 let mut tx = self.auth.begin_read().await.map_err(failure)?;
                 let (scope, principal) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
                     .map_err(failure)?;
-                let binding = self
-                    .workspace_binding(
-                        &mut tx,
-                        caller,
-                        scope,
-                        &principal,
-                        ("list_cards", args.board_id),
-                    )
-                    .await?;
-                let after = self
-                    .position(&binding, args.cursor.as_deref())?
-                    .unwrap_or(0);
-                if let Some(board) = args.board_id {
-                    load_board(&mut tx, scope, board).await?;
-                }
-                let rows = kanban::card_page(&mut tx, scope, args.board_id, after, limit + 1)
-                    .await
-                    .map_err(failure)?;
-                let rows = cards_with_tasks(&mut tx, scope, rows)
-                    .await
-                    .map_err(failure)?;
+                let page = if filters.is_empty() {
+                    let binding = self
+                        .workspace_binding(
+                            &mut tx,
+                            caller,
+                            scope,
+                            &principal,
+                            ("list_cards", args.board_id),
+                        )
+                        .await?;
+                    let after = self
+                        .position(&binding, args.cursor.as_deref())?
+                        .unwrap_or(0);
+                    if let Some(board) = args.board_id {
+                        load_board(&mut tx, scope, board).await?;
+                    }
+                    let rows = kanban::card_page(&mut tx, scope, args.board_id, after, limit + 1)
+                        .await
+                        .map_err(failure)?;
+                    let rows = cards_with_tasks(&mut tx, scope, rows)
+                        .await
+                        .map_err(failure)?;
+                    self.page(&binding, rows, limit, |row| row.card_number)?
+                } else {
+                    let binding = self
+                        .workspace_binding(
+                            &mut tx,
+                            caller,
+                            scope,
+                            &principal,
+                            ("list_cards", args.board_id, &filters),
+                        )
+                        .await?;
+                    let after: Option<Uuid> = self.position(&binding, args.cursor.as_deref())?;
+                    for field in [
+                        "categories",
+                        "priorities",
+                        "label_ids",
+                        "milestone_ids",
+                        "assignee_ids",
+                    ] {
+                        if let Some(value) = filters.get_mut(field).filter(|value| value.is_array())
+                        {
+                            *value = Value::String(collaboration::query_string(value)?);
+                        }
+                    }
+                    let query: crate::auth::kanban::CardQuery =
+                        serde_json::from_value(Value::Object(filters))
+                            .map_err(|_| invalid("Invalid Card list filters"))?;
+                    let rows = kanban::Kanban::new(&self.auth)
+                        .query_cards(
+                            &mut tx,
+                            scope,
+                            workspace_caller(caller),
+                            args.board_id,
+                            query.parse().map_err(failure)?,
+                        )
+                        .await
+                        .map_err(failure)?;
+                    let offset = after
+                        .map(|id| {
+                            rows.iter()
+                                .position(|row| row.id == id)
+                                .map(|index| index + 1)
+                                .ok_or_else(|| invalid("Card page anchor is no longer visible"))
+                        })
+                        .transpose()?
+                        .unwrap_or(0);
+                    let rows = rows
+                        .into_iter()
+                        .skip(offset)
+                        .take(usize::try_from(limit + 1).expect("bounded page size"))
+                        .collect();
+                    let rows = cards_with_tasks(&mut tx, scope, rows)
+                        .await
+                        .map_err(failure)?;
+                    self.page(&binding, rows, limit, |row| row.id)?
+                };
                 tx.commit().await.map_err(database)?;
-                (
-                    "Active Cards",
-                    serialized(self.page(&binding, rows, limit, |row| row.card_number)?)?,
-                )
+                ("Cards", serialized(page)?)
             }
             "get_card" => {
                 let args: Card = arguments(&request)?;
@@ -963,7 +1024,6 @@ impl Server {
             scope,
             workspace_caller(caller),
             card_ref(reference)?,
-            true,
             true,
         )
         .await

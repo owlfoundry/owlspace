@@ -384,12 +384,30 @@ async fn machine_and_mcp_reads_distribute_only_authorized_packages_without_row_l
             )
             .await;
         }
-        let mcp = tool(&f, &human, "list_skills", json!({})).await;
+        let mcp = tool(
+            &f,
+            &human,
+            ("call_read_tool", "skills.list_skills"),
+            json!({}),
+        )
+        .await;
         assert_eq!(slugs(&success(&mcp)["items"]), ["shared", "mine"]);
-        let mcp = tool(&f, &agent.credential, "list_skills", json!({})).await;
+        let mcp = tool(
+            &f,
+            &agent.credential,
+            ("call_read_tool", "skills.list_skills"),
+            json!({}),
+        )
+        .await;
         assert_eq!(slugs(&success(&mcp)["items"]), ["shared"]);
         for (scope, slug) in [("workspace", "shared"), ("personal", "mine")] {
-            let body = tool(&f, &human, "read_skill", json!({"scope":scope,"slug":slug})).await;
+            let body = tool(
+                &f,
+                &human,
+                ("call_read_tool", "skills.read_skill"),
+                json!({"scope":scope,"slug":slug}),
+            )
+            .await;
             assert_eq!(success(&body)["path"], "SKILL.md");
             assert_eq!(
                 success(&body)["files"],
@@ -398,7 +416,7 @@ async fn machine_and_mcp_reads_distribute_only_authorized_packages_without_row_l
             let bin = tool(
                 &f,
                 &human,
-                "read_skill",
+                ("call_read_tool", "skills.read_skill"),
                 json!({"scope":scope,"slug":slug,"path":"references/kit #1.bin"}),
             )
             .await;
@@ -565,7 +583,7 @@ async fn read_skill_tool_returns_large_escaped_content_within_the_mcp_limit() {
     let response = tool(
         &f,
         &token,
-        "read_skill",
+        ("call_read_tool", "skills.read_skill"),
         json!({"scope":"organization","slug":"large","path":"large-1.txt"}),
     )
     .await;
@@ -598,7 +616,13 @@ async fn list_skill_tool_pages_an_over_quota_catalog_by_count_and_bytes() {
         .bind(f.scope.organization_id).bind(f.owner).bind(PERSONAL_PACKAGES).bind(long_description)
         .execute(&f.pool).await.unwrap();
     let token = pat(&f, &owner).await;
-    let reply = tool(&f, &token, "list_skills", json!({"limit":1})).await;
+    let reply = tool(
+        &f,
+        &token,
+        ("call_read_tool", "skills.list_skills"),
+        json!({"limit":1}),
+    )
+    .await;
     let first = success(&reply);
     assert_eq!(first["items"].as_array().unwrap().len(), 1);
     assert_eq!(first["items"][0]["scope"], "workspace");
@@ -606,7 +630,7 @@ async fn list_skill_tool_pages_an_over_quota_catalog_by_count_and_bytes() {
     let reply = tool(
         &f,
         &token,
-        "list_skills",
+        ("call_read_tool", "skills.list_skills"),
         json!({"limit":2,"cursor":cursor}),
     )
     .await;
@@ -622,7 +646,13 @@ async fn list_skill_tool_pages_an_over_quota_catalog_by_count_and_bytes() {
         (&token, json!({"limit":0})),
         (&token, json!({"limit":51})),
     ] {
-        let reply = tool(&f, credential, "list_skills", args).await;
+        let reply = tool(
+            &f,
+            credential,
+            ("call_read_tool", "skills.list_skills"),
+            args,
+        )
+        .await;
         assert_eq!(reply["error"]["code"], -32602, "{reply}");
     }
 
@@ -630,7 +660,13 @@ async fn list_skill_tool_pages_an_over_quota_catalog_by_count_and_bytes() {
     let mut found = Vec::new();
     let mut byte_limited = false;
     for _ in 0..PERSONAL_PACKAGES {
-        let reply = tool(&f, &token, "list_skills", json!({"cursor":cursor})).await;
+        let reply = tool(
+            &f,
+            &token,
+            ("call_read_tool", "skills.list_skills"),
+            json!({"cursor":cursor}),
+        )
+        .await;
         let result = success(&reply);
         let items = result["items"].as_array().unwrap();
         assert!(!items.is_empty() && items.len() <= 50);
@@ -691,13 +727,22 @@ pub(super) async fn assert_claim_visibility(
         let detail = machine(f, token, &format!("/{skill_id}?delivery_id={id}"), S::OK).await;
         assert_eq!(detail["scope"], "personal");
     }
-    let list = tool(f, token, "list_skills", json!({"delivery_id":id})).await;
+    let list = tool(
+        f,
+        token,
+        ("call_read_tool", "skills.list_skills"),
+        json!({"delivery_id":id}),
+    )
+    .await;
     assert_eq!(slugs(&success(&list)["items"]), expected);
     assert!(success(&list)["next_cursor"].is_null());
     for (name, args) in [
-        ("list_skills", json!({"scope":"personal","delivery_id":id})),
         (
-            "read_skill",
+            ("call_read_tool", "skills.list_skills"),
+            json!({"scope":"personal","delivery_id":id}),
+        ),
+        (
+            ("call_read_tool", "skills.read_skill"),
             json!({"scope":"personal","delivery_id":id,"slug":"mine"}),
         ),
     ] {

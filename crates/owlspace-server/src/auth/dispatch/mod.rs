@@ -12,12 +12,13 @@ use uuid::Uuid;
 use super::{
     AuthError, AuthService,
     files::{Credential, Surface},
-    fleet::agents::AGENT_PREFIX,
 };
 use crate::{
     dispatch::{EffectiveGuard, GuardOverrides, PolicyError, Threshold, ThresholdSource},
     kanban::Caller,
 };
+
+use super::fleet::agents::AGENT_PREFIX;
 
 mod delivery;
 pub(crate) use delivery::{channel_message_dto, input_dto};
@@ -65,12 +66,9 @@ pub(super) fn routes(surface: Surface) -> Router<AuthService> {
 }
 
 pub(super) fn human_caller(credential: &Credential) -> Result<Caller<'_>, AuthError> {
-    match credential {
-        Credential::Browser(session) => Ok(Caller::Session(session)),
-        Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
-            Err(crate::authority::AuthorityError::Denied.into())
-        }
-        Credential::Machine(bearer) => Ok(Caller::Delegated(bearer, super::BearerSurface::Machine)),
+    match credential.actor() {
+        Caller::Agent(_) => Err(crate::authority::AuthorityError::Denied.into()),
+        caller => Ok(caller),
     }
 }
 

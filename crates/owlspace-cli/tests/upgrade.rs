@@ -24,6 +24,8 @@ mod fixture;
 mod profiles;
 
 const COMMAND_DEADLINE: Duration = Duration::from_secs(20);
+// Debug test images take longer to inflate and verify on CPU-limited runners.
+const ARCHIVE_DEADLINE: Duration = Duration::from_secs(60);
 
 const EXE: &str = if cfg!(windows) {
     "owlspace.exe"
@@ -229,10 +231,10 @@ async fn drive_upgrade(
     listener: &TcpListener,
     exchange: &[(String, Vec<u8>)],
 ) -> std::process::Output {
-    let output = fixture::command_output(command, COMMAND_DEADLINE);
+    let output = fixture::command_output(command, ARCHIVE_DEADLINE);
     tokio::pin!(output);
     let mut journal = Vec::new();
-    let deadline = Instant::now() + COMMAND_DEADLINE;
+    let deadline = Instant::now() + ARCHIVE_DEADLINE;
     for (name, body) in exchange {
         let serve = async {
             let (mut stream, _) = listener.accept().await.unwrap();
@@ -567,7 +569,7 @@ esac
                 worker.env("CORRUPT_STAGE", "1");
             }
             let restart = async {
-                time::timeout(COMMAND_DEADLINE, async {
+                time::timeout(ARCHIVE_DEADLINE, async {
                     while !fixture.base.join("start").exists() {
                         time::sleep(Duration::from_millis(25)).await;
                     }

@@ -21,39 +21,54 @@ use crate::{
 const SUMMARY_BYTES: usize = 128 * 1024;
 
 pub(super) fn tool(name: &str) -> Option<Tool> {
-    tools().find(|tool| tool.name == name)
-}
-
-pub(super) fn tools() -> impl Iterator<Item = Tool> {
-    [
-        ("list_skills", "List Organization, Workspace, and eligible Personal Skill packages. Continue with next_cursor."),
-        ("read_skill", "Read a Skill file and discover its companion paths. Defaults to SKILL.md."),
-    ].into_iter().map(|(name, description)| {
-        let mut properties = Map::from_iter([
-            ("workspace_id".into(), json!({"type": "string", "format": "uuid", "x-mcp-header": "Workspace-Id"})),
-            ("delivery_id".into(), json!({"type": "string", "format": "uuid"})),
-        ]);
-        let mut required = vec!["workspace_id"];
-        if name == "list_skills" {
-            properties.insert("scope".into(), json!({"type": "string", "enum": ["all", "organization", "workspace", "personal"], "default": "all"}));
-            properties.insert("limit".into(), json!({"type": "integer", "minimum": 1, "maximum": read::LIMIT, "default": read::LIMIT}));
-            properties.insert("cursor".into(), json!({"type": "string"}));
-        } else {
-            properties.insert("scope".into(), json!({"type": "string", "enum": ["organization", "workspace", "personal"]}));
-            properties.insert("slug".into(), json!({"type": "string"}));
-            properties.insert("path".into(), json!({"type": "string", "default": "SKILL.md"}));
-            required.extend(["scope", "slug"]);
+    let description = match name {
+        "list_skills" => {
+            "List Organization, Workspace, and eligible Personal Skill packages. Continue with next_cursor."
         }
-        let schema = Map::from_iter([
-            ("type".into(), json!("object")),
-            ("properties".into(), json!(properties)),
-            ("required".into(), json!(required)),
-            ("additionalProperties".into(), json!(false)),
-        ]);
-        Tool::new(name, description, schema).with_annotations(
-            ToolAnnotations::new().read_only(true).idempotent(true).open_world(false),
-        )
-    })
+        "read_skill" => "Read a Skill file and discover its companion paths. Defaults to SKILL.md.",
+        _ => return None,
+    };
+    let mut properties = Map::from_iter([
+        (
+            "workspace_id".into(),
+            json!({"type": "string", "format": "uuid", "x-mcp-header": "Workspace-Id"}),
+        ),
+        (
+            "delivery_id".into(),
+            json!({"type": "string", "format": "uuid"}),
+        ),
+    ]);
+    let mut required = vec!["workspace_id"];
+    if name == "list_skills" {
+        properties.insert("scope".into(), json!({"type": "string", "enum": ["all", "organization", "workspace", "personal"], "default": "all"}));
+        properties.insert("limit".into(), json!({"type": "integer", "minimum": 1, "maximum": read::LIMIT, "default": read::LIMIT}));
+        properties.insert("cursor".into(), json!({"type": "string"}));
+    } else {
+        properties.insert(
+            "scope".into(),
+            json!({"type": "string", "enum": ["organization", "workspace", "personal"]}),
+        );
+        properties.insert("slug".into(), json!({"type": "string"}));
+        properties.insert(
+            "path".into(),
+            json!({"type": "string", "default": "SKILL.md"}),
+        );
+        required.extend(["scope", "slug"]);
+    }
+    let schema = Map::from_iter([
+        ("type".into(), json!("object")),
+        ("properties".into(), json!(properties)),
+        ("required".into(), json!(required)),
+        ("additionalProperties".into(), json!(false)),
+    ]);
+    Some(
+        Tool::new(name.to_owned(), description, schema).with_annotations(
+            ToolAnnotations::new()
+                .read_only(true)
+                .idempotent(true)
+                .open_world(false),
+        ),
+    )
 }
 
 #[derive(Deserialize)]

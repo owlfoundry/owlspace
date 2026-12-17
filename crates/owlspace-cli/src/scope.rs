@@ -257,34 +257,44 @@ impl Context<'_> {
                 AgentCredential::new(secret.expose())?,
             )));
         }
-        let candidates: Vec<_> = profile
-            .state
-            .pats()?
-            .into_iter()
-            .filter(|pat| {
-                pat.metadata.organization_id == organization
-                    && pat.metadata.surface == PatSurface::All
-                    && pat
-                        .metadata
-                        .workspaces
-                        .iter()
-                        .any(|entry| entry.workspace_id == workspace)
-                    && self.options.pat.is_none_or(|id| id == pat.metadata.id)
-            })
-            .collect();
-        if candidates.is_empty() {
-            return Err(Failure::new(1, "pat_unavailable", "No matching all-surface Scoped PAT is stored for this Workspace.")
-                .with_next("Select a provisioned --pat, run owlspace auth exchange, or select an authorized Agent where supported."));
-        }
-        let pat = self.choose("PAT", candidates, |pat| pat.metadata.id.to_string(), write)?;
-        self.scope.pat_id = Some(pat.metadata.id);
-        let secret = profile.state.pat_secret(&profile.identity, &pat)?;
-        let pat = ScopedPat::new(secret.expose(), &pat.metadata)?;
+        let pat = self.pat(&profile, Some(workspace), write)?;
         Ok(Workspace::Pat(deployment.workspace_pat(
             organization,
             workspace,
             pat,
         )?))
+    }
+
+    pub fn pat(
+        &mut self,
+        profile: &SelectedProfile,
+        workspace: Option<Uuid>,
+        write: bool,
+    ) -> Result<ScopedPat> {
+        let candidates: Vec<_> = profile
+            .state
+            .pats()?
+            .into_iter()
+            .filter(|pat| {
+                pat.metadata.organization_id == profile.identity.organization_id
+                    && pat.metadata.surface == PatSurface::All
+                    && workspace.is_none_or(|id| {
+                        pat.metadata
+                            .workspaces
+                            .iter()
+                            .any(|entry| entry.workspace_id == id)
+                    })
+                    && self.options.pat.is_none_or(|id| id == pat.metadata.id)
+            })
+            .collect();
+        if candidates.is_empty() {
+            return Err(Failure::new(1, "pat_unavailable", "No matching all-surface Scoped PAT is stored for this scope.")
+                .with_next("Select a provisioned --pat, run owlspace auth exchange, or explicitly select an authorized --agent where supported."));
+        }
+        let selected = self.choose("PAT", candidates, |pat| pat.metadata.id.to_string(), write)?;
+        self.scope.pat_id = Some(selected.metadata.id);
+        let secret = profile.state.pat_secret(&profile.identity, &selected)?;
+        Ok(ScopedPat::new(secret.expose(), &selected.metadata)?)
     }
 
     pub async fn board<C>(&mut self, client: &WorkspaceClient<C>, write: bool) -> Result<Uuid> {
@@ -357,7 +367,10 @@ impl Context<'_> {
         if !write || !self.options.interactive() {
             return Err(Failure::input(
                 "scope_ambiguous",
-                format!("Multiple {kind} matches; select one explicitly."),
+                format!(
+                    "Multiple {kind} matches; select one explicitly: {}.",
+                    matches.iter().map(label).collect::<Vec<_>>().join(", ")
+                ),
             ));
         }
         eprintln!("Select a {kind}:");

@@ -3,6 +3,7 @@
 mod auth;
 mod automation;
 mod channels;
+mod collaboration;
 mod connectors;
 mod dispatch;
 mod error;
@@ -16,6 +17,7 @@ mod ws;
 pub use auth::{AgentCredential, MachineCredential, ScopedPat};
 pub use automation::RunQuery;
 pub use channels::ChannelHistoryQuery;
+pub use collaboration::{AttachmentQuery, DirectoryQuery, IdentityQuery, InboxQuery};
 pub use connectors::{
     ConnectorListOptions, ConnectorToolDetail, ConnectorToolQuery, ConnectorToolResult,
     ConnectorToolSelector,

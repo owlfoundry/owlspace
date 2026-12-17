@@ -130,46 +130,56 @@ impl PresenceSnapshot {
     ) -> HashMap<Uuid, AgentPresence> {
         stream::iter(agents.iter().copied())
             .map(|agent| async move {
-                let presence = if !managed {
-                    if self.online {
-                        self.online_presence(agent)
-                    } else {
-                        AgentPresence::Offline
-                    }
-                } else if let Some(e) = executor {
-                    let check = e.check_availability(ExecutionTarget {
+                let presence = resolve_presence(
+                    executor,
+                    ExecutionTarget {
                         workspace: scope,
                         machine_id: machine,
                         agent_id: agent,
-                    });
-                    match tokio::time::timeout(std::time::Duration::from_secs(5), check).await {
-                        Ok(Availability::Unavailable(UnavailableReason::Offline)) => {
-                            AgentPresence::Offline
-                        }
-                        Ok(
-                            Availability::Available
-                            | Availability::Unavailable(
-                                UnavailableReason::Capacity | UnavailableReason::Draining,
-                            ),
-                        ) => self.online_presence(agent),
-                        Err(_) => AgentPresence::Unknown,
-                    }
-                } else {
-                    AgentPresence::Unknown
-                };
+                    },
+                    managed,
+                    self.online,
+                    self.busy.contains(&agent),
+                )
+                .await;
                 (agent, presence)
             })
             .buffer_unordered(16)
             .collect()
             .await
     }
+}
 
-    fn online_presence(&self, agent: Uuid) -> AgentPresence {
-        if self.busy.contains(&agent) {
-            AgentPresence::Busy
+pub(crate) async fn resolve_presence(
+    executor: Option<&dyn ManagedAgentExecutor>,
+    target: ExecutionTarget,
+    managed: bool,
+    online: bool,
+    busy: bool,
+) -> AgentPresence {
+    let online_presence = if busy {
+        AgentPresence::Busy
+    } else {
+        AgentPresence::Online
+    };
+    if !managed {
+        return if online {
+            online_presence
         } else {
-            AgentPresence::Online
-        }
+            AgentPresence::Offline
+        };
+    }
+    let Some(executor) = executor else {
+        return AgentPresence::Unknown;
+    };
+    let check = executor.check_availability(target);
+    match tokio::time::timeout(std::time::Duration::from_secs(5), check).await {
+        Ok(Availability::Unavailable(UnavailableReason::Offline)) => AgentPresence::Offline,
+        Ok(
+            Availability::Available
+            | Availability::Unavailable(UnavailableReason::Capacity | UnavailableReason::Draining),
+        ) => online_presence,
+        Err(_) => AgentPresence::Unknown,
     }
 }
 
@@ -207,7 +217,7 @@ pub(crate) async fn binding_presence(
     Ok(PresenceSnapshot { online, busy })
 }
 
-async fn busy_agents(
+pub(crate) async fn busy_agents(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     reader: crate::channels::Reader,

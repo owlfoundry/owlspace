@@ -1455,8 +1455,6 @@ pub(super) async fn read_cloud_skill(
         .header(header::CONTENT_TYPE, "application/json")
         .header(header::ACCEPT, "application/json, text/event-stream")
         .header("mcp-protocol-version", "2025-11-25")
-        .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-            "name":"read_skill","arguments":{"workspace_id":f.scope.workspace_id,"delivery_id":delivery,"scope":scope,"slug":slug}
-        }}).to_string())).unwrap()).await.unwrap();
+        .body(Body::from(json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":crate::common::mcp::call_params(("call_read_tool","skills.read_skill"), json!({"workspace_id":f.scope.workspace_id,"delivery_id":delivery,"scope":scope,"slug":slug}))}).to_string())).unwrap()).await.unwrap();
     expect(response, S::OK).await
 }

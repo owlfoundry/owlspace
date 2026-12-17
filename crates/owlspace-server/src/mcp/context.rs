@@ -20,22 +20,6 @@ use crate::{
 
 mod items;
 
-const TOOLS: &[&str] = &[
-    "get_instructions",
-    "instruction_list",
-    "instruction_create",
-    "instruction_edit",
-    "instruction_update",
-    "instruction_delete",
-    "memory_file_view",
-    "memory_file_grep",
-    "memory_file_create",
-    "memory_file_edit",
-    "memory_file_append",
-    "memory_file_move",
-    "memory_file_delete",
-];
-
 pub(super) fn action(name: &str) -> Option<WorkspaceAction> {
     match name {
         "get_instructions" | "instruction_list" | "memory_file_view" | "memory_file_grep" => {
@@ -52,14 +36,10 @@ pub(super) fn edit_requires_read(name: &str) -> bool {
     matches!(name, "memory_file_edit" | "instruction_edit")
 }
 
-pub(super) fn tools() -> impl Iterator<Item = Tool> {
-    TOOLS.iter().filter_map(|name| tool(name))
-}
-
 fn tool_metadata(name: &str) -> Option<(&'static str, &'static str, bool)> {
     Some(match name {
         "get_instructions" => (
-            "Read the authorized instruction layers. Agents must supply their active claimed delivery_id.",
+            "Read authorized Instructions. Agents can read shared and own Machine and Agent layers without a delivery; supply an active delivery_id for claim-specific layers.",
             "board_id:u? column_id:u? channel_id:u? machine_id:u? agent_id:u?",
             true,
         ),

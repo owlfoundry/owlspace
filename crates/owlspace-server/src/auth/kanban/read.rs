@@ -6,8 +6,7 @@ use sqlx::PgConnection;
 use time::OffsetDateTime;
 
 use super::{
-    ApiQuery, Context, Credential, Result, Uuid, WorkspaceAction, WorkspaceScope, dto, required_id,
-    snapshot,
+    ApiQuery, Context, Result, Uuid, WorkspaceAction, WorkspaceScope, dto, required_id, snapshot,
     views::{CardDetailQuery, CardQuery},
 };
 use crate::{
@@ -181,7 +180,6 @@ pub(super) async fn card(
         ctx.caller(),
         ctx.card_ref()?,
         query.include_archived,
-        false,
     )
     .await?;
     snapshot(tx, cursor, card).await
@@ -194,7 +192,6 @@ pub(crate) async fn card_snapshot(
     caller: kanban::Caller<'_>,
     card_ref: CardReference,
     include_archived: bool,
-    exclude_human_dm: bool,
 ) -> Result<dto::CardSnapshot> {
     let row = kanban::find_card_with_archived(tx, scope, card_ref, include_archived).await?;
     let assignee_principal_ids = sqlx::query_scalar(
@@ -233,20 +230,19 @@ pub(crate) async fn card_snapshot(
     let reader = kanban::Kanban::new(auth)
         .discussion_reader(tx, scope, caller)
         .await?;
-    let linked_discussions: Vec<_> =
-        crate::channels::links::discussions(tx, scope, row.id, reader, exclude_human_dm)
-            .await?
-            .into_iter()
-            .map(|link| owlspace_types::channels::LinkedDiscussion {
-                message: owlspace_types::channels::ChannelMessageRef {
-                    channel_id: link.channel_id,
-                    message_id: link.message_id,
-                },
-                channel_name: link.channel_name,
-                snippet: link.snippet,
-                created_from_message: link.created_from_message,
-            })
-            .collect();
+    let linked_discussions: Vec<_> = crate::channels::links::discussions(tx, scope, row.id, reader)
+        .await?
+        .into_iter()
+        .map(|link| owlspace_types::channels::LinkedDiscussion {
+            message: owlspace_types::channels::ChannelMessageRef {
+                channel_id: link.channel_id,
+                message_id: link.message_id,
+            },
+            channel_name: link.channel_name,
+            snippet: link.snippet,
+            created_from_message: link.created_from_message,
+        })
+        .collect();
     let source_channel_message = linked_discussions
         .iter()
         .find(|link| link.created_from_message)
@@ -608,10 +604,17 @@ pub(super) async fn activity(ctx: Context) -> Result<Response> {
 }
 
 pub(super) async fn follow(ctx: Context) -> Result<Response> {
-    let Credential::Browser(session) = &ctx.credential else {
-        return Err(AuthError::Unauthorized.into());
-    };
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
+    let account = match ctx.caller() {
+        crate::auth::Caller::Session(session) => session.account_id(),
+        crate::auth::Caller::Delegated(bearer, surface) => {
+            ctx.auth
+                .delegated_identity(&mut tx, bearer, surface, ctx.scope, WorkspaceAction::Read)
+                .await?
+                .account_id
+        }
+        _ => return Err(AuthError::Unauthorized.into()),
+    };
     let card = resolve_card(&mut tx, ctx.scope, ctx.card_ref()?).await?;
     let following: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM card_subscriptions WHERE
@@ -620,7 +623,7 @@ pub(super) async fn follow(ctx: Context) -> Result<Response> {
     .bind(ctx.scope.organization_id)
     .bind(ctx.scope.workspace_id)
     .bind(card)
-    .bind(session.account_id())
+    .bind(account)
     .fetch_one(&mut *tx)
     .await?;
     let state = if following {

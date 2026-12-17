@@ -170,9 +170,13 @@ impl AuthService {
             ))
             .merge(file_http::routes(Surface::Browser, files, &download_signer));
         let mut routes = Self::machine_fleet_routes()
+            .merge(Self::machine_project_routes())
             .merge(super::oauth::routes(&self.base_path))
             .merge(super::dispatch::routes(Surface::Machine))
             .route("/api/machine/pat-exchange", post(exchange_pat))
+            .route("/api/machine/whoami", get(super::identity::http))
+            .merge(super::directory::routes())
+            .merge(super::feed::machine_routes())
             .merge(file_http::routes(Surface::Machine, files, &download_signer))
             .merge(super::channels::routes(Surface::Machine, files))
             .merge(super::kanban::routes(

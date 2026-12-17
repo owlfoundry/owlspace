@@ -1,6 +1,6 @@
 //! The input source decides when a delivery can use its Agent owner's personal context.
 
-use owlspace_types::dispatch::{DeliveryContext, DeliveryMemory};
+use owlspace_types::dispatch::{DeliveryContext, DeliveryMemory, DeliverySelf};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
@@ -378,9 +378,17 @@ pub(super) async fn project(
     card: Option<(Uuid, Uuid)>,
     observed: &mut Vec<Observation>,
 ) -> Result<Option<DeliveryContext>> {
-    let (owner, can_write): (Uuid, bool) = sqlx::query_as(
-        "SELECT owner_account_id, 'write' = ANY(permissions) FROM agents
-        WHERE (organization_id, workspace_id, id) = ($1,$2,$3)",
+    let (owner, can_write, name, owner_display_name, machine_name): (
+        Uuid,
+        bool,
+        String,
+        String,
+        String,
+    ) = sqlx::query_as(
+        "SELECT a.owner_account_id, 'write' = ANY(a.permissions), a.name, o.display_name, m.name
+         FROM agents a JOIN accounts o ON o.id=a.owner_account_id
+         JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
+         WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3)",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
@@ -452,13 +460,19 @@ pub(super) async fn project(
             Err(error) => return Err(error.into()),
         }
     }
-    Ok(
-        (instructions.is_some() || memory.is_some() || skills.is_some() || !connectors.is_empty())
-            .then_some(DeliveryContext {
-                instructions,
-                memory,
-                skills,
-                connectors,
-            }),
-    )
+    Ok(Some(DeliveryContext {
+        self_identity: Some(DeliverySelf {
+            agent_id: delivery.target_agent_id,
+            principal_id: delivery.target_agent_id,
+            name,
+            owner_account_id: owner,
+            owner_display_name,
+            machine_id: delivery.machine_id,
+            machine_name,
+        }),
+        instructions,
+        memory,
+        skills,
+        connectors,
+    }))
 }

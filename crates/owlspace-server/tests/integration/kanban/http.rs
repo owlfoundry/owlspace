@@ -599,7 +599,7 @@ async fn http_claim_gate_follow_and_agent_notify() {
         Method::GET,
         &format!("{ma}/follow"),
         Value::Null,
-        S::NOT_FOUND,
+        S::OK,
     )
     .await;
     let card = send(&f.app, pat, Method::PUT, &format!("{ma}/assignees"), json!({
@@ -1364,9 +1364,9 @@ async fn discussion_pages_budget_escaped_bodies_and_details_fence_fragments() {
         crate::connectors::rpc_request(
             &f.app,
             &pat,
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"get_card_comment","arguments":{
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":crate::common::mcp::call_params(("call_read_tool","kanban.get_card_comment"), json!({
                 "workspace_id": f.scope.workspace_id, "card_id":card.to_string(), "comment_id":comment, "byte_offset":offset, "revision":revision,
-            }}}),
+            }))}),
         )
     };
     let (status, first) = fragment(0, None).await;

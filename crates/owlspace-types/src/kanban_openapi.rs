@@ -193,12 +193,27 @@ macro_rules! workspace_paths {
     };
 }
 
-pub(crate) mod browser {
-    endpoint!(list_workspace_attachments, get "/attachments", (("browser_session" = [])),
+macro_rules! personal_paths {
+    ([$($read:tt)*], [$($write:tt)*] $(, [$($cursor:tt)*])?) => {
+    endpoint!(get_card_follow, get "/cards/{card}/follow", ($($read)*),
+        (("card" = String, Path)), ((status = 200, body = dto::CardFollow $(, headers($($cursor)*))?), (status = "default", body = AuthFailure)));
+    endpoint!(set_card_follow, put "/cards/{card}/follow", ($($write)*),
+        (("card" = String, Path)), ((status = 200, body = dto::CardFollow), (status = "default", body = AuthFailure)), request_body (content = dto::CardFollow));
+    };
+}
+
+macro_rules! attachment_list {
+    ([$($security:tt)*]) => {
+    endpoint!(list_workspace_attachments, get "/attachments", ($($security)*),
         (("limit" = Option<u16>, Query, description = "Page size from 1 to 100; defaults to 50"),
          ("cursor" = Option<String>, Query), ("owner_kind" = Option<dto::AttachmentOwnerKind>, Query)),
         ((status = 200, body = dto::AttachmentPage, description = "Page of visible Card comment and Channel message attachment metadata"),
          (status = "default", body = AuthFailure)));
+    };
+}
+
+pub(crate) mod browser {
+    attachment_list!([("browser_session" = [])]);
     workspace_paths!(
         [("browser_session" = [])],
         [("browser_session" = [], "csrf" = [], "origin" = [])],
@@ -242,22 +257,30 @@ pub(crate) mod browser {
     write_route!(set_auto_archive_policy, put "/auto-archive-policy", (), 200, dto::AutoArchivePolicy,
         request_body (content = dto::SetAutoArchivePolicy), conflict dto::AutoArchivePolicyConflict);
 
-    read!(
-        get_card_follow,
-        "/cards/{card}/follow",
-        (("card" = String, Path)),
-        dto::CardFollow
+    personal_paths!(
+        [("browser_session" = [])],
+        [("browser_session" = [], "csrf" = [], "origin" = [])],
+        [(
+            "x-owlspace-replay-cursor" = String,
+            description = "Unfiltered, same-snapshot Browser replay cursor"
+        )]
     );
-    endpoint!(set_card_follow, put "/cards/{card}/follow", (("browser_session" = [], "csrf" = [], "origin" = [])),
-        (("card" = String, Path)), ((status = 200, body = dto::CardFollow), (status = "default", body = AuthFailure)), request_body (content = dto::CardFollow));
 }
 
 pub(crate) mod machine {
     workspace_paths!(
         [("scoped_pat" = []), ("agent_bearer" = [])],
         [("scoped_pat" = []), ("agent_bearer" = [])],
-        [agent_notify]
+        [
+            agent_notify,
+            get_card_follow,
+            set_card_follow,
+            list_workspace_attachments
+        ]
     );
+
+    personal_paths!([("scoped_pat" = [])], [("scoped_pat" = [])]);
+    attachment_list!([("scoped_pat" = []), ("agent_bearer" = [])]);
 
     endpoint!(agent_notify, post "/notify", (("agent_bearer" = [])), (("Idempotency-Key" = String, Header)),
         ((status = 200, body = dto::NotifyResponse), (status = 409, body = AuthFailure), (status = 429, body = AuthFailure), (status = "default", body = AuthFailure)), request_body (content = dto::NotifyRequest));

@@ -37,7 +37,7 @@ pub(super) fn routes(surface: Surface) -> Router<AuthService> {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct CardQuery {
+pub(crate) struct CardQuery {
     view_id: Option<String>,
     categories: Option<Csv<dto::ColumnCategory>>,
     priorities: Option<Csv<dto::Priority>>,
@@ -57,7 +57,7 @@ pub(super) struct CardQuery {
 }
 
 impl CardQuery {
-    pub(super) fn parse(self) -> Result<Option<ViewQuery>> {
+    pub(crate) fn parse(self) -> Result<Option<ViewQuery>> {
         let inline = self.categories.is_some()
             || self.priorities.is_some()
             || self.label_ids.is_some()

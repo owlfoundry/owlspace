@@ -6,7 +6,9 @@ license: BSD-3-Clause
 
 # OwlSpace
 
-Use `owlspace --profile <alias> --workspace <uuid> --agent <uuid>` before each CLI command. Add `--json --non-interactive` for automation. Inspect the relevant command's `--help` for arguments. For MCP, use the deployment's configured OwlSpace endpoint with the same registered Agent identity.
+Use `owlspace --profile <alias> --workspace <uuid> --agent <uuid>` before each CLI command. Add `--json --non-interactive` for automation. Inspect the relevant command's `--help` for arguments. Begin with `owlspace +whoami` to inspect identity without selecting a Workspace. Use `directory +find`, `card +my`, and `channel +history` to find collaborators and work. The `+` shortcuts resolve exact names and capture current revisions; use atomic commands when a delivery already provides fences. Stop on ambiguity or conflict. Human personal Inbox and DM-opening commands require a Human PAT; keep the Agent credential for Agent work.
+
+For Remote MCP, call `discover_tools` to list authorized groups or to retrieve the full schema of a qualified target. Invoke it with `call_read_tool` or `call_write_tool`. In `{tool, workspace_id, arguments}`, put the Workspace outside `arguments`. Start with `identity.whoami` (no Workspace selector), then `directory.list_members` or `directory.list_agents`.
 
 - **Cards:** Read the assigned Card and current revision before acting (`card show`, `card activity`). Use `card comment` for discussion or status and the explicit Card workflow commands for changes. When a human decision blocks work, open a Blocking Gate using `card block` and stop; a comment or a question alone does not set the gate.
 - **Channels and DMs:** Use `channel` commands with the authorized Channel UUID. Read history before answering and post to that same timeline. Preserve the delivery's thread epoch when replying to a claimed range.

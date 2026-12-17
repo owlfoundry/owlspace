@@ -46,6 +46,9 @@ pub(super) enum Command {
     Delete(Change),
     Pause(Change),
     Resume(Change),
+    Run {
+        id: Uuid,
+    },
     Runs {
         id: Uuid,
         #[arg(long)]
@@ -75,7 +78,7 @@ impl Change {
 pub(super) async fn run(context: &mut Context<'_>, command: Command, kind: Kind) -> Result {
     let write = !matches!(
         command,
-        Command::List | Command::Show { .. } | Command::Runs { .. }
+        Command::List | Command::Show { .. } | Command::Runs { .. } | Command::Run { .. }
     );
     let workspace = context.workspace(write, Authority::Workspace).await?;
     if write {
@@ -98,6 +101,8 @@ async fn execute<C>(client: &WorkspaceClient<C>, command: Command, kind: Kind) -
         (Kind::Trigger, Command::List) => encode(client.list_event_triggers().await?),
         (Kind::Schedule, Command::Show { id }) => encode(client.get_schedule(id).await?),
         (Kind::Trigger, Command::Show { id }) => encode(client.get_event_trigger(id).await?),
+        (Kind::Schedule, Command::Run { id }) => encode(client.get_schedule_run(id).await?),
+        (Kind::Trigger, Command::Run { id }) => encode(client.get_trigger_run(id).await?),
         (Kind::Schedule, Command::Runs { id, limit, cursor }) => encode(
             client
                 .list_schedule_runs(

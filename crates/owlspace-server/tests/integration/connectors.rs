@@ -481,14 +481,14 @@ pub(crate) async fn rpc_request(app: &Router, token: &str, request: Value) -> (S
     (status, data)
 }
 
-pub(crate) async fn mcp(f: &Fixture, token: &str, name: &str, arguments: Value) -> Value {
+pub(crate) async fn mcp(f: &Fixture, token: &str, target: (&str, &str), arguments: Value) -> Value {
     let mut arguments = arguments.as_object().unwrap().clone();
     arguments.insert("workspace_id".into(), json!(f.scope.workspace_id));
     let (status, result) = rpc(
         &f.app,
         token,
         "tools/call",
-        json!({"name":name,"arguments":arguments}),
+        crate::common::mcp::call_params(target, Value::Object(arguments)),
     )
     .await;
     assert_eq!(status, Status::OK, "{result}");
@@ -745,7 +745,7 @@ async fn reflected_bearer_is_rejected_in_catalog_and_tool_errors() {
         let output = mcp(
             &f,
             &pat,
-            "call_connector_tool",
+            ("call_write_tool", "connectors.call_tool"),
             call_args(slug, json!({"echo_credential":true})),
         )
         .await;
@@ -795,7 +795,7 @@ async fn private_http_policy_auth_modes_and_redirect_refusal() {
     let response = mcp(
         &f,
         &token,
-        "call_connector_tool",
+        ("call_write_tool", "connectors.call_tool"),
         call_args("header", json!({"hello": "world"})),
     )
     .await;
@@ -873,20 +873,40 @@ async fn mcp_search_pages_and_describes_real_catalog() {
     assert_eq!(created["tool_count"], 6, "{created}");
     let token = pat(&f, &browser, "write").await;
     let calls = |name, arguments| mcp(&f, &token, name, arguments);
-    let response = calls("discover_connector_tools", json!({"query":"http server"})).await;
+    let response = calls(
+        ("call_read_tool", "connectors.discover_connector_tools"),
+        json!({"query":"http server"}),
+    )
+    .await;
     assert_eq!(structured(&response)["items"][0]["tool"], "getHTTPServer");
-    let response = calls("discover_connector_tools", json!({"query":"GET_HTTP"})).await;
+    let response = calls(
+        ("call_read_tool", "connectors.discover_connector_tools"),
+        json!({"query":"GET_HTTP"}),
+    )
+    .await;
     assert_eq!(structured(&response)["items"][0]["tool"], "get_http");
     for query in ["bay number", "storage aisle"] {
-        let response = calls("discover_connector_tools", json!({"query":query})).await;
+        let response = calls(
+            ("call_read_tool", "connectors.discover_connector_tools"),
+            json!({"query":query}),
+        )
+        .await;
         assert_eq!(structured(&response)["items"][0]["tool"], "secondary");
     }
-    let response = calls("discover_connector_tools", json!({"query":"GETHTTPSERVER"})).await;
+    let response = calls(
+        ("call_read_tool", "connectors.discover_connector_tools"),
+        json!({"query":"GETHTTPSERVER"}),
+    )
+    .await;
     assert_eq!(structured(&response)["detail"], "full");
-    let response = calls("discover_connector_tools", json!({"query":"large_one"})).await;
+    let response = calls(
+        ("call_read_tool", "connectors.discover_connector_tools"),
+        json!({"query":"large_one"}),
+    )
+    .await;
     assert_eq!(structured(&response)["detail"], "summary");
     let response = calls(
-        "discover_connector_tools",
+        ("call_read_tool", "connectors.discover_connector_tools"),
         json!({"query":"large","detail":"full"}),
     )
     .await;
@@ -898,13 +918,13 @@ async fn mcp_search_pages_and_describes_real_catalog() {
         "界".repeat(15000)
     );
     let response = calls(
-        "discover_connector_tools",
+        ("call_read_tool", "connectors.discover_connector_tools"),
         json!({"query":"large","detail":"full","offset":2}),
     )
     .await;
     assert_eq!(structured(&response)["next_offset"], Value::Null);
     let response = calls(
-        "describe_connector_tool",
+        ("call_read_tool", "connectors.describe_connector_tool"),
         json!({"scope":"workspace","connector":"warehouse","tool":"getHTTPServer"}),
     )
     .await;
@@ -920,11 +940,15 @@ async fn mcp_search_pages_and_describes_real_catalog() {
         structured(&response)["items"][0]["annotations"]["readOnlyHint"],
         true
     );
-    let response = calls("list_connector_tools", json!({"connector":"nonexistent"})).await;
+    let response = calls(
+        ("call_read_tool", "connectors.list_connector_tools"),
+        json!({"connector":"nonexistent"}),
+    )
+    .await;
     assert_eq!(structured(&response)["field"], "connector");
     assert_eq!(structured(&response)["items"], json!([]));
     let response = calls(
-        "call_connector_tool",
+        ("call_write_tool", "connectors.call_tool"),
         json!({"scope":"workspace","connector":"warehouse","tool":"missing","arguments":{}}),
     )
     .await;
@@ -962,7 +986,7 @@ async fn ranked_discovery_pages_wide_descriptions_and_handles_deep_offsets() {
         mcp(
             &f,
             &token,
-            "discover_connector_tools",
+            ("call_read_tool", "connectors.discover_connector_tools"),
             json!({"query":"shipping", "offset":offset, "limit":1, "detail":detail}),
         )
     };
@@ -1028,8 +1052,11 @@ async fn catalog_page_fetches_selected_details_and_mcp_list_needs_no_secret_colu
     let token = pat(&f, &browser, "write").await;
     let call = |name, args| mcp(&f, &token, name, args);
     for (tool, query) in [
-        ("list_connector_tools", None),
-        ("discover_connector_tools", Some("storage")),
+        (("call_read_tool", "connectors.list_connector_tools"), None),
+        (
+            ("call_read_tool", "connectors.discover_connector_tools"),
+            Some("storage"),
+        ),
     ] {
         for (scope, slug) in [
             ("workspace", "catalog"),
@@ -1047,7 +1074,7 @@ async fn catalog_page_fetches_selected_details_and_mcp_list_needs_no_secret_colu
         }
     }
     let page = call(
-        "list_connector_tools",
+        ("call_read_tool", "connectors.list_connector_tools"),
         json!({"scope":"workspace","connector":"catalog","offset":1,"limit":1,"detail":"full"}),
     )
     .await;
@@ -1055,7 +1082,7 @@ async fn catalog_page_fetches_selected_details_and_mcp_list_needs_no_secret_colu
     assert_eq!(structured(&page)["total"], 262);
     assert!(structured(&page)["items"][0]["input_schema"].is_object());
     let nested = call(
-        "discover_connector_tools",
+        ("call_read_tool", "connectors.discover_connector_tools"),
         json!({"query":"storage aisle","limit":1,"detail":"full"}),
     )
     .await;
@@ -1065,7 +1092,7 @@ async fn catalog_page_fetches_selected_details_and_mcp_list_needs_no_secret_colu
         "Consult the warehouse manual."
     );
     let first = call(
-        "discover_connector_tools",
+        ("call_read_tool", "connectors.discover_connector_tools"),
         json!({"query":"GETHTTPSERVER","limit":1}),
     )
     .await;
@@ -1080,19 +1107,19 @@ async fn catalog_page_fetches_selected_details_and_mcp_list_needs_no_secret_colu
         ALTER TABLE connectors DROP COLUMN encrypted_secret, DROP COLUMN key_version, DROP COLUMN server_instructions;")
         .execute(&f.pool).await.unwrap();
     let summary = call(
-        "list_connector_tools",
+        ("call_read_tool", "connectors.list_connector_tools"),
         json!({"detail":"summary","offset":261,"limit":1}),
     )
     .await;
     assert_eq!(structured(&summary)["items"][0]["tool"], "z-padding-256");
     assert_eq!(structured(&summary)["next_offset"], Value::Null);
     let ranked = call(
-        "discover_connector_tools",
+        ("call_read_tool", "connectors.discover_connector_tools"),
         json!({"query":"storage aisle","limit":1,"detail":"summary"}),
     )
     .await;
     assert_eq!(structured(&ranked)["items"][0]["tool"], "secondary");
-    let connectors = call("list_connectors", json!({})).await;
+    let connectors = call(("call_read_tool", "connectors.list_connectors"), json!({})).await;
     assert_eq!(
         structured(&connectors)["items"][0],
         json!({
@@ -1144,6 +1171,10 @@ async fn connector_writes_share_workspace_and_organization_admission() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the coherence of the end-to-end fixture and assertions"
+)]
 async fn real_calls_audit_outcomes_without_retries_or_starving_kanban() {
     let Some((_db, f)) = make_fixture(true, false).await else {
         return;
@@ -1164,7 +1195,7 @@ async fn real_calls_audit_outcomes_without_retries_or_starving_kanban() {
     let output = mcp(
         &f,
         &token,
-        "call_connector_tool",
+        ("call_write_tool", "connectors.call_tool"),
         call_args("warehouse", json!({"audit_probe":"not an audit field"})),
     )
     .await;
@@ -1172,7 +1203,7 @@ async fn real_calls_audit_outcomes_without_retries_or_starving_kanban() {
     let output = mcp(
         &f,
         &token,
-        "call_connector_tool",
+        ("call_write_tool", "connectors.call_tool"),
         call_args("warehouse", json!({"disconnect":true})),
     )
     .await;
@@ -1196,7 +1227,7 @@ async fn real_calls_audit_outcomes_without_retries_or_starving_kanban() {
     assert!(!results[0].to_string().contains("audit_probe"));
 
     let mut inflight = tokio::task::JoinSet::new();
-    for _ in 0..32 {
+    for _ in 0..64 {
         let app = f.app.clone();
         let token = token.clone();
         let mut arguments = call_args("warehouse", json!({"block":true}));
@@ -1206,27 +1237,62 @@ async fn real_calls_audit_outcomes_without_retries_or_starving_kanban() {
                 &app,
                 &token,
                 "tools/call",
-                json!({"name":"call_connector_tool","arguments":arguments}),
+                crate::common::mcp::call_params(
+                    ("call_write_tool", "connectors.call_tool"),
+                    arguments,
+                ),
             )
             .await
         });
     }
     tokio::time::timeout(
         Duration::from_secs(15),
-        service.state.seen_call.acquire_many(32),
+        service.state.seen_call.acquire_many(64),
     )
     .await
     .unwrap()
     .unwrap()
     .forget();
+    let mut args = call_args("warehouse", json!({"block":true}));
+    args["workspace_id"] = json!(f.scope.workspace_id);
+    let (status, rejection) = rpc(
+        &f.app,
+        &token,
+        "tools/call",
+        crate::common::mcp::call_params(("call_write_tool", "connectors.call_tool"), args.clone()),
+    )
+    .await;
+    assert_eq!(status, Status::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        rejection,
+        json!({"code":"mcp_admission_rejected","executed":false})
+    );
+    for (meta, target) in [
+        ("call_read_tool", "connectors.call_tool"),
+        ("call_connector_tool", "connectors.call_tool"),
+        ("call_write_tool", "call_write_tool"),
+    ] {
+        let (status, rejected) = rpc(
+            &f.app,
+            &token,
+            "tools/call",
+            crate::common::mcp::call_params((meta, target), args.clone()),
+        )
+        .await;
+        assert_ne!(status, Status::SERVICE_UNAVAILABLE, "{rejected}");
+        assert!(rejected["error"].is_object(), "{rejected}");
+    }
     let reads = tokio::time::timeout(Duration::from_secs(5), async {
-        for tool in ["list_boards", "list_channels"] {
+        for tool in [
+            ("call_read_tool", "kanban.list_boards"),
+            ("call_read_tool", "channels.list_channels"),
+        ] {
             let result = mcp(&f, &token, tool, Value::Object(Map::new())).await;
             assert!(result["result"].is_object(), "{result}");
         }
     })
     .await;
-    service.state.continue_call.add_permits(32);
+    service.state.continue_call.add_permits(64);
     reads.expect("local reads must complete while all connector tools remain blocked");
     while let Some(result) = inflight.join_next().await {
         let (status, result) = result.unwrap();
@@ -1257,7 +1323,7 @@ async fn mcp_keeps_execution_outcome_when_audit_fails() {
     let complete = mcp(
         &f,
         &token,
-        "call_connector_tool",
+        ("call_write_tool", "connectors.call_tool"),
         call_args("warehouse", json!({})),
     )
     .await;
@@ -1269,7 +1335,7 @@ async fn mcp_keeps_execution_outcome_when_audit_fails() {
     let disconnected = mcp(
         &f,
         &token,
-        "call_connector_tool",
+        ("call_write_tool", "connectors.call_tool"),
         call_args("warehouse", json!({"disconnect":true})),
     )
     .await;
@@ -1305,7 +1371,7 @@ async fn mcp_reports_executed_when_upstream_result_cannot_fit_response_envelope(
         &f.app,
         &token,
         json!({"jsonrpc":"2.0","id":"i".repeat(256 * 1024),
-        "method":"tools/call","params":{"name":"call_connector_tool","arguments":arguments}}),
+        "method":"tools/call","params":crate::common::mcp::call_params(("call_write_tool", "connectors.call_tool"), arguments)}),
     )
     .await;
     assert_eq!(status, Status::OK);
@@ -1340,7 +1406,7 @@ async fn remote_call_deadline_reports_unknown_without_retry() {
     let mut request = std::pin::pin!(mcp(
         &f,
         &token,
-        "call_connector_tool",
+        ("call_write_tool", "connectors.call_tool"),
         call_args("warehouse", json!({"block":true})),
     ));
     tokio::select! {
@@ -1437,7 +1503,13 @@ async fn mcp_human_tiers_viewer_and_machine_auth() {
     create_simple(&f, &admin, "personal", "owner-only").await;
     create_simple(&f, &member, "personal", "member-only").await;
     let token = pat(&f, &member, "write").await;
-    let response = mcp(&f, &token, "list_connectors", json!({})).await;
+    let response = mcp(
+        &f,
+        &token,
+        ("call_read_tool", "connectors.list_connectors"),
+        json!({}),
+    )
+    .await;
     let slugs: Vec<_> = structured(&response)["items"]
         .as_array()
         .unwrap()
@@ -1445,24 +1517,22 @@ async fn mcp_human_tiers_viewer_and_machine_auth() {
         .map(|row| row["slug"].as_str().unwrap())
         .collect();
     assert_eq!(slugs, ["org", "workspace", "member-only"]);
-    let (_, tools) = rpc(&f.app, &token, "tools/list", json!({})).await;
-    assert!(
-        tools["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| row["name"] == "call_connector_tool")
-    );
+    let discover = || json!({"name":"discover_tools","arguments":{}});
+    let (_, tools) = rpc(&f.app, &token, "tools/call", discover()).await;
+    assert!(crate::common::mcp::discovered_names(&tools).contains(&"connectors.call_tool"));
     let view_token = pat(&f, &viewer, "read").await;
-    let (_, tools) = rpc(&f.app, &view_token, "tools/list", json!({})).await;
+    let (_, tools) = rpc(&f.app, &view_token, "tools/call", discover()).await;
+    assert!(!crate::common::mcp::discovered_names(&tools).contains(&"connectors.call_tool"));
     assert!(
-        tools["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|row| row["name"] != "call_connector_tool")
+        mcp(
+            &f,
+            &view_token,
+            ("call_read_tool", "connectors.list_connectors"),
+            json!({})
+        )
+        .await["error"]
+            .is_object()
     );
-    assert!(mcp(&f, &view_token, "list_connectors", json!({})).await["error"].is_object());
     let (_, machine) = crate::dispatch::http::enroll(&f, &admin).await;
     let (status, _) = rpc(&f.app, &machine, "tools/list", json!({})).await;
     assert_eq!(status, Status::UNAUTHORIZED);
@@ -2021,6 +2091,10 @@ mod oauth {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep the coherence of the end-to-end fixture and assertions"
+    )]
     async fn dcr_pkce_callback_populates_catalog_and_presets() {
         let Some((_db, f)) = make_fixture(true, true).await else {
             return;
@@ -2061,7 +2135,7 @@ mod oauth {
                 &mcp(
                     &f,
                     &pat,
-                    "call_connector_tool",
+                    ("call_write_tool", "connectors.call_tool"),
                     call_args("oauth-dcr", json!({}))
                 )
                 .await
@@ -2090,12 +2164,18 @@ mod oauth {
         assert!(!detail.to_string().contains(&refresh_token(0)));
         assert_eq!(peer.as_.registrations.load(Ordering::SeqCst), 1);
         assert_eq!(peer.as_.exchanges.load(Ordering::SeqCst), 1);
-        let listed = mcp(&f, &pat, "list_connectors", json!({})).await;
+        let listed = mcp(
+            &f,
+            &pat,
+            ("call_read_tool", "connectors.list_connectors"),
+            json!({}),
+        )
+        .await;
         assert_eq!(structured(&listed)["items"][0]["status"], "ready");
         let discovered = mcp(
             &f,
             &pat,
-            "discover_connector_tools",
+            ("call_read_tool", "connectors.discover_connector_tools"),
             json!({"query":"http server"}),
         )
         .await;
@@ -2103,7 +2183,7 @@ mod oauth {
         let invoked = mcp(
             &f,
             &pat,
-            "call_connector_tool",
+            ("call_write_tool", "connectors.call_tool"),
             call_args("oauth-dcr", json!({})),
         )
         .await;
@@ -2113,7 +2193,7 @@ mod oauth {
             let result = mcp(
                 &f,
                 &pat,
-                "call_connector_tool",
+                ("call_write_tool", "connectors.call_tool"),
                 call_args("oauth-dcr", json!({"echo_credential":true})),
             )
             .await;
@@ -2143,7 +2223,7 @@ mod oauth {
             let result = mcp(
                 &f,
                 &token,
-                "call_connector_tool",
+                ("call_write_tool", "connectors.call_tool"),
                 call_args("oauth-short", json!({"echo_exact":true})),
             )
             .await;
@@ -2154,7 +2234,7 @@ mod oauth {
         let result = mcp(
             &f,
             &token,
-            "call_connector_tool",
+            ("call_write_tool", "connectors.call_tool"),
             call_args("oauth-short", json!({"echo_exact":true})),
         )
         .await;
@@ -2206,7 +2286,7 @@ mod oauth {
             let echoed = mcp(
                 &f,
                 &pat,
-                "call_connector_tool",
+                ("call_write_tool", "connectors.call_tool"),
                 call_args(slug, json!({"echo_credential":true})),
             )
             .await;
@@ -2359,7 +2439,10 @@ mod oauth {
                     &app,
                     &pat,
                     "tools/call",
-                    json!({"name":"call_connector_tool", "arguments": arguments}),
+                    crate::common::mcp::call_params(
+                        ("call_write_tool", "connectors.call_tool"),
+                        arguments,
+                    ),
                 )
                 .await
             })
@@ -2390,7 +2473,7 @@ mod oauth {
         let next = mcp(
             &f,
             &pat,
-            "call_connector_tool",
+            ("call_write_tool", "connectors.call_tool"),
             call_args("oauth-rotation", json!({})),
         )
         .await;
@@ -2400,7 +2483,7 @@ mod oauth {
         let next = mcp(
             &f,
             &pat,
-            "call_connector_tool",
+            ("call_write_tool", "connectors.call_tool"),
             call_args("oauth-rotation", json!({})),
         )
         .await;
@@ -2432,8 +2515,13 @@ mod oauth {
                     .bind(Uuid::parse_str(id).unwrap()).execute(&f.pool).await.unwrap();
             }
             for _ in 0..2 {
-                let response =
-                    mcp(&f, &pat, "call_connector_tool", call_args(slug, json!({}))).await;
+                let response = mcp(
+                    &f,
+                    &pat,
+                    ("call_write_tool", "connectors.call_tool"),
+                    call_args(slug, json!({})),
+                )
+                .await;
                 assert_eq!(structured(&response)["code"], "needs_auth");
                 assert_eq!(structured(&response)["executed"], false);
                 assert!(!response.to_string().contains(&refresh_token(1)));
@@ -2470,7 +2558,13 @@ mod oauth {
     }
 
     async fn invoke(f: &Fixture, pat: &str, slug: &str) -> Value {
-        mcp(f, pat, "call_connector_tool", call_args(slug, json!({}))).await
+        mcp(
+            f,
+            pat,
+            ("call_write_tool", "connectors.call_tool"),
+            call_args(slug, json!({})),
+        )
+        .await
     }
 
     fn assert_needs_auth(response: &Value) {
@@ -3468,7 +3562,7 @@ mod composio {
         mcp(
             f,
             token,
-            "call_connector_tool",
+            ("call_write_tool", "connectors.call_tool"),
             json!({"scope":"workspace","connector":slug,"tool":TOOL,"arguments":{"id":"part-7"}}),
         )
         .await
@@ -4492,7 +4586,7 @@ mod composio {
         let discover = mcp(
             &f,
             &token,
-            "discover_connector_tools",
+            ("call_read_tool", "connectors.discover_connector_tools"),
             json!({"query":TOOL}),
         )
         .await;
@@ -4613,7 +4707,14 @@ async fn connector_directory_pages_scope_slug_and_wire_budget_without_skipping()
         SELECT $1,id,'probe','','{\"type\":\"object\"}',17 FROM page_sources WHERE slug='source-025'")
         .bind(f.scope.organization_id).bind(f.scope.workspace_id).execute(&f.pool).await.unwrap();
     let token = pat(&f, &browser, "write").await;
-    let page = |offset: usize| mcp(&f, &token, "list_connectors", json!({"offset":offset}));
+    let page = |offset: usize| {
+        mcp(
+            &f,
+            &token,
+            ("call_read_tool", "connectors.list_connectors"),
+            json!({"offset":offset}),
+        )
+    };
     let mut offset = 0;
     let mut found = Vec::new();
     loop {
@@ -4647,6 +4748,12 @@ async fn connector_directory_pages_scope_slug_and_wire_budget_without_skipping()
         structured(&page(usize::MAX).await),
         &json!({"items":[],"total":54,"next_offset":null})
     );
-    let invalid = mcp(&f, &token, "list_connectors", json!({"limit":51})).await;
+    let invalid = mcp(
+        &f,
+        &token,
+        ("call_read_tool", "connectors.list_connectors"),
+        json!({"limit":51}),
+    )
+    .await;
     assert_eq!(invalid["error"]["code"], -32602);
 }

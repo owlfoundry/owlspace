@@ -142,18 +142,26 @@ impl<C> WorkspaceClient<C> {
     ) -> Result<ConnectorToolResult, ClientError> {
         let mut params = json!(selector);
         params["arguments"] = Value::Object(arguments);
-        self.connector_tool("call_connector_tool", params, true)
-            .await
+        self.connector_tool("call_tool", params, true).await
     }
 
     async fn connector_tool(
         &self,
         name: &str,
-        mut arguments: Value,
+        arguments: Value,
         execute: bool,
     ) -> Result<ConnectorToolResult, ClientError> {
-        arguments["workspace_id"] = json!(self.workspace);
-        let request = json!({"jsonrpc":"2.0", "id":REQUEST_ID, "method":"tools/call", "params":{"name":name,"arguments":arguments}});
+        let meta = if execute {
+            "call_write_tool"
+        } else {
+            "call_read_tool"
+        };
+        let request = json!({
+            "jsonrpc":"2.0", "id":REQUEST_ID, "method":"tools/call",
+            "params":{"name":meta,"arguments":{
+                "tool":format!("connectors.{name}"),"workspace_id":self.workspace,"arguments":arguments,
+            }},
+        });
         let bytes = serde_json::to_vec(&request).expect("JSON-RPC request serializes");
         if bytes.len() > MAX_MCP_REQUEST_BYTES {
             return Err(ClientError::McpRequestTooLarge);

@@ -10,10 +10,10 @@ use uuid::Uuid;
 
 use super::{Machine, attached, bump_bindings, check_text, lock_machine};
 use crate::{
-    auth::{AuthError, AuthService, Result, VerifiedSession, feed},
+    auth::{AuthError, AuthService, Caller, Result, VerifiedSession, feed},
     authority::{
         AuthorizedHuman, InviteScope, OrgRole, WorkspaceAction, WorkspaceScope,
-        records::{AuditOutcome, audit},
+        records::{AuditActor, AuditOutcome, audit},
     },
     events::{self, WorkspaceEventInput},
 };
@@ -128,22 +128,37 @@ impl AuthService {
 
     pub(super) async fn create_project(
         &self,
-        session: &VerifiedSession,
+        caller: Caller<'_>,
         scope: WorkspaceScope,
         name: &str,
     ) -> Result<WorkspaceProject> {
         let name = name.trim();
         check_text(name, 128, false)?;
         let mut tx = self.begin().await?;
-        let caller = self
-            .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
-            .await?;
+        let actor = match caller {
+            Caller::Session(session) => {
+                let human = self
+                    .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
+                    .await?;
+                AuditActor::Human(
+                    self.lock_write_workspace(&mut tx, human, scope, WorkspaceAction::Write)
+                        .await?,
+                )
+            }
+            Caller::Delegated(bearer, surface) => AuditActor::Human(
+                self.authorize_bearer(&mut tx, bearer, surface, scope, WorkspaceAction::Write)
+                    .await?,
+            ),
+            Caller::Agent(bearer) => AuditActor::Agent(
+                self.authorize_agent(&mut tx, bearer, scope, WorkspaceAction::Write)
+                    .await?
+                    .principal_id,
+            ),
+            Caller::Human(_) => return Err(AuthError::Unauthorized),
+        };
         let replay_ttl = self
             .authority()
             .workspace_replay_ttl(&mut tx, scope)
-            .await?;
-        let actor = self
-            .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
             .await?;
         let project_id = Uuid::new_v4();
         let inserted = sqlx::query(
@@ -182,8 +197,17 @@ impl AuthService {
                 resource_kind: "project".into(),
                 resource_id: project_id,
                 resource_revision: None,
-                actor_kind: "human".into(),
-                actor_id: Some(actor.account_id),
+                actor_kind: if let AuditActor::Agent(_) = actor {
+                    "agent"
+                } else {
+                    "human"
+                }
+                .into(),
+                actor_id: match actor {
+                    AuditActor::Human(human) => Some(human.account_id),
+                    AuditActor::Agent(id) => Some(id),
+                    AuditActor::System => None,
+                },
                 audit_event_id: Some(audit_event_id),
                 correlation_id: None,
                 causation_id: None,
@@ -205,21 +229,7 @@ impl AuthService {
         scope: WorkspaceScope,
     ) -> Result<(WorkspaceProjects, String)> {
         let (mut tx, admission) = feed::read(self, session, scope).await?;
-        let default_project_id = sqlx::query_scalar(
-            "SELECT default_project_id FROM workspaces WHERE (organization_id, id) = ($1, $2)",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .fetch_one(&mut *tx)
-        .await?;
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, name FROM workspace_projects
-            WHERE (organization_id, workspace_id) = ($1, $2) ORDER BY name, id",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .fetch_all(&mut *tx)
-        .await?;
+        let projects = Self::project_rows(&mut tx, scope).await?;
         let cursor = replay
             .snapshot_cursor(
                 &mut tx,
@@ -230,16 +240,35 @@ impl AuthService {
             )
             .await?;
         tx.commit().await?;
-        Ok((
-            WorkspaceProjects {
-                projects: rows
-                    .into_iter()
-                    .map(|(project_id, name)| WorkspaceProject { project_id, name })
-                    .collect(),
-                default_project_id,
-            },
-            cursor,
-        ))
+        Ok((projects, cursor))
+    }
+
+    pub(super) async fn project_rows(
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+    ) -> Result<WorkspaceProjects> {
+        let default_project_id = sqlx::query_scalar(
+            "SELECT default_project_id FROM workspaces WHERE (organization_id, id) = ($1, $2)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .fetch_one(&mut *db)
+        .await?;
+        let rows: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT id, name FROM workspace_projects
+            WHERE (organization_id, workspace_id) = ($1, $2) ORDER BY name, id",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .fetch_all(&mut *db)
+        .await?;
+        Ok(WorkspaceProjects {
+            projects: rows
+                .into_iter()
+                .map(|(project_id, name)| WorkspaceProject { project_id, name })
+                .collect(),
+            default_project_id,
+        })
     }
 
     pub(super) async fn set_default_project(

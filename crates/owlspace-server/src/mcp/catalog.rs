@@ -1,6 +1,6 @@
 //! Static registration and caller-scoped discovery for Remote MCP extensions.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
@@ -9,14 +9,19 @@ use owlspace_types::skills::{SkillScope, SkillSummary};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResult, ErrorData, GetSkillResult, ListSkillsResult,
-    ListToolsResult, ReadResourceResult, ResourceContents, Skill, SkillResource, SkillResources,
-    Tool,
+    ReadResourceResult, ResourceContents, Skill, SkillResource, SkillResources, Tool,
 };
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Server, builtin_tools, connectors, read, write};
+use super::{
+    Server, ToolResponseBudget,
+    groups::{self, Actor, Effect, Handler, Pool, Target},
+    read, write,
+};
 use crate::{
     auth::{AuthError, BearerSurface, McpCaller, McpPrincipal},
     authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
@@ -34,8 +39,30 @@ pub struct McpStaticSkill {
 /// Static tool schema and enforced Workspace authorization for invocation.
 /// Registered actions are `Read`, `Write`, and `AutomationWrite`.
 pub struct McpExtensionTool {
+    pub group: &'static str,
     pub definition: Tool,
     pub action: WorkspaceAction,
+    pub read_only: bool,
+}
+
+impl McpExtensionTool {
+    pub(super) const fn target(&self) -> Target {
+        Target {
+            group: self.group,
+            effect: if self.read_only {
+                Effect::Read
+            } else {
+                Effect::Write
+            },
+            action: self.action,
+            actor: Actor::Both,
+            requires_workspace: true,
+            requires_idempotency_key: false,
+            sse_progress: false,
+            pool: Pool::Local32,
+            handler: Handler::Extension,
+        }
+    }
 }
 
 /// Identity established by the Core authorizer for this transaction and Workspace.
@@ -95,10 +122,10 @@ pub enum McpExtensionOutcome {
 /// Trusted deployment extension. Visibility checks during listing use a read-only snapshot.
 /// Keep the tool's authorized transaction short; put external I/O in `AfterCommit`.
 pub trait McpExtensionProvider: Send + Sync + 'static {
-    /// Tool schemas require a `workspace_id` UUID and declare any `x-mcp-header` bindings.
+    /// Declare leaf names and argument schemas. Core supplies the admitted Workspace in the context.
     fn tools(&self) -> Vec<McpExtensionTool>;
     fn skills(&self) -> Vec<McpStaticSkill>;
-    /// Check visibility of a registered tool name or canonical SKILL.md URI in this Workspace.
+    /// Check visibility of a qualified target name or canonical SKILL.md URI in this Workspace.
     fn is_visible<'a>(
         &'a self,
         context: McpExtensionContext<'a>,
@@ -225,11 +252,7 @@ pub(super) struct Catalog {
 }
 
 impl Catalog {
-    pub(super) fn new(
-        provider: Option<Arc<dyn McpExtensionProvider>>,
-        builtins: impl IntoIterator<Item = Tool>,
-    ) -> Result<Self, String> {
-        let names: BTreeSet<_> = builtins.into_iter().map(|tool| tool.name).collect();
+    pub(super) fn new(provider: Option<Arc<dyn McpExtensionProvider>>) -> Result<Self, String> {
         let mut tools = BTreeMap::new();
         let mut bundles: Vec<_> = BUILTIN_SKILLS
             .iter()
@@ -237,32 +260,44 @@ impl Catalog {
             .collect::<Result<_, _>>()?;
         if let Some(provider) = &provider {
             for tool in provider.tools() {
-                let name = tool.definition.name.to_string();
-                if names.contains(name.as_str()) || tools.contains_key(&name) {
-                    return Err(format!("duplicate MCP tool {name}"));
+                let leaf = tool.definition.name.as_ref();
+                let name = format!("{}.{leaf}", tool.group);
+                if !name_segment(tool.group)
+                    || !name_segment(leaf)
+                    || groups::GROUPS.iter().any(|(group, _)| *group == tool.group)
+                    || groups::public_tool(tool.group).is_some()
+                    || groups::public_tool(leaf).is_some()
+                    || tools.contains_key(&name)
+                {
+                    return Err(format!("invalid or duplicate MCP extension target {name}"));
                 }
                 if !matches!(
                     tool.action,
                     WorkspaceAction::Read
                         | WorkspaceAction::Write
                         | WorkspaceAction::AutomationWrite
-                ) {
-                    return Err(format!("invalid Workspace action for MCP tool {name}"));
-                }
-                let schema = &tool.definition.input_schema;
-                if schema.get("type").and_then(serde_json::Value::as_str) != Some("object")
-                    || schema
-                        .get("properties")
-                        .and_then(|props| props.pointer("/workspace_id/type"))
-                        .and_then(serde_json::Value::as_str)
-                        != Some("string")
-                    || !schema
-                        .get("required")
-                        .and_then(serde_json::Value::as_array)
-                        .is_some_and(|items| items.iter().any(|item| item == "workspace_id"))
+                ) || (!tool.read_only && tool.action == WorkspaceAction::Read)
                 {
                     return Err(format!(
-                        "MCP tool {name} must accept a required workspace_id"
+                        "invalid Workspace action for MCP extension target {name}"
+                    ));
+                }
+                let schema = &tool.definition.input_schema;
+                if schema.get("type").and_then(Value::as_str) != Some("object")
+                    || schema
+                        .get("properties")
+                        .is_some_and(|props| props.get("workspace_id").is_some())
+                    || schema
+                        .get("required")
+                        .and_then(Value::as_array)
+                        .is_some_and(|fields| fields.iter().any(|field| field == "workspace_id"))
+                    || serde_json::to_vec(schema)
+                        .map_err(|error| error.to_string())?
+                        .len()
+                        > 128 * 1024
+                {
+                    return Err(format!(
+                        "invalid argument schema for MCP extension target {name}"
                     ));
                 }
                 tools.insert(name, tool);
@@ -289,6 +324,45 @@ impl Catalog {
     }
 }
 
+fn name_segment(value: &str) -> bool {
+    (1..=64).contains(&value.len())
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+}
+
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum Detail {
+    Groups,
+    Summary,
+    Full,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct DiscoverArgs {
+    workspace_id: Option<Uuid>,
+    group: Option<String>,
+    query: Option<String>,
+    tools: Option<Vec<String>>,
+    detail: Option<Detail>,
+    cursor: Option<String>,
+    limit: Option<i64>,
+}
+
+struct VisibleTool {
+    name: String,
+    definition: Tool,
+    target: Target,
+}
+
+impl VisibleTool {
+    fn description(&self) -> &str {
+        self.definition.description.as_deref().unwrap_or_default()
+    }
+}
+
 impl Server {
     async fn embedded_visible(
         &self,
@@ -312,39 +386,134 @@ impl Server {
         Ok(false)
     }
 
-    pub(super) async fn tools_page(
-        &self,
-        caller: &McpCaller,
-        cursor: Option<&str>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        let (tools, live) = self.visible_tools(caller).await?;
-        let binding = read::cursor_binding(caller, ("tools/list", live))?;
-        let after = self.position::<String>(&binding, cursor)?;
-        let page = self.page(
-            &binding,
-            tools
-                .into_iter()
-                .filter(|tool| {
-                    after
-                        .as_deref()
-                        .is_none_or(|after| tool.name.as_ref() > after)
-                })
-                .take(usize::try_from(read::LIMIT + 1).expect("bounded page size"))
-                .collect(),
-            read::LIMIT,
-            |tool| tool.name.clone(),
-        )?;
-        let mut result = ListToolsResult::with_all_items(page.items)
-            .with_cache_scope(CacheScope::Private)
-            .with_ttl_ms(0);
-        result.next_cursor = page.next_cursor;
-        Ok(result)
-    }
     #[expect(
         clippy::too_many_lines,
-        reason = "build and fingerprint the complete discovery catalog"
+        reason = "one scoped discovery operation with a signed page boundary"
     )]
-    async fn visible_tools(&self, caller: &McpCaller) -> Result<(Vec<Tool>, [u8; 32]), ErrorData> {
+    pub(super) async fn discover_tools(
+        &self,
+        caller: &McpCaller,
+        request: CallToolRequestParams,
+        budget: ToolResponseBudget,
+    ) -> Result<CallToolResult, ErrorData> {
+        let args: DiscoverArgs =
+            serde_json::from_value(Value::Object(request.arguments.unwrap_or_default()))
+                .map_err(|_| groups::invalid("Invalid discover_tools arguments"))?;
+        let limit = read::limit(args.limit)?;
+        if args
+            .tools
+            .as_ref()
+            .is_some_and(|tools| tools.is_empty() || tools.len() > 50)
+        {
+            return Err(groups::invalid(
+                "Specify between one and fifty target names",
+            ));
+        }
+        let (tools, live) = self.visible_tools(caller, args.workspace_id).await?;
+        let detail = args.detail.unwrap_or_else(|| {
+            if args.tools.is_some() {
+                Detail::Full
+            } else if args.group.is_some() || args.query.is_some() {
+                Detail::Summary
+            } else {
+                Detail::Groups
+            }
+        });
+        let query = args.query.as_deref().map(str::to_lowercase);
+        let filtered = tools.into_iter().filter(|tool| {
+            args.group
+                .as_deref()
+                .is_none_or(|group| tool.target.group == group)
+                && args
+                    .tools
+                    .as_ref()
+                    .is_none_or(|names| names.contains(&tool.name))
+                && query.as_ref().is_none_or(|query| {
+                    tool.name.contains(query) || tool.description().to_lowercase().contains(query)
+                })
+        });
+        if detail == Detail::Groups {
+            if args.cursor.is_some() {
+                return Err(groups::invalid(
+                    "Group discovery has no continuation cursor",
+                ));
+            }
+            let mut by_group = BTreeMap::<_, Vec<_>>::new();
+            for tool in filtered {
+                by_group
+                    .entry(tool.target.group)
+                    .or_default()
+                    .push(tool.name);
+            }
+            let entries: Vec<_> = by_group.into_iter().map(|(group, tools)| {
+                let description = groups::GROUPS.iter().find(|(name, _)| *name == group)
+                    .map_or("Tools supplied by this deployment.", |(_, text)| *text);
+                json!({"group":group,"description":description,"tool_count":tools.len(),"tools":tools})
+            }).collect();
+            return budget.fit(CallToolResult::structured(json!({"groups":entries})));
+        }
+        let binding = read::cursor_binding(
+            caller,
+            (
+                groups::DISCOVER,
+                live,
+                args.workspace_id,
+                &args.group,
+                query.as_deref(),
+                &args.tools,
+                detail,
+            ),
+        )?;
+        let after = self.position::<String>(&binding, args.cursor.as_deref())?;
+        let mut items = Vec::new();
+        let mut names = Vec::new();
+        let mut filtered = filtered
+            .filter(|tool| after.as_ref().is_none_or(|after| tool.name > *after))
+            .peekable();
+        let mut page = None;
+        for _ in 0..limit {
+            let Some(tool) = filtered.next() else {
+                break;
+            };
+            let mut item = json!({
+                "name":tool.name,"description":tool.description(),"group":tool.target.group,
+                "effect":tool.target.effect.as_str(),"requires_workspace_id":tool.target.requires_workspace,
+                "requires_idempotency_key":tool.target.requires_idempotency_key,
+            });
+            if detail == Detail::Full {
+                item["inputSchema"] = groups::argument_schema(&tool.definition);
+            }
+            items.push(item);
+            names.push(tool.name);
+            let next_cursor = if filtered.peek().is_some() {
+                Some(
+                    self.cursor
+                        .sign(&binding, names.last().expect("page entry"))
+                        .map_err(read::failure)?,
+                )
+            } else {
+                None
+            };
+            match budget.fit(CallToolResult::structured(
+                json!({"items":items,"next_cursor":next_cursor}),
+            )) {
+                Ok(result) => page = Some(result),
+                Err(error) => return page.ok_or(error),
+            }
+        }
+        Ok(page
+            .unwrap_or_else(|| CallToolResult::structured(json!({"items":[],"next_cursor":null}))))
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one snapshot evaluates all registered target audiences"
+    )]
+    async fn visible_tools(
+        &self,
+        caller: &McpCaller,
+        workspace: Option<Uuid>,
+    ) -> Result<(Vec<VisibleTool>, [u8; 32]), ErrorData> {
         let mut tx = self.auth.begin_read().await.map_err(read::failure)?;
         let snapshot = caller
             .discovery_snapshot(&self.auth, &mut tx)
@@ -361,6 +530,7 @@ impl Server {
                 action,
                 snapshot
                     .iter()
+                    .filter(|row| workspace.is_none_or(|id| row.scope.workspace_id == id))
                     .filter_map(|row| row.admitted(action).map(|principal| (row.scope, principal)))
                     .collect::<Vec<_>>(),
             )
@@ -395,30 +565,34 @@ impl Server {
         let can_notify = caller.is_agent
             && writes_allowed
             && (!scopes_for(WorkspaceAction::Write).is_empty()
-                || snapshot
-                    .iter()
-                    .any(crate::auth::VisibleWorkspace::claim_notice_eligible));
-        let mut tools = builtin_tools();
-        tools.retain(|tool| {
-            let name = tool.name.as_ref();
-            match name {
-                "list_workspaces" => true,
-                "agent_notify" => can_notify,
-                _ if connectors::recognizes(name) => !scopes_for(WorkspaceAction::Write).is_empty(),
-                _ => scopes_for(
-                    write::action(name)
-                        .or_else(|| super::context::action(name))
-                        .unwrap_or(WorkspaceAction::Read),
-                )
-                .iter()
-                .any(|(scope, _)| {
-                    !super::context::edit_requires_read(name)
-                        || scopes_for(WorkspaceAction::Read)
-                            .iter()
-                            .any(|(read_scope, _)| read_scope == scope)
-                }),
-            }
-        });
+                || snapshot.iter().any(|row| {
+                    workspace.is_none_or(|id| row.scope.workspace_id == id)
+                        && row.claim_notice_eligible()
+                }));
+        let mut tools: Vec<_> = groups::BUILTINS
+            .iter()
+            .filter(|item| {
+                let target = item.target;
+                if !target.actor.allows(caller.is_agent) {
+                    return false;
+                }
+                match item.full_name {
+                    "automation.agent_notify" => can_notify,
+                    _ if !target.requires_workspace && workspace.is_none() => true,
+                    _ => scopes_for(target.action).iter().any(|(scope, _)| {
+                        !super::context::edit_requires_read(item.name)
+                            || scopes_for(WorkspaceAction::Read)
+                                .iter()
+                                .any(|(other, _)| other == scope)
+                    }),
+                }
+            })
+            .map(|item| VisibleTool {
+                name: item.full_name.into(),
+                definition: item.definition(),
+                target: item.target,
+            })
+            .collect();
         if let Some(provider) = &self.catalog.provider {
             for (name, item) in &self.catalog.tools {
                 for (scope, principal) in scopes_for(item.action) {
@@ -429,7 +603,11 @@ impl Server {
                             .is_visible(context(*scope, principal, &mut tx), name)
                             .await?
                     {
-                        tools.push(item.definition.clone());
+                        tools.push(VisibleTool {
+                            name: name.clone(),
+                            definition: item.definition.clone(),
+                            target: item.target(),
+                        });
                         break;
                     }
                 }
@@ -461,7 +639,7 @@ impl Server {
     pub(super) async fn extension_call(
         &self,
         caller: &McpCaller,
-        request: CallToolRequestParams,
+        mut request: CallToolRequestParams,
     ) -> Result<CallToolResult, ErrorData> {
         let missing = || ErrorData::invalid_params("Unknown tool", None);
         let item = self
@@ -472,39 +650,58 @@ impl Server {
         let provider = self.catalog.provider.as_ref().ok_or_else(missing)?;
         let workspace_id = request
             .arguments
-            .as_ref()
-            .and_then(|args| args.get("workspace_id"))
-            .and_then(serde_json::Value::as_str)
-            .and_then(|value| Uuid::parse_str(value).ok())
+            .as_mut()
+            .and_then(|args| args.remove("workspace_id"))
+            .and_then(|value| serde_json::from_value(value).ok())
             .ok_or_else(|| ErrorData::invalid_params("workspace_id must be a UUID", None))?;
         let scope = WorkspaceScope {
             organization_id: caller.organization_id,
             workspace_id,
         };
-        let mut tx = if item.action == WorkspaceAction::Read {
+        let mut tx = if item.read_only {
             self.auth.begin_read().await
         } else {
             self.auth.begin().await
         }
         .map_err(read::failure)?;
-        let principal = if caller.is_agent {
-            self.auth
-                .authorize_agent(&mut tx, caller.token.expose(), scope, item.action)
+        let (_, principal) = if item.read_only {
+            let principal = caller
+                .workspace_in_snapshot(&self.auth, &mut tx, workspace_id, item.action)
                 .await
-                .map(McpPrincipal::Agent)
+                .map_err(write::failure)?;
+            if item.action != WorkspaceAction::Read {
+                self.auth
+                    .authority()
+                    .check_write_access(&mut tx, scope.organization_id)
+                    .await
+                    .map_err(|error| write::failure(AuthError::from(error)))?;
+            }
+            principal
         } else {
-            self.auth
-                .authorize_bearer(
-                    &mut tx,
-                    caller.token.expose(),
-                    BearerSurface::Mcp,
-                    scope,
-                    item.action,
-                )
-                .await
-                .map(McpPrincipal::Human)
-        }
-        .map_err(write::failure)?;
+            let principal = if caller.is_agent {
+                self.auth
+                    .authorize_agent(&mut tx, caller.token.expose(), scope, item.action)
+                    .await
+                    .map(McpPrincipal::Agent)
+            } else {
+                self.auth
+                    .authorize_bearer(
+                        &mut tx,
+                        caller.token.expose(),
+                        BearerSurface::Mcp,
+                        scope,
+                        item.action,
+                    )
+                    .await
+                    .map(McpPrincipal::Human)
+            }
+            .map_err(write::failure)?;
+            (scope, principal)
+        };
+        caller
+            .read_workspace(&self.auth, &mut tx, workspace_id)
+            .await
+            .map_err(read::failure)?;
         if !provider
             .is_visible(context(scope, &principal, &mut tx), &request.name)
             .await?
@@ -874,7 +1071,7 @@ mod tests {
         let expected = [
             (
                 "skill://coordinate-card/SKILL.md",
-                "sha256:77d5b7f3e3310f823239ab9d9aeeb7b1af339ef17224510537fe419c2e7521f3",
+                "sha256:79e6e3a4fa5ae887dcf72fd411f2877ca7a1dbb916d922543a7790449a392c8a",
             ),
             (
                 "skill://coordinate-card/references/workflow.md",
@@ -882,10 +1079,10 @@ mod tests {
             ),
             (
                 "skill://discuss-and-share/SKILL.md",
-                "sha256:fe1a19d98ae589a60407fb35324f4d956da2832a26fdd4e393d8ecb3945798f1",
+                "sha256:f8938befb5e8a106fec7bfd94f8da609310c44ee1cea14c86ba94cfa1be28a59",
             ),
         ];
-        let catalog = Catalog::new(None, []).unwrap();
+        let catalog = Catalog::new(None).unwrap();
         let actual = catalog
             .skills
             .values()

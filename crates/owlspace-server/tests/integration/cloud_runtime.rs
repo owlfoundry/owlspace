@@ -872,6 +872,10 @@ async fn seed_cloud_context(f: &Fixture) {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the coalescing, fitting, and continuation assertions together"
+)]
 async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -927,6 +931,9 @@ async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation
             ]
         );
         let context = &payload["input"]["context"];
+        assert_eq!(context["self"]["agent_id"], json!(agent));
+        assert!(context["self"]["owner_account_id"].is_string());
+        assert!(context["self"]["machine_id"].is_string());
         assert!(
             context["instructions"]
                 .as_str()
@@ -960,12 +967,19 @@ async fn cloud_runtime_paginates_coalesced_dm_and_exposes_a_bounded_continuation
             let last_seq = &messages.last().unwrap()["seq"];
             assert_eq!(&payload["input"]["omitted_after_seq"], last_seq);
             let continuation = &payload["mcp_continuation"];
-            assert_eq!(continuation["tool"], "get_channel_messages");
+            assert_eq!(continuation["tool"], "call_read_tool");
             assert_eq!(
-                continuation["arguments"]["channel_id"],
+                continuation["arguments"]["tool"],
+                "channels.get_channel_messages"
+            );
+            assert_eq!(
+                continuation["arguments"]["arguments"]["channel_id"],
                 payload["channel_id"]
             );
-            assert_eq!(&continuation["arguments"]["after_seq"], last_seq);
+            assert_eq!(
+                &continuation["arguments"]["arguments"]["after_seq"],
+                last_seq
+            );
             assert_eq!(continuation["through_seq"], payload["input"]["to_seq"]);
             assert!(last_seq.as_i64().unwrap() < continuation["through_seq"].as_i64().unwrap());
             assert!(serde_json::to_vec(&payload).unwrap().len() <= 240 * 1024);
@@ -977,13 +991,13 @@ async fn cloud_context_tool(
     f: &Fixture,
     token: &str,
     delivery: Uuid,
-    name: &str,
+    target: (&str, &str),
     mut args: Value,
 ) -> Value {
     args["workspace_id"] = json!(f.scope.workspace_id);
     args["scope"] = json!("workspace");
     args["delivery_id"] = json!(delivery);
-    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":name,"arguments":args}});
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":crate::common::mcp::call_params(target, args)});
     let response = f
         .app
         .clone()
@@ -1119,7 +1133,6 @@ async fn cloud_runtime_observes_only_fitted_channel_context() {
     to_state(&f, delivery, "running").await;
     let payload = fake.remote.lock().unwrap().turns[0].2.clone();
     assert_eq!(payload["input"]["messages"].as_array().unwrap().len(), 10);
-    assert!(payload["input"].get("context").is_none());
     assert!((234 * 1024..=240 * 1024).contains(&serde_json::to_vec(&payload).unwrap().len()));
     let observations: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM delivery_context_observations WHERE delivery_id=$1",
@@ -1154,7 +1167,7 @@ async fn cloud_runtime_observes_only_fitted_channel_context() {
         &f,
         &token,
         delivery,
-        "instruction_update",
+        ("call_write_tool", "context.instruction_update"),
         json!({"id":item["id"],"title":"Agent title"}),
     )
     .await;
@@ -1163,7 +1176,7 @@ async fn cloud_runtime_observes_only_fitted_channel_context() {
         &f,
         &token,
         delivery,
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"path":path,"content":"Agent append"}),
     )
     .await;
@@ -1900,7 +1913,7 @@ async fn cloud_runtime_natural_mcp_completion_wins_over_provider_stop_settlement
         "from":location(f.location(card.board_id, Category::Active).await),
         "to":location(f.location(card.board_id, Category::Review).await),
     });
-    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"move_card","arguments":args}});
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":crate::common::mcp::call_params(("call_write_tool", "kanban.move_card"), args)});
     let response = f
         .app
         .clone()

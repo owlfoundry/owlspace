@@ -296,7 +296,7 @@ impl<'a> Kanban<'a> {
         let reader = self.discussion_reader(&mut tx, scope, caller).await?;
         let card = find_card(&mut tx, scope, reference).await?;
         let linked_discussions =
-            crate::channels::links::discussions(&mut tx, scope, card.id, reader, false).await?;
+            crate::channels::links::discussions(&mut tx, scope, card.id, reader).await?;
         let source_channel_message = linked_discussions
             .iter()
             .find(|d| d.created_from_message)

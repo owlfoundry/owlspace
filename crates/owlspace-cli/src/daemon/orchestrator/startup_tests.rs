@@ -109,6 +109,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                 project_mappings: vec![],
                 agents: vec![MachineBindingAgent {
                     agent_id: agent,
+                    name: "Test Agent".into(),
                     desired_runtime_config: None,
                 }],
             }],

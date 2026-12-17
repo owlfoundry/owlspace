@@ -3,14 +3,16 @@
 mod administration;
 pub(crate) mod channels;
 mod delegated;
+pub(crate) mod directory;
 pub(crate) mod dispatch;
 mod extract;
-mod feed;
+pub(crate) mod feed;
 #[cfg(test)]
 pub(crate) use feed::put_push_subscription;
 pub(crate) mod files;
 mod fleet;
 mod http;
+pub(crate) mod identity;
 pub(crate) mod kanban;
 mod local;
 pub(crate) use local::is_password_reset_token;
@@ -478,6 +480,26 @@ fn parse_origin(value: &str, field: &'static str) -> Result<Url> {
         return Err(ConfigError::InvalidEnv(field).into());
     }
     Ok(url)
+}
+
+impl AuthService {
+    /// Bind the shared collaboration adapters for invocation by the in-process MCP registry.
+    pub(crate) fn collaboration_routes(
+        &self,
+        files: Option<&crate::files::SpaceFiles>,
+        signer: &files::DownloadSigner,
+        feed: feed::Feed,
+    ) -> axum::Router {
+        use files::Surface;
+        axum::Router::new()
+            .merge(Self::machine_project_routes())
+            .merge(feed::machine_routes())
+            .merge(directory::routes())
+            .merge(channels::routes(Surface::Machine, files))
+            .merge(kanban::routes(Surface::Machine, files, signer))
+            .layer(axum::Extension(feed))
+            .with_state(self.clone())
+    }
 }
 
 #[cfg(test)]

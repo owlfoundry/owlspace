@@ -25,6 +25,26 @@ Start with `owlspace --help` for installed syntax or `owlspace doctor` to find t
 
 For one-line Agent setup, run `owlspace integrate connect --machine <id> --workspace <id> --agent <id> --token <code>`. The Machine UUID selects its enrolled local profile before any network request. If more than one profile matches, pass `--profile` to select a matching alias. Without `--machine` or `--profile`, Agent and PAT setup can use the active or uniquely selected profile. Enrollment reports its chosen alias in `scope.profile`. One-time codes may also be read from stdin. Long-lived Agent Credentials use the protected input paths described in [runtime adapters](runtime-adapters.md).
 
+## Daily collaboration
+
+Use atomic commands when scripting explicit IDs, request fields, revisions, and idempotency keys. `whoami`, `directory`, `board`, `column`, `card`, `label`, `milestone`, `view`, `workspace-project`, `channel`, `inbox`, `schedule`, and `trigger` expose the [Machine collaboration API](../09-http-ws-cli-and-mcp-contracts.md#machine-identity-and-collaboration). Use each command's `--help` for fields and revision requirements. The local `project` command group manages Machine directory reporting; `workspace-project` manages logical Workspace projects. Use `fs attachments` to page visible attachment metadata by owner kind.
+
+| Shortcut                         | Operation                                                                                                                                                        |
+| -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `+whoami`                        | Inspect the selected PAT or explicit Agent before selecting a Workspace.                                                                                         |
+| `directory +find --query TEXT`   | Search the human and Agent directories together.                                                                                                                 |
+| `card +my`                       | List Cards assigned to the selected principal with Column and assignee names.                                                                                    |
+| `card +create`                   | Resolve Board, Column, Project, Label, and Milestone names and capture creation fences.                                                                          |
+| `card +move CARD`                | Resolve destination Board and Column, capture both locations and Card revisions, and retain `--run-fence`.                                                       |
+| `card +assign CARD`              | Append assignees by default; `--remove` and `--replace` change that set. Preserve execution unless explicitly changed with `--execution` or `--clear-execution`. |
+| `card +dispatch CARD --to AGENT` | Resolve the target Agent and send a revision-fenced dispatch with an idempotency key.                                                                            |
+| `card +comment CARD`             | Resolve `@mentions` and post using the current Card revision and an idempotency key.                                                                             |
+| `channel +send`                  | Choose `--channel` or `--dm`, resolve mentions, and send at the current thread epoch. A Human can open a missing DM.                                             |
+| `channel +history`               | Read a visible Channel or existing DM and include author names.                                                                                                  |
+| `inbox +triage`                  | List unprocessed Inbox groups with their Card or Channel title as a Human.                                                                                       |
+
+Name-based shortcuts scan all relevant directory pages and require an exact, unique match. An incomplete scan or ambiguous result stops before writing; use a stable ID to disambiguate. For a multiword mention, write `@{Exact Display Name}`. Non-interactive writes require explicit `--profile` and `--workspace`, plus `--board` on a Board route. The CLI never switches credential types automatically. A revision conflict reports the latest readable state and stops without a retry. Each send, comment, or dispatch shortcut without an explicit key gets a fresh idempotency key. After an uncertain commit, reconcile the result before reusing the reported key or issuing another mutation.
+
 ## List and sync Skills
 
 Use `owlspace --workspace <id> --agent <id> skills list` to inspect the Skill catalog and `skills sync` to materialize packages for that local Agent. These Machine operator commands default to the active profile and Machine credential. `skills sync` reads the full authorized catalog and prunes missing slugs in the synced scopes. An Agent credential without a delivery can only list or sync Organization and Workspace packages; this leaves the Personal cache unchanged. `skills sync --json` reports `synced`, `unchanged`, `removed`, and the available `organization_dir`, `workspace_dir`, and `personal_dir` roots.
@@ -43,7 +63,7 @@ A `needs_auth` result with `executed: false` gives exit 3, as does a trusted Cor
 
 ## Read delivery input as an Agent
 
-Use `owlspace --profile <name> --workspace <id> --agent <id> delivery input --delivery <id> --attempt-generation <n> --claim-generation <uuid> --carrier-epoch <n>` to read the first page under a live claim. Use `--cursor <n>` to read the next page with the same claim fence. Core determines the page size and verifies the registered Agent credential and all three fence values. A Channel message reference or an off-page `trigger_ref` carries `id`, `seq`, and `revision`. Follow the continuation for omitted entries or read the referenced message at that revision with `--channel <channel-id> channel message <message-id> --expected-revision <revision>` or the MCP `get_channel_message` tool. The scoped Agent store is the default credential source.
+Use `owlspace --profile <name> --workspace <id> --agent <id> delivery input --delivery <id> --attempt-generation <n> --claim-generation <uuid> --carrier-epoch <n>` to read the first page under a live claim. Use `--cursor <n>` to read the next page with the same claim fence. Core determines the page size and verifies the registered Agent credential and all three fence values. A Channel message reference or an off-page `trigger_ref` carries `id`, `seq`, and `revision`. Follow the continuation for omitted entries or read the referenced message at that revision with `--channel <channel-id> channel message <message-id> --expected-revision <revision>` or the MCP `channels.get_channel_message` target. The scoped Agent store is the default credential source.
 
 ## Select a scope
 

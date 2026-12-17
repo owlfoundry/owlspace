@@ -282,7 +282,7 @@ impl TurnInput {
         let tool = self.tool.join(" ");
         let mut hint = format!(
             "Use Skills from the supplied local roots, with packages under `.claude/skills/`. \
-             For remote access use MCP `list_skills` and `read_skill` with delivery ID {delivery}, \
+             For remote access use MCP `call_read_tool` with `skills.list_skills` and `skills.read_skill` and delivery ID {delivery}, \
              or run `{tool} --non-interactive --json skills list --delivery {delivery}` then \
              `{tool} --non-interactive --json skills read --delivery {delivery} --skill <skill-id>`."
         );

@@ -97,14 +97,18 @@ impl Kanban<'_> {
         card: Uuid,
         value: Follow,
     ) -> Result<()> {
+        let mut tx = self.auth.begin().await?;
         let account = match caller {
             Caller::Human(human) => human.account_id,
             Caller::Session(session) => session.account_id(),
-            Caller::Delegated(..) | Caller::Agent(_) => {
-                return Err(crate::auth::AuthError::Unauthorized.into());
+            Caller::Delegated(bearer, surface) => {
+                self.auth
+                    .delegated_identity(&mut tx, bearer, surface, scope, WorkspaceAction::Read)
+                    .await?
+                    .account_id
             }
+            Caller::Agent(_) => return Err(crate::auth::AuthError::Unauthorized.into()),
         };
-        let mut tx = self.auth.begin().await?;
         lock_accounts(&mut tx, &[account]).await?;
         lock_workspace(&mut tx, scope).await?;
         let actor = self
