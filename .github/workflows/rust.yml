@@ -6,6 +6,12 @@ on:
       run-rust:
         type: boolean
         default: true
+      run-package:
+        type: boolean
+        required: true
+      native-platforms:
+        type: boolean
+        required: true
       smoke-image:
         type: boolean
         default: false
@@ -69,7 +75,7 @@ jobs:
 
   package:
     name: Check release crate packaging
-    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
+    if: github.event_name == 'workflow_dispatch' || inputs.run-package
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -282,7 +288,7 @@ jobs:
 
   cli-platforms:
     name: Native CLI tests (${{ matrix.os }})
-    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
+    if: github.event_name == 'workflow_dispatch' || inputs.native-platforms
     runs-on: ${{ matrix.os }}
     timeout-minutes: 20
     strategy:
@@ -334,15 +340,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - name: Verify expected check results
         env:
-          RESULTS: ${{ toJSON(needs) }}
+          CI_NEEDS: ${{ toJSON(needs) }}
           RUN_RUST: ${{ github.event_name == 'workflow_dispatch' || inputs.run-rust }}
+          RUN_PACKAGE: ${{ github.event_name == 'workflow_dispatch' || inputs.run-package }}
+          NATIVE_PLATFORMS: ${{ github.event_name == 'workflow_dispatch' || inputs.native-platforms }}
           SMOKE_IMAGE: ${{ github.event_name == 'pull_request' && inputs.smoke-image }}
-        run: |
-          jq -r 'to_entries[] | "\(.key): \(.value.result)"' <<< "$RESULTS"
-          jq -e --argjson rust "$RUN_RUST" --argjson image "$SMOKE_IMAGE" '
-            all(to_entries[];
-              (if .key == "build-linux" then true elif .key == "image" then $image else $rust end) as $required
-              | .value.result == (if $required then "success" else "skipped" end))
-          ' <<< "$RESULTS"
+        run: python3 scripts/ci-gate.py verify-rust

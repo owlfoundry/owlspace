@@ -164,7 +164,9 @@ GitHub Releases is the release authority; publish OSS independently of Cloud and
 
 A manual Release workflow run accepts a version and requires `dry_run=true`. It validates the development sentinels and migration baseline, generates release notes offline, runs the six native installer smokes and both Linux server builds with four OpenAPI exports, verifies the final checksums, and smoke-tests a local amd64 image against PostgreSQL 17. The assembled files are available for one day as the `release-assets` Actions artifact. Real publication and attestations run only on release-branch or tag pushes.
 
-Pull request CI runs the full Linux PostgreSQL 17 suite and a lightweight native macOS and Windows matrix for `owlspace-types`, `owlspace-client`, and `owlspace-cli`. Cover traversal, symlinks and Windows reparse points, user-only Unix domain socket versus named pipe IPC, SHA-256 verified binary swap and forward-compatible local state migration, per-user service definition generation, and zero-residue Skill install, sync, and uninstall.
+Pull requests that select the full Rust workflow run the full Linux PostgreSQL 17 suite. Pull request CI runs the native macOS and Windows CLI matrix when its direct inputs change: `owlspace-types`, `owlspace-client`, `owlspace-cli`, the workspace manifests or toolchain, or the workflow and its routing. Rust CI on `main` and manual runs keep the complete matrix.
+
+Native CLI tests cover traversal, symlinks and Windows reparse points, user-only Unix domain socket versus named pipe IPC, SHA-256 verified binary swap and forward-compatible local state migration, per-user service definition generation, and zero-residue Skill install, sync, and uninstall.
 
 ## Extension seams
 

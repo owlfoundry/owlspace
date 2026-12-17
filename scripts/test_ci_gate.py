@@ -3,6 +3,8 @@
 
 from contextlib import redirect_stdout
 from io import StringIO
+import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
@@ -15,34 +17,61 @@ SCRIPT = Path(__file__).resolve().with_name("ci-gate.py")
 ci = runpy.run_path(str(SCRIPT))
 
 
-def test_path_dispatch():
-    select = ci["select_checks"]
-    assert select({"docs/guide.md"}, "pull_request") == dict(rust=False, web=False, site=False, image="none")
-    assert select({"site/scripts/sweep-previews.sh"}, "push") == dict(rust=False, web=False, site=True, image="none")
-    assert select({"deploy/cloudflare/worker/src/index.ts"}, "pull_request") == dict(rust=True, web=False, site=False, image="none")
-    assert select({"crates/owlspace-types/src/lib.rs"}, "pull_request") == dict(rust=True, web=True, site=False, image="prebuilt")
-    assert select({"scripts/release/check-server-package.sh"}, "push")["rust"] is True
-    assert select({"scripts/ci-server-test-times.tsv"}, "pull_request") == dict(rust=True, web=False, site=False, image="none")
-    assert select({".github/workflows/ci.yml"}, "pull_request") == dict(rust=True, web=True, site=True, image="prebuilt")
-    assert select(set(), "workflow_dispatch", run_all=True) == dict(rust=True, web=True, site=True, image="none")
+def dispatch(*jobs, image="none"):
+    return {job: job in jobs for job in ("rust", "web", "site", "package", "native_platforms")} | {"image": image}
 
 
-def test_image_source_and_packaging_inputs():
-    select = ci["select_checks"]
-    for path in (
-        "crates/owlspace-server/src/lib.rs", "crates/owlspace-server/migrations/20261207113000_core.sql",
-        "crates/owlspace-server/skills/discuss-and-share/SKILL.md", "crates/owlspace-server/web/src/main.ts",
-        "crates/owlspace-client/src/lib.rs", "deploy/self-host/compose.yaml",
+def test_pr_path_dispatch():
+    for paths, expected in (
+        (("docs/guide.md", "deploy/self-host/README.md"), dispatch()),
+        (("deploy/cloudflare/worker/src/index.ts", "scripts/ci-server-test-times.tsv",
+          "crates/owlspace-server/tests/integration.rs"), dispatch("rust")),
+        (("crates/owlspace-server/web/eslint.config.js",), dispatch("rust", "web", image="prebuilt")),
+        (("crates/owlspace-server/web/tests/dist.audit.mjs", "crates/owlspace-server/web/README.md"),
+         dispatch("rust", "web")),
+        (("crates/owlspace-cli/src/main.rs", "crates/owlspace-client/src/lib.rs", "crates/owlspace-cli/skills/owlspace/SKILL.md",
+          "crates/owlspace-cli/tests/native_adapters.rs", "crates/owlspace-client/tests/client.rs"),
+         dispatch("rust", "package", "native_platforms")),
+        (("crates/owlspace-types/tests/contracts.rs", "crates/owlspace-types/src/lib.rs"),
+         dispatch("rust", "web", "package", "native_platforms", image="prebuilt")),
+        (("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/owlspace-client/Cargo.toml"),
+         dispatch("rust", "package", "native_platforms", image="prebuilt")),
+        ((".cargo/config.toml",), dispatch("rust", "package", "native_platforms", image="prebuilt")),
+        (("crates/owlspace-server/src/lib.rs", "crates/owlspace-server/build.rs",
+          "crates/owlspace-server/migrations/20261207113000_core.sql",
+          "crates/owlspace-server/skills/discuss-and-share/SKILL.md"), dispatch("rust", "package", image="prebuilt")),
+        (("crates/owlspace-server/web/src/main.ts", "crates/owlspace-server/web/package.json",
+          "crates/owlspace-server/web/pnpm-lock.yaml", "crates/owlspace-server/web/scripts/hash-dist.mjs"),
+         dispatch("rust", "web", "package", image="prebuilt")),
+        (("README.md", "LICENSE-BSD-3-Clause", ".gitignore", "scripts/release/check-server-package.sh",
+          ".github/workflows/release.yml"), dispatch("rust", "package")),
+        (("Makefile",), dispatch("rust", "web", "package")),
+        (("LICENSE",), dispatch("rust", "package", image="prebuilt")),
+        (("deploy/self-host/compose.yaml", ".github/workflows/image-smoke.yml"), dispatch(image="prebuilt")),
+        ((".github/workflows/rust.yml",), dispatch("rust", "package", "native_platforms")),
+        ((".github/workflows/ci.yml", "scripts/ci-gate.py"),
+         dispatch("rust", "web", "site", "package", "native_platforms", image="prebuilt")),
     ):
-        assert select({path}, "pull_request")["image"] == "prebuilt", path
-        assert select({path}, "push")["image"] == "none", path
+        for path in paths:
+            assert ci["select_checks"]({path}, "pull_request") == expected, path
+
     for path in ("Dockerfile", ".dockerignore", "scripts/docker/smoke-server-image.sh"):
-        assert select({path, "crates/owlspace-server/src/lib.rs"}, "pull_request")["image"] == "source", path
-    for path in (
-        "crates/owlspace-server/tests/integration.rs", "crates/owlspace-client/tests/client.rs",
-        "crates/owlspace-server/web/tests/dist.audit.mjs", "crates/owlspace-server/web/README.md", "deploy/self-host/README.md",
+        assert ci["select_checks"]({path, "crates/owlspace-server/src/lib.rs"}, "pull_request") == dispatch(
+            "rust", "package", image="source"
+        ), path
+
+
+def test_non_pr_path_dispatch():
+    for event, paths, expected in (
+        ("push", {"docs/guide.md", ".gitignore"}, dispatch()),
+        ("push", {"site/scripts/sweep-previews.sh"}, dispatch("site")),
+        ("push", {"deploy/self-host/compose.yaml", "Dockerfile"}, dispatch()),
+        ("push", {"deploy/cloudflare/worker/src/index.ts"}, dispatch("rust", "package", "native_platforms")),
+        ("push", {"scripts/ci-server-test-times.tsv"}, dispatch("rust", "package", "native_platforms")),
+        ("push", {"crates/owlspace-server/src/lib.rs"}, dispatch("rust", "package", "native_platforms")),
+        ("workflow_dispatch", set(), dispatch("rust", "web", "site", "package", "native_platforms")),
     ):
-        assert select({path}, "pull_request")["image"] == "none", path
+        assert ci["select_checks"](paths, event) == expected, (event, paths)
 
 
 def test_git_diff_keeps_both_sides_of_cross_component_renames():
@@ -58,12 +87,14 @@ def test_git_diff_keeps_both_sides_of_cross_component_renames():
         git("add", ".")
         git("-c", "user.name=CI fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base")
         base = git("rev-parse", "HEAD")
-        (root / "crates").mkdir()
-        git("mv", "site/foo\nbar", "crates/foo\nbar")
+        (root / "crates/owlspace-cli/src").mkdir(parents=True)
+        git("mv", "site/foo\nbar", "crates/owlspace-cli/src/foo\nbar")
         git("-c", "user.name=CI fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "move")
         git_output = subprocess.check_output
         with patch.object(subprocess, "check_output", side_effect=lambda args: git_output(args, cwd=root)):
-            assert ci["changed_paths"](base) == {"site/foo\nbar", "crates/foo\nbar"}
+            paths = ci["changed_paths"](base)
+        assert paths == {"site/foo\nbar", "crates/owlspace-cli/src/foo\nbar"}
+        assert ci["select_checks"](paths, "pull_request") == dispatch("rust", "site", "package", "native_platforms")
 
 
 def test_missing_base_recovers_only_for_push():
@@ -89,12 +120,17 @@ def test_missing_base_recovers_only_for_push():
         assert fetched.returncode == 0 and fetched.stdout.strip() == base, fetched
         unchanged = run("paths", "push", base)
         assert unchanged.returncode == 0, unchanged
-        assert unchanged.stdout.splitlines() == ["rust=false", "web=false", "site=false", "image=none"]
+        assert read_dispatch(unchanged) == dispatch()
 
         missing = "f" * 40
         fallback = run("paths", "push", missing)
         assert fallback.returncode == 0 and "unavailable at origin" in fallback.stderr, fallback
-        assert fallback.stdout.splitlines() == ["rust=true", "web=true", "site=true", "image=none"]
+        assert read_dispatch(fallback) == dispatch("rust", "web", "site", "package", "native_platforms")
+        zero_base = run("paths", "push", "0" * 40)
+        manual = run("paths", "workflow_dispatch", "")
+        for all_checks in (zero_base, manual):
+            assert all_checks.returncode == 0, all_checks
+            assert read_dispatch(all_checks) == read_dispatch(fallback)
         no_base = run("base", "push", missing)
         assert no_base.returncode == 0 and not no_base.stdout.strip(), no_base
 
@@ -104,35 +140,93 @@ def test_missing_base_recovers_only_for_push():
         assert failed.returncode != 0 and "could not fetch base commit" in failed.stderr, failed
 
 
-def test_gate_requires_success_only_for_expected_checks():
-    verify = ci["verify_checks"]
-    needs = {job: {"result": "success"} for job in ("hygiene", "workflows", "changes", "rust")}
-    needs.update({job: {"result": "skipped"} for job in ("site", "web", "image")})
-    needs["changes"]["outputs"] = dict(rust="false", site="false", web="false", image="prebuilt")
+def read_dispatch(process):
+    outputs = dict(line.split("=", 1) for line in process.stdout.splitlines())
+    return {key: {"true": True, "false": False}.get(value, value) for key, value in outputs.items()}
+
+
+def needs_results(jobs, passing):
+    return {job: {"result": "success" if job in passing else "skipped"} for job in jobs}
+
+
+def assert_wrong_results_rejected(verify, needs):
     with redirect_stdout(StringIO()):
-        assert verify(needs) == 0  # Deploy-only PR: Rust supplies the prebuilt server.
-        for job in ("hygiene", "workflows", "changes", "rust"):
-            for outcome in ("failure", "cancelled", "skipped"):
-                needs[job]["result"] = outcome
-                assert verify(needs) == 1, (job, outcome)
-            needs[job]["result"] = "success"
-        needs["changes"]["outputs"]["image"] = "source"
-        needs["rust"]["result"] = "skipped"
-        assert verify(needs) == 1  # Missing source smoke check.
-        needs["image"]["result"] = "success"
-        assert verify(needs) == 0
-        needs["changes"]["outputs"]["image"] = "none"
-        assert verify(needs) == 1  # Unrelated job ran instead of being skipped.
-        needs["image"]["result"] = "skipped"
-        assert verify(needs) == 0  # Docs-only PR: only repository checks are needed.
-        del needs["changes"]["outputs"]["web"]
-        assert verify(needs) == 1
+        assert verify(needs) == 0, needs
+        for job, data in needs.items():
+            wrong = "skipped" if data["result"] == "success" else "success"
+            for outcome in ("failure", "cancelled", wrong):
+                assert verify(needs | {job: data | {"result": outcome}}) == 1, (job, outcome)
+            if job != "changes":  # Changes also owns the dispatch outputs.
+                assert verify(needs | {job: {}}) == 1, (job, "missing result")
+        assert verify({job: data for job, data in needs.items() if job != "image"}) == 1
+        assert verify(needs | {"unexpected-job": {"result": "failure"}}) == 1
+
+
+def run_verifier(command, needs, **decisions):
+    return subprocess.run([sys.executable, SCRIPT, command], capture_output=True, text=True,
+                          env={**os.environ, "CI_NEEDS": json.dumps(needs), **decisions})
+
+
+def test_outer_verifier():
+    for outputs, passing in (
+        (dispatch(), ()),
+        (dispatch(image="prebuilt"), ("rust",)),
+        (dispatch(image="source"), ("image",)),
+        (dispatch("rust", "web", "site", "package", "native_platforms", image="prebuilt"), ("rust", "web", "site")),
+    ):
+        needs = needs_results(("changes", "hygiene", "workflows", "rust", "web", "site", "image"),
+                              ("changes", "hygiene", "workflows", *passing))
+        needs["changes"]["outputs"] = {job: str(value).lower() for job, value in outputs.items()}
+        assert_wrong_results_rejected(ci["verify_checks"], needs)
+
+    # The raw dispatch outputs must be validated even when GitHub has treated
+    # a missing or malformed value as false in a job condition or input.
+    needs = needs_results(("changes", "hygiene", "workflows", "rust", "web", "site", "image"),
+                          ("changes", "hygiene", "workflows"))
+    outputs = {job: str(value).lower() for job, value in dispatch().items()}
+    needs["changes"]["outputs"] = outputs
+    for job in outputs:
+        for invalid in (None, "", "invalid", False):
+            needs["changes"]["outputs"] = outputs | {job: invalid} if invalid is not None else {
+                key: value for key, value in outputs.items() if key != job
+            }
+            result = run_verifier("verify", needs)
+            assert result.returncode == 1 and f"CI Gate: {job}:" in result.stderr, (job, invalid, result)
+    for job in ("package", "native_platforms"):
+        needs["changes"]["outputs"] = outputs | {job: "true"}
+        result = run_verifier("verify", needs)
+        assert result.returncode == 1 and "require the full Rust workflow" in result.stderr, result
+
+
+def test_inner_verifier():
+    rust_jobs = ("checks", "rust", "cli-linux", "worker", "deny")
+    for flags, passing in (
+        (("false", "false", "false", "true"), ("image",)),  # Prebuilt-only: keep build-linux.
+        (("true", "false", "false", "false"), rust_jobs),  # Worker or Linux test inputs only.
+        (("true", "true", "false", "true"), (*rust_jobs, "package", "image")),  # Server build input.
+        (("true", "true", "true", "false"), (*rust_jobs, "package", "cli-platforms")),  # Full Rust CI.
+    ):
+        decisions = dict(zip(("RUN_RUST", "RUN_PACKAGE", "NATIVE_PLATFORMS", "SMOKE_IMAGE"), flags, strict=True))
+        needs = needs_results((*rust_jobs, "package", "build-linux", "cli-platforms", "image"), ("build-linux", *passing))
+        assert_wrong_results_rejected(lambda results: ci["verify_rust_checks"](results, decisions), needs)
+    assert run_verifier("verify-rust", needs, **decisions).returncode == 0
+
+    with patch.dict(os.environ):
+        for job in decisions:
+            os.environ.pop(job, None)
+            args = {key: value for key, value in decisions.items() if key != job}
+            for invalid in (None, "", "0"):
+                if invalid is not None:
+                    args[job] = invalid
+                result = run_verifier("verify-rust", needs, **args)
+                assert result.returncode == 1 and f"CI Gate: {job}:" in result.stderr, (job, invalid, result)
 
 
 if __name__ == "__main__":
-    test_path_dispatch()
-    test_image_source_and_packaging_inputs()
+    test_pr_path_dispatch()
+    test_non_pr_path_dispatch()
     test_git_diff_keeps_both_sides_of_cross_component_renames()
     test_missing_base_recovers_only_for_push()
-    test_gate_requires_success_only_for_expected_checks()
+    test_outer_verifier()
+    test_inner_verifier()
     print("CI dispatch and required check outcomes passed")
