@@ -35,6 +35,8 @@
   --site-surface-soft: #f1f2f6;
   --site-secondary: #f2f2f5;
   --site-closing: #0e1013;
+  --site-highlight: rgb(255 255 255 / 0.72);
+  --site-grid-dot: rgb(24 24 28 / 0.075);
   --site-shadow:
     0 20px 50px rgb(24 24 28 / 0.09), 0 2px 8px rgb(24 24 28 / 0.04);
   --owl-canvas: #f9f9fb;
@@ -73,6 +75,8 @@
   --site-surface-soft: #15161b;
   --site-secondary: #222227;
   --site-closing: #111418;
+  --site-highlight: rgb(255 255 255 / 0.05);
+  --site-grid-dot: rgb(255 255 255 / 0.07);
   --site-shadow: 0 20px 50px rgb(0 0 0 / 0.3);
   --owl-canvas: #0e0e11;
   --owl-surface: #16161a;

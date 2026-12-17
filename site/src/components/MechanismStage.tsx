@@ -95,6 +95,7 @@ export function MechanismStage({ demo, copy }: MechanismProps) {
   return (
     <div
       className="mechanism-theater dark-stage"
+      data-mechanism-step={step}
       ref={root}
       onPointerEnter={(event) => {
         if (event.pointerType === "mouse") setHovered(true);
@@ -259,6 +260,10 @@ function MechanismScene({
               <bdi dir="ltr" className="ui-id">
                 Claude Code · macbook-pro
               </bdi>
+              <div className="mechanism-stream" aria-hidden="true">
+                <span />
+                <span />
+              </div>
             </div>
             <div className="mechanism-node mechanism-steered">
               <DemoIcon name="chat" />
@@ -273,11 +278,20 @@ function MechanismScene({
           <div className="mechanism-pane">
             {boardTitle}
             <div className="mechanism-node">
-              <bdi dir="ltr" className="ui-id">
-                {demoCards.onboarding.id}
-              </bdi>
-              <p>{demo.cards.onboarding.title}</p>
+              <span className="swatch-pill" data-swatch="teal">
+                <StatusIcon kind="active" />
+                {demo.columns.active}
+              </span>
+              <p>
+                <bdi dir="ltr" className="ui-id">
+                  {demoCards.onboarding.id}
+                </bdi>{" "}
+                {demo.cards.onboarding.title}
+              </p>
               <DemoAgent demo={demo} agent="builder" state="running" />
+              <bdi dir="ltr" className="ui-id">
+                {demoCards.onboarding.file}
+              </bdi>
             </div>
           </div>
           {signal}
@@ -376,9 +390,16 @@ function MechanismScene({
             <div className="mechanism-node mechanism-device">
               <DemoAgent demo={demo} agent="space" state="running" />
               <p>{copy.scheduled}</p>
-              <bdi dir="ltr" className="ui-id">
-                09:00
-              </bdi>
+              <div className="mechanism-schedule-meta">
+                <bdi dir="ltr" className="ui-id">
+                  09:00
+                </bdi>
+                <span className="mechanism-cron" aria-hidden="true">
+                  <span />
+                  <span />
+                  <span />
+                </span>
+              </div>
             </div>
           </div>
           {signal}

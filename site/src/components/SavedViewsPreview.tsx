@@ -11,30 +11,102 @@ export type SavedViewsProps = {
   copy: SiteCopy["story"]["views"];
 };
 
+const savedViewsInterval = 4200;
+
 export function SavedViewsPreview({ demo, copy }: SavedViewsProps) {
   const [view, setView] = useState<SavedView>("all");
-  const interacted = useRef(false);
+  const [autoplay, setAutoplay] = useState(true);
+  const [visible, setVisible] = useState(false);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [reduced, setReduced] = useState(false);
+  const mounted = useRef(false);
+  const root = useRef<HTMLDivElement>(null);
   const list = useRef<HTMLUListElement>(null);
   const content = savedViewContent(view);
+  const playing = visible && autoplay && !hovered && !focused && !reduced;
+
   useEffect(() => {
-    if (!interacted.current) return;
-    if (
-      !list.current ||
-      window.matchMedia("(prefers-reduced-motion: reduce)").matches
-    )
+    const media = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setReduced(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, []);
+
+  useEffect(() => {
+    const node = root.current;
+    if (!node) return;
+    let intersects = !("IntersectionObserver" in window);
+    const update = () => setVisible(intersects && !document.hidden);
+    update();
+    const observer = intersects
+      ? undefined
+      : new IntersectionObserver(
+          ([entry]) => {
+            intersects = Boolean(entry?.isIntersecting);
+            update();
+          },
+          { threshold: 0.3 },
+        );
+    observer?.observe(node);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      observer?.disconnect();
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!playing) return;
+    const timer = window.setTimeout(() => {
+      setView((current) => {
+        const nextIndex = (savedViews.indexOf(current) + 1) % savedViews.length;
+        return savedViews[nextIndex];
+      });
+    }, savedViewsInterval);
+    return () => window.clearTimeout(timer);
+  }, [playing, view]);
+
+  useEffect(() => {
+    if (!mounted.current) {
+      mounted.current = true;
       return;
-    const animation = list.current.animate(
-      [
-        { opacity: 0.6, transform: "translateY(6px)" },
-        { opacity: 1, transform: "translateY(0)" },
-      ],
-      { duration: 270, easing: "cubic-bezier(0.22, 1, 0.36, 1)" },
+    }
+    if (!list.current || reduced) return;
+    const items = Array.from(list.current.children);
+    const animations = items.map((item, index) =>
+      item.animate(
+        [
+          { opacity: 0.45, transform: "translateY(8px)" },
+          { opacity: 1, transform: "translateY(0)" },
+        ],
+        {
+          duration: 300,
+          delay: index * 45,
+          fill: "backwards",
+          easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+        },
+      ),
     );
-    return () => animation.cancel();
-  }, [view]);
+    return () => animations.forEach((animation) => animation.cancel());
+  }, [view, reduced]);
 
   return (
-    <div className="saved-views">
+    <div
+      className="saved-views"
+      ref={root}
+      data-playing={playing}
+      onPointerEnter={(event) => {
+        if (event.pointerType === "mouse") setHovered(true);
+      }}
+      onPointerLeave={() => setHovered(false)}
+      onFocusCapture={() => setFocused(true)}
+      onBlurCapture={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget))
+          setFocused(false);
+      }}
+    >
       <div className="story-window-header">
         <DemoIcon name="board" />
         {demo.board}
@@ -50,7 +122,7 @@ export function SavedViewsPreview({ demo, copy }: SavedViewsProps) {
             aria-controls="saved-view-cards"
             aria-pressed={value === view}
             onClick={() => {
-              interacted.current = true;
+              setAutoplay(false);
               setView(value);
             }}
           >

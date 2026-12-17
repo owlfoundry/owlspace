@@ -182,25 +182,39 @@ const closingAgents = {
     <WorkflowStory {copy} />
     <DeploymentStory {copy} {repo} {spec} />
     <section class="wide-shell faq" id="faq" data-reveal>
-      <div class="story-head">
-        <div>
+      <div class="faq-layout">
+        <div class="faq-head">
           <p class="eyebrow">
             <span aria-hidden="true">05</span>
             {copy.faq.eyebrow}
           </p>
           <h2 class="display-title">{copy.faq.title}</h2>
+          <p class="story-text">{copy.faq.text}</p>
         </div>
-        <div class="story-text">
-          <p>{copy.faq.text}</p>
+        <div class="faq-list">
+          {copy.faq.items.map((item, index) => (
+            <details class="faq-item" open={index === 0}>
+              <summary>
+                <span>{item.question}</span>
+                <svg
+                  class="faq-chevron"
+                  aria-hidden="true"
+                  viewBox="0 0 16 16"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.6"
+                  stroke-linecap="round"
+                  stroke-linejoin="round"
+                >
+                  <path d="M8 3.5v9M3.5 8h9" />
+                </svg>
+              </summary>
+              <div class="faq-answer">
+                <p>{item.answer}</p>
+              </div>
+            </details>
+          ))}
         </div>
-      </div>
-      <div class="faq-list">
-        {copy.faq.items.map((item) => (
-          <article class="faq-item">
-            <h3>{item.question}</h3>
-            <p>{item.answer}</p>
-          </article>
-        ))}
       </div>
     </section>
     <section class="wide-shell finale" data-reveal>
@@ -262,6 +276,7 @@ const closingAgents = {
     hydrateCliWhenVisible,
     hydrateMechanismWhenVisible,
     hydrateViewsWhenVisible,
+    hydrateStoryInboxWhenVisible,
   } from "./hydrate";
   import { startMotion } from "./motion";
   startMotion();
@@ -270,8 +285,12 @@ const closingAgents = {
   const cli = document.querySelector<HTMLElement>("[data-owl-cli]");
   const mechanism = document.querySelector<HTMLElement>("[data-owl-mechanism]");
   const views = document.querySelector<HTMLElement>("[data-owl-views]");
+  const storyInbox = document.querySelector<HTMLElement>(
+    "[data-owl-story-inbox]",
+  );
   if (mechanism) hydrateMechanismWhenVisible(mechanism);
   if (views) hydrateViewsWhenVisible(views);
+  if (storyInbox) hydrateStoryInboxWhenVisible(storyInbox);
   if (header) void hydrateHeader(header);
   if (workspace) void hydrateWorkspace(workspace);
   if (cli) hydrateCliWhenVisible(cli);

@@ -3,6 +3,7 @@ import type { SiteCopy } from "../i18n/schema";
 import type { HeaderControlsProps } from "./HeaderControls";
 import type { MechanismProps } from "./MechanismStage";
 import type { SavedViewsProps } from "./SavedViewsPreview";
+import type { StoryInboxProps } from "./StoryInboxPreview";
 
 // The static site serves a strict same-origin CSP. Hydrate the server-rendered
 // regions from the external entry instead of Astro's inline client:* bootstrap.
@@ -55,5 +56,13 @@ export function hydrateViewsWhenVisible(root: HTMLElement) {
     const { SavedViewsPreview } = await import("./SavedViewsPreview");
     const props: SavedViewsProps = JSON.parse(root.dataset.props ?? "{}");
     hydrateRoot(root, <SavedViewsPreview {...props} />);
+  });
+}
+
+export function hydrateStoryInboxWhenVisible(root: HTMLElement) {
+  whenVisible(root, async () => {
+    const { StoryInboxPreview } = await import("./StoryInboxPreview");
+    const props: StoryInboxProps = JSON.parse(root.dataset.props ?? "{}");
+    hydrateRoot(root, <StoryInboxPreview {...props} />);
   });
 }
