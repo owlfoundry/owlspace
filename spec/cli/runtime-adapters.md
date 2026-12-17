@@ -60,7 +60,7 @@ Use a Card comment for discussion, or open a [Blocking Gate](../04-kanban-state-
 
 `owlspace integrate install|diff|doctor|sync|uninstall` copies only OwlSpace-owned embedded `SKILL.md` files (and optional adapter hook files in OwlSpace-managed locations) as described in [runtime integration](../07-daemon-and-agent-integrations.md#runtime-integration). It never mutates shared global harness configuration or user-owned external directories. Reject escaping paths and unsafe symlinks or reparse points.
 
-`owlspace integrate connect --workspace <id> --agent <id> --token <code>` validates the live binding, local assets, and harness before consuming a connection code. One installed non-`exec` harness is selected automatically. Multiple installed harnesses require a choice in an interactive terminal or `--harness`; no installed harness also requires `--harness`. The command reports available harness IDs when selection is required.
+[`owlspace integrate connect`](commands.md) validates the live binding, local assets, and harness before consuming a connection code. One installed non-`exec` harness is selected automatically. Multiple installed harnesses require a choice in an interactive terminal or `--harness`; no installed harness also requires `--harness`. The command reports available harness IDs when selection is required.
 
 One-time codes can also use `--token-stdin`. A supplied code is sufficient confirmation, and `--dry-run` does not consume it. The CLI exchanges the code under the enrolled Machine Credential, stores the returned Agent Credential locally, installs the integration assets, and requests daemon reload. A long-lived Agent Credential must enter via the hidden prompt or `--agent-secret-stdin`, never `--token`.
 

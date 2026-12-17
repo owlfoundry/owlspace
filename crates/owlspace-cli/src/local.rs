@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use crate::{
     Failure, Result, daemon_command, encode, one_time_code,
-    scope::{Authority, Context, with_workspace},
+    scope::{Authority, Context, SelectedProfile, with_workspace},
 };
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -84,6 +84,14 @@ pub(super) enum Auth {
 #[derive(Subcommand)]
 pub(super) enum ProfileCommand {
     List,
+    /// Set the default CLI profile for commands that allow implicit selection.
+    Use {
+        #[arg(required_unless_present = "clear", conflicts_with = "clear")]
+        alias: Option<ProfileAlias>,
+        /// Clear the default profile.
+        #[arg(long)]
+        clear: bool,
+    },
     /// Remove local state without revoking the remote registration.
     Remove {
         alias: ProfileAlias,
@@ -159,7 +167,7 @@ fn consent_to_file(context: &Context<'_>, mode: StoreMode) -> Result<bool> {
 }
 
 pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
-    let alias = context
+    let mut alias = context
         .options
         .profile
         .clone()
@@ -207,12 +215,30 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
         "owls_enroll_",
     )?;
     let home = StateHome::discover()?;
+    let automatic_alias = pending.is_none() && context.options.profile.is_none();
+    if automatic_alias {
+        alias = home
+            .enrollment_alias(origin.as_str(), &code)
+            .map_err(|error| enrollment_failure(context, error))?;
+        context.scope.profile = Some(alias.to_string());
+    }
+    let default_name = if pending.is_none() && args.machine_name.is_none() {
+        machine_hostname().await
+    } else {
+        None
+    };
     let options = EnrollmentOptions {
         alias: &alias,
+        automatic_alias,
         origin: origin.as_str(),
         organization_id: pending.as_ref().map(|profile| profile.organization_id),
         name: pending.as_ref().map_or_else(
-            || args.machine_name.as_deref().unwrap_or(alias.as_str()),
+            || {
+                args.machine_name
+                    .as_deref()
+                    .or(default_name.as_deref())
+                    .unwrap_or(alias.as_str())
+            },
             |profile| profile.name.as_str(),
         ),
         backend: args.credential_store.into(),
@@ -228,10 +254,50 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
                 "Enroll Machine"
             });
         })
-        .await?;
+        .await
+        .map_err(|error| enrollment_failure(context, error))?;
     let profile = state.profile()?;
     context.record_profile(&alias, &profile);
     activation(&home, &alias, profile).await
+}
+
+fn enrollment_failure(context: &mut Context<'_>, error: StateError) -> Failure {
+    if let StateError::PendingEnrollment {
+        alias,
+        origin,
+        machine_id,
+    } = &error
+    {
+        context.scope.profile = Some(alias.to_string());
+        context.scope.origin = Some(origin.clone());
+        context.scope.machine_id = Some(*machine_id);
+        context.scope.organization_id = None;
+    } else if let StateError::EnrollmentUncertain { machine_id } = &error {
+        context.scope.machine_id = Some(*machine_id);
+    }
+    error.into()
+}
+
+async fn machine_hostname() -> Option<String> {
+    let mut command = tokio::process::Command::new("hostname");
+    command
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null());
+    let output = tokio::time::timeout(Duration::from_secs(1), command.output())
+        .await
+        .ok()?
+        .ok()?;
+    output
+        .status
+        .success()
+        .then(|| clean_hostname(&String::from_utf8_lossy(&output.stdout)))
+        .flatten()
+}
+
+fn clean_hostname(value: &str) -> Option<String> {
+    let safe: String = value.chars().filter(|c| !c.is_control()).collect();
+    let name: String = safe.trim().chars().take(128).collect();
+    (!name.is_empty()).then_some(name)
 }
 
 async fn activation(
@@ -309,9 +375,35 @@ pub(super) async fn profile(context: &mut Context<'_>, command: ProfileCommand) 
             let active = home.config()?.active_profile;
             let profiles = home.profiles()?.into_iter().map(|alias| {
                 let profile = home.profile(&alias)?.profile()?;
-                Ok(json!({"alias": alias.as_str(), "active": active.as_deref() == Some(alias.as_str()), "profile": profile}))
+                let selected = active.as_deref() == Some(alias.as_str());
+                Ok(if context.options.json {
+                    json!({"alias": alias, "active": selected, "profile": profile})
+                } else {
+                    json!({"alias": alias, "active": selected, "name": profile.name, "origin": profile.origin(), "organization_id": profile.organization_id, "machine_id": profile.machine_id})
+                })
             }).collect::<Result<Vec<_>>>()?;
             Ok(json!({"profiles": profiles}))
+        }
+        ProfileCommand::Use { alias, .. } => {
+            if context
+                .options
+                .profile
+                .as_ref()
+                .is_some_and(|profile| Some(profile) != alias.as_ref())
+            {
+                return Err(Failure::input(
+                    "profile_mismatch",
+                    "The profile argument and --profile do not match.",
+                ));
+            }
+            if let Some(alias) = &alias {
+                context.scope.profile = Some(alias.to_string());
+            }
+            let profile = home.set_active_profile(alias.as_ref())?;
+            if let (Some(alias), Some(profile)) = (&alias, &profile) {
+                context.record_profile(alias, profile);
+            }
+            Ok(json!({"active_profile": alias}))
         }
         ProfileCommand::Remove { alias, purge_data } => {
             if context
@@ -348,7 +440,13 @@ pub(super) async fn profile(context: &mut Context<'_>, command: ProfileCommand) 
 
 pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: bool) -> Result {
     let home = StateHome::discover_read_only()?;
-    let daemon = daemon_command::status(&home).await?;
+    let mut daemon = daemon_command::status(&home).await?;
+    if doctor {
+        daemon_command::check_linger(&mut daemon).await;
+        if !context.options.json {
+            daemon_command::print_linger_hint(&daemon);
+        }
+    }
     let upgrade = crate::upgrade::status(&home)?;
     if context.options.profile.is_none()
         && home.profiles()?.is_empty()
@@ -384,7 +482,7 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
         json!("not_running")
     };
     let connected = carrier_connected(live);
-    let mut data = json!({
+    let data = json!({
         "installation": {"version": env!("CARGO_PKG_VERSION"), "executable": std::env::current_exe().ok()},
         "daemon": daemon,
         "upgrade": upgrade,
@@ -400,26 +498,7 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
         "ledger": {"delivery_count": profile.state.ledger()?.delivery_count()},
     });
     if probe {
-        let deployment = profile.deployment()?;
-        let (health, capabilities, bindings) = tokio::join!(
-            bounded(deployment.health()),
-            bounded(deployment.capabilities()),
-            bounded(profile.bindings()),
-        );
-        data["probe"] = json!({
-            "health": probe_observation(&health),
-            "capabilities": probe_observation(&capabilities),
-            "bindings": probe_observation(&bindings),
-            "binding_version": bindings.as_ref().ok().map(|snapshot| snapshot.binding_version),
-        });
-        if let Some(error) = health
-            .err()
-            .or_else(|| capabilities.err())
-            .or_else(|| bindings.err())
-        {
-            return Err(error.with_data(data));
-        }
-        return Ok(data);
+        return diagnose_probe(&profile, data).await;
     }
     if doctor {
         if let Err(error) = credential {
@@ -443,6 +522,29 @@ pub(super) async fn diagnose(context: &mut Context<'_>, doctor: bool, probe: boo
             .with_next("Check daemon status and use doctor --probe to check Core reachability.")
             .with_data(data));
         }
+    }
+    Ok(data)
+}
+
+async fn diagnose_probe(profile: &SelectedProfile, mut data: serde_json::Value) -> Result {
+    let deployment = profile.deployment()?;
+    let (health, capabilities, bindings) = tokio::join!(
+        bounded(deployment.health()),
+        bounded(deployment.capabilities()),
+        bounded(profile.bindings()),
+    );
+    data["probe"] = json!({
+        "health": probe_observation(&health),
+        "capabilities": probe_observation(&capabilities),
+        "bindings": probe_observation(&bindings),
+        "binding_version": bindings.as_ref().ok().map(|snapshot| snapshot.binding_version),
+    });
+    if let Some(error) = health
+        .err()
+        .or_else(|| capabilities.err())
+        .or_else(|| bindings.err())
+    {
+        return Err(error.with_data(data));
     }
     Ok(data)
 }

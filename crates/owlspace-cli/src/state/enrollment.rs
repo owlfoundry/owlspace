@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::{collections::BTreeSet, fs};
 
 use owlspace_client::{ClientError, OwlSpaceClient, deployment_origin};
 use owlspace_types::fleet::{
@@ -19,6 +19,8 @@ const JOURNAL: &str = "enrollment.json";
 /// User-confirmed enrollment target. The one-time code is passed separately as a `Secret`.
 pub struct EnrollmentOptions<'a> {
     pub alias: &'a ProfileAlias,
+    /// An alias chosen for a new enrollment without an explicit --profile.
+    pub automatic_alias: bool,
     pub origin: &'a str,
     pub organization_id: Option<Uuid>,
     pub name: &'a str,
@@ -38,6 +40,61 @@ struct EnrollmentJournal {
 }
 
 impl StateHome {
+    /// Select a new profile alias before inspecting the enrollment code.
+    /// # Errors
+    /// Returns pending enrollment evidence or unreadable local state.
+    pub fn enrollment_alias(&self, origin: &str, code: &Secret) -> StateResult<ProfileAlias> {
+        let origin = deployment_origin(origin)?;
+        let occupied = self.enrollment_slots(origin.as_str(), &fingerprint(code), None, true)?;
+        choose_alias(origin.host_str().unwrap_or_default(), &occupied)
+    }
+
+    fn enrollment_slots(
+        &self,
+        origin: &str,
+        fingerprint: &str,
+        explicit: Option<&ProfileAlias>,
+        automatic: bool,
+    ) -> StateResult<BTreeSet<String>> {
+        let mut occupied = BTreeSet::new();
+        let profiles = self.root.join("profiles");
+        if !self.exists()? || !storage::directory_exists(&profiles)? {
+            return Ok(occupied);
+        }
+        for entry in fs::read_dir(profiles)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let folded = name.to_string_lossy().to_ascii_lowercase();
+            let Ok(alias) = folded.parse::<ProfileAlias>() else {
+                continue;
+            };
+            if name != folded.as_str() {
+                occupied.insert(folded);
+                continue;
+            }
+            if explicit == Some(&alias) && !automatic {
+                continue; // The selected explicit slot has its own recovery checks.
+            }
+            let state = self.profile_path(&alias);
+            if let Some(journal) = state.pending_enrollment()? {
+                let intended = journal.intended;
+                if journal.attempted_codes.contains(fingerprint)
+                    || (automatic && intended.origin() == origin)
+                {
+                    return Err(StateError::PendingEnrollment {
+                        alias,
+                        machine_id: intended.machine_id,
+                        origin: intended.origin().to_owned(),
+                    });
+                }
+                occupied.insert(folded);
+            } else if automatic && state.active_profile()?.is_some() {
+                occupied.insert(folded);
+            }
+        }
+        Ok(occupied)
+    }
+
     /// Inspect and redeem a Machine enrollment. Once the journal is durable, a lost outcome
     /// stops the flow until `recover_enrollment` or remote registration reconciliation.
     /// # Errors
@@ -61,7 +118,7 @@ impl StateHome {
     ) -> StateResult<ProfileState> {
         let origin = deployment_origin(options.origin)?;
         let state = self.profile_path(options.alias);
-        let fingerprint = hex::encode(Sha256::digest(code.expose().as_bytes()));
+        let fingerprint = fingerprint(code);
         if state.active_profile()?.is_some() {
             return Err(StateError::AliasCollision);
         }
@@ -70,6 +127,12 @@ impl StateHome {
             options,
             origin.as_str(),
             &fingerprint,
+        )?;
+        self.enrollment_slots(
+            origin.as_str(),
+            &fingerprint,
+            Some(options.alias),
+            options.automatic_alias,
         )?;
         if options.name.trim().is_empty() || options.name.chars().count() > 128 {
             return Err(StateError::EnrollmentMismatch);
@@ -89,12 +152,17 @@ impl StateHome {
             return Err(StateError::EnrollmentMismatch);
         }
         report(&approval);
-        let _profile_lock = {
-            let _root_lock = self.lock()?;
-            self.check_alias(options.alias)?;
-            storage::private_dir(&state.dir)?;
-            state.lock()?
-        };
+        let root_lock = self.lock()?;
+        self.check_alias(options.alias)?;
+        // A competing enrollment may have reserved a different alias during inspect.
+        self.enrollment_slots(
+            origin.as_str(),
+            &fingerprint,
+            Some(options.alias),
+            options.automatic_alias,
+        )?;
+        storage::private_dir(&state.dir)?;
+        let _profile_lock = state.lock()?;
         if state.active_profile()?.is_some() {
             return Err(StateError::AliasCollision);
         }
@@ -133,6 +201,7 @@ impl StateHome {
         };
         journal.attempted_codes.insert(fingerprint);
         storage::save(&state.dir.join(JOURNAL), Format::Json, &journal, repairing)?;
+        drop(root_lock);
         state
             .redeem_and_save(&client, &journal.intended, code, repairing)
             .await?;
@@ -226,6 +295,46 @@ impl StateHome {
         state.commit_profile(profile)?;
         Ok(state)
     }
+}
+
+fn fingerprint(code: &Secret) -> String {
+    hex::encode(Sha256::digest(code.expose().as_bytes()))
+}
+
+fn choose_alias(host: &str, occupied: &BTreeSet<String>) -> StateResult<ProfileAlias> {
+    if !occupied.contains("default") {
+        return "default".parse();
+    }
+    let slug: String = host
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join("-")
+        .to_ascii_lowercase();
+    let slug = if slug.is_empty() {
+        "instance".to_owned()
+    } else {
+        slug
+    };
+    let short = slug[..slug.len().min(64)].trim_end_matches('-');
+    let slug = if short.parse::<ProfileAlias>().is_err() {
+        format!("instance-{short}")
+    } else {
+        slug
+    };
+    for index in 1..=occupied.len() + 1 {
+        let suffix = if index == 1 {
+            String::new()
+        } else {
+            format!("-{index}")
+        };
+        let base = slug[..slug.len().min(64 - suffix.len())].trim_end_matches('-');
+        let candidate = format!("{base}{suffix}");
+        if !occupied.contains(&candidate) {
+            return candidate.parse();
+        }
+    }
+    Err(StateError::AliasCollision)
 }
 
 fn check_recovery(

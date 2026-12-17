@@ -89,9 +89,13 @@ curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/insta
 irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
 ```
 
-The installer checks the binary against `SHA256SUMS` and installs the single `owlspace` executable. Where supported, it adds the executable to your user `PATH` and registers and starts the daemon as a user service. If a new terminal still cannot find `owlspace`, follow the installer's instructions to use the absolute path or configure `PATH` manually. Without a user service manager, run `owlspace daemon` in a separate terminal.
+The installer verifies `SHA256SUMS`, adds `owlspace` to your user `PATH` where supported, and registers and starts the per-user daemon. The supervisor starts it at login and retries crashes (up to three times on Windows). On headless Linux, run `loginctl enable-linger "$USER"` to start the user service at boot without login. Without a user service manager, run `owlspace daemon` in a separate terminal.
 
 Or go to **Settings → Machines**, add a local Machine, and select **Copy to your agent**. Paste the instructions into Claude Code, Codex, Gemini CLI, or OpenCode running on the target Machine to install the CLI and enroll it. After registering an Agent, use the connection command shown in the browser or copy the binding instructions. Check the daemon with `owlspace daemon status` and see the [first-task guide](spec/cli/README.md#first-task) for project selection.
+
+One daemon serves multiple profiles, including self-hosted and Cloud Organizations. `owlspace profile list` shows them; `owlspace profile use <alias>` selects a default for CLI commands that allow implicit selection.
+
+An enrolled standalone daemon installs eligible stable updates in the background. Run `owlspace upgrade --check` to check manually. To remove the standalone executable and service, run `owlspace uninstall`; add `--purge-data` to remove local profile data while keeping project files and external runtimes. For a package-managed install, the same command deregisters the service and directs you to the package manager to remove the binary. See [installation and upgrades](spec/cli/installation-and-upgrades.md).
 
 Rust users can also install with `cargo binstall owlspace-cli` or `cargo install owlspace-cli --locked`, then start the daemon with `owlspace daemon install`.
 

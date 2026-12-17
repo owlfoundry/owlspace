@@ -2,6 +2,23 @@ use super::*;
 use owlspace_cli::state::UpgradeMode;
 use tokio::net::TcpListener;
 
+#[test]
+fn launchd_worker_is_a_one_shot_with_literal_arguments() {
+    let job = Uuid::new_v4();
+    let label = job_name(job);
+    let plist = crate::daemon_command::manifest::launchd_upgrade_plist(
+        Path::new("/home/users/a&b/owlspace"),
+        Path::new("/home/users/a b/<state>"),
+        job,
+        &label,
+    )
+    .unwrap_or_else(|error| panic!("{}", error.message));
+    assert!(plist.contains(&format!("<key>Label</key><string>{label}</string>")));
+    assert!(plist.contains(&format!("<string>/home/users/a&amp;b/owlspace</string><string>upgrade</string><string>--automatic</string><string>{job}</string><string>--state-root</string><string>/home/users/a b/&lt;state&gt;</string>")));
+    assert!(plist.contains("<key>RunAtLoad</key><true/>"));
+    assert!(!plist.contains("KeepAlive"));
+}
+
 #[tokio::test]
 async fn no_upgrade_requests_without_profiles_or_with_policy_off() {
     let scratch = tempfile::tempdir().unwrap();

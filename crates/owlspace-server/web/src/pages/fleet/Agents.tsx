@@ -305,7 +305,13 @@ function ConnectionInstructions({
             {t("fleet.runOnTargetMachine")}
           </p>
           <CodeBlock
-            code={agentConnectCommand(workspace, agentId, code, harness)}
+            code={agentConnectCommand(
+              machine,
+              workspace,
+              agentId,
+              code,
+              harness,
+            )}
             singleLine
           />
         </section>

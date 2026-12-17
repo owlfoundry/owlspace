@@ -19,6 +19,10 @@ mod test_process;
 #[path = "fixtures/build.rs"]
 mod fixture;
 
+#[cfg(unix)]
+#[path = "fixtures/profiles.rs"]
+mod profiles;
+
 const COMMAND_DEADLINE: Duration = Duration::from_secs(20);
 
 const EXE: &str = if cfg!(windows) {
@@ -127,46 +131,20 @@ fn install_downgraded_binary(install: &Path) -> Vec<u8> {
 
 #[cfg(unix)]
 fn seed_integration_drift(state: &Path) -> (std::path::PathBuf, std::path::PathBuf) {
-    use owlspace_cli::state::{CredentialIdentity, Secret, integrations::IntegrationSelection};
-    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    use owlspace_cli::state::integrations::IntegrationSelection;
     use uuid::Uuid;
 
     let home = StateHome::open(state.to_owned()).unwrap();
+    let [org, machine, workspace, agent] = std::array::from_fn(|_| Uuid::new_v4());
+    let installation = profiles::seed(
+        &home,
+        "upgrade-fixture",
+        "https://example.com/",
+        org,
+        machine,
+    );
     let alias = "upgrade-fixture".parse().unwrap();
-    let profile_dir = state.join("profiles/upgrade-fixture");
-    fs::DirBuilder::new()
-        .mode(0o700)
-        .create(&profile_dir)
-        .unwrap();
-    let [org, machine, installation, workspace, agent] =
-        std::array::from_fn::<_, 5, _>(|_| Uuid::new_v4());
-    let mut file = fs::OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .mode(0o600)
-        .open(profile_dir.join("profile.toml"))
-        .unwrap();
-    writeln!(
-        file,
-        r#"schema_version = 1
-origin = "https://example.com/"
-organization_id = "{org}"
-machine_id = "{machine}"
-installation_id = "{installation}"
-kind = "local_daemon"
-name = "Upgrade fixture"
-credential_backend = "file""#
-    )
-    .unwrap();
     let profile = home.profile(&alias).unwrap();
-    let identity = profile.profile().unwrap();
-    profile
-        .credentials_for(&identity)
-        .put(
-            CredentialIdentity::Machine,
-            Secret::new("owls_machine_upgrade_fixture".into()),
-        )
-        .unwrap();
     let selection = IntegrationSelection {
         harness: "claude".into(),
         channel: "headless-stream".into(),
@@ -176,8 +154,8 @@ credential_backend = "file""#
         .integration(&alias, installation, workspace, agent)
         .install(Some(&selection))
         .unwrap();
-    let target = profile_dir
-        .join("integrations")
+    let target = state
+        .join("profiles/upgrade-fixture/integrations")
         .join(workspace.to_string())
         .join(agent.to_string());
     let skill = target.join("skills/owlspace/SKILL.md");
@@ -220,18 +198,7 @@ fn verify_integration_after_upgrade(
     }
 }
 
-#[tokio::test]
-async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fixture_server() {
-    let scratch = tempfile::tempdir().unwrap();
-    let base = scratch.path().canonicalize().unwrap();
-    let install = base.join(EXE);
-    let state = base.join("state");
-    #[cfg(unix)]
-    let assets = seed_integration_drift(&state);
-    let archive = compress(Path::new(BUILT));
-    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
-    assert_eq!(version.to_string(), "0.0.0-dev");
-    let candidate = install_downgraded_binary(&install);
+fn release_exchange(version: &Version, archive: Vec<u8>) -> [(String, Vec<u8>); 3] {
     let target_os = if cfg!(windows) {
         "pc-windows-msvc"
     } else if cfg!(target_os = "macos") {
@@ -247,32 +214,26 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
         &json!({"version":version, "targets":[{"archive_name":file, "target":target, "sha256":hash}]}),
     )
     .unwrap();
-    let exchange = [
+    [
         ("latest/release-manifest.json".to_owned(), manifest),
         (
             format!("v{version}/SHA256SUMS"),
             format!("{hash}  {file}\n").into_bytes(),
         ),
         (format!("v{version}/{file}"), archive),
-    ];
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let addr = listener.local_addr().unwrap();
-    let mut command = Command::new(&install);
-    command
-        .args([
-            "upgrade",
-            "--yes",
-            "--json",
-            "--base-url",
-            &format!("http://{addr}"),
-        ])
-        .env("OWLSPACE_HOME", &state)
-        .env("OWLSPACE_TEST_UPGRADE_NO_WINDOWS_SERVICE", "1");
+    ]
+}
+
+async fn drive_upgrade(
+    command: Command,
+    listener: &TcpListener,
+    exchange: &[(String, Vec<u8>)],
+) -> std::process::Output {
     let output = fixture::command_output(command, COMMAND_DEADLINE);
     tokio::pin!(output);
     let mut journal = Vec::new();
     let deadline = Instant::now() + COMMAND_DEADLINE;
-    for (name, body) in &exchange {
+    for (name, body) in exchange {
         let serve = async {
             let (mut stream, _) = listener.accept().await.unwrap();
             let mut request = Vec::new();
@@ -304,9 +265,36 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
             () = time::sleep_until(deadline) => panic!("upgrade did not finish requesting {name}; requests: {journal:?}"),
         }
     }
-    let output = time::timeout_at(deadline, output)
+    time::timeout_at(deadline, output)
         .await
-        .unwrap_or_else(|_| panic!("upgrade did not exit; requests: {journal:?}"));
+        .unwrap_or_else(|_| panic!("upgrade did not exit; requests: {journal:?}"))
+}
+
+#[tokio::test]
+async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fixture_server() {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().canonicalize().unwrap();
+    let install = base.join(EXE);
+    let state = base.join("state");
+    #[cfg(unix)]
+    let assets = seed_integration_drift(&state);
+    let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
+    assert_eq!(version.to_string(), "0.0.0-dev");
+    let exchange = release_exchange(&version, compress(Path::new(BUILT)));
+    let candidate = install_downgraded_binary(&install);
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut command = Command::new(&install);
+    command
+        .args([
+            "upgrade",
+            "--yes",
+            "--json",
+            "--base-url",
+            &format!("http://{}", listener.local_addr().unwrap()),
+        ])
+        .env("OWLSPACE_HOME", &state)
+        .env("OWLSPACE_TEST_UPGRADE_NO_WINDOWS_SERVICE", "1");
+    let output = drive_upgrade(command, &listener, &exchange).await;
     let report: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
     assert!(
@@ -381,4 +369,237 @@ fn recovery_recognizes_an_already_promoted_image_and_completes_local_verificatio
     assert_eq!(journal.version, Some(version));
     assert!(journal.interrupted_swap.is_none());
     assert!(!stage.exists());
+}
+
+#[cfg(target_os = "linux")]
+mod automatic {
+    use super::*;
+    use owlspace_cli::{daemon::DaemonStatus, state::UpgradeMode};
+    use std::{os::unix::fs::PermissionsExt as _, path::PathBuf, process::Stdio};
+    use uuid::Uuid;
+
+    struct ManagedFixture {
+        base: PathBuf,
+        exe: PathBuf,
+        home: StateHome,
+    }
+
+    impl ManagedFixture {
+        fn new(base: PathBuf, mirror: &TcpListener) -> Self {
+            let exe = base.join(".local/bin/owlspace");
+            fs::create_dir_all(exe.parent().unwrap()).unwrap();
+            fs::copy(BUILT, &exe).unwrap();
+            let home = StateHome::open(base.join("state")).unwrap();
+            profiles::seed(
+                &home,
+                "local",
+                "http://127.0.0.1:9/",
+                Uuid::new_v4(),
+                Uuid::new_v4(),
+            );
+            home.update_config(|config| {
+                config.upgrade.mode = UpgradeMode::Auto;
+                config.upgrade.base_url = Some(format!("http://{}", mirror.local_addr().unwrap()));
+            })
+            .unwrap();
+            let unit_dir = base.join("config/systemd/user");
+            fs::create_dir_all(&unit_dir).unwrap();
+            fs::write(
+                unit_dir.join("owlspace.service"),
+                format!(
+                    "[Unit]\nDescription=OwlSpace user daemon [{}]\n",
+                    hex::encode(Sha256::digest(
+                        home.run_dir()
+                            .parent()
+                            .unwrap()
+                            .as_os_str()
+                            .as_encoded_bytes()
+                    ))
+                ),
+            )
+            .unwrap();
+            let systemctl = base.join("systemctl");
+            fs::write(
+                &systemctl,
+                r#"#!/bin/sh
+case "$*" in
+  '--user show --property=ActiveState --value owlspace.service')
+    : > "$SERVICE_PROBE"
+    if [ -S "$OWLSPACE_SOCKET" ]; then
+      echo active
+    else
+      if [ -n "$CORRUPT_STAGE" ]; then
+        for candidate in "$STAGING_BASE"/.owlspace-upgrade-*/owlspace; do
+          if [ -f "$candidate" ]; then : > "$candidate"; fi
+        done
+      fi
+      echo inactive
+    fi ;;
+  '--user start owlspace.service') : > "$START_REQUEST" ;;
+  *) exit 1 ;;
+esac
+"#,
+            )
+            .unwrap();
+            fs::set_permissions(&systemctl, fs::Permissions::from_mode(0o700)).unwrap();
+            Self { base, exe, home }
+        }
+
+        fn command(&self) -> Command {
+            let mut command = Command::new(&self.exe);
+            command
+                .env("HOME", &self.base)
+                .env("NO_PROXY", "127.0.0.1")
+                .env("no_proxy", "127.0.0.1")
+                .env("PATH", &self.base)
+                .env("XDG_CONFIG_HOME", self.base.join("config"))
+                .env("OWLSPACE_SOCKET", self.home.run_dir().join("daemon.sock"))
+                .env("STAGING_BASE", self.exe.parent().unwrap())
+                .env("START_REQUEST", self.base.join("start"))
+                .env("SERVICE_PROBE", self.base.join("probed"));
+            command
+        }
+
+        fn worker(&self) -> Command {
+            let mut command = self.command();
+            command
+                .args([
+                    "upgrade",
+                    "--json",
+                    "--automatic",
+                    &Uuid::new_v4().to_string(),
+                    "--state-root",
+                ])
+                .arg(self.home.run_dir().parent().unwrap());
+            command
+        }
+
+        fn start_daemon(&self) -> tokio::process::Child {
+            self.command()
+                .args(["daemon", "--service-root"])
+                .arg(self.home.run_dir().parent().unwrap())
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap()
+        }
+
+        async fn ready(&self) -> DaemonStatus {
+            time::timeout(COMMAND_DEADLINE, async {
+                loop {
+                    if let Ok(Some(ipc::Response::Status { daemon })) =
+                        ipc::call(&self.home, &ipc::Request::Status {}).await
+                    {
+                        assert!(daemon.service_managed);
+                        return daemon;
+                    }
+                    time::sleep(Duration::from_millis(25)).await;
+                }
+            })
+            .await
+            .expect("fixture daemon did not become ready")
+        }
+    }
+
+    #[tokio::test]
+    async fn late_worker_and_current_off_policy_do_not_contact_the_mirror() {
+        let scratch = tempfile::tempdir().unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let fixture = ManagedFixture::new(scratch.path().canonicalize().unwrap(), &listener);
+        let check_offline = || async {
+            let output = tokio::select! {
+                biased;
+                incoming = listener.accept() => panic!("unexpected mirror request: {incoming:?}"),
+                output = fixture::command_output(fixture.worker(), COMMAND_DEADLINE) => output,
+            };
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(report["data"]["state"], "offline");
+            assert!(fixture.home.upgrade().unwrap().is_none());
+        };
+        let manifest = fixture.base.join("config/systemd/user/owlspace.service");
+        let contents = fs::read(&manifest).unwrap();
+        fs::remove_file(&manifest).unwrap();
+        check_offline().await;
+        fs::write(&manifest, contents).unwrap();
+        fixture
+            .home
+            .update_config(|config| config.upgrade.mode = UpgradeMode::Off)
+            .unwrap();
+        check_offline().await;
+        assert!(!fixture.base.join("probed").exists());
+    }
+
+    #[tokio::test]
+    async fn automatic_upgrade_restarts_the_replacement_or_the_old_image_before_promotion() {
+        let scratch = tempfile::tempdir().unwrap();
+        let base = scratch.path().canonicalize().unwrap();
+        let candidate_path = base.join("stable");
+        let current = fs::read(BUILT).unwrap();
+        let mut candidate = current.clone();
+        let version = Version::parse("100.0.100").unwrap();
+        let offsets: Vec<_> = candidate
+            .windows(9)
+            .enumerate()
+            .filter_map(|(index, bytes)| (bytes == b"0.0.0-dev").then_some(index))
+            .collect();
+        assert_ne!(offsets, [] as [usize; 0]);
+        for index in offsets {
+            candidate[index..index + 9].copy_from_slice(version.to_string().as_bytes());
+        }
+        fs::write(&candidate_path, &candidate).unwrap();
+        let exchange = release_exchange(&version, compress(&candidate_path));
+        for corrupt in [true, false] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let fixture = ManagedFixture::new(
+                base.join(if corrupt { "rollback" } else { "success" }),
+                &listener,
+            );
+            let mut first = fixture.start_daemon();
+            let before = fixture.ready().await;
+            let mut worker = fixture.worker();
+            if corrupt {
+                worker.env("CORRUPT_STAGE", "1");
+            }
+            let restart = async {
+                time::timeout(COMMAND_DEADLINE, async {
+                    while !fixture.base.join("start").exists() {
+                        time::sleep(Duration::from_millis(25)).await;
+                    }
+                })
+                .await
+                .expect("fixture supervisor did not get a start request");
+                assert!(first.wait().await.unwrap().success());
+                fixture.start_daemon()
+            };
+            let (output, mut daemon) =
+                tokio::join!(drive_upgrade(worker, &listener, &exchange), restart);
+            let after = fixture.ready().await;
+            assert_ne!(after.generation, before.generation);
+            let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+            assert_eq!(output.status.success(), !corrupt, "{report}");
+            let journal = fixture.home.upgrade().unwrap().unwrap();
+            assert!(journal.interrupted_swap.is_none());
+            if corrupt {
+                assert_eq!(fs::read(&fixture.exe).unwrap(), current);
+                assert_eq!(journal.failed_version.as_ref(), Some(&version));
+                let again = drive_upgrade(fixture.worker(), &listener, &exchange[..2]).await;
+                let report: Value = serde_json::from_slice(&again.stdout).unwrap();
+                assert!(again.status.success(), "{report}");
+                assert_eq!(report["data"]["state"], "available");
+                assert_eq!(fixture.ready().await.generation, after.generation);
+            } else {
+                assert_eq!(report["data"]["state"], "upgraded");
+                assert_eq!(report["data"]["service_restarted"], true);
+                assert_eq!(fs::read(&fixture.exe).unwrap(), candidate);
+                assert_eq!(journal.version.as_ref(), Some(&version));
+            }
+            daemon.kill().await.unwrap();
+        }
+    }
 }
