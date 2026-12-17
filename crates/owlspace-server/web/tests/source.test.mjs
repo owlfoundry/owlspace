@@ -2,7 +2,9 @@ import assert from "node:assert/strict";
 import { readdir, readFile } from "node:fs/promises";
 import { test } from "node:test";
 import { URL } from "node:url";
+import { act, createElement, isValidElement } from "react";
 import ts from "typescript";
+import { lifecycleHarness } from "./lifecycle-harness.mjs";
 
 const src = new URL("../src/", import.meta.url);
 
@@ -69,33 +71,54 @@ test("source audit reads TSX syntax, not comments, strings or arbitrary type fie
   assert.equal(jsxViolations("example.tsx", unsafe).length, 4);
 });
 
-test("the Experience remount key is identity, not authority generation", async () => {
-  const source = await readFile(new URL("App.tsx", src), "utf8");
-  const file = ts.createSourceFile(
-    "App.tsx",
-    source,
-    ts.ScriptTarget.Latest,
-    true,
-    ts.ScriptKind.TSX,
-  );
-  const app = file.statements.find(
-    (node) => ts.isFunctionDeclaration(node) && node.name?.text === "App",
-  );
-  assert.ok(app?.body);
-  const declaration = app.body.statements.find(ts.isVariableStatement)
-    ?.declarationList.declarations[0];
-  assert.equal(
-    declaration.initializer.expression.getText(file),
-    "useIdentityEpoch",
-  );
-  const experience = app.body.statements.find(ts.isReturnStatement)?.expression;
-  assert.equal(experience.tagName.getText(file), "Experience");
-  const key = experience.attributes.properties.find(
-    (attribute) =>
-      ts.isJsxAttribute(attribute) && attribute.name.getText(file) === "key",
-  );
-  assert.equal(
-    key.initializer.expression.getText(file),
-    declaration.name.getText(file),
-  );
+test("App keeps its remount key on permission changes and replaces it on account changes", async (t) => {
+  const session = {
+    account_id: "alice",
+    csrf_token: "session-proof",
+    organizations: [{ organization_id: "org", role: "admin", workspaces: [] }],
+  };
+  const { vite, root } = await lifecycleHarness(t, {
+    fetch: async (request) => {
+      assert.equal(new URL(request.url).pathname, "/api/browser/auth/session");
+      return globalThis.Response.json(session);
+    },
+  });
+  const { App } = await vite.ssrLoadModule("/src/App.tsx");
+  const { revalidateSession, authorityGeneration, queryClient } =
+    await vite.ssrLoadModule("/src/api/session.ts");
+
+  // Read the real element without mounting the router or the rest of the app.
+  let key;
+  function Probe() {
+    const experience = App();
+    assert.ok(isValidElement(experience));
+    key = experience.key;
+    return null;
+  }
+  async function render() {
+    await act(async () => {
+      await revalidateSession();
+      root.render(createElement(Probe));
+    });
+    return key;
+  }
+
+  try {
+    const initialKey = await render();
+    assert.notEqual(initialKey, null);
+    const initialAuthority = authorityGeneration();
+    session.organizations[0].role = "member";
+    assert.equal(await render(), initialKey);
+    assert.ok(authorityGeneration() > initialAuthority);
+
+    session.account_id = "bob";
+    // The identity subscription must rerender App without another root.render().
+    await act(async () => {
+      await revalidateSession();
+    });
+    assert.notEqual(key, initialKey);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
 });

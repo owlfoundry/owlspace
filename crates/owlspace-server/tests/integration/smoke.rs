@@ -169,11 +169,9 @@ async fn connectors_migration_upgrades_the_agent_context_baseline() {
 
 #[tokio::test]
 async fn connectors_baseline_supports_bearer_catalog_and_cascades_oauth_sessions() {
-    let Some((_db, url, admin)) = postgres_empty().await else {
+    let Some((_db, _, admin)) = common::postgres_migrated().await else {
         return;
     };
-    migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
     let (org, workspace, connector, account, session) = (
         Uuid::new_v4(),
         Uuid::new_v4(),
@@ -269,10 +267,9 @@ async fn core_verify_rejects_a_missing_baseline_module() {
 
 #[tokio::test]
 async fn agent_context_baseline_requires_organization_without_workspace() {
-    let Some((_db, url, admin)) = postgres_empty().await else {
+    let Some((_db, _, admin)) = common::postgres_migrated().await else {
         return;
     };
-    migrations::apply(&inline(&url)).await.unwrap();
     let account = Uuid::new_v4();
     sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Member')")
         .bind(account)

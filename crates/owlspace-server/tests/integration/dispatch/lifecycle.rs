@@ -85,8 +85,19 @@ impl Gateway {
         }
     }
 
-    fn last(&self) -> Value {
-        self.pushes.lock().unwrap().last().unwrap().clone()
+    fn wakeup(&self, delivery: Uuid, epoch: i64, generation: i64) -> Option<Value> {
+        self.pushes
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|push| {
+                let frame = &push["frame"];
+                push["epoch"] == epoch
+                    && frame["type"] == "wakeup"
+                    && frame["delivery_id"] == json!(delivery)
+                    && frame["attempt_generation"] == generation
+            })
+            .cloned()
     }
 }
 
@@ -192,21 +203,21 @@ async fn hot_drain_and_recovery_share_offer_deadline_and_transport_dispositions(
         .wake_coordinator()
         .arm_earlier(OffsetDateTime::now_utc());
     let task = worker.spawn(shutdown);
-    tokio::time::timeout(Duration::from_secs(5), async {
+    let body = tokio::time::timeout(Duration::from_secs(5), async {
         loop {
-            if !gateway.pushes.lock().unwrap().is_empty() {
-                break;
+            if let Some(push) = gateway.wakeup(id, epoch, 1) {
+                break push;
             }
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
     })
     .await
-    .unwrap();
+    .expect("the first attempt must push a wakeup to the selected carrier");
     stop.send(()).unwrap();
     task.await.unwrap();
     let (before, generation, deadline) = row(&f, id).await;
     assert_eq!(before, "offered");
-    let body = gateway.last();
+    assert_eq!(generation, 1);
     assert_eq!(body["epoch"], epoch);
     let fields = body["frame"].as_object().unwrap();
     assert_eq!(fields.len(), 12);
@@ -773,7 +784,7 @@ async fn dm_claim_pages_its_fixed_range_and_failure_notifies_only_the_owner() {
     let f = fixture(url.clone(), pool).await;
     let gateway = Gateway::start().await;
     let target = agent(&f, DeliveryPurpose::Attention).await;
-    open_carrier(&f, target.agent_id, &gateway, false).await;
+    let (_, epoch) = open_carrier(&f, target.agent_id, &gateway, false).await;
     let jobs = core(url, std::convert::identity).await.jobs.unwrap();
     let channels = Channels::new(&f.auth);
     let human = channels::Caller::Human(account(&f));
@@ -793,7 +804,9 @@ async fn dm_claim_pages_its_fixed_range_and_failure_notifies_only_the_owner() {
     }
     let id = channel_delivery(&f, first.message_id.unwrap()).await;
     jobs.run_due_jobs(None).await.unwrap();
-    let offer = gateway.last();
+    let offer = gateway
+        .wakeup(id, epoch, 1)
+        .expect("the first DM attempt must push a wakeup to the selected carrier");
     assert_eq!(offer["frame"]["channel_id"], dm.id.to_string());
     assert!(offer["frame"].get("card_id").is_none());
     assert!(!offer.to_string().contains(&f.owner.to_string()));
