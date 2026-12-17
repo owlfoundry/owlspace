@@ -5,14 +5,15 @@ set -eu
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Usage: install.sh [--version X.Y.Z] [--no-daemon] [--source auto|cdn|github]' \
-        '                  [--base-url URL] [--force]' \
+        '                  [--base-url URL] [--no-modify-path] [--force]' \
         '  --force  Install a standalone copy alongside a package-manager install.'
 }
 
 version=''
-source=auto
+source=${OWLSPACE_INSTALL_SOURCE:-auto}
 base_url=''
 no_daemon=false
+modify_path=true
 force=false
 while [ "$#" -gt 0 ]; do
     case "$1" in
@@ -25,6 +26,7 @@ while [ "$#" -gt 0 ]; do
             esac
             shift ;;
         --no-daemon) no_daemon=true ;;
+        --no-modify-path) modify_path=false ;;
         --force) force=true ;;
         -h|--help) usage; exit 0 ;;
         *) fail "unknown option: $1" ;;
@@ -112,7 +114,6 @@ check_destination
 
 cdn=https://dl.owlspace.app/cli
 github=https://github.com/owlfoundry/owlspace/releases
-if [ -n "$version" ]; then github=$github/download/v$version; else github=$github/latest/download; fi
 
 protocol=https
 installed_source=''
@@ -129,12 +130,12 @@ if [ -n "$base_url" ]; then
         *) fail 'Release mirrors must use HTTPS or explicit loopback HTTP' ;;
     esac
     base=${base_url%/}
-elif [ "$source" = github ]; then
-    base=$github
-    installed_source=github
-else
+elif [ "$source" = cdn ]; then
     base=$cdn
     installed_source=cdn
+else
+    base=$github
+    installed_source=github
 fi
 
 # Everything, including the candidate executable, stays private until activation.
@@ -148,10 +149,10 @@ trap cleanup 0
 trap 'exit 1' HUP INT TERM
 
 download() {
-    file=$1 limit=$2
+    file=$1 limit=$2 directory=$3
     set --
     if [ "$protocol" = http ]; then set -- --noproxy '*'; fi
-    url=$base/$file
+    url=$base/$directory/$file
     for hop in 0 1 2 3 4 5; do
         transfer=0
         # curl resolves a relative Location, but never follows it; check every hop first.
@@ -196,23 +197,25 @@ read_checksum() {
 }
 
 fetch_assets() {
-    download SHA256SUMS 131072 || return $?
+    if [ "$installed_source" = github ]; then
+        latest=latest/download
+        tagged=download/v
+    else
+        latest=latest
+        tagged=v
+    fi
+    sums_dir=$latest
+    if [ -n "$version" ]; then sums_dir=$tagged$version; fi
+    download SHA256SUMS 131072 "$sums_dir" || return $?
     record=$(read_checksum) || return $?
     IFS=' ' read -r expected resolved_version archive <<EOF
 $record
 EOF
-    download "$archive" 134217728 || return $?
+    download "$archive" 134217728 "$tagged$resolved_version" || return $?
 }
 
 result=0
 fetch_assets || result=$?
-if [ "$result" -eq 2 ] && [ "$source" = auto ] && [ -z "$base_url" ]; then
-    printf '%s\n' 'CDN release unavailable; trying GitHub Releases.' >&2
-    base=$github
-    installed_source=github
-    result=0
-    fetch_assets || result=$?
-fi
 case "$result" in
     0) ;;
     2) fail "Release unavailable for $target at $base" ;;
@@ -268,13 +271,118 @@ if [ -n "$installed_source" ]; then
         fail 'The binary is ready, but its release source was not recorded. Run the installer again to retry.'
 fi
 
+safe_profile_dir() (
+    dir=$1
+    while :; do
+        case "$dir" in /|//) return 0 ;; /*) ;; *) return 1 ;; esac
+        [ ! -L "$dir" ] || return 1
+        if [ -e "$dir" ]; then
+            [ -d "$dir" ] && [ -x "$dir" ] || return 1
+        fi
+        dir=$(dirname -- "$dir") || return 1
+    done
+)
+
+profile_has_path() {
+    if grep -Fxq -- "$path_line" "$1"; then return 0; fi
+    if [ "${login_shell##*/}" = fish ]; then return 1; fi
+    # Only recognize a standalone export in common forms. The appended fragment
+    # handles all other forms by checking the actual PATH when the shell starts.
+    path_ref='\$(PATH|\{PATH\})'
+    bin_ref='\$(HOME|\{HOME\})/\.local/bin'
+    entries="($bin_ref(:$path_ref)?|$path_ref:$bin_ref)"
+    grep -Eq -- "^[[:blank:]]*export[[:blank:]]+PATH=\"$entries\"([[:blank:]]+#.*)?[[:blank:]]*$" "$1"
+}
+
+append_profile() (
+    profile=$1
+    parent=$(dirname -- "$profile") || return 0
+    if ! safe_profile_dir "$parent"; then
+        printf 'Skipped unsafe shell profile directory %s. Configure PATH manually.\n' "$parent" >&2
+        return
+    fi
+    # Preserve managed symlinks and avoid writing to special files.
+    if [ -L "$profile" ] || { [ -e "$profile" ] && [ ! -f "$profile" ]; }; then
+        printf 'Skipped non-regular shell profile %s.\n' "$profile" >&2
+        return
+    fi
+    marker='# Added by OwlSpace installer'
+    if [ -f "$profile" ]; then
+        if [ ! -r "$profile" ]; then
+            printf 'Cannot read shell profile %s.\n' "$profile" >&2
+            return
+        fi
+        if profile_has_path "$profile"; then return; fi
+    elif [ "${2:-}" = create-parent ] && ! mkdir -p -- "$parent"; then
+        printf 'Could not create shell profile directory %s. Configure PATH manually.\n' "$parent" >&2
+        return
+    fi
+    if printf '\n%s\n%s\n' "$marker" "$path_line" >> "$profile"; then
+        printf 'Added ~/.local/bin to %s.\n' "$profile"
+    else
+        printf 'Could not update shell profile %s.\n' "$profile" >&2
+    fi
+)
+
+configure_path() {
+    path_line='case ":${PATH-}:" in *":$HOME/.local/bin:"*) ;; *) export PATH="${PATH:+$PATH:}$HOME/.local/bin" ;; esac'
+    hint='export PATH="${PATH:+$PATH:}$HOME/.local/bin"'
+    case "${login_shell##*/}" in
+        bash)
+            login=$home/.profile
+            for profile in "$home/.bash_profile" "$home/.bash_login"; do
+                if [ -f "$profile" ] || [ -L "$profile" ]; then login=$profile; break; fi
+            done
+            append_profile "$home/.bashrc"
+            append_profile "$login"
+            ;;
+        zsh)
+            zsh_dir=${ZDOTDIR:-$home}
+            if [ -f "$zsh_dir/.zshrc" ] || [ -L "$zsh_dir/.zshrc" ]; then
+                append_profile "$zsh_dir/.zshrc"
+            else
+                append_profile "$zsh_dir/.zshenv"
+            fi
+            ;;
+        fish)
+            path_line='fish_add_path --path --append "$HOME/.local/bin"'
+            hint=$path_line
+            fish_dir=${XDG_CONFIG_HOME:-$home/.config}/fish
+            append_profile "$fish_dir/config.fish" create-parent
+            ;;
+        sh|dash|'') append_profile "$home/.profile" ;;
+        *) printf 'Add %s to PATH in your shell configuration.\n' "$bin_dir" >&2; return ;;
+    esac
+    printf 'To use owlspace in this terminal, run: %s\n' "$hint"
+}
+
+path_has_separator=false
+# The profile fragment expands HOME, which may differ from the resolved install path.
+case "$bin_dir$HOME" in *:*) path_has_separator=true ;; esac
+if [ "$path_has_separator" = true ]; then
+    printf "PATH was not modified because the install path contains the PATH separator ':'. Run: %s\n" \
+        "$(shell_quote "$executable")" >&2
+elif [ "$modify_path" = true ]; then
+    case ":${PATH-}:" in
+        *":$bin_dir:"*|*":$HOME/.local/bin:"*) ;;
+        *) login_shell=${SHELL:-}; configure_path ;;
+    esac
+fi
+
 hash -r
 current=$(command -v owlspace || :)
 if [ -z "$current" ]; then
-    printf 'PATH resolves owlspace to nothing. Add %s to PATH or use %s.\n' "$bin_dir" "$executable" >&2
+    printf 'PATH resolves owlspace to nothing.' >&2
+    if [ "$path_has_separator" = false ]; then
+        printf ' Add %s to PATH or use %s.' "$bin_dir" "$executable" >&2
+    fi
+    printf '\n' >&2
 elif [ "$(resolved_path "$current" 2>/dev/null || printf '%s' "$current")" != "$executable" ]; then
-    printf 'PATH resolves owlspace to %s, shadowing %s. Put %s first on PATH or use the installed path.\n' \
-        "$current" "$executable" "$bin_dir" >&2
+    printf 'PATH resolves owlspace to %s, shadowing %s.' "$current" "$executable" >&2
+    if [ "$path_has_separator" = false ]; then
+        printf ' Put %s first on PATH or use the installed path.' "$bin_dir" >&2
+    fi
+    printf '\n' >&2
 else
     printf 'PATH resolves owlspace to %s.\n' "$current"
 fi

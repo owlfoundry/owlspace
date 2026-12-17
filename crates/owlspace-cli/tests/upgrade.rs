@@ -248,9 +248,12 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
     )
     .unwrap();
     let exchange = [
-        ("release-manifest.json", manifest),
-        ("SHA256SUMS", format!("{hash}  {file}\n").into_bytes()),
-        (file.as_str(), archive),
+        ("latest/release-manifest.json".to_owned(), manifest),
+        (
+            format!("v{version}/SHA256SUMS"),
+            format!("{hash}  {file}\n").into_bytes(),
+        ),
+        (format!("v{version}/{file}"), archive),
     ];
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

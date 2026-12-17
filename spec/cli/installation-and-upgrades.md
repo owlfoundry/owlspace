@@ -10,7 +10,11 @@ Install one SHA-256 verified `owlspace` binary and optionally run it as a per-us
 
 ## Installation and verification
 
-Standalone installers (`install.sh` for macOS/Linux and `install.ps1` for Windows) download the target release archive from GitHub Releases or the official CDN mirror and verify its SHA-256 digest against `SHA256SUMS` (or `release-manifest.json`) before writing the binary. Re-running installation repairs owned installation pieces without replacing profiles or taking ownership of a package-manager install. Detect PATH shadowing and report the installed path and the executable the shell actually resolves.
+Standalone installers (`install.sh` for macOS/Linux and `install.ps1` for Windows) verify the target archive against `SHA256SUMS` before writing the binary. `--source auto` (the default) and `--source github` use GitHub Releases exclusively. Cloud distribution commands explicitly pass `--source cdn` to pin `https://dl.owlspace.app/cli/`. An explicit `--source` overrides `OWLSPACE_INSTALL_SOURCE`; `--base-url` takes precedence over either and selects a custom mirror. Installation records GitHub or CDN provenance for later upgrades; custom mirrors do not record official provenance.
+
+With `--version`, installers read `SHA256SUMS` from the versioned release directory. Without it, installers resolve the version from the latest `SHA256SUMS`. Both then fetch the archive from the resolved version's immutable directory, using the [release path layout](../10-pwa-ui-operations-and-tech-stack.md#cli-release-and-cross-platform-ci).
+
+Installation appends the standalone binary directory to the user's PATH by default when needed. Linux and macOS use the supported shell's startup configuration and print a command for the current terminal. Windows updates the user PATH and the PowerShell session running the installer. `--no-modify-path` skips all PATH changes (`-NoModifyPath` in PowerShell). The installer reports the installed path and any PATH shadowing separately. An identical rerun repairs owned installation pieces without replacing profiles or taking ownership of a package-manager install.
 
 Standalone installation registers and starts the [per-user service](profiles-and-daemon.md#daemon-and-local-control) by default without credentials; `--no-daemon` skips registration. On partial success, report a usable binary separately from service failure and give a retry or foreground command. Avoid writing broad service or credential permissions to make a headless environment appear ready.
 

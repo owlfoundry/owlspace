@@ -4,7 +4,7 @@ $PSNativeCommandUseErrorActionPreference = $false
 
 function Show-Usage {
     Write-Host 'Usage: install.ps1 [--version X.Y.Z] [--no-daemon] [--source auto|cdn|github]'
-    Write-Host '                   [--base-url URL] [--force]'
+    Write-Host '                   [--base-url URL] [--no-modify-path] [--force]'
     Write-Host '  --force  Install a standalone copy alongside a package-manager install.'
 }
 
@@ -27,8 +27,8 @@ function Assert-LocalPath($Path, [switch] $Directory) {
     }
 }
 
-function Get-ReleaseFile([string] $Name, [long] $Limit) {
-    $uri = [Uri]::new($base, $Name)
+function Get-ReleaseFile([string] $Directory, [string] $Name, [long] $Limit) {
+    $uri = [Uri]::new($base, "$Directory/$Name")
     for ($hop = 0; $hop -le 5; $hop++) {
         try {
             $response = $client.GetAsync($uri).GetAwaiter().GetResult()
@@ -74,7 +74,14 @@ function Get-ReleaseFile([string] $Name, [long] $Limit) {
 }
 
 function Get-ReleaseAssets {
-    if (-not (Get-ReleaseFile 'SHA256SUMS' 131072)) { return $null }
+    $latest = 'latest'
+    $tagged = 'v'
+    if ($installedSource -eq 'github') {
+        $latest = 'latest/download'
+        $tagged = 'download/v'
+    }
+    $sumsDir = if ($version) { "$tagged$version" } else { $latest }
+    if (-not (Get-ReleaseFile $sumsDir 'SHA256SUMS' 131072)) { return $null }
     $suffix = [Regex]::Escape("-$target.zip")
     $match = $null
     foreach ($line in [IO.File]::ReadLines((Join-Path $work 'SHA256SUMS'))) {
@@ -85,14 +92,81 @@ function Get-ReleaseAssets {
         }
         $match = $candidate
     }
-    if (-not $match -or -not (Get-ReleaseFile $match.Groups['archive'].Value 134217728)) { return $null }
+    if (-not $match) { return $null }
+    $archiveDir = $tagged + $match.Groups['version'].Value
+    if (-not (Get-ReleaseFile $archiveDir $match.Groups['archive'].Value 134217728)) { return $null }
     return $match
 }
 
+function Test-PathEntry([string] $Value, [string] $Directory) {
+    $wanted = $Directory.TrimEnd([char[]] '\/')
+    foreach ($entry in ($Value -split ';')) {
+        if ($entry.TrimEnd([char[]] '\/') -ieq $wanted) { return $true }
+    }
+    return $false
+}
+
+function Add-PathEntry([string] $Value, [string] $Directory) {
+    if ($Value) { return "$Value;$Directory" }
+    return $Directory
+}
+
+function Add-UserPath([Microsoft.Win32.RegistryKey] $Key, [string] $Directory) {
+    if (Test-PathEntry ($Key.GetValue('Path')) $Directory) { return $false }
+    # Preserve unexpanded tokens and the original registry value kind.
+    $raw = $Key.GetValue('Path', $null, [Microsoft.Win32.RegistryValueOptions]::DoNotExpandEnvironmentNames)
+    $kind = if ($null -eq $raw) { [Microsoft.Win32.RegistryValueKind]::String } else { $Key.GetValueKind('Path') }
+    if ($kind -notin [Microsoft.Win32.RegistryValueKind]::String, [Microsoft.Win32.RegistryValueKind]::ExpandString) {
+        throw 'User PATH is not a string registry value'
+    }
+    $Key.SetValue('Path', (Add-PathEntry $raw $Directory), $kind)
+    return $true
+}
+
+function Update-Path {
+    if ($binDir.Contains(';')) {
+        $quoted = "'" + $executable.Replace("'", "''") + "'"
+        Write-Warning "PATH was not modified because the install path contains the PATH separator ';'. Run: & $quoted"
+        return
+    }
+    if (-not $modifyPath) { return }
+    # Update this session independently, even if the user PATH already has the entry.
+    if (-not (Test-PathEntry $env:Path $binDir)) {
+        $env:Path = Add-PathEntry $env:Path $binDir
+    }
+    Update-UserPath
+}
+
+function Update-UserPath {
+    try {
+        $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Environment')
+        try {
+            if (-not (Add-UserPath $key $binDir)) { return }
+        } finally {
+            $key.Dispose()
+        }
+        Write-Host "Added $binDir to the user PATH."
+        # Notify Explorer so new terminals can inherit the updated user environment.
+        if (-not ('OwlSpace.EnvironmentChange' -as [type])) {
+            Add-Type -Namespace OwlSpace -Name EnvironmentChange -MemberDefinition @'
+[System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+public static extern System.IntPtr SendMessageTimeout(System.IntPtr window, uint message,
+    System.UIntPtr wParam, string setting, uint flags, uint timeout, out System.UIntPtr result);
+'@
+        }
+        $result = [UIntPtr]::Zero
+        [void] [OwlSpace.EnvironmentChange]::SendMessageTimeout([IntPtr] 0xffff, 0x1a, [UIntPtr]::Zero,
+            'Environment', 2, 1000, [ref] $result)
+    } catch {
+        Write-Warning "Could not configure PATH for new sessions: $($_.Exception.Message)"
+    }
+}
+
 $version = ''
-$source = 'auto'
+$source = if ($env:OWLSPACE_INSTALL_SOURCE) { $env:OWLSPACE_INSTALL_SOURCE } else { 'auto' }
 $baseUrl = ''
 $noDaemon = $false
+$modifyPath = $true
 $force = $false
 $work = $null
 $stage = $null
@@ -111,18 +185,19 @@ try {
             '^--?source$' {
                 if (++$i -ge $args.Count) { throw "$option requires a value" }
                 $source = [string] $args[$i]
-                if ($source -cnotin 'auto', 'cdn', 'github') { throw 'Source must be auto, cdn, or github' }
             }
             '^--?base-?url$' {
                 if (++$i -ge $args.Count -or -not $args[$i]) { throw "$option requires a value" }
                 $baseUrl = [string] $args[$i]
             }
             '^--?no-?daemon$' { $noDaemon = $true }
+            '^--?no-?modify-?path$' { $modifyPath = $false }
             '^--?force$' { $force = $true }
             '^(-h|--?help)$' { Show-Usage; return }
             default { throw "Unknown option: $option" }
         }
     }
+    if ($source -cnotin 'auto', 'cdn', 'github') { throw 'Source must be auto, cdn, or github' }
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
         throw 'Use install.ps1 on Windows and install.sh on Linux or macOS'
     }
@@ -153,8 +228,6 @@ try {
     Assert-LocalPath $binDir -Directory
     Assert-LocalPath $executable
 
-    $github = 'https://github.com/owlfoundry/owlspace/releases/'
-    if ($version) { $github += "download/v$version/" } else { $github += 'latest/download/' }
     $installedSource = ''
     if ($baseUrl) {
         $base = [Uri]::new($baseUrl.TrimEnd('/') + '/', [UriKind]::Absolute)
@@ -162,12 +235,12 @@ try {
             ($base.Scheme -ne 'https' -and -not ($base.Scheme -eq 'http' -and $base.IsLoopback))) {
             throw 'Release mirrors must use HTTPS or explicit loopback HTTP, without credentials, query, or fragment'
         }
-    } elseif ($source -eq 'github') {
-        $base = [Uri] $github
-        $installedSource = 'github'
-    } else {
+    } elseif ($source -eq 'cdn') {
         $base = [Uri] 'https://dl.owlspace.app/cli/'
         $installedSource = 'cdn'
+    } else {
+        $base = [Uri] 'https://github.com/owlfoundry/owlspace/releases/'
+        $installedSource = 'github'
     }
 
     Add-Type -AssemblyName System.Net.Http
@@ -181,12 +254,6 @@ try {
     $work = Join-Path ([IO.Path]::GetTempPath()) "owlspace-install-$([Guid]::NewGuid())"
     [void] [IO.Directory]::CreateDirectory($work)
     $asset = Get-ReleaseAssets
-    if (-not $asset -and $source -eq 'auto' -and -not $baseUrl) {
-        Write-Warning 'CDN release unavailable; trying GitHub Releases.'
-        $base = [Uri] $github
-        $installedSource = 'github'
-        $asset = Get-ReleaseAssets
-    }
     if (-not $asset) { throw "Release unavailable for $target at $base" }
 
     $archive = $asset.Groups['archive'].Value
@@ -237,12 +304,17 @@ try {
         }
     }
 
+    Update-Path
     $current = Get-Command owlspace -ErrorAction SilentlyContinue
     if (-not $current) {
-        Write-Warning "PATH resolves owlspace to nothing. Add $binDir to PATH or use $executable."
+        $message = 'PATH resolves owlspace to nothing.'
+        if (-not $binDir.Contains(';')) { $message += " Add $binDir to PATH or use $executable." }
+        Write-Warning $message
     } elseif ($current.Path -ine $executable) {
         $resolution = if ($current.Path) { $current.Path } else { "$($current.CommandType) $($current.Name)" }
-        Write-Warning "PATH resolves owlspace to $resolution, shadowing $executable. Put $binDir first on PATH or use the installed path."
+        $message = "PATH resolves owlspace to $resolution, shadowing $executable."
+        if (-not $binDir.Contains(';')) { $message += " Put $binDir first on PATH or use the installed path." }
+        Write-Warning $message
     } else {
         Write-Host "PATH resolves owlspace to $($current.Path)."
     }

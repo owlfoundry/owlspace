@@ -6,6 +6,18 @@ on:
       - "release/v*"
     tags:
       - "v*"
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Canonical release version to rehearse (without v)
+        type: string
+        default: "0.1.0"
+        required: true
+      dry_run:
+        description: Rehearse without publishing (required for manual runs)
+        type: boolean
+        default: true
+        required: true
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
@@ -15,7 +27,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref_name }}
+  group: ${{ github.event_name == 'workflow_dispatch' && 'release-dry-run' || 'release' }}-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -30,16 +42,28 @@ jobs:
       ref_type: ${{ steps.meta.outputs.ref_type }}
       release_branch: ${{ steps.meta.outputs.release_branch }}
     steps:
+      - name: Reject manual publication
+        if: github.event_name == 'workflow_dispatch' && inputs.dry_run != true
+        run: |
+          echo 'Manual release runs require dry_run=true.' >&2
+          exit 1
+
       - name: Checkout full history
         uses: actions/checkout@v7
         with:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Parse and validate release ref
+      - name: Resolve and validate release version
         id: meta
+        env:
+          REHEARSAL_VERSION: ${{ inputs.version }}
         run: |
-          parsed="$(python3 scripts/release/prepare_release.py --parse-ref "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME")"
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then
+            parsed="$(python3 scripts/release/prepare_release.py --parse-ref tag "v${REHEARSAL_VERSION}")"
+          else
+            parsed="$(python3 scripts/release/prepare_release.py --parse-ref "$GITHUB_REF_TYPE" "$GITHUB_REF_NAME")"
+          fi
           python3 - "$parsed" <<'PY' >> "$GITHUB_OUTPUT"
           import json, sys
           data = json.loads(sys.argv[1])
@@ -54,6 +78,7 @@ jobs:
         run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
 
       - name: Verify commit ancestry and tag immutability
+        if: github.event_name == 'push'
         env:
           TAG: ${{ steps.meta.outputs.tag }}
           REF_TYPE: ${{ steps.meta.outputs.ref_type }}
@@ -76,12 +101,14 @@ jobs:
           python3 scripts/release/prepare_release.py --check-dev
           python3 scripts/check_migrations.py --base-ref origin/main
 
-      - name: Generate release notes from Git history and PR labels
+      - name: Generate release notes
         env:
-          GH_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.event_name == 'push' && github.token || '' }}
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
-          python3 scripts/release/generate_changelog.py \
+          flags=()
+          if [[ "$GITHUB_EVENT_NAME" == "workflow_dispatch" ]]; then flags+=(--offline); fi
+          python3 scripts/release/generate_changelog.py "${flags[@]}" \
             --version "$VERSION" \
             --ref "$GITHUB_SHA" \
             --github-repo "$GITHUB_REPOSITORY" \
@@ -270,14 +297,10 @@ jobs:
           retention-days: 1
 
   assemble-release:
-    name: Assemble and attest release assets
+    name: Assemble and verify release assets
     needs: [prepare, build-cli, build-server]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
-    permissions:
-      contents: read
-      id-token: write
-      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@v7
@@ -302,22 +325,44 @@ jobs:
           python3 scripts/release/prepare_release.py --generate-manifest "$VERSION" release-assets
           python3 scripts/release/prepare_release.py --generate-checksums release-assets
 
-      - name: Attest the final release assets
-        uses: actions/attest-build-provenance@v4
-        with:
-          subject-path: release-assets/*
+      - name: Check assembled release assets
+        working-directory: release-assets
+        run: sha256sum --check --strict SHA256SUMS
 
-      - name: Upload attested release assets
+      - name: Upload verified release assets
         uses: actions/upload-artifact@v7
         with:
           name: release-assets
           path: release-assets/*
           if-no-files-found: error
-          retention-days: 7
+          retention-days: ${{ github.event_name == 'workflow_dispatch' && 1 || 7 }}
+
+  attest-release:
+    name: Attest release assets
+    if: github.event_name == 'push'
+    needs: assemble-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Download verified release assets
+        uses: actions/download-artifact@v8
+        with:
+          name: release-assets
+          path: release-assets
+
+      - name: Attest the final release assets
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: release-assets/*
 
   publish-crates:
     name: Publish crates to crates.io
-    needs: [prepare, assemble-release]
+    if: github.event_name == 'push'
+    needs: [prepare, attest-release]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release
@@ -369,9 +414,49 @@ jobs:
           scripts/release/publish-crate.sh crates/owlspace-cli/Cargo.toml "$VERSION"
           scripts/release/publish-crate.sh crates/owlspace-server/Cargo.toml "$VERSION"
 
+  smoke-image:
+    name: Smoke-test local amd64 server image
+    needs: [prepare, assemble-release]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Download prebuilt linux/amd64 binary
+        uses: actions/download-artifact@v8
+        with:
+          name: owlspace-server-linux-amd64
+          path: dist/docker-binaries/amd64
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+
+      - name: Build local amd64 release image for smoke test
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          platforms: linux/amd64
+          load: true
+          tags: ${{ env.OWLSPACE_IMAGE }}:${{ needs.prepare.outputs.version }}
+          build-args: |
+            OWLSPACE_BINARY_SOURCE=prebuilt
+            OWLSPACE_VERSION=${{ needs.prepare.outputs.version }}
+            VCS_REF=${{ github.sha }}
+            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
+          cache-from: type=gha,scope=owlspace-server-image
+
+      - name: Smoke-test release image against PostgreSQL 17
+        env:
+          VERSION: ${{ needs.prepare.outputs.version }}
+        run: scripts/docker/smoke-server-image.sh "${OWLSPACE_IMAGE}:${VERSION}" "$VERSION"
+
   publish-image:
     name: Publish multi-arch server image
-    needs: [prepare, assemble-release]
+    if: github.event_name == 'push'
+    needs: [prepare, attest-release, smoke-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -403,25 +488,6 @@ jobs:
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v4
-
-      - name: Build local amd64 release image for smoke test
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          platforms: linux/amd64
-          load: true
-          tags: ${{ env.OWLSPACE_IMAGE }}:${{ needs.prepare.outputs.version }}
-          build-args: |
-            OWLSPACE_BINARY_SOURCE=prebuilt
-            OWLSPACE_VERSION=${{ needs.prepare.outputs.version }}
-            VCS_REF=${{ github.sha }}
-            SOURCE_URL=${{ github.server_url }}/${{ github.repository }}
-          cache-from: type=gha,scope=owlspace-server-image
-
-      - name: Smoke-test release image against PostgreSQL 17
-        env:
-          VERSION: ${{ needs.prepare.outputs.version }}
-        run: scripts/docker/smoke-server-image.sh "${OWLSPACE_IMAGE}:${VERSION}" "$VERSION"
 
       - name: Resolve OCI image tags
         id: tags
@@ -462,7 +528,8 @@ jobs:
 
   create-release:
     name: Create GitHub Release
-    needs: [prepare, assemble-release, publish-crates, publish-image]
+    if: github.event_name == 'push'
+    needs: [prepare, attest-release, publish-crates, publish-image]
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     permissions:
