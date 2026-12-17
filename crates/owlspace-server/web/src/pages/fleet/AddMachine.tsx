@@ -1,4 +1,8 @@
-import { enrollMachineCommand } from "../../api/runtime-commands";
+import {
+  defaultInstallPlatform,
+  machineEnrollmentInstructions,
+  type InstallPlatform,
+} from "../../api/runtime-commands";
 import { useState, type ReactNode } from "react";
 import { api, required } from "../../api/session";
 import { workspaceCapabilities } from "../../api/capabilities";
@@ -19,6 +23,7 @@ import { OperationForm } from "../../components/ui/Operations";
 import { useLocale } from "../../i18n/provider";
 import type { WorkspaceProps } from "../Workspace";
 import { AddCloudMachine } from "./AddConnection";
+import { CopyAgentInstructions } from "./CopyAgentInstructions";
 
 type AddMachineProps = WorkspaceProps & {
   close: () => void;
@@ -79,6 +84,63 @@ export function AddMachine(
   );
 }
 
+function LocalMachineInstructions({
+  origin,
+  token,
+}: {
+  origin: string;
+  token: string;
+}) {
+  const { t } = useLocale();
+  const [platform, setPlatform] = useState<InstallPlatform>(() =>
+    defaultInstallPlatform(navigator.platform),
+  );
+  const { install, enroll, agentPrompt } = machineEnrollmentInstructions(
+    origin,
+    token,
+    platform,
+  );
+  return (
+    <>
+      <p>{t("runtime.enrollAsAgentUser")}</p>
+      <section className="machine-terminal">
+        <div className="row spread operation-wrap">
+          <h3>{t("runtime.terminal")}</h3>
+          <SegmentedControl
+            label={t("runtime.targetPlatform")}
+            value={platform}
+            onChange={setPlatform}
+            options={[
+              { value: "unix", label: t("runtime.platformUnix") },
+              { value: "windows", label: t("runtime.platformWindows") },
+            ]}
+          />
+        </div>
+        <ol className="machine-terminal-steps">
+          <li>
+            <div>
+              <strong>{t("runtime.installCli")}</strong>
+              <span className="muted">{t("runtime.ifNotInstalled")}</span>
+            </div>
+            <CodeBlock key={platform} code={install} singleLine />
+          </li>
+          <li>
+            <strong>{t("runtime.enrollMachine")}</strong>
+            <CodeBlock code={enroll} singleLine />
+            <p className="muted">
+              {t("runtime.enrollDaemonHint")} <code>owlspace daemon</code>
+            </p>
+          </li>
+        </ol>
+      </section>
+      <CopyAgentInstructions
+        prompt={agentPrompt}
+        detail={t("runtime.machineAgentInstructions")}
+      />
+    </>
+  );
+}
+
 function AddLocalMachine({
   org,
   workspace,
@@ -111,11 +173,7 @@ function AddLocalMachine({
     <>
       {token ? (
         <div className="stack">
-          <p>{t("fleet.runOnTargetMachine")}</p>
-          <CodeBlock
-            code={enrollMachineCommand(location.origin, token)}
-            singleLine
-          />
+          <LocalMachineInstructions origin={location.origin} token={token} />
           {refreshed && machinesReady && (
             <>
               {machines.length === 0 ? (
@@ -129,7 +187,7 @@ function AddLocalMachine({
                     onValueChange={setSelection}
                     disabled={update.pending}
                   >
-                    <Option value="">{t("card.choose")}</Option>
+                    <Option value="">{t("runtime.chooseMachineLabel")}</Option>
                     {machines.map(({ id, name, attached }) => (
                       <Option
                         key={id}
@@ -235,7 +293,7 @@ function AddLocalMachine({
         >
           {(locked) => (
             <>
-              <p>{t("fleet.runOnTargetMachine")}</p>
+              <p>{t("runtime.enrollAsAgentUser")}</p>
               {workspaceWrite && (
                 <label className="row scope-choice">
                   <Checkbox name="attach" disabled={locked} defaultChecked />

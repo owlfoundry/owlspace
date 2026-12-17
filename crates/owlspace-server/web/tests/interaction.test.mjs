@@ -1,10 +1,43 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { isComposingKey } from "../src/components/ui/ime.ts";
+import { copyText } from "../src/components/ui/clipboard.ts";
 import { createChunkRecovery } from "../src/recovery.ts";
 import { formatBytes } from "../src/api/format.ts";
 import { draftLocked } from "../src/components/ui/draft-lock.ts";
 import { commandPaletteShortcut } from "../src/shell/keyboard.ts";
+
+test("copy returns failure when the browser has no clipboard", async () => {
+  assert.equal(await copyText({}, "owlspace"), false);
+});
+
+test("copy returns failure when the clipboard throws synchronously", async () => {
+  const clipboard = {
+    writeText() {
+      throw new Error("Clipboard unavailable");
+    },
+  };
+  assert.equal(await copyText({ clipboard }, "owlspace"), false);
+});
+
+test("copy returns failure when the browser rejects the write", async () => {
+  const clipboard = {
+    writeText: async () => {
+      throw new Error("Clipboard denied");
+    },
+  };
+  assert.equal(await copyText({ clipboard }, "owlspace"), false);
+});
+
+test("copy writes the exact command and preserves the clipboard receiver", async () => {
+  const clipboard = {
+    async writeText(text) {
+      assert.equal(this, clipboard);
+      assert.equal(text, "owlspace status\n");
+    },
+  };
+  assert.equal(await copyText({ clipboard }, "owlspace status\n"), true);
+});
 
 const controlK = {
   key: "k",

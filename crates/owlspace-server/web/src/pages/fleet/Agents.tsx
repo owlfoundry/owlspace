@@ -1,5 +1,6 @@
 import {
   agentConnectCommand,
+  agentConnectionPrompt,
   availableHarnesses,
   initialHarness,
 } from "../../api/runtime-commands";
@@ -15,7 +16,6 @@ import {
   ConfirmAction,
   SecretContent,
   OperationForm,
-  type Reveal,
 } from "../../components/ui/Operations";
 import {
   Button,
@@ -39,6 +39,7 @@ import {
   type AgentPath,
   type BindingPath,
 } from "./Runtime";
+import { CopyAgentInstructions } from "./CopyAgentInstructions";
 
 export function SchedulingInstructions({
   path,
@@ -191,6 +192,34 @@ function HarnessField({
   );
 }
 
+function ConnectionInstructions({
+  connection,
+  close,
+}: {
+  connection: IssuedConnection;
+  close: () => void;
+}) {
+  const { t } = useLocale();
+  const { path, code, harness } = connection;
+  const { machine, workspace, agent } = path;
+  return (
+    <SecretContent
+      reveal={{
+        label: t("runtime.connectAgent"),
+        command: agentConnectCommand(workspace, agent, code, harness),
+      }}
+      close={close}
+    >
+      <CopyAgentInstructions
+        prompt={agentConnectionPrompt(machine, workspace, agent, code, harness)}
+        detail={t("runtime.connectAgentInstructions")}
+      />
+    </SecretContent>
+  );
+}
+
+type IssuedConnection = { path: AgentPath; code: string; harness: string };
+
 function ConnectCodeDialog({
   path,
   observed,
@@ -205,7 +234,7 @@ function ConnectCodeDialog({
   const { t } = useLocale();
   const harnesses = availableHarnesses(observed?.harnesses);
   const [issuing, setIssuing] = useState(false);
-  const [reveal, setReveal] = useState<Reveal>();
+  const [reveal, setReveal] = useState<IssuedConnection>();
   const [warn, setWarn] = useState(false);
   const exit = () => (reveal ? setWarn(true) : close());
   return (
@@ -217,7 +246,7 @@ function ConnectCodeDialog({
     >
       {reveal ? (
         <>
-          <SecretContent reveal={reveal} close={exit} />
+          <ConnectionInstructions connection={reveal} close={exit} />
           {warn && (
             <CodeCloseWarning cancel={() => setWarn(false)} close={close} />
           )}
@@ -240,13 +269,9 @@ function ConnectCodeDialog({
             );
             setIssuing(false);
             setReveal({
-              label: t("runtime.connectAgent"),
-              command: agentConnectCommand(
-                path.workspace,
-                agent_id,
-                code,
-                field(form, "harness") || initialHarness(harnesses),
-              ),
+              path: { ...path, agent: agent_id },
+              code,
+              harness: field(form, "harness") || initialHarness(harnesses),
             });
             void refresh();
           }}
@@ -316,7 +341,7 @@ export function RegisterAgent({
   const { t } = useLocale();
   const [agentId] = useState(() => crypto.randomUUID());
   const harnesses = availableHarnesses(observed?.harnesses);
-  const [reveal, setReveal] = useState<Reveal | null>(null);
+  const [reveal, setReveal] = useState<IssuedConnection>();
   const [issuing, setIssuing] = useState(false);
   const [warn, setWarn] = useState(false);
   function exit() {
@@ -329,7 +354,7 @@ export function RegisterAgent({
   });
   const content = reveal ? (
     <>
-      <SecretContent reveal={reveal} close={exit} />
+      <ConnectionInstructions connection={reveal} close={exit} />
       {warn && <CodeCloseWarning cancel={() => setWarn(false)} close={close} />}
     </>
   ) : (
@@ -367,13 +392,9 @@ export function RegisterAgent({
             ),
           );
           setReveal({
-            label: t("runtime.connectAgent"),
-            command: agentConnectCommand(
-              path.workspace,
-              agent_id,
-              code,
-              field(form, "harness") || initialHarness(harnesses),
-            ),
+            path: { ...path, agent: agent_id },
+            code,
+            harness: field(form, "harness") || initialHarness(harnesses),
           });
           refresh();
         }}

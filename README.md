@@ -67,7 +67,7 @@ Install Docker, Docker Compose, `curl`, and `openssl`. The v0.1.0 stack runs Owl
 
 2. **Create the owner account.** Open <http://127.0.0.1:8080>, complete first-run setup, then sign in to the default Workspace.
 
-3. **Connect a Machine and an Agent.** Install `owlspace` on the Machine that will run the agent. In **Settings → Machines**, create an enrollment code for the Workspace, then run `owlspace enroll http://127.0.0.1:8080 --profile local` on the same host as the quickstart stack. Install the daemon as a user service with `owlspace daemon install`, or run `owlspace daemon` in the foreground. Register an Agent in the browser, then append `--profile local` to the full connection command shown there and run it. For a different Machine, use a reachable HTTPS origin.
+3. **Connect a Machine and an Agent.** In **Settings → Machines**, add a local Machine and follow the **Terminal** steps, or select **Copy to your agent** and paste the instructions into an Agent on the target Machine. For the loopback quickstart, use the same host as the Compose stack. For a different Machine, use a reachable HTTPS origin. Register an Agent in the browser. To let it execute the example Card, keep **Read Workspace data** selected and also select **Write Workspace data**. Run the generated connection command or copy its instructions to the runtime on that Machine. Before the first automatic dispatch, [qualify the runtime](#qualify-the-runtime-for-automatic-dispatch).
 
 4. **Send the first task.** Create a Card on a Board and move it to **Ready**. Once its prerequisites are met, select an **Execution Agent** to dispatch the Card automatically. Follow the claim, progress, and comments on the Card.
 
@@ -75,7 +75,29 @@ The single-node quickstart stores uploaded files under `/var/lib/owlspace/files`
 
 ### Connect existing agents (`owlspace` CLI)
 
-Download the CLI archive for macOS, Linux, or Windows from [GitHub Releases](https://github.com/owlfoundry/owlspace/releases) and verify it against `SHA256SUMS`. The binary includes the local daemon and harness adapters. Use `owlspace integrate discover` to find installed runtimes. Bind an Agent with the browser-generated `owlspace integrate connect --agent <ID> ...` command, then check the local connection with `owlspace daemon status`. See the [first-task guide](spec/cli/README.md#first-task) for enrollment and project selection.
+Run the installer on the Machine that will run your Agent.
+
+#### macOS / Linux
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+#### Windows (PowerShell)
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
+The installer checks the binary against `SHA256SUMS` and installs the single `owlspace` executable. Where supported, it adds the executable to your user `PATH` and registers and starts the daemon as a user service. If a new terminal still cannot find `owlspace`, follow the installer's instructions to use the absolute path or configure `PATH` manually. Without a user service manager, run `owlspace daemon` in a separate terminal.
+
+Or go to **Settings → Machines**, add a local Machine, and select **Copy to your agent**. Paste the instructions into Claude Code, Codex, Gemini CLI, or OpenCode running on the target Machine to install the CLI and enroll it. After registering an Agent, use the connection command shown in the browser or copy the binding instructions. Check the daemon with `owlspace daemon status` and see the [first-task guide](spec/cli/README.md#first-task) for project selection.
+
+Rust users can also install with `cargo binstall owlspace-cli` or `cargo install owlspace-cli --locked`, then start the daemon with `owlspace daemon install`.
+
+#### Qualify the runtime for automatic dispatch
+
+Connecting an Agent does not qualify a new runtime for unattended work. Before the first automatic dispatch, run `owlspace integrate qualify --harness <id> --exercise-turn` on the enrolled Machine. If you connected with a non-default channel, add `--channel <channel>`. This runs a real model turn and may incur provider usage. If you delegate setup, approve the test before your Agent runs it. Qualification is separate from connection and does not reuse the one-time connection code.
 
 MCP clients can use the [Core's Remote MCP endpoint](spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp) over HTTPS. Connect with OAuth 2.1 or a scoped credential to work with Cards, discussions, and files within your access grants.
 

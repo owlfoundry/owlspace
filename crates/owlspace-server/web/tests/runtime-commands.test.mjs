@@ -3,9 +3,12 @@ import { test } from "node:test";
 import { cloudWorkspaceSelection } from "../src/api/machine-scope.ts";
 import {
   agentConnectCommand,
+  agentConnectionPrompt,
   availableHarnesses,
+  defaultInstallPlatform,
   enrollMachineCommand,
   initialHarness,
+  machineEnrollmentInstructions,
   personalExchangeCommand,
 } from "../src/api/runtime-commands.ts";
 
@@ -40,7 +43,7 @@ test("enrollment, agent connection and personal token exchange use one command",
   );
   assert.equal(
     agentConnectCommand("space", "agent", "code", "runtime's name"),
-    "owlspace integrate connect --workspace space --agent agent --harness 'runtime'\\''s name' --token code",
+    "owlspace integrate connect --workspace space --agent agent --token code",
   );
 });
 
@@ -59,7 +62,151 @@ test("only one known harness is preselected; none or many allow auto-detection",
     "",
   );
   assert.deepEqual(
-    availableHarnesses([{ harness: "" }, { harness: "a\nb" }]),
+    availableHarnesses([
+      { harness: "" },
+      { harness: "a\nb" },
+      { harness: "a'b;$HOME" },
+    ]),
     [],
+  );
+});
+
+test("Add Machine defaults to the browser OS; switching changes only the install command", () => {
+  assert.equal(defaultInstallPlatform("Win32"), "windows");
+  assert.equal(defaultInstallPlatform("Windows"), "windows");
+  for (const platform of ["MacIntel", "Linux x86_64", "iPhone", ""]) {
+    assert.equal(defaultInstallPlatform(platform), "unix");
+  }
+  const origin = "http://127.0.0.1:8080";
+  const code = "owls_enroll_platform";
+  const windows = machineEnrollmentInstructions(origin, code, "windows");
+  const unix = machineEnrollmentInstructions(origin, code, "unix");
+  assert.equal(
+    windows.install,
+    "irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex",
+  );
+  assert.equal(
+    unix.install,
+    "curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh",
+  );
+  assert.equal(windows.enroll, `owlspace enroll ${origin} --token ${code}`);
+  assert.equal(windows.enroll, unix.enroll);
+  assert.equal(windows.agentPrompt, unix.agentPrompt);
+  assert.ok(unix.agentPrompt.includes(windows.install));
+  assert.ok(unix.agentPrompt.includes(unix.install));
+});
+
+test("Agent enrollment uses a token without prompting and requires file storage only on Linux", () => {
+  for (const origin of [
+    "http://localhost:8080",
+    "https://owlspace.example.test",
+  ]) {
+    const code = "owls_enroll_private";
+    const { enroll, agentPrompt } = machineEnrollmentInstructions(
+      origin,
+      code,
+      "unix",
+    );
+    assert.deepEqual(
+      agentPrompt
+        .split("\n")
+        .filter((line) => line.includes(`owlspace enroll ${origin}`)),
+      [
+        `macOS / Windows: ${enroll} --non-interactive --yes --json`,
+        `Linux: ${enroll} --non-interactive --yes --json --credential-store file`,
+      ],
+    );
+    assert.match(
+      agentPrompt,
+      /owlspace daemon status --json.*data\.state.*owlspace daemon install.*owlspace daemon start/,
+    );
+    assert.match(
+      agentPrompt,
+      /use the default profile.*owlspace profile list --json.*--profile.*data\.machine_id/i,
+    );
+    assert.match(
+      agentPrompt,
+      /owlspace status --profile <alias> --json.*including default/,
+    );
+    assert.match(
+      agentPrompt,
+      /data\.profile\.machine_id.*data\.credential\.available.*data\.daemon\.state/,
+    );
+    assert.doesNotMatch(agentPrompt, /owlspace status --json/);
+  }
+});
+
+test("Agent binding resolves the exact Machine profile and selects a harness before redeeming", () => {
+  const machine = "machine-id";
+  const workspace = "workspace-id";
+  const agent = "agent-id";
+  const code = "owls_aconn_private";
+  const auto = agentConnectionPrompt(machine, workspace, agent, code);
+  const explicit = agentConnectionPrompt(
+    machine,
+    workspace,
+    agent,
+    code,
+    "codex",
+  );
+  assert.ok(auto.includes(`enrolled Machine (${machine})`));
+  assert.match(auto, /owlspace profile list --json.*profile\.machine_id/);
+  assert.match(auto, /owlspace integrate discover --json.*--harness/);
+  assert.ok(
+    auto.includes(
+      `${agentConnectCommand(workspace, agent, code)} --profile PROFILE --non-interactive --json`,
+    ),
+  );
+  assert.ok(
+    explicit.includes(
+      `${agentConnectCommand(workspace, agent, code, "codex")} --profile PROFILE --non-interactive --json`,
+    ),
+  );
+  assert.doesNotMatch(explicit, /owlspace integrate discover/);
+  const untrusted = agentConnectionPrompt(
+    machine,
+    workspace,
+    agent,
+    code,
+    "a'b;$HOME",
+  );
+  assert.equal(untrusted, auto);
+});
+
+test("Agent qualification requires approval and never redeems the connection token again", () => {
+  const code = "owls_aconn_one_time";
+  const lines = agentConnectionPrompt(
+    "machine",
+    "space",
+    "agent",
+    code,
+    "codex",
+  ).split("\n");
+  const connection = lines.filter((line) =>
+    line.includes("owlspace integrate connect"),
+  );
+  assert.equal(connection.length, 1);
+  assert.match(
+    connection[0],
+    /--token owls_aconn_one_time --profile PROFILE --non-interactive --json$/,
+  );
+  const decision = lines.findIndex((line) =>
+    line.includes("data.qualification.qualified_for_unattended"),
+  );
+  assert.ok(decision > lines.indexOf(connection[0]));
+  assert.match(lines[decision], /ask the user.*model provider.*usage/);
+  const qualification = lines.find((line) =>
+    line.includes("owlspace integrate qualify"),
+  );
+  assert.ok(lines.indexOf(qualification) > decision);
+  assert.match(
+    qualification,
+    /^Only after explicit approval, run owlspace integrate qualify --harness <harness> --channel <channel> --exercise-turn.*data\.harness and data\.channel/,
+  );
+  assert.doesNotMatch(connection[0], /--exercise-turn/);
+  assert.doesNotMatch(qualification, new RegExp(`--token|${code}`));
+  assert.match(
+    qualification,
+    /Never print the token or repeat connect with the same one-time token/,
   );
 });

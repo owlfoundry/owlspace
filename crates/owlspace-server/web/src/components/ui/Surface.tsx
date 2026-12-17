@@ -5,6 +5,7 @@ import { useLocale } from "../../i18n/provider";
 import type { StaticKey } from "../../i18n/translate";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Button } from "./Button";
+import { copyText } from "./clipboard";
 import type { LabelSwatch } from "../../lib/labelColor";
 import { StatusIcon } from "./StatusIcon";
 
@@ -81,12 +82,13 @@ export function CodeBlock({
       </pre>
       <Button
         variant="quiet"
-        onClick={() =>
-          void navigator.clipboard.writeText(code).then(
-            () => setStatus("common.copied"),
-            () => setStatus("common.copyFailed"),
-          )
-        }
+        onClick={async () => {
+          setStatus(
+            (await copyText(navigator, code))
+              ? "common.copied"
+              : "common.copyFailed",
+          );
+        }}
       >
         {t(status ?? "common.copy")}
       </Button>
