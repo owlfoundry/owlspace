@@ -643,6 +643,7 @@ async fn enrollment_unknown_commit_preserves_identity_and_recovers_existing_secr
     });
     let options = EnrollmentOptions {
         alias: &alias,
+        automatic_alias: false,
         origin: &origin,
         organization_id: Some(ORG),
         name: "Test",
@@ -740,6 +741,7 @@ async fn enrollment_replacement_checks_pinned_organization_and_machine() {
     let pending = home.pending_enrollment_profile(&alias).unwrap();
     let options = EnrollmentOptions {
         alias: &alias,
+        automatic_alias: false,
         origin: &origin,
         organization_id: Some(pending.organization_id),
         name: &pending.name,
@@ -1283,4 +1285,221 @@ fn post_upgrade_sync_refreshes_owned_bytes_and_keeps_edits_and_diagnostics() {
     assert_eq!(health.warnings[0].reason, "integration_future_schema");
     assert!(home.sync_integrations().unwrap().warnings.is_empty());
     assert!(home.integration_health(Some(&alias)).warnings.is_empty());
+}
+
+#[test]
+fn automatic_profiles_use_portable_aliases_across_deployments_and_organizations() {
+    let (_temp, home) = home();
+    let durable_profile = |alias: &str, origin: &str| {
+        let state = home.profile_path(&alias.parse().unwrap());
+        storage::private_dir(&state.dir).unwrap();
+        storage::save(
+            &state.dir.join("profile.toml"),
+            Format::Toml,
+            &Profile {
+                origin: origin.into(),
+                organization_id: Uuid::new_v4(),
+                ..profile_value(CredentialBackend::File)
+            },
+            false,
+        )
+        .unwrap();
+    };
+    let alias = |origin| {
+        home.enrollment_alias(origin, &Secret::new("unused-code".into()))
+            .unwrap()
+    };
+    let self_host = "https://space.example.test/";
+    let cloud = "https://owlspace.app/";
+    assert_eq!(alias(self_host).as_str(), "default");
+    durable_profile("default", self_host);
+    assert_eq!(alias(cloud).as_str(), "owlspace-app");
+    durable_profile("owlspace-app", cloud);
+    assert_eq!(alias(cloud).as_str(), "owlspace-app-2");
+    durable_profile("owlspace-app-2", cloud);
+    assert_eq!(alias(cloud).as_str(), "owlspace-app-3");
+    assert_eq!(alias("http://[::1]:8080/").as_str(), "1");
+    assert_eq!(alias("https://con/").as_str(), "instance-con");
+    let host = format!("https://{}.example.test/", "x".repeat(63));
+    let first = alias(&host);
+    durable_profile(first.as_str(), &host);
+    let second = alias(&host);
+    assert_eq!(second.as_str().len(), 64);
+    assert!(second.as_str().ends_with("-2"));
+}
+
+#[tokio::test]
+async fn enrollment_checks_pending_journals_before_inspect_and_again_before_redeem() {
+    let (_temp, home) = home();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let different_origin = "https://owlspace.app/";
+    let code = Secret::new("attempted-code".into());
+    let alias = home.enrollment_alias(&origin, &code).unwrap();
+    let options = EnrollmentOptions {
+        alias: &alias,
+        automatic_alias: true,
+        origin: &origin,
+        organization_id: None,
+        name: "Local test",
+        backend: CredentialStoreMode::File,
+        file_consent: false,
+        recovery_machine_id: None,
+    };
+    let server = thread::spawn(move || {
+        let (mut inspect, _) = listener.accept().unwrap();
+        let (route, _) = read_mock_request(&mut inspect);
+        assert_eq!(route, "POST /api/machine/enrollments/inspect HTTP/1.1");
+        mock_enrollment_reply(
+            &mut inspect,
+            &json!({"organization_id":ORG,"kind":"local_daemon","workspace_ids":[WORKSPACE],"recovery_machine_id":null}),
+        );
+        listener
+    });
+    // Model a different enrollment reserving this code while the first is inspecting it.
+    let result = home
+        .enroll_from_code(&options, &code, |_| {
+            let _lock = home.lock().unwrap();
+            seed_pending_enrollment(&home, different_origin);
+        })
+        .await;
+    assert!(
+        matches!(result, Err(StateError::PendingEnrollment { alias, machine_id: MACHINE, origin }) if alias.as_str() == "pending" && origin == different_origin)
+    );
+    assert!(
+        !home
+            .profile_path(&alias)
+            .dir
+            .join("enrollment.json")
+            .exists()
+    );
+    assert!(matches!(
+        home.enrollment_alias(different_origin, &Secret::new("new-code".into())),
+        Err(StateError::PendingEnrollment {
+            machine_id: MACHINE,
+            ..
+        })
+    ));
+    assert!(matches!(
+        home.enroll(&options, &code).await,
+        Err(StateError::PendingEnrollment {
+            machine_id: MACHINE,
+            ..
+        })
+    ));
+    let listener = server.join().unwrap();
+    listener.set_nonblocking(true).unwrap();
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        io::ErrorKind::WouldBlock
+    );
+}
+
+#[test]
+fn active_profile_selection_serializes_with_removal() {
+    let (_temp, home) = home();
+    let alias = "test-profile".parse().unwrap();
+    assert!(matches!(
+        home.set_active_profile(Some(&alias)),
+        Err(StateError::ProfileMissing)
+    ));
+    let _profile = write_profile(&home, CredentialBackend::File);
+    let root_lock = home.lock().unwrap();
+    assert!(matches!(
+        home.set_active_profile(Some(&alias)),
+        Err(StateError::Locked)
+    ));
+    assert!(matches!(
+        home.remove_profile(&alias, INSTALLATION, false),
+        Err(StateError::Locked)
+    ));
+    drop(root_lock);
+    home.set_active_profile(Some(&alias)).unwrap();
+    assert_eq!(
+        home.config().unwrap().active_profile.as_deref(),
+        Some(alias.as_str())
+    );
+    home.set_active_profile(None).unwrap();
+    assert!(home.config().unwrap().active_profile.is_none());
+    home.set_active_profile(Some(&alias)).unwrap();
+    home.remove_profile(&alias, INSTALLATION, false).unwrap();
+    assert!(home.config().unwrap().active_profile.is_none());
+    assert!(matches!(
+        home.set_active_profile(Some(&alias)),
+        Err(StateError::ProfileMissing)
+    ));
+}
+
+#[tokio::test]
+async fn purge_serializes_with_enrollment_reservation_and_in_flight_redemption() {
+    let (_temp, home) = home();
+    let guard = home.guard_daemon_startup().unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let alias = "reserved".parse().unwrap();
+    let code = Secret::new("purge-race-code".into());
+    let options = EnrollmentOptions {
+        alias: &alias,
+        automatic_alias: false,
+        origin: &origin,
+        organization_id: None,
+        name: "Purge race",
+        backend: CredentialStoreMode::File,
+        file_consent: true,
+        recovery_machine_id: None,
+    };
+    let (redeeming, entered) = tokio::sync::oneshot::channel();
+    let (finish, finish_redeem) = tokio::sync::oneshot::channel();
+    let server = thread::spawn(move || {
+        let (mut inspect, _) = listener.accept().unwrap();
+        assert_eq!(
+            read_mock_request(&mut inspect).0,
+            "POST /api/machine/enrollments/inspect HTTP/1.1"
+        );
+        mock_enrollment_reply(
+            &mut inspect,
+            &json!({
+                "organization_id": ORG, "kind": "local_daemon", "workspace_ids": [WORKSPACE], "recovery_machine_id": null,
+            }),
+        );
+        let (mut redeem, _) = listener.accept().unwrap();
+        assert_eq!(
+            read_mock_request(&mut redeem).0,
+            "POST /api/machine/enrollments/redeem HTTP/1.1"
+        );
+        redeeming.send(()).unwrap();
+        let _ = finish_redeem.blocking_recv();
+        // Closing this connection leaves the enrollment journal for reconciliation.
+    });
+    let enrollment = home.enroll_from_code(&options, &code, |_| {
+        // Simulate the concurrent operator attempting purge during the reservation lock.
+        let _reservation = home.lock().unwrap();
+        assert!(matches!(guard.prepare_purge(), Err(StateError::Locked)));
+    });
+    tokio::pin!(enrollment);
+    tokio::select! {
+        entered = entered => entered.unwrap(),
+        result = &mut enrollment => panic!("enrollment returned before redemption: {result:?}"),
+        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("enrollment did not reach redemption"),
+    }
+    // The root lock was released before redeem, but the profile remains fenced.
+    let root_lock = home.lock().unwrap();
+    drop(root_lock);
+    assert!(
+        matches!(guard.prepare_purge(), Err(StateError::PurgeProfile { alias: blocked, source })
+        if blocked == alias && matches!(*source, StateError::Locked))
+    );
+    let journal = home.profile_path(&alias).dir.join("enrollment.json");
+    assert!(journal.exists());
+    finish.send(()).unwrap();
+    assert!(matches!(
+        enrollment.await,
+        Err(StateError::EnrollmentUncertain { .. })
+    ));
+    server.join().unwrap();
+    assert!(
+        matches!(guard.prepare_purge(), Err(StateError::PurgeProfile { alias: blocked, source })
+        if blocked == alias && matches!(*source, StateError::PendingEnrollment { .. }))
+    );
+    assert!(journal.exists());
 }

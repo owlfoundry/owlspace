@@ -46,22 +46,23 @@ function machineEnrollmentPrompt(command: string) {
     `macOS / Linux: ${installCommands.unix}`,
     `Windows (PowerShell): ${installCommands.windows}`,
     "If owlspace is still not on PATH, use the executable path printed by the installer.",
-    "Use the default profile unless it is already enrolled (check owlspace profile list --json on an existing installation). If it is, append --profile with an unused alias. Save the alias and data.machine_id from the enrollment result.",
+    "OwlSpace chooses an available profile alias. Save scope.profile and data.machine_id from the enrollment result.",
     "Enroll once using the command for this OS. Linux uses a private credential file; macOS and Windows use the OS credential store:",
     `macOS / Windows: ${enroll}`,
     `Linux: ${enroll} --credential-store file`,
     "Check owlspace daemon status --json. If data.state is not running, run owlspace daemon install. If the user service is installed but stopped, run owlspace daemon start. Without a user service manager, keep owlspace daemon running in a separate session.",
-    "Finish with owlspace status --profile <alias> --json, substituting the exact alias you just enrolled (including default). Verify data.profile.machine_id matches the enrollment result, data.credential.available is true, and data.daemon.state is running. Report any problem without printing the token; never repeat enrollment with the same one-time token.",
+    "Finish with owlspace status --profile <alias> --json, using scope.profile from enrollment. Verify data.profile.machine_id matches the enrollment result, data.credential.available is true, and data.daemon.state is running. Report any problem without printing the token; never repeat enrollment with the same one-time token.",
   ].join("\n");
 }
 
 export function agentConnectCommand(
+  machine: string,
   workspace: string,
   agent: string,
   code: string,
   harness = "",
 ) {
-  const args = `--workspace ${shellArgument(workspace)} --agent ${shellArgument(agent)}`;
+  const args = `--machine ${shellArgument(machine)} --workspace ${shellArgument(workspace)} --agent ${shellArgument(agent)}`;
   return `owlspace integrate connect ${args}${harnessId.test(harness) ? ` --harness ${harness}` : ""} --token ${shellArgument(code)}`;
 }
 
@@ -72,19 +73,19 @@ export function agentConnectionPrompt(
   code: string,
   harness = "",
 ) {
-  const connect = agentConnectCommand(workspace, agent, code, harness);
+  const connect = agentConnectCommand(machine, workspace, agent, code, harness);
   return [
     `Connect this runtime to its registered OwlSpace Agent. Run on the enrolled Machine (${machine}) as the user who enrolled it.`,
-    "Run owlspace profile list --json and find the alias whose profile.machine_id matches this Machine. If none matches or the match is ambiguous, ask the user instead of guessing.",
     "Check owlspace daemon status --json. If data.state is not running, start the installed user service with owlspace daemon start or keep owlspace daemon running in a separate session.",
     ...(harnessId.test(harness)
       ? []
       : [
           "Run owlspace integrate discover --json and append --harness with the discovered ID for this runtime. If you cannot identify it, ask the user before connecting.",
         ]),
-    `Run this command once, replacing PROFILE with that alias: ${connect} --profile PROFILE --non-interactive --json`,
+    `Run this command once: ${connect} --non-interactive --json`,
+    `Verify scope.machine_id matches ${machine} and retain scope.profile for follow-up commands. Report a missing or ambiguous local match to the user.`,
     "Report connection success separately from unattended-dispatch readiness. If connection succeeds but data.qualification.qualified_for_unattended is false, ask the user before running a qualification turn: it calls their model provider and may incur usage.",
-    "Only after explicit approval, run owlspace integrate qualify --harness <harness> --channel <channel> --exercise-turn, substituting data.harness and data.channel from connect. Qualification notifies the running daemon to reload. Never print the token or repeat connect with the same one-time token, including after an uncertain result.",
+    "Only after explicit approval, run owlspace integrate qualify --profile <alias> --harness <harness> --channel <channel> --exercise-turn, using scope.profile, data.harness, and data.channel from connect. Qualification notifies the running daemon to reload. Never print the token or repeat connect with the same one-time token, including after an uncertain result.",
   ].join("\n");
 }
 

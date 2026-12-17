@@ -468,3 +468,81 @@ fn native_stop_trials_reject_normal_settlement_during_cancellation() {
         assert_eq!(natural["confirmed_stop"], false, "{harness}: {natural}");
     }
 }
+
+#[cfg(unix)]
+#[path = "fixtures/profiles.rs"]
+mod profiles;
+
+#[cfg(unix)]
+#[test]
+fn connect_machine_selects_a_local_profile_before_using_the_network() {
+    use owlspace_cli::state::StateHome;
+    use std::{io::ErrorKind, net::TcpListener};
+    use uuid::Uuid;
+
+    let temp = tempfile::tempdir().unwrap();
+    let base = temp.path().canonicalize().unwrap();
+    let root = base.join("state");
+    let home = StateHome::open(root.clone()).unwrap();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let proxy = format!("http://{}", listener.local_addr().unwrap());
+    let origin = format!("{proxy}/");
+    let [local, cloud, missing, local_org, cloud_org, second_org] =
+        std::array::from_fn(|_| Uuid::new_v4());
+    profiles::seed(&home, "default", &origin, local_org, local);
+    profiles::seed(&home, "cloud", "https://owlspace.app/", cloud_org, cloud);
+    home.update_config(|config| config.active_profile = Some("cloud".to_owned()))
+        .unwrap();
+    let config = fs::read(root.join("config.toml")).unwrap();
+    let check = |machine: Uuid, explicit: Option<&str>, reason: &str| {
+        let output = fixture::output(
+            env!("CARGO_BIN_EXE_owlspace"),
+            Duration::from_secs(5),
+            |command| {
+                command
+                    .env("OWLSPACE_HOME", &root)
+                    .env("HTTPS_PROXY", &proxy)
+                    .env("https_proxy", &proxy)
+                    .env_remove("NO_PROXY")
+                    .env_remove("no_proxy")
+                    .args([
+                        "--json",
+                        "--non-interactive",
+                        "integrate",
+                        "connect",
+                        "--harness",
+                        "codex",
+                        "--dry-run",
+                        "--machine",
+                        &machine.to_string(),
+                    ]);
+                if let Some(alias) = explicit {
+                    command.args(["--profile", alias]);
+                }
+            },
+        );
+        assert_eq!(output.status.code(), Some(2));
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["reason_codes"][0], reason, "{report}");
+        report["scope"].clone()
+    };
+    let scope = check(local, None, "agent_required");
+    assert_eq!(scope["profile"], "default");
+    assert_eq!(scope["machine_id"], local.to_string());
+    assert_eq!(scope["organization_id"], local_org.to_string());
+    home.update_config(|config| config.active_profile = Some("default".to_owned()))
+        .unwrap();
+    assert_eq!(check(cloud, None, "agent_required")["profile"], "cloud");
+    home.update_config(|config| config.active_profile = Some("cloud".to_owned()))
+        .unwrap();
+    check(missing, None, "machine_profile_missing");
+    check(local, Some("cloud"), "machine_profile_mismatch");
+    profiles::seed(&home, "another-org", &origin, second_org, local);
+    check(local, None, "machine_profile_ambiguous");
+    let scope = check(local, Some("another-org"), "agent_required");
+    assert_eq!(scope["profile"], "another-org");
+    assert_eq!(scope["organization_id"], second_org.to_string());
+    assert_eq!(fs::read(root.join("config.toml")).unwrap(), config);
+    assert_eq!(listener.accept().unwrap_err().kind(), ErrorKind::WouldBlock);
+}

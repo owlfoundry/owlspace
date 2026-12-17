@@ -6,12 +6,22 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use super::{
-    Profile, ProfileAlias, ProfileState, StateError, StateHome, StateResult,
+    DaemonStartupGuard, Lock, Profile, ProfileAlias, ProfileState, StateError, StateHome,
+    StateResult,
     storage::{self, Format},
 };
 
 const PROJECTS: &str = "projects.json";
 const REMOVAL: &str = "profile-removal.json";
+const PROFILE_DATA: &[&str] = &[
+    "pats.json",
+    "native-keys.json",
+    PROJECTS,
+    "agents.synced.toml",
+    "ledger.json",
+    "threads.json",
+    "enrollment.json",
+];
 
 /// Maximum number of project directories in one Machine report.
 pub const MAX_PROJECT_DIRECTORIES: usize = 2048;
@@ -55,6 +65,26 @@ impl StateHome {
         Ok(aliases)
     }
 
+    /// Select the implicit CLI profile, or clear the selection. The daemon still loads all profiles.
+    /// # Errors
+    /// Rejects inactive profiles, lock contention and invalid configuration.
+    pub fn set_active_profile(&self, alias: Option<&ProfileAlias>) -> StateResult<Option<Profile>> {
+        if alias.is_none() && !self.exists()? {
+            return Ok(None);
+        }
+        let _root_lock = self.lock()?;
+        let profile = alias
+            .map(|alias| self.profile(alias)?.profile())
+            .transpose()?;
+        let mut config = self.config()?;
+        let active = alias.map(ToString::to_string);
+        if config.active_profile != active {
+            config.active_profile = active;
+            storage::save(&self.root.join("config.toml"), Format::Toml, &config, true)?;
+        }
+        Ok(profile)
+    }
+
     // Unlike the interactive profile list, enumerate candidates without opening them:
     // one malformed profile must not prevent other profiles from running.
     pub(crate) fn daemon_profile_candidates(&self) -> StateResult<Vec<ProfileAlias>> {
@@ -80,30 +110,79 @@ impl StateHome {
         let _daemon = self.daemon_lock()?;
         self.remove_profile(alias, installation, purge_data)
     }
+}
 
-    /// Purge owned inactive state while keeping fixed lock files and unrelated directories.
+/// A validated local purge, fenced until cleanup finishes or the caller aborts.
+pub struct PreparedPurge<'a> {
+    home: &'a StateHome,
+    candidates: Vec<PurgeCandidate>,
+    _root_lock: Lock,
+}
+
+struct PurgeCandidate {
+    alias: ProfileAlias,
+    state: ProfileState,
+    profile: Option<Profile>,
+    _lock: Lock,
+}
+
+impl DaemonStartupGuard {
+    /// Validate all local profile state before deregistering the service or purging data.
     /// # Errors
-    /// Rejects a live daemon or an unreadable or unsettled profile ledger before purging.
-    pub fn purge_stopped_data(&self) -> StateResult<()> {
-        if !self.daemon_run_exists()? {
-            return Ok(());
+    /// Rejects a pending enrollment, an unreadable/unsettled profile, or lock contention.
+    pub fn prepare_purge(&self) -> StateResult<PreparedPurge<'_>> {
+        let home = &self.home;
+        let root_lock = home.lock()?;
+        // Hold profile locks through cleanup: enrollment finishes under its profile lock
+        // after releasing the root lock, and other local commands also take profile locks.
+        let mut candidates = Vec::new();
+        for alias in home.purge_candidates()? {
+            let state = home.profile_path(&alias);
+            let inspected = (|| {
+                let lock = state.lock()?;
+                if let Some(profile) = home.purge_pending_enrollment(&alias)? {
+                    return Err(StateError::PendingEnrollment {
+                        alias: alias.clone(),
+                        machine_id: profile.machine_id,
+                        origin: profile.origin().to_owned(),
+                    });
+                }
+                let profile = state.active_profile()?;
+                state.check_removal_ledger()?;
+                if profile.is_none() {
+                    state.check_retired_profile()?;
+                }
+                Ok((lock, profile))
+            })();
+            let (lock, profile) = inspected.map_err(|error| purge_profile_error(&alias, error))?;
+            candidates.push(PurgeCandidate {
+                alias,
+                state,
+                profile,
+                _lock: lock,
+            });
         }
-        let _daemon = self.daemon_lock()?;
-        let aliases = self.profiles()?;
-        let mut installations = Vec::with_capacity(aliases.len());
-        for alias in aliases {
-            let state = self.profile(&alias)?;
-            if state
-                .ledger()
-                .map_err(|_| StateError::ProfileLedgerUnreadable)?
-                .has_pending_recovery()
-            {
-                return Err(StateError::ProfileRecoveryPending);
-            }
-            installations.push((alias, state.profile()?.installation_id));
-        }
-        for (alias, installation) in installations {
-            self.remove_profile(&alias, installation, true)?;
+        Ok(PreparedPurge {
+            home,
+            candidates,
+            _root_lock: root_lock,
+        })
+    }
+}
+
+impl PreparedPurge<'_> {
+    /// Purge the validated inactive state, retaining lock files and unrelated directories.
+    /// # Errors
+    /// Returns credential store or filesystem failures.
+    pub fn purge_data(self) -> StateResult<Vec<(ProfileAlias, Profile)>> {
+        for candidate in &self.candidates {
+            let removal = if candidate.profile.is_some() {
+                self.home
+                    .remove_profile_locked(&candidate.state, true, None)
+            } else {
+                storage::remove(&candidate.state.dir.join("agents.local.toml"))
+            };
+            removal.map_err(|error| purge_profile_error(&candidate.alias, error))?;
         }
         for name in [
             "run/daemon-log.json",
@@ -111,11 +190,17 @@ impl StateHome {
             "config.toml",
             "upgrade.json",
         ] {
-            storage::remove(&self.root.join(name))?;
+            storage::remove(&self.home.root.join(name))?;
         }
-        Ok(())
+        Ok(self
+            .candidates
+            .into_iter()
+            .filter_map(|candidate| candidate.profile.map(|profile| (candidate.alias, profile)))
+            .collect())
     }
+}
 
+impl StateHome {
     /// Remove local profile state and credentials after checking the recovery ledger.
     /// User runtime overrides remain unless explicitly purged. The lock inode remains.
     /// # Errors
@@ -158,40 +243,106 @@ impl StateHome {
         {
             return Err(StateError::InvalidState);
         }
-        let ledger = state
-            .ledger()
-            .map_err(|_| StateError::ProfileLedgerUnreadable)?;
-        if ledger.has_pending_recovery() {
-            return Err(StateError::ProfileRecoveryPending);
-        }
+        state.check_removal_ledger()?;
+        self.remove_profile_locked(&state, purge_data, Some(alias))?;
+        Ok(profile)
+    }
+
+    fn remove_profile_locked(
+        &self,
+        state: &ProfileState,
+        purge_data: bool,
+        clear_selection: Option<&ProfileAlias>,
+    ) -> StateResult<()> {
         state.remove_credentials()?;
         if purge_data {
             storage::remove(&state.dir.join("agents.local.toml"))?;
         }
-        for name in [
-            "pats.json",
-            "native-keys.json",
-            PROJECTS,
-            "agents.synced.toml",
-            "ledger.json",
-            "threads.json",
-            "enrollment.json",
-        ] {
+        for name in PROFILE_DATA {
             storage::remove(&state.dir.join(name))?;
         }
-        let mut config = self.config()?;
-        if config.active_profile.as_deref() == Some(alias.as_str()) {
-            config.active_profile = None;
-            storage::save(&self.root.join("config.toml"), Format::Toml, &config, true)?;
+        // A whole-root purge removes config.toml after checking every profile.
+        if let Some(alias) = clear_selection {
+            let mut config = self.config()?;
+            if config.active_profile.as_deref() == Some(alias.as_str()) {
+                config.active_profile = None;
+                storage::save(&self.root.join("config.toml"), Format::Toml, &config, true)?;
+            }
         }
         storage::remove(&state.dir.join("profile.toml"))?;
         // An obsolete marker cannot block a new installation of the same alias.
         let _ = storage::remove(&state.dir.join(REMOVAL));
-        Ok(profile)
+        Ok(())
+    }
+
+    fn purge_candidates(&self) -> StateResult<Vec<ProfileAlias>> {
+        let dir = self.root.join("profiles");
+        if !storage::directory_exists(&dir)? {
+            return Ok(Vec::new());
+        }
+        let mut aliases = Vec::new();
+        for entry in fs::read_dir(dir)? {
+            let name = entry?.file_name();
+            if let Ok(alias) = name
+                .to_string_lossy()
+                .to_ascii_lowercase()
+                .parse::<ProfileAlias>()
+            {
+                if name != alias.as_str() {
+                    return Err(purge_profile_error(&alias, StateError::InvalidState));
+                }
+                aliases.push(alias);
+            }
+        }
+        aliases.sort_unstable_by(|a, b| a.as_str().cmp(b.as_str()));
+        Ok(aliases)
+    }
+
+    fn purge_pending_enrollment(&self, alias: &ProfileAlias) -> StateResult<Option<Profile>> {
+        match self.pending_enrollment_profile(alias) {
+            Ok(profile) => Ok(Some(profile)),
+            Err(StateError::ProfileMissing) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+}
+
+fn purge_profile_error(alias: &ProfileAlias, source: StateError) -> StateError {
+    StateError::PurgeProfile {
+        alias: alias.clone(),
+        source: Box::new(source),
     }
 }
 
 impl ProfileState {
+    fn check_removal_ledger(&self) -> StateResult<()> {
+        if self
+            .ledger()
+            .map_err(|_| StateError::ProfileLedgerUnreadable)?
+            .has_pending_recovery()
+        {
+            return Err(StateError::ProfileRecoveryPending);
+        }
+        Ok(())
+    }
+
+    fn check_retired_profile(&self) -> StateResult<()> {
+        // A removed profile can keep its lock, integration assets and runtime overrides.
+        // State requiring an installation identity is not safe to clear without that identity.
+        for name in PROFILE_DATA {
+            match fs::symlink_metadata(self.dir.join(name)) {
+                Ok(_) => return Err(StateError::InvalidState),
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => (),
+                Err(error) => return Err(error.into()),
+            }
+        }
+        let credentials = self.dir.join("credentials");
+        if storage::directory_exists(&credentials)? && fs::read_dir(credentials)?.next().is_some() {
+            return Err(StateError::InvalidState);
+        }
+        Ok(())
+    }
+
     pub(crate) fn drain_owner(&self, installation_id: Uuid) -> StateResult<Option<Uuid>> {
         Ok(
             storage::load::<RemovalMarker>(&self.dir.join(REMOVAL), Format::Json)?

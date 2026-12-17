@@ -11,7 +11,7 @@ use owlspace_cli::{
         DaemonError,
         ipc::{self, Request, Response},
     },
-    state::StateHome,
+    state::{DaemonStartupGuard, StateHome},
 };
 use sha2::{Digest, Sha256};
 use tokio::{
@@ -23,12 +23,35 @@ use crate::{Failure, Result};
 
 use super::{
     control_failure,
-    manifest::{Platform, manifest},
+    manifest::{LAUNCHD_LABEL, Platform, manifest},
 };
 
 const WAIT: Duration = Duration::from_secs(12);
 const UNIT: &str = "owlspace.service";
-const LABEL: &str = "app.owlspace.daemon";
+pub(super) const LINGER_HINT: &str = "For the daemon to start before login on a headless Linux host, run loginctl enable-linger \"$USER\".";
+
+#[cfg(target_os = "linux")]
+pub(super) async fn linger_disabled() -> bool {
+    let uid = rustix::process::geteuid().as_raw().to_string();
+    let mut command = Command::new("loginctl");
+    command
+        .args(["show-user", &uid, "-p", "Linger", "--value"])
+        .kill_on_drop(true)
+        .stdin(std::process::Stdio::null());
+    time::timeout(Duration::from_millis(500), command.output())
+        .await
+        .is_ok_and(|result| {
+            result.is_ok_and(|output| {
+                output.status.success() && String::from_utf8_lossy(&output.stdout).trim() == "no"
+            })
+        })
+}
+
+#[cfg(not(target_os = "linux"))]
+#[expect(clippy::unused_async, reason = "only Linux has logind")]
+pub(super) async fn linger_disabled() -> bool {
+    false
+}
 
 pub(crate) struct Service<'a> {
     home: &'a StateHome,
@@ -111,7 +134,7 @@ impl<'a> Service<'a> {
                 .map_err(|_| failure("Cannot read the service registration."))?
         } else {
             let name = task_name()?;
-            let exists = checked("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference='Stop'; if (Get-ScheduledTask | Where-Object TaskName -eq '{name}') {{ 'present' }}")]).await?;
+            let exists = checked("powershell.exe", &["-NoProfile", "-NonInteractive", "-Command", &format!("$ErrorActionPreference='Stop'; if (Get-ScheduledTask -TaskPath '\\' | Where-Object TaskName -eq '{name}') {{ 'present' }}")]).await?;
             if !String::from_utf8_lossy(&exists.stdout)
                 .lines()
                 .any(|line| line.trim() == "present")
@@ -134,7 +157,26 @@ impl<'a> Service<'a> {
         let sid = if cfg!(windows) { sid()? } else { String::new() };
         let text = manifest(Platform::CURRENT, exe, &self.root, &self.owner, &sid)?;
         if let Some(path) = &self.path {
-            write_manifest(path, &text)?;
+            if matches!(Platform::CURRENT, Platform::Launchd) {
+                let changed = !registered
+                    || fs::read_to_string(path)
+                        .map_err(|_| failure("Cannot read the service registration."))?
+                        != text;
+                if changed {
+                    if self.launchd_state().await?.is_some() {
+                        if !registered {
+                            return Err(failure(
+                                "A LaunchAgent with the OwlSpace label is loaded without its owned manifest.",
+                            ));
+                        }
+                        self.stop_registered_for_change().await?;
+                    }
+                    // Leave the previous plist in place until bootout succeeds.
+                    write_manifest(path, &text)?;
+                }
+            } else {
+                write_manifest(path, &text)?;
+            }
             self.home.record_service_registration(Some(path))?;
         }
         match Platform::CURRENT {
@@ -142,11 +184,7 @@ impl<'a> Service<'a> {
                 checked("systemctl", &["--user", "daemon-reload"]).await?;
                 checked("systemctl", &["--user", "enable", UNIT]).await?;
             }
-            Platform::Launchd => {
-                if !registered || !self.launchd_loaded().await? {
-                    self.bootstrap().await?;
-                }
-            }
+            Platform::Launchd => (),
             Platform::Scheduler => {
                 let file = tempfile::Builder::new()
                     .suffix(".xml")
@@ -182,7 +220,7 @@ impl<'a> Service<'a> {
         if self.active().await?
             && matches!(
                 ipc::call(self.home, &Request::Status {}).await?,
-                Some(Response::Status { .. })
+                Some(Response::Status { daemon }) if daemon.service_managed
             )
         {
             return Ok(());
@@ -192,14 +230,16 @@ impl<'a> Service<'a> {
                 checked("systemctl", &["--user", "start", UNIT]).await?;
             }
             Platform::Launchd => {
-                if self.launchd_loaded().await? {
+                if self.launchd_state().await?.is_some() {
                     checked("launchctl", &["kickstart", &launchd_service()?]).await?;
                 } else {
                     self.bootstrap().await?;
                 }
             }
             Platform::Scheduler => {
-                checked("schtasks.exe", &["/Run", "/TN", &task_name()?]).await?;
+                let name = task_name()?;
+                checked("schtasks.exe", &["/Change", "/TN", &name, "/ENABLE"]).await?;
+                checked("schtasks.exe", &["/Run", "/TN", &name]).await?;
             }
         }
         let deadline = Instant::now() + WAIT;
@@ -207,7 +247,7 @@ impl<'a> Service<'a> {
             if self.active().await?
                 && matches!(
                     ipc::call(self.home, &Request::Status {}).await?,
-                    Some(Response::Status { .. })
+                    Some(Response::Status { daemon }) if daemon.service_managed
                 )
             {
                 return Ok(());
@@ -222,19 +262,28 @@ impl<'a> Service<'a> {
     }
 
     pub(super) async fn stop(&self, force: bool) -> Result<&'static str> {
-        let registered = self.registered().await?;
         let request = if force {
             Request::StopForce {}
         } else {
             Request::Stop {}
         };
-        let response = ipc::call(self.home, &request).await;
+        self.stop_with(&request, force, self.registered().await?)
+            .await
+    }
+
+    async fn stop_with(
+        &self,
+        request: &Request,
+        force: bool,
+        registered: bool,
+    ) -> Result<&'static str> {
+        let response = ipc::call(self.home, request).await;
         let (disposition, stop_started) = match response {
             Ok(Some(Response::Stopped { .. })) => {
                 (if force { "stop_unknown" } else { "drained" }, true)
             }
             Ok(Some(response)) => return Err(control_failure(&response)),
-            Ok(None) if registered && self.active().await? => {
+            Ok(None) if registered && self.active().await? && !self.awaiting_restart().await? => {
                 if !force {
                     return Err(failure(
                         "The supervisor reports an active daemon without compatible IPC; refusing to bypass drain.",
@@ -271,7 +320,17 @@ impl<'a> Service<'a> {
                 }
                 Err(error) => return Err(error.into()),
             };
-            if down && (!registered || !self.active().await?) {
+            if down && (!registered || !self.active().await? || self.awaiting_restart().await?) {
+                if registered {
+                    self.cancel_restart().await?;
+                    if self.active().await?
+                        || ipc::call(self.home, &Request::Status {}).await?.is_some()
+                    {
+                        return Err(failure(
+                            "Daemon stop was not confirmed after canceling supervisor retries.",
+                        ));
+                    }
+                }
                 return Ok(disposition);
             }
             if Instant::now() >= deadline {
@@ -283,9 +342,44 @@ impl<'a> Service<'a> {
         }
     }
 
-    pub(super) async fn uninstall(&self) -> Result<()> {
+    pub(super) async fn prepare_uninstall(
+        &self,
+        foreground_exe: Option<&Path>,
+    ) -> Result<(bool, Option<DaemonStartupGuard>)> {
         let registered = self.registered().await?;
-        self.stop(false).await?;
+        if registered {
+            self.stop_registered_for_change().await?;
+        }
+        if let Some(exe) = foreground_exe
+            && let Some(Response::Status { daemon }) =
+                ipc::call(self.home, &Request::Status {}).await?
+            && !daemon.service_managed
+            && daemon
+                .executable
+                .and_then(|path| path.canonicalize().ok())
+                .as_deref()
+                == Some(exe)
+        {
+            self.stop_with(
+                &Request::StopForUpgrade {
+                    generation: daemon.generation,
+                    automatic: false,
+                },
+                false,
+                false,
+            )
+            .await?;
+        }
+        let guard = self.home.guard_daemon_startup_if_present(registered)?;
+        Ok((registered, guard))
+    }
+
+    pub(super) async fn unregister(&self, registered: bool) -> Result<()> {
+        if self.registered().await? != registered {
+            return Err(failure(
+                "The user service registration changed during uninstall. Retry after inspecting it.",
+            ));
+        }
         if !registered {
             self.home.clear_service_registration()?;
             return Ok(());
@@ -294,11 +388,7 @@ impl<'a> Service<'a> {
             Platform::Systemd => {
                 checked("systemctl", &["--user", "disable", UNIT]).await?;
             }
-            Platform::Launchd => {
-                if self.launchd_loaded().await? {
-                    checked("launchctl", &["bootout", &launchd_service()?]).await?;
-                }
-            }
+            Platform::Launchd => (),
             Platform::Scheduler => {
                 checked("schtasks.exe", &["/Delete", "/TN", &task_name()?, "/F"]).await?;
             }
@@ -317,6 +407,37 @@ impl<'a> Service<'a> {
         Ok(())
     }
 
+    async fn stop_registered_for_change(&self) -> Result<()> {
+        match ipc::call(self.home, &Request::Status {}).await? {
+            Some(Response::Status { daemon }) if daemon.service_managed => {
+                self.stop_with(
+                    &Request::StopForUpgrade {
+                        generation: daemon.generation,
+                        automatic: false,
+                    },
+                    false,
+                    true,
+                )
+                .await?;
+            }
+            Some(Response::Status { .. }) | None => {
+                if self.active().await? && !self.awaiting_restart().await? {
+                    return Err(failure(
+                        "The supervisor reports an active daemon without compatible service IPC; refusing to bypass drain.",
+                    ));
+                }
+                self.cancel_restart().await?;
+                if self.active().await? {
+                    return Err(failure(
+                        "The supervisor reports an active service after canceling retries.",
+                    ));
+                }
+            }
+            Some(response) => return Err(control_failure(&response)),
+        }
+        Ok(())
+    }
+
     pub(crate) async fn active(&self) -> Result<bool> {
         match Platform::CURRENT {
             Platform::Systemd => {
@@ -331,37 +452,54 @@ impl<'a> Service<'a> {
                     _ => Err(failure("Unrecognized systemd service state.")),
                 }
             }
-            Platform::Launchd => {
-                let result = output("launchctl", &["print", &launchd_service()?]).await?;
-                Ok(result.status.success()
-                    && String::from_utf8_lossy(&result.stdout)
-                        .lines()
-                        .any(|line| line.trim_start().starts_with("pid = ")))
-            }
-            Platform::Scheduler => {
-                let name = task_name()?;
-                let ps = format!(
-                    "$ErrorActionPreference='Stop'; (Get-ScheduledTask -TaskName '{name}').State.ToString()"
-                );
-                let result = checked(
-                    "powershell.exe",
-                    &["-NoProfile", "-NonInteractive", "-Command", &ps],
-                )
-                .await?;
-                match String::from_utf8_lossy(&result.stdout).trim() {
-                    "Queued" | "Running" => Ok(true),
-                    "Ready" | "Disabled" => Ok(false),
-                    _ => Err(failure("Unrecognized Task Scheduler service state.")),
-                }
-            }
+            Platform::Launchd => Ok(self.launchd_state().await?.unwrap_or(false)),
+            Platform::Scheduler => match scheduler_state().await?.as_str() {
+                "Queued" | "Running" => Ok(true),
+                "Ready" | "Disabled" => Ok(false),
+                _ => Err(failure("Unrecognized Task Scheduler service state.")),
+            },
         }
     }
 
-    async fn launchd_loaded(&self) -> Result<bool> {
-        Ok(output("launchctl", &["print", &launchd_service()?])
-            .await?
-            .status
-            .success())
+    async fn launchd_state(&self) -> Result<Option<bool>> {
+        let result = output("launchctl", &["print", &launchd_service()?]).await?;
+        launchd_state(&result)
+    }
+
+    async fn awaiting_restart(&self) -> Result<bool> {
+        match Platform::CURRENT {
+            Platform::Systemd => {
+                let result = checked(
+                    "systemctl",
+                    &["--user", "show", "--property=SubState", "--value", UNIT],
+                )
+                .await?;
+                Ok(String::from_utf8_lossy(&result.stdout).trim() == "auto-restart")
+            }
+            Platform::Scheduler => Ok(scheduler_state().await? == "Queued"),
+            Platform::Launchd => Ok(false), // Active already distinguishes loaded from running.
+        }
+    }
+
+    async fn cancel_restart(&self) -> Result<()> {
+        match Platform::CURRENT {
+            Platform::Systemd => {
+                checked("systemctl", &["--user", "stop", UNIT]).await?;
+            }
+            Platform::Launchd => {
+                if self.launchd_state().await?.is_some() {
+                    checked("launchctl", &["bootout", &launchd_service()?]).await?;
+                }
+            }
+            Platform::Scheduler => {
+                checked(
+                    "schtasks.exe",
+                    &["/Change", "/TN", &task_name()?, "/DISABLE"],
+                )
+                .await?;
+            }
+        }
+        Ok(())
     }
 
     async fn bootstrap(&self) -> Result<()> {
@@ -382,10 +520,9 @@ impl<'a> Service<'a> {
             Platform::Systemd => {
                 checked("systemctl", &["--user", "stop", UNIT]).await?;
             }
-            Platform::Launchd => {
-                checked("launchctl", &["kill", "SIGKILL", &launchd_service()?]).await?;
-            }
+            Platform::Launchd => self.cancel_restart().await?,
             Platform::Scheduler => {
+                self.cancel_restart().await?;
                 checked("schtasks.exe", &["/End", "/TN", &task_name()?]).await?;
             }
         }
@@ -427,7 +564,7 @@ fn path_str(path: &Path) -> Result<&str> {
         reason = "launchd is unavailable on Windows"
     )
 )]
-fn launchd_domain() -> Result<String> {
+pub(crate) fn launchd_domain() -> Result<String> {
     #[cfg(unix)]
     {
         Ok(format!("gui/{}", rustix::process::geteuid().as_raw()))
@@ -439,7 +576,39 @@ fn launchd_domain() -> Result<String> {
 }
 
 fn launchd_service() -> Result<String> {
-    Ok(format!("{}/{LABEL}", launchd_domain()?))
+    Ok(format!("{}/{LAUNCHD_LABEL}", launchd_domain()?))
+}
+
+fn launchd_state(output: &Output) -> Result<Option<bool>> {
+    if output.status.success() {
+        return Ok(Some(
+            String::from_utf8_lossy(&output.stdout)
+                .lines()
+                .any(|line| line.trim_start().starts_with("pid = ")),
+        ));
+    }
+    let message = String::from_utf8_lossy(&output.stderr);
+    if matches!(output.status.code(), Some(3 | 113))
+        && (message.contains("Could not find service") || message.contains("Could not find domain"))
+    {
+        return Ok(None);
+    }
+    Err(failure(
+        "Cannot determine whether the OwlSpace LaunchAgent is loaded.",
+    ))
+}
+
+async fn scheduler_state() -> Result<String> {
+    let name = task_name()?;
+    let ps = format!(
+        "$ErrorActionPreference='Stop'; (Get-ScheduledTask -TaskPath '\\' -TaskName '{name}').State.ToString()"
+    );
+    let result = checked(
+        "powershell.exe",
+        &["-NoProfile", "-NonInteractive", "-Command", &ps],
+    )
+    .await?;
+    Ok(String::from_utf8_lossy(&result.stdout).trim().into())
 }
 
 #[cfg(windows)]
@@ -485,4 +654,24 @@ async fn checked(program: &str, args: &[&str]) -> Result<Output> {
 
 fn failure(message: &str) -> Failure {
     Failure::new(3, "user_service_failed", message)
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn launchd_print_separates_backoff_absence_and_query_failure() {
+    use std::{os::unix::process::ExitStatusExt as _, process::ExitStatus};
+
+    let inspect = |code, stdout: &str, stderr: &str| {
+        launchd_state(&Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: stdout.as_bytes().to_vec(),
+            stderr: stderr.as_bytes().to_vec(),
+        })
+        .map_err(|error| error.message)
+    };
+    assert_eq!(inspect(0, "\tpid = 42\n", "").unwrap(), Some(true));
+    assert_eq!(inspect(0, "\tstate = waiting\n", "").unwrap(), Some(false));
+    assert_eq!(inspect(113, "", "Could not find service").unwrap(), None);
+    assert!(inspect(113, "", "Operation not permitted").is_err());
+    assert!(inspect(1, "", "Could not find service").is_err());
 }

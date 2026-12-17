@@ -6,14 +6,17 @@ use uuid::Uuid;
 
 use super::{Error, Installation, Mode, Operation, attempt, classify, release};
 
+const FIRST_CHECK: Duration = Duration::from_mins(1);
 const CADENCE: Duration = Duration::from_hours(6);
 const JITTER_SECS: u128 = 10 * 60;
 const TIMEOUT: Duration = Duration::from_secs(15);
 
 pub(crate) async fn background(home: &StateHome, managed: bool) {
+    let mut delay = FIRST_CHECK;
     loop {
         let jitter = u64::try_from(Uuid::new_v4().as_u128() % JITTER_SECS).unwrap_or(0);
-        time::sleep(CADENCE + Duration::from_secs(jitter)).await;
+        time::sleep(delay + Duration::from_secs(jitter)).await;
+        delay = CADENCE;
         if let Err(failure) = cycle(home, managed).await {
             eprintln!("owlspace daemon: background upgrade {}", failure.reason);
         }
@@ -44,28 +47,41 @@ async fn cycle(home: &StateHome, managed: bool) -> crate::Result<()> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
 async fn schedule(exe: &Path, root: &Path, job: Uuid) -> Result<(), Error> {
-    #[cfg(target_os = "macos")]
-    let mut command = {
-        let mut cmd = Command::new("launchctl");
-        cmd.args(["submit", "-l", &job_name(job), "--"]);
-        cmd
-    };
-    #[cfg(not(target_os = "macos"))]
-    let mut command = {
-        let mut cmd = Command::new("systemd-run");
-        cmd.args([
+    use crate::daemon_command::{manifest::launchd_upgrade_plist, service::launchd_domain};
+    use std::io::Write as _;
+
+    let domain = launchd_domain().map_err(|_| Error::Installation)?;
+    let text =
+        launchd_upgrade_plist(exe, root, job, &job_name(job)).map_err(|_| Error::Installation)?;
+    let mut plist = tempfile::Builder::new()
+        .prefix("upgrade-")
+        .suffix(".plist")
+        .tempfile_in(root.join("run"))?;
+    plist.write_all(text.as_bytes())?;
+    // launchd reads the definition at bootstrap. The private file is removed
+    // by the parent even on failure; the worker owns deregistration by label.
+    run_job(
+        Command::new("launchctl")
+            .args(["bootstrap", &domain])
+            .arg(plist.path()),
+    )
+    .await
+}
+
+#[cfg(not(any(target_os = "macos", windows)))]
+async fn schedule(exe: &Path, root: &Path, job: Uuid) -> Result<(), Error> {
+    let mut command = Command::new("systemd-run");
+    command
+        .args([
             "--user",
             "--quiet",
             "--collect",
             "--unit",
             &job_name(job),
             "--",
-        ]);
-        cmd
-    };
-    command
+        ])
         .arg(exe)
         .args(["upgrade", "--automatic", &job.to_string(), "--state-root"])
         .arg(root);
@@ -113,7 +129,10 @@ fn job_name(job: Uuid) -> String {
 )]
 pub(super) async fn remove_job(job: Uuid) {
     #[cfg(target_os = "macos")]
-    let _ = run_job(Command::new("launchctl").args(["remove", &job_name(job)])).await;
+    if let Ok(domain) = crate::daemon_command::service::launchd_domain() {
+        let target = format!("{domain}/{}", job_name(job));
+        let _ = run_job(Command::new("launchctl").args(["bootout", &target])).await;
+    }
     #[cfg(windows)]
     let _ =
         run_job(Command::new("schtasks.exe").args(["/Delete", "/TN", &job_name(job), "/F"])).await;

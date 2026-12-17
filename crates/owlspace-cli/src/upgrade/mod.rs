@@ -17,9 +17,9 @@ use clap::{Args, ValueEnum};
 use owlspace_cli::{
     daemon::ipc::{self, Request, Response},
     state::{
-        AvailableUpdate as Update, CredentialIdentity, StateError, StateHome, UpgradeLock,
-        UpgradeMode as Mode, UpgradePhase, UpgradeSettings as Settings, UpgradeSource as Source,
-        UpgradeState, UpgradeTransaction,
+        AvailableUpdate as Update, CredentialIdentity, ProfileAlias, StateError, StateHome,
+        UpgradeLock, UpgradeMode as Mode, UpgradePhase, UpgradeSettings as Settings,
+        UpgradeSource as Source, UpgradeState, UpgradeTransaction,
     },
 };
 use owlspace_client::MachineCredential;
@@ -38,6 +38,10 @@ use crate::{
 };
 
 pub(super) use background::background;
+#[cfg(any(windows, test))]
+pub(crate) fn image_hash(path: &Path) -> Result<Option<[u8; 32]>> {
+    swap::image_hash(path).map_err(Failure::from)
+}
 
 const OFFICIAL_ORIGIN: &str = "https://owlspace.app/";
 const LOCAL_WAIT: Duration = Duration::from_secs(15);
@@ -215,8 +219,17 @@ pub(super) async fn run(args: Upgrade, context: &Context<'_>) -> Result {
         );
     }
     if let Some(job) = args.automatic {
-        let home = StateHome::open_service_root(args.state_root.ok_or(Error::Installation)?)?;
-        let result = attempt(&home, &Operation::Background { apply: true }).await;
+        let result = async {
+            let home = StateHome::open_service_root(args.state_root.ok_or(Error::Installation)?)?;
+            attempt(&home, &Operation::Background { apply: true }).await
+        }
+        .await;
+        // On launchd bootout can terminate this worker. Commit and report any
+        // failure before the last supervisor operation.
+        #[cfg(target_os = "macos")]
+        if let Err(failure) = &result {
+            eprintln!("owlspace upgrade: {}", failure.message);
+        }
         background::remove_job(job).await;
         return result;
     }
@@ -313,7 +326,7 @@ fn want_archive(
         }
 }
 
-fn interrupted() -> Failure {
+pub(super) fn interrupted() -> Failure {
     Failure::new(4, "upgrade_interrupted", Error::Interrupted.to_string())
         .with_next("Run owlspace upgrade again to recover. If owlspace.exe is missing, run recover.exe from the .owlspace-upgrade-* directory next to it, or restore owlspace.exe.old first.")
 }
@@ -336,6 +349,9 @@ pub(super) fn status(home: &StateHome) -> Result<serde_json::Value> {
 
 async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
     let automatic = matches!(operation, Operation::Background { .. });
+    // An independently launched worker may arrive after a stop or purge.
+    // Read policy and profiles under the same root lock used by uninstall.
+    let lock = home.lock_upgrade()?;
     let settings = match operation {
         Operation::Background { .. } => home.config()?.upgrade,
         Operation::Manual { settings, .. } => settings.clone(),
@@ -350,7 +366,6 @@ async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
     if let Some(mirror) = &settings.base_url {
         release::valid_mirror(mirror)?;
     }
-    let lock = home.lock_upgrade()?;
     let mut state = home.upgrade()?.unwrap_or_default();
     let exe = daemon_command::executable()?
         .canonicalize()
@@ -385,21 +400,17 @@ async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
             ),
         ));
     }
-    let eligible = settings.mode == Mode::Auto
-        && kind == Installation::Standalone
-        && matches!(operation, Operation::Background { apply: true })
-        && service_eligible(home, &exe).await;
+    let worker = matches!(operation, Operation::Background { apply: true });
+    if worker && (kind != Installation::Standalone || !service_eligible(home, &exe).await) {
+        return Ok(json!({"state": "offline"}));
+    }
+    let eligible = settings.mode == Mode::Auto && worker;
     // Acquire before selecting the candidate and hold through backup, drain,
     // replacement and verification. Check-only operations cannot replace it.
     let _replacement = (eligible || matches!(operation, Operation::Manual { check: false, .. }))
         .then(|| lock.lock_replacement(&exe))
         .transpose()?;
-    let official = state.installed_source == Some(Source::Cdn)
-        || profiles.iter().any(|alias| {
-            home.profile(alias)
-                .and_then(|state| state.profile())
-                .is_ok_and(|profile| profile.origin() == OFFICIAL_ORIGIN)
-        });
+    let official = prefers_cdn(home, &profiles, state.installed_source);
     let current = current_version();
     let fetch = release::fetch(&settings, official, |update| {
         let check = matches!(operation, Operation::Manual { check: true, .. });
@@ -435,6 +446,15 @@ async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
         );
     }
     apply(home, operation, &lock, &mut state, exe, current, fetched).await
+}
+
+fn prefers_cdn(home: &StateHome, profiles: &[ProfileAlias], installed: Option<Source>) -> bool {
+    installed == Some(Source::Cdn)
+        || profiles.iter().any(|alias| {
+            home.profile(alias)
+                .and_then(|state| state.profile())
+                .is_ok_and(|profile| profile.origin() == OFFICIAL_ORIGIN)
+        })
 }
 
 fn fail_release(
@@ -497,7 +517,10 @@ async fn apply(
     }
     // Recheck the live daemon identity after network I/O and before the journal commits a drain.
     let daemon = live_daemon(home, &exe).await?;
-    if automatic && !daemon.as_ref().is_some_and(|entry| entry.service_managed) {
+    if automatic
+        && (!daemon.as_ref().is_some_and(|entry| entry.service_managed)
+            || !service_eligible(home, &exe).await)
+    {
         state.effective_mode = Some(Mode::Notify);
         lock.save(state)?;
         return Ok(json!({"state":"available", "available": state.available}));

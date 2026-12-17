@@ -38,7 +38,7 @@ pub use ledger::{
 pub(crate) use ledger::{
     AttemptPlan, CurrentThread, Evidence, InvocationRef, ScopeKey, ThreadScope,
 };
-pub use profiles::{LocalProject, MAX_PROJECT_DIRECTORIES};
+pub use profiles::{LocalProject, MAX_PROJECT_DIRECTORIES, PreparedPurge};
 pub use runtime::{
     AgentConfigs, AgentKey, BindingConfig, EffectiveRuntimeConfig, WorkspaceRoute,
     merge_runtime_config,
@@ -82,6 +82,11 @@ pub enum StateError {
     ProfileRecoveryPending,
     #[error("profile removal is blocked because its delivery ledger cannot be read safely")]
     ProfileLedgerUnreadable,
+    #[error("cannot purge profile '{alias}': {source}")]
+    PurgeProfile {
+        alias: ProfileAlias,
+        source: Box<StateError>,
+    },
     #[error("native credential storage is unavailable")]
     CredentialStoreUnavailable,
     #[error("native credential storage operation failed")]
@@ -100,6 +105,12 @@ pub enum StateError {
         "Machine {machine_id} may already have been enrolled; recover the saved credential or reconcile the registration before using a fresh code"
     )]
     EnrollmentUncertain { machine_id: Uuid },
+    #[error("Machine {machine_id} has a pending enrollment under profile '{alias}' at {origin}")]
+    PendingEnrollment {
+        alias: ProfileAlias,
+        machine_id: Uuid,
+        origin: String,
+    },
     #[error("the project selection is missing, invalid, or ambiguous")]
     ProjectSelection,
     #[error("Core accepted the project directory report, but local state could not be saved")]
@@ -307,17 +318,7 @@ impl UpgradeLock<'_> {
     /// # Errors
     /// Returns lock contention or storage errors.
     pub fn lock_replacement(&self, executable: &Path) -> StateResult<UpgradeReplacementGuard> {
-        // The executable name is already canonical in the journal. Resolve the
-        // parent only: the executable may be temporarily absent during recovery.
-        let name = executable.file_name().ok_or(StateError::UnsafePath)?;
-        let parent = executable.parent().ok_or(StateError::UnsafePath)?;
-        let target = parent.canonicalize()?.join(name);
-        let digest = hex::encode(Sha256::digest(target.as_os_str().as_encoded_bytes()));
-        let user_dir = daemon_user_lock_dir()?;
-        storage::private_dir(&user_dir)?;
-        Ok(UpgradeReplacementGuard {
-            _lock: storage::lock(&user_dir.join(format!("upgrade-{digest}.lock")))?,
-        })
+        UpgradeReplacementGuard::acquire(executable)
     }
 
     /// Atomically persist state under the fixed upgrade lock.
@@ -333,8 +334,28 @@ impl UpgradeLock<'_> {
     }
 }
 
+impl UpgradeReplacementGuard {
+    /// Lock the executable across all roots, including when uninstall has no local state.
+    /// # Errors
+    /// Returns lock contention or storage errors.
+    pub fn acquire(executable: &Path) -> StateResult<Self> {
+        // The executable name is already canonical in the journal. Resolve the
+        // parent only: the executable may be temporarily absent during recovery.
+        let name = executable.file_name().ok_or(StateError::UnsafePath)?;
+        let parent = executable.parent().ok_or(StateError::UnsafePath)?;
+        let target = parent.canonicalize()?.join(name);
+        let digest = hex::encode(Sha256::digest(target.as_os_str().as_encoded_bytes()));
+        let user_dir = daemon_user_lock_dir()?;
+        storage::private_dir(&user_dir)?;
+        Ok(Self {
+            _lock: storage::lock(&user_dir.join(format!("upgrade-{digest}.lock")))?,
+        })
+    }
+}
+
 /// Holds daemon startup admission closed while the installed executable is replaced.
 pub struct DaemonStartupGuard {
+    home: StateHome,
     _state: Lock,
     _user: Option<Lock>,
 }
@@ -657,11 +678,44 @@ impl StateHome {
         })
     }
 
+    /// Lock an existing journal for uninstall without initializing a missing state root.
+    /// # Errors
+    /// Returns lock contention, invalid local state, or storage errors.
+    pub fn lock_upgrade_if_present(&self) -> StateResult<Option<UpgradeLock<'_>>> {
+        self.ensure_existing_run()?
+            .then(|| self.lock_upgrade())
+            .transpose()
+    }
+
     /// Exclude daemon startup after the control endpoint has confirmed shutdown.
     /// # Errors
     /// Returns lock contention or storage errors.
     pub fn guard_daemon_startup(&self) -> StateResult<DaemonStartupGuard> {
-        let user_lock = if self.needs_account_lock(account_default_state_root)? {
+        self.guard_startup(false)
+    }
+
+    /// Exclude daemon startup for uninstall without initializing a missing root.
+    /// # Errors
+    /// Returns lock contention or storage errors.
+    pub fn guard_daemon_startup_if_present(
+        &self,
+        registered: bool,
+    ) -> StateResult<Option<DaemonStartupGuard>> {
+        self.ensure_existing_run()?
+            .then(|| self.guard_startup(registered))
+            .transpose()
+    }
+
+    fn ensure_existing_run(&self) -> StateResult<bool> {
+        if !self.exists()? {
+            return Ok(false);
+        }
+        storage::private_dir(&self.run_dir())?;
+        Ok(true)
+    }
+
+    fn guard_startup(&self, registered: bool) -> StateResult<DaemonStartupGuard> {
+        let user_lock = if registered || self.needs_account_lock(account_default_state_root)? {
             let dir = daemon_user_lock_dir()?;
             storage::private_dir(&dir)?;
             Some(storage::lock(&dir.join("instance.lock"))?)
@@ -669,6 +723,7 @@ impl StateHome {
             None
         };
         Ok(DaemonStartupGuard {
+            home: self.clone(),
             _user: user_lock,
             _state: self.daemon_lock()?,
         })

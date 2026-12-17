@@ -34,16 +34,22 @@ test("enrollment, agent connection and personal token exchange use one command",
     "owlspace auth exchange --code owls_exchange_code",
   );
   assert.equal(
-    agentConnectCommand("space", "agent", "owls_connect_code"),
-    "owlspace integrate connect --workspace space --agent agent --token owls_connect_code",
+    agentConnectCommand("machine", "space", "agent", "owls_connect_code"),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --token owls_connect_code",
   );
   assert.equal(
-    agentConnectCommand("space", "agent", "owls_connect_code", "codex"),
-    "owlspace integrate connect --workspace space --agent agent --harness codex --token owls_connect_code",
+    agentConnectCommand(
+      "machine",
+      "space",
+      "agent",
+      "owls_connect_code",
+      "codex",
+    ),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --harness codex --token owls_connect_code",
   );
   assert.equal(
-    agentConnectCommand("space", "agent", "code", "runtime's name"),
-    "owlspace integrate connect --workspace space --agent agent --token code",
+    agentConnectCommand("machine", "space", "agent", "code", "runtime's name"),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --token code",
   );
 });
 
@@ -122,11 +128,11 @@ test("Agent enrollment uses a token without prompting and requires file storage 
     );
     assert.match(
       agentPrompt,
-      /use the default profile.*owlspace profile list --json.*--profile.*data\.machine_id/i,
+      /chooses an available profile alias.*scope\.profile.*data\.machine_id/i,
     );
     assert.match(
       agentPrompt,
-      /owlspace status --profile <alias> --json.*including default/,
+      /owlspace status --profile <alias> --json.*scope\.profile from enrollment/,
     );
     assert.match(
       agentPrompt,
@@ -150,16 +156,20 @@ test("Agent binding resolves the exact Machine profile and selects a harness bef
     "codex",
   );
   assert.ok(auto.includes(`enrolled Machine (${machine})`));
-  assert.match(auto, /owlspace profile list --json.*profile\.machine_id/);
+  assert.match(
+    auto,
+    /Verify scope\.machine_id matches machine-id and retain scope\.profile/,
+  );
+  assert.doesNotMatch(auto, /profile list|--profile PROFILE/);
   assert.match(auto, /owlspace integrate discover --json.*--harness/);
   assert.ok(
     auto.includes(
-      `${agentConnectCommand(workspace, agent, code)} --profile PROFILE --non-interactive --json`,
+      `${agentConnectCommand(machine, workspace, agent, code)} --non-interactive --json`,
     ),
   );
   assert.ok(
     explicit.includes(
-      `${agentConnectCommand(workspace, agent, code, "codex")} --profile PROFILE --non-interactive --json`,
+      `${agentConnectCommand(machine, workspace, agent, code, "codex")} --non-interactive --json`,
     ),
   );
   assert.doesNotMatch(explicit, /owlspace integrate discover/);
@@ -188,7 +198,7 @@ test("Agent qualification requires approval and never redeems the connection tok
   assert.equal(connection.length, 1);
   assert.match(
     connection[0],
-    /--token owls_aconn_one_time --profile PROFILE --non-interactive --json$/,
+    /--machine machine .*--token owls_aconn_one_time --non-interactive --json$/,
   );
   const decision = lines.findIndex((line) =>
     line.includes("data.qualification.qualified_for_unattended"),
@@ -201,7 +211,7 @@ test("Agent qualification requires approval and never redeems the connection tok
   assert.ok(lines.indexOf(qualification) > decision);
   assert.match(
     qualification,
-    /^Only after explicit approval, run owlspace integrate qualify --harness <harness> --channel <channel> --exercise-turn.*data\.harness and data\.channel/,
+    /^Only after explicit approval, run owlspace integrate qualify --profile <alias> --harness <harness> --channel <channel> --exercise-turn.*scope\.profile, data\.harness, and data\.channel/,
   );
   assert.doesNotMatch(connection[0], /--exercise-turn/);
   assert.doesNotMatch(qualification, new RegExp(`--token|${code}`));

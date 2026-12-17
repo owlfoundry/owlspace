@@ -2,6 +2,9 @@ use std::{fmt::Write as _, path::Path};
 
 use crate::{Failure, Result};
 
+pub(super) const LAUNCHD_LABEL: &str = "app.owlspace.daemon";
+const LAUNCHD_RESTART: &str = "<key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ThrottleInterval</key><integer>5</integer>\n";
+
 #[derive(Clone, Copy)]
 pub(super) enum Platform {
     Systemd,
@@ -30,17 +33,18 @@ pub(super) fn manifest(
     let root = path_text(root)?;
     Ok(match platform {
         Platform::Systemd => format!(
-            "[Unit]\nDescription={owner}\n\n[Service]\nType=simple\nExecStart={} daemon --service-root {}\nRestart=on-failure\nTimeoutStopSec=7s\n\n[Install]\nWantedBy=default.target\n",
+            "[Unit]\nDescription={owner}\n\n[Service]\nType=simple\nExecStart={} daemon --service-root {}\nRestart=on-failure\nRestartSec=5s\nTimeoutStopSec=7s\n\n[Install]\nWantedBy=default.target\n",
             systemd(exe),
             systemd(root),
         ),
-        Platform::Launchd => format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<!-- {owner} -->\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>app.owlspace.daemon</string>\n<key>ProgramArguments</key><array><string>{}</string><string>daemon</string><string>--service-root</string><string>{}</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n",
-            xml(exe),
-            xml(root),
+        Platform::Launchd => launchd_plist(
+            LAUNCHD_LABEL,
+            &[exe, "daemon", "--service-root", root],
+            &format!("<!-- {owner} -->\n"),
+            LAUNCHD_RESTART,
         ),
         Platform::Scheduler => format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n<RegistrationInfo><Description>{}</Description></RegistrationInfo>\n<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId></LogonTrigger></Triggers>\n<Principals><Principal id=\"User\"><UserId>{}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit></Settings>\n<Actions Context=\"User\"><Exec><Command>{}</Command><Arguments>daemon --service-root {}</Arguments></Exec></Actions>\n</Task>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Task version=\"1.4\" xmlns=\"http://schemas.microsoft.com/windows/2004/02/mit/task\">\n<RegistrationInfo><Description>{}</Description></RegistrationInfo>\n<Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{}</UserId></LogonTrigger></Triggers>\n<Principals><Principal id=\"User\"><UserId>{}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>\n<Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries><ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>\n<Actions Context=\"User\"><Exec><Command>{}</Command><Arguments>daemon --service-root {}</Arguments></Exec></Actions>\n</Task>\n",
             xml(owner),
             xml(sid),
             xml(sid),
@@ -48,6 +52,39 @@ pub(super) fn manifest(
             xml(&windows_arg(root)),
         ),
     })
+}
+
+fn launchd_plist(label: &str, arguments: &[&str], comment: &str, settings: &str) -> String {
+    let mut args = String::new();
+    for arg in arguments {
+        let _ = write!(args, "<string>{}</string>", xml(arg));
+    }
+    let label = xml(label);
+    format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n{comment}<plist version=\"1.0\"><dict>\n<key>Label</key><string>{label}</string>\n<key>ProgramArguments</key><array>{args}</array>\n<key>RunAtLoad</key><true/>\n{settings}</dict></plist>\n"
+    )
+}
+
+#[cfg(any(target_os = "macos", test))]
+pub(crate) fn launchd_upgrade_plist(
+    exe: &Path,
+    root: &Path,
+    job: uuid::Uuid,
+    label: &str,
+) -> Result<String> {
+    Ok(launchd_plist(
+        label,
+        &[
+            path_text(exe)?,
+            "upgrade",
+            "--automatic",
+            &job.to_string(),
+            "--state-root",
+            path_text(root)?,
+        ],
+        "",
+        "",
+    ))
 }
 
 fn path_text(path: &Path) -> Result<&str> {
@@ -140,6 +177,8 @@ fn manifests_quote_paths_without_adding_arguments_or_xml_elements() {
     assert!(unit.contains(
         r#"ExecStart="/home/a b/o%%w$$l\\\"space" daemon --service-root "/home/a b/state""#
     ));
+    assert!(unit.contains("\nRestart=on-failure\nRestartSec=5s\n"));
+    assert!(unit.contains("\n[Install]\nWantedBy=default.target\n"));
     let plist = manifest_for(
         Platform::Launchd,
         "/home/<a&b>/owlspace",
@@ -147,12 +186,16 @@ fn manifests_quote_paths_without_adding_arguments_or_xml_elements() {
     );
     assert!(plist.contains("<string>/home/&lt;a&amp;b&gt;/owlspace</string>"));
     assert!(plist.contains("<string>/home/a b&apos;s/state</string>"));
+    assert!(plist.contains("<key>RunAtLoad</key><true/>"));
+    assert!(plist.contains(LAUNCHD_RESTART));
     let task = manifest_for(
         Platform::Scheduler,
         r"C:\A & B\owlspace.exe",
         r"D:\Name & Space\",
     );
     assert!(task.contains(r"<Command>C:\A &amp; B\owlspace.exe</Command>"));
+    assert!(task.contains("<ExecutionTimeLimit>PT0S</ExecutionTimeLimit><RestartOnFailure><Interval>PT1M</Interval><Count>3</Count></RestartOnFailure></Settings>"));
+    assert!(task.contains("<LogonTrigger>"));
     assert!(task.contains(
         r"<Arguments>daemon --service-root &quot;D:\Name &amp; Space\\&quot;</Arguments>"
     ));

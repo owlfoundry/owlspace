@@ -243,9 +243,17 @@ impl From<StateError> for Failure {
         let message = error.to_string();
         match error {
             E::Client(error) => error.into(),
-            E::EnrollmentUncertain { machine_id } => Self::new(4, "unknown_commit", message)
+            E::EnrollmentUncertain { machine_id } | E::PendingEnrollment { machine_id, .. } => Self::new(4, "unknown_commit", message)
                 .with_data(json!({"machine_id": machine_id}))
                 .with_next("Use enroll with the same origin and --profile, plus --recover-local if the credential was saved. Otherwise reconcile the Machine in the PWA: if committed, revoke the unusable credential, issue a replacement recovery code for that Machine, and use --recover-enrollment; if confirmed not committed, use --discard-pending --yes before starting a new enrollment. Never replay an attempted code."),
+            E::PurgeProfile { alias, source } => {
+                let mut failure = Self::from(*source);
+                failure.message = message;
+                failure.next.get_or_insert("Finish any operation on this profile or repair its local state before retrying --purge-data. Keep its recovery records and credentials until reconciled.");
+                let mut data = failure.data.take().map_or_else(|| json!({}), |data| *data);
+                data["affected_profiles"] = json!([{ "alias": alias }]);
+                failure.with_data(data)
+            }
             E::ProfileRecoveryPending => Self::new(3, "profile_recovery_pending", message)
                 .with_next("Reconcile the pending deliveries before retrying profile removal."),
             E::ProfileLedgerUnreadable => Self::new(3, "profile_ledger_unreadable", message)

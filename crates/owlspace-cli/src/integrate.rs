@@ -47,6 +47,9 @@ pub(super) enum Command {
 pub(super) struct ConnectArgs {
     #[command(flatten)]
     selection: SelectionArgs,
+    /// Select the local profile enrolled for this Machine UUID.
+    #[arg(long)]
+    machine: Option<Uuid>,
     /// Provision from a one-time Agent connection code.
     #[arg(long, conflicts_with_all = ["token_stdin", "agent_secret_stdin", "agent_secret_env"])]
     token: Option<String>,
@@ -305,11 +308,18 @@ async fn connect_selection(
 async fn connect(context: &mut Context<'_>, args: ConnectArgs) -> Result {
     let ConnectArgs {
         selection,
+        machine,
         token,
         token_stdin,
         dry_run,
         exercise_turn,
     } = args;
+    let home = StateHome::discover_read_only()?;
+    let profile = if let Some(machine) = machine {
+        context.machine_profile(&home, machine)?
+    } else {
+        context.setup_profile(&home, !dry_run)?
+    };
     let code = if token.is_some() || (token_stdin && !dry_run) {
         Some(one_time_code(
             token.as_deref(),
@@ -327,9 +337,7 @@ async fn connect(context: &mut Context<'_>, args: ConnectArgs) -> Result {
             "Use the hidden prompt or --agent-secret-stdin to provision an Agent credential.",
         ));
     }
-    let home = StateHome::discover_read_only()?;
     let selection = connect_selection(context, &home, selection).await?;
-    let profile = context.setup_profile(&home, !dry_run)?;
     let agent = agent_id(context)?;
     let binding = registered_binding(context, &profile, agent, !dry_run).await?;
     let workspace = binding.workspace_id;

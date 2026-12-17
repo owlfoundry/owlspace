@@ -15,13 +15,18 @@ use owlspace_cli::{
         self, DaemonError, ProfileCondition, ReloadDisposition,
         ipc::{self, ProfileRemoval, Request, Response},
     },
-    state::{ProfileAlias, StateError, StateHome, verify_regular_file},
+    state::{
+        DaemonStartupGuard, Profile, ProfileAlias, StateError, StateHome, UpgradeReplacementGuard,
+        verify_regular_file,
+    },
 };
 use serde_json::{Value, json};
 use uuid::Uuid;
 
 use crate::{Failure, Result, scope::Context};
 use service::Service;
+
+const PWA_REVOCATION: &str = "In each deployment's PWA, open Machines, select the Machine in its Organization, and revoke its credential.";
 
 #[derive(Args)]
 #[command(args_conflicts_with_subcommands = true)]
@@ -115,10 +120,13 @@ pub(super) async fn run(args: Daemon) -> Result {
             match command {
                 DaemonCommand::Install => {
                     service.install(&executable()?).await?;
-                    status(&home).await
+                    let mut data = status(&home).await?;
+                    check_linger(&mut data).await;
+                    Ok(data)
                 }
                 DaemonCommand::Uninstall => {
-                    service.uninstall().await?;
+                    let (registered, _guard) = service.prepare_uninstall(None).await?;
+                    service.unregister(registered).await?;
                     Ok(json!({"state": "unregistered"}))
                 }
                 DaemonCommand::Start => {
@@ -137,6 +145,18 @@ pub(super) async fn run(args: Daemon) -> Result {
                 _ => unreachable!("handled control-only commands"),
             }
         }
+    }
+}
+
+pub(super) async fn check_linger(data: &mut Value) {
+    if service::linger_disabled().await {
+        data["linger"] = json!({"state": "disabled", "next_action": service::LINGER_HINT});
+    }
+}
+
+pub(super) fn print_linger_hint(data: &Value) {
+    if let Some(hint) = data["linger"]["next_action"].as_str() {
+        eprintln!("{hint}");
     }
 }
 
@@ -311,6 +331,12 @@ pub(crate) fn installation(exe: &Path, standalone: &Path) -> Installation {
     if parts.iter().any(|p| p == "chocolatey") {
         return Installation::Managed("Chocolatey");
     }
+    if parts
+        .windows(3)
+        .any(|part| part[0] == ".cargo" && part[1] == "bin")
+    {
+        return Installation::Managed("Cargo (cargo uninstall owlspace-cli)");
+    }
     let display = exe.to_string_lossy();
     if display.starts_with("/nix/store/") {
         return Installation::Managed("Nix");
@@ -346,50 +372,148 @@ pub(crate) fn default_path() -> Result<PathBuf> {
 
 pub(super) async fn uninstall(context: &Context<'_>, purge_data: bool) -> Result<Value> {
     let home = StateHome::discover_read_only()?;
-    let exe = executable()?;
     let default = default_path()?;
-    let kind = installation(
-        &exe.canonicalize().unwrap_or_else(|_| exe.clone()),
-        &default,
-    );
-    if let Installation::Managed(manager) = kind {
-        return Ok(
-            json!({"state": "package_managed", "next_action": format!("Remove OwlSpace using {manager}."), "binary_removed": false}),
-        );
-    }
-    if kind == Installation::Unknown {
-        return Err(Failure::new(3, "installation_unknown", "The running executable is not at a known standalone installation path. It was kept.")
-            .with_next("Use the original package manager or remove the binary manually after owlspace daemon uninstall."));
-    }
-    // Never follow a symlink to a path owned by a package manager or an unrelated installation.
-    let metadata = fs::symlink_metadata(&default).map_err(|_| {
-        Failure::new(
-            3,
-            "installation_unknown",
-            "The standalone installation cannot be inspected.",
-        )
-    })?;
-    if verify_regular_file(&metadata).is_err() {
+    let exe = installed_executable()?;
+    let kind = installation(&exe, &default);
+    let target = match kind {
+        Installation::Managed(_) => {
+            "Deregister the OwlSpace user service; its executable belongs to the package manager."
+        }
+        Installation::Standalone => {
+            "Remove the standalone OwlSpace executable and deregister its user service."
+        }
+        Installation::Unknown => {
+            return Err(Failure::new(
+                3,
+                "installation_unknown",
+                "The executable is not at a known installation path and was kept.",
+            )
+            .with_next(
+                "Use your package manager or remove it manually after owlspace daemon uninstall.",
+            ));
+        }
+    };
+    let data_scope = if purge_data {
+        "Purge local profile data? Project directories and external runtimes are kept."
+    } else {
+        "Proceed? Profiles and data are kept."
+    };
+    context.confirm(&format!("{target} {data_scope}"))?;
+
+    let journal = home.lock_upgrade_if_present()?;
+    let _replacement = UpgradeReplacementGuard::acquire(&exe)?;
+    if installed_executable()? != exe || installation(&exe, &default) != kind {
         return Err(Failure::new(
             3,
             "installation_unknown",
-            "The standalone executable is not a regular file.",
+            "The OwlSpace installation changed before removal. Inspect it and retry.",
         ));
     }
-    context.confirm(if purge_data { "Remove the standalone OwlSpace installation and purge local profile data? Project directories and external runtimes are kept." }
-        else { "Remove the standalone OwlSpace executable and service? Profiles and data are kept." })?;
-    Service::new(&home)?.uninstall().await?;
-    if purge_data {
-        home.purge_stopped_data()?;
+    let upgrade = home.upgrade()?.unwrap_or_default();
+    if upgrade.interrupted_swap.is_some() {
+        return Err(crate::upgrade::interrupted());
     }
-    let binary = remove_binary(default)?;
-    Ok(
-        json!({"state": binary, "local_profiles": if purge_data { "purged" } else { "preserved" }, "remote_revocation": "not_attempted", "next_action": if purge_data { Some("Revoke obsolete remote credentials in the PWA.") } else { None } }),
-    )
+    let foreground = (kind == Installation::Standalone).then_some(exe.as_path());
+    let service = Service::new(&home)?;
+    let (registered, guard) = service.prepare_uninstall(foreground).await?;
+    if journal.is_none() && guard.is_some() {
+        return Err(Failure::new(
+            3,
+            "local_state_changed",
+            "The OwlSpace state root was initialized during uninstall. Retry to lock its upgrade journal.",
+        ));
+    }
+    let prepared_purge = if purge_data {
+        guard
+            .as_ref()
+            .map(DaemonStartupGuard::prepare_purge)
+            .transpose()?
+    } else {
+        None
+    };
+    service.unregister(registered).await?;
+    let affected = if let Some(prepared) = prepared_purge {
+        Some(prepared.purge_data()?)
+    } else if purge_data {
+        Some(Vec::new())
+    } else {
+        // A damaged profile cannot authorize a purge, but should not block a removal
+        // that keeps all profile data. Null reports an inventory we could not verify.
+        inventory_profiles(&home).ok()
+    };
+    let mut result = json!({
+        "local_profiles": if purge_data { "purged" } else { "preserved" },
+        "affected_profiles": affected.map(affected_profile_report),
+        "remote_revocation": "not_attempted",
+        "pwa_revocation": PWA_REVOCATION,
+        "completion": purge_data.then_some("Removed locally; server revocation unverified"),
+    });
+    if let Installation::Managed(manager) = kind {
+        result["state"] = json!("package_managed");
+        result["binary_removed"] = json!(false);
+        result["next_action"] = json!(format!("Remove OwlSpace using {manager}."));
+        return Ok(result);
+    }
+
+    result["state"] = json!(remove_binary(&default)?);
+    result["next_action"] = json!(PWA_REVOCATION);
+    #[cfg(windows)]
+    if !remove_verified_backup(
+        &default.with_extension("exe.old"),
+        upgrade.previous_binary_sha256,
+    ) {
+        result["previous_binary"] =
+            json!("retained: owlspace.exe.old is unverified or still in use");
+    }
+    Ok(result)
+}
+
+fn affected_profile_report(profiles: Vec<(ProfileAlias, Profile)>) -> Vec<Value> {
+    profiles
+        .into_iter()
+        .map(|(alias, profile)| {
+            json!({
+                "alias": alias,
+                "origin": profile.origin(),
+                "organization_id": profile.organization_id,
+                "machine_id": profile.machine_id,
+            })
+        })
+        .collect()
+}
+
+fn inventory_profiles(home: &StateHome) -> Result<Vec<(ProfileAlias, Profile)>> {
+    home.profiles()?
+        .into_iter()
+        .map(|alias| {
+            let profile = home.profile(&alias)?.profile()?;
+            Ok((alias, profile))
+        })
+        .collect()
+}
+
+fn installed_executable() -> Result<PathBuf> {
+    executable()?.canonicalize().map_err(|_| {
+        Failure::new(
+            3,
+            "installation_unknown",
+            "Cannot resolve the installed OwlSpace executable.",
+        )
+    })
+}
+
+// Only a backup whose bytes match the journal can be removed. Missing is success.
+#[cfg(any(windows, test))]
+fn remove_verified_backup(path: &Path, previous: Option<[u8; 32]>) -> bool {
+    match crate::upgrade::image_hash(path) {
+        Ok(None) => true,
+        Ok(Some(hash)) if Some(hash) == previous => fs::remove_file(path).is_ok(),
+        _ => false,
+    }
 }
 
 #[cfg(unix)]
-fn remove_binary(path: PathBuf) -> Result<&'static str> {
+fn remove_binary(path: &Path) -> Result<&'static str> {
     fs::remove_file(path).map_err(|_| {
         Failure::new(
             3,
@@ -401,35 +525,120 @@ fn remove_binary(path: PathBuf) -> Result<&'static str> {
 }
 
 #[cfg(windows)]
-fn remove_binary(path: PathBuf) -> Result<&'static str> {
-    use sha2::{Digest, Sha256};
-    let bytes = fs::read(&path).map_err(|_| {
-        Failure::new(
+fn remove_binary(path: &Path) -> Result<&'static str> {
+    const SCRIPT: &str = "$ErrorActionPreference='Stop'; try { Wait-Process -Id ([int]$env:OWLSPACE_REMOVE_PID) -Timeout 20 -ErrorAction Stop } catch { if (Get-Process -Id ([int]$env:OWLSPACE_REMOVE_PID) -ErrorAction SilentlyContinue) { exit 1 } }; $item=Get-Item -LiteralPath $env:OWLSPACE_REMOVE_TOMBSTONE; if (!$item.PSIsContainer -and ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -eq $env:OWLSPACE_REMOVE_SHA) { Remove-Item -LiteralPath $item.FullName }";
+    schedule_binary_removal(path, |tombstone, hash| {
+        std::process::Command::new("powershell.exe")
+            .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+            .env("OWLSPACE_REMOVE_PID", std::process::id().to_string())
+            .env("OWLSPACE_REMOVE_TOMBSTONE", tombstone)
+            .env("OWLSPACE_REMOVE_SHA", hex::encode(hash))
+            .stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .map(|_| ())
+    })?;
+    Ok("binary_removal_scheduled")
+}
+
+#[cfg(any(windows, test))]
+fn schedule_binary_removal(
+    path: &Path,
+    schedule: impl FnOnce(&Path, [u8; 32]) -> std::io::Result<()>,
+) -> Result<()> {
+    let failure = |message| Failure::new(3, "uninstall_failed", message);
+    let hash = crate::upgrade::image_hash(path)
+        .ok()
+        .flatten()
+        .ok_or_else(|| failure("Cannot identify the installed executable."))?;
+    let tombstone = path.with_file_name(format!(".owlspace-uninstall-{}.exe", Uuid::new_v4()));
+    // Windows lets us rename the running image on the same volume. Detach the
+    // installation path while the caller still holds its replacement lock.
+    fs::rename(path, &tombstone)
+        .map_err(|_| failure("Cannot detach the standalone executable."))?;
+    if schedule(&tombstone, hash).is_err() {
+        if matches!(fs::symlink_metadata(path), Err(error) if error.kind() == std::io::ErrorKind::NotFound)
+            && fs::rename(&tombstone, path).is_ok()
+        {
+            return Err(failure(
+                "Cannot schedule deletion of the standalone executable; its original path was restored.",
+            ));
+        }
+        return Err(Failure::new(
             3,
             "uninstall_failed",
-            "Cannot identify the installed executable.",
-        )
-    })?;
-    let hash = hex::encode(Sha256::digest(bytes));
-    // A running Windows executable cannot be deleted. Remove this exact image after exit.
-    let script = "$ErrorActionPreference='Stop'; try { Wait-Process -Id ([int]$env:OWLSPACE_REMOVE_PID) -Timeout 20 -ErrorAction Stop } catch { if (Get-Process -Id ([int]$env:OWLSPACE_REMOVE_PID) -ErrorAction SilentlyContinue) { exit 1 } }; $item=Get-Item -LiteralPath $env:OWLSPACE_REMOVE_BIN; if (($item.Attributes -band [IO.FileAttributes]::ReparsePoint) -eq 0 -and (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash -eq $env:OWLSPACE_REMOVE_SHA) { Remove-Item -LiteralPath $item.FullName }";
-    std::process::Command::new("powershell.exe")
-        .args(["-NoProfile", "-NonInteractive", "-Command", script])
-        .env("OWLSPACE_REMOVE_PID", std::process::id().to_string())
-        .env("OWLSPACE_REMOVE_BIN", path)
-        .env("OWLSPACE_REMOVE_SHA", hash)
-        .stdin(std::process::Stdio::null())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .map_err(|_| {
-            Failure::new(
-                3,
-                "uninstall_failed",
-                "Cannot schedule deletion of the standalone executable.",
-            )
-        })?;
-    Ok("binary_removal_scheduled")
+            format!(
+                "Cannot schedule deletion or restore the original path; inspect the retained image at {}.",
+                tombstone.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+#[test]
+fn delayed_binary_removal_only_owns_the_detached_image() {
+    let temp = tempfile::tempdir().unwrap();
+    let installed = temp.path().join("owlspace.exe");
+    let image = b"original executable";
+    fs::write(&installed, image).unwrap();
+    let mut queued = None;
+    schedule_binary_removal(&installed, |tombstone, hash| {
+        queued = Some((tombstone.to_owned(), hash));
+        Ok(())
+    })
+    .unwrap_or_else(|failure| panic!("{}", failure.message));
+    let (tombstone, hash) = queued.unwrap();
+    assert_ne!(tombstone, installed);
+    assert_eq!(tombstone.parent(), installed.parent());
+    assert!(!installed.exists());
+    // Simulate reinstalling the exact same executable before delayed cleanup.
+    fs::write(&installed, image).unwrap();
+    assert!(remove_verified_backup(&tombstone, Some(hash)));
+    assert!(!tombstone.exists());
+    assert_eq!(fs::read(&installed).unwrap(), image);
+}
+
+#[test]
+fn failed_binary_removal_schedule_restores_the_original_path() {
+    let temp = tempfile::tempdir().unwrap();
+    let installed = temp.path().join("owlspace.exe");
+    fs::write(&installed, b"old executable").unwrap();
+    let error = schedule_binary_removal(&installed, |tombstone, _| {
+        assert!(tombstone.exists());
+        assert!(!installed.exists());
+        Err(std::io::ErrorKind::NotFound.into())
+    })
+    .err()
+    .unwrap();
+    assert_eq!(error.reason, "uninstall_failed");
+    assert_eq!(fs::read(&installed).unwrap(), b"old executable");
+    assert_eq!(fs::read_dir(temp.path()).unwrap().count(), 1);
+}
+
+#[test]
+fn previous_binary_is_removed_only_when_its_sha_matches() {
+    use sha2::{Digest, Sha256};
+    let temp = tempfile::tempdir().unwrap();
+    let old = temp.path().join("owlspace.exe.old");
+    fs::write(&old, b"actual old binary").unwrap();
+    assert!(!remove_verified_backup(&old, None));
+    assert!(!remove_verified_backup(
+        &old,
+        Some(Sha256::digest(b"other").into())
+    ));
+    assert!(old.exists());
+    let hash = Sha256::digest(b"actual old binary").into();
+    #[cfg(unix)]
+    {
+        let link = temp.path().join("link");
+        std::os::unix::fs::symlink(&old, &link).unwrap();
+        assert!(!remove_verified_backup(&link, Some(hash)));
+    }
+    assert!(remove_verified_backup(&old, Some(hash)));
+    assert!(!old.exists());
+    assert!(remove_verified_backup(&old, None));
 }
 
 #[test]

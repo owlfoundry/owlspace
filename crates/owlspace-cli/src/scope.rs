@@ -92,6 +92,53 @@ impl Context<'_> {
         self.resolve_profile(home, write, true)
     }
 
+    pub fn machine_profile(&mut self, home: &StateHome, machine: Uuid) -> Result<SelectedProfile> {
+        if let Some(alias) = self.options.profile.clone() {
+            self.scope.profile = Some(alias.to_string());
+            let state = home.profile(&alias)?;
+            let identity = state.profile()?;
+            if identity.machine_id != machine {
+                return Err(Failure::input(
+                    "machine_profile_mismatch",
+                    "The explicit --profile does not match --machine.",
+                ));
+            }
+            self.record_profile(&alias, &identity);
+            return Ok(SelectedProfile {
+                alias,
+                state,
+                identity,
+            });
+        }
+        self.scope.machine_id = Some(machine);
+        let mut selected = None;
+        for alias in home.profiles()? {
+            let state = home.profile(&alias)?;
+            let identity = state.profile()?;
+            if identity.machine_id == machine {
+                if selected.is_some() {
+                    return Err(Failure::input(
+                        "machine_profile_ambiguous",
+                        "Multiple local profiles match --machine. Select one explicitly with --profile.",
+                    ));
+                }
+                selected = Some(SelectedProfile {
+                    alias,
+                    state,
+                    identity,
+                });
+            }
+        }
+        let profile = selected.ok_or_else(|| {
+            Failure::input(
+                "machine_profile_missing",
+                "No enrolled local profile matches --machine.",
+            )
+        })?;
+        self.record_profile(&profile.alias, &profile.identity);
+        Ok(profile)
+    }
+
     fn resolve_profile(
         &mut self,
         home: &StateHome,
