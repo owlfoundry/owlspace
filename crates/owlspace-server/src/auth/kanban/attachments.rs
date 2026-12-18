@@ -567,6 +567,11 @@ async fn promote(
         .await?
         .owner()?;
     tx.commit().await?;
+    let target = crate::files::FileRequestScope {
+        delivery_id: body.delivery_id,
+        ..ctx.scope.into()
+    }
+    .target(body.target_scope, body.target_workspace_id)?;
     let request = Promotion {
         uri: &body.path,
         expected_revision: body.expected_revision,
@@ -575,7 +580,7 @@ async fn promote(
     let version = match owner {
         dto::AttachmentOwner::CardComment { .. } => {
             Kanban::new(&ctx.auth)
-                .promote_comment_attachment_relative(&files, ctx.caller(), source, request)
+                .promote_comment_attachment_relative(&files, ctx.caller(), source, target, request)
                 .await?
         }
         dto::AttachmentOwner::ChannelMessage { channel_id, .. } => {
@@ -584,11 +589,14 @@ async fn promote(
                     &files,
                     channel_http::caller(&ctx.credential),
                     source,
+                    target,
                     request,
                 )
                 .await
                 .map_err(channel_error)?;
-            channel_http::hint(&ctx.feed, &ctx.auth, ctx.scope, channel_id).await;
+            if target.scope == owlspace_types::files::SpaceFileScope::Workspace {
+                channel_http::hint(&ctx.feed, &ctx.auth, ctx.scope, channel_id).await;
+            }
             version
         }
     };

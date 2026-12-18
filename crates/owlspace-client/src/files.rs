@@ -7,9 +7,9 @@ use std::{
 use owlspace_types::{
     channels::{CreateMessageUpload, MessageUploadTarget},
     files::{
-        CreateSpaceFileUpload, SpaceFileDetails, SpaceFileDownload, SpaceFilePath,
-        SpaceFileUploadIntent, SpaceFileUploadTarget, SpaceFileVersion, SpaceFilesResponse,
-        WorkspaceUsageResponse,
+        CreateSpaceFileUpload, PromoteSpaceFile, SpaceFileDetails, SpaceFileDownload,
+        SpaceFilePath, SpaceFileScope, SpaceFileUploadIntent, SpaceFileUploadTarget,
+        SpaceFileVersion, SpaceFilesResponse, WorkspaceUsageResponse,
     },
     kanban::CreateCommentUpload,
 };
@@ -35,6 +35,34 @@ use crate::{
 pub struct SpaceFileList<'a> {
     pub prefix: Option<&'a str>,
     pub after: Option<&'a str>,
+}
+
+/// The drive selected within this client's Workspace credential entry point.
+#[derive(Clone, Copy, Debug, Default, Serialize)]
+pub struct SpaceFileSelection {
+    #[serde(skip_serializing_if = "is_workspace")]
+    pub scope: SpaceFileScope,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub delivery_id: Option<Uuid>,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde skip predicate.
+fn is_workspace(scope: &SpaceFileScope) -> bool {
+    *scope == SpaceFileScope::Workspace
+}
+
+impl SpaceFileSelection {
+    fn expected_query(self) -> Option<String> {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if !is_workspace(&self.scope) {
+            query.append_pair("scope", self.scope.as_str());
+        }
+        if let Some(delivery) = self.delivery_id {
+            query.append_pair("delivery_id", &delivery.to_string());
+        }
+        let query = query.finish();
+        (!query.is_empty()).then_some(query)
+    }
 }
 
 /// Caller-controlled upload preconditions. Size and SHA-256 come from the streamed local file.
@@ -157,73 +185,207 @@ impl UploadSource {
 }
 
 impl<C> WorkspaceClient<C> {
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn list_space_files(
+        &self,
+        query: &SpaceFileList<'_>,
+    ) -> Result<SpaceFilesResponse, ClientError> {
+        self.list_space_files_scoped(SpaceFileSelection::default(), query)
+            .await
+    }
+
     endpoint!(
-        list_space_files(query: &SpaceFileList<'_>) -> SpaceFilesResponse,
+        list_space_files_scoped(
+            selection: SpaceFileSelection,
+            query: &SpaceFileList<'_>,
+        ) -> SpaceFilesResponse,
         General,
         json,
         GET,
         "/space-files",
-        query(query)
+        query(query),
+        query(&selection)
     );
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn get_space_file_by_path(
+        &self,
+        path: &str,
+    ) -> Result<SpaceFileDetails, ClientError> {
+        self.get_space_file_by_path_scoped(SpaceFileSelection::default(), path)
+            .await
+    }
+
     endpoint!(
-        get_space_file_by_path(path: &str) -> SpaceFileDetails,
+        get_space_file_by_path_scoped(
+            selection: SpaceFileSelection,
+            path: &str,
+        ) -> SpaceFileDetails,
         General,
         json,
         GET,
         "/space-files/by-path",
-        query(&[("path", path)])
+        query(&[("path", path)]),
+        query(&selection)
     );
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn get_space_file(&self, path_id: Uuid) -> Result<SpaceFileDetails, ClientError> {
+        self.get_space_file_scoped(SpaceFileSelection::default(), path_id)
+            .await
+    }
+
     endpoint!(
-        get_space_file(path_id: Uuid) -> SpaceFileDetails,
+        get_space_file_scoped(selection: SpaceFileSelection, path_id: Uuid) -> SpaceFileDetails,
         General,
         json,
         GET,
-        format!("/space-files/{path_id}")
+        format!("/space-files/{path_id}"),
+        query(&selection)
     );
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn get_space_file_version(
+        &self,
+        path_id: Uuid,
+        version_id: Uuid,
+    ) -> Result<SpaceFileVersion, ClientError> {
+        self.get_space_file_version_scoped(SpaceFileSelection::default(), path_id, version_id)
+            .await
+    }
+
     endpoint!(
-        get_space_file_version(path_id: Uuid, version_id: Uuid) -> SpaceFileVersion,
+        get_space_file_version_scoped(
+            selection: SpaceFileSelection,
+            path_id: Uuid,
+            version_id: Uuid,
+        ) -> SpaceFileVersion,
         General,
         json,
         GET,
-        format!("/space-files/{path_id}/versions/{version_id}")
+        format!("/space-files/{path_id}/versions/{version_id}"),
+        query(&selection)
     );
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn delete_space_file(
+        &self,
+        path_id: Uuid,
+        expected_revision: i64,
+    ) -> Result<SpaceFilePath, ClientError> {
+        self.delete_space_file_scoped(SpaceFileSelection::default(), path_id, expected_revision)
+            .await
+    }
+
     endpoint!(
-        delete_space_file(path_id: Uuid, expected_revision: i64) -> SpaceFilePath,
+        delete_space_file_scoped(
+            selection: SpaceFileSelection,
+            path_id: Uuid,
+            expected_revision: i64,
+        ) -> SpaceFilePath,
         General,
         json,
         DELETE,
         format!("/space-files/{path_id}"),
-        query(&[("expected_revision", expected_revision)])
+        query(&[("expected_revision", expected_revision)]),
+        query(&selection)
     );
-    endpoint!(workspace_usage() -> WorkspaceUsageResponse, General, json, GET, "/usage");
     endpoint!(
-        issue_space_file_download(path_id: Uuid, version_id: Uuid) -> DownloadCapability,
+        promote_space_file(
+            selection: SpaceFileSelection,
+            path_id: Uuid,
+            version_id: Uuid,
+            request: &PromoteSpaceFile,
+        ) -> SpaceFileVersion,
         General,
         json,
         POST,
-        format!("/space-files/{path_id}/versions/{version_id}/download")
+        format!("/space-files/{path_id}/versions/{version_id}/promote"),
+        query(&selection),
+        json(request)
     );
+    endpoint!(workspace_usage() -> WorkspaceUsageResponse, General, json, GET, "/usage");
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn issue_space_file_download(
+        &self,
+        path_id: Uuid,
+        version_id: Uuid,
+    ) -> Result<DownloadCapability, ClientError> {
+        self.issue_space_file_download_scoped(SpaceFileSelection::default(), path_id, version_id)
+            .await
+    }
+
     endpoint!(
-        create_space_file_upload(request: &CreateSpaceFileUpload) -> UploadIntent,
+        issue_space_file_download_scoped(
+            selection: SpaceFileSelection,
+            path_id: Uuid,
+            version_id: Uuid,
+        ) -> DownloadCapability,
+        General,
+        json,
+        POST,
+        format!("/space-files/{path_id}/versions/{version_id}/download"),
+        query(&selection)
+    );
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn create_space_file_upload(
+        &self,
+        request: &CreateSpaceFileUpload,
+    ) -> Result<UploadIntent, ClientError> {
+        self.create_space_file_upload_scoped(SpaceFileSelection::default(), request)
+            .await
+    }
+
+    endpoint!(
+        create_space_file_upload_scoped(
+            selection: SpaceFileSelection,
+            request: &CreateSpaceFileUpload,
+        ) -> UploadIntent,
         General,
         json,
         POST,
         "/space-files/upload-intents",
-        json(request)
+        json(request),
+        query(&selection)
     );
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn cancel_space_file_upload(&self, intent_id: Uuid) -> Result<(), ClientError> {
+        self.cancel_space_file_upload_scoped(SpaceFileSelection::default(), intent_id)
+            .await
+    }
+
     endpoint!(
-        cancel_space_file_upload(intent_id: Uuid) -> (),
+        cancel_space_file_upload_scoped(selection: SpaceFileSelection, intent_id: Uuid) -> (),
         General,
         empty,
         DELETE,
-        format!("/space-files/upload-intents/{intent_id}")
+        format!("/space-files/upload-intents/{intent_id}"),
+        query(&selection)
     );
+    /// # Errors
+    /// Returns a request or protocol failure. Reconcile uncertain writes before retrying.
+    pub async fn publish_space_file_upload(
+        &self,
+        intent_id: Uuid,
+    ) -> Result<SpaceFileVersion, ClientError> {
+        self.publish_space_file_upload_scoped(SpaceFileSelection::default(), intent_id)
+            .await
+    }
+
     endpoint!(
-        publish_space_file_upload(intent_id: Uuid) -> SpaceFileVersion,
+        publish_space_file_upload_scoped(
+            selection: SpaceFileSelection,
+            intent_id: Uuid,
+        ) -> SpaceFileVersion,
         General,
         json,
         POST,
-        format!("/space-files/upload-intents/{intent_id}/publish")
+        format!("/space-files/upload-intents/{intent_id}/publish"),
+        query(&selection)
     );
     endpoint!(
         create_message_upload(
@@ -264,24 +426,42 @@ impl<C> WorkspaceClient<C> {
         path: &Path,
         options: &SpaceFileUpload<'_>,
     ) -> Result<SpaceFileVersion, ClientError> {
+        self.upload_space_file_scoped(SpaceFileSelection::default(), path, options)
+            .await
+    }
+
+    /// Hash, stage and publish a local file into the selected drive.
+    /// # Errors
+    /// Returns I/O, integrity or request failures. Reconcile uncertain writes before retrying.
+    pub async fn upload_space_file_scoped(
+        &self,
+        selection: SpaceFileSelection,
+        path: &Path,
+        options: &SpaceFileUpload<'_>,
+    ) -> Result<SpaceFileVersion, ClientError> {
         let source = UploadSource::open(path).await?;
         let intent = self
-            .create_space_file_upload(&CreateSpaceFileUpload {
-                path: options.path.into(),
-                expected_revision: options.expected_revision,
-                operation_id: options.operation_id.into(),
-                declared_size_bytes: source.hash.size,
-                sha256: source.hash.sha256.clone(),
-                content_type: options.content_type.into(),
-            })
+            .create_space_file_upload_scoped(
+                selection,
+                &CreateSpaceFileUpload {
+                    path: options.path.into(),
+                    expected_revision: options.expected_revision,
+                    operation_id: options.operation_id.into(),
+                    declared_size_bytes: source.hash.size,
+                    sha256: source.hash.sha256.clone(),
+                    content_type: options.content_type.into(),
+                },
+            )
             .await?;
         self.put_upload(
             &intent,
             &format!("/space-files/upload-intents/{}/content", intent.id()),
+            selection.expected_query().as_deref(),
             source,
         )
         .await?;
-        self.publish_space_file_upload(intent.id()).await
+        self.publish_space_file_upload_scoped(selection, intent.id())
+            .await
     }
 
     /// Stage bytes for a message or comment. The later write consumes the returned intent ID.
@@ -341,6 +521,7 @@ impl<C> WorkspaceClient<C> {
         self.put_upload(
             &intent,
             &format!("{prefix}/upload-intents/{}/content", intent.id()),
+            None,
             source,
         )
         .await?;
@@ -353,6 +534,7 @@ impl<C> WorkspaceClient<C> {
         &self,
         intent: &UploadIntent,
         tail: &str,
+        expected_query: Option<&str>,
         source: UploadSource,
     ) -> Result<(), ClientError> {
         let size = source.hash.size;
@@ -367,7 +549,7 @@ impl<C> WorkspaceClient<C> {
                 let url = self.transfer_url(url, true)?;
                 if url.origin() != self.base.origin.origin()
                     || url.path() != self.path(tail)
-                    || url.query().is_some()
+                    || url.query() != expected_query
                 {
                     return Err(ClientError::InvalidTransferUrl);
                 }
@@ -422,13 +604,27 @@ impl<C> WorkspaceClient<C> {
         target: &Path,
         force: bool,
     ) -> Result<(), ClientError> {
+        self.pull_space_file_scoped(SpaceFileSelection::default(), version, target, force)
+            .await
+    }
+
+    /// Pull a version from the selected drive, preserving different local bytes unless forced.
+    /// # Errors
+    /// Returns transfer, I/O, integrity or destination conflicts.
+    pub async fn pull_space_file_scoped(
+        &self,
+        selection: SpaceFileSelection,
+        version: &SpaceFileVersion,
+        target: &Path,
+        force: bool,
+    ) -> Result<(), ClientError> {
         let target = absolute_download_target(target)?;
         verify_download_parent(&target).await?;
         if existing_target(&target, version.size_bytes, &version.sha256, force).await? {
             return Ok(());
         }
         let download = self
-            .issue_space_file_download(version.path_id, version.version_id)
+            .issue_space_file_download_scoped(selection, version.path_id, version.version_id)
             .await?;
         self.pull_download(
             &download,

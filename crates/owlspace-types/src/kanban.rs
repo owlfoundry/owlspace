@@ -513,6 +513,10 @@ pub struct PromoteAttachment {
     pub path: String,
     pub expected_revision: i64,
     pub operation_id: String,
+    #[serde(default)]
+    pub target_scope: crate::files::SpaceFileScope,
+    pub target_workspace_id: Option<Uuid>,
+    pub delivery_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

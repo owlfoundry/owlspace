@@ -596,6 +596,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/file-quotas/default-personal": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_default_personal_file_quota"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/instructions": {
         parameters: {
             query?: never;
@@ -772,6 +788,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/members/{account}/personal-file-quota": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_member_personal_file_quota"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/memories/{scope}/file": {
         parameters: {
             query?: never;
@@ -943,6 +975,182 @@ export interface paths {
         put: operations["update_browser_skill_at_organization"];
         post?: never;
         delete: operations["delete_browser_skill_at_organization"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["organization_list_space_files"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/{path_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["organization_get_space_file"];
+        put?: never;
+        post?: never;
+        delete: operations["organization_delete_space_file"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/{path_id}/versions/{version_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["organization_get_space_file_version"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/{path_id}/versions/{version_id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["organization_issue_space_file_download"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/{path_id}/versions/{version_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["organization_promote_space_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/by-path": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["organization_get_space_file_by_path"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/personal-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_personal_file_usage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/upload-intents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["organization_create_space_file_upload"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/upload-intents/{intent_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["organization_cancel_space_file_upload"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/upload-intents/{intent_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["organization_put_local_space_file_upload"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/upload-intents/{intent_id}/publish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["organization_publish_space_file_upload"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2932,6 +3140,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/{path_id}/versions/{version_id}/promote": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["promote_space_file"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/by-path": {
         parameters: {
             query?: never;
@@ -4232,7 +4456,7 @@ export interface components {
              */
             expected_revision: number;
             operation_id: string;
-            /** @description Canonical Workspace-relative path, without URI or percent escaping. */
+            /** @description Canonical namespace-relative path, without URI or percent escaping. */
             path: string;
             /** @description Lowercase, hex-encoded SHA-256 of the exact payload. */
             sha256: string;
@@ -4433,6 +4657,12 @@ export interface components {
             slot: string;
             /** @description Stable identifier of the extension surface. */
             surface_id: string;
+        };
+        FileBytes: {
+            /** Format: int64 */
+            reserved: number;
+            /** Format: int64 */
+            used: number;
         };
         FileUsageResponse: {
             /** Format: int32 */
@@ -4948,6 +5178,24 @@ export interface components {
         };
         /** @enum {string} */
         OrganizationKind: "fixed" | "team";
+        OrganizationSpaceFileDrives: {
+            /** Format: int64 */
+            default_personal_file_quota_bytes?: number | null;
+            /**
+             * Format: int64
+             * @description Other storage charged to the Organization pool by its deployment.
+             */
+            external_bytes: number;
+            members: components["schemas"]["PersonalFileUsage"][];
+            /** Format: uuid */
+            next_member_after?: string | null;
+            /** Format: uuid */
+            next_workspace_after?: string | null;
+            organization: components["schemas"]["StorageUsage"];
+            personal: components["schemas"]["FileBytes"];
+            workspace: components["schemas"]["FileBytes"];
+            workspaces: components["schemas"]["WorkspaceFileUsage"][];
+        };
         OrganizationUsageResponse: components["schemas"]["FileUsageResponse"] & {
             agents: components["schemas"]["ResourceUsage"];
             /** Format: int64 */
@@ -4956,6 +5204,7 @@ export interface components {
             /** Format: int64 */
             schedules: number;
             seats: components["schemas"]["ResourceUsage"];
+            space_file_drives: components["schemas"]["OrganizationSpaceFileDrives"];
             workspaces: components["schemas"]["ResourceUsage"];
         };
         OrgMembership: {
@@ -5068,6 +5317,10 @@ export interface components {
             /** Format: uuid */
             workspace_id: string;
         };
+        PersonalFileUsage: components["schemas"]["StorageUsage"] & {
+            /** Format: uuid */
+            account_id: string;
+        };
         /** @enum {string} */
         PostingPolicy: "all_members" | "writers_only" | "managers_only";
         /** @enum {string} */
@@ -5085,10 +5338,25 @@ export interface components {
             path?: string | null;
         };
         PromoteAttachment: {
+            /** Format: uuid */
+            delivery_id?: string | null;
             /** Format: int64 */
             expected_revision: number;
             operation_id: string;
             path: string;
+            target_scope?: components["schemas"]["SpaceFileScope"];
+            /** Format: uuid */
+            target_workspace_id?: string | null;
+        };
+        /** @description Copy a readable immutable version into a revision-fenced destination path. */
+        PromoteSpaceFile: {
+            /** Format: int64 */
+            expected_revision: number;
+            operation_id: string;
+            path: string;
+            target_scope?: components["schemas"]["SpaceFileScope"];
+            /** Format: uuid */
+            target_workspace_id?: string | null;
         };
         PushSubscriptionKeys: {
             auth: string;
@@ -5373,6 +5641,13 @@ export interface components {
             expected: components["schemas"]["LoopGuardPolicy"];
             policy: components["schemas"]["LoopGuardPolicy"];
         };
+        SetPersonalFileQuota: {
+            /**
+             * Format: int64
+             * @description Null inherits the enclosing policy. Zero prevents positive growth.
+             */
+            quota_bytes: number | null;
+        };
         SetSavedViewDefault: {
             /** Format: uuid */
             expected_view_id?: string | null;
@@ -5463,6 +5738,8 @@ export interface components {
             /** Format: int64 */
             revision: number;
         };
+        /** @enum {string} */
+        SpaceFileScope: "organization" | "workspace" | "personal";
         SpaceFilesResponse: {
             /** @description Pass this path as `after` to request the next page. */
             next_after?: string | null;
@@ -5758,6 +6035,10 @@ export interface components {
             /** Format: int64 */
             pruned_before_seq: number;
             snapshot_cursor: string;
+        };
+        WorkspaceFileUsage: components["schemas"]["StorageUsage"] & {
+            /** Format: uuid */
+            workspace_id: string;
         };
         WorkspaceGroup: {
             /** Format: uuid */
@@ -7613,6 +7894,38 @@ export interface operations {
             };
         };
     };
+    set_default_personal_file_quota: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPersonalFileQuota"];
+            };
+        };
+        responses: {
+            /** @description Updated the default Personal file quota */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_organization_instructions: {
         parameters: {
             query?: never;
@@ -8220,6 +8533,39 @@ export interface operations {
                 content?: never;
             };
             /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_member_personal_file_quota: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetPersonalFileQuota"];
+            };
+        };
+        responses: {
+            /** @description Updated the member's Personal file quota override */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -8936,9 +9282,479 @@ export interface operations {
             };
         };
     };
-    get_organization_usage: {
+    organization_list_space_files: {
+        parameters: {
+            query: {
+                /** @description Continue after this canonical path */
+                after?: string;
+                /** @description Canonical path prefix */
+                prefix?: string;
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFilesResponse"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_get_space_file: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+                path_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileDetails"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_delete_space_file: {
+        parameters: {
+            query: {
+                expected_revision: number;
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+                path_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tombstoned path */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFilePath"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_get_space_file_version: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+                path_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileVersion"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_issue_space_file_download: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+                path_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileDownload"];
+                };
+            };
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_promote_space_file: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+                path_id: string;
+                version_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoteSpaceFile"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileVersion"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_get_space_file_by_path: {
+        parameters: {
+            query: {
+                /** @description Namespace-relative path encoded once as a query value */
+                path: string;
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileDetails"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_personal_file_usage: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageUsage"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_create_space_file_upload: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSpaceFileUpload"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileUploadIntent"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_cancel_space_file_upload: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                intent_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Upload cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_put_local_space_file_upload: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                intent_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/octet-stream": string;
+            };
+        };
+        responses: {
+            /** @description Verified bytes staged on local storage */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Intent not found or local storage disabled */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Payload length or digest failed verification */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_publish_space_file_upload: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                intent_id: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileVersion"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            /** @description Payload length or digest failed verification */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    get_organization_usage: {
+        parameters: {
+            query?: {
+                detail_limit?: number;
+                member_after?: string;
+                workspace_after?: string;
+            };
             header?: never;
             path: {
                 org: string;
@@ -16557,8 +17373,12 @@ export interface operations {
             query?: {
                 /** @description Continue after this canonical path */
                 after?: string;
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
                 /** @description Canonical path prefix */
                 prefix?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
             };
             header?: never;
             path: {
@@ -16571,7 +17391,7 @@ export interface operations {
         responses: {
             200: {
                 headers: {
-                    /** @description Same-snapshot cursor for Browser replay filtered to space_file */
+                    /** @description Same-snapshot space_file replay cursor (Workspace scope only) */
                     "x-owlspace-replay-cursor"?: string;
                     [name: string]: unknown;
                 };
@@ -16591,7 +17411,12 @@ export interface operations {
     };
     get_space_file: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
             header?: never;
             path: {
                 org: string;
@@ -16623,7 +17448,11 @@ export interface operations {
     delete_space_file: {
         parameters: {
             query: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
                 expected_revision: number;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
             };
             header?: never;
             path: {
@@ -16664,7 +17493,12 @@ export interface operations {
     };
     get_space_file_version: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
             header?: never;
             path: {
                 org: string;
@@ -16696,7 +17530,12 @@ export interface operations {
     };
     issue_space_file_download: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
             header?: never;
             path: {
                 org: string;
@@ -16734,11 +17573,64 @@ export interface operations {
             };
         };
     };
+    promote_space_file: {
+        parameters: {
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
+            header?: never;
+            path: {
+                org: string;
+                path_id: string;
+                version_id: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PromoteSpaceFile"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileVersion"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     get_space_file_by_path: {
         parameters: {
             query: {
-                /** @description Workspace-relative path encoded once as a query value */
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Namespace-relative path encoded once as a query value */
                 path: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
             };
             header?: never;
             path: {
@@ -16769,7 +17661,12 @@ export interface operations {
     };
     create_space_file_upload: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
             header?: never;
             path: {
                 org: string;
@@ -16811,7 +17708,12 @@ export interface operations {
     };
     cancel_space_file_upload: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
             header?: never;
             path: {
                 intent_id: string;
@@ -16841,7 +17743,12 @@ export interface operations {
     };
     put_local_space_file_upload: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
             header?: never;
             path: {
                 intent_id: string;
@@ -16893,7 +17800,12 @@ export interface operations {
     };
     publish_space_file_upload: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
             header?: never;
             path: {
                 intent_id: string;

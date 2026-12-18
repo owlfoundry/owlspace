@@ -166,7 +166,7 @@ impl Channels<'_> {
                 caller,
                 action,
                 (&accounts, &agents),
-                if matches!(command, Command::DeleteAttachment { .. }) {
+                if matches!(command, Command::DeleteAttachment { .. }) || (delete && !discussion) {
                     crate::authority::OrganizationWrite::Policy
                 } else {
                     (!delete || discussion).into()

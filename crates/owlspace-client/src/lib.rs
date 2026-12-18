@@ -25,8 +25,8 @@ pub use connectors::{
 pub use dispatch::DeliveryInputQuery;
 pub use error::{ClientError, Conflict, QuotaExceeded};
 pub use files::{
-    ChatFileUpload, ChatUploadTarget, DownloadCapability, SpaceFileList, SpaceFileUpload,
-    UploadIntent, UploadedAttachment,
+    ChatFileUpload, ChatUploadTarget, DownloadCapability, SpaceFileList, SpaceFileSelection,
+    SpaceFileUpload, UploadIntent, UploadedAttachment,
 };
 pub use kanban::CardListQuery;
 pub use transport::{MachineClient, OwlSpaceClient, WorkspaceClient, deployment_origin};

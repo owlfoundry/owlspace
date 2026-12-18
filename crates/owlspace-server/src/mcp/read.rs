@@ -1,5 +1,7 @@
 use axum::http::StatusCode;
-use owlspace_types::{automation as auto, channels::ChannelSummary, kanban::CardSnapshot};
+use owlspace_types::{
+    automation as auto, channels::ChannelSummary, files::SpaceFileScope, kanban::CardSnapshot,
+};
 use rmcp::model::{
     CacheScope, CallToolRequestParams, CallToolResult, ContentBlock, ErrorData,
     ListResourcesResult, PaginatedRequestParams, ReadResourceResult, Resource, ResourceContents,
@@ -20,7 +22,7 @@ use crate::{
     automation::{schedules::Schedules, triggers::EventTriggers},
     channels,
     discussion::fragment,
-    files::{self, FileCaller, PathLookup, VersionRef},
+    files::{self, FileCaller, FileRequestScope, PathLookup, VersionRef},
     kanban,
 };
 
@@ -118,7 +120,9 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
                 "prefix".into(),
                 json!({"type": "string", "maxLength": 1024}),
             );
-            "List active Space File paths, optionally filtered by a literal Workspace-relative prefix."
+            properties.insert("scope".into(), json!({"type":"string","enum":["workspace","organization","personal"],"default":"workspace"}));
+            properties.insert("delivery_id".into(), json!({"type":"string","format":"uuid","description":"Live owner DM or Schedule claim for Agent Personal files"}));
+            "List active Space File paths within a drive, optionally by literal prefix."
         }
         _ => return None,
     };
@@ -283,6 +287,9 @@ struct History {
 #[serde(deny_unknown_fields)]
 struct Files {
     workspace_id: Uuid,
+    #[serde(default)]
+    scope: SpaceFileScope,
+    delivery_id: Option<Uuid>,
     prefix: Option<String>,
     cursor: Option<String>,
     limit: Option<i64>,
@@ -1058,12 +1065,19 @@ impl Server {
             .read_workspace(&self.auth, &mut tx, args.workspace_id)
             .await
             .map_err(failure)?;
-        self.file_caller(caller)
-            .authorize(
-                self.auth.authority(),
+        let files = self
+            .files
+            .as_ref()
+            .ok_or_else(|| invalid("Space Files are unavailable"))?;
+        let (namespace, _, generation) = files
+            .authorize_read(
                 &mut tx,
-                scope,
-                WorkspaceAction::FileRead,
+                self.file_caller(caller),
+                FileRequestScope {
+                    scope: args.scope,
+                    delivery_id: args.delivery_id,
+                    ..scope.into()
+                },
             )
             .await
             .map_err(failure)?;
@@ -1073,13 +1087,20 @@ impl Server {
                 caller,
                 scope,
                 &principal,
-                ("list_space_files", &args.prefix),
+                (
+                    "list_space_files",
+                    &args.prefix,
+                    args.scope,
+                    namespace.owner(),
+                    args.delivery_id,
+                    generation,
+                ),
             )
             .await?;
         let after: Option<String> = self.position(&binding, args.cursor.as_deref())?;
         let rows = files::list_active_paths(
             &mut tx,
-            scope,
+            namespace,
             args.prefix.as_deref(),
             after.as_deref(),
             u32::try_from(limit + 1).expect("bounded limit"),

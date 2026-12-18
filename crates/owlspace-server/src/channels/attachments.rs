@@ -272,6 +272,7 @@ impl Channels<'_> {
         files: &SpaceFiles,
         caller: Caller<'_>,
         source: ChatSource,
+        target: crate::files::FileRequestScope,
         request: Promotion<'_>,
     ) -> Result<SpaceVersion> {
         Ok(files
@@ -279,6 +280,7 @@ impl Channels<'_> {
                 self.file_caller(caller),
                 &Owner::new(self, caller, None, None),
                 source,
+                target,
                 request,
             )
             .await?)

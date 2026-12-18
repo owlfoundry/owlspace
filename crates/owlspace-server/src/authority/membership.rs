@@ -1,9 +1,10 @@
 use sqlx::{Acquire as _, PgConnection, Postgres, Transaction};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
     UsageEvent, UsageResource,
-    files::StorageChanges,
+    files::{Drive, FileNamespace, StorageChanges},
     jobs::JobRunner,
     presence::{self, Changes},
 };
@@ -39,6 +40,7 @@ pub enum WorkspaceLifecycle {
 pub struct AuthorityEffects {
     presence: Changes,
     usage: Vec<UsageEvent>,
+    next_file_wake: Option<OffsetDateTime>,
 }
 
 pub type WorkspaceLifecycleEffects = AuthorityEffects;
@@ -55,7 +57,11 @@ impl AuthorityEffects {
                 delta: seat_delta,
             }]
         };
-        Self { presence, usage }
+        Self {
+            presence,
+            usage,
+            next_file_wake: None,
+        }
     }
 
     /// Commit the mutation, queue request-scoped presence invalidations, and publish usage.
@@ -69,6 +75,9 @@ impl AuthorityEffects {
         authority: &Authority,
     ) -> sqlx::Result<()> {
         self.presence.commit(tx).await?;
+        if let Some(at) = self.next_file_wake {
+            crate::jobs::record_committed_wake(at);
+        }
         for event in self.usage {
             authority.usage.record(event).await;
         }
@@ -78,6 +87,9 @@ impl AuthorityEffects {
     /// Publish this mutation's effects after the caller commits its transaction.
     pub async fn publish(self, jobs: &JobRunner) {
         self.presence.publish(jobs).await;
+        if let Some(at) = self.next_file_wake {
+            crate::jobs::record_committed_wake(at);
+        }
         for event in self.usage {
             jobs.auth().publish_usage(event).await;
         }
@@ -164,6 +176,7 @@ impl Authority {
             .presence)
     }
 
+    #[allow(clippy::too_many_lines)] // Membership, reclaim, and authority effects share one transaction.
     pub(crate) async fn change_organization_member(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -214,6 +227,10 @@ impl Authority {
                 .await
                 .map_err(|error| owner_quota_for_caller(error, caller.account_id, account))?;
         }
+        let reclaim_personal = current > Some(OrgRole::Viewer) && role <= Some(OrgRole::Viewer);
+        if reclaim_personal {
+            super::lock_personal_member(tx, org, account).await?;
+        }
         let narrowing = role < current;
         let affected = if narrowing {
             super::fleet::lock_member_workspaces(tx, org, account).await?
@@ -262,7 +279,27 @@ impl Authority {
         changes.extend(self.organization_changes(tx, org).await?);
         let seat_delta =
             i64::from(role > Some(OrgRole::Viewer)) - i64::from(current > Some(OrgRole::Viewer));
-        Ok(AuthorityEffects::membership(changes, org, seat_delta))
+        let mut effects = AuthorityEffects::membership(changes, org, seat_delta);
+        if reclaim_personal {
+            let scope = FileNamespace {
+                organization_id: org,
+                drive: Drive::Personal(account),
+            };
+            let (now, used, reserved, queued) =
+                crate::files::gc::reclaim_personal_namespace(tx, scope, account).await?;
+            if queued {
+                effects.next_file_wake = Some(now);
+            }
+            if (used, reserved) != (0, 0) {
+                effects.usage.push(UsageEvent::StorageDelta {
+                    scope,
+                    pool: crate::StoragePool::SpaceFiles,
+                    used: -used,
+                    reserved: -reserved,
+                });
+            }
+        }
+        Ok(effects)
     }
 
     /// Add, change, or remove a human Workspace membership.

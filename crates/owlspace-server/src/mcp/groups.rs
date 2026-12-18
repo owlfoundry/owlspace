@@ -241,6 +241,7 @@ registry! {
     "files"."get_space_file_download_url" => Write(Read, Read, Both, true, false, false, Local32);
     "files"."get_attachment_download_url" => Write(Read, Read, Both, true, false, false, Local32);
     "files"."promote_attachment_to_space_file" => Write(Write, Write, Both, true, false, false, Local32);
+    "files"."promote_space_file" => Write(Write, Write, Both, true, false, false, Local32);
     "automation"."list_schedules" => Read(Read, Read, Both, true, false, true, Local32);
     "automation"."list_schedule_runs" => Collaboration(Read, Read, Both, true, false, true, Local32, collaboration::Route::new("get", "/schedules/{schedule}/runs"));
     "automation"."get_schedule_run" => Collaboration(Read, Read, Both, true, false, true, Local32, collaboration::Route::new("get", "/schedule-runs/{run}"));

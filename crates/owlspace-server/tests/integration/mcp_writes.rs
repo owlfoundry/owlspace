@@ -425,3 +425,157 @@ async fn local_agent_notify_requires_current_gateway_epoch() {
     args["fence"]["carrier_epoch"] = json!(epoch);
     assert!(structured(&rpc(notify(&args)).await)["id"].is_string());
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn scoped_files_group_binds_cursors_and_promotes_through_the_existing_meta_tools() {
+    use crate::channels::http::{Credential, raw_request};
+    use axum::{
+        body::Body,
+        http::{Method, StatusCode as S},
+    };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let storage = tempfile::tempdir().unwrap();
+    let f = fixture_with_config(
+        url.clone(),
+        pool,
+        "/",
+        super::ServerConfig {
+            storage: Some(owlspace_server::config::PayloadStorage::Local(
+                storage.path().into(),
+            )),
+            ..config(&url)
+        },
+    )
+    .await;
+    let root = format!(
+        "{BROWSER}/organizations/{}/space-files",
+        f.scope.organization_id
+    );
+    let personal = "?scope=personal";
+    for path in ["a.txt", "b.txt"] {
+        let intent = super::expect(call(&f.app, Method::POST, &format!("{root}/upload-intents{personal}"),
+            json!({"path":path,"expected_revision":0,"operation_id":path,"declared_size_bytes":0,
+                "sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","content_type":"text/plain"}),
+            Some(&f.owner)).await, S::CREATED).await;
+        super::expect(
+            raw_request(
+                &f.app,
+                Credential::Browser(&f.owner),
+                Method::PUT,
+                intent["upload"]["url"].as_str().unwrap(),
+                Body::empty(),
+                None,
+                None,
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+        let id = intent["intent_id"].as_str().unwrap();
+        super::expect(
+            call(
+                &f.app,
+                Method::POST,
+                &format!("{root}/upload-intents/{id}/publish{personal}"),
+                Value::Null,
+                Some(&f.owner),
+            )
+            .await,
+            S::OK,
+        )
+        .await;
+    }
+    let workspace = f.scope.workspace_id;
+    let pat = pat_for(&f, &f.owner, "mcp_only", &[(workspace, "write")]).await;
+    let replica = serve(f.app.clone()).await;
+    let transport = Client::new();
+    let listed = rpc(invoke(
+        &transport,
+        &replica,
+        &pat,
+        ("call_read_tool", "files.list_space_files"),
+        &json!({"workspace_id":workspace,"scope":"personal","limit":1}),
+    ))
+    .await;
+    let page = structured(&listed);
+    let cursor = page["next_cursor"].as_str().unwrap();
+    let row = &page["items"][0];
+    assert_eq!(row["path"], "a.txt");
+    let wrong = rpc(invoke(
+        &transport,
+        &replica,
+        &pat,
+        ("call_read_tool", "files.list_space_files"),
+        &json!({"workspace_id":workspace, "scope":"workspace", "limit":1,"cursor":cursor}),
+    ))
+    .await;
+    assert_eq!(wrong["error"]["code"], -32602, "{wrong}");
+    let next = rpc(invoke(
+        &transport,
+        &replica,
+        &pat,
+        ("call_read_tool", "files.list_space_files"),
+        &json!({"workspace_id":workspace, "scope":"personal", "limit":1,"cursor":cursor}),
+    ))
+    .await;
+    assert_eq!(structured(&next)["items"][0]["path"], "b.txt");
+    let args = json!({"workspace_id":workspace,"scope":"personal","path_id":row["path_id"],"version_id":row["version_id"]});
+    let download = rpc(invoke(
+        &transport,
+        &replica,
+        &pat,
+        ("call_read_tool", "files.get_space_file_download_url"),
+        &args,
+    ))
+    .await;
+    assert!(
+        structured(&download)["url"]
+            .as_str()
+            .unwrap()
+            .contains("/downloads/")
+    );
+
+    let discovered = rpc(post(&transport, &replica, LEGACY).bearer_auth(&pat).json(&legacy(
+        "tools/call",
+        &json!({"name":"discover_tools", "arguments":{"group":"files", "workspace_id": workspace, "detail":"groups"}}),
+    ))).await;
+    let mut names = super::discovered_names(&discovered);
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        [
+            "files.get_attachment_download_url",
+            "files.get_space_file_download_url",
+            "files.list_attachments",
+            "files.list_space_files",
+            "files.promote_attachment_to_space_file",
+            "files.promote_space_file",
+        ]
+    );
+    for (meta, removed) in [
+        ("call_read_tool", "files.download_space_file"),
+        ("call_write_tool", "files.promote_attachment"),
+    ] {
+        invalid(
+            &rpc(invoke(&transport, &replica, &pat, (meta, removed), &args)).await,
+            "Unknown target tool",
+        );
+    }
+    let mut promote = args;
+    promote["path"] = json!("shared.txt");
+    promote["target_scope"] = json!("organization");
+    promote["expected_revision"] = json!(0);
+    promote["operation_id"] = json!("scoped-promotion");
+    let result = rpc(invoke(
+        &transport,
+        &replica,
+        &pat,
+        ("call_write_tool", "files.promote_space_file"),
+        &promote,
+    ))
+    .await;
+    assert!(structured(&result)["version_id"].is_string());
+}

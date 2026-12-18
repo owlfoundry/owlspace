@@ -8,7 +8,7 @@ use futures_util::FutureExt as _;
 use owlspace_types::auth::QuotaExceeded;
 use uuid::Uuid;
 
-use crate::authority::WorkspaceScope;
+use crate::{authority::WorkspaceScope, files::FileNamespace};
 
 /// The independent file ledgers used by Core.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,14 +38,14 @@ pub enum UsageResource {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum UsageEvent {
     StorageDelta {
-        scope: WorkspaceScope,
+        scope: FileNamespace,
         pool: StoragePool,
         used: i64,
         reserved: i64,
     },
     /// Bytes authorized by a newly issued download target (not bytes observed on the network).
     Egress {
-        scope: WorkspaceScope,
+        scope: FileNamespace,
         pool: StoragePool,
         bytes: i64,
     },

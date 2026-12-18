@@ -66,9 +66,10 @@ write_tools! {
     add_card_comment: "Add a Card comment with optional mentions and explicit or Markdown Card links.", Retry, "card_id:c expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
     post_channel_message: "Post to a visible Channel or Agent DM at its current thread epoch.", Retry, "channel_id:u expected_thread_epoch:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
     edit_channel_message: "Edit your message at its current revision in a visible Channel or Agent DM.", Replace, "channel_id:u message_id:u expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
-    get_space_file_download_url: "Issue a short-lived download URL for a Space File version.", Read, "path_id:u version_id:u";
+    get_space_file_download_url: "Issue a short-lived download URL for a Space File version.", Read, "path_id:u version_id:u scope:D? delivery_id:u?";
     get_attachment_download_url: "Issue a short-lived download URL for a visible Chat File attachment.", Read, "attachment_id:u";
-    promote_attachment_to_space_file: "Promote a visible attachment to a Workspace-relative Space File path.", Replace, "attachment_id:u path:s expected_revision:i operation_id:s";
+    promote_attachment_to_space_file: "Copy a visible Chat File into a revision-fenced Space File path.", Replace, "attachment_id:u scope:W? target_scope:D? target_workspace_id:u? delivery_id:u? path:s expected_revision:i operation_id:s";
+    promote_space_file: "Copy a readable immutable Space File version into a revision-fenced destination path.", Replace, "path_id:u version_id:u scope:D? target_scope:D? target_workspace_id:u? delivery_id:u? path:s expected_revision:i operation_id:s";
     agent_notify: "Notify a human about a Card or claimed automation run (Agent Credential required).", Retry, "card_id:c? schedule_run_id:u? trigger_run_id:u? fence:f? title:s? summary:s needs_attention:b?";
     create_schedule: "Create a schedule for authorized target Agents.", AutomationRetry, "name:s timing:t timezone:s prompt:s board_id:u? card_id:c? target_agent_ids:U failure_limit:i?";
     update_schedule: "Replace schedule fields at the expected revision.", AutomationRetryReplace, "schedule_id:u expected_revision:i name:s timing:t timezone:s prompt:s board_id:u? card_id:c? target_agent_ids:U failure_limit:i?";
@@ -173,6 +174,8 @@ fn schema(ty: &str) -> Value {
             "cancelled",
         ]),
         "m" => choice(&["pause", "resume", "delete"]),
+        "D" => choice(&["workspace", "organization", "personal"]),
+        "W" => choice(&["workspace"]),
         "e" => choice(&automation::triggers::EVENT_TYPES),
         "l" => obj(
             json!({"board_id":schema("u"),"column_id":schema("u"),"expected_board_revision":schema("i"),"expected_column_revision":schema("i")}),
@@ -327,6 +330,9 @@ struct TriggerState {
 struct SpaceVersion {
     path_id: Uuid,
     version_id: Uuid,
+    #[serde(default)]
+    scope: owlspace_types::files::SpaceFileScope,
+    delivery_id: Option<Uuid>,
 }
 #[derive(Deserialize)]
 struct Attachment {
@@ -335,8 +341,18 @@ struct Attachment {
 #[derive(Deserialize)]
 struct Promote {
     attachment_id: Uuid,
+    #[serde(default)]
+    scope: owlspace_types::files::SpaceFileScope,
     #[serde(flatten)]
     body: dto::PromoteAttachment,
+}
+
+#[derive(Deserialize)]
+struct PromoteSpace {
+    #[serde(flatten)]
+    source: SpaceVersion,
+    #[serde(flatten)]
+    body: owlspace_types::files::PromoteSpaceFile,
 }
 
 #[derive(Deserialize)]
@@ -940,7 +956,11 @@ impl Write<'_> {
             self.files()?,
             &self.server.downloads,
             self.server.file_caller(self.caller),
-            self.scope,
+            crate::files::FileRequestScope {
+                scope: args.scope,
+                delivery_id: args.delivery_id,
+                ..self.scope.into()
+            },
             crate::files::VersionRef {
                 path_id: args.path_id,
                 version_id: args.version_id,
@@ -949,6 +969,42 @@ impl Write<'_> {
         .await
         .map_err(failure)?;
         Ok(self.absolute_download(download))
+    }
+
+    async fn promote_space_file(
+        &self,
+        args: PromoteSpace,
+    ) -> Result<owlspace_types::files::SpaceFileVersion, ErrorData> {
+        use crate::files::{CopySource, FileRequestScope, VersionRef, chat::Promotion};
+        let source = FileRequestScope {
+            scope: args.source.scope,
+            delivery_id: args.source.delivery_id,
+            ..self.scope.into()
+        };
+        let target = source
+            .target(args.body.target_scope, args.body.target_workspace_id)
+            .map_err(failure)?;
+        let version = self
+            .files()?
+            .copy_to_space(
+                self.server.file_caller(self.caller),
+                CopySource::Space(
+                    source,
+                    VersionRef {
+                        path_id: args.source.path_id,
+                        version_id: args.source.version_id,
+                    },
+                ),
+                target,
+                Promotion {
+                    uri: &args.body.path,
+                    expected_revision: args.body.expected_revision,
+                    operation_id: &args.body.operation_id,
+                },
+            )
+            .await
+            .map_err(failure)?;
+        Ok(crate::auth::files::version_dto(version))
     }
 
     async fn get_attachment_download_url(
@@ -1009,6 +1065,9 @@ impl Write<'_> {
     ) -> Result<owlspace_types::files::SpaceFileVersion, ErrorData> {
         use crate::auth::kanban::attachments::mcp_attachment;
         use crate::files::chat::{ChatSource, Promotion};
+        if args.scope != owlspace_types::files::SpaceFileScope::Workspace {
+            return Err(invalid("Chat File sources are Workspace-scoped"));
+        }
         let files = self.files()?;
         let auth = &self.server.auth;
         let source = ChatSource {
@@ -1024,6 +1083,12 @@ impl Write<'_> {
         )
         .await
         .map_err(failure)?;
+        let target = crate::files::FileRequestScope {
+            delivery_id: args.body.delivery_id,
+            ..self.scope.into()
+        }
+        .target(args.body.target_scope, args.body.target_workspace_id)
+        .map_err(failure)?;
         let request = Promotion {
             uri: &args.body.path,
             expected_revision: args.body.expected_revision,
@@ -1035,6 +1100,7 @@ impl Write<'_> {
                     files,
                     workspace_caller(self.caller),
                     source,
+                    target,
                     request,
                 )
                 .await
@@ -1045,11 +1111,14 @@ impl Write<'_> {
                         files,
                         workspace_caller(self.caller),
                         source,
+                        target,
                         request,
                     )
                     .await
                     .map_err(failure)?;
-                self.hint_channel(channel_id).await;
+                if target.scope == owlspace_types::files::SpaceFileScope::Workspace {
+                    self.hint_channel(channel_id).await;
+                }
                 version
             }
         };

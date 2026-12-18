@@ -2106,6 +2106,114 @@ async fn file_commands(cli: &Cli, pat: &WorkspaceClient<ScopedPat>, scratch: &Pa
         )
         .await;
     assert_eq!(promoted["data"]["sha256"], hash);
+    scoped_file_commands(cli, &attachment, &hash).await;
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise drive flags and URI routing on the same files"
+)]
+async fn scoped_file_commands(cli: &Cli, attachment: &str, hash: &str) {
+    let private = "space://personal/cli-space/private.txt";
+    let shared = "space://org/cli-space/shared.txt";
+    cli.scoped(&["fs", "ls", "--scope", "org"], None, 2).await;
+    cli.scoped(
+        &[
+            "fs",
+            "promote",
+            private,
+            shared,
+            "--target-scope",
+            "org",
+            "--expected-revision",
+            "0",
+            "--operation-id",
+            "invalid-alias",
+        ],
+        None,
+        2,
+    )
+    .await;
+    let published = cli
+        .scoped(
+            &[
+                "fs",
+                "chat",
+                "promote",
+                attachment,
+                private,
+                "--target-scope",
+                "personal",
+                "--expected-revision",
+                "0",
+                "--operation-id",
+                "cli-chat-to-personal",
+            ],
+            None,
+            0,
+        )
+        .await;
+    assert_eq!(published["data"]["sha256"], hash);
+    let copied = cli
+        .scoped(
+            &[
+                "fs",
+                "promote",
+                private,
+                shared,
+                "--scope",
+                "personal",
+                "--target-scope",
+                "organization",
+                "--expected-revision",
+                "0",
+                "--operation-id",
+                "cli-personal-to-org",
+            ],
+            None,
+            0,
+        )
+        .await;
+    assert_eq!(copied["data"]["sha256"], hash);
+    let copied = cli
+        .scoped(
+            &[
+                "fs",
+                "chat",
+                "promote",
+                attachment,
+                "space://org/cli-space/chat.txt",
+                "--expected-revision",
+                "0",
+                "--operation-id",
+                "cli-chat-to-org",
+            ],
+            None,
+            0,
+        )
+        .await;
+    assert_eq!(copied["data"]["sha256"], hash);
+    let listed = cli
+        .scoped(
+            &[
+                "fs",
+                "ls",
+                "--scope",
+                "organization",
+                "--prefix",
+                "cli-space",
+            ],
+            None,
+            0,
+        )
+        .await;
+    assert_eq!(listed["data"]["paths"].as_array().unwrap().len(), 2);
+    let removed = cli
+        .scoped(&["fs", "rm", shared, "--expected-revision", "1"], None, 0)
+        .await;
+    assert_eq!(removed["data"]["revision"], 2);
+    let tombstone = cli.scoped(&["fs", "stat", shared], None, 0).await;
+    assert!(tombstone["data"]["current_version"].is_null());
 }
 
 async fn automation_commands(cli: &Cli, scratch: &Path, agent: Uuid) {
