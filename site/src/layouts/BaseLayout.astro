@@ -1,5 +1,10 @@
 ---
 import "../styles/global.css";
+import {
+  guideAlternates,
+  type GuideLocale,
+  type GuideSlug,
+} from "../guides/routes";
 import "../styles/landing.css";
 import {
   localeMeta,
@@ -17,18 +22,41 @@ type Props =
       title: string;
       description: string;
       noindex?: boolean;
+      guide?: {
+        locale: GuideLocale;
+        slug: GuideSlug;
+        ogAlt: string;
+        publishedDate: string;
+        updatedDate: string;
+        breadcrumbs: { path: string; label: string }[];
+      };
     };
 
 const props = Astro.props;
-const locale = props.isLanding ? props.locale : "en";
+const guide = props.isLanding ? undefined : props.guide;
+const locale = props.isLanding ? props.locale : (guide?.locale ?? "en");
 const noindex = !props.isLanding && props.noindex;
 const meta = localeMeta(locale);
 const canonical = props.isLanding
   ? localeUrl(locale)
   : new URL(props.canonicalPath, localeUrl("en")).href;
+const alternates = props.isLanding
+  ? LOCALES.map((locale) => ({
+      locale,
+      lang: localeMeta(locale).hreflang,
+      url: localeUrl(locale),
+    }))
+  : guide
+    ? guideAlternates(guide.slug)
+    : [];
+const defaultAlternate = alternates.find(({ locale }) => locale === "en");
 const { title, description, ogAlt } = props.isLanding
   ? props.copy.meta
-  : { title: props.title, description: props.description, ogAlt: "OwlSpace" };
+  : {
+      title: props.title,
+      description: props.description,
+      ogAlt: guide?.ogAlt ?? "OwlSpace",
+    };
 const ogImage =
   locale === "zh"
     ? "https://owlspace.app/og-image-zh.png"
@@ -107,17 +135,47 @@ const jsonLd = {
             })),
           },
         ]
-      : [
-          {
-            "@type": "WebPage",
-            "@id": `${canonical}#webpage`,
-            url: canonical,
-            name: title,
-            description,
-            inLanguage: meta.htmlLang,
-            isPartOf: { "@id": "https://owlspace.app/#website" },
-          },
-        ]),
+      : guide
+        ? [
+            {
+              "@type": "TechArticle",
+              "@id": `${canonical}#article`,
+              url: canonical,
+              mainEntityOfPage: canonical,
+              headline: title,
+              description,
+              image: ogImage,
+              inLanguage: meta.htmlLang,
+              datePublished: guide.publishedDate,
+              dateModified: guide.updatedDate,
+              author: { "@id": "https://owlspace.app/#organization" },
+              publisher: { "@id": "https://owlspace.app/#organization" },
+              isPartOf: { "@id": "https://owlspace.app/#website" },
+            },
+            {
+              "@type": "BreadcrumbList",
+              "@id": `${canonical}#breadcrumbs`,
+              itemListElement: guide.breadcrumbs.map(
+                ({ path, label }, index) => ({
+                  "@type": "ListItem",
+                  position: index + 1,
+                  name: label,
+                  item: new URL(path, localeUrl("en")).href,
+                }),
+              ),
+            },
+          ]
+        : [
+            {
+              "@type": "WebPage",
+              "@id": `${canonical}#webpage`,
+              url: canonical,
+              name: title,
+              description,
+              inLanguage: meta.htmlLang,
+              isPartOf: { "@id": "https://owlspace.app/#website" },
+            },
+          ]),
   ],
 };
 ---
@@ -148,28 +206,30 @@ const jsonLd = {
     <link rel="icon" type="image/png" sizes="192x192" href="/favicon-192.png" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <link rel="canonical" href={canonical} />
-    {props.isLanding &&
-      LOCALES.map((code) => (
-        <link
-          rel="alternate"
-          hreflang={localeMeta(code).hreflang}
-          href={localeUrl(code)}
-        />
-      ))}
-    {props.isLanding && (
-      <link rel="alternate" hreflang="x-default" href={localeUrl("en")} />
+    {alternates.map(({ lang, url }) => (
+      <link rel="alternate" hreflang={lang} href={url} />
+    ))}
+    {defaultAlternate && (
+      <link rel="alternate" hreflang="x-default" href={defaultAlternate.url} />
     )}
 
-    <meta property="og:type" content="website" />
+    <meta property="og:type" content={guide ? "article" : "website"} />
     <meta property="og:site_name" content="OwlSpace" />
     <meta property="og:locale" content={meta.ogLocale} />
-    {props.isLanding &&
-      LOCALES.filter((code) => code !== locale).map((code) => (
+    {alternates
+      .filter((item) => item.locale !== locale)
+      .map((item) => (
         <meta
           property="og:locale:alternate"
-          content={localeMeta(code).ogLocale}
+          content={localeMeta(item.locale).ogLocale}
         />
       ))}
+    {guide && (
+      <meta property="article:published_time" content={guide.publishedDate} />
+    )}
+    {guide && (
+      <meta property="article:modified_time" content={guide.updatedDate} />
+    )}
     <meta property="og:title" content={title} />
     <meta property="og:description" content={description} />
     <meta property="og:url" content={canonical} />
@@ -191,7 +251,7 @@ const jsonLd = {
       <script
         is:inline
         type="application/ld+json"
-        set:html={JSON.stringify(jsonLd)}
+        set:html={JSON.stringify(jsonLd).replaceAll("<", "\\u003c")}
       />
     )}
   </head>

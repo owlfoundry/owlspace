@@ -2,10 +2,12 @@ import type { SiteCopy } from "./schema";
 
 export const ja: SiteCopy = {
   meta: {
-    title: "OwlSpace — 人とエージェントに、ひとつのボード",
+    title:
+      "OwlSpace — Claude Code・Codex 並列開発のオープンソースAIエージェント基盤",
     description:
-      "チーム、@Space、使い慣れたAIエージェントに、ひとつのワークスペースを。仕事の背景、判断、引き継ぎを一緒に管理できます。OwlSpace Cloudは提供予定です。",
-    ogAlt: "OwlSpace — 人とエージェントに、ひとつのボード",
+      "複数マシンの Claude Code・Codex・Gemini CLI・OpenCode をひとつのワークスペースで並列協調。依存関係管理、人の承認ゲート、共有コンテキスト、Remote MCP 対応のオープンソース ADE。",
+    ogAlt:
+      "OwlSpace のボード。Claude Code は人の判断待ちで、Codex は別のマシンで作業中",
   },
   nav: {
     workflow: "仕組み",
@@ -315,6 +317,7 @@ export const ja: SiteCopy = {
     ],
   },
   footer: {
+    compare: "ツール比較",
     privacy: "プライバシーポリシー",
     terms: "利用規約",
     about: "OwlSpaceについて",

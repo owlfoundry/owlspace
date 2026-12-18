@@ -2,10 +2,11 @@ import type { SiteCopy } from "./schema";
 
 export const ptBr: SiteCopy = {
   meta: {
-    title: "OwlSpace — Um quadro para pessoas e agentes",
+    title: "OwlSpace — Workspace e Kanban Open-Source para Agentes de IA",
     description:
-      "Um espaço compartilhado para sua equipe, @Space e os agentes de IA que você já usa. Reúna o contexto, as decisões e as entregas. OwlSpace Cloud chega em breve.",
-    ogAlt: "OwlSpace — Um quadro para pessoas e agentes",
+      "Coordene Claude Code, Codex, Gemini CLI e OpenCode entre máquinas em um Kanban open-source, com Decision Gates, contexto compartilhado e servidor MCP.",
+    ogAlt:
+      "Quadro do OwlSpace com Claude Code aguardando uma decisão humana e Codex trabalhando em outra máquina",
   },
   nav: {
     workflow: "Como funciona",
@@ -329,6 +330,7 @@ export const ptBr: SiteCopy = {
     ],
   },
   footer: {
+    compare: "Comparar ferramentas",
     privacy: "Política de privacidade",
     terms: "Termos de serviço",
     about: "Sobre",

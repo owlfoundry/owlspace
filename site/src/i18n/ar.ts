@@ -323,6 +323,7 @@ export const ar: SiteCopy = {
     ],
   },
   footer: {
+    compare: "مقارنة الأدوات",
     privacy: "سياسة الخصوصية",
     terms: "شروط الخدمة",
     about: "نبذة عنّا",

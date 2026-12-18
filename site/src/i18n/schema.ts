@@ -290,6 +290,7 @@ export interface SiteCopy {
     items: ReadonlyArray<{ question: string; answer: string }>;
   };
   footer: {
+    compare: string;
     privacy: string;
     terms: string;
     about: string;
