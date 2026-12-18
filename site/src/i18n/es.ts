@@ -338,6 +338,7 @@ export const es: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "MCP remoto",
     compare: "Comparar herramientas",
     privacy: "Política de privacidad",
     terms: "Términos del servicio",

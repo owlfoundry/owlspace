@@ -34,3 +34,7 @@ No OwlSpace, crie um cartão para produzir uma mudança e outro para validá-la 
 
 - [Coordene Claude Code em várias máquinas](/pt-br/agents/claude-code/)
 - [Rode Codex CLI em paralelo com revisão humana](/pt-br/agents/codex/)
+- [Conecte o OpenCode e escolha o modelo em cada máquina](/pt-br/agents/opencode/)
+- [Passe de uma auditoria com Gemini CLI a um plano revisado](/pt-br/agents/gemini-cli/)
+
+Veja como as peças se encaixam na [arquitetura do ADE de equipe](/pt-br/agentic-development-environment/) e como acessar o workspace pelo [servidor MCP remoto](/pt-br/remote-mcp/).

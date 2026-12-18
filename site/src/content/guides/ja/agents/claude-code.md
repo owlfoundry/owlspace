@@ -8,7 +8,7 @@ publishedDate: "2026-12-18"
 
 [Claude Code のサブエージェント](https://code.claude.com/docs/en/sub-agents) は、一つのセッションから専門の仕事を切り出す仕組みです。[Agent Teams](https://code.claude.com/docs/en/agent-teams) なら、複数の Claude Code セッションを連携させられます。macOS・Linux・Windows をまたいで独立したランタイムを動かし、別の開発者が先に進む条件を決めるとなると、セッションとは別に共有の作業状態が要ります。
 
-OwlSpace では、Mac の Claude Code に実装、Linux の Gemini CLI に調査、Windows の Codex に動作確認を割り当てられます。OpenCode も同じボードに参加できます。実行は各マシン、カードの依存関係や判断はワークスペースで管理します。
+OwlSpace では、Mac の Claude Code に実装、Linux の [Gemini CLI](/ja/agents/gemini-cli/) に調査、Windows の Codex に動作確認を割り当てられます。[OpenCode](/ja/agents/opencode/) も同じボードに参加できます。実行は各マシン、カードの依存関係や判断はワークスペースで管理します。
 
 ## マシンごとに接続する
 

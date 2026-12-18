@@ -19,17 +19,22 @@ class Page(HTMLParser):
         self.stack = []
         self.elements = []
         self.scripts = []
+        self.article_links = None
         self.footer = None
         self.language_links = None
 
     def tag(self, name, attrs):
         attrs = {key: value if value is not None else "" for key, value in attrs}
         self.elements.append((name, attrs))
+        if name == "article":
+            self.article_links = []
         if name == "footer":
             self.footer = []
         if name == "ul" and attrs.get("id") == "header-languages":
             self.language_links = []
         if name == "a":
+            if any(tag == "article" for tag, _ in self.stack):
+                self.article_links.append(attrs.get("href"))
             if any(tag == "footer" for tag, _ in self.stack):
                 self.footer.append(attrs.get("href"))
             if any(attrs.get("id") == "header-languages" for _, attrs in self.stack):
@@ -65,10 +70,13 @@ def parse_file(path):
         return {
             "elements": parser.elements,
             "scripts": parser.scripts,
+            "articleLinks": parser.article_links,
             "footerLinks": parser.footer,
             "languageLinks": parser.language_links,
         }
     root = ElementTree.parse(path).getroot()
+    if root.tag == SITEMAP + "sitemapindex":
+        return [entry.findtext(SITEMAP + "loc") for entry in root.findall(SITEMAP + "sitemap")]
     if path.suffix == ".xml":
         if root.tag != SITEMAP + "urlset":
             raise ValueError(f"Expected sitemap urlset in {path}")

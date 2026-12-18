@@ -10,6 +10,10 @@ export const GUIDE_SLUGS = [
   "compare/paperclip-and-multica",
   "agents/claude-code",
   "agents/codex",
+  "agents/opencode",
+  "agents/gemini-cli",
+  "agentic-development-environment",
+  "remote-mcp",
 ] as const;
 export type GuideSlug = (typeof GUIDE_SLUGS)[number];
 

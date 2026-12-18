@@ -24,7 +24,7 @@ const legalPaths = legalPages.map(([path]) => path);
 const guidePages = GUIDE_LOCALES.flatMap((locale) =>
   GUIDE_SLUGS.map((slug) => ({ locale, slug, path: guidePath(locale, slug) })),
 );
-assert.equal(guidePages.length, 18);
+assert.equal(guidePages.length, 30);
 const origin = localeUrl("en");
 const pageFile = (path) => `${path.slice(1)}index.html`;
 const sitePaths = [
@@ -32,6 +32,16 @@ const sitePaths = [
   ...legalPaths,
   ...guidePages.map(({ path }) => path),
 ];
+assert.equal(sitePaths.length, 42);
+const dist = new URL("../dist/", import.meta.url);
+const htmlFiles = [...sitePaths.map(pageFile), "404.html"];
+assert.deepEqual(
+  readdirSync(dist, { recursive: true })
+    .filter((file) => file.endsWith(".html"))
+    .sort(),
+  htmlFiles.slice().sort(),
+  "exact generated HTML inventory",
+);
 const landingFragments = ["mechanism", "capabilities", "deploy", "faq"];
 const sharedCardTarget = "story-campaign-card";
 const parsed = JSON.parse(
@@ -39,14 +49,19 @@ const parsed = JSON.parse(
     process.env.PYTHON || "python3",
     [
       fileURLToPath(new URL("parse-output.py", import.meta.url)),
-      fileURLToPath(new URL("../dist/", import.meta.url)),
+      fileURLToPath(dist),
+      "sitemap-index.xml",
       "sitemap-0.xml",
       ...cloudRuntimeIcons.map((icon) => icon.slice(1)),
-      ...sitePaths.map(pageFile),
-      "404.html",
+      ...htmlFiles,
     ],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
   ),
+);
+assert.deepEqual(
+  parsed["sitemap-index.xml"],
+  [new URL("sitemap-0.xml", origin).href],
+  "every advertised sitemap is verified",
 );
 const urls = parsed["sitemap-0.xml"];
 assert.deepEqual(
@@ -253,7 +268,12 @@ function assertAlternates(path, links, alternates) {
 
 function assertFooterGuides(page, locale) {
   const code = guideLocale(locale);
-  for (const slug of ["compare", "agents/claude-code", "agents/codex"]) {
+  for (const slug of [
+    "compare",
+    "agents/claude-code",
+    "agents/codex",
+    "remote-mcp",
+  ]) {
     const path = guidePath(code, slug);
     assert.ok(page.footerLinks?.includes(path), `${locale}: ${path} in footer`);
     assert.ok(
@@ -511,13 +531,13 @@ for (const { locale, slug, path } of guidePages) {
       ),
       `${path}: focusable, labeled comparison table`,
     );
-  } else {
+  } else if (slug.startsWith("agents/")) {
     assert.ok(tags(page, "pre").length > 0, `${path}: CLI examples`);
   }
   if (slug === "compare") {
     for (const destination of GUIDE_SLUGS.filter((item) => item !== slug)) {
       assert.ok(
-        anchors.some(({ href }) => href === guidePath(locale, destination)),
+        page.articleLinks?.includes(guidePath(locale, destination)),
         `${path}: ${destination}`,
       );
     }
@@ -602,5 +622,5 @@ assert.ok(
 );
 
 console.log(
-  `Verified ${LOCALES.length} locale pages, ${legalPages.length} legal pages, ${guidePages.length} guide pages, 404, exact sitemap and alternate clusters, llms.txt, internal links, and CSP-compatible assets.`,
+  `Verified ${LOCALES.length} locale pages, ${legalPages.length} legal pages, ${guidePages.length} guide pages, 404, ${urls.length} sitemap URLs and exact alternate clusters, llms.txt, internal links, and CSP-compatible assets.`,
 );

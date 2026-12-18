@@ -334,6 +334,7 @@ export const de: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "Remote-MCP",
     compare: "Tools vergleichen",
     privacy: "Datenschutzerklärung",
     terms: "Nutzungsbedingungen",

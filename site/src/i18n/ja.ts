@@ -317,6 +317,7 @@ export const ja: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "リモートMCP",
     compare: "ツール比較",
     privacy: "プライバシーポリシー",
     terms: "利用規約",

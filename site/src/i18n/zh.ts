@@ -303,6 +303,7 @@ export const zh: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "远程 MCP",
     compare: "工具对比",
     privacy: "隐私政策",
     terms: "服务条款",
