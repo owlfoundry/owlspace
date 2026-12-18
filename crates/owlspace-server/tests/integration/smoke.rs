@@ -35,6 +35,7 @@ use common::postgres_empty;
 
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
+const VIEWER_POSTING_VERSION: i64 = 20_261_218_000_001;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -474,6 +475,7 @@ async fn assert_baseline(pool: &PgPool) {
             20_261_215_000_005,
             AGENT_CONTEXT_BASELINE_VERSION,
             CONNECTORS_VERSION,
+            VIEWER_POSTING_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -516,6 +518,7 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "blocking_gates",
         "channels",
         "channel_messages",
+        "viewer_posting_rate_limits",
         "space_paths",
         "space_file_versions",
         "card_artifacts",

@@ -22,8 +22,8 @@ use super::{
 };
 use crate::{
     authority::{
-        AuthorityError, DefaultAccess, HumanCaller, OrgAction, OrgRole, WorkspaceAction,
-        WorkspaceRole, WorkspaceScope, lock_workspace,
+        AuthorityError, AuthorityLimits, DefaultAccess, HumanCaller, OrgAction, OrgRole,
+        WorkspaceAction, WorkspaceRole, WorkspaceScope, lock_workspace,
     },
     notifications::{vapid::decode, webhooks::EVENT_TYPES},
     outbound::OutboundUrl,
@@ -132,23 +132,35 @@ async fn read_scope<'a>(
     Ok((tx, grant))
 }
 
+#[derive(Clone, Copy)]
+enum WriteMode {
+    Create,
+    Edit,
+    Delete,
+}
+
 async fn write_scope<'a>(
     auth: &'a AuthService,
     session: &VerifiedSession,
     scope: Scope,
-    check_admission: bool,
+    mode: WriteMode,
 ) -> Result<(
     Transaction<'a, Postgres>,
-    std::result::Result<(), AuthorityError>,
+    std::result::Result<Option<AuthorityLimits>, AuthorityError>,
 )> {
     let mut tx = auth.begin().await?;
     let caller = auth.fence_session(&mut tx, session).await?;
     let authority = auth.authority();
     authority.lock_org_exclusive(&mut tx, scope.org).await?;
-    let admission = if check_admission {
-        authority.check_write_access(&mut tx, scope.org).await
+    let admission = if matches!(mode, WriteMode::Delete) {
+        Ok(None)
     } else {
-        Ok(())
+        match authority.check_write_access(&mut tx, scope.org).await {
+            Ok(()) if matches!(mode, WriteMode::Create) => {
+                authority.limits(&mut tx, scope.org).await.map(Some)
+            }
+            result => result.map(|()| None),
+        }
     };
     if let Some(ws) = scope.workspace() {
         lock_workspace(&mut tx, ws).await?;
@@ -246,14 +258,41 @@ async fn create(
     Path(scope): Path<Scope>,
     body: std::result::Result<Json<CreateOutboundWebhook>, JsonRejection>,
 ) -> Result<(StatusCode, Json<OutboundWebhook>)> {
-    let (mut tx, admission) = write_scope(&auth, &session, scope, true).await?;
-    admission?;
+    let (mut tx, admission) = write_scope(&auth, &session, scope, WriteMode::Create).await?;
+    let limits = admission?.expect("create checks quota policy");
     // Keep parser and key validation errors redacted, including unknown input fields.
     let Json(body) = body.map_err(|_| AuthError::Invalid)?;
     let id = Uuid::new_v4();
     let envelope = wrap(&auth, scope, id, &body.signing_secret)?;
     let events = validate_events(body.event_types)?;
     let url = OutboundUrl::parse(&body.url).map_err(|_| AuthError::Invalid)?;
+    if let Some(limit) = limits.max_webhooks_per_namespace {
+        let count = if let Some(workspace) = scope.workspace {
+            sqlx::query_scalar("SELECT count(*) FROM outbound_webhooks WHERE organization_id = $1 AND workspace_id = $2")
+                .bind(scope.org).bind(workspace)
+        } else {
+            sqlx::query_scalar("SELECT count(*) FROM outbound_webhooks WHERE organization_id = $1 AND workspace_id IS NULL")
+                .bind(scope.org)
+        };
+        let current: i64 = count.fetch_one(&mut *tx).await?;
+        if current >= limit {
+            let kind = if scope.workspace.is_some() {
+                "workspace"
+            } else {
+                "organization"
+            };
+            let error = limits.namespace_rejection(
+                scope.org,
+                kind,
+                "max_webhooks_per_namespace",
+                limit,
+                Some(current),
+            );
+            return Err(auth
+                .rollback_authority_error(tx, scope.workspace, error.into())
+                .await);
+        }
+    }
     let row: Row = sqlx::query_as("INSERT INTO outbound_webhooks (id, organization_id, workspace_id, url, signing_secret_envelope, enabled, event_types)
         VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, organization_id, workspace_id, url, enabled, event_types, revision, created_at, updated_at")
         .bind(id).bind(scope.org).bind(scope.workspace).bind(url.as_str()).bind(envelope.as_slice()).bind(body.enabled).bind(events)
@@ -279,7 +318,7 @@ async fn update(
     Path(path): Path<HookPath>,
     body: std::result::Result<Json<UpdateOutboundWebhook>, JsonRejection>,
 ) -> Result<Json<OutboundWebhook>> {
-    let (mut tx, admission) = write_scope(&auth, &session, path.scope(), true).await?;
+    let (mut tx, admission) = write_scope(&auth, &session, path.scope(), WriteMode::Edit).await?;
     let current = registration(&mut tx, &path).await?;
     admission?;
     let Json(body) = body.map_err(|_| AuthError::Invalid)?;
@@ -313,7 +352,7 @@ async fn delete(
     Path(path): Path<HookPath>,
     ApiQuery(query): ApiQuery<DeleteQuery>,
 ) -> Result<StatusCode> {
-    let (mut tx, _) = write_scope(&auth, &session, path.scope(), false).await?;
+    let (mut tx, _) = write_scope(&auth, &session, path.scope(), WriteMode::Delete).await?;
     if registration(&mut tx, &path).await?.revision != query.expected_revision {
         return Err(AuthError::Conflict);
     }
@@ -444,7 +483,7 @@ async fn set_inheritance(
     Path(scope): Path<Scope>,
     Json(body): Json<SetWebhookInheritance>,
 ) -> Result<Json<WebhookInheritance>> {
-    let (mut tx, admission) = write_scope(&auth, &session, scope, true).await?;
+    let (mut tx, admission) = write_scope(&auth, &session, scope, WriteMode::Edit).await?;
     admission?;
     let inherit_org_webhooks = sqlx::query_scalar("UPDATE workspaces SET inherit_org_webhooks = $4
         WHERE (organization_id, id, inherit_org_webhooks) = ($1,$2,$3) RETURNING inherit_org_webhooks")

@@ -83,7 +83,7 @@ impl Server {
                     "Without a delivery, an Agent may select only its own Machine and Agent",
                 ));
             }
-            let (xml, _) = context::delivery_instructions(&mut tx, scope, actual, None)
+            let (xml, _) = context::delivery_instructions(&mut tx, scope, actual, None, None)
                 .await
                 .map_err(database)?;
             return self
@@ -106,6 +106,10 @@ impl Server {
             ));
         }
         let claim = run.observation_claim().map_err(claimed_error)?;
+        let provided = run
+            .provided_instructions(&self.auth)
+            .await
+            .map_err(claimed_error)?;
         let (xml, observed) = context::delivery_instructions(
             &mut run.tx,
             scope,
@@ -113,6 +117,7 @@ impl Server {
             run.access
                 .personal_instructions
                 .then_some(run.agent.owner_account_id),
+            provided.as_deref(),
         )
         .await
         .map_err(database)?;

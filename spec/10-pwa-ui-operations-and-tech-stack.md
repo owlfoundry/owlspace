@@ -171,6 +171,8 @@ Maintenance reports expiration lag from the applicable expiration threshold. Fil
 
 Core defaults to 128 MiB per Chat File and 32 attachments per message or comment. Object copy allows up to 180 seconds; Remote MCP request upload allows up to 30 seconds.
 
+`MAX_BROWSER_WS_PER_WORKSPACE` optionally bounds Browser sockets per Workspace Hub. It counts live hibernation sockets plus Browser authentications in flight before Core auth. At capacity the Hub returns `503` with `Retry-After`; Machine sockets are independent. An unset or empty value leaves admission unlimited.
+
 ## Implementation selections
 
 | Concern                               | Selection                                                           |
@@ -209,9 +211,15 @@ Native CLI tests cover traversal, symlinks and Windows reparse points, user-only
 
 `owlspace-server` builds as a Rust library with a thin binary entry point so downstream distributions depend on it as a crate without forking application logic. Commercial plans, payment workflows, and operator consoles live outside this repository.
 
-- **`OrganizationCreated`:** Initializes wrapper policy for each newly created Organization on the same transaction, including first-login team creation. Core calls it before admitting the initial seat and default Workspace.
+- **`OrganizationCreated`:** Initializes wrapper policy for each newly created Organization on the same transaction, including first-login team creation. Core passes the creator account ID and calls it before admitting the initial seat and default Workspace.
 
 - **`QuotaPolicy`:** Supplies effective Organization authority and storage limits, Workspace automation limits, retention policy, and optional `manage_url`. A policy evaluates admission on the provided transaction. The Browser session context uses a separate, read-only suspension projection on its session snapshot; the default projection is `false`. Core locks accounts and the Organization before checking fleet admission and locks Workspaces afterward. Active Machine credentials count once per Organization across all bindings; an Agent registration counts in its Workspace until removal or Workspace deletion. Deployments may supply their own quota exemptions through the same policy. The default counts managed and local fleet resources alike. `check_write_access` denies new writes for a suspended Organization while reads, downloads, exports, and deletions retain their ordinary authorization. Core applies the [Loop Guard](05-event-bus-wakeup-and-loop-guard.md#loop-guard).
+
+- **Account admission:** `QuotaPolicy` can check Organization creation under the creator account lock and Owner admission under the target account and Organization locks. The creation check covers the initial Owner. An account-scoped quota rejection uses `409 quota_exceeded` with `Cache-Control: no-store` and emits no Organization quota event.
+
+- **Optional limits:** `QuotaPolicy` can cap Connector registrations, outbound Webhook registrations, and Skill bytes per namespace. `ServerBuilder::with_viewer_posting_rate_limit` sets fixed minute and hour caps. Zero in either window rejects all Viewer text writes without querying the counters. All limits are disabled by default, and unset limits perform no usage queries.
+
+- **`DeliveryInstructionsProvider`:** Reads an optional delivery instruction layer on Core's transaction without external I/O. Core adds the bounded escaped layer to the first delivery input and valid claim rereads only.
 
 - **`UsageSink`:** A best-effort callback installed with `ServerBuilder::with_usage_sink`. Core records net storage ledger deltas, authorized download bytes, committed delivery attempts, committed schedule and trigger firing decisions, active resource changes, and quota rejections. Chat-to-Space promotion reports both the reservation and its conversion to used Space bytes. Deployments can count externally tracked bytes against the Organization's total storage limit while retaining the full limit in quota errors. Publication follows transaction commit or, for a rejection, successful rollback. A wrapper publishes the effects returned by library operations after it settles its transaction. Sink errors and deadlines are isolated from business outcomes. The open-source default installs no sink, adds no telemetry dependencies, and starts no metering tasks.
 

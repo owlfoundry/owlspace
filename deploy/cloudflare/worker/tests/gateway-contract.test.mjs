@@ -65,6 +65,7 @@ async function coreFixture(t) {
     requests: [],
     epoch: 0,
     holdOpen: null,
+    holdBrowserAuth: null,
     pendingEpochs: new Set(),
     prematureFrames: [],
     holdFrame: null,
@@ -91,6 +92,12 @@ async function coreFixture(t) {
         if (body.workspace_id !== workspace) return respond(res, 403);
         let principal;
         if (body.kind === "browser") {
+          if (state.holdBrowserAuth) {
+            const gate = state.holdBrowserAuth;
+            state.holdBrowserAuth = null;
+            const status = await gate.waiting;
+            if (status !== undefined) return respond(res, status);
+          }
           if (req.headers.origin !== origin) return respond(res, 403);
           principal = req.headers.cookie?.split("=")[1];
           if (![memberId, taggedId].includes(principal))
@@ -203,7 +210,7 @@ async function coreFixture(t) {
   return { state, origin: `http://127.0.0.1:${port}` };
 }
 
-async function gateway(t, mode, core, retries = 2) {
+async function gateway(t, mode, core, retries = 2, browserLimit) {
   let child;
   let address, privateAddress, ready;
   let output = "";
@@ -264,6 +271,9 @@ async function gateway(t, mode, core, retries = 2) {
         `CORE_ORIGIN:${core.origin}`,
         "--var",
         `INTERNAL_SHARED_SECRET:${secret}`,
+        ...(browserLimit === undefined
+          ? []
+          : ["--var", `MAX_BROWSER_WS_PER_WORKSPACE:${browserLimit}`]),
       ],
       { silent: true, env: { ...process.env, WRANGLER_SEND_METRICS: "false" } },
     );
@@ -370,6 +380,7 @@ async function rejectSocket(address, path, headers, status) {
       });
     });
     assert.equal(response.statusCode, status);
+    return response.headers;
   } finally {
     // Terminating an unfinished upgrade can emit an error after settlement.
     socket.on("error", () => {});
@@ -1124,3 +1135,70 @@ async function schedulerContract(address, state) {
     tick.release();
   }
 }
+
+test(
+  "WorkspaceHub bounds Browser admission before Core auth",
+  { timeout: 45_000 },
+  async (t) => {
+    const core = await coreFixture(t);
+    const { address } = await gateway(t, "wrangler", core, 2, 2);
+    const legacy = await connect(
+      t,
+      address,
+      `/__fixture/legacy-browser?workspace_id=${workspace}`,
+      {},
+    );
+    const initialInstance = legacy.upgrade.headers["x-fixture-hub-instance"];
+    assert.ok(initialInstance);
+    // Let workerd's 10-second idle timer evict the object. The same socket
+    // must answer from a new instance before we use it to fill a quota slot.
+    await delay(11_000);
+    legacy.socket.send("fixture:hub-instance");
+    const resumedInstance = await until(
+      () => legacy.inbox[0],
+      "hibernated Browser socket to resume",
+    );
+    assert.notEqual(resumedInstance, initialInstance);
+
+    const gate = hold();
+    core.state.holdBrowserAuth = gate;
+    const pending = rejectSocket(
+      address,
+      browserPath,
+      browserHeaders(memberId),
+      401,
+    );
+    try {
+      await until(() => core.state.auth.length === 1, "held Browser auth");
+      const headers = await rejectSocket(
+        address,
+        browserPath,
+        browserHeaders(taggedId),
+        503,
+      );
+      assert.equal(headers["retry-after"], "1");
+      assert.deepEqual(
+        core.state.auth,
+        ["browser"],
+        "overflow never reaches Core auth",
+      );
+      await connect(t, address, machinePath("unlimited"), machineHeaders);
+      assert.deepEqual(core.state.auth, ["browser", "machine"]);
+    } finally {
+      gate.release(401);
+      await pending;
+    }
+    await connect(t, address, browserPath, browserHeaders(memberId));
+    await rejectSocket(address, browserPath, browserHeaders(taggedId), 503);
+    const closed = once(legacy.socket, "close");
+    legacy.socket.close();
+    await closed;
+    await connect(t, address, browserPath, browserHeaders(taggedId));
+    assert.deepEqual(core.state.auth, [
+      "browser",
+      "machine",
+      "browser",
+      "browser",
+    ]);
+  },
+);

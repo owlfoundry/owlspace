@@ -965,7 +965,14 @@ impl AuthService {
             self.authority
                 .lock_org_exclusive(&mut tx, org.organization_id)
                 .await?;
-            put_org_member(&mut tx, org.organization_id, account, OrgRole::Owner).await?;
+            if crate::authority::org_role(&mut tx, org.organization_id, account).await?
+                != Some(OrgRole::Owner)
+            {
+                self.authority
+                    .check_organization_owner(&mut tx, org.organization_id, account)
+                    .await?;
+                put_org_member(&mut tx, org.organization_id, account, OrgRole::Owner).await?;
+            }
         } else {
             self.authority
                 .bootstrap_single(&mut tx, account, "OwlSpace")

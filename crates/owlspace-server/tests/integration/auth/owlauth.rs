@@ -1509,3 +1509,100 @@ async fn hybrid_owner_recovery_preserves_a_local_administration_disable() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn account_quota_rejection_is_an_uncached_browser_conflict() {
+    use owlspace_server::authority::{Authority, HumanCaller, OrgRole};
+    use owlspace_types::TenancyMode;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let app = ServerBuilder::multi_organization(config(&provider, secret(url)))
+        .with_quota_policy(crate::authority::OwnerAllowance)
+        .build()
+        .await
+        .unwrap();
+    let (browser, owner) = hosted_session(&app, &provider).await;
+    let request = || {
+        call(
+            &app,
+            Method::POST,
+            "/api/browser/organizations",
+            json!({"name":"Second team"}),
+            Some(&browser),
+        )
+    };
+    let (left, right) = tokio::join!(request(), request());
+    for response in [left, right] {
+        assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+        let body = expect(response, S::CONFLICT).await;
+        assert_eq!(body["scope"], "account");
+        assert_eq!(body["code"], "quota_exceeded");
+        assert!(body.get("organization_id").is_none());
+        assert_eq!(body["current"], 1);
+        assert_eq!(body["manage_url"], "/account/organization-ownership");
+    }
+    let org: Uuid = sqlx::query_scalar("SELECT id FROM organizations")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let authority = Authority::new(TenancyMode::MultiOrganization);
+    let mut tx = pool.begin().await.unwrap();
+    let candidate =
+        Authority::register_account(&mut tx, Some("candidate@example.test"), "Candidate")
+            .await
+            .unwrap();
+    let private_org = authority
+        .create_organization(
+            &mut tx,
+            HumanCaller {
+                account_id: candidate,
+            },
+            "Private team",
+        )
+        .await
+        .unwrap()
+        .organization_id;
+    tx.commit().await.unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    authority
+        .set_organization_member(
+            &mut tx,
+            HumanCaller { account_id: owner },
+            org,
+            candidate,
+            Some(OrgRole::Member),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let response = call(
+        &app,
+        Method::PUT,
+        &format!("{BROWSER}/organizations/{org}/members/{candidate}"),
+        json!({"role":"owner"}),
+        Some(&browser),
+    )
+    .await;
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let body = expect(response, S::CONFLICT).await;
+    assert_eq!(body["scope"], "account");
+    assert_eq!(body["code"], "quota_exceeded");
+    assert!(body.get("current").is_none());
+    assert!(body.get("manage_url").is_none());
+    assert!(!body.to_string().contains(&private_org.to_string()));
+    assert_eq!(
+        sqlx::query_scalar::<_, String>(
+            "SELECT role FROM organization_members WHERE organization_id=$1 AND account_id=$2"
+        )
+        .bind(org)
+        .bind(candidate)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        "member"
+    );
+    server.abort();
+}

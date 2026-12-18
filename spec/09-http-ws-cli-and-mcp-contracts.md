@@ -299,6 +299,10 @@ The Workspace `GET /webhook-inheritance` returns `{inherit_org_webhooks}`; `PUT`
 
 Requests that lack scope authority receive `403`; an authorized request for a registration outside that scope receives `404`. Organization write suspension blocks provisioning, updates, and inheritance changes after authorization and resource lookup. It permits reads and deletion. Provisioning and signing-key rotation require the deployment encryption key and return `503 webhooks_unconfigured` when it is unset.
 
+### Viewer posting limits
+
+An enabled deployment limit applies per Viewer account and Workspace across public and private Channels and Human DMs. Appends, replies, and edits consume one slot in both fixed UTC windows after authorization and idempotency resolution. Exceeding either window returns `429 rate_limited`. Deletion, read-cursor advancement, opening a DM, and idempotent replays consume no slots.
+
 ## Channel Agent activity
 
 Browser and Machine `GET /channels/{channel}` include `ChannelSnapshot.agent_activities` from the same authorized snapshot and current Channel epoch. Channel lists omit the projection; Human DM detail returns an empty array. Each entry contains `agent_id`, `status`, `delivery_id`, optional `reason`, `retryable`, and RFC 3339 `updated_at`. The projection exposes no runtime payloads or fences.
@@ -598,6 +602,8 @@ Duplicate slugs, quota exhaustion, and stale revision preconditions return `409`
 
 Delivery claim and initial input reread include `context.skills` for the effective set of visible packages, each described by `scope`, `slug`, `description`, and `digest`. Resolve collisions per slug as Personal > Workspace > Organization. Empty catalogs are omitted. Cloud turns prioritize claimed messages and continuation over the optional catalog.
 
+An optional namespace byte limit checks the total registered package bytes after replacing the current package's bytes. Only a positive increase can be rejected. Shrinking and deleting packages remain available above the limit; Space Files usage is independent.
+
 ## Connectors
 
 Core supports `remote_mcp` over Streamable HTTP with `none`, `bearer`, `custom_headers`, or outbound `oauth2` authentication, and `composio` with `composio_oauth`. [Connector authority](03-identity-permissions-and-privacy.md#connector-authority) governs all access. An endpoint or authentication change requires new credentials for the selected endpoint. Browser reads expose presence, connection status, granted scope, token expiry, and configured-client presence; they never return tokens or client secrets.
@@ -660,11 +666,15 @@ Summary entries contain `scope`, `connector`, `tool`, and a whitespace-collapsed
 
 A tool invocation makes one upstream attempt. If Remote MCP transport failure or timeout leaves execution uncertain, the result sets `outcome_unknown: true` and asks the caller to inspect external state before retrying. If a completed result exceeds the inbound MCP response budget, Core returns `response_too_large` with `executed: true` and the same retry guidance. Core reports audit-write failures through server logs while preserving the execution outcome. Connect, refresh, and call time are bounded to 5, 20, and 45 seconds respectively; Core reads at most 2 MiB per upstream HTTP response.
 
+Optional namespace limits count all Connector registrations, including disabled and unauthenticated entries, and all outbound Webhook registrations. Creation checks the count under the matching namespace write fence; reconnecting, editing, and toggling do not consume another slot. Deletion releases the slot. Rejections return `409 quota_exceeded` with the matching namespace scope.
+
 ## Outbound URL policy
 
 For CIMD fetches, [outbound webhooks](05-event-bus-wakeup-and-loop-guard.md#outbound-webhooks), and Web Push, parse the URL and require `https://` with a DNS hostname. For validation, normalize the parsed hostname for DNS case and a trailing dot. Reject literal IPv4 and IPv6 hosts, `localhost` (including its subdomains), and `.local` and `.internal` names. Disable redirects, set a short request deadline, and cap bytes read from the response. Do not resolve or pin IP addresses in application code. Deployments own DNS and network-level egress restrictions, including private and metadata network access.
 
 ## Instructions and Memory
+
+An enabled delivery instruction provider supplies a separate `delivery` XML layer on the first delivery input page and on instructions reads under a valid claim. The escaped layer has its own 16 KiB budget. Human and proactive Agent reads do not include it.
 
 Instructions guide Agent behavior; Core owns authorization and workflow. Core renders one XML document with an `<instructions>` root. Enabled items appear in Organization, Workspace, then eligible Personal order, with each namespace sorted by `(position, created_at, id)`. Nonempty entity instructions follow in Board, Column, Channel, Machine, and Agent order when those entities are applicable. An item is an `<instruction scope="…" id="…" title="…">` element; entity elements carry only `scope`. The renderer escapes attribute and text content. Empty selections have no XML document.
 

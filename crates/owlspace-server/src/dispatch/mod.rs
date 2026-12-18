@@ -2,6 +2,7 @@
 
 pub(crate) mod automation;
 pub(crate) mod context;
+pub use context::DeliveryInstructionsProvider;
 mod drain;
 mod guard;
 mod input;

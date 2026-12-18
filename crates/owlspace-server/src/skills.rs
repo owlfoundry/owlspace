@@ -518,6 +518,23 @@ impl Skills {
             .fetch_optional(db).await?.ok_or(Error::NotFound)
     }
 
+    pub(crate) async fn byte_quota_usage(
+        self,
+        db: &mut PgConnection,
+        scope: SkillScope,
+        prior_bytes: i32,
+        package: &Package,
+    ) -> Result<Option<(i64, i64)>, Error> {
+        let delta = i64::from(package.total_bytes) - i64::from(prior_bytes);
+        if delta <= 0 {
+            return Ok(None);
+        }
+        let mut query = QueryBuilder::new("SELECT COALESCE(sum(total_bytes), 0) FROM skills");
+        self.namespace(&mut query, scope);
+        let total = query.build_query_scalar::<i64>().fetch_one(db).await?;
+        Ok(Some((total, total.saturating_add(delta))))
+    }
+
     /// The caller holds the namespace write fence, which serializes quota checks and mutations.
     pub(crate) async fn create(
         self,
@@ -545,15 +562,15 @@ impl Skills {
         self.insert_files(db, row.into(), package).await
     }
 
+    /// The caller checked the revision while holding the namespace write fence.
     pub(crate) async fn update(
         self,
         db: &mut PgConnection,
-        id: Uuid,
+        current: &SkillSummary,
         actor: Uuid,
         package: Package,
-        expected: Option<i64>,
     ) -> Result<SkillDetail, Error> {
-        self.check_revision(db, id, expected).await?;
+        let id = current.id;
         let row: Row = sqlx::query_as("UPDATE skills SET slug = $3, description = $4, digest = $5, total_bytes = $6, file_count = $7,
             updated_by_account_id = $8, updated_at = clock_timestamp(), revision = revision + 1
             WHERE (organization_id, id) = ($1, $2) RETURNING id, scope, slug, description, revision, digest, total_bytes, file_count, created_at, updated_at")
@@ -568,17 +585,17 @@ impl Skills {
         self.insert_files(db, row.into(), package).await
     }
 
-    async fn check_revision(
+    pub(crate) async fn check_revision(
         self,
         db: &mut PgConnection,
         id: Uuid,
         expected: Option<i64>,
-    ) -> Result<(), Error> {
+    ) -> Result<SkillSummary, Error> {
         let summary = self.find(db, SkillFilter::All, Lookup::Id(id)).await?;
         if expected.is_some_and(|expected| expected != summary.revision) {
             return Err(Error::Revision);
         }
-        Ok(())
+        Ok(summary)
     }
 
     pub(crate) async fn delete(

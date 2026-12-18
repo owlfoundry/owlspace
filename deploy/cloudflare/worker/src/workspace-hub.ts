@@ -11,6 +11,7 @@ type Push = components["schemas"]["GatewayPushRequest"];
 type Unavailable = components["schemas"]["GatewayUnavailableReason"];
 
 type Attachment = { carrier: Carrier; state: "pending" | "open" | "closing" };
+const BROWSER_TAG = "browser";
 const MAX_ATTACHMENT = 2 * 1024;
 const MAX_FRAME = 16 * 1024;
 const MAX_PENDING_FRAMES = 8;
@@ -115,6 +116,8 @@ function unavailable(reason: Unavailable): Response {
 export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
   // Hibernation attachments and tags are the sole routing index. The hub writes no storage.
   private readonly client;
+  private readonly maxBrowsers: number | undefined;
+  private inFlightBrowserAuths = 0;
   private readonly opening = new Map<
     number,
     { opened: Promise<void>; waiting: number }
@@ -122,6 +125,16 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
 
   constructor(ctx: DurableObjectState, env: GatewayEnv) {
     super(ctx, env);
+    const configured = env.MAX_BROWSER_WS_PER_WORKSPACE?.trim();
+    if (configured) {
+      const limit = Number(configured);
+      if (!/^\d+$/.test(configured) || !Number.isSafeInteger(limit)) {
+        throw new Error(
+          "MAX_BROWSER_WS_PER_WORKSPACE must be a nonnegative integer",
+        );
+      }
+      this.maxBrowsers = limit;
+    }
     this.client = internalClient(env, (work) => ctx.waitUntil(work));
     ctx.setWebSocketAutoResponse(
       new WebSocketRequestResponsePair("ping", "pong"),
@@ -178,6 +191,36 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
     } else {
       return new Response(null, { status: 404 });
     }
+    if (auth.kind !== "browser" || this.maxBrowsers === undefined) {
+      return this.upgrade(auth, headers, workspace);
+    }
+    const tagged = new Set(this.ctx.getWebSockets(BROWSER_TAG));
+    const browsers = this.ctx
+      .getWebSockets()
+      .filter(
+        (socket) =>
+          socket.readyState === WebSocket.OPEN &&
+          (tagged.has(socket) || metadata(socket)?.carrier.kind === "browser"),
+      ).length;
+    if (browsers + this.inFlightBrowserAuths >= this.maxBrowsers) {
+      return new Response(null, {
+        status: 503,
+        headers: { "Retry-After": "1" },
+      });
+    }
+    this.inFlightBrowserAuths++;
+    try {
+      return await this.upgrade(auth, headers, workspace);
+    } finally {
+      this.inFlightBrowserAuths--;
+    }
+  }
+
+  private async upgrade(
+    auth: Auth,
+    headers: Headers,
+    workspace: string,
+  ): Promise<Response> {
     const result = await this.client.auth(auth, headers);
     if (!result.response.ok)
       return new Response(null, { status: result.response.status });
@@ -206,7 +249,9 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
       return new Response(null, { status: 502 });
     }
     const pair = new WebSocketPair();
-    this.ctx.acceptWebSocket(pair[1], [tag(carrier)]);
+    const tags = [tag(carrier)];
+    if (carrier.kind === "browser") tags.push(BROWSER_TAG);
+    this.ctx.acceptWebSocket(pair[1], tags);
     pair[1].serializeAttachment(attachment);
     const opened = this.open(pair[1], carrier).finally(() => {
       this.opening.delete(carrier.epoch);

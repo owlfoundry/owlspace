@@ -377,7 +377,7 @@ pub(crate) struct ListedConnector {
 }
 
 impl Directory {
-    pub(super) fn namespace(
+    pub(crate) fn namespace(
         self,
         scope: ConnectorScope,
     ) -> Result<(Option<Uuid>, Option<Uuid>), Error> {

@@ -47,7 +47,9 @@ use serde::Deserialize;
 use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 
+pub use channels::ViewerPostingRateLimit;
 pub use config::ServerConfig;
+pub use dispatch::DeliveryInstructionsProvider;
 pub use jobs::{NEXT_WAKE_AT_HEADER, record_next_wake_at};
 pub use mcp::catalog::{
     McpExtensionContext, McpExtensionOutcome, McpExtensionProvider, McpExtensionTool,
@@ -153,6 +155,8 @@ pub struct ServerBuilder {
     maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
     authority: Authority,
     managed_executor: Option<Arc<dyn dispatch::ManagedAgentExecutor>>,
+    viewer_posting_rate_limit: Option<ViewerPostingRateLimit>,
+    delivery_instructions: Option<Arc<dyn DeliveryInstructionsProvider>>,
     cloud_drivers: cloud_agents::CloudDriverRegistry,
     extension_routes: Vec<Box<dyn FnOnce(ExtensionContext) -> Router + Send>>,
     mcp_extension: Option<Arc<dyn McpExtensionProvider>>,
@@ -194,6 +198,8 @@ impl ServerBuilder {
             maintenance_hooks: Vec::new(),
             authority,
             managed_executor: None,
+            viewer_posting_rate_limit: None,
+            delivery_instructions: None,
             cloud_drivers,
             extension_routes: Vec::new(),
             mcp_extension: None,
@@ -302,6 +308,23 @@ impl ServerBuilder {
         Ok(self)
     }
 
+    /// Enable fixed UTC posting limits for Viewers, or leave them disabled with `None`.
+    #[must_use]
+    pub fn with_viewer_posting_rate_limit(mut self, limit: Option<ViewerPostingRateLimit>) -> Self {
+        self.viewer_posting_rate_limit = limit;
+        self
+    }
+
+    /// Supply an optional instruction layer for delivery input and valid claim rereads.
+    #[must_use]
+    pub fn with_delivery_instructions_provider(
+        mut self,
+        provider: impl DeliveryInstructionsProvider,
+    ) -> Self {
+        self.delivery_instructions = Some(Arc::new(provider));
+        self
+    }
+
     /// Grant owner access from the server host after verifying migrations.
     /// # Errors
     /// Returns a configuration, migration, or owner resolution failure.
@@ -382,6 +405,8 @@ impl ServerBuilder {
             auth.connectors.composio = endpoints;
         }
         auth.managed_executor = self.managed_executor;
+        auth.viewer_posting_rate_limit = self.viewer_posting_rate_limit;
+        auth.delivery_instructions = self.delivery_instructions;
         auth.cloud_drivers = self.cloud_drivers;
         auth.web_push_enabled = notifications.push.is_some();
         auth.webhook_key = state.webhook_key.clone();

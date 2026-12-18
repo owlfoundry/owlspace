@@ -1,12 +1,15 @@
 //! The input source decides when a delivery can use its Agent owner's personal context.
 
-use owlspace_types::dispatch::{DeliveryContext, DeliveryMemory, DeliverySelf};
-use sqlx::{Postgres, Transaction};
+use owlspace_types::{
+    dispatch::{DeliveryContext, DeliveryMemory, DeliverySelf},
+    fleet::DeliveryPurpose,
+};
+use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::{
     auth::{AgentAuthority, AuthService},
-    authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
+    authority::{AuthorityError, AuthorityFuture, WorkspaceAction, WorkspaceScope},
     connectors::Directory,
     context_observations::{Claim, Observation},
     instructions::{self, LAYER_BYTES},
@@ -20,6 +23,18 @@ use super::{
     lifecycle::Result,
     store::{self, Delivery, Key, Policy},
 };
+
+/// An optional, read-only layer evaluated on the delivery transaction. Providers do no external I/O.
+pub trait DeliveryInstructionsProvider: Send + Sync + 'static {
+    fn instructions<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        scope: WorkspaceScope,
+        delivery_id: Uuid,
+        agent_id: Uuid,
+        purpose: DeliveryPurpose,
+    ) -> AuthorityFuture<'a, Option<String>>;
+}
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct PersonalContextAccess {
@@ -200,6 +215,13 @@ impl ClaimedContext<'_> {
         })
     }
 
+    pub(crate) async fn provided_instructions(
+        &mut self,
+        auth: &AuthService,
+    ) -> Result<Option<String>> {
+        provided_instructions(auth, &mut self.tx, self.key, &self.delivery).await
+    }
+
     pub(crate) async fn instruction_targets(&mut self) -> sqlx::Result<InstructionTargets> {
         let scope = self.key.scope;
         let card = if let Some(card) = self.delivery.card_id {
@@ -334,12 +356,33 @@ impl EntityInstructions {
     }
 }
 
+async fn provided_instructions(
+    auth: &AuthService,
+    db: &mut PgConnection,
+    key: Key,
+    delivery: &Delivery,
+) -> Result<Option<String>> {
+    let Some(provider) = &auth.delivery_instructions else {
+        return Ok(None);
+    };
+    let purpose = match delivery.purpose.as_str() {
+        "work" => DeliveryPurpose::Work,
+        "attention" => DeliveryPurpose::Attention,
+        "automation" => DeliveryPurpose::Automation,
+        _ => return Err(AuthorityError::Invalid("invalid delivery purpose").into()),
+    };
+    Ok(provider
+        .instructions(db, key.scope, key.id, delivery.target_agent_id, purpose)
+        .await?)
+}
+
 /// The delivery's own source and execution target have already been authorized.
 pub(crate) async fn delivery_instructions(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     selectors: InstructionTargets,
     personal_owner: Option<Uuid>,
+    provided: Option<&str>,
 ) -> sqlx::Result<(Option<String>, Vec<Observation>)> {
     let layers = instructions::shared_layers(
         tx,
@@ -362,22 +405,32 @@ pub(crate) async fn delivery_instructions(
         .bind(selectors.machine_id).bind(selectors.agent_id)
         .fetch_one(&mut **tx).await?;
     let layers: Vec<_> = layers.iter().map(Vec::as_slice).collect();
-    let (xml, included) =
-        instructions::render_instructions_xml(&layers, entities.blocks(), Some(LAYER_BYTES));
+    let (xml, included) = instructions::render_instructions_xml(
+        &layers,
+        entities
+            .blocks()
+            .chain(provided.map(|text| ("delivery", text))),
+        Some(LAYER_BYTES),
+    );
     Ok((
         xml,
         included.into_iter().map(Observation::instruction).collect(),
     ))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "assemble the delivery context in one transaction"
+)]
 pub(super) async fn project(
     auth: &AuthService,
     tx: &mut Transaction<'_, Postgres>,
-    scope: WorkspaceScope,
+    key: Key,
     delivery: &Delivery,
     card: Option<(Uuid, Uuid)>,
     observed: &mut Vec<Observation>,
 ) -> Result<Option<DeliveryContext>> {
+    let scope = key.scope;
     let (owner, can_write, name, owner_display_name, machine_name): (
         Uuid,
         bool,
@@ -396,11 +449,13 @@ pub(super) async fn project(
     .fetch_one(&mut **tx)
     .await?;
     let access = resolve_personal_context_access(tx, scope, owner, delivery).await?;
+    let provided = provided_instructions(auth, tx, key, delivery).await?;
     let (instructions, mut observations) = delivery_instructions(
         tx,
         scope,
         targets(delivery, card),
         access.personal_instructions.then_some(owner),
+        provided.as_deref(),
     )
     .await?;
     let mut memory = DeliveryMemory::default();

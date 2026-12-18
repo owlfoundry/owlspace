@@ -609,7 +609,10 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
     let gateway = Gateway::start().await;
     let worker = agent(&f, DeliveryPurpose::Work).await;
     let (machine, epoch) = open_carrier(&f, worker.agent_id, &gateway, true).await;
-    let built = core(url, std::convert::identity).await;
+    let built = core(url, |builder| {
+        builder.with_delivery_instructions_provider(FixtureDeliveryInstructions)
+    })
+    .await;
     let jobs = built.jobs.unwrap();
     let board = f.board("Private Work Board").await;
     let parent = f.create(human(f.owner), board, "Parent Card").await;
@@ -752,6 +755,15 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
     assert_eq!(run_window().await.unwrap(), 300);
     let _ = uid(&claim["run_fence"]);
     let input = &claim["input"];
+    assert_delivery_instruction_reads(
+        &built.router,
+        &pat,
+        &worker.credential,
+        f.scope.workspace_id,
+        id,
+        input,
+    )
+    .await;
     for (key, value) in [
         ("card_id", json!(card.id)),
         ("board_id", json!(board)),
@@ -1756,4 +1768,75 @@ async fn channel_input_defers_large_messages_and_keeps_the_trigger_once() {
     let tail = api.input(&claim, Some(first.seq), S::OK).await;
     assert_eq!(tail["messages"][0]["id"], json!(next.id));
     assert!(tail.get("omitted_after_seq").is_none());
+}
+
+struct FixtureDeliveryInstructions;
+
+impl owlspace_server::DeliveryInstructionsProvider for FixtureDeliveryInstructions {
+    fn instructions<'a>(
+        &'a self,
+        db: &'a mut sqlx::PgConnection,
+        scope: owlspace_server::authority::WorkspaceScope,
+        id: Uuid,
+        agent: Uuid,
+        purpose: DeliveryPurpose,
+    ) -> owlspace_server::authority::AuthorityFuture<'a, Option<String>> {
+        Box::pin(async move {
+            assert_eq!(purpose, DeliveryPurpose::Work);
+            let target: Uuid = sqlx::query_scalar("SELECT target_agent_id FROM deliveries WHERE (organization_id, workspace_id, id)=($1,$2,$3)")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(db).await?;
+            assert_eq!(target, agent);
+            Ok(Some(format!(
+                "<provider>{id}&{}hidden-tail",
+                "界".repeat(8_000)
+            )))
+        })
+    }
+}
+
+async fn assert_delivery_instruction_reads(
+    app: &Router,
+    pat: &str,
+    token: &str,
+    workspace: Uuid,
+    id: Uuid,
+    input: &Value,
+) {
+    let xml = input["context"]["instructions"].as_str().unwrap();
+    let layer = xml
+        .split_once("<instruction scope=\"delivery\">")
+        .unwrap()
+        .1
+        .split_once("</instruction>")
+        .unwrap()
+        .0;
+    assert!(layer.starts_with(&format!("\n&lt;provider&gt;{id}&amp;")));
+    assert!(!layer.contains("hidden-tail"));
+    let block_bytes = layer.len() + "<instruction scope=\"delivery\"></instruction>\n".len();
+    assert!(
+        (16 * 1024 - 2..=16 * 1024).contains(&block_bytes),
+        "{block_bytes}"
+    );
+    let read = |token, delivery| {
+        crate::connectors::rpc_request(
+            app,
+            token,
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call","params":crate::common::mcp::call_params(
+                    ("call_read_tool", "context.get_instructions"), json!({"workspace_id":workspace,"delivery_id":delivery}))
+            }),
+        )
+    };
+    let (_, output) = read(token, Some(id)).await;
+    assert_eq!(
+        output["result"]["structuredContent"]["instructions"], xml,
+        "{output}"
+    );
+    for principal in [pat, token] {
+        let (_, output) = read(principal, None).await;
+        let proactive = output["result"]["structuredContent"]["instructions"]
+            .as_str()
+            .expect("proactive instructions");
+        assert!(!proactive.contains("&lt;provider&gt;"));
+    }
 }

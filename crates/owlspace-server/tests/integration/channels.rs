@@ -75,25 +75,48 @@ async fn server_fixture(
     limits: FileLimits,
     pwa_base_path: &str,
 ) -> Fixture {
+    server_fixture_with(
+        url,
+        pool,
+        gateway_url,
+        storage,
+        limits,
+        pwa_base_path,
+        std::convert::identity,
+    )
+    .await
+}
+
+async fn server_fixture_with(
+    url: String,
+    pool: PgPool,
+    gateway_url: Option<String>,
+    storage: Option<PayloadStorage>,
+    limits: FileLimits,
+    pwa_base_path: &str,
+    configure: impl FnOnce(ServerBuilder) -> ServerBuilder,
+) -> Fixture {
     let capture = Arc::new(OnceLock::new());
     let slot = capture.clone();
-    let built = ServerBuilder::single_organization(ServerConfig {
-        mode: if gateway_url.is_some() {
-            ServerMode::Core
-        } else {
-            ServerMode::All
-        },
-        gateway_url,
-        internal_shared_secret: Some(secret("test-channel-hints")),
-        database_url: Some(secret(url)),
-        storage,
-        pwa_base_path: pwa_base_path.into(),
-        auth_local_signup_enabled: true,
-        bootstrap_admin_email: Some("owner@example.test".into()),
-        bootstrap_admin_password: Some(secret(PASSWORD)),
-        ..ServerConfig::default()
-    })
-    .with_quota_policy(crate::files::TestLimits(limits))
+    let built = configure(
+        ServerBuilder::single_organization(ServerConfig {
+            mode: if gateway_url.is_some() {
+                ServerMode::Core
+            } else {
+                ServerMode::All
+            },
+            gateway_url,
+            internal_shared_secret: Some(secret("test-channel-hints")),
+            database_url: Some(secret(url)),
+            storage,
+            pwa_base_path: pwa_base_path.into(),
+            auth_local_signup_enabled: true,
+            bootstrap_admin_email: Some("owner@example.test".into()),
+            bootstrap_admin_password: Some(secret(PASSWORD)),
+            ..ServerConfig::default()
+        })
+        .with_quota_policy(crate::files::TestLimits(limits)),
+    )
     .with_extension_routes(move |extension| {
         let auth = extension.auth;
         assert!(slot.set(auth).is_ok());

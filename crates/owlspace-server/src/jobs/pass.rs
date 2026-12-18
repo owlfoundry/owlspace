@@ -20,6 +20,13 @@ const SLICE: Duration = Duration::from_secs(12);
 const LEASE_SECONDS: u32 = 30;
 // Leave room for productive repeats even when each kind needs an initial visit.
 const MAX_BATCHES: usize = KINDS.len() + 12;
+const VIEWER_POSTING_MASK: i32 = {
+    let mut index = 0;
+    while !matches!(KINDS[index], Kind::ViewerPostingRateLimit) {
+        index += 1;
+    }
+    1 << index
+};
 const AUTOMATION_MASK: i32 = {
     let mut index = 0;
     while !matches!(KINDS[index], Kind::Automation) {
@@ -123,6 +130,7 @@ const KINDS: &[Kind] = &[
     Kind::Delivery,
     Kind::Audit,
     Kind::DeletedWorkspace,
+    Kind::ViewerPostingRateLimit,
 ];
 
 #[derive(Clone, Copy)]
@@ -141,6 +149,7 @@ enum Kind {
     Delivery,
     Audit,
     DeletedWorkspace,
+    ViewerPostingRateLimit,
 }
 
 impl Kind {
@@ -161,6 +170,7 @@ impl Kind {
             Self::Delivery => "Delivery",
             Self::Audit => "AuditEvent",
             Self::DeletedWorkspace => "DeletedWorkspace",
+            Self::ViewerPostingRateLimit => "ViewerPostingRateLimit",
         }
     }
 }
@@ -232,9 +242,16 @@ struct Pass {
 }
 
 impl Pass {
-    async fn claim(pool: &PgPool, start_window: Option<Duration>) -> sqlx::Result<Option<Self>> {
+    async fn claim(
+        pool: &PgPool,
+        start_window: Option<Duration>,
+        viewer_posting_limits: bool,
+    ) -> sqlx::Result<Option<Self>> {
         let seconds = start_window.map_or(0.0, |window| window.as_secs_f64());
-        let mask = (1 << KINDS.len()) - 1;
+        let mut mask: i32 = (1 << KINDS.len()) - 1;
+        if !viewer_posting_limits {
+            mask &= !VIEWER_POSTING_MASK;
+        }
         // The first trigger sets the cadence. Ticks may roll an open pass across
         // a boundary after its old lease ends, but cannot open an idle pass.
         sqlx::query_as(
@@ -251,7 +268,7 @@ impl Pass {
                 THEN date_bin(stride*interval '1 second',statement_timestamp(),TIMESTAMPTZ 'epoch')+stride*interval '1 second'
                 ELSE next_start_at END,
             window_seconds=CASE WHEN new_window THEN stride ELSE window_seconds END,
-            remaining_kinds=CASE WHEN new_window THEN $2 ELSE remaining_kinds END,
+            remaining_kinds=CASE WHEN new_window THEN $2 ELSE remaining_kinds & $2 END,
             next_kind=CASE WHEN new_window THEN 0 ELSE next_kind END,
             next_extension=CASE WHEN new_window THEN 0 ELSE next_extension END,
             replay_organization_id=CASE WHEN NOT new_window THEN replay_organization_id END,
@@ -358,7 +375,13 @@ async fn slice(
     deadline: Instant,
 ) -> Result<DueJobOutcome, JobError> {
     let pool = &jobs.pool;
-    let Some(mut pass) = Pass::claim(pool, start_window).await? else {
+    let Some(mut pass) = Pass::claim(
+        pool,
+        start_window,
+        jobs.dispatch().auth.viewer_posting_rate_limit.is_some(),
+    )
+    .await?
+    else {
         return Ok(DueJobOutcome {
             next_wake_at: next_wake(pool).await?,
             ..DueJobOutcome::default()
@@ -538,6 +561,17 @@ async fn run_batch(
             prune_rows(pool, cutoff, limit, table, condition, order).await?
         }
         Kind::DeletedWorkspace => super::workspace_cleanup::purge(pool, cutoff, limit).await?,
+        Kind::ViewerPostingRateLimit => {
+            prune_rows(
+                pool,
+                cutoff,
+                limit,
+                "viewer_posting_rate_limits",
+                "e.hour_start <= $2 - interval '1 hour'",
+                "e.hour_start",
+            )
+            .await?
+        }
         Kind::CloudBinding => maintenance::prune_cloud_bindings(pool, cutoff, limit).await?,
         Kind::Delivery => maintenance::prune_deliveries(pool, cutoff, limit.min(100)).await?,
         Kind::Audit => {
@@ -635,6 +669,7 @@ async fn prune_rows(
         age = match table {
             "cloud_webhook_receipts" | "webhook_receipts" => "e.received_at + interval '7 days'",
             "notifications" => "e.archived_at + interval '30 days'",
+            "viewer_posting_rate_limits" => "e.hour_start + interval '1 hour'",
             "notification_deliveries" => "e.finished_at + interval '30 days'",
             "password_reset_tokens" => "least(e.expires_at, e.consumed_at)",
             "oauth_grants" | "personal_access_tokens" => "LEAST(e.revoked_at,e.expires_at) + interval '30 days'",

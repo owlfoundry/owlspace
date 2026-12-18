@@ -180,7 +180,7 @@ pub(super) async fn card(
         labels,
         open_gate,
         prerequisites,
-        context: context::project(auth, tx, s, d, Some((c.board_id, c.column_id)), observed)
+        context: context::project(auth, tx, key, d, Some((c.board_id, c.column_id)), observed)
             .await?,
         triggering_comment,
         source: SourceInput {
@@ -317,7 +317,7 @@ pub(super) async fn channel(
         messages,
         omitted_after_seq,
         context: if page.first {
-            context::project(auth, tx, s, d, None, observed).await?
+            context::project(auth, tx, key, d, None, observed).await?
         } else {
             None
         },
@@ -524,7 +524,7 @@ pub(super) async fn automation(
         .as_ref()
         .and_then(|(anchor, column_id)| Some((anchor.board_id, (*column_id)?)));
     let anchor = anchor.map(|(summary, _)| summary);
-    let context = context::project(auth, tx, s, d, card, observed).await?;
+    let context = context::project(auth, tx, key, d, card, observed).await?;
     let output = if let Some(id) = d.schedule_run_id {
         let (schedule_id, scheduled_for, config_revision, prompt) = sqlx::query_as(
             "SELECT schedule_id,scheduled_for,schedule_revision,prompt FROM schedule_runs
