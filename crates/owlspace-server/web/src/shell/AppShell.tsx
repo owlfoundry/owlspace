@@ -1,5 +1,5 @@
 import { WorkspaceProjection } from "./WorkspaceProjection";
-import { NavigationGuard, useShellGuard } from "./NavigationGuard";
+import { WorkNavigationGuard, useShellGuard } from "./NavigationGuard";
 import { WorkBarSlots } from "./WorkBar";
 import { workspaceCapabilities } from "../api/capabilities";
 import { useLocale, type Translate } from "../i18n/provider";
@@ -420,70 +420,68 @@ export function AppShell({
       <div className="shell-page">
         <WorkBarSlots.Provider value={{ title: barTitle, actions: barActions }}>
           <WorkspaceProjection value={{ people, channels }}>
-            {children}
+            <WorkNavigationGuard section={section} guard={guard}>
+              {children}
+            </WorkNavigationGuard>
           </WorkspaceProjection>
         </WorkBarSlots.Provider>
       </div>
     </main>
   );
   return (
-    <NavigationGuard guard={guard}>
-      <div
-        className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : ""}`}
+    <div
+      className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : ""}`}
+    >
+      <SkipLink />
+      <aside
+        id="work-sidebar"
+        className="sidebar ui-sidebar"
+        inert={guard.locked}
       >
-        <SkipLink />
-        <aside
-          id="work-sidebar"
-          className="sidebar ui-sidebar"
-          inert={guard.locked}
-        >
-          {menu()}
-        </aside>
-        <div className="shell-main">
-          <TopBar
-            section={section}
-            workspace={workspace.name}
-            title={title}
-            organization={
-              tenancy === "multi_organization" ? org.name : undefined
-            }
-            onMenu={() => setDrawer(true)}
-            expandToggle={expandToggle}
-            onExpand={() => toggleSidebar(false)}
-            onSearch={search}
-            {...(work
-              ? { titleSlot: setBarTitle, actionsSlot: setBarActions }
-              : {})}
-          />
-          {notices}
-          {content}
-        </div>
-        <Dialog
-          open={drawer && !guard.locked && !guard.confirming}
-          close={() => setDrawer(false)}
-          title={t("nav.title")}
-          kind="navigation"
-        >
-          <div className="mobile-sidebar">{menu(true)}</div>
-        </Dialog>
-        <CommandPalette
-          open={palette && !guard.locked && !guard.confirming}
-          close={() => setPalette(false)}
-          commands={commands}
+        {menu()}
+      </aside>
+      <div className="shell-main">
+        <TopBar
+          section={section}
+          workspace={workspace.name}
+          title={title}
+          organization={tenancy === "multi_organization" ? org.name : undefined}
+          onMenu={() => setDrawer(true)}
+          expandToggle={expandToggle}
+          onExpand={() => toggleSidebar(false)}
+          onSearch={search}
+          {...(work
+            ? { titleSlot: setBarTitle, actionsSlot: setBarActions }
+            : {})}
         />
-        {tenancy === "multi_organization" && (
-          <CreateOrganization
-            open={createOrg}
-            close={() => setCreateOrg(false)}
-          />
-        )}
-        <CreateWorkspace
-          open={create}
-          close={() => setCreate(false)}
-          org={org}
-          tenancy={tenancy}
-        />
+        {notices}
+        {content}
       </div>
-    </NavigationGuard>
+      <Dialog
+        open={drawer && !guard.locked && !guard.confirming}
+        close={() => setDrawer(false)}
+        title={t("nav.title")}
+        kind="navigation"
+      >
+        <div className="mobile-sidebar">{menu(true)}</div>
+      </Dialog>
+      <CommandPalette
+        open={palette && !guard.locked && !guard.confirming}
+        close={() => setPalette(false)}
+        commands={commands}
+      />
+      {tenancy === "multi_organization" && (
+        <CreateOrganization
+          open={createOrg}
+          close={() => setCreateOrg(false)}
+        />
+      )}
+      <CreateWorkspace
+        open={create}
+        close={() => setCreate(false)}
+        org={org}
+        tenancy={tenancy}
+      />
+    </div>
   );
 }

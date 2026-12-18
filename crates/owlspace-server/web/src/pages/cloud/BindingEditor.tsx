@@ -1,5 +1,7 @@
 import { useLocale } from "../../i18n/provider";
 import { useId, useState, type ReactNode } from "react";
+import { replaceEqualDeep } from "@tanstack/react-query";
+import { useNavigationDraft } from "../../components/ui/navigation-lock";
 import { a13nEnvironment, bindingRequest, cloudWork } from "../../api/cloud";
 import { api, type Schema } from "../../api/session";
 import {
@@ -796,6 +798,27 @@ function blankBinding(kind: Binding["provider_kind"]): Binding {
   }
 }
 
+export function useBindingDraft(
+  initialBinding: Binding,
+  initialApprove: boolean,
+  editable: boolean,
+) {
+  const [binding, set] = useState(initialBinding);
+  const [approve, setApprove] = useState(initialApprove);
+  const [saved, setSaved] = useState(() => ({ binding, approve }));
+  useNavigationDraft(
+    editable && replaceEqualDeep(saved, { binding, approve }) !== saved,
+    "machine",
+  );
+  return {
+    binding,
+    set,
+    approve,
+    setApprove,
+    markSaved: () => setSaved({ binding, approve }),
+  };
+}
+
 export function BindingEditor({
   path,
   catalog,
@@ -816,7 +839,7 @@ export function BindingEditor({
   pendingChange: (_pending: boolean) => void;
 }) {
   const { t } = useLocale();
-  const [binding, set] = useState<Binding>(
+  const { binding, set, approve, setApprove, markSaved } = useBindingDraft(
     current?.binding?.provider_kind === catalog.provider_kind
       ? current.binding
       : {
@@ -827,19 +850,20 @@ export function BindingEditor({
               ? initialCandidate
               : "",
         },
+    current?.auto_approve ?? true,
+    editable,
   );
-  const [approve, setApprove] = useState(current?.auto_approve ?? true);
   const save = async () => {
     const body = bindingRequest(binding, catalog, approve);
     if (!body) throw new Error(t("cloud.bindingInvalid"));
-    done(
-      authorizedData(
-        await api.PUT(`${cloudWork}/binding/{agent_id}`, {
-          params: { path },
-          body,
-        }),
-      ),
+    const result = authorizedData(
+      await api.PUT(`${cloudWork}/binding/{agent_id}`, {
+        params: { path },
+        body,
+      }),
     );
+    markSaved();
+    done(result);
   };
   return (
     <OperationForm

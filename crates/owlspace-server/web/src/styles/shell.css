@@ -401,10 +401,13 @@ body:has(.shell--work, .shell--settings) {
   overflow: auto;
   overscroll-behavior: contain;
 }
-.shell--work .shell-page > :has(> .canvas-page) {
+.shell--work .shell-page > :has(> .discussion-surface[data-selected-thread]) {
   overflow: hidden;
 }
 @media (width >= 960px) {
+  .shell--work .shell-page > :has(> .canvas-page) {
+    overflow: hidden;
+  }
   .shell--collapsed :is(.sidebar-toggle--expand, .topbar-search) {
     display: inline-flex;
   }

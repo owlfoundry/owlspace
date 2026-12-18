@@ -15,7 +15,7 @@ import {
   type DraftWarning,
 } from "../components/ui/navigation-lock";
 import { useLocale } from "../i18n/provider";
-import { blockAgentContextNavigation } from "../routes";
+import { blockAgentContextNavigation, type Section } from "../routes";
 
 export function useShellGuard(externalLock: boolean, pageDirty = false) {
   const [locks, setLocks] = useState(0);
@@ -95,6 +95,23 @@ export function useShellGuard(externalLock: boolean, pageDirty = false) {
 type Guard = ReturnType<typeof useShellGuard>;
 const GuardContext = createContext<Pick<Guard, "run" | "locked"> | null>(null);
 export const useLocalNavigation = () => useContext(GuardContext);
+
+// A pending discussion submit navigates to its result before the dialog releases its lock.
+export function WorkNavigationGuard({
+  section,
+  guard,
+  children,
+}: {
+  section: Section;
+  guard: Guard;
+  children: ReactNode;
+}) {
+  return section === "agents" || section === "for-agents" ? (
+    <NavigationGuard guard={guard}>{children}</NavigationGuard>
+  ) : (
+    children
+  );
+}
 
 export function NavigationGuard({
   guard,
