@@ -323,7 +323,7 @@ function ConnectorDirectory({
         {...(!busy && { again: () => void items.refetch() })}
       />
       {rows.length ? (
-        <ul className="collab-list">
+        <ul className="collab-list collection-list">
           {rows.map((item) => (
             <ConnectorRow
               key={item.id}

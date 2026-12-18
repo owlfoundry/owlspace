@@ -63,15 +63,20 @@ export function SettingsCard({
   detail,
   children,
   actions,
+  kind = "form",
 }: {
   title: string;
   detail?: ReactNode;
   children: ReactNode;
   actions?: ReactNode;
+  kind?: "form" | "collection";
 }) {
   const id = useId();
   return (
-    <section className="settings-card" aria-labelledby={id}>
+    <section
+      className={`settings-card settings-card--${kind}`}
+      aria-labelledby={id}
+    >
       <header className="settings-card-head">
         <div>
           <h2 id={id}>{title}</h2>
@@ -79,7 +84,11 @@ export function SettingsCard({
         </div>
         {actions}
       </header>
-      <div className="settings-card-content settings-group">{children}</div>
+      <div
+        className={`settings-card-content${kind === "form" ? " settings-group" : ""}`}
+      >
+        {children}
+      </div>
     </section>
   );
 }

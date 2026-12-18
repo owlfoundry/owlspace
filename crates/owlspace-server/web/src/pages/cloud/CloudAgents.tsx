@@ -1,6 +1,10 @@
+import {
+  useNavigationDraft,
+  useNavigationLock,
+} from "../../components/ui/navigation-lock";
 import { useLocale } from "../../i18n/provider";
 import { useLayoutEffect, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueries } from "@tanstack/react-query";
 import { cloudWork, machineCredential } from "../../api/cloud";
 import { readable } from "../../api/workspace";
 import {
@@ -91,7 +95,7 @@ export function CloudAgentSetup({
     _content: ReactNode,
     _state: { close: () => void; locked: boolean },
   ) => ReactNode;
-  nextSteps?: ReactNode;
+  nextSteps?: (_agentId: string) => ReactNode;
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
 }) {
   const { t } = useLocale();
@@ -122,8 +126,11 @@ export function CloudAgentSetup({
     refetchOnWindowFocus: "always",
   });
   const bindingData = canReadBinding ? readable(binding) : undefined;
-  const catalog = useQuery({ ...catalogOptions(path), enabled: catalogAccess });
-  const catalogData = catalogAccess ? readable(catalog)?.catalog : undefined;
+  const catalogQueries: ReturnType<typeof catalogOptions>[] = catalogAccess
+    ? [catalogOptions(path)]
+    : [];
+  const [catalog] = useQueries({ queries: catalogQueries });
+  const catalogData = catalog ? readable(catalog)?.catalog : undefined;
   const candidates = catalogData?.agents ?? [];
   const update = useCatalogRefresh(path);
   const active = !!issued || !!agent?.credential_active;
@@ -139,6 +146,12 @@ export function CloudAgentSetup({
     "cloud.bind",
   ] as const;
   const transitioning = pending || update.pending;
+  useNavigationLock(transitioning);
+  useNavigationDraft(
+    !!issued && !effective?.verified_at,
+    "machine",
+    "cloud.closeSetupWarning",
+  );
   function exit() {
     if (issued && !effective?.verified_at) setLeave(true);
     else close();
@@ -152,13 +165,13 @@ export function CloudAgentSetup({
       .toLocaleLowerCase()
       .includes(search.trim().toLocaleLowerCase()),
   );
-  const catalogResponse = catalogAccess ? readable(catalog) : undefined;
+  const catalogResponse = catalog ? readable(catalog) : undefined;
   const content = (
     <>
       {!agent && effective?.verified_at ? (
         <div className="row spread operation-wrap">
           <Pill tone="success">{t("cloud.verified")}</Pill>
-          {nextSteps}
+          {nextSteps?.(effective.agent_id)}
           <FormActions>
             <Button onClick={exit}>{t("common.done")}</Button>
           </FormActions>
@@ -204,7 +217,7 @@ export function CloudAgentSetup({
                       {t("cloud.refreshCatalog")}
                     </Button>
                   </header>
-                  <ErrorState error={update.error ?? catalog.error} />
+                  <ErrorState error={update.error ?? catalog?.error} />
                   <Input
                     controlSize="full"
                     aria-label={t("runtime.searchCatalog")}
@@ -289,7 +302,7 @@ export function CloudAgentSetup({
           )}
           {step === 2 && (
             <div className="stack">
-              <ErrorState error={update.error ?? catalog.error} />
+              <ErrorState error={update.error ?? catalog?.error} />
               <div className="row cloud-row">
                 <Button
                   disabled={update.pending || !mayWrite}
@@ -314,7 +327,7 @@ export function CloudAgentSetup({
               <ErrorState
                 error={
                   (canReadBinding ? binding.error : undefined) ??
-                  (catalogAccess ? catalog.error : undefined)
+                  (catalogAccess ? catalog?.error : undefined)
                 }
               />
               {canReadBinding && binding.isFetching && !bindingData && (
@@ -353,7 +366,7 @@ export function CloudAgentSetup({
               {active &&
                 catalogAccess &&
                 !catalogData &&
-                !catalog.isPending &&
+                !catalog?.isPending &&
                 mayWrite && (
                   <Button onClick={() => setStep(2)}>
                     {t("cloud.refreshCatalog")}

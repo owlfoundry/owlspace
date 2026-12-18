@@ -73,7 +73,7 @@ export function SpaceFilesTab({
       <ErrorState error={query.error} />
       {files &&
         (files.length ? (
-          <ul className="collab-list space-file-list">
+          <ul className="collab-list space-file-list collection-list">
             {files.map((entry) => (
               <SpaceItem
                 key={entry.path_id}

@@ -103,6 +103,7 @@ export function Dialog({
   title,
   children,
   dismissible = true,
+  dismissOnBackdrop = false,
   kind,
 }: {
   open: boolean;
@@ -110,6 +111,7 @@ export function Dialog({
   title: string;
   children: ReactNode;
   dismissible?: boolean;
+  dismissOnBackdrop?: boolean;
   kind?:
     | "command-palette"
     | "navigation"
@@ -119,6 +121,7 @@ export function Dialog({
     | "agent-setup"
     | "compact"
     | "inspector"
+    | "agent-inspector"
     | "card-properties"
     | "file-details";
 }) {
@@ -148,6 +151,22 @@ export function Dialog({
       tabIndex={-1}
       data-dialog-kind={kind}
       aria-labelledby={id}
+      onClick={(event) => {
+        if (
+          !dismissOnBackdrop ||
+          !dismissible ||
+          event.target !== event.currentTarget
+        )
+          return;
+        const rect = event.currentTarget.getBoundingClientRect();
+        if (
+          event.clientX < rect.left ||
+          event.clientX > rect.right ||
+          event.clientY < rect.top ||
+          event.clientY > rect.bottom
+        )
+          close();
+      }}
       onCancel={(event) => {
         event.preventDefault();
         if (dismissible) close();

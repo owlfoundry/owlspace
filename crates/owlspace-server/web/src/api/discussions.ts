@@ -12,6 +12,7 @@ const intentApi = `${channelApi}/messages/upload-intents` as const;
 export const channelsOptions = (scope: Scope) =>
   queryOptions({
     queryKey: workspaceKey(scope, "channels"),
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(await api.GET(channelsApi, { params: { path: scope }, signal })),
   });

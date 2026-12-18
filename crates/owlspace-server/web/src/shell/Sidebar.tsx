@@ -1,3 +1,4 @@
+import { runtimeReader } from "./settings";
 import { codeLabel } from "../i18n/labels";
 import { sectionLabels } from "./TopBar";
 import { useLocale } from "../i18n/provider";
@@ -252,6 +253,8 @@ export function Sidebar({
           <span>{t("nav.allCards")}</span>
         </NavLink>
         {resource("files", t("nav.files"))}
+        {runtimeReader({ org, workspace }) &&
+          resource("agents", t("settings.agents"))}
         <div className="nav-scroll-groups">
           <NavigationGroup
             active={(section === "boards" && !allCards) || section === "cards"}

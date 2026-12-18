@@ -8,6 +8,9 @@ import { createServer } from "vite";
 import {
   safeReturn,
   resolveSettings,
+  resolveWorkspace,
+  agentsRedirect,
+  agentsQuery,
   workspaceReturn,
   settingsQuery,
   settingsEntry,
@@ -57,7 +60,6 @@ test("canonical P/W/O routes and legacy aliases resolve in both tenancy modes", 
         [
           "general",
           "members",
-          "agents",
           "dispatch-groups",
           "agent-context",
           "automation",
@@ -105,14 +107,6 @@ test("canonical P/W/O routes and legacy aliases resolve in both tenancy modes", 
         `${w}/agents?tab=groups&machine=${mid}&add=1`,
         `${w}/dispatch-groups?machine=${mid}`,
       ],
-      [
-        `${w}/agents?connection=${mid}&add=1`,
-        `${w}/agents?machine=${mid}&add=1`,
-      ],
-      [
-        `${w}/agents?machine=${mid}&add=1&scope=workspace`,
-        `${w}/agents?machine=${mid}&add=1`,
-      ],
       [`${w}/connectors?scope=personal`, `${p}/connectors`],
       [`${w}/connectors?scope=organization`, `${o}/connectors`],
       [`${w}/connectors?scope=other`, `${w}/connectors`],
@@ -134,7 +128,7 @@ test("known but denied pages redirect before mounting; lost tenancy never forwar
     const { w, p, o } = paths(mode);
     for (const [role, wsRole, firstW, firstO] of [
       ["admin", "admin", "general", "general"],
-      ["member", "member", "agents", "machines"],
+      ["member", "member", "agent-context", "machines"],
       ["member", "viewer", "connectors", "machines"],
       ["viewer", "viewer", "connectors", "connectors"],
     ]) {
@@ -178,6 +172,77 @@ test("known but denied pages redirect before mounting; lost tenancy never forwar
     ),
     null,
   );
+});
+
+test("Workspace Agents canonicalizes legacy paths before mounting and preserves only local resource parameters", () => {
+  for (const mode of modes) {
+    const { work, w } = paths(mode);
+    const redirect = (url, orgs) => {
+      const location = new URL(url, "http://localhost");
+      const scope = resolveWorkspace(location.pathname, mode, orgs);
+      return scope && agentsRedirect(location, mode, scope);
+    };
+    const owner = fixture("owner", "admin");
+    const member = fixture("member", "member");
+    const viewer = fixture("viewer", "viewer");
+    assert.equal(
+      redirect(`${w}/agents?connection=${mid}&add=1#local`, owner),
+      `${work}/agents?machine=${mid}&add=1#local`,
+    );
+    assert.equal(
+      redirect(
+        `${w}/agents?machine=${mid}&connection=${other}&scope=workspace#source`,
+        member,
+      ),
+      `${work}/agents?machine=${mid}#source`,
+    );
+    assert.equal(
+      redirect(
+        `${work}/agents?machine=invalid&connection=${mid}&add=invalid#source`,
+        owner,
+      ),
+      `${work}/agents#source`,
+    );
+    assert.equal(redirect(`${work}/agents?machine=${mid}`, owner), null);
+    assert.equal(
+      redirect(`${w}/agents?tab=groups&machine=${mid}`, owner),
+      null,
+    );
+    assertReplace(
+      `${w}/agents?tab=groups&machine=${mid}`,
+      `${w}/agent-context`,
+      mode,
+      member,
+    );
+    assert.equal(
+      redirect(`${w}/agents?machine=${mid}`, viewer),
+      `${work}/boards`,
+    );
+    assert.equal(redirect(`${work}/agents?add=1`, viewer), `${work}/boards`);
+    assert.equal(redirect(`${work}/agents`, fixture("admin", "viewer")), null);
+    assert.equal(redirect(`${work}/agents?machine=${mid}`, []), null);
+    assert.equal(agentsQuery(`?machine=${mid}&add=1`, { switching: true }), "");
+    const [org] = owner;
+    assert.equal(
+      workspaceReturn(
+        `${work}/agents?machine=${mid}&add=1#source`,
+        mode,
+        org,
+        org.workspaces[0],
+      ),
+      `${work}/agents?machine=${mid}#source`,
+    );
+    const [viewerOrg] = viewer;
+    assert.equal(
+      workspaceReturn(
+        `${work}/agents?machine=${mid}#source`,
+        mode,
+        viewerOrg,
+        viewerOrg.workspaces[0],
+      ),
+      null,
+    );
+  }
 });
 
 test("login return is exact and Back restores only work in the active Workspace", () => {
@@ -228,7 +293,6 @@ test("login return is exact and Back restores only work in the active Workspace"
     "/account?q=\u0000",
   ])
     assert.equal(safeReturn(bad), null);
-  assert.equal(settingsQuery(`?machine=${mid}&add=1`, "agents", true), "");
   assert.equal(
     settingsQuery(`?tab=skills&machine=${mid}`, "agent-context", true),
     "?tab=skills",
@@ -290,6 +354,9 @@ test("rendered rail under /app has only the current scope's authorized pages and
   const { SettingsShell } = await vite.ssrLoadModule(
     "/src/shell/SettingsShell.tsx",
   );
+  const { WorkspaceHeading } = await vite.ssrLoadModule(
+    "/src/pages/Workspace.tsx",
+  );
   const renderShell = (url, tenancy, organizations, state) => {
     const router = createMemoryRouter(
       [
@@ -306,9 +373,11 @@ test("rendered rail under /app has only the current scope's authorized pages and
             },
             capabilities: { surfaces: [] },
             recent: null,
-            locked: false,
-            dirty: false,
-            children: () => createElement("h1", null, "Page title"),
+            children: () =>
+              createElement(WorkspaceHeading, {
+                title: "Detail title",
+                detail: "Page subtitle",
+              }),
           }),
         },
       ],
@@ -366,7 +435,13 @@ test("rendered rail under /app has only the current scope's authorized pages and
       assert.ok(hrefs(rail).includes(`/app${work}/boards?view=review#card`));
       assert.match(html, /href="#workspace-content"[^>]*>Skip to content/);
       assert.match(main, /id="workspace-content" tabindex="-1"/);
-      assert.match(main, /<h1>Page title<\/h1>/);
+      const header = html.match(
+        /<header[^>]*class="topbar ui-topbar"[^>]*>[\s\S]*?<\/header>/,
+      )[0];
+      assert.equal((html.match(/<h1[ >]/g) ?? []).length, 1);
+      assert.match(header, /<h1[^>]*>.+<\/h1>/);
+      assert.doesNotMatch(main, /Detail title/);
+      assert.match(main, /<p class="lead">Page subtitle<\/p>/);
       assert.doesNotMatch(main, /Demo Studio|settings-back|settings-identity/);
       assert.equal(
         (rail.match(/aria-haspopup="listbox"/g) ?? []).length,
@@ -503,7 +578,7 @@ test("an explicit active Workspace entry beats the fallback even when recent sto
 
 test("a scheduling draft guards its machine filter without trapping unrelated query changes", () => {
   const currentLocation = {
-    pathname: "/settings/agents",
+    pathname: `/${wid}/agents`,
     search: `?machine=${wid}`,
   };
   const attempt = (search, pathname = currentLocation.pathname) => ({

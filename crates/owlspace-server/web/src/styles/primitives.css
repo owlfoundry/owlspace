@@ -871,10 +871,12 @@ dialog::backdrop {
 .settings-card {
   min-inline-size: 0;
 }
+.settings-card--form {
+  max-inline-size: 680px;
+}
 .settings-group {
-  border: 1px solid var(--owl-border);
-  border-radius: var(--radius-md);
-  background: var(--owl-surface);
+  border-radius: 8px;
+  background: var(--owl-surface-subtle);
   min-inline-size: 0;
 }
 .settings-card-head {

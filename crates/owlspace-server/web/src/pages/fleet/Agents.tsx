@@ -38,7 +38,6 @@ import {
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import {
-  AgentIdentity,
   AgentRuntime,
   ObservedHarnesses,
   runtimeName,
@@ -265,7 +264,9 @@ function useAgentConnectionStatus(
     refetchOnWindowFocus: false,
   });
   const agent = reveal
-    ? binding.data?.agents.find((row) => row.agent_id === reveal.path.agent)
+    ? readable(binding)?.agents.find(
+        (row) => row.agent_id === reveal.path.agent,
+      )
     : undefined;
   const state = deriveAgentOnboardingState({
     codeIssued: Boolean(reveal),
@@ -459,6 +460,11 @@ function ConnectCodeDialog({
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [warn, setWarn] = useState(false);
   const connection = useAgentConnectionStatus(reveal, refresh);
+  useNavigationDraft(
+    connection.state.shouldWarnOnClose,
+    "machine",
+    "runtime.tokenCloseWarning",
+  );
 
   useEffect(() => {
     if (!connection.state.shouldWarnOnClose && warn) setWarn(false);
@@ -573,7 +579,7 @@ export function RegisterAgent({
     _content: ReactNode,
     _state: { close: () => void; locked: boolean },
   ) => ReactNode;
-  nextSteps?: ReactNode;
+  nextSteps?: (_agentId: string) => ReactNode;
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
 }) {
   const { t } = useLocale();
@@ -583,6 +589,11 @@ export function RegisterAgent({
   const [issuing, setIssuing] = useState(false);
   const [warn, setWarn] = useState(false);
   const connection = useAgentConnectionStatus(reveal, refresh);
+  useNavigationDraft(
+    connection.state.shouldWarnOnClose,
+    "machine",
+    "runtime.tokenCloseWarning",
+  );
 
   useEffect(() => {
     if (!connection.state.shouldWarnOnClose && warn) setWarn(false);
@@ -610,7 +621,7 @@ export function RegisterAgent({
         confirmClose={close}
         close={exit}
       />
-      {!connection.state.shouldWarnOnClose && nextSteps}
+      {connection.state.connected && nextSteps?.(reveal.path.agent)}
     </>
   ) : (
     <>
@@ -701,17 +712,15 @@ export function RegisterAgent({
   );
 }
 
-export function AgentRow({
+export function LocalAgentDetails({
   path,
   agent,
   observedMachine,
-  source,
   edit,
   cleanup,
   reconnect,
   refresh,
 }: {
-  source?: ReactNode;
   cleanup: boolean;
   reconnect: boolean;
   path: AgentPath;
@@ -722,69 +731,43 @@ export function AgentRow({
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
-  const [expanded, setExpanded] = useState(false);
   const [connecting, setConnecting] = useState(false);
   const [confirm, setConfirm] = useState<"revoke" | "remove" | null>(null);
   return (
-    <li className="fleet-agent">
-      <div className="runtime-row">
-        <AgentIdentity agent={agent} secondary={source} />
-        <Pill
-          tone={
-            !agent.credential_active
-              ? "warning"
-              : agent.presence === "online"
-                ? "success"
-                : "neutral"
-          }
-        >
-          {agent.credential_active
-            ? codeLabel(t, agent.presence)
-            : t("runtime.noActiveCredential")}
-        </Pill>
-        <Button
-          aria-expanded={expanded}
-          aria-label={t("fleet.settingsForAgent", { name: agent.name })}
-          onClick={() => setExpanded(!expanded)}
-        >
-          {expanded ? t("agents.hideSettings") : t("agents.settings")}
-        </Button>
-      </div>
-      {expanded && (
-        <div className="stack agent-management">
-          <div className="row spread operation-wrap">
-            <p className="muted">
-              {t("agents.agentId")} <code dir="ltr">{agent.agent_id}</code>
-            </p>
-            {reconnect && !agent.credential_active && (
-              <Button onClick={() => setConnecting(true)}>
-                {t("runtime.connectAgent")}
-              </Button>
-            )}
-            {cleanup && (
-              <div className="row operation-wrap">
-                {agent.credential_active && (
-                  <Button variant="quiet" onClick={() => setConfirm("revoke")}>
-                    {t("agents.revokeAgentCredential")}
-                  </Button>
-                )}
-                <Button variant="quiet" onClick={() => setConfirm("remove")}>
-                  {t("agents.removeAgent")}
+    <>
+      <div className="stack agent-management">
+        <div className="row spread operation-wrap">
+          <p className="muted">
+            {t("agents.agentId")} <code dir="ltr">{agent.agent_id}</code>
+          </p>
+          {reconnect && !agent.credential_active && (
+            <Button onClick={() => setConnecting(true)}>
+              {t("runtime.connectAgent")}
+            </Button>
+          )}
+          {cleanup && (
+            <div className="row operation-wrap">
+              {agent.credential_active && (
+                <Button variant="quiet" onClick={() => setConfirm("revoke")}>
+                  {t("agents.revokeAgentCredential")}
                 </Button>
-              </div>
-            )}
-          </div>
-          <AgentRuntime
-            key={JSON.stringify(agent.desired_runtime_config ?? null)}
-            path={path}
-            agent={agent}
-            observedMachine={observedMachine}
-            edit={edit}
-            refresh={refresh}
-          />
-          <SchedulingInstructions path={path} edit={edit} />
+              )}
+              <Button variant="quiet" onClick={() => setConfirm("remove")}>
+                {t("agents.removeAgent")}
+              </Button>
+            </div>
+          )}
         </div>
-      )}
+        <AgentRuntime
+          key={JSON.stringify(agent.desired_runtime_config ?? null)}
+          path={path}
+          agent={agent}
+          observedMachine={observedMachine}
+          edit={edit}
+          refresh={refresh}
+        />
+        <SchedulingInstructions path={path} edit={edit} />
+      </div>
       {connecting && reconnect && (
         <ConnectCodeDialog
           path={path}
@@ -826,7 +809,7 @@ export function AgentRow({
           }}
         />
       )}
-    </li>
+    </>
   );
 }
 

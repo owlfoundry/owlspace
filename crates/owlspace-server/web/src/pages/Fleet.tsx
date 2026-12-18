@@ -1,6 +1,12 @@
 import { useQueries, useQuery } from "@tanstack/react-query";
-import { useCallback, useRef, useState, type ReactNode } from "react";
-import { Link, useLocation, useSearchParams } from "react-router";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import { Link, useLocation, useNavigate } from "react-router";
 import {
   canReadCloudBinding,
   cloudAgentCapabilities,
@@ -13,7 +19,12 @@ import {
 } from "../api/runtime-authority";
 import { api, queryClient, required, type Schema } from "../api/session";
 import { readable } from "../api/workspace";
-import { workspaceMachineOptions } from "../components/ProjectPicker";
+import { machineAgentsOptions } from "../api/boards";
+import { useWorkspaceProjection } from "../shell/WorkspaceProjection";
+import { useLocalNavigation } from "../shell/NavigationGuard";
+import { useSettingsEntry } from "../shell/SettingsNav";
+import { AgentMessage } from "./fleet/AgentMessage";
+import { agentDmUnavailable } from "./fleet/agent-dm";
 import {
   Button,
   Dialog,
@@ -22,10 +33,14 @@ import {
   Icon,
   Pill,
   Skeleton,
+  Field,
+  Select,
+  Option,
 } from "../components/ui";
 import { codeLabel } from "../i18n/labels";
 import { useLocale } from "../i18n/provider";
 import {
+  agentsQuery,
   organizationSettingsPath,
   settingsPath,
   workspacePath,
@@ -34,8 +49,7 @@ import { CloudAgentSetup, cloudBindingOptions } from "./cloud/CloudAgents";
 import { cloudConnectionsOptions } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import {
-  AgentRow,
-  machineBindingOptions,
+  LocalAgentDetails,
   RegisterAgent,
   SchedulingInstructions,
 } from "./fleet/Agents";
@@ -63,13 +77,19 @@ export function buildPath(
   const path =
     page === "machines"
       ? organizationSettingsPath(tenancy, org, "machines")
-      : settingsPath(tenancy, org, workspace, page);
+      : page === "agents"
+        ? workspacePath(tenancy, org, workspace, "agents")
+        : settingsPath(tenancy, org, workspace, page);
   const params = new URLSearchParams(
     page === "machines"
       ? { workspace: workspace.workspace_id, ...filter }
       : filter,
   );
-  return params.size ? `${path}?${params}` : path;
+  return page === "agents"
+    ? path + agentsQuery(params.toString())
+    : params.size
+      ? `${path}?${params}`
+      : path;
 }
 
 export function refreshRuntime(org: string, workspace?: string) {
@@ -103,11 +123,7 @@ export function useOrganizationFleet(
         }),
       ),
   });
-  const [cloud] = useQueries({
-    queries: organizationCloudQueries(admin, () =>
-      cloudConnectionsOptions(org.organization_id),
-    ),
-  });
+  const cloud = useCloudConnections(org.organization_id, admin);
   return {
     registrations,
     cloud,
@@ -115,13 +131,22 @@ export function useOrganizationFleet(
   };
 }
 
+function useCloudConnections(org: string, admin: boolean) {
+  const [cloud] = useQueries({
+    queries: organizationCloudQueries(admin, () =>
+      cloudConnectionsOptions(org),
+    ),
+  });
+  return cloud;
+}
+
 function useRuntime(props: FleetProps) {
   const { org, workspace } = props;
+  const { people } = useWorkspaceProjection();
   const authority = workspaceCapabilities(org, workspace);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
-  const { cloud } = useOrganizationFleet(props, false);
-  const attached = useQuery(workspaceMachineOptions(scope));
-  const machines = readable(attached) ?? [];
+  const cloud = useCloudConnections(scope.org, authority.organizationAdmin);
+  const machines = people.fleet.map(({ machine }) => machine);
   const clouds = cloud ? (readable(cloud) ?? []) : [];
   const connections: RuntimeConnection[] = machines.flatMap(
     (machine): RuntimeConnection[] => {
@@ -153,7 +178,7 @@ function useRuntime(props: FleetProps) {
     authority,
     scope,
     cloud,
-    attached,
+    people,
     connections,
     refresh: () => refreshRuntime(scope.org, scope.workspace),
   };
@@ -161,116 +186,55 @@ function useRuntime(props: FleetProps) {
 
 type Runtime = ReturnType<typeof useRuntime>;
 
-function CloudAgentRow({
+function CloudAgentDetails({
   props,
   runtime,
   machine,
   agent,
   connection,
+  close,
 }: {
   props: FleetProps;
   runtime: Runtime;
   machine: Machine;
   agent: Agent;
-  connection?: Connection;
+  connection: Connection | undefined;
+  close: () => void;
 }) {
-  const { t } = useLocale();
-  const [open, setOpen] = useState(false);
-  const where = useLocation();
   const { authority, scope } = runtime;
-  const mine = connection
-    ? connection.owner_account_id === props.account
-    : machine.owned_by_me;
+  const mine = machine.owned_by_me;
   const capabilities = cloudAgentCapabilities(props.org, props.workspace, mine);
   const canReadBinding = canReadCloudBinding(!!connection, mine);
-  const binding = useQuery({
-    ...cloudBindingOptions(scope, machine.machine_id, agent.agent_id),
-    enabled: canReadBinding,
-    retry: false,
-  });
-  const bindingData = canReadBinding ? readable(binding) : undefined;
-  const known = canReadBinding && (!!bindingData || !!connection);
-  const unbound = bindingData && !bindingData.verified_at;
-  const status = !agent.credential_active
-    ? t("cloud.revoked")
-    : unbound
-      ? t("runtime.unbound")
-      : codeLabel(t, agent.presence);
+  if (!canReadBinding && !capabilities.canCleanup) return null;
   return (
-    <li className="runtime-row">
-      <AgentIdentity
-        agent={agent}
-        secondary={
-          <Link
-            to={buildPath(props, "agents", { machine: machine.machine_id })}
-            state={where.state}
-          >
-            <bdi>{machine.name}</bdi>
-          </Link>
-        }
-      />
-      <div className="runtime-state">
-        <Pill
-          tone={
-            !agent.credential_active || unbound
-              ? "warning"
-              : agent.presence === "online"
-                ? "success"
-                : "neutral"
-          }
-        >
-          {status}
-        </Pill>
-        {bindingData?.binding?.remote_agent_id && (
-          <small className="muted">
-            <bdi>{bindingData.binding.remote_agent_id}</bdi>
-          </small>
-        )}
-      </div>
-      {known && (
-        <Button size="sm" onClick={() => setOpen(true)}>
-          {t(
-            capabilities.canCleanup
-              ? "cloud.manageBinding"
-              : "cloud.viewBinding",
-          )}
-        </Button>
-      )}
-      {open && known && (
-        <CloudAgentSetup
-          scope={scope}
-          machine={machine.machine_id}
-
-          agent={agent}
-          canReadBinding={canReadBinding}
-          catalogAccess={authority.organizationAdmin}
-          mayWrite={
-            authority.organizationAdmin &&
-            capabilities.canWrite &&
-            agent.owner_can_write
-          }
-          canCleanup={capabilities.canCleanup}
-          canUnbind={capabilities.canUnbind}
-          credentialChanged={(active) => {
-            queryClient.setQueryData<Schema<"WorkspaceMachine">>(
-              machineBindingOptions({ ...scope, machine: machine.machine_id })
-                .queryKey,
-              (current) =>
-                current && {
-                  ...current,
-                  agents: current.agents.map((row) =>
-                    row.agent_id === agent.agent_id
-                      ? { ...row, credential_active: active }
-                      : row,
-                  ),
-                },
-            );
-          }}
-          close={() => setOpen(false)}
-          refresh={() => void runtime.refresh()}
-        />
-      )}
-    </li>
+    <CloudAgentSetup
+      scope={scope}
+      machine={machine.machine_id}
+      agent={agent}
+      canReadBinding={canReadBinding}
+      catalogAccess={authority.organizationAdmin}
+      mayWrite={
+        authority.organizationAdmin &&
+        capabilities.canWrite &&
+        agent.owner_can_write
+      }
+      canCleanup={capabilities.canCleanup}
+      canUnbind={capabilities.canUnbind}
+      credentialChanged={(active) => {
+        queryClient.setQueryData(
+          machineAgentsOptions(scope, machine.machine_id).queryKey,
+          (rows) =>
+            rows?.map((row) =>
+              row.agent_id === agent.agent_id
+                ? { ...row, credential_active: active }
+                : row,
+            ),
+        );
+      }}
+      close={close}
+      refresh={() => void runtime.refresh()}
+      embed={(body) => body}
+    />
   );
 }
 
@@ -300,8 +264,16 @@ function AddAgent({
   );
   const choice = choices.find((item) => item.id === id);
   const { scope, authority } = runtime;
-  const where = useLocation();
-  const next = <AgentNextSteps props={props} machine={choice?.id} />;
+  const entry = useSettingsEntry(props.account);
+  const guard = useLocalNavigation();
+  const next = (agentId: string) => (
+    <AgentNextSteps
+      props={props}
+      runtime={runtime}
+      machine={choice?.id}
+      agentId={agentId}
+    />
+  );
   const change = () => {
     dialogControls.current = null;
     setLocked(false);
@@ -324,7 +296,7 @@ function AddAgent({
           </span>
         )}
         {!state?.locked && (
-          <Button variant="quiet" size="sm" onClick={change}>
+          <Button variant="quiet" size="sm" onClick={() => guard?.run(change)}>
             {t("runtime.changeSource")}
           </Button>
         )}
@@ -423,7 +395,7 @@ function AddAgent({
                       setup: kind,
                       return: "agents",
                     })}
-                    state={where.state}
+                    state={entry}
                   >
                     {t(
                       kind === "cloud"
@@ -444,19 +416,37 @@ function AddAgent({
 
 function AgentNextSteps({
   props,
+  runtime,
   machine,
+  agentId,
 }: {
   props: FleetProps;
+  runtime: Runtime;
   machine: string | undefined;
+  agentId: string;
 }) {
   const { t } = useLocale();
-  const where = useLocation();
+  const entry = useSettingsEntry(props.account);
   const { org, tenancy, workspace } = props;
+  const agent = runtime.people.agents.find(
+    (row) => row.agent_id === agentId && row.machine_id === machine,
+  );
   return (
     <div className="row operation-wrap runtime-next-steps">
+      {agent?.credential_active && (
+        <AgentMessage
+          scope={runtime.scope}
+          account={props.account}
+          agent={agent}
+          destination={workspacePath(tenancy, org, workspace, "dms")}
+          readOnly={!runtime.authority.workspaceWrite}
+          refresh={runtime.refresh}
+          nextStep
+        />
+      )}
       {workspace.effective_role === "admin" && (
         <Link
-          state={where.state}
+          state={entry}
           to={buildPath(props, "dispatch-groups", machine ? { machine } : {})}
         >
           {t("runtime.inspectGroups")}
@@ -489,25 +479,38 @@ export function DispatchGroupsPage(props: FleetProps) {
 export function AgentsPage(props: FleetProps) {
   const { t } = useLocale();
   const runtime = useRuntime(props);
-  const { scope, authority, attached, cloud, connections, refresh } = runtime;
+  const { scope, authority, people, cloud, connections, refresh } = runtime;
   const where = useLocation();
-  const [params, setParams] = useSearchParams();
+  const navigate = useNavigate();
+  const entry = useSettingsEntry(props.account);
+  const guard = useLocalNavigation();
+  const params = new URLSearchParams(where.search);
   const [adding, setAdding] = useState(false);
-  const selected = params.get("machine") ?? "";
+  const [agentId, setAgentId] = useState<string>();
+  const selected = params.get("machine");
   const eligible = authority.organizationMember && authority.workspaceWrite;
   const canManageMachines = authority.organizationMember;
-  const attachedMachines = readable(attached);
-  const machines = attachedMachines ?? [];
   const sourcesReady =
-    attachedMachines !== undefined && (!cloud || readable(cloud) !== undefined);
-  const visible = machines.filter(
-    (machine) => !selected || machine.machine_id === selected,
+    !people.fleetPending &&
+    !people.fleetError &&
+    (!cloud || readable(cloud) !== undefined);
+  const visible = people.fleet.filter(
+    ({ machine }) => !selected || machine.machine_id === selected,
   );
-  const registrations = useQueries({
-    queries: visible.map((machine) =>
-      machineBindingOptions({ ...scope, machine: machine.machine_id }),
-    ),
-  });
+  const roster = visible.flatMap(({ machine, agents }) =>
+    agents.map((agent) => ({ machine, agent })),
+  );
+  const inspector = roster.find(({ agent }) => agent.agent_id === agentId);
+  const busy = people.fleetPending || visible.some(({ pending }) => pending);
+  const error =
+    people.fleetError ??
+    cloud?.error ??
+    visible.find(({ error }) => !!error)?.error;
+  useEffect(() => {
+    if (agentId && !inspector) setAgentId(undefined);
+    if (!eligible) setAdding(false);
+  }, [agentId, inspector, eligible]);
+
   const choices = connections.filter((item) =>
     item.source === "cloud"
       ? authority.organizationWrite &&
@@ -515,45 +518,62 @@ export function AgentsPage(props: FleetProps) {
         item.connection.api_key_configured
       : item.machine.owned_by_me && item.machine.credential_active,
   );
-  const busy =
-    attached.isPending ||
-    cloud?.isPending ||
-    registrations.some((result) => result.isPending);
-  const error =
-    attached.error ??
-    cloud?.error ??
-    registrations.find((result) => result.isError)?.error;
-  const hasAgents = registrations.some(
-    (result) => !!readable(result)?.agents.length,
-  );
   const attach = buildPath(props, "machines", { return: "agents" });
-  const select = (id?: string) =>
-    setParams(id ? { machine: id } : {}, { state: where.state });
+  const destination = workspacePath(
+    props.tenancy,
+    props.org,
+    props.workspace,
+    "dms",
+  );
+  function filters(search: string, replace = false) {
+    void navigate(
+      { pathname: where.pathname, search, hash: where.hash },
+      { replace },
+    );
+  }
+  const select = (machine?: string) =>
+    filters(
+      agentsQuery(machine ? new URLSearchParams({ machine }).toString() : ""),
+    );
   const close = () => {
     setAdding(false);
     if (params.has("add"))
-      setParams(
-        (previous) => {
-          const next = new URLSearchParams(previous);
-          next.delete("add");
-          return next;
-        },
-        { replace: true, state: where.state },
-      );
+      filters(agentsQuery(where.search, { includeAdd: false }), true);
   };
   const add = () => {
     if (sourcesReady) setAdding(true);
   };
+  const inspect = (id?: string) => guard?.run(() => setAgentId(id));
+  const cloudOf = (machine: Machine) => {
+    const item = connections.find(({ id }) => id === machine.machine_id);
+    return item?.source === "cloud" ? item.connection : undefined;
+  };
+  function message(agent: Agent, machine: Machine) {
+    const knownBinding =
+      machine.kind !== "local_daemon" &&
+      canReadCloudBinding(!!cloudOf(machine), machine.owned_by_me)
+        ? queryClient.getQueryData<Schema<"CloudBinding">>(
+            cloudBindingOptions(scope, machine.machine_id, agent.agent_id)
+              .queryKey,
+          )
+        : undefined;
+    return {
+      readOnly: !authority.workspaceWrite,
+      unverified: !!knownBinding && !knownBinding.verified_at,
+    };
+  }
   return (
-    <div className="operations-page runtime-page">
+    <div className="list-page operations-page runtime-page">
       <WorkspaceHeading title={t("settings.agents")}>
-        {eligible && machines.length > 0 && (busy || hasAgents || selected) && (
-          <Button variant="primary" onClick={add} disabled={!sourcesReady}>
-            {t("runtime.addAgent")}
-          </Button>
-        )}
+        {eligible &&
+          people.fleet.length > 0 &&
+          (busy || roster.length > 0 || selected) && (
+            <Button variant="primary" onClick={add} disabled={!sourcesReady}>
+              {t("runtime.addAgent")}
+            </Button>
+          )}
       </WorkspaceHeading>
-      {machines.length > 0 && (
+      {people.fleet.length > 0 && (
         <section
           className="attached-machines"
           aria-label={t("runtime.attachedMachines")}
@@ -561,7 +581,7 @@ export function AgentsPage(props: FleetProps) {
           <div className="row spread operation-wrap">
             <h2>{t("runtime.attachedMachines")}</h2>
             {canManageMachines && (
-              <Link to={attach} state={where.state}>
+              <Link to={attach} state={entry}>
                 {t("runtime.attachMachineTitle")}
               </Link>
             )}
@@ -575,7 +595,7 @@ export function AgentsPage(props: FleetProps) {
             >
               {t("runtime.allSources")}
             </Button>
-            {machines.map((machine) => (
+            {people.fleet.map(({ machine }) => (
               <Button
                 key={machine.machine_id}
                 variant={
@@ -590,52 +610,14 @@ export function AgentsPage(props: FleetProps) {
               </Button>
             ))}
           </div>
-          {selected && visible[0] && (
-            <div className="stack machine-agent-summary">
-              <div className="row spread operation-wrap">
-                <strong>{visible[0].name}</strong>
-                <div className="row operation-wrap">
-                  {canManageMachines &&
-                    (visible[0].owned_by_me || authority.organizationAdmin) && (
-                      <Link
-                        to={buildPath(props, "machines", {
-                          machine: selected,
-                          return: "agents",
-                        })}
-                        state={where.state}
-                      >
-                        {t("runtime.manageMachines")}
-                      </Link>
-                    )}
-                  {authority.workspaceAdmin && (
-                    <Link
-                      to={buildPath(props, "dispatch-groups", {
-                        machine: selected,
-                      })}
-                      state={where.state}
-                    >
-                      {t("runtime.inspectGroups")}
-                    </Link>
-                  )}
-                </div>
-              </div>
-              {visible[0].kind === "local_daemon" && (
-                <SchedulingInstructions
-                  key={selected}
-                  path={{ ...scope, machine: selected }}
-                  edit={visible[0].owned_by_me && authority.workspaceWrite}
-                />
-              )}
-            </div>
-          )}
         </section>
       )}
       <ErrorState error={error} again={() => void refresh()} />
-      {busy && <Skeleton label={t("fleet.loadingAgents")} />}
+      {busy && !roster.length && <Skeleton label={t("fleet.loadingAgents")} />}
       {!busy &&
         !error &&
-        !hasAgents &&
-        (machines.length === 0 ? (
+        !roster.length &&
+        (!people.fleet.length ? (
           <EmptyState
             variant="page"
             icon="monitor"
@@ -644,15 +626,12 @@ export function AgentsPage(props: FleetProps) {
                 ? "runtime.noMachinesAttached"
                 : "runtime.noMachinesAvailable",
             )}
-            {...(authority.workspaceAdmin && canManageMachines
-              ? { detail: t("runtime.attachBeforeRegistering") }
-              : {})}
           >
             {canManageMachines && (
               <Link
                 className="button button--primary"
                 to={attach}
-                state={where.state}
+                state={entry}
               >
                 {t("runtime.attachMachineTitle")}
               </Link>
@@ -667,7 +646,7 @@ export function AgentsPage(props: FleetProps) {
         ) : (
           <EmptyState
             variant="page"
-            icon="sliders"
+            icon="bot"
             title={t("runtime.noAgentsYet")}
             {...(eligible && !choices.length
               ? { detail: t("runtime.noEligibleSources") }
@@ -680,79 +659,193 @@ export function AgentsPage(props: FleetProps) {
             )}
           </EmptyState>
         ))}
-      {hasAgents && (
-        <ul className="operation-list runtime-section">
-          {visible.flatMap((machine, index) => {
-            const result = registrations[index];
-            const info = result && readable(result);
-            const owns = machine.owned_by_me;
-            const entry = connections.find(
-              (item) => item.id === machine.machine_id,
-            );
-            return (info?.agents ?? []).map((agent) =>
-              info?.provider_kind ? (
-                <CloudAgentRow
-                  key={agent.agent_id}
-                  props={props}
-                  runtime={runtime}
-                  machine={machine}
-                  agent={agent}
-                  {...(entry?.source === "cloud"
-                    ? { connection: entry.connection }
-                    : {})}
-                />
-              ) : (
-                <AgentRow
-                  key={agent.agent_id}
-                  agent={agent}
-                  path={{
-                    ...scope,
-                    machine: machine.machine_id,
-                    agent: agent.agent_id,
-                  }}
-                  observedMachine={machine.observed_runtime_capabilities}
-                  source={
-                    <Link
-                      to={buildPath(props, "agents", {
-                        machine: machine.machine_id,
-                      })}
-                      state={where.state}
-                    >
-                      <bdi>{machine.name}</bdi>
-                    </Link>
-                  }
-                  reconnect={
-                    machine.kind === "local_daemon" &&
-                    owns &&
-                    machine.credential_active &&
-                    eligible
-                  }
-                  edit={
-                    machine.kind === "local_daemon" &&
-                    (owns || authority.organizationAdmin) &&
-                    authority.workspaceWrite
-                  }
-                  cleanup={
-                    machine.kind === "local_daemon" &&
-                    (owns || authority.organizationAdmin) &&
-                    (authority.workspaceMember || authority.organizationAdmin)
-                  }
-                  refresh={refresh}
-                />
-              ),
+      {roster.length > 0 && (
+        <ul className="operation-list collection-list agent-roster">
+          {roster.map(({ machine, agent }) => {
+            const capabilities = message(agent, machine);
+            return (
+              <li className="runtime-row" key={agent.agent_id}>
+                <button
+                  type="button"
+                  className="agent-roster-identity"
+                  onClick={() => inspect(agent.agent_id)}
+                >
+                  <AgentIdentity
+                    agent={agent}
+                    secondary={
+                      <>
+                        <bdi>{machine.name}</bdi>
+                        <span>
+                          {machine.kind === "local_daemon"
+                            ? t("provider.local")
+                            : t("runtime.cloudSources")}
+                        </span>
+                      </>
+                    }
+                  />
+                </button>
+                <div className="row operation-wrap agent-readiness">
+                  <Pill>{codeLabel(t, agent.presence)}</Pill>
+                  <Pill tone={agent.credential_active ? "neutral" : "warning"}>
+                    {t(
+                      agent.credential_active
+                        ? "runtime.credentialActive"
+                        : "runtime.noActiveCredential",
+                    )}
+                  </Pill>
+                  <small className="muted">
+                    {t(
+                      agentDmUnavailable(agent, capabilities)
+                        ? "runtime.attentionUnavailable"
+                        : "runtime.attentionReady",
+                    )}
+                  </small>
+                </div>
+                <div className="row operation-wrap agent-row-actions">
+                  <AgentMessage
+                    key={where.key}
+                    scope={scope}
+                    account={props.account}
+                    agent={agent}
+                    destination={destination}
+                    refresh={refresh}
+                    {...capabilities}
+                  />
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    aria-label={t("runtime.detailsForAgent", {
+                      name: agent.name,
+                    })}
+                    onClick={() => inspect(agent.agent_id)}
+                  >
+                    {t("common.details")}
+                  </Button>
+                </div>
+              </li>
             );
           })}
         </ul>
+      )}
+      {inspector && (
+        <Dialog
+          kind="agent-inspector"
+          open
+          title={inspector.agent.name}
+          close={() => inspect()}
+          dismissOnBackdrop
+        >
+          <div className="agent-inspector stack" key={inspector.agent.agent_id}>
+            <Field label={t("settings.agents")}>
+              <Select
+                value={inspector.agent.agent_id}
+                onValueChange={inspect}
+                disabled={guard?.locked}
+              >
+                {roster.map(({ agent }) => (
+                  <Option value={agent.agent_id} key={agent.agent_id}>
+                    {agent.name}
+                  </Option>
+                ))}
+              </Select>
+            </Field>
+            <div className="row operation-wrap">
+              {canManageMachines &&
+                (inspector.machine.owned_by_me ||
+                  authority.organizationAdmin) && (
+                  <Link
+                    to={buildPath(props, "machines", {
+                      machine: inspector.machine.machine_id,
+                      return: "agents",
+                    })}
+                    state={entry}
+                  >
+                    {t("runtime.manageMachines")}
+                  </Link>
+                )}
+              {authority.workspaceAdmin && (
+                <Link
+                  to={buildPath(props, "dispatch-groups", {
+                    machine: inspector.machine.machine_id,
+                  })}
+                  state={entry}
+                >
+                  {t("runtime.inspectGroups")}
+                </Link>
+              )}
+            </div>
+            <AgentInspectorDetails
+              {...inspector}
+              props={props}
+              runtime={runtime}
+              connection={cloudOf(inspector.machine)}
+              close={() => inspect()}
+            />
+          </div>
+        </Dialog>
       )}
       {eligible && (adding || (params.get("add") === "1" && sourcesReady)) && (
         <AddAgent
           props={props}
           runtime={runtime}
           choices={choices}
-          initial={selected}
+          initial={selected ?? ""}
           close={close}
         />
       )}
     </div>
+  );
+}
+
+function AgentInspectorDetails({
+  props,
+  runtime,
+  machine,
+  agent,
+  connection,
+  close,
+}: {
+  props: FleetProps;
+  runtime: Runtime;
+  machine: Machine;
+  agent: Agent;
+  connection: Connection | undefined;
+  close: () => void;
+}) {
+  const { authority, scope, refresh } = runtime;
+  const path = { ...scope, machine: machine.machine_id };
+  return (
+    <>
+      <SchedulingInstructions
+        path={path}
+        edit={machine.owned_by_me && authority.workspaceWrite}
+      />
+      {machine.kind === "local_daemon" ? (
+        <LocalAgentDetails
+          path={{ ...path, agent: agent.agent_id }}
+          agent={agent}
+          observedMachine={machine.observed_runtime_capabilities}
+          reconnect={
+            machine.owned_by_me &&
+            machine.credential_active &&
+            authority.organizationMember &&
+            authority.workspaceWrite
+          }
+          edit={
+            (machine.owned_by_me || authority.organizationAdmin) &&
+            authority.workspaceWrite
+          }
+          cleanup={
+            (machine.owned_by_me || authority.organizationAdmin) &&
+            (authority.workspaceMember || authority.organizationAdmin)
+          }
+          refresh={refresh}
+        />
+      ) : (
+        <CloudAgentDetails
+          {...{ props, runtime, machine, agent, connection, close }}
+        />
+      )}
+    </>
   );
 }

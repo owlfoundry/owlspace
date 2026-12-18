@@ -2,6 +2,7 @@ import type { BlockerFunction } from "react-router";
 import type { ContextLayer, ContextTab } from "./api/agent-context-model";
 import {
   isSettingPage,
+  runtimeReader,
   visibleSettings,
   type SettingPage,
   type SettingScope,
@@ -18,6 +19,7 @@ export const sections = [
   "channels",
   "dms",
   "files",
+  "agents",
   "for-agents",
   "settings",
 ] as const;
@@ -30,6 +32,7 @@ const legacyWorkspacePages = new Set([
   "organization",
   "org-agent-context",
   "machines",
+  "agents",
 ]);
 const invite = /^\/invite\/[0-9a-f]{64}$/;
 function workspaceRoute(path: string, multi: boolean) {
@@ -243,6 +246,39 @@ function queryString(params: URLSearchParams) {
   return params.size ? `?${params}` : "";
 }
 
+export function agentsQuery(
+  search: string,
+  { switching = false, includeAdd = true } = {},
+) {
+  if (switching) return "";
+  const source = new URLSearchParams(search);
+  const clean = new URLSearchParams();
+  const machine = source.get("machine") ?? source.get("connection");
+  if (machine && uuid.test(machine)) clean.set("machine", machine);
+  if (includeAdd && source.get("add") === "1") clean.set("add", "1");
+  return queryString(clean);
+}
+
+export function agentsRedirect(
+  location: { pathname: string; search: string; hash: string },
+  tenancy: Tenancy,
+  scope: NonNullable<ReturnType<typeof resolveWorkspace>>,
+) {
+  const { org, workspace, section, reference } = scope;
+  const legacy =
+    section === "settings" &&
+    reference === "agents" &&
+    new URLSearchParams(location.search).get("tab") !== "groups";
+  if (!legacy && section !== "agents") return null;
+  if (!runtimeReader(scope))
+    return workspacePath(tenancy, org, workspace, "boards");
+  const path = workspacePath(tenancy, org, workspace, "agents");
+  const query = agentsQuery(location.search);
+  return path !== location.pathname || query !== location.search
+    ? path + query + location.hash
+    : null;
+}
+
 export function settingsQuery(
   search: string,
   page: SettingPage,
@@ -262,19 +298,15 @@ export function settingsQuery(
     if (tab === "schedules" || tab === "triggers") clean.set("tab", tab);
     if (source.get("show") === "triggers") clean.set("show", "triggers");
   }
-  if (
-    !switching &&
-    (page === "machines" || page === "agents" || page === "dispatch-groups")
-  ) {
+  if (!switching && (page === "machines" || page === "dispatch-groups")) {
     const machineId = source.get("machine");
     const machine =
       machineId && uuid.test(machineId)
         ? machineId
-        : page === "machines" || page === "agents"
+        : page === "machines"
           ? source.get("connection")
           : null;
     if (machine && uuid.test(machine)) clean.set("machine", machine);
-    if (page === "agents" && source.get("add") === "1") clean.set("add", "1");
     if (page === "machines") {
       const workspace = source.get("workspace");
       const setup = source.get("setup");
@@ -338,6 +370,7 @@ export function resolveSettings(
     const params = new URLSearchParams(search);
     const page = work.section === "for-agents" ? "for-agents" : work.reference;
     requested = page;
+    if (page === "agents" && params.get("tab") !== "groups") return null;
     if (
       page === "account" ||
       page === "credentials" ||
@@ -492,13 +525,22 @@ export function workspaceReturn(
 ) {
   const safe = safeReturn(path);
   if (!safe || workspace.lifecycle !== "active") return null;
-  const work = resolveWorkspace(safe.split(/[?#]/, 1)[0] ?? "", tenancy, [org]);
-  return work &&
-    work.workspace.workspace_id === workspace.workspace_id &&
-    work.section !== "settings" &&
-    work.section !== "for-agents"
-    ? safe
-    : null;
+  const { pathname, search, hash } = new URL(safe, "https://local.invalid");
+  const work = resolveWorkspace(pathname, tenancy, [org]);
+  if (
+    !work ||
+    work.workspace.workspace_id !== workspace.workspace_id ||
+    work.section === "settings" ||
+    work.section === "for-agents"
+  )
+    return null;
+  if (work.section !== "agents") return safe;
+  if (!runtimeReader(work)) return null;
+  return (
+    workspacePath(tenancy, org, workspace, "agents") +
+    agentsQuery(search, { includeAdd: false }) +
+    hash
+  );
 }
 
 export function blockAgentContextNavigation(

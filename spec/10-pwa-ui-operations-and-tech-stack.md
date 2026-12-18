@@ -9,9 +9,10 @@
 | Inbox     | Personal notices grouped by anchor, category tabs, and Done                                                                           |
 | Boards    | Custom Columns, dependencies, assignees and execution Agent, editable comments, handoffs, Blocking Gates, Card following, and history |
 | Channels  | Public and private discussions, unread and mention indicators, Agent attention, and linked Cards                                      |
+| Agents    | Workspace fleet roster, Agent Inspector, registration and direct conversations                                                        |
 | Agent DMs | Canonical conversations between a human and an Agent                                                                                  |
 | Files     | Authorized permanent Space Files and temporary Chat Files                                                                             |
-| Settings  | Independent Personal, Workspace, and Organization settings. Automation, Agents, and Dispatch groups are Workspace pages.              |
+| Settings  | Independent Personal, Workspace, and Organization settings. Automation and Dispatch groups are Workspace settings pages.              |
 
 Discover deployment tenancy mode (`single_organization` vs `multi_organization`) and optional extension capabilities through the Browser API (`CapabilitiesProvider`). Open-source self-host runs in `single_organization` mode with no Organization switcher, no Organization creation UI, and no dead or locked extension controls; multi-tenant wrappers advertise `multi_organization` and render only the extension surfaces authorized for the current caller. An account created on first login starts with a standard team Organization and its default Workspace; the owner can invite viewers and additional members under the normal rules.
 
@@ -23,17 +24,17 @@ Build Vite with relative asset paths (`base: './'`) so one prebuilt `web/dist` a
 
 ### Settings scopes and navigation
 
-The work sidebar pins Workspace settings, Organization settings, and Personal settings below the work navigation. The Settings rail groups Back, Search, scope identity, and navigation. Below the desktop breakpoint, a single bar opens the rail in a drawer. The rail footer links to the other scopes and keeps account actions available. Search and the command palette label results by scope.
+Work and Settings share an inset sheet, a single `48px` page header, a notice row, and an independently scrollable view. The Work rail pins Workspace, Organization, and Personal settings below work navigation. The Settings rail groups Back, Search, scope identity, navigation, and links to the other scopes. Below `960px`, the sheet is full bleed, and the shared header opens the corresponding rail in a drawer. Search and the command palette label results by scope.
 
-| Scope        | Pages                                                                                              |
-| ------------ | -------------------------------------------------------------------------------------------------- |
-| Personal     | Profile, Credentials, For Agents, Connectors                                                       |
-| Workspace    | General, Members, Agents, Dispatch groups, Agent context, Automation, Connectors, Webhooks, Limits |
-| Organization | General, Workspaces, Members, Machines, Agent context, Connectors, Webhooks, Limits                |
+| Scope        | Pages                                                                                      |
+| ------------ | ------------------------------------------------------------------------------------------ |
+| Personal     | Profile, Credentials, For Agents, Connectors                                               |
+| Workspace    | General, Members, Dispatch groups, Agent context, Automation, Connectors, Webhooks, Limits |
+| Organization | General, Workspaces, Members, Machines, Agent context, Connectors, Webhooks, Limits        |
 
 Personal Context and Connectors belong to the account in an Organization. For Agents names the readable Workspace used for its inheritance preview when one is available. Profile and Credentials remain reachable without a Workspace. Workspace settings keep Workspace selection visible; multi-Organization deployments also offer the applicable Organization switcher. Page visibility uses the current session's scope and role. Workspace viewers can read Connectors; Dispatch groups requires `ManagePolicy`. Organization members can open Machines to manage their local registrations and read authorized summaries. Cloud connection management is for Organization administrators.
 
-Back restores the entry work URL, including its query and fragment, only for the same account and reachable active Workspace. Otherwise it opens the most recently used active Workspace in scope, then the active default or first active Workspace, or offers Workspace selection. A committed scope switch retains a visible equivalent page and compatible tabs, dropping resource selection from the old scope. Pending operations and active editors block navigation; leaving a settings page with a dirty draft requires confirmation. Only a committed switch updates the recent Workspace.
+Back restores the entry work URL, including its query and fragment, only for the same account and reachable active Workspace. Otherwise it opens the most recently used active Workspace in scope, then the active default or first active Workspace, or offers Workspace selection. A committed scope switch retains a visible equivalent page and compatible tabs, dropping resource selection from the old scope. Pending operations and active editors block navigation. Settings and the Agents hub confirm before discarding edited drafts on route, scope, or affected resource changes and before leaving a one-time credential reveal. The Agent Inspector applies the same guard to close and Agent selection; loss of access clears the affected selection and reads without waiting for confirmation. Only a committed switch updates the recent Workspace.
 
 ### Sign-in and protected actions
 
@@ -51,7 +52,7 @@ When a focused client for the subscribed account can refetch the Inbox, suppress
 
 ### Channels, DMs, and Files
 
-Show public and authorized private Channels and the signed-in account's Agent and Human DMs. Open Human DMs from the Workspace member roster. Show `appear_offline` in the signed-in account's preferences. Render unread state and an `@` badge from [server-owned cursors and mentions](02-domain-and-crate-boundaries.md#channels-and-direct-messages). Subscribe to scoped Browser invalidations and refetch through the Browser API. Clear the affected view on access loss. Show unavailable DMs as read-only while the account retains history access. `New context` adds a divider to the same timeline and leaves earlier messages visible.
+Show public and authorized private Channels and the signed-in account's Agent and Human DMs. Open Human DMs from the Workspace member roster. Show `appear_offline` in the signed-in account's preferences. Render unread state and an `@` badge from [server-owned cursors and mentions](02-domain-and-crate-boundaries.md#channels-and-direct-messages). Subscribe to scoped Browser invalidations and refetch through the Browser API. Clear the affected view on access loss. Show unavailable DMs as read-only while the account retains [history access](03-identity-permissions-and-privacy.md#channel-and-dm-authority), including the [retained Agent DM timeline](02-domain-and-crate-boundaries.md#channels-and-direct-messages). `New context` adds a divider to the same timeline and leaves earlier messages visible.
 
 Render Channel and Agent DM activity from the [detail projection](09-http-ws-cli-and-mcp-contracts.md#channel-agent-activity) and refresh it on scoped invalidation. Show `thinking` for live work and only the safe failure reason supplied by Core for a failure. Offer Retry to eligible human writers when the projection is retryable. Keep the same request key when resending an uncertain submission and use the refreshed snapshot to show the resulting activity.
 
@@ -67,7 +68,11 @@ Show authorized Machine directories by project name and local path. Offer a proj
 
 Organization → Machines enrolls a Local Machine with a copyable one-line command and shows its reported runtimes and Workspace attachments. The user can enroll independently or start with a target Workspace from Workspace → Agents. The owner confirms attachment before registering an Agent in that Workspace. Detaching removes that Workspace's Agents on the Machine, their credentials, and dispatch grants. Local harnesses run as the OS user.
 
-Workspace → Agents lists attached Machines and filters the Agent list by Machine. Registering an Agent shows its one-time connection command. An existing Local Agent without an active credential can receive a replacement code. The PWA does not persist either command's short-lived code. After activation, link to the Workspace's general Channel or Boards, and to Dispatch groups for administrators. Structured `@Agent` dispatch uses the destination's authorization; the automation eligibility indicator does not grant mention permission.
+Workspace Agents is a work destination for effective Workspace members and Organization administrators, including read-only Workspaces. Resolve an accessible Workspace before showing the roster. Ordinary viewers are sent to Boards. List Agents through the existing authorized attached-Machine projection and filter by Machine. Load binding details only for an open Inspector or registration; only Organization administrators load Cloud Connections and Catalog, and Dispatch groups remain restricted to Workspace administrators.
+
+The Inspector shows runtime and scheduling instructions, applicable Cloud setup, and authorized cleanup. Registration and replacement of inactive Local credentials reveal a one-time connection command; the PWA keeps it in memory. After activation or Cloud verification, offer Message agent, the Workspace general Channel, Boards, and Dispatch groups for administrators.
+
+Message reuses the signed-in human's canonical Agent DM when it already exists. Show View conversation when exchange is unavailable. Otherwise, on click, open the DM with the idempotent Browser `PUT` and navigate to the returned conversation without posting a message. Show the reason if the Workspace is read-only or credential, owner write, attention, or known verification state prevents opening. Presence is advisory and automation eligibility does not determine DM authority. Retry failed opens explicitly. The [Channel and DM authority](03-identity-permissions-and-privacy.md#channel-and-dm-authority) applies at every open.
 
 Workspace → Dispatch groups lists the default group first and separates dispatching members from granted Machines. An automatic grant is effective only for `default_access=write`; a manager can convert an inactive automatic grant to an explicit grant. A group grants dispatch on its Machines' Workspace Agents and does not grant access to Workspace data.
 
@@ -111,6 +116,7 @@ OwlSpace Cloud uses one origin for the static public site, app, APIs, and privat
 | App entry and PWA scope   | `/app/`                                                                                            | `/`                                                                                 |
 | Inbox                     | `/app/inbox`                                                                                       | `/inbox`                                                                            |
 | Workspace Board           | `/app/{org}/{ws}/boards/{board}`                                                                   | `/{ws}/boards/{board}` in the fixed Organization                                    |
+| Workspace Agents          | `/app/{org}/{ws}/agents`                                                                           | `/{ws}/agents`                                                                      |
 | Workspace Card            | `/app/{org}/{ws}/cards/{card_id}` or `/app/{org}/{ws}/cards/by-number/{card_number}`               | `/{ws}/cards/{card_id}` or `/{ws}/cards/by-number/{card_number}`                    |
 | Personal settings         | `/app/account` or `/app/account/{org}/{page}`                                                      | `/account` or `/account/{page}`                                                     |
 | Workspace settings        | `/app/{org}/{ws}/settings/{page}`                                                                  | `/{ws}/settings/{page}`                                                             |
@@ -129,11 +135,12 @@ Settings paths use lowercase UUIDs. A bare Workspace or Organization settings ro
 | `settings/account`, `settings/credentials`                   | Personal Profile, Personal Credentials                                                                                                                  |
 | `for-agents`, `settings/org-agent-context`                   | Personal For Agents, Organization Agent context                                                                                                         |
 | `settings/organization`, `settings/machines`                 | Organization General, Organization Machines with the original Workspace context; an authorized Workspace-only Machine projection opens Workspace Agents |
-| `settings/agents?tab=groups`                                 | Workspace Dispatch groups                                                                                                                               |
+| `settings/agents?tab=groups`                                 | Workspace Dispatch groups or the first visible Workspace settings page                                                                                  |
+| other `settings/agents`                                      | Workspace Agents with a valid `machine` (or legacy `connection`) filter, `add=1`, and fragment                                                          |
 | `settings/connectors?scope=personal` or `scope=organization` | Corresponding Personal or Organization Connectors; other scope values stay at Workspace Connectors                                                      |
 | `settings/webhooks?scope=organization`                       | Organization Webhooks; other scope values stay at Workspace Webhooks                                                                                    |
 
-Multi-Organization `/account/credentials` replaces to Personal Credentials in an accessible Organization if one exists. Other canonical Workspace setting bookmarks keep applicable tabs and filters. Unavailable pages replace to the first visible page in scope. Lost tenant access opens a selector without carrying resource IDs to another tenant. Login consumes its stored app return once; only enumerated work and settings paths and supported aliases qualify, and the signed-in session resolves them again.
+Multi-Organization `/account/credentials` replaces to Personal Credentials in an accessible Organization if one exists. Machines and Dispatch groups link to the work roster. Back from settings restores the originating Agents filter and fragment without reopening one-shot Add. Canonical Workspace setting bookmarks keep applicable tabs and filters. Unavailable pages replace to the first visible page in scope. Lost tenant access opens a selector without carrying resource IDs to another tenant. Login consumes its stored app return once; only enumerated work and settings paths and supported aliases qualify, and the signed-in session resolves them again.
 
 ## Hosted and self-hosted operations
 

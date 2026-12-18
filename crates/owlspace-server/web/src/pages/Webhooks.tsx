@@ -76,7 +76,7 @@ export function Webhooks({
           )}
           {result &&
             (result.webhooks.length ? (
-              <ul className="collab-list">
+              <ul className="collab-list collection-list">
                 {result.webhooks.map((entry) => (
                   <Registration
                     scope={scope}

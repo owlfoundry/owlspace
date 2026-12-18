@@ -22,6 +22,10 @@ export const navigation: { section: Section; icon: string }[] = [
     icon: "M4 3h6l4 4v8H4z M10 3v4h4 M7 10h4",
   },
   {
+    section: "agents",
+    icon: "M4 6h10v8H4z M9 3v3 M2 9h2m10 0h2M7 9h.1m4 0h.1m-4 3h4",
+  },
+  {
     section: "for-agents",
     icon: "M3 5h12 M3 9h12 M3 13h12 M9 3.5v3 M6 7.5v3 M12 11.5v3",
   },

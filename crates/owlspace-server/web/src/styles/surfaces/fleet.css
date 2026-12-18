@@ -232,11 +232,6 @@ ul.runtime-section > li + li {
   grid-template-columns: minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 12px;
-  min-block-size: 66px;
-  padding: 9px 12px;
-}
-.runtime-row:hover {
-  background: var(--owl-surface-hover);
 }
 .runtime-name,
 .runtime-title,
@@ -273,10 +268,6 @@ ul.runtime-section > li + li {
     flex-wrap: nowrap;
     gap: 6px;
   }
-  .runtime-row {
-    gap: 8px;
-    padding-inline: 6px;
-  }
   .runtime-state small {
     display: none;
   }
@@ -286,24 +277,15 @@ ul.runtime-section > li + li {
   overflow-wrap: anywhere;
 }
 
-.attached-machines,
-.machine-agent-summary {
+.attached-machines {
   display: grid;
   gap: 8px;
-  padding-block: 10px;
+  padding-block-end: 10px;
   border-block-end: 1px solid var(--owl-border);
 }
-
 .attached-machines h2 {
   font-size: 14px;
   margin: 0;
-}
-
-.machine-agent-summary {
-  padding-inline: 8px;
-  background: var(--owl-sidebar);
-  border-block-end: 0;
-  border-radius: 8px;
 }
 
 .machine-workspace-summary,
@@ -311,6 +293,53 @@ ul.runtime-section > li + li {
   overflow-wrap: anywhere;
 }
 
-.machines-page .machine-row {
-  padding-inline: 14px;
+.agent-roster-identity {
+  align-self: stretch;
+  min-inline-size: 0;
+  padding: 0;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+.agent-roster-identity:hover strong {
+  text-decoration: underline;
+}
+.agent-row-actions,
+.agent-readiness {
+  justify-content: end;
+}
+.agent-message small {
+  display: block;
+}
+.agent-message .error {
+  max-inline-size: 28ch;
+}
+dialog[data-dialog-kind="agent-inspector"][open] {
+  inline-size: min(960px, calc(100% - 32px));
+}
+.agent-inspector {
+  gap: 24px;
+}
+@media (width < 960px) {
+  dialog[data-dialog-kind="agent-inspector"][open] {
+    inset: 0;
+    margin: 0;
+    inline-size: 100%;
+    max-inline-size: none;
+    block-size: 100dvh;
+    max-block-size: none;
+    border: 0;
+    border-radius: 0;
+  }
+}
+@media (width < 720px) {
+  .agent-roster > li {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-row-actions,
+  .agent-readiness {
+    justify-content: start;
+  }
 }

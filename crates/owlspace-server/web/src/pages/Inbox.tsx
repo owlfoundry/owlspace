@@ -181,7 +181,7 @@ function NoticeRows({
 }) {
   const { locale, t } = useLocale();
   return (
-    <ul className="notice-list">
+    <ul className="notice-list collection-list">
       {notices.map((notice) => {
         const link = cardLink(notice);
         const title = noticeTitle(notice, t);
@@ -338,7 +338,7 @@ function AnchorGroup({
   const readableRows = rows.filter((notice) => !notice.read_at);
   return (
     <article className="inbox-group">
-      <div className="inbox-summary">
+      <div className="inbox-summary collection-row">
         <span
           className={`notice-dot${alerting(latest) ? " notice-dot--gate" : ""}`}
           data-unread={!latest.read_at || undefined}

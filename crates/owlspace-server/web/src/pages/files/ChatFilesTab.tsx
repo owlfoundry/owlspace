@@ -108,7 +108,7 @@ export function ChatFilesTab({
       />
       {files &&
         (files.length ? (
-          <ul className="collab-list" hidden={!visible}>
+          <ul className="collab-list collection-list" hidden={!visible}>
             {files.map((file) => (
               <AttachmentRow
                 key={file.id}

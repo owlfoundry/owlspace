@@ -67,7 +67,7 @@ export function Automation({ org, workspace }: WorkspaceProps) {
       {query.isPending ? (
         <SurfaceSkeleton kind="list" />
       ) : items.length ? (
-        <ul className="collab-list">
+        <ul className="collab-list collection-list">
           {items.map((entry) => (
             <Entry
               key={entry.id}

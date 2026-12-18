@@ -14,15 +14,17 @@ OwlSpace gives people and their agents a shared place to work. This system gover
 
 ### Color
 
-Use semantic tokens rather than raw color values in components. This table is the reference for `site/src/styles/global.css` and future app implementations.
+Use semantic tokens rather than raw color values in components. The embedded app implements these roles in `crates/owlspace-server/web/src/styles/tokens.css`; site previews use the same semantic roles.
 
 | Token                  | Light     | Dark      | Role                                   |
 | ---------------------- | --------- | --------- | -------------------------------------- |
-| `--owl-canvas`         | `#fbfbfc` | `#101012` | Page background                        |
-| `--owl-surface`        | `#ffffff` | `#19191c` | Cards, drawers, menus                  |
-| `--owl-sidebar`        | `#f5f5f7` | `#151517` | Navigation and inset work surfaces     |
+| `--owl-canvas`         | `#f9f9fb` | `#0e0e11` | Standalone pages, including AuthFrame  |
+| `--owl-shell`          | `#f4f4f6` | `#0d0d0f` | Work and Settings outer shell and rail |
+| `--owl-surface`        | `#ffffff` | `#141417` | Inset sheet, cards, drawers, menus     |
+| `--owl-surface-subtle` | `#f7f7f9` | `#1b1b1f` | Grouped forms and preferences          |
+| `--owl-sidebar`        | `#f4f4f7` | `#121216` | Existing neutral insets and marks      |
 | `--owl-surface-hover`  | `#eeeef1` | `#252529` | Hover and selected navigation          |
-| `--owl-border`         | `#e1e1e6` | `#303036` | Decorative hairlines                   |
+| `--owl-border`         | `#e4e4e8` | `#27272e` | Decorative hairlines                   |
 | `--owl-border-strong`  | `#85858e` | `#767680` | Input outlines and selected Cards      |
 | `--owl-ink`            | `#18181c` | `#f1f1f3` | Titles and main text                   |
 | `--owl-muted`          | `#50505b` | `#b3b3bd` | Secondary text                         |
@@ -81,7 +83,7 @@ The React primitives in [`site/src/components/ui/`](site/src/components/ui/) tak
 | Person / Agent  | `20px` identity mark in compact rows; `28–32px` in pickers. Circle with initials or photo for a person; `6px` square with initials or a runtime glyph for an Agent. Place its `6px` state dot on the lower-right corner; ready is a quiet solid dot, offline is hollow, running is teal. Put the name beside the shape.               |
 | Card            | Surface, `1px` hairline, `8px` radius, `10–12px` padding. Order: identifier, title, optional decision or dependency, then assignee. Let titles wrap; preserve full names in detail. Selected Cards use a strong neutral border.                                                                                                       |
 | Column          | `256–304px` app track, `12px` gap; public previews can compress to `160–200px`. A `32px` header holds status, name, and count. Use a vertically stacked list on the common Board surface; do not frame every Column.                                                                                                                  |
-| App shell       | Sidebar slot plus a flexible content pane. `TopBar` carries the destination and its actions; the Sidebar owns identity and the inline-end divider. Preview may compress its rail to `168px`.                                                                                                                                          |
+| App shell       | One rail and one inset sheet for Work and Settings. The rail owns scope and navigation; the shared `48px` header owns the view title and its actions. Site previews may compress the rail to `168px`.                                                                                                                                 |
 | Code block      | Toolbar with label and optional action over a same-origin mono code surface. Command lines stay LTR, include an unselectable prompt, and can scroll independently.                                                                                                                                                                    |
 | Key hint        | `20px` height, mono text and `4px` radius. Use one capsule per shortcut and preserve key order in RTL.                                                                                                                                                                                                                                |
 | Menu            | `8px` outer radius, `4px` inset, rows at least `32px` high. Use arrow and Escape handling for action menus; disclosure lists of links follow normal Tab order. Restore trigger focus on dismissal.                                                                                                                                    |
@@ -92,12 +94,12 @@ An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named
 
 ### Page archetypes
 
-| Layout         | Use                                                                                                                                                                                                               |
-| -------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `CanvasPage`   | Full-bleed Board and discussion views. The canvas or timeline owns its scrolling; `WorkBar` supplies shell actions.                                                                                               |
-| `ListPage`     | Centered work lists up to `1040px`, with shared gutters and toolbar spacing.                                                                                                                                      |
-| `SettingsPage` | Settings up to `800px`; start with a `20px` title and page actions at a `24px` inset. Space sections `24px` apart. Place section headings and guidance above one inset surface, with hairlines only between rows. |
-| `AuthFrame`    | Centered sign-in and onboarding, outside the workspace shell.                                                                                                                                                     |
+| Layout         | Use                                                                                                                                                                                                                                                |
+| -------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `CanvasPage`   | Full-bleed Board and discussion views. The canvas or timeline owns its scrolling; `WorkBar` supplies shell actions.                                                                                                                                |
+| `ListPage`     | Full-width, start-aligned lists with shared gutters. Each row uses a `52px` minimum height, `10px` block padding, `12px` gaps, and a separating hairline. Tint the whole row on hover and focus-within; align actions and metadata toward the end. |
+| `SettingsPage` | Full-width content uses the same row grammar. Form groups start at the shared gutter and cap at `680px`, with a subtle fill, `8px` radius, `12px 16px` inner rows, and `24px` section spacing. Lists on mixed pages still span the sheet.          |
+| `AuthFrame`    | Centered sign-in and onboarding, outside the workspace shell.                                                                                                                                                                                      |
 
 The PWA imports domain styles from `src/styles/surfaces/`. Shared primitives own their controls' borders, radii, and interaction states. Feature CSS styles layout and explicit feature classes; it never restyles shared Button, ActionMenu, Dialog, or Combobox internals through a broad descendant selector.
 
@@ -109,11 +111,11 @@ The PWA imports domain styles from `src/styles/surfaces/`. Shared primitives own
 
 ## App patterns
 
-- **Shell:** At `960px` and above, use a `224px` rail. The Work rail owns Workspace selection, the applicable Organization switcher, Search, and account identity. The `48px` Work bar shows the current destination and page actions. Hiding the rail exposes one reopen control and a compact context line in the bar. Below `960px`, that context line pairs with the drawer control; the drawer holds Search and navigation.
-- **Settings shell:** Put Back, Search, and scope identity above the Settings rail navigation and other scopes and account actions below it. Workspace settings anchors on the Workspace, with Organization selection in multi-Organization deployments. Organization and Organization-scoped personal settings anchor on the Organization. Profile carries only its Personal settings label. On desktop the page starts beside the rail, with its own heading. On mobile one bar holds Back, the scope-and-identity drawer trigger, and Search.
+- **Shell:** At `960px` and above, the `224px` rail and shell share a background without a dividing line. The sheet has an `8px` inset, a `1px` decorative border, and a `12px` radius. A `24px` gutter aligns the title, list, and form groups at `257px` from the viewport's inline start. The shared `48px` header holds one title. Connection, deployment, and read-only notices occupy their own row, followed by the scrollable view. In Work, collapsing the rail moves Search and the reopen control to the bar's trailing end.
+- **Settings shell:** Desktop Back, Search, and scope identity live in the rail. The header shows one page title and at most one primary action; detail and role text stay in the body. Below `960px`, both shells are full bleed with `16px` gutters, compact scope context, and one drawer trigger in the shared bar. The drawer contains navigation, Back where applicable, and Search. Header controls have `44px` targets. A selected discussion keeps its composer visible and scrolls its history independently, with both aligned to the same start edge and measure.
 - **Board and Card detail:** Scroll Columns horizontally with fixed tracks; keep headings aligned. Offer keyboard actions for moves, assignment, and selection. The Card Inspector has a `48px` header and a `960–1120px` detail frame with a `304–336px` property rail on wide screens. Below `1024px`, it uses the full viewport width and exposes properties through a separate control. Lead with status and title; a Gate precedes properties, dependencies, artifacts, then discussion and chronological activity. Keep mutable comments distinguishable from activity.
 - **Inbox:** Show sender identity, subject, scope, and time in rows. An unread dot is neutral; reserve amber for an open Gate. Link to its Card and place the decision where it can be read in context.
-- **Machines and Agents:** Organization Machines separates Local machines from Cloud connections and shows attachment by Workspace. Workspace Agents has a compact attached-machine strip, machine filter, and Agent list. Keep presence, credential state, provider availability, and permission distinct. Workspace Dispatch groups separates who can dispatch from the machines they can dispatch on.
+- **Machines and Agents:** Organization Machines separates Local machines from Cloud connections and shows attachment by Workspace. The Workspace Agents hub shows attached-machine filters, Agent identity, source, runtime, readiness, and a direct conversation action. Open a detail dialog from the Agent name or Details; use a full-screen inspector on mobile and restore focus when it closes. Keep presence, credential state, provider availability, and permission distinct. Workspace Dispatch groups separates who can dispatch from the machines they can dispatch on.
 - **Schedules & Triggers:** Put timing or event predicate, target, and next or last run in separate fields. Show ordered targets in the configuration and the actual selected target in run history. Human approval gets a decision treatment only when required.
 - **Space Files:** Show file name, explicit version, author, and date in rows. Use mono for paths and version references and show conflict recovery inline.
 - **Cloud consoles:** Billing and admin inherit the same tokens and form, table, notice, and empty-state rules. Display numerical comparisons with tabular figures; reserve warning and danger for actual operational states. Render only the actions available to the current caller.
