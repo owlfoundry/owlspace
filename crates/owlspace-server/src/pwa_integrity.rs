@@ -36,6 +36,7 @@ pub fn parse(bytes: &[u8]) -> Result<BTreeMap<&str, &str>, String> {
     for required in [
         "index.html",
         "favicon.svg",
+        "apple-touch-icon.png",
         "sw.js",
         "theme-init.js",
         "icon-192.png",

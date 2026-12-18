@@ -763,6 +763,24 @@ export const en = {
   "inbox.settings": "Notification settings",
   "inbox.reminders": "Browser reminders",
   "inbox.pushNotConfigured": "Push is not configured.",
+  "install.device": "Install on this device",
+  "install.title": "Install OwlSpace",
+  "install.running": "Running in an app window.",
+  "install.installed": "Installed. Open OwlSpace from your apps.",
+  "install.secure": "Installation requires HTTPS or localhost.",
+  "install.appleMobile": "In Safari, tap Share, then Add to Home Screen.",
+  "install.safariMac": "In Safari, choose File → Add to Dock.",
+  "install.browser":
+    "Open the browser menu and choose Install app or Add to Home Screen.",
+  "install.manual": "Install manually",
+  "install.action": "Install app",
+  "inbox.pushHomeScreen":
+    "Add OwlSpace to your Home Screen from Safari, then open it from the Home Screen to enable Web Push.",
+  "window.history": "Navigation history",
+  "window.back": "Go back",
+  "window.forward": "Go forward",
+  "validation.pushPermission":
+    "Allow notifications in your browser to enable Web Push.",
   "inbox.pushUnsupported": "This browser does not support Push.",
   "inbox.reminderHelp":
     "Choose which Inbox categories can send reminders to this browser.",

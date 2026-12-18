@@ -1,17 +1,18 @@
 .inspector-frame[open] {
   position: fixed;
-  inset-block: 0;
+  inset-block: calc(var(--view-top) + var(--overlay-bottom)) auto;
   inset-inline: auto 0;
   inline-size: min(var(--inspector-width, 1024px), 100%);
   max-inline-size: none;
-  block-size: 100dvh;
+  block-size: calc(var(--view-height) - var(--overlay-bottom));
   max-block-size: none;
   margin: 0;
   border-start-start-radius: var(--radius-md);
   border-end-start-radius: var(--radius-md);
   border-start-end-radius: 0;
   border-end-end-radius: 0;
-  padding: 0;
+  padding-block: var(--safe-top) var(--safe-bottom);
+  padding-inline: var(--safe-start) var(--safe-end);
 }
 .card-inspector {
   background: var(--owl-surface);
@@ -333,7 +334,7 @@
   color: var(--owl-muted);
 }
 .inspector-comment-anchor {
-  padding: 7px 24px max(8px, env(safe-area-inset-bottom));
+  padding: 7px 24px 8px;
   border-block-start: 1px solid var(--owl-border);
 }
 .comment-drop {
@@ -491,7 +492,7 @@
     --inspector-rail: 304px;
   }
   dialog:not(.inspector-frame):not([data-dialog-kind="navigation"])[open] {
-    max-block-size: calc(100dvh - 48px);
+    max-block-size: calc(var(--dialog-height) - 48px);
   }
 }
 @media (width < 1024px) {
@@ -543,21 +544,13 @@
   .inspector-comment-anchor {
     padding-inline: 16px;
   }
-  .property-row,
-  .property-picker .picker-trigger,
-  .inspector-properties-summary {
-    min-block-size: 44px;
-  }
-  .property-picker .picker-search .control,
-  .inspector-comment-anchor textarea {
-    font-size: 16px;
-  }
   dialog[data-dialog-kind="card-properties"][open] {
-    inset: auto 0 0;
+    inset: auto 0 var(--view-bottom);
     margin: 0;
     inline-size: 100%;
     max-inline-size: none;
-    max-block-size: 80dvh;
+    max-block-size: calc(var(--dialog-height) * 0.8 + var(--safe-bottom));
+    padding: 0 var(--safe-right) var(--safe-bottom) var(--safe-left);
     border-radius: 14px 14px 0 0;
   }
 }

@@ -1,10 +1,18 @@
+import { bindSwipeDismiss } from "../../platform/swipe-dismiss";
 import { useNavigationLock } from "./navigation-lock";
 import { ValidationError } from "../../i18n/validation-error";
 import { formatBytes } from "../../api/format";
 import { ApiError, QuotaError } from "../../api/session";
 import { useLocale } from "../../i18n/provider";
 import type { StaticKey } from "../../i18n/translate";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useEffectEvent,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { Button } from "./Button";
 import { Icon, type IconName } from "./Icon";
 import { copyText } from "./clipboard";
@@ -129,6 +137,12 @@ export function Dialog({
   useNavigationLock(open && !dismissible);
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
+  const closeDrawer = useEffectEvent(() => close());
+  useEffect(() => {
+    const element = dialog.current;
+    if (open && dismissible && kind === "navigation" && element)
+      return bindSwipeDismiss(element, closeDrawer);
+  }, [open, dismissible, kind]);
   useEffect(() => {
     if (!open) return;
     const element = dialog.current;

@@ -1,3 +1,5 @@
+import { isAppleMobile } from "../platform/platform";
+import { useStandalone } from "../platform/window-mode";
 import { ListPage } from "../components/layout/PageLayout";
 import { discussionIdentity } from "../api/discussion-identity";
 import { inboxNoticeAnchor } from "../api/inbox-links";
@@ -88,7 +90,9 @@ function Preferences({
   vapid: string | null | undefined;
 }) {
   const { t } = useLocale();
-  const supported = !!vapid && pushSupported();
+  const standalone = useStandalone();
+  const needsHomeScreen = !!vapid && isAppleMobile() && !standalone;
+  const supported = !!vapid && !needsHomeScreen && pushSupported();
   const pushKey = ["push", account];
   const status = useQuery({
     queryKey: pushKey,
@@ -116,9 +120,11 @@ function Preferences({
         detail={t(
           supported
             ? "inbox.reminderHelp"
-            : vapid
-              ? "inbox.pushUnsupported"
-              : "inbox.pushNotConfigured",
+            : needsHomeScreen
+              ? "inbox.pushHomeScreen"
+              : vapid
+                ? "inbox.pushUnsupported"
+                : "inbox.pushNotConfigured",
         )}
       >
         {supported && (

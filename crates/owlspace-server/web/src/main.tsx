@@ -1,11 +1,16 @@
 /// <reference types="vite/client" />
 
+import { observeHistory } from "./platform/desktop-history";
+
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { createBrowserRouter } from "react-router";
 import { RouterProvider } from "react-router/dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 
+import { InstallProvider } from "./platform/install";
+import { captureInstall } from "./platform/install-state";
+import { fitVisualViewport } from "./platform/visual-viewport";
 import { ThemeProvider } from "./theme";
 import { initializeLocale, LocaleProvider } from "./i18n/provider";
 import { App } from "./App";
@@ -32,10 +37,16 @@ import "./styles/surfaces/files.css";
 import "./styles/surfaces/automation.css";
 import "./styles/cloud.css";
 import "./styles/connectors.css";
+import "./styles/window.css";
+import "./styles/touch.css";
 
 const root = document.getElementById("root");
 if (root) {
+  const installation = captureInstall();
+  import.meta.hot?.dispose(installation.dispose);
   initializeLocale();
+  const releaseViewport = fitVisualViewport(document.documentElement);
+  import.meta.hot?.dispose(releaseViewport);
   const router = createBrowserRouter(
     [
       {
@@ -53,14 +64,24 @@ if (root) {
       basename: basePath,
     },
   );
+  observeHistory(router.state.historyAction, window.history.state);
+  let locationKey = router.state.location.key;
+  const stopHistory = router.subscribe(({ historyAction, location }) => {
+    if (location.key === locationKey) return;
+    locationKey = location.key;
+    observeHistory(historyAction, window.history.state);
+  });
+  import.meta.hot?.dispose(stopHistory);
   createRoot(root).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>
         <ThemeProvider>
           <LocaleProvider>
-            <AppErrorBoundary>
-              <RouterProvider router={router} />
-            </AppErrorBoundary>
+            <InstallProvider controller={installation}>
+              <AppErrorBoundary>
+                <RouterProvider router={router} />
+              </AppErrorBoundary>
+            </InstallProvider>
           </LocaleProvider>
         </ThemeProvider>
       </QueryClientProvider>

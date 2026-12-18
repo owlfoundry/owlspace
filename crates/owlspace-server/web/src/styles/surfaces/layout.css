@@ -374,7 +374,7 @@
       opacity: 0.55;
     }
   }
-  dialog[open] {
+  dialog:not([data-dialog-kind="navigation"])[open] {
     animation: reveal-surface 160ms cubic-bezier(0.2, 0, 0, 1);
   }
   @keyframes reveal-surface {
@@ -400,11 +400,14 @@ dialog[data-dialog-kind="compact"] {
   inline-size: min(420px, calc(100% - 32px));
 }
 @media (max-width: 640px) {
-  dialog[data-dialog-kind="wide"] {
+  dialog[data-dialog-kind="wide"][open] {
+    inset: calc(var(--view-top) + var(--overlay-bottom)) 0 auto;
     margin: 0;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom)
+      var(--safe-left);
     inline-size: 100%;
     max-inline-size: none;
-    block-size: 100dvh;
+    block-size: calc(var(--view-height) - var(--overlay-bottom));
     max-block-size: none;
     border-radius: 0;
   }

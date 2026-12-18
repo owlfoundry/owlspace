@@ -331,11 +331,13 @@ dialog[data-dialog-kind="agent-inspector"][open] {
 }
 @media (width < 960px) {
   dialog[data-dialog-kind="agent-inspector"][open] {
-    inset: 0;
+    inset: calc(var(--view-top) + var(--overlay-bottom)) 0 auto;
     margin: 0;
+    padding: var(--safe-top) var(--safe-right) var(--safe-bottom)
+      var(--safe-left);
     inline-size: 100%;
     max-inline-size: none;
-    block-size: 100dvh;
+    block-size: calc(var(--view-height) - var(--overlay-bottom));
     max-block-size: none;
     border: 0;
     border-radius: 0;

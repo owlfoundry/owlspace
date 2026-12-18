@@ -3,7 +3,10 @@
 
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
-  min-block-size: 100dvh;
+  min-block-size: var(--view-height);
+  position: relative;
+  inset-block-start: var(--view-top);
+  padding-block-end: var(--safe-bottom);
   background: var(--owl-shell);
 }
 .shell--collapsed {
@@ -25,8 +28,9 @@
 .sidebar {
   position: sticky;
   inset-block-start: 0;
-  block-size: 100dvh;
-  padding: 12px;
+  max-block-size: calc(var(--view-height) - var(--safe-bottom));
+  padding: max(12px, var(--safe-top)) 12px 12px;
+  padding-inline-start: max(12px, var(--safe-start));
 }
 :is(.sidebar, .mobile-sidebar) > :not(nav, .settings-nav-stack) {
   flex-shrink: 0;
@@ -374,7 +378,7 @@ a.nav-label:hover {
 }
 
 :is(.shell--work, .shell--settings) {
-  block-size: 100dvh;
+  block-size: var(--view-height);
   overflow: hidden;
 }
 body:has(.shell--work, .shell--settings) {
@@ -383,7 +387,7 @@ body:has(.shell--work, .shell--settings) {
 :is(.shell--work, .shell--settings) .shell-main {
   min-block-size: 0;
   display: grid;
-  grid-template-rows: 48px auto minmax(0, 1fr);
+  grid-template-rows: auto auto minmax(0, 1fr);
   overflow: hidden;
 }
 .settings-scroll {
@@ -423,7 +427,8 @@ body:has(.shell--work, .shell--settings) {
 @media (width < 960px) {
   .shell,
   .shell--collapsed {
-    display: block;
+    grid-template-columns: minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
   }
   .sidebar {
     display: none;
@@ -433,21 +438,23 @@ body:has(.shell--work, .shell--settings) {
 
     background: var(--owl-surface);
   }
+  .shell-main {
+    padding-inline: var(--safe-start) var(--safe-end);
+  }
   .ui-topbar {
     gap: 6px;
+    block-size: calc(48px + var(--safe-top));
+    padding-block-start: var(--safe-top);
     padding-inline-start: 4px;
   }
   .ui-topbar .mobile-menu {
     display: inline-flex;
     flex: none;
-    min-inline-size: 44px;
-    min-block-size: 44px;
+    min-inline-size: 32px;
     justify-content: center;
   }
   .topbar-page-actions > :is(.button, .button--menu-trigger),
   .topbar-page-actions .button {
-    min-block-size: 44px;
-    min-inline-size: 44px;
     max-inline-size: 100%;
     padding-inline: 8px;
     font-size: 12px;
@@ -460,14 +467,21 @@ body:has(.shell--work, .shell--settings) {
   }
   dialog[data-dialog-kind="navigation"][open] {
     inset-inline: 0 auto;
-    inset-block: 0;
+    inset-block: var(--view-top) auto;
     margin: 0;
     inline-size: min(320px, calc(100vw - 24px));
-    block-size: 100dvh;
-    max-block-size: 100dvh;
+    max-inline-size: none;
+    block-size: var(--view-height);
+    max-block-size: none;
+    padding-block: var(--app-top) var(--safe-bottom);
+    padding-inline-start: var(--safe-start);
+    touch-action: pan-y pinch-zoom;
     border-start-start-radius: 0;
     border-end-start-radius: 0;
     background: var(--owl-sidebar);
+  }
+  dialog[data-dialog-kind="navigation"] :is(.dialog-content, .mobile-sidebar) {
+    touch-action: pan-y pinch-zoom;
   }
   dialog[data-dialog-kind="navigation"] > .dialog-content {
     flex: 1;
@@ -480,7 +494,7 @@ body:has(.shell--work, .shell--settings) {
     position: absolute;
     z-index: 1;
     inset-inline-end: 12px;
-    inset-block-start: 12px;
+    inset-block-start: calc(12px + var(--app-top));
     padding: 0;
     border: 0;
   }
@@ -508,7 +522,7 @@ body:has(.shell--work, .shell--settings) {
     padding-inline-end: 40px;
   }
   .mobile-sidebar .nav-link {
-    min-block-size: 44px;
+    min-block-size: 36px;
   }
   .mobile-sidebar .search-trigger kbd {
     display: none;
