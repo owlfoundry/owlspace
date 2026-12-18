@@ -15,6 +15,16 @@ use super::{
     records::{AuditOutcome, audit},
 };
 
+fn owner_quota_for_caller(mut error: AuthorityError, caller: Uuid, target: Uuid) -> AuthorityError {
+    if caller != target
+        && let AuthorityError::AccountQuotaExceeded { details } = &mut error
+    {
+        details.current = None;
+        details.manage_url = None;
+    }
+    error
+}
+
 /// Lifecycle operations on additional Workspaces. The built-in default remains active.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WorkspaceLifecycle {
@@ -198,6 +208,11 @@ impl Authority {
                 let limits = self.quota.limits(tx, org).await?;
                 check_seat(tx, org, &limits).await?;
             }
+        }
+        if role == Some(OrgRole::Owner) {
+            self.check_organization_owner(tx, org, account)
+                .await
+                .map_err(|error| owner_quota_for_caller(error, caller.account_id, account))?;
         }
         let narrowing = role < current;
         let affected = if narrowing {

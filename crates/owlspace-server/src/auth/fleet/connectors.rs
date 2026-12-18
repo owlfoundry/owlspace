@@ -256,10 +256,39 @@ async fn create(
 ) -> Result<(StatusCode, Json<ConnectorSummary>)> {
     let mut tx = auth.begin().await?;
     let caller = auth.fence_session(&mut tx, &session).await?;
-    let (scope, actor) = location
-        .write_connector_as(&auth, &mut tx, caller, namespace(input.scope))
+    let (scope, actor, limits) = location
+        .write_with_limits(&auth, &mut tx, caller, namespace(input.scope))
         .await?;
     let directory = directory(location, caller.account_id);
+    if let Some(limit) = limits.max_connectors_per_namespace {
+        let (workspace, owner) = directory.namespace(input.scope)?;
+        let kind = input.scope.as_str();
+        let count = match input.scope {
+            ConnectorScope::Organization => sqlx::query_scalar(
+                "SELECT count(*) FROM connectors WHERE organization_id = $1 AND scope = 'organization'",
+            ).bind(location.org),
+            ConnectorScope::Workspace => sqlx::query_scalar(
+                "SELECT count(*) FROM connectors WHERE organization_id = $1 AND scope = 'workspace' AND workspace_id = $2",
+            ).bind(location.org).bind(workspace),
+            ConnectorScope::Personal => sqlx::query_scalar(
+                "SELECT count(*) FROM connectors WHERE organization_id = $1 AND scope = 'personal' AND owner_account_id = $2",
+            ).bind(location.org).bind(owner),
+        };
+        let current: i64 = count.fetch_one(&mut *tx).await?;
+        if current >= limit {
+            let error = limits.namespace_rejection(
+                location.org,
+                kind,
+                "max_connectors_per_namespace",
+                limit,
+                Some(current),
+            );
+            return Err(auth
+                .rollback_authority_error(tx, workspace, error.into())
+                .await
+                .into());
+        }
+    }
     let refresh = input.refresh;
     let id = auth.connectors.create(&mut tx, directory, input).await?;
     audit(

@@ -106,6 +106,8 @@ The Agent DM participant columns are present only for `dm`; `UNIQUE (workspace_i
 
 `channel_message_card_links` has composite foreign keys to `(workspace_id, channel_id, message_id)` and `(workspace_id, card_id)`. Store provenance in `source` (`explicit`, `body_ref`, or `created_from_message`) per relationship so recomputing one source cannot erase another. `card_comment_card_links` uses the same pattern for Workspace-scoped Card comments and target Cards, with `explicit` or `body_ref` provenance. Recompute applicable links with the owning message or comment revision. Insert `created_from_message` with Card creation in the same Workspace transaction. Project distinct targets under current authority to both endpoints in the same read snapshot.
 
+When Viewer posting limits are configured, `viewer_posting_rate_limits` stores minute and hour starts, counts, and last update per `(organization_id, workspace_id, account_id)`. The Workspace fence and conditional upsert check both UTC windows together. The counter and message commit together; a failed write or an idempotent replay consumes no capacity. Maintenance prunes rows whose hour window has ended in bounded batches using the hour-start index.
+
 ## Inbox and notification storage
 
 `card_subscriptions` holds a sparse personal override `following | unfollowed` on `(workspace_id, card_id, account_id)`; an absent row uses [automatic following](04-kanban-state-machine-and-handoffs.md#card-following). This relation belongs to Kanban and arrives with Card collaboration, after the base Inbox.

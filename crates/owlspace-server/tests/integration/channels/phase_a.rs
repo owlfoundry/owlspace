@@ -1459,3 +1459,163 @@ async fn channel_history_bounds_settings_and_defers_wide_mentions() {
         after = seq;
     }
 }
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise both windows and unmetered operations in one fixture"
+)]
+async fn viewer_posting_limit_counts_committed_text_writes_across_conversations() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let disabled = fixture(url.clone(), pool.clone(), None).await;
+    let (id, viewer) = disabled
+        .person("limited-viewer@example.test", "viewer")
+        .await;
+    disabled.local_role(id, Some(WorkspaceRole::Viewer)).await;
+    let owner = disabled.owner_browser().await;
+    let default = disabled
+        .post_channel(Credential::Browser(&owner), "public", "Rate test")
+        .await;
+    let dm = uid(&disabled.human_dm(&viewer, disabled.owner).await["id"]);
+    let public = format!("{}/channels/{default}/messages", disabled.root(BROWSER));
+    let private = format!("{}/channels/{dm}/messages", disabled.root(BROWSER));
+    let post = |app, path, body, key| {
+        json_request(
+            app,
+            Credential::Browser(&viewer),
+            Method::POST,
+            path,
+            body,
+            key,
+        )
+    };
+    expect(
+        post(&disabled.app, &public, text("Unmetered"), None).await,
+        S::CREATED,
+    )
+    .await;
+    let counts = || {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT minute_count,hour_count FROM viewer_posting_rate_limits WHERE account_id=$1",
+        )
+        .bind(id)
+        .fetch_optional(&pool)
+    };
+    assert_eq!(counts().await.unwrap(), None);
+    let with_limit = |per_minute, per_hour| {
+        server_fixture_with(
+            url.clone(),
+            pool.clone(),
+            None,
+            None,
+            FileLimits::default(),
+            "/",
+            move |builder| {
+                builder.with_viewer_posting_rate_limit(Some(
+                    owlspace_server::ViewerPostingRateLimit {
+                        per_minute,
+                        per_hour,
+                    },
+                ))
+            },
+        )
+    };
+    let zero = with_limit(5, 0).await;
+    assert_eq!(
+        expect(
+            post(&zero.app, &public, text("Blocked"), None).await,
+            S::TOO_MANY_REQUESTS
+        )
+        .await["code"],
+        "rate_limited"
+    );
+    assert_eq!(counts().await.unwrap(), None);
+    let f = with_limit(2, 3).await;
+    let send = || post(&f.app, &public, text("Metered"), Some("metered"));
+    let created = expect(send().await, S::CREATED).await;
+    assert_eq!(expect(send().await, S::CREATED).await["id"], created["id"]);
+    expect(
+        post(
+            &f.app,
+            &public,
+            text("Conflicting content"),
+            Some("metered"),
+        )
+        .await,
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(counts().await.unwrap(), Some((1, 1)));
+    // Keep the active windows fixed until each explicit rollover, even if the
+    // wall clock crosses a minute or hour while the requests are running.
+    sqlx::query("UPDATE viewer_posting_rate_limits SET minute_start=minute_start+interval '1 day',hour_start=hour_start+interval '1 day' WHERE account_id=$1").bind(id).execute(&pool).await.unwrap();
+    let edit = format!("{public}/{}", uid(&created["id"]));
+    let who = Credential::Browser(&viewer);
+    f.send(
+        who,
+        Method::PATCH,
+        &edit,
+        json!({"expected_revision":99,"body":"Stale edit rolls back the counter write"}),
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(counts().await.unwrap(), Some((1, 1)));
+    f.send(
+        who,
+        Method::PATCH,
+        &edit,
+        json!({"expected_revision":1,"body":"Updated"}),
+        S::OK,
+    )
+    .await;
+    let rejected = expect(
+        post(&f.app, &private, text("Other conversation"), None).await,
+        S::TOO_MANY_REQUESTS,
+    )
+    .await;
+    assert_eq!(rejected["code"], "rate_limited");
+    f.send(
+        who,
+        Method::DELETE,
+        &format!("{edit}?expected_revision=2"),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    f.send(
+        who,
+        Method::PUT,
+        &format!("{}/channels/{default}/read-cursor", f.root(BROWSER)),
+        json!({"last_read_message_seq":1}),
+        S::OK,
+    )
+    .await;
+    assert_eq!(counts().await.unwrap(), Some((2, 2)));
+    sqlx::query("UPDATE viewer_posting_rate_limits SET minute_start=date_trunc('minute',clock_timestamp(),'UTC')-interval '1 minute' WHERE account_id=$1").bind(id).execute(&pool).await.unwrap();
+    expect(
+        post(&f.app, &private, text("Next minute"), None).await,
+        S::CREATED,
+    )
+    .await;
+    expect(
+        post(&f.app, &public, text("Hour saturated"), None).await,
+        S::TOO_MANY_REQUESTS,
+    )
+    .await;
+    assert_eq!(counts().await.unwrap(), Some((1, 3)));
+    let old_windows = || {
+        sqlx::query("UPDATE viewer_posting_rate_limits SET hour_start=date_trunc('hour',clock_timestamp(),'UTC')-interval '2 hours',minute_start=date_trunc('minute',clock_timestamp(),'UTC')-interval '2 hours' WHERE account_id=$1").bind(id).execute(&pool)
+    };
+    old_windows().await.unwrap();
+    expect(
+        post(&f.app, &public, text("New hour"), None).await,
+        S::CREATED,
+    )
+    .await;
+    assert_eq!(counts().await.unwrap(), Some((1, 1)));
+    old_windows().await.unwrap();
+    f.jobs.run_maintenance(None).await.unwrap();
+    assert_eq!(counts().await.unwrap(), None);
+}

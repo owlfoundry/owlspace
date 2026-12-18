@@ -294,14 +294,35 @@ async fn create(
     let package = Package::parse(input.files)?;
     let mut tx = auth.begin().await?;
     let caller = auth.fence_session(&mut tx, &session).await?;
-    let (scope, actor) = target
-        .write_as(&auth, &mut tx, caller, level(input.scope))
+    let (scope, actor, limits) = target
+        .write_with_limits(&auth, &mut tx, caller, level(input.scope))
         .await?;
     let skills = Skills {
         organization_id: target.org,
         workspace_id: target.workspace,
         personal: Some(caller.account_id),
     };
+    if let Some(limit) = limits.max_skill_bytes_per_namespace
+        && let Some((current, projected)) = skills
+            .byte_quota_usage(&mut tx, input.scope, 0, &package)
+            .await?
+        && projected > limit
+    {
+        let error = limits.namespace_rejection(
+            target.org,
+            input.scope.as_str(),
+            "max_skill_bytes_per_namespace",
+            limit,
+            Some(current),
+        );
+        let workspace = target
+            .workspace
+            .filter(|_| input.scope == SkillScope::Workspace);
+        return Err(auth
+            .rollback_authority_error(tx, workspace, error.into())
+            .await
+            .into());
+    }
     let detail = skills
         .create(&mut tx, input.scope, caller.account_id, package)
         .await?;
@@ -335,17 +356,35 @@ async fn update(
         personal: Some(caller.account_id),
     };
     let summary = skills.summary(&mut tx, target.skill).await?;
-    let (scope, actor) = location
-        .write_as(&auth, &mut tx, caller, level(summary.scope))
+    let (scope, actor, limits) = location
+        .write_with_limits(&auth, &mut tx, caller, level(summary.scope))
         .await?;
+    let current = skills
+        .check_revision(&mut tx, target.skill, input.expected_revision)
+        .await?;
+    if let Some(limit) = limits.max_skill_bytes_per_namespace
+        && let Some((namespace_bytes, projected)) = skills
+            .byte_quota_usage(&mut tx, current.scope, current.total_bytes, &package)
+            .await?
+        && projected > limit
+    {
+        let error = limits.namespace_rejection(
+            location.org,
+            current.scope.as_str(),
+            "max_skill_bytes_per_namespace",
+            limit,
+            Some(namespace_bytes),
+        );
+        let workspace = location
+            .workspace
+            .filter(|_| current.scope == SkillScope::Workspace);
+        return Err(auth
+            .rollback_authority_error(tx, workspace, error.into())
+            .await
+            .into());
+    }
     let detail = skills
-        .update(
-            &mut tx,
-            target.skill,
-            caller.account_id,
-            package,
-            input.expected_revision,
-        )
+        .update(&mut tx, &current, caller.account_id, package)
         .await?;
     audit(
         &mut tx,

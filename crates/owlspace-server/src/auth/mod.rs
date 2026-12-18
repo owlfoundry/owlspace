@@ -136,7 +136,11 @@ impl IntoResponse for AuthError {
             Self::Authority(A::OrganizationSuspended) => {
                 (StatusCode::FORBIDDEN, "organization_suspended")
             }
-            Self::Authority(A::QuotaExceeded { details, .. }) => return quota_response(*details),
+            Self::Authority(
+                A::QuotaExceeded { details, .. } | A::AccountQuotaExceeded { details },
+            ) => {
+                return quota_response(*details);
+            }
             Self::Authority(A::LastOrgOwner) => (StatusCode::CONFLICT, "last_org_owner"),
             Self::Authority(A::Denied) => (StatusCode::FORBIDDEN, "forbidden"),
             Self::Authority(A::InvalidInvite) => (StatusCode::BAD_REQUEST, "invalid_invite"),
@@ -220,6 +224,8 @@ pub struct AuthService {
     pub(crate) cloud_drivers: crate::cloud_agents::CloudDriverRegistry,
     pub(crate) cloud_key: Option<Arc<crate::cloud_agents::EncryptionKey>>,
     pub(crate) dispatch_wake: WakeCoordinator,
+    pub(crate) viewer_posting_rate_limit: Option<crate::ViewerPostingRateLimit>,
+    pub(crate) delivery_instructions: Option<Arc<dyn crate::DeliveryInstructionsProvider>>,
     pub(crate) carrier_gateway: Option<crate::jobs::GatewayClient>,
 }
 
@@ -333,6 +339,8 @@ impl AuthService {
                 .map(crate::cloud_agents::EncryptionKey::derive)
                 .map(Arc::new),
             carrier_gateway: None,
+            viewer_posting_rate_limit: None,
+            delivery_instructions: None,
             dispatch_wake: match config.scheduler {
                 crate::SchedulerMode::Internal => WakeCoordinator::default(),
                 crate::SchedulerMode::External => WakeCoordinator::immediate_only(),

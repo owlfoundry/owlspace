@@ -1130,44 +1130,46 @@ async fn catalog_page_fetches_selected_details_and_mcp_list_needs_no_secret_colu
 }
 
 #[tokio::test]
-async fn connector_writes_share_workspace_and_organization_admission() {
+async fn connector_creation_uses_namespace_write_fences() {
     let Some((_db, f)) = make_fixture(true, false).await else {
         return;
     };
     let browser = owner(&f).await;
-    let mut guard = f.pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
-        .bind(f.scope.organization_id)
-        .execute(&mut *guard)
-        .await
-        .unwrap();
-    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR SHARE")
-        .bind(f.scope.organization_id)
-        .bind(f.scope.workspace_id)
-        .execute(&mut *guard)
-        .await
-        .unwrap();
-    tokio::time::timeout(Duration::from_secs(5), async {
-        create_simple(&f, &browser, "workspace", "shared-workspace").await;
-        create_simple(&f, &browser, "personal", "shared-personal").await;
-    })
-    .await
-    .expect("independent connector writes must not wait on other shared admission locks");
-    let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(&mut *guard)
-        .await
-        .unwrap();
-    let ((), ()) = tokio::time::timeout(Duration::from_secs(5), async {
-        tokio::join!(async { create_simple(&f, &browser, "organization", "exclusive-org").await; }, async {
-            loop {
-                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
-                    .bind(blocker).fetch_one(&f.pool).await.unwrap();
-                if waiting { break; }
-                tokio::task::yield_now().await;
-            }
-            guard.commit().await.unwrap();
-        })
-    }).await.expect("Organization-scoped writes must wait on the Organization fence");
+    for scope in ["organization", "workspace"] {
+        let mut guard = f.pool.begin().await.unwrap();
+        let lock = if scope == "organization" {
+            sqlx::query("SELECT id FROM organizations WHERE id=$1 FOR SHARE")
+                .bind(f.scope.organization_id)
+        } else {
+            sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR SHARE")
+                .bind(f.scope.organization_id)
+                .bind(f.scope.workspace_id)
+        };
+        lock.execute(&mut *guard).await.unwrap();
+        if scope == "organization" {
+            tokio::time::timeout(
+                Duration::from_secs(5),
+                create_simple(&f, &browser, "personal", "shared-personal"),
+            )
+            .await
+            .expect("personal creation shares Organization admission");
+        }
+        let blocker: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *guard)
+            .await
+            .unwrap();
+        tokio::time::timeout(Duration::from_secs(5), async {
+            tokio::join!(create_simple(&f, &browser, scope, "exclusive"), async {
+                loop {
+                    let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
+                        .bind(blocker).fetch_one(&f.pool).await.unwrap();
+                    if waiting { break; }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                guard.commit().await.unwrap();
+            })
+        }).await.unwrap_or_else(|_| panic!("creation must wait on the exclusive {scope} fence"));
+    }
 }
 
 #[tokio::test]
@@ -4756,4 +4758,201 @@ async fn connector_directory_pages_scope_slug_and_wire_budget_without_skipping()
     )
     .await;
     assert_eq!(invalid["error"]["code"], -32602);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise independent namespace limits and inactive rows with the same two accounts"
+)]
+async fn connector_namespace_limits_serialize_the_last_slot_and_count_inactive_registrations() {
+    let Some((_db, f)) = make_fixture_with(true, false, |builder| {
+        builder.with_quota_policy(owlspace_server::authority::AuthorityLimits {
+            max_connectors_per_namespace: Some(1),
+            ..Default::default()
+        })
+    })
+    .await
+    else {
+        return;
+    };
+    let browser = owner(&f).await;
+    let (admin, info) = session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("connector-quota-admin@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let admin_id: Uuid = serde_json::from_value(info["account_id"].clone()).unwrap();
+    assert_ne!(admin_id, f.owner);
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!(
+                "{BROWSER}/organizations/{}/members/{admin_id}",
+                f.scope.organization_id
+            ),
+            json!({"role":"admin"}),
+            Some(&browser),
+        )
+        .await,
+        Status::NO_CONTENT,
+    )
+    .await;
+    let root = path(&f);
+    let create = |actor, scope, slug| {
+        call(
+            &f.app,
+            Method::POST,
+            &root,
+            json!({"scope":scope,"slug":slug,"title":slug,"endpoint_url":"https://mcp.example.test/mcp","auth_kind":"none"}),
+            Some(actor),
+        )
+    };
+    let mut workspace_connector = None;
+    for scope in ["organization", "workspace"] {
+        let (a, b) = tokio::join!(create(&browser, scope, "one"), create(&admin, scope, "two"));
+        let (created, rejected) = if a.status() == Status::CREATED {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        let row = expect(created, Status::CREATED).await;
+        assert_eq!(expect(rejected, Status::CONFLICT).await["scope"], scope);
+        if scope == "workspace" {
+            workspace_connector = Some(serde_json::from_value::<Uuid>(row["id"].clone()).unwrap());
+        }
+    }
+    let id = workspace_connector.unwrap();
+    for state in ["disabled", "needs_auth"] {
+        sqlx::query("UPDATE connectors SET status=$2,enabled=($2<>'disabled') WHERE id=$1")
+            .bind(id)
+            .bind(state)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert_eq!(
+            expect(
+                create(&browser, "workspace", "extra").await,
+                Status::CONFLICT
+            )
+            .await["code"],
+            "quota_exceeded"
+        );
+    }
+    for actor in [&browser, &admin] {
+        expect(
+            create(actor, "personal", "independent").await,
+            Status::CREATED,
+        )
+        .await;
+        assert_eq!(
+            expect(create(actor, "personal", "extra").await, Status::CONFLICT).await["scope"],
+            "personal"
+        );
+    }
+    let deleted = call(
+        &f.app,
+        Method::DELETE,
+        &format!("{root}/{id}?expected_revision=1"),
+        Value::Null,
+        Some(&browser),
+    )
+    .await;
+    expect(deleted, Status::NO_CONTENT).await;
+    expect(
+        create(&browser, "workspace", "replacement").await,
+        Status::CREATED,
+    )
+    .await;
+}
+
+#[tokio::test]
+async fn webhook_counts_and_skill_bytes_are_independent_namespace_limits() {
+    let Some((_db, f)) = make_fixture_with(true, true, |builder| {
+        builder.with_quota_policy(owlspace_server::authority::AuthorityLimits {
+            max_webhooks_per_namespace: Some(1),
+            max_skill_bytes_per_namespace: Some(200),
+            ..Default::default()
+        })
+    })
+    .await
+    else {
+        return;
+    };
+    let browser = owner(&f).await;
+    let org = format!("{BROWSER}/organizations/{}", f.scope.organization_id);
+    let workspace = format!("{org}/workspaces/{}", f.scope.workspace_id);
+    for (root, scope) in [(&org, "organization"), (&workspace, "workspace")] {
+        let path = format!("{root}/webhooks");
+        let register = || {
+            call(
+                &f.app,
+                Method::POST,
+                &path,
+                json!({
+                    "url":"https://example.test/outbound","event_types":["card.created"],"signing_secret":"A".repeat(43),"enabled":false,
+                }),
+                Some(&browser),
+            )
+        };
+        expect(register().await, Status::CREATED).await;
+        let rejected = expect(register().await, Status::CONFLICT).await;
+        assert_eq!(rejected["scope"], scope);
+        assert_eq!(rejected["metric"], "max_webhooks_per_namespace");
+    }
+    let path = format!("{workspace}/skills");
+    let files = |slug, size| json!([{"path":"SKILL.md","content":format!("---\nname: {slug}\ndescription: Test\n---\n{}", "x".repeat(size))}]);
+    let create = |scope, slug, size| {
+        call(
+            &f.app,
+            Method::POST,
+            &path,
+            json!({"scope":scope,"files":files(slug,size)}),
+            Some(&browser),
+        )
+    };
+    let created = expect(create("workspace", "main", 130).await, Status::CREATED).await;
+    let id = created["id"].as_str().unwrap();
+    let edit_path = format!("{path}/{id}");
+    let edit = |revision, bytes| {
+        call(
+            &f.app,
+            Method::PUT,
+            &edit_path,
+            json!({"expected_revision":revision,"files":files("main",bytes)}),
+            Some(&browser),
+        )
+    };
+    assert_eq!(
+        expect(edit(2, 190).await, Status::CONFLICT).await["code"],
+        "revision_conflict"
+    );
+    assert_eq!(
+        expect(edit(1, 190).await, Status::CONFLICT).await["metric"],
+        "max_skill_bytes_per_namespace"
+    );
+    expect(create("workspace", "another", 10).await, Status::CONFLICT).await;
+    expect(create("personal", "another", 10).await, Status::CREATED).await;
+    expect(edit(1, 50).await, Status::OK).await;
+    expect(create("workspace", "another", 10).await, Status::CREATED).await;
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &format!("{edit_path}?expected_revision=2"),
+            Value::Null,
+            Some(&browser),
+        )
+        .await,
+        Status::NO_CONTENT,
+    )
+    .await;
+    expect(edit(2, 190).await, Status::NOT_FOUND).await;
 }

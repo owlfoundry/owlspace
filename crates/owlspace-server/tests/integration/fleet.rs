@@ -2277,6 +2277,7 @@ impl owlspace_server::authority::QuotaPolicy for FleetPlan {
                 replay_retention_days: 14,
                 audit_retention_days: Some(60),
                 manage_url: Some(PLAN_URL.into()),
+                ..Default::default()
             },
         )))
     }

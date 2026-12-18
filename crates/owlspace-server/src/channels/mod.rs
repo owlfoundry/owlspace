@@ -24,6 +24,8 @@ mod attachments;
 pub(crate) mod links;
 pub(crate) mod management;
 mod posting;
+mod rate_limit;
+pub use rate_limit::ViewerPostingRateLimit;
 mod timeline;
 pub(crate) use posting::PostingReader;
 mod visibility;
@@ -662,6 +664,10 @@ impl<'a> Channels<'a> {
             .await
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep authorization, replay, and mutation in transaction order"
+    )]
     pub(crate) async fn apply_command(
         &self,
         scope: WorkspaceScope,
@@ -719,6 +725,18 @@ impl<'a> Channels<'a> {
         } else {
             None
         };
+        if let Some(limit) = self.auth.viewer_posting_rate_limit
+            && actor.is_viewer()
+            && command.message_input().is_some()
+        {
+            limit
+                .record(
+                    &mut tx,
+                    scope,
+                    actor.account().expect("Viewer is a human account"),
+                )
+                .await?;
+        }
         let storage = if delete {
             crate::files::StorageChanges::capture(&mut tx, self.auth.authority(), [scope]).await?
         } else {

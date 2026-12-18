@@ -11,6 +11,7 @@ export interface GatewayEnv {
   CORE_SCHEDULER: DurableObjectNamespace<CoreSchedulerDO>;
   CORE_APP?: DurableObjectNamespace<CoreAppContainerDO>;
   CORE_REPLICA_COUNT?: number;
+  MAX_BROWSER_WS_PER_WORKSPACE?: string;
   /** Optional trusted HTTP Core origin, e.g. a local Core fixture or an existing private pool. */
   CORE_ORIGIN?: string;
   CORE_CONTAINER_ENV?: Record<string, string>;

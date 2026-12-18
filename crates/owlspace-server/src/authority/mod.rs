@@ -33,6 +33,8 @@ pub enum AuthorityError {
     #[error("organization_suspended")]
     OrganizationSuspended,
     #[error("quota_exceeded: {}", .details.metric)]
+    AccountQuotaExceeded { details: Box<QuotaExceeded> },
+    #[error("quota_exceeded: {}", .details.metric)]
     QuotaExceeded {
         organization_id: Uuid,
         details: Box<QuotaExceeded>,
@@ -146,6 +148,9 @@ pub struct AuthorityLimits {
     pub workspaces: Option<i64>,
     pub max_machines: Option<i64>,
     pub max_agents: Option<i64>,
+    pub max_connectors_per_namespace: Option<i64>,
+    pub max_webhooks_per_namespace: Option<i64>,
+    pub max_skill_bytes_per_namespace: Option<i64>,
     pub replay_retention_days: u32,
     pub audit_retention_days: Option<u32>,
     pub manage_url: Option<String>,
@@ -158,6 +163,9 @@ impl Default for AuthorityLimits {
             workspaces: None,
             max_machines: None,
             max_agents: None,
+            max_connectors_per_namespace: None,
+            max_webhooks_per_namespace: None,
+            max_skill_bytes_per_namespace: None,
             replay_retention_days: 30,
             audit_retention_days: None,
             manage_url: None,
@@ -173,10 +181,21 @@ impl AuthorityLimits {
         limit: i64,
         current: Option<i64>,
     ) -> AuthorityError {
+        self.namespace_rejection(organization_id, "organization", metric, limit, current)
+    }
+
+    pub(crate) fn namespace_rejection(
+        &self,
+        organization_id: Uuid,
+        scope: &str,
+        metric: &str,
+        limit: i64,
+        current: Option<i64>,
+    ) -> AuthorityError {
         AuthorityError::QuotaExceeded {
             organization_id,
             details: Box::new(QuotaExceeded {
-                scope: "organization".into(),
+                scope: scope.into(),
                 metric: metric.into(),
                 limit,
                 current,
@@ -228,6 +247,27 @@ impl Default for AutomationLimits {
 /// before changing that state. Preserve the account → Organization → Workspace lock
 /// order so policy updates serialize with Core admission under READ COMMITTED.
 pub trait QuotaPolicy: Send + Sync + 'static {
+    /// Check admission with the active creator's account locked.
+    fn check_organization_creation<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _account_id: Uuid,
+    ) -> AuthorityFuture<'a, ()> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
+    /// Check an existing Organization's new Owner with the account and Organization locked.
+    /// Core clears `current` and `manage_url` from `AccountQuotaExceeded` when the
+    /// caller is promoting another account; a self-directed change retains both fields.
+    fn check_organization_owner<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _org_id: Uuid,
+        _target_account_id: Uuid,
+    ) -> AuthorityFuture<'a, ()> {
+        Box::pin(std::future::ready(Ok(())))
+    }
+
     /// Check write admission before any Workspace authority lock is taken.
     fn check_write_access<'a>(
         &'a self,
@@ -318,6 +358,7 @@ pub trait OrganizationCreated: Send + Sync + 'static {
         &'a self,
         db: &'a mut PgConnection,
         organization: Organization,
+        creator_account_id: Uuid,
     ) -> AuthorityFuture<'a, ()>;
 }
 
@@ -504,6 +545,7 @@ impl Authority {
             organization_id: Uuid::new_v4(),
             workspace_id: Uuid::new_v4(),
         };
+        self.quota.check_organization_creation(db, account).await?;
         sqlx::query("INSERT INTO organizations (id, kind, name, default_workspace_id) VALUES ($1, $2, $3, $4)")
             .bind(scope.organization_id).bind(kind).bind(name(organization_name)?)
             .bind(scope.workspace_id)
@@ -514,7 +556,7 @@ impl Authority {
         };
         // Wrappers can install their policy state before the first seat and Workspace are admitted.
         if let Some(hook) = &self.created {
-            hook.created(db, organization).await?;
+            hook.created(db, organization, account).await?;
         }
         let limits = self.write_limits(db, scope.organization_id).await?;
         check_seat(db, scope.organization_id, &limits).await?;
@@ -719,6 +761,15 @@ impl Authority {
             return Err(limits.rejection(org, metric, limit, None));
         }
         Ok(())
+    }
+
+    pub(crate) async fn check_organization_owner(
+        &self,
+        db: &mut PgConnection,
+        org: Uuid,
+        account: Uuid,
+    ) -> Result<()> {
+        self.quota.check_organization_owner(db, org, account).await
     }
 
     async fn write_limits(&self, db: &mut PgConnection, org: Uuid) -> Result<AuthorityLimits> {

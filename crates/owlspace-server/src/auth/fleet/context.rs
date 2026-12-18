@@ -7,8 +7,8 @@ use uuid::Uuid;
 
 use super::{AuthError, AuthService, Result};
 use crate::authority::{
-    AuthorityError, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole, WorkspaceAction,
-    WorkspaceScope, lock_personal_member, share_workspace_admission,
+    AuthorityError, AuthorityLimits, AuthorizedHuman, HumanCaller, InviteScope, OrgAction, OrgRole,
+    WorkspaceAction, WorkspaceScope, lock_personal_member, share_workspace_admission,
 };
 
 #[derive(Clone, Copy, Deserialize)]
@@ -51,6 +51,29 @@ impl ContextTarget {
         caller: HumanCaller,
         level: MemoryScope,
     ) -> Result<(InviteScope, AuthorizedHuman)> {
+        let (scope, actor, _) = self.fenced_write(auth, tx, caller, level, false).await?;
+        Ok((scope, actor))
+    }
+
+    pub(super) async fn write_with_limits(
+        self,
+        auth: &AuthService,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        level: MemoryScope,
+    ) -> Result<(InviteScope, AuthorizedHuman, AuthorityLimits)> {
+        let (scope, actor, limits) = self.fenced_write(auth, tx, caller, level, true).await?;
+        Ok((scope, actor, limits.expect("requested namespace limits")))
+    }
+
+    async fn fenced_write(
+        self,
+        auth: &AuthService,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        level: MemoryScope,
+        load_limits: bool,
+    ) -> Result<(InviteScope, AuthorizedHuman, Option<AuthorityLimits>)> {
         let authority = auth.authority();
         if level == MemoryScope::Organization {
             authority.lock_org_exclusive(tx, self.org).await?;
@@ -69,19 +92,24 @@ impl ContextTarget {
         if actor.organization_role < minimum {
             return Err(AuthorityError::Denied.into());
         }
+        let limits = if load_limits {
+            Some(authority.limits(tx, self.org).await?)
+        } else {
+            None
+        };
         if level == MemoryScope::Workspace {
             let scope = self.workspace().ok_or(AuthError::NotFound)?;
             let actor = auth
                 .lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)
                 .await?;
-            return Ok((InviteScope::Workspace(scope), actor));
+            return Ok((InviteScope::Workspace(scope), actor, limits));
         }
         if level == MemoryScope::Personal {
             lock_personal_member(tx, self.org, caller.account_id).await?;
         }
         self.read_as(auth, tx, caller).await?;
         authority.check_write_access(tx, self.org).await?;
-        Ok((InviteScope::Organization(self.org), actor))
+        Ok((InviteScope::Organization(self.org), actor, limits))
     }
 
     pub(super) async fn check_write_as(

@@ -626,7 +626,7 @@ struct Extension {
 }
 
 async fn install_extension_policy(pool: &PgPool) {
-    sqlx::query("CREATE TABLE extension_policy (org uuid PRIMARY KEY REFERENCES organizations (id), suspended boolean NOT NULL DEFAULT false, max_workspaces bigint NOT NULL DEFAULT 2)")
+    sqlx::query("CREATE TABLE extension_policy (org uuid PRIMARY KEY REFERENCES organizations (id), creator uuid NOT NULL REFERENCES accounts (id), suspended boolean NOT NULL DEFAULT false, max_workspaces bigint NOT NULL DEFAULT 2)")
         .execute(pool).await.unwrap();
 }
 
@@ -648,10 +648,12 @@ impl OrganizationCreated for Extension {
         &'a self,
         db: &'a mut PgConnection,
         organization: Organization,
+        creator_account_id: Uuid,
     ) -> AuthorityFuture<'a, ()> {
         Box::pin(async move {
-            sqlx::query("INSERT INTO extension_policy (org) VALUES ($1)")
+            sqlx::query("INSERT INTO extension_policy (org, creator) VALUES ($1,$2)")
                 .bind(organization.organization_id)
+                .bind(creator_account_id)
                 .execute(db)
                 .await?;
             if self.fail {
@@ -727,6 +729,14 @@ async fn authority_hooks_and_quota_share_uncommitted_state_and_delete_remains_av
     let svc = svc.with_organization_created(Extension { fail: false });
     let default = team(&svc, &pool, owner).await;
     let organization = default.organization_id;
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>("SELECT creator FROM extension_policy WHERE org=$1")
+            .bind(organization)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        owner
+    );
     let additional = workspace(&svc, &pool, owner, organization, DefaultAccess::Write).await;
     let mut tx = authority_transaction(&pool).await;
     let result = svc
@@ -1670,4 +1680,146 @@ async fn assert_mint_retry(
         mint(svc, pool, owner, changed).await,
         Err(AuthorityError::IdempotencyConflict)
     ));
+}
+
+pub(crate) struct OwnerAllowance;
+
+impl QuotaPolicy for OwnerAllowance {
+    fn limits<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(std::future::ready(Ok(AuthorityLimits::default())))
+    }
+
+    fn check_organization_creation<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        account: Uuid,
+    ) -> AuthorityFuture<'a, ()> {
+        owner_allowance(db, account)
+    }
+
+    fn check_organization_owner<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        _: Uuid,
+        account: Uuid,
+    ) -> AuthorityFuture<'a, ()> {
+        owner_allowance(db, account)
+    }
+}
+
+fn owner_allowance(db: &mut PgConnection, account: Uuid) -> AuthorityFuture<'_, ()> {
+    Box::pin(async move {
+        let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organization_members WHERE account_id=$1 AND active AND role='owner'")
+            .bind(account).fetch_one(db).await?;
+        if count >= 1 {
+            return Err(AuthorityError::AccountQuotaExceeded {
+                details: Box::new(owlspace_types::auth::QuotaExceeded {
+                    scope: "account".into(),
+                    metric: "organization_ownership".into(),
+                    limit: 1,
+                    current: Some(count),
+                    manage_url: Some("/account/organization-ownership".into()),
+                }),
+            });
+        }
+        Ok(())
+    })
+}
+
+#[tokio::test]
+async fn account_owner_admission_serializes_creation_and_promotion() {
+    use axum::response::IntoResponse as _;
+    let Some((_db, _, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let service = Authority::new(TenancyMode::MultiOrganization).with_quota_policy(OwnerAllowance);
+    let owner = account(&pool).await;
+    let team = team(&service, &pool, owner).await;
+    let concurrent_creator = account(&pool).await;
+    let candidate = account(&pool).await;
+    let mut tx = authority_transaction(&pool).await;
+    service
+        .set_organization_member(
+            &mut tx,
+            caller(owner),
+            team.organization_id,
+            candidate,
+            Some(OrgRole::Member),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let service = &service;
+    let pool = &pool;
+    let create = |id| async move {
+        let mut tx = authority_transaction(pool).await;
+        let result = service
+            .create_organization(&mut tx, caller(id), "Independent")
+            .await;
+        if result.is_ok() {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+        }
+        result.map(|_| ())
+    };
+    let promote = async {
+        let mut tx = authority_transaction(pool).await;
+        let result = service
+            .set_organization_member(
+                &mut tx,
+                caller(owner),
+                team.organization_id,
+                candidate,
+                Some(OrgRole::Owner),
+            )
+            .await;
+        if result.is_ok() {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+        }
+        result
+    };
+    let creations = tokio::join!(create(concurrent_creator), create(concurrent_creator));
+    let creation_and_promotion = tokio::join!(create(candidate), promote);
+    for ((left, right), right_promotes_another_account) in
+        [(creations, false), (creation_and_promotion, true)]
+    {
+        let (error, redacted) = match (left, right) {
+            (Ok(()), Err(error)) => (error, right_promotes_another_account),
+            (Err(error), Ok(())) => (error, false),
+            result => panic!("expected exactly one admission: {result:?}"),
+        };
+        assert!(matches!(error, AuthorityError::AccountQuotaExceeded { .. }));
+        let response = owlspace_server::auth::AuthError::from(error).into_response();
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let body = common::auth::expect(response, axum::http::StatusCode::CONFLICT).await;
+        assert_eq!(body["code"], "quota_exceeded");
+        assert_eq!(body["scope"], "account");
+        if redacted {
+            assert!(body.get("current").is_none());
+            assert!(body.get("manage_url").is_none());
+        } else {
+            assert_eq!(body["current"], 1);
+            assert_eq!(body["manage_url"], "/account/organization-ownership");
+        }
+        assert!(!body.to_string().contains(&team.organization_id.to_string()));
+    }
+    let mut tx = authority_transaction(pool).await;
+    service
+        .set_organization_member(
+            &mut tx,
+            caller(owner),
+            team.organization_id,
+            owner,
+            Some(OrgRole::Owner),
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
 }

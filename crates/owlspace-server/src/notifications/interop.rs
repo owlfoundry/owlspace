@@ -523,7 +523,7 @@ async fn postgres_17_and_node_24_web_push_interop() {
     };
     let mut verifier = Verifier::start().await;
     let (_database, options) = Database::create(&url).await;
-    let fixture = Fixture::new(options.clone(), &verifier, "ca.pem").await;
+    let fixture = Box::pin(Fixture::new(options.clone(), &verifier, "ca.pem")).await;
     let owner = Browser::from_response(fixture.login(OWNER, PASSWORD, None).await).await;
     let user = fixture.signup("reader@example.test", None).await;
     let caps = expect(
@@ -556,7 +556,7 @@ async fn postgres_17_and_node_24_web_push_interop() {
     push_regressions::switch_and_invite(&fixture, &verifier, &owner).await;
     push_regressions::ordered_cleanup(&fixture, &verifier, &owner).await;
     // A different trust store, same production URL validator, destination, and TLS settings.
-    let untrusted = Fixture::new(options, &verifier, "leaf.pem").await;
+    let untrusted = Box::pin(Fixture::new(options, &verifier, "leaf.pem")).await;
     let untrusted_user = untrusted.signup("untrusted@example.test", None).await;
     let id = untrusted
         .register(&untrusted_user, &verifier, "/untrusted")
