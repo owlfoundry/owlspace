@@ -39,9 +39,10 @@ impl FromRequestParts<AuthService> for Context {
     type Rejection = Response;
 
     async fn from_request_parts(parts: &mut Parts, auth: &AuthService) -> Result<Self, Response> {
-        let Credential::Machine(bearer) = Credential::from_request_parts(parts, auth)
-            .await
-            .map_err(IntoResponse::into_response)?
+        let Credential::Bearer(bearer, BearerSurface::Machine) =
+            Credential::from_request_parts(parts, auth)
+                .await
+                .map_err(IntoResponse::into_response)?
         else {
             return Err(AuthError::Unauthorized.into_response());
         };
@@ -98,14 +99,7 @@ pub(super) async fn retry_channel(
     Path(path): Path<ChannelDeliveryPath>,
     headers: HeaderMap,
 ) -> Result<(StatusCode, Json<dto::RetryChannelDeliveryReceipt>), DeliveryError> {
-    use crate::channels::Caller;
-    let caller = match &credential {
-        Credential::Browser(session) => Caller::Session(session),
-        Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
-            return Err(crate::authority::AuthorityError::Denied.into());
-        }
-        Credential::Machine(bearer) => Caller::Delegated(bearer, BearerSurface::Machine),
-    };
+    let caller = super::human_caller(&credential)?;
     let key = headers
         .get("idempotency-key")
         .and_then(|value| value.to_str().ok())

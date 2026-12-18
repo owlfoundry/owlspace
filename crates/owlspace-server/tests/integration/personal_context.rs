@@ -87,13 +87,13 @@ async fn rpc_with_id(app: &Router, token: &str, method: &str, params: Value, id:
     serde_json::from_slice(&raw).unwrap()
 }
 
-pub(super) async fn tool(f: &Fixture, token: &str, name: &str, mut args: Value) -> Value {
+pub(super) async fn tool(f: &Fixture, token: &str, target: (&str, &str), mut args: Value) -> Value {
     args["workspace_id"] = json!(f.scope.workspace_id);
     rpc(
         &f.app,
         token,
         "tools/call",
-        json!({"name":name,"arguments":args}),
+        crate::common::mcp::call_params(target, args),
     )
     .await
 }
@@ -281,6 +281,10 @@ async fn context_writers_share_the_organization_fence_without_sharing_target_loc
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the coherence of the end-to-end fixture and assertions"
+)]
 async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -330,7 +334,13 @@ async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
     let resource = personal["result"]["contents"][0]["text"].as_str().unwrap();
     assert!(resource.starts_with("<instructions>\n<instruction scope=\"personal\""));
     assert!(resource.contains("\nadmin only\n</instruction>"));
-    let result = tool(&f, &token, "get_instructions", json!({})).await;
+    let result = tool(
+        &f,
+        &token,
+        ("call_read_tool", "context.get_instructions"),
+        json!({}),
+    )
+    .await;
     let xml = success(&result)["instructions"].as_str().unwrap();
     assert!(
         xml.contains("team rules") && xml.contains("admin only") && !xml.contains("writer only")
@@ -338,6 +348,45 @@ async fn instructions_are_private_to_the_human_account_on_browser_and_mcp() {
     let target = f.agent(DeliveryPurpose::Attention).await;
     let personal = rpc(&f.app, &target.credential, "resources/read", args).await;
     assert!(personal["error"].is_object(), "{personal}");
+    let (machine,): (Uuid,) = sqlx::query_as("SELECT machine_id FROM agents WHERE id=$1")
+        .bind(target.agent_id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let proactive = tool(
+        &f,
+        &target.credential,
+        ("call_read_tool", "context.get_instructions"),
+        json!({"agent_id":target.agent_id,"machine_id":machine}),
+    )
+    .await;
+    let xml = success(&proactive)["instructions"].as_str().unwrap();
+    assert!(
+        xml.contains("team rules") && !xml.contains("admin only") && !xml.contains("writer only")
+    );
+    for selector in [
+        "delivery_id",
+        "agent_id",
+        "machine_id",
+        "board_id",
+        "column_id",
+        "channel_id",
+    ] {
+        let rejected = tool(
+            &f,
+            &target.credential,
+            ("call_read_tool", "context.get_instructions"),
+            json!({(selector):Uuid::new_v4()}),
+        )
+        .await;
+        assert!(rejected["error"].is_object(), "{selector}: {rejected}");
+    }
+    let observations: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM delivery_context_observations")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(observations, 0);
 }
 
 #[tokio::test]
@@ -516,24 +565,24 @@ async fn exercise_tools(f: &Fixture, token: &str, scope: &str, delivery: Option<
         tool(f, token, name, args)
     };
     let append = run(
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"path":"test/new.md","content":"# Header"}),
     )
     .await;
     assert_eq!(success(&append)["revision"], 1);
     let create = run(
-        "memory_file_create",
+        ("call_write_tool", "context.memory_file_create"),
         json!({"path":"test/b.md","content":"# Bravo\nFoo foo\n[A.]"}),
     )
     .await;
     assert_eq!(success(&create)["revision"], 1);
     let create = run(
-        "memory_file_create",
+        ("call_write_tool", "context.memory_file_create"),
         json!({"path":"test/b.md","content":"cannot replace"}),
     )
     .await;
     failure(&create, "already_exists");
-    let index = run("memory_file_view", json!({})).await;
+    let index = run(("call_read_tool", "context.memory_file_view"), json!({})).await;
     let paths = success(&index)["items"]
         .as_array()
         .unwrap()
@@ -543,14 +592,14 @@ async fn exercise_tools(f: &Fixture, token: &str, scope: &str, delivery: Option<
         .collect::<Vec<_>>();
     assert_eq!(paths, ["test/b.md", "test/new.md"]);
     let view = run(
-        "memory_file_view",
+        ("call_read_tool", "context.memory_file_view"),
         json!({"path":"test/b.md","start_line":2,"end_line":2}),
     )
     .await;
     assert_eq!(success(&view)["content"], "Foo foo");
     assert_eq!(success(&view)["total_lines"], 3);
     let grep = run(
-        "memory_file_grep",
+        ("call_read_tool", "context.memory_file_grep"),
         json!({"query":"[a.]","path_prefix":"test/","limit":1}),
     )
     .await;
@@ -560,12 +609,16 @@ async fn exercise_tools(f: &Fixture, token: &str, scope: &str, delivery: Option<
     );
     let long_line = format!("{}needle{}", "İ".repeat(700), "🦉".repeat(700));
     let created = run(
-        "memory_file_create",
+        ("call_write_tool", "context.memory_file_create"),
         json!({"path":"test/long.md","content":long_line}),
     )
     .await;
     assert_eq!(success(&created)["revision"], 1);
-    let grep = run("memory_file_grep", json!({"query":"NEEDLE","limit":100})).await;
+    let grep = run(
+        ("call_read_tool", "context.memory_file_grep"),
+        json!({"query":"NEEDLE","limit":100}),
+    )
+    .await;
     let snippet = success(&grep)["matches"][0]["line"].as_str().unwrap();
     assert_eq!(snippet.chars().count(), 512);
     assert_eq!(
@@ -574,7 +627,7 @@ async fn exercise_tools(f: &Fixture, token: &str, scope: &str, delivery: Option<
     );
     for (old, code) in [("missing", "no_match"), ("o", "ambiguous_match")] {
         let edit = run(
-            "memory_file_edit",
+            ("call_write_tool", "context.memory_file_edit"),
             json!({"path":"test/b.md","old_string":old,"new_string":"updated"}),
         )
         .await;
@@ -582,56 +635,72 @@ async fn exercise_tools(f: &Fixture, token: &str, scope: &str, delivery: Option<
         assert_eq!(edit["result"]["structuredContent"]["revision"], 1);
     }
     let edit = run(
-        "memory_file_edit",
+        ("call_write_tool", "context.memory_file_edit"),
         json!({"path":"test/b.md","old_string":"Foo","new_string":"Updated"}),
     )
     .await;
     assert_eq!(success(&edit)["revision"], 2);
     let append = run(
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"path":"test/b.md","content":"tail"}),
     )
     .await;
     assert_eq!(success(&append)["revision"], 3);
-    let appended = run("memory_file_view", json!({"path":"test/b.md"})).await;
+    let appended = run(
+        ("call_read_tool", "context.memory_file_view"),
+        json!({"path":"test/b.md"}),
+    )
+    .await;
     assert_eq!(
         success(&appended)["content"],
         "# Bravo\nUpdated foo\n[A.]\ntail"
     );
     let unicode = run(
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"path":"test/b.md","content":"İstanbul"}),
     )
     .await;
     assert_eq!(success(&unicode)["revision"], 4);
-    let grep = run("memory_file_grep", json!({"query":"i\u{0307}stanbul"})).await;
+    let grep = run(
+        ("call_read_tool", "context.memory_file_grep"),
+        json!({"query":"i\u{0307}stanbul"}),
+    )
+    .await;
     assert_eq!(
         success(&grep)["matches"],
         json!([{"path":"test/b.md","line_number":5,"line":"İstanbul"}])
     );
     let occupied = run(
-        "memory_file_move",
+        ("call_write_tool", "context.memory_file_move"),
         json!({"from_path":"test/b.md","to_path":"test/new.md"}),
     )
     .await;
     failure(&occupied, "already_exists");
     let moved = run(
-        "memory_file_move",
+        ("call_write_tool", "context.memory_file_move"),
         json!({"from_path":"test/b.md","to_path":"test/moved.md"}),
     )
     .await;
     assert_eq!(success(&moved)["revision"], 5);
     let legacy = run(
-        "memory_file_delete",
+        ("call_write_tool", "context.memory_file_delete"),
         json!({"path":"test/moved.md","revision":5}),
     )
     .await;
     assert_eq!(legacy["error"]["code"], -32602);
     for path in ["test/moved.md", "test/new.md"] {
-        let deleted = run("memory_file_delete", json!({"path":path})).await;
+        let deleted = run(
+            ("call_write_tool", "context.memory_file_delete"),
+            json!({"path":path}),
+        )
+        .await;
         assert_eq!(success(&deleted), &json!({"deleted":true}));
     }
-    let missing = run("memory_file_delete", json!({"path":"test/new.md"})).await;
+    let missing = run(
+        ("call_write_tool", "context.memory_file_delete"),
+        json!({"path":"test/new.md"}),
+    )
+    .await;
     failure(&missing, "not_found");
 }
 
@@ -649,7 +718,7 @@ async fn memory_tools_work_for_human_pats_and_agents_without_a_workspace_deliver
     let denied = tool(
         &f,
         &agent.credential,
-        "memory_file_view",
+        ("call_read_tool", "context.memory_file_view"),
         json!({"scope":"personal"}),
     )
     .await;
@@ -662,6 +731,10 @@ async fn memory_tools_work_for_human_pats_and_agents_without_a_workspace_deliver
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the coherence of the end-to-end fixture and assertions"
+)]
 async fn write_only_agents_cannot_read_memory_through_write_tools() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -681,30 +754,37 @@ async fn write_only_agents_cannot_read_memory_through_write_tools() {
     let agent = f.agent(DeliveryPurpose::Attention).await;
     sqlx::query("UPDATE agents SET permissions = ARRAY['write'] WHERE (organization_id, workspace_id, id) = ($1,$2,$3)")
         .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(agent.agent_id).execute(&f.pool).await.unwrap();
-    let tools = rpc(&f.app, &agent.credential, "tools/list", json!({})).await;
-    let names: Vec<_> = tools["result"]["tools"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter_map(|entry| entry["name"].as_str())
-        .collect();
+    let tools = rpc(
+        &f.app,
+        &agent.credential,
+        "tools/call",
+        json!({"name":"discover_tools","arguments":{}}),
+    )
+    .await;
+    let names = crate::common::mcp::discovered_names(&tools);
     let run = |name, mut args: Value| {
         args["scope"] = json!("workspace");
         tool(&f, &agent.credential, name, args)
     };
     for (name, args) in [
-        ("memory_file_view", json!({"path":"existing.md"})),
-        ("memory_file_grep", json!({"query":"preexisting secret"})),
         (
-            "memory_file_edit",
+            ("call_read_tool", "context.memory_file_view"),
+            json!({"path":"existing.md"}),
+        ),
+        (
+            ("call_read_tool", "context.memory_file_grep"),
+            json!({"query":"preexisting secret"}),
+        ),
+        (
+            ("call_write_tool", "context.memory_file_edit"),
             json!({"path":"existing.md","old_string":"preexisting secret","new_string":"must not match"}),
         ),
         (
-            "memory_file_edit",
+            ("call_write_tool", "context.memory_file_edit"),
             json!({"path":"existing.md","old_string":"not present","new_string":"must not probe"}),
         ),
     ] {
-        assert!(!names.contains(&name));
+        assert!(!names.contains(&name.1));
         let denied = run(name, args).await;
         assert!(
             denied["error"].is_object() && denied["result"].is_null(),
@@ -713,28 +793,28 @@ async fn write_only_agents_cannot_read_memory_through_write_tools() {
     }
     for (name, args, path, revision, bytes) in [
         (
-            "memory_file_create",
+            ("call_write_tool", "context.memory_file_create"),
             json!({"path":"new.md","content":"new"}),
             "new.md",
             1,
             3,
         ),
         (
-            "memory_file_append",
+            ("call_write_tool", "context.memory_file_append"),
             json!({"path":"existing.md","content":""}),
             "existing.md",
             2,
             content.len(),
         ),
         (
-            "memory_file_move",
+            ("call_write_tool", "context.memory_file_move"),
             json!({"from_path":"existing.md","to_path":"moved.md"}),
             "moved.md",
             3,
             content.len(),
         ),
     ] {
-        assert!(names.contains(&name));
+        assert!(names.contains(&name.1));
         let written = run(name, args).await;
         let receipt = success(&written);
         assert_eq!(receipt.as_object().unwrap().len(), 4, "{written}");
@@ -810,7 +890,7 @@ async fn call_personal_connector(f: &Fixture, token: &str, delivery_id: Option<U
     if let Some(id) = delivery_id {
         args["delivery_id"] = json!(id);
     }
-    crate::connectors::mcp(f, token, "call_connector_tool", args).await
+    crate::connectors::mcp(f, token, ("call_write_tool", "connectors.call_tool"), args).await
 }
 
 async fn check_connectors(f: &Fixture, token: &str, id: Uuid, projected: &Value, personal: bool) {
@@ -825,8 +905,13 @@ async fn check_connectors(f: &Fixture, token: &str, id: Uuid, projected: &Value,
         .map(|item| item["slug"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert_eq!(summary_slugs, slugs);
-    let response =
-        crate::connectors::mcp(f, token, "list_connectors", json!({"delivery_id":id})).await;
+    let response = crate::connectors::mcp(
+        f,
+        token,
+        ("call_read_tool", "connectors.list_connectors"),
+        json!({"delivery_id":id}),
+    )
+    .await;
     let live_slugs = response["result"]["structuredContent"]["items"]
         .as_array()
         .unwrap()
@@ -894,7 +979,7 @@ async fn check_delivery(
     let instructions = tool(
         f,
         &target.credential,
-        "get_instructions",
+        ("call_read_tool", "context.get_instructions"),
         json!({"delivery_id":id}),
     )
     .await;
@@ -902,7 +987,7 @@ async fn check_delivery(
     let listed = tool(
         f,
         &target.credential,
-        "instruction_list",
+        ("call_read_tool", "context.instruction_list"),
         json!({"delivery_id":id,"scope":"personal"}),
     )
     .await;
@@ -914,7 +999,7 @@ async fn check_delivery(
     let personal = tool(
         f,
         &target.credential,
-        "instruction_create",
+        ("call_write_tool", "context.instruction_create"),
         json!({"delivery_id":id,"scope":"personal","title":"Probe","body":"write access"}),
     )
     .await;
@@ -923,7 +1008,7 @@ async fn check_delivery(
         let deleted = tool(
             f,
             &target.credential,
-            "instruction_delete",
+            ("call_write_tool", "context.instruction_delete"),
             json!({"delivery_id":id,"scope":"personal","id":item}),
         )
         .await;
@@ -934,7 +1019,7 @@ async fn check_delivery(
     let memory = tool(
         f,
         &target.credential,
-        "memory_file_view",
+        ("call_read_tool", "context.memory_file_view"),
         json!({"delivery_id":id,"scope":"personal","path":"a.md"}),
     )
     .await;
@@ -945,7 +1030,7 @@ async fn check_delivery(
         let denied = tool(
             f,
             &target.credential,
-            "memory_file_create",
+            ("call_write_tool", "context.memory_file_create"),
             json!({"delivery_id":id,"scope":"personal","path":"denied.md","content":"no"}),
         )
         .await;
@@ -957,7 +1042,7 @@ async fn check_delivery(
 async fn assert_all_instruction_layers(f: &Fixture, writer: &Browser, selectors: [Uuid; 5]) {
     let token = pat(f, writer).await;
     let [board, column, channel, machine, agent] = selectors;
-    let response = tool(f, &token, "get_instructions", json!({
+    let response = tool(f, &token, ("call_read_tool", "context.get_instructions"), json!({
         "board_id":board,"column_id":column,"channel_id":channel,"machine_id":machine,"agent_id":agent
     })).await;
     let xml = success(&response)["instructions"].as_str().unwrap();
@@ -1328,7 +1413,7 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
                 tool(
                     &f,
                     &target.credential,
-                    "memory_file_grep",
+                    ("call_read_tool", "context.memory_file_grep"),
                     json!({"delivery_id":id,"scope":"personal","query":"first"}),
                 ),
             )
@@ -1417,7 +1502,7 @@ async fn personal_context_and_skills_eligibility_follow_real_dm_schedule_card_an
         let denied = tool(
             &f,
             token,
-            "memory_file_view",
+            ("call_read_tool", "context.memory_file_view"),
             json!({"scope":"personal","delivery_id":dm_owner}),
         )
         .await;
@@ -1633,7 +1718,7 @@ async fn organization_memory_and_personal_aliases_share_only_their_authorized_na
     let denied = tool(
         &f,
         &token,
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"scope":"organization","path":"MEMORY.md","content":"no"}),
     )
     .await;
@@ -1642,7 +1727,7 @@ async fn organization_memory_and_personal_aliases_share_only_their_authorized_na
     let appended = tool(
         &f,
         &token,
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"scope":"organization","path":"MEMORY.md","content":"Admin"}),
     )
     .await;
@@ -1670,29 +1755,32 @@ async fn agents_can_read_organization_memory_but_cannot_modify_it_through_any_to
     let listing = tool(
         &f,
         token,
-        "memory_file_view",
+        ("call_read_tool", "context.memory_file_view"),
         json!({"scope":"organization","path":"MEMORY.md"}),
     )
     .await;
     assert_eq!(success(&listing)["content"], "Org facts");
     for (tool_name, mut args) in [
         (
-            "memory_file_create",
+            ("call_write_tool", "context.memory_file_create"),
             json!({"path":"new.md","content":"no"}),
         ),
         (
-            "memory_file_edit",
+            ("call_write_tool", "context.memory_file_edit"),
             json!({"path":"MEMORY.md","old_string":"Org","new_string":"bad"}),
         ),
         (
-            "memory_file_append",
+            ("call_write_tool", "context.memory_file_append"),
             json!({"path":"MEMORY.md","content":"no"}),
         ),
         (
-            "memory_file_move",
+            ("call_write_tool", "context.memory_file_move"),
             json!({"from_path":"MEMORY.md","to_path":"new.md"}),
         ),
-        ("memory_file_delete", json!({"path":"MEMORY.md"})),
+        (
+            ("call_write_tool", "context.memory_file_delete"),
+            json!({"path":"MEMORY.md"}),
+        ),
     ] {
         args["scope"] = json!("organization");
         let denied = tool(&f, token, tool_name, args).await;
@@ -1920,6 +2008,10 @@ fn current<'a>(response: &'a Value, code: &str) -> &'a Value {
     &response["result"]["structuredContent"]["current"]
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the coherence of the end-to-end fixture and assertions"
+)]
 async fn exercise_instruction_observations(
     f: &Fixture,
     admin: &Browser,
@@ -1932,23 +2024,29 @@ async fn exercise_instruction_observations(
     let denied = tool(
         f,
         token,
-        "instruction_create",
+        ("call_write_tool", "context.instruction_create"),
         json!({"scope":"organization","title":"Denied","body":"no","delivery_id":delivery}),
     )
     .await;
     assert!(denied["error"].is_object(), "{denied}");
-    let missing_claim = tool(f, token, "instruction_list", json!({"scope":"personal"})).await;
+    let missing_claim = tool(
+        f,
+        token,
+        ("call_read_tool", "context.instruction_list"),
+        json!({"scope":"personal"}),
+    )
+    .await;
     assert!(missing_claim["error"].is_object(), "{missing_claim}");
     let created = tool(
         f,
         token,
-        "instruction_create",
+        ("call_write_tool", "context.instruction_create"),
         json!({"scope":"workspace","title":"Fresh","body":"unobserved","delivery_id":delivery}),
     )
     .await;
     assert_eq!(success(&created)["body"], "unobserved");
     let after_claim = seed_instruction(f, admin, "workspace", "Created after claim").await;
-    let without_read = tool(f, token, "instruction_update", json!({
+    let without_read = tool(f, token, ("call_write_tool", "context.instruction_update"), json!({
         "scope":"workspace","id":after_claim["id"],"delivery_id":delivery,"body":"Updated without a read"
     })).await;
     assert_eq!(success(&without_read)["body"], "Updated without a read");
@@ -1969,13 +2067,19 @@ async fn exercise_instruction_observations(
     .await;
     let edit = json!({"scope":"workspace", "id":id, "delivery_id":delivery, "old_string":"initial", "new_string":"Agent edit"});
     for _ in 0..2 {
-        let conflict = tool(f, token, "instruction_edit", edit.clone()).await;
+        let conflict = tool(
+            f,
+            token,
+            ("call_write_tool", "context.instruction_edit"),
+            edit.clone(),
+        )
+        .await;
         assert_eq!(current(&conflict, "read_conflict")["body"], body);
     }
     let read = tool(
         f,
         token,
-        "instruction_list",
+        ("call_read_tool", "context.instruction_list"),
         json!({"scope":"workspace","delivery_id":delivery}),
     )
     .await;
@@ -1986,20 +2090,38 @@ async fn exercise_instruction_observations(
             .iter()
             .any(|item| item["id"] == *id && item["body"] == body)
     );
-    let unmatched = tool(f, token, "instruction_edit", edit).await;
+    let unmatched = tool(
+        f,
+        token,
+        ("call_write_tool", "context.instruction_edit"),
+        edit,
+    )
+    .await;
     assert_eq!(current(&unmatched, "no_match")["body"], body);
     let mut edit = json!({"scope":"workspace", "id":id, "delivery_id":delivery, "old_string":"needle", "new_string":"Agent"});
-    let ambiguous = tool(f, token, "instruction_edit", edit.clone()).await;
+    let ambiguous = tool(
+        f,
+        token,
+        ("call_write_tool", "context.instruction_edit"),
+        edit.clone(),
+    )
+    .await;
     assert_eq!(current(&ambiguous, "ambiguous_match")["body"], body);
     edit["old_string"] = json!("Browser changed");
-    let edited = tool(f, token, "instruction_edit", edit).await;
+    let edited = tool(
+        f,
+        token,
+        ("call_write_tool", "context.instruction_edit"),
+        edit,
+    )
+    .await;
     assert_eq!(success(&edited)["body"], "Agent needle twice: needle");
-    let updated = tool(f, token, "instruction_update", json!({"scope":"workspace", "id":id,"delivery_id":delivery,"title":"Next","position":-1,"enabled":false})).await;
+    let updated = tool(f, token, ("call_write_tool", "context.instruction_update"), json!({"scope":"workspace", "id":id,"delivery_id":delivery,"title":"Next","position":-1,"enabled":false})).await;
     assert_eq!(success(&updated)["title"], "Next");
     let deleted = tool(
         f,
         token,
-        "instruction_delete",
+        ("call_write_tool", "context.instruction_delete"),
         json!({"scope":"workspace","id":id,"delivery_id":delivery}),
     )
     .await;
@@ -2050,14 +2172,17 @@ async fn exercise_memory_observations(
     browser(f, admin, Method::PUT, memory, json!({"path":path,"content":"Browser content","expected_file_id":initial["file_id"],"expected_revision":initial["revision"]}), S::OK).await;
     for (name, args) in [
         (
-            "memory_file_edit",
+            ("call_write_tool", "context.memory_file_edit"),
             json!({"path":path,"old_string":"Initial","new_string":"Agent"}),
         ),
         (
-            "memory_file_append",
+            ("call_write_tool", "context.memory_file_append"),
             json!({"path":path,"content":"Blind append"}),
         ),
-        ("memory_file_delete", json!({"path":path})),
+        (
+            ("call_write_tool", "context.memory_file_delete"),
+            json!({"path":path}),
+        ),
     ] {
         let conflict = run(name, args).await;
         assert_eq!(
@@ -2065,26 +2190,34 @@ async fn exercise_memory_observations(
             "Browser content"
         );
     }
-    let view = run("memory_file_view", json!({"path":path})).await;
+    let view = run(
+        ("call_read_tool", "context.memory_file_view"),
+        json!({"path":path}),
+    )
+    .await;
     assert_eq!(success(&view)["content"], "Browser content");
     let edit = run(
-        "memory_file_edit",
+        ("call_write_tool", "context.memory_file_edit"),
         json!({"path":path,"old_string":"Browser","new_string":"Agent"}),
     )
     .await;
     assert_eq!(success(&edit)["revision"], 3);
     let appended = run(
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"path":path,"content":"Continued"}),
     )
     .await;
     assert_eq!(success(&appended)["revision"], 4);
     let missing = "absent.md";
-    let absent = run("memory_file_view", json!({"path":missing})).await;
+    let absent = run(
+        ("call_read_tool", "context.memory_file_view"),
+        json!({"path":missing}),
+    )
+    .await;
     failure(&absent, "not_found");
     browser_write(missing, "Created by browser").await;
     let conflict = run(
-        "memory_file_create",
+        ("call_write_tool", "context.memory_file_create"),
         json!({"path":missing,"content":"overwrite"}),
     )
     .await;
@@ -2095,7 +2228,11 @@ async fn exercise_memory_observations(
     // The path and revision repeat, but its identity changes on delete/recreate.
     let aba = "identity.md";
     let initial = browser_write(aba, "First file").await;
-    let observed = run("memory_file_view", json!({"path":aba})).await;
+    let observed = run(
+        ("call_read_tool", "context.memory_file_view"),
+        json!({"path":aba}),
+    )
+    .await;
     assert_eq!(success(&observed)["revision"], initial["revision"]);
     browser(
         f,
@@ -2112,7 +2249,7 @@ async fn exercise_memory_observations(
     let recreated = browser_write(aba, "Recreated at revision one").await;
     assert_eq!(recreated["revision"], initial["revision"]);
     let drifted = run(
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"path":aba,"content":"must not append"}),
     )
     .await;
@@ -2122,11 +2259,19 @@ async fn exercise_memory_observations(
     );
     // A move checks the target's observed absence too. A failed move does not update either key.
     let destination = "moved.md";
-    let absent = run("memory_file_view", json!({"path":destination})).await;
+    let absent = run(
+        ("call_read_tool", "context.memory_file_view"),
+        json!({"path":destination}),
+    )
+    .await;
     failure(&absent, "not_found");
     let destination_file = browser_write(destination, "Destination created").await;
     let movement = json!({"from_path":path,"to_path":destination});
-    let conflict = run("memory_file_move", movement.clone()).await;
+    let conflict = run(
+        ("call_write_tool", "context.memory_file_move"),
+        movement.clone(),
+    )
+    .await;
     assert_eq!(
         current(&conflict, "read_conflict")["content"],
         "Destination created"
@@ -2143,16 +2288,16 @@ async fn exercise_memory_observations(
         S::NO_CONTENT,
     )
     .await;
-    let moved = run("memory_file_move", movement).await;
+    let moved = run(("call_write_tool", "context.memory_file_move"), movement).await;
     assert_eq!(success(&moved)["path"], destination);
     let continued = run(
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"path":destination,"content":"Moved"}),
     )
     .await;
     assert_eq!(success(&continued)["revision"], 6);
     let replacement = run(
-        "memory_file_create",
+        ("call_write_tool", "context.memory_file_create"),
         json!({"path":path,"content":"Fresh source"}),
     )
     .await;
@@ -2160,14 +2305,14 @@ async fn exercise_memory_observations(
     let grep = "matches.md";
     let created = browser_write(grep, "match on first line\nmatch on second line").await;
     let matches = run(
-        "memory_file_grep",
+        ("call_read_tool", "context.memory_file_grep"),
         json!({"path_prefix":grep,"query":"match"}),
     )
     .await;
     assert_eq!(success(&matches)["matches"].as_array().unwrap().len(), 2);
     browser(f, admin, Method::PUT, memory, json!({"path":grep,"content":"Updated after grep","expected_file_id":created["file_id"],"expected_revision":created["revision"]}), S::OK).await;
     let conflict = run(
-        "memory_file_append",
+        ("call_write_tool", "context.memory_file_append"),
         json!({"path":grep,"content":"blind append"}),
     )
     .await;
@@ -2269,7 +2414,13 @@ async fn exercise_memory_response_budget(
     // structured copy can fit in the HTTP response body.
     let initial = "\u{0001}".repeat(256 * 1024);
     let created = write(json!({"path":path,"content":initial})).await;
-    let view = tool(f, token, "memory_file_view", args.clone()).await;
+    let view = tool(
+        f,
+        token,
+        ("call_read_tool", "context.memory_file_view"),
+        args.clone(),
+    )
+    .await;
     assert_eq!(success(&view)["content"].as_str(), Some(initial.as_str()));
     assert_eq!(
         view["result"]["content"][0]["text"],
@@ -2283,34 +2434,58 @@ async fn exercise_memory_response_budget(
         &f.app,
         token,
         "tools/call",
-        json!({"name":"memory_file_view","arguments":args}),
+        crate::common::mcp::call_params(
+            ("call_read_tool", "context.memory_file_view"),
+            args.clone(),
+        ),
         json!("r".repeat(600 * 1024)),
     )
     .await;
     assert_eq!(blocked["error"]["data"]["code"], "response_too_large");
-    let blocked = rpc(
-        &f.app,
-        token,
-        "tools/call",
-        json!({"name":"memory_file_view","arguments":args,
-            "_meta":{"progressToken":"p".repeat(600 * 1024)}}),
-    )
+    let blocked = rpc(&f.app, token, "tools/call", {
+        let mut params = crate::common::mcp::call_params(
+            ("call_read_tool", "context.memory_file_view"),
+            args.clone(),
+        );
+        params["_meta"] = json!({"progressToken":"p".repeat(600 * 1024)});
+        params
+    })
     .await;
     assert_eq!(blocked["error"]["data"]["code"], "response_too_large");
 
     // The rejected reads did not refresh the observation. The conflict itself
     // still fits and carries the full latest contents plus the error flag.
-    let conflict = tool(f, token, "memory_file_delete", args.clone()).await;
+    let conflict = tool(
+        f,
+        token,
+        ("call_write_tool", "context.memory_file_delete"),
+        args.clone(),
+    )
+    .await;
     let latest = current(&conflict, "read_conflict");
     assert_eq!(latest["content"].as_str(), Some(changed.as_str()));
     assert_eq!(
         conflict["result"]["content"][0]["text"],
         "Tool error; see structuredContent."
     );
-    let view = tool(f, token, "memory_file_view", args.clone()).await;
+    let view = tool(
+        f,
+        token,
+        ("call_read_tool", "context.memory_file_view"),
+        args.clone(),
+    )
+    .await;
     assert_eq!(success(&view)["content"].as_str(), Some(changed.as_str()));
     assert_eq!(
-        success(&tool(f, token, "memory_file_delete", args).await)["deleted"],
+        success(
+            &tool(
+                f,
+                token,
+                ("call_write_tool", "context.memory_file_delete"),
+                args
+            )
+            .await
+        )["deleted"],
         true
     );
 }
@@ -2372,12 +2547,12 @@ async fn exercise_recovered_projection(
         S::OK,
     )
     .await;
-    let edit = tool(f, &target.credential, "instruction_update", json!({"scope":"workspace", "delivery_id":delivery,"id":item["id"],"body":"Would overwrite"})).await;
+    let edit = tool(f, &target.credential, ("call_write_tool", "context.instruction_update"), json!({"scope":"workspace", "delivery_id":delivery,"id":item["id"],"body":"Would overwrite"})).await;
     assert_eq!(
         current(&edit, "read_conflict")["body"],
         "Changed after recovery"
     );
-    let append = tool(f, &target.credential, "memory_file_append", json!({"scope":"workspace", "delivery_id":delivery,"path":file_path,"content":"Would overwrite"})).await;
+    let append = tool(f, &target.credential, ("call_write_tool", "context.memory_file_append"), json!({"scope":"workspace", "delivery_id":delivery,"path":file_path,"content":"Would overwrite"})).await;
     assert_eq!(
         current(&append, "read_conflict")["content"],
         "Changed after recovery"
@@ -2396,12 +2571,12 @@ async fn assert_claim_observation_limit(
            SELECT count(*) FROM delivery_context_observations o WHERE o.delivery_id=d.id AND o.claim_generation=d.claim_generation
          )) n WHERE d.id=$1",
     ).bind(delivery).execute(&f.pool).await.unwrap();
-    let write = tool(f, &target.credential, "memory_file_create", json!({"scope":"workspace", "delivery_id":delivery,"path":"over-cap.md","content":"Must roll back"})).await;
+    let write = tool(f, &target.credential, ("call_write_tool", "context.memory_file_create"), json!({"scope":"workspace", "delivery_id":delivery,"path":"over-cap.md","content":"Must roll back"})).await;
     failure(&write, "observation_limit");
     let read = tool(
         f,
         &target.credential,
-        "memory_file_view",
+        ("call_read_tool", "context.memory_file_view"),
         json!({"scope":"workspace", "path":"over-cap.md"}),
     )
     .await;
@@ -2427,7 +2602,7 @@ async fn exercise_instruction_deletion(
         tool(
             f,
             &target.credential,
-            "instruction_list",
+            ("call_read_tool", "context.instruction_list"),
             json!({"scope":"workspace", "delivery_id":delivery}),
         )
     };
@@ -2442,7 +2617,7 @@ async fn exercise_instruction_deletion(
         tool(
             f,
             &target.credential,
-            "instruction_delete",
+            ("call_write_tool", "context.instruction_delete"),
             json!({"scope":"workspace", "delivery_id":delivery, "id":item["id"]}),
         )
     };

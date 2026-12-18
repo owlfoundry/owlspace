@@ -17,7 +17,6 @@ use super::{
     extract::{ApiJson, ApiQuery, invalid_request},
     feed::{self, Feed},
     files::{Credential, DownloadSigner, Surface},
-    fleet::agents::AGENT_PREFIX,
 };
 use crate::{
     authority::{WorkspaceAction, WorkspaceScope},
@@ -30,6 +29,7 @@ mod automation;
 mod organization;
 pub(super) mod read;
 mod views;
+pub(crate) use views::CardQuery;
 pub(crate) mod write;
 
 const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
@@ -118,12 +118,12 @@ pub(super) fn routes(
             "/cards/{card}/blocking-gates/{gate}/resolve",
             post(write::resolve_gate),
         );
-    routes = match surface {
-        Surface::Browser => routes
-            .route("/cards/{card}/follow", get(read::follow).put(write::follow))
-            .route("/attachments", get(attachments::workspace_list)),
-        Surface::Machine => routes.route("/notify", post(write::notify)),
-    };
+    routes = routes
+        .route("/cards/{card}/follow", get(read::follow).put(write::follow))
+        .route("/attachments", get(attachments::workspace_list));
+    if matches!(surface, Surface::Machine) {
+        routes = routes.route("/notify", post(write::notify));
+    }
     if let Some(files) = files {
         routes = routes
             .merge(attachments::routes(files, signer))
@@ -196,13 +196,7 @@ impl FromRequestParts<AuthService> for Context {
 
 impl Context {
     fn caller(&self) -> Caller<'_> {
-        match &self.credential {
-            Credential::Browser(session) => Caller::Session(session),
-            Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
-                Caller::Agent(bearer)
-            }
-            Credential::Machine(bearer) => Caller::Delegated(bearer, super::BearerSurface::Machine),
-        }
+        self.credential.actor()
     }
 
     fn file_caller(&self) -> FileCaller<'_> {

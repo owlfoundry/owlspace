@@ -1,4 +1,5 @@
 pub(super) mod auth;
+pub(crate) mod mcp;
 
 use std::{env, sync::OnceLock, thread, time::Duration};
 

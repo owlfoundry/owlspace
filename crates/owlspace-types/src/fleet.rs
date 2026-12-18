@@ -336,6 +336,7 @@ pub struct MachineBinding {
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineBindingAgent {
     pub agent_id: Uuid,
+    pub name: String,
     pub desired_runtime_config: Option<AgentRuntimeConfig>,
 }
 

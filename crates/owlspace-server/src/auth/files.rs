@@ -123,32 +123,53 @@ pub(super) fn local_downloads(files: &SpaceFiles, signer: DownloadSigner) -> Rou
 
 pub(super) enum Credential {
     Browser(VerifiedSession),
-    Machine(String),
+    Bearer(String, BearerSurface),
 }
 
 impl Credential {
     pub(super) fn caller<'a>(&'a self, auth: &'a AuthService) -> FileCaller<'a> {
         match self {
             Self::Browser(session) => FileCaller::Session(auth, session),
-            Self::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => {
+            Self::Bearer(bearer, _) if bearer.starts_with(AGENT_PREFIX) => {
                 FileCaller::Agent(auth, bearer)
             }
-            Self::Machine(bearer) => FileCaller::Delegated(auth, bearer, BearerSurface::Machine),
+            Self::Bearer(bearer, surface) => FileCaller::Delegated(auth, bearer, *surface),
+        }
+    }
+
+    pub(super) fn actor(&self) -> crate::auth::Caller<'_> {
+        match self {
+            Self::Browser(session) => crate::auth::Caller::Session(session),
+            Self::Bearer(bearer, _) if bearer.starts_with(AGENT_PREFIX) => {
+                crate::auth::Caller::Agent(bearer)
+            }
+            Self::Bearer(bearer, surface) => crate::auth::Caller::Delegated(bearer, *surface),
         }
     }
 
     pub(super) const fn surface(&self) -> Surface {
         match self {
             Self::Browser(_) => Surface::Browser,
-            Self::Machine(_) => Surface::Machine,
+            Self::Bearer(..) => Surface::Machine,
         }
     }
 }
+
+/// Request extension inserted by Core for its own in-process tool invocation.
+/// Never derived from an HTTP header or request body.
+#[derive(Clone)]
+pub(crate) struct McpBearer(pub(crate) crate::config::SecretValue);
 
 impl FromRequestParts<AuthService> for Credential {
     type Rejection = AuthError;
 
     async fn from_request_parts(parts: &mut Parts, auth: &AuthService) -> super::Result<Self> {
+        if let Some(bearer) = parts.extensions.get::<McpBearer>() {
+            return Ok(Self::Bearer(
+                bearer.0.expose().to_owned(),
+                BearerSurface::Mcp,
+            ));
+        }
         match parts
             .extensions
             .get::<Surface>()
@@ -160,7 +181,10 @@ impl FromRequestParts<AuthService> for Credential {
             Surface::Browser => Ok(Self::Browser(
                 BrowserMutation::from_request_parts(parts, auth).await?.0,
             )),
-            Surface::Machine => Ok(Self::Machine(bearer(&parts.headers)?.to_owned())),
+            Surface::Machine => Ok(Self::Bearer(
+                bearer(&parts.headers)?.to_owned(),
+                BearerSurface::Machine,
+            )),
         }
     }
 }

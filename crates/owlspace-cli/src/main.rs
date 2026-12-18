@@ -3,13 +3,16 @@
 mod automation;
 mod cards;
 mod channels;
+mod collaboration;
 mod connectors;
 mod daemon_command;
+mod definitions;
 mod delivery;
 mod files;
 mod integrate;
 mod local;
 mod scope;
+mod shortcuts;
 mod skills;
 mod upgrade;
 
@@ -143,6 +146,27 @@ enum Command {
     /// Transfer and inspect Space Files and Chat Files.
     #[command(subcommand)]
     Fs(files::Command),
+    /// Inspect the selected credential's live identity and authority.
+    Whoami(collaboration::Identity),
+    /// Inspect identity without selecting a Workspace.
+    #[command(name = "+whoami")]
+    WhoamiShortcut(collaboration::Identity),
+    #[command(subcommand)]
+    Directory(collaboration::Directory),
+    #[command(subcommand)]
+    Inbox(collaboration::Inbox),
+    #[command(subcommand)]
+    WorkspaceProject(collaboration::Project),
+    #[command(subcommand)]
+    Board(definitions::Board),
+    #[command(subcommand)]
+    Column(definitions::Column),
+    #[command(subcommand)]
+    Label(definitions::Label),
+    #[command(subcommand)]
+    Milestone(definitions::Milestone),
+    #[command(subcommand)]
+    View(definitions::View),
     /// Read and update Cards.
     #[command(subcommand)]
     Card(cards::Command),
@@ -384,6 +408,10 @@ fn secret_text(value: &str) -> Result<Secret> {
     Ok(Secret::new(token.into()))
 }
 
+fn wire_enum<T: DeserializeOwned>(value: &str) -> std::result::Result<T, String> {
+    serde_json::from_value(Value::String(value.replace('-', "_"))).map_err(|err| err.to_string())
+}
+
 fn request_file<T: DeserializeOwned>(path: &Path) -> Result<T> {
     // Request files contain the documented public API DTO, not a custom CLI dialect.
     let file = File::open(path).map_err(|_| {
@@ -419,6 +447,17 @@ impl Command {
             Self::Connectors(args) => connectors::run(context, args).await,
             Self::Delivery(args) => delivery::run(context, args).await,
             Self::Fs(args) => files::run(context, args).await,
+            Self::Whoami(args) | Self::WhoamiShortcut(args) => {
+                collaboration::whoami(context, args).await
+            }
+            Self::Directory(args) => collaboration::directory(context, args).await,
+            Self::Inbox(args) => collaboration::inbox(context, args).await,
+            Self::WorkspaceProject(args) => collaboration::projects(context, args).await,
+            Self::Board(args) => definitions::board(context, args).await,
+            Self::Column(args) => definitions::column(context, args).await,
+            Self::Label(args) => definitions::label(context, args).await,
+            Self::Milestone(args) => definitions::milestone(context, args).await,
+            Self::View(args) => definitions::view(context, args).await,
             Self::Card(args) => cards::run(context, args).await,
             Self::Channel(args) => channels::run(context, args).await,
             Self::Schedule(args) => {

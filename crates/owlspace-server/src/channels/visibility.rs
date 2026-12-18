@@ -24,7 +24,7 @@ impl Reader {
         Self { id, kind }
     }
 
-    pub(super) const fn agent(id: Uuid) -> Self {
+    pub(crate) const fn agent(id: Uuid) -> Self {
         Self { id, kind: "agent" }
     }
 
@@ -80,7 +80,7 @@ pub(super) async fn mcp_digest(
     sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT sha256(convert_to(COALESCE(string_agg(c.id::text, '' ORDER BY c.id), ''), 'UTF8'))
          FROM channels c WHERE (c.organization_id, c.workspace_id) = ($1, $2)
-           AND c.kind <> 'human_dm' AND {predicate}"
+           AND {predicate}"
     )))
     .bind(scope.organization_id)
     .bind(scope.workspace_id)

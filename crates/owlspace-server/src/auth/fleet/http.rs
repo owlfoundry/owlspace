@@ -18,7 +18,10 @@ use uuid::Uuid;
 use super::{Machine, bindings::InstructionTarget};
 use crate::{
     auth::{
-        AuthError, AuthService, BrowserMutation, Result, VerifiedSession, feed::Feed, http::Source,
+        AuthError, AuthService, BrowserMutation, Result, VerifiedSession,
+        feed::Feed,
+        files::{Credential, Surface},
+        http::Source,
     },
     authority::WorkspaceScope,
     record_next_wake_at,
@@ -174,6 +177,15 @@ impl AuthService {
                 "/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}",
                 put(set_mapping),
             )
+    }
+
+    pub(in crate::auth) fn machine_project_routes() -> Router<Self> {
+        Router::new()
+            .route(
+                "/api/machine/organizations/{org}/workspaces/{workspace}/projects",
+                get(machine_projects).post(create_machine_project),
+            )
+            .layer(Extension(Surface::Machine))
     }
 
     pub(in crate::auth) fn machine_fleet_routes() -> Router<Self> {
@@ -736,7 +748,48 @@ async fn create_project(
         StatusCode::CREATED,
         Json(
             service
-                .create_project(&session, path.scope(), &input.name)
+                .create_project(
+                    crate::auth::Caller::Session(&session),
+                    path.scope(),
+                    &input.name,
+                )
+                .await?,
+        ),
+    ))
+}
+
+async fn machine_projects(
+    State(service): State<AuthService>,
+    credential: Credential,
+    Path(path): Path<Workspace>,
+) -> std::result::Result<impl IntoResponse, crate::files::FileError> {
+    let mut tx = service.begin_read().await?;
+    let scope = path.scope();
+    credential
+        .caller(&service)
+        .authorize(
+            service.authority(),
+            &mut tx,
+            scope,
+            crate::authority::WorkspaceAction::Read,
+        )
+        .await?;
+    let projects = AuthService::project_rows(&mut tx, scope).await?;
+    tx.commit().await.map_err(AuthError::from)?;
+    Ok(Json(projects))
+}
+
+async fn create_machine_project(
+    State(service): State<AuthService>,
+    credential: Credential,
+    Path(path): Path<Workspace>,
+    Json(input): Json<WorkspaceProjectName>,
+) -> Result<impl IntoResponse> {
+    Ok((
+        StatusCode::CREATED,
+        Json(
+            service
+                .create_project(credential.actor(), path.scope(), &input.name)
                 .await?,
         ),
     ))

@@ -1,8 +1,10 @@
 //! MCP tools shared by Remote MCP and trusted in-process Agent callers.
 
 pub(crate) mod catalog;
+mod collaboration;
 mod connectors;
 mod context;
+mod groups;
 mod read;
 mod skills;
 mod write;
@@ -84,6 +86,7 @@ const UPLOAD_TIMEOUT: Duration = Duration::from_secs(30);
 struct Server {
     auth: AuthService,
     jobs: JobRunner,
+    collaboration: axum::Router,
     files: Option<SpaceFiles>,
     downloads: crate::auth::files::DownloadSigner,
     cursor: CursorCodec,
@@ -120,12 +123,12 @@ pub enum AgentContextQuery {
 impl AgentContextQuery {
     const fn name(self) -> &'static str {
         match self {
-            Self::Instructions => "get_instructions",
-            Self::ListInstructionItems => "instruction_list",
-            Self::ReadMemory => "memory_file_view",
-            Self::SearchMemory => "memory_file_grep",
-            Self::ListSkills => "list_skills",
-            Self::ReadSkill => "read_skill",
+            Self::Instructions => "context.get_instructions",
+            Self::ListInstructionItems => "context.instruction_list",
+            Self::ReadMemory => "context.memory_file_view",
+            Self::SearchMemory => "context.memory_file_grep",
+            Self::ListSkills => "skills.list_skills",
+            Self::ReadSkill => "skills.read_skill",
         }
     }
 }
@@ -139,8 +142,10 @@ struct Admission {
     origin: Url,
     authority: HeaderValue,
     proxy_verifier: Option<[u8; 32]>,
+    ingress: Arc<Semaphore>,
     permits: Arc<Semaphore>,
     connector_requests: Arc<Semaphore>,
+    server: Arc<Server>,
 }
 
 #[derive(Clone)]
@@ -177,7 +182,9 @@ pub(crate) fn routes(mcp: &AgentMcp, origin: &str, secret: Option<&SecretValue>)
             origin,
             authority,
             proxy_verifier: secret.map(|secret| Sha256::digest(secret.expose()).into()),
+            ingress: Arc::new(Semaphore::new(MAX_IN_FLIGHT + MAX_CONNECTOR_REQUESTS)),
             permits: mcp.permits.clone(),
+            server: mcp.server.clone(),
             connector_requests: mcp.connector_requests.clone(),
         })
 }
@@ -298,7 +305,7 @@ async fn handle(State(admission): State<Admission>, request: Request) -> Respons
     if public_authority(&admission, &request).is_err() {
         return StatusCode::FORBIDDEN.into_response();
     }
-    let Ok(permit) = admission.permits.clone().try_acquire_owned() else {
+    let Ok(permit) = admission.ingress.clone().try_acquire_owned() else {
         return admission_rejected();
     };
     let Ok(token) = parse_bearer(request.headers()) else {
@@ -364,19 +371,20 @@ async fn dispatch(
             return (StatusCode::BAD_REQUEST, Json(error)).into_response();
         }
     }
-    // Connector calls can wait on an upstream after their short authorization snapshot.
-    // Transfer them out of the local MCP response pool before the handler starts.
-    let permit = if matches!(message, Some(ClientJsonRpcMessage::Request(r))
-        if matches!(r.request, ClientRequest::CallToolRequest(ref call) if call.params.name == connectors::CALL))
-    {
-        drop(permit);
-        let Ok(connector_permit) = admission.connector_requests.clone().try_acquire_owned() else {
-            return admission_rejected();
-        };
-        connector_permit
+    // Classify only a strictly decoded Connector call. Upload/authentication capacity
+    // is separate so a saturated local execution pool cannot block the Connector pool.
+    let connector = matches!(&message, Some(ClientJsonRpcMessage::Request(r))
+        if matches!(&r.request, ClientRequest::CallToolRequest(call)
+            if admission.server.decode_target(&call.params, &parts.headers).is_ok_and(|call| call.target.pool == groups::Pool::Connector64)));
+    let pool = if connector {
+        &admission.connector_requests
     } else {
-        permit
+        &admission.permits
     };
+    let Ok(response_permit) = pool.clone().try_acquire_owned() else {
+        return admission_rejected();
+    };
+    drop(permit);
     parts.uri = MCP_PATH.parse().expect("static MCP path");
     parts.headers.insert(header::HOST, admission.authority);
     parts.headers.remove(PUBLIC_HOST);
@@ -395,7 +403,7 @@ async fn dispatch(
         .expect("rmcp HTTP service is infallible")
         .map(Body::new);
     attach_wake(&mut response, &wake);
-    bound_response(response, permit)
+    bound_response(response, response_permit)
 }
 
 fn attach_wake(response: &mut Response, wake: &Mutex<Option<OffsetDateTime>>) {
@@ -529,15 +537,22 @@ impl AgentMcp {
         signing_secret: &SecretValue,
         provider: Option<Arc<dyn catalog::McpExtensionProvider>>,
     ) -> Result<Self, crate::migrations::MigrationError> {
+        let downloads = crate::auth::files::DownloadSigner::new(signing_secret);
+        let feed = crate::auth::feed::Feed::new(signing_secret, extension.jobs.clone());
+        let collaboration =
+            extension
+                .auth
+                .collaboration_routes(extension.files.as_ref(), &downloads, feed);
         Ok(Self {
             server: Arc::new(Server {
                 auth: extension.auth.clone(),
                 jobs: extension.jobs.clone(),
                 files: extension.files.clone(),
-                downloads: crate::auth::files::DownloadSigner::new(signing_secret),
+                downloads,
+                collaboration,
                 cursor: CursorCodec::new(signing_secret, b"owlspace/mcp-cursors/v1", 8192),
                 catalog: Arc::new(
-                    catalog::Catalog::new(provider, builtin_tools())
+                    catalog::Catalog::new(provider)
                         .map_err(crate::migrations::MigrationError::McpCatalog)?,
                 ),
                 wake: internal_scheduler.then(|| extension.wake.clone()),
@@ -557,7 +572,7 @@ impl AgentMcp {
             .map_err(|_| ErrorData::internal_error("MCP is busy", None))
     }
 
-    /// List the current Agent Credential's authorized tool directory. Continue with `next_cursor`.
+    /// List the three MCP meta-tools for an Agent Credential.
     ///
     /// # Errors
     /// Rejects invalid credentials, stale cursors or requests over the MCP admission limits.
@@ -573,13 +588,12 @@ impl AgentMcp {
             ));
         }
         let _permit = self.permit(false)?;
-        let caller = self
-            .server
+        self.server
             .auth
             .authenticate_agent_mcp(credential)
             .await
             .map_err(read::failure)?;
-        bound_result(self.server.tools_page(&caller, cursor).await)
+        bound_result(groups::list(cursor))
     }
 
     /// Run a tool with a live Core-issued Agent Credential. Write tools accept the JSON
@@ -600,7 +614,16 @@ impl AgentMcp {
                     None,
                 ));
             }
-            let _permit = self.permit(request.name == connectors::CALL)?;
+            let headers = HeaderMap::new();
+            let target = if request.name == groups::DISCOVER {
+                None
+            } else {
+                Some(self.server.decode_target(&request, &headers)?)
+            };
+            let _permit =
+                self.permit(target.as_ref().is_some_and(|invocation| {
+                    invocation.target.pool == groups::Pool::Connector64
+                }))?;
             let caller = self
                 .server
                 .auth
@@ -610,7 +633,8 @@ impl AgentMcp {
             let result = Box::pin(self.server.dispatch_tool(
                 &caller,
                 request,
-                &HeaderMap::new(),
+                target,
+                &headers,
                 true,
                 ToolResponseBudget(MAX_RESPONSE),
             ))
@@ -641,11 +665,19 @@ impl AgentMcp {
         &self,
         credential: &str,
         query: AgentContextQuery,
-        arguments: serde_json::Map<String, serde_json::Value>,
+        mut arguments: serde_json::Map<String, serde_json::Value>,
     ) -> Result<CallToolResult, ErrorData> {
+        let workspace = arguments.remove("workspace_id");
+        let mut envelope = serde_json::Map::from_iter([
+            ("tool".into(), serde_json::json!(query.name())),
+            ("arguments".into(), serde_json::Value::Object(arguments)),
+        ]);
+        if let Some(workspace) = workspace {
+            envelope.insert("workspace_id".into(), workspace);
+        }
         self.call_tool(
             credential,
-            CallToolRequestParams::new(query.name()).with_arguments(arguments),
+            CallToolRequestParams::new(groups::READ).with_arguments(envelope),
         )
         .await
         .result
@@ -671,35 +703,44 @@ impl Server {
         &self,
         caller: &McpCaller,
         request: CallToolRequestParams,
+        invocation: Option<groups::Invocation>,
         headers: &HeaderMap,
         modern: bool,
         budget: ToolResponseBudget,
     ) -> Result<CallToolResult, ErrorData> {
-        if connectors::recognizes(&request.name) {
-            let budget = (request.name == connectors::CALL).then_some(budget);
-            return self.call_connector(caller, request, budget).await;
+        let Some(groups::Invocation { target, request }) = invocation else {
+            return self.discover_tools(caller, request, budget).await;
+        };
+        if !target.actor.allows(caller.is_agent) {
+            return Err(read::hidden());
         }
-        if matches!(request.name.as_ref(), "list_skills" | "read_skill") {
-            return self.call_skill_tool(caller, request).await;
-        }
-        if context::action(&request.name).is_some() {
-            return self
-                .call_context(caller, request, budget)
+        let result = match target.handler {
+            groups::Handler::Connector => {
+                let budget = (target.pool == groups::Pool::Connector64).then_some(budget);
+                self.call_connector(caller, request, budget).await
+            }
+            groups::Handler::Skill => self.call_skill_tool(caller, request).await,
+            groups::Handler::Context => self.call_context(caller, request, budget).await,
+            groups::Handler::Read => {
+                let budget = matches!(
+                    request.name.as_ref(),
+                    "get_channel_messages" | "get_channel_message" | "get_card_comment"
+                )
+                .then_some(budget);
+                self.call_read(caller, request, modern, budget).await
+            }
+            groups::Handler::Extension => self.extension_call(caller, request).await,
+            groups::Handler::Write => self.call_write(caller, request, headers).await,
+            groups::Handler::Collaboration(route) => {
+                self.call_collaboration(
+                    caller,
+                    request,
+                    route,
+                    headers,
+                    target.requires_idempotency_key,
+                )
                 .await
-                .or_else(write_domain_error);
-        }
-        if read::tool(&request.name).is_some() {
-            let budget = matches!(
-                request.name.as_ref(),
-                "get_channel_messages" | "get_channel_message" | "get_card_comment"
-            )
-            .then_some(budget);
-            return self.call_read(caller, request, modern, budget).await;
-        }
-        let result = if self.catalog.tools.contains_key(request.name.as_ref()) {
-            self.extension_call(caller, request).await
-        } else {
-            self.call_write(caller, request, headers).await
+            }
         };
         result.or_else(write_domain_error)
     }
@@ -742,21 +783,12 @@ fn write_domain_error(error: ErrorData) -> Result<CallToolResult, ErrorData> {
     }
 }
 
-fn builtin_tools() -> Vec<Tool> {
-    let mut tools = read::tools();
-    tools.extend(write::tools());
-    tools.extend(context::tools());
-    tools.extend(skills::tools());
-    tools.extend(connectors::tools());
-    tools
-}
-
 impl ServerHandler for Server {
     fn get_info(&self) -> rmcp::model::ServerConfig {
         rmcp::model::ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().enable_prompts().enable_skills().build())
             .with_protocol_version(ProtocolVersion::V_2026_07_28)
             .with_server_info(Implementation::new("owlspace", env!("CARGO_PKG_VERSION")))
-            .with_instructions("Use list_workspaces to find authorized Workspaces, then read boards, cards, conversations, and Space Files. Read entity instructions before acting. Use a download tool for large or binary Space Files. See skills/list for coordination workflows.")
+            .with_instructions("Use discover_tools to find authorized groups and target argument schemas. Invoke targets with call_read_tool or call_write_tool. Start with identity.whoami and directory.* to identify yourself and find collaborators. Read entity Instructions before acting. See skills/list for workflows.")
     }
 
     fn supported_protocol_versions(&self) -> Cow<'static, [ProtocolVersion]> {
@@ -776,30 +808,17 @@ impl ServerHandler for Server {
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        read::tool(name)
-            .or_else(|| write::tool(name))
-            .or_else(|| context::tool(name))
-            .or_else(|| skills::tool(name))
-            .or_else(|| connectors::tool(name))
-            .or_else(|| {
-                self.catalog
-                    .tools
-                    .get(name)
-                    .map(|item| item.definition.clone())
-            })
+        groups::public_tool(name)
     }
 
-    async fn list_tools(
+    fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
-    ) -> Result<ListToolsResult, ErrorData> {
-        let caller = &call(&context)?.caller;
-        self.tools_page(
-            caller,
-            request.as_ref().and_then(|params| params.cursor.as_deref()),
-        )
-        .await
+    ) -> impl std::future::Future<Output = Result<ListToolsResult, ErrorData>> {
+        std::future::ready(call(&context).and_then(|_| {
+            groups::list(request.as_ref().and_then(|params| params.cursor.as_deref()))
+        }))
     }
 
     async fn call_tool(
@@ -814,12 +833,18 @@ impl ServerHandler for Server {
             .ok_or_else(|| ErrorData::internal_error("Missing MCP HTTP context", None))?;
         let modern = context.protocol_version().as_ref() == Some(&ProtocolVersion::V_2026_07_28);
         let budget = ToolResponseBudget::for_request(&context)?;
-        let progress = read::tool(&request.name).is_some()
-            || context::action(&request.name).is_some()
-            || matches!(request.name.as_ref(), "list_skills" | "read_skill");
+        let target = if request.name == groups::DISCOVER {
+            None
+        } else {
+            Some(self.decode_target(&request, &parts.headers)?)
+        };
+        let progress = target
+            .as_ref()
+            .is_some_and(|invocation| invocation.target.sse_progress);
         let work = Box::pin(self.dispatch_tool(
             &invocation.caller,
             request,
+            target,
             &parts.headers,
             modern,
             budget,
@@ -1001,6 +1026,8 @@ mod tests {
                             organization_id: Uuid::nil(),
                             workspaces: std::collections::BTreeMap::new(),
                             is_agent: false,
+                            account_id: None,
+                            surface: crate::auth::BearerSurface::Mcp,
                             token: SecretValue::new(String::new()),
                         },
                         wake: wake.clone(),

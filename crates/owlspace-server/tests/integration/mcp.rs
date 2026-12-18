@@ -33,8 +33,11 @@ use super::{Fixture, as_token, fixture_with_config, pair, refresh, register};
 use crate::common::{
     self,
     auth::{BROWSER, Browser, call, expect, registration, secret, session},
+    mcp::{call_params, discovered_names},
 };
 
+#[path = "mcp_collaboration.rs"]
+mod collaboration;
 #[path = "mcp_writes.rs"]
 mod writes;
 
@@ -81,9 +84,8 @@ fn post(client: &Client, replica: &Replica, version: &str) -> RequestBuilder {
         .header("mcp-protocol-version", version)
 }
 
-fn tool_args(name: &str, arguments: &Value) -> CallToolRequestParams {
-    CallToolRequestParams::new(name.to_owned())
-        .with_arguments(arguments.as_object().unwrap().clone())
+fn tool_args(target: (&str, &str), arguments: &Value) -> CallToolRequestParams {
+    serde_json::from_value(call_params(target, arguments.clone())).unwrap()
 }
 
 fn modern(method: &str, mut params: Value, progress: bool) -> Value {
@@ -217,27 +219,37 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         .await
         .unwrap();
     let tools = sdk.list_tools(None).await.unwrap();
-    assert_eq!(tools.tools.len(), 20);
-    assert_eq!(tools.ttl_ms, Some(0));
-    assert!(
+    assert_eq!(
         tools
             .tools
             .iter()
-            .all(|tool| tool.annotations.as_ref().unwrap().read_only_hint == Some(true))
+            .map(|tool| tool.name.as_ref())
+            .collect::<Vec<_>>(),
+        ["discover_tools", "call_read_tool", "call_write_tool"]
     );
-    for name in [
-        "list_columns",
-        "get_instructions",
-        "instruction_list",
-        "memory_file_view",
-        "memory_file_grep",
-        "list_skills",
-        "read_skill",
-    ] {
-        assert!(tools.tools.iter().any(|tool| tool.name == name));
+    assert_eq!(tools.ttl_ms, Some(0));
+    for (tool, read) in tools.tools.iter().zip([true, true, false]) {
+        assert_eq!(
+            tool.annotations.as_ref().unwrap().read_only_hint,
+            Some(read)
+        );
     }
+    let discover = sdk
+        .call_tool(CallToolRequestParams::new("discover_tools"))
+        .await
+        .unwrap();
+    assert!(
+        discover.structured_content.unwrap()["groups"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|entry| entry["group"] == "directory")
+    );
     let result = sdk
-        .call_tool(tool_args("list_workspaces", &json!({})))
+        .call_tool(tool_args(
+            ("call_read_tool", "identity.list_workspaces"),
+            &json!({}),
+        ))
         .await
         .unwrap();
     assert_eq!(
@@ -245,13 +257,16 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         json!(workspace)
     );
     let boards = sdk
-        .call_tool(tool_args("list_boards", &json!({"workspace_id":workspace})))
+        .call_tool(tool_args(
+            ("call_read_tool", "kanban.list_boards"),
+            &json!({"workspace_id":workspace}),
+        ))
         .await
         .unwrap();
     assert!(boards.structured_content.unwrap()["items"].is_array());
     let skills = sdk
         .call_tool(tool_args(
-            "list_skills",
+            ("call_read_tool", "skills.list_skills"),
             &json!({"workspace_id":workspace,"scope":"personal"}),
         ))
         .await
@@ -266,7 +281,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
     assert_eq!(read.ttl_ms, Some(0));
     let instructions = sdk
         .call_tool(tool_args(
-            "get_instructions",
+            ("call_read_tool", "context.get_instructions"),
             &json!({"workspace_id":workspace}),
         ))
         .await
@@ -274,7 +289,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
     assert_eq!(instructions.structured_content.unwrap()["instructions"], "");
     let memory = sdk
         .call_tool(tool_args(
-            "memory_file_view",
+            ("call_read_tool", "context.memory_file_view"),
             &json!({"workspace_id":workspace,"scope":"personal"}),
         ))
         .await
@@ -319,11 +334,14 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         };
         let body = serde_json::to_value(body).unwrap();
         let tools = body["result"]["tools"].as_array().unwrap();
-        assert_eq!(tools.len(), 20);
-        for name in ["get_channel_message", "get_card_comment"] {
-            assert!(tools.iter().any(|tool| tool["name"] == name), "{name}");
-        }
-        assert!(body["result"].get("cacheScope").is_none());
+        assert_eq!(
+            tools.iter().map(|tool| &tool["name"]).collect::<Vec<_>>(),
+            [
+                &json!("discover_tools"),
+                &json!("call_read_tool"),
+                &json!("call_write_tool")
+            ]
+        );
     }
 
     let discover = post(&http, &a, PRIMARY)
@@ -345,7 +363,10 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
 
     let request = modern(
         "tools/call",
-        json!({"name":"list_boards", "arguments":{"workspace_id":workspace}}),
+        call_params(
+            ("call_read_tool", "kanban.list_boards"),
+            json!({"workspace_id":workspace}),
+        ),
         false,
     );
     let send = |method, name, workspace_header: String| {
@@ -357,7 +378,7 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
             .json(&request)
     };
     assert_eq!(
-        send("tools/call", "list_boards", workspace.to_string())
+        send("tools/call", "call_read_tool", workspace.to_string())
             .send()
             .await
             .unwrap()
@@ -365,9 +386,9 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         StatusCode::OK
     );
     for (method, name, target) in [
-        ("tools/list", "list_boards", workspace),
-        ("tools/call", "list_cards", workspace),
-        ("tools/call", "list_boards", Uuid::new_v4()),
+        ("tools/list", "call_read_tool", workspace),
+        ("tools/call", "discover_tools", workspace),
+        ("tools/call", "call_read_tool", Uuid::new_v4()),
     ] {
         let response = send(method, name, target.to_string()).send().await.unwrap();
         assert_eq!(response.status(), StatusCode::BAD_REQUEST);
@@ -377,9 +398,22 @@ async fn real_stateless_clients_use_two_postgres_replicas_and_live_oauth() {
         );
     }
 
+    let rejected_flat = post(&http, &b, LEGACY)
+        .bearer_auth(access)
+        .json(&legacy(
+            "tools/call",
+            &json!({"name":"list_boards","arguments":{"workspace_id":workspace}}),
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json::<Value>()
+        .await
+        .unwrap();
+    assert!(rejected_flat["error"].is_object(), "{rejected_flat}");
     let tools = legacy(
         "tools/call",
-        &json!({"name":"list_workspaces","arguments":{}}),
+        &call_params(("call_read_tool", "identity.list_workspaces"), json!({})),
     );
     let (machine, agent, machine_id, agent_id) = credentials(&f).await;
     let mcp = scoped_pat(&f, "mcp_only").await;
@@ -583,13 +617,13 @@ async fn remote_mcp_enforces_http_admission_and_bounded_progress_streams() {
     assert_eq!(large.status(), StatusCode::PAYLOAD_TOO_LARGE);
     let progress = modern(
         "tools/call",
-        json!({"name":"list_workspaces","arguments":{}}),
+        call_params(("call_read_tool", "identity.list_workspaces"), json!({})),
         true,
     );
     let response = post(&http, &a, PRIMARY)
         .bearer_auth(&token)
         .header("mcp-method", "tools/call")
-        .header("mcp-name", "list_workspaces")
+        .header("mcp-name", "call_read_tool")
         .json(&progress)
         .send()
         .await
@@ -625,7 +659,7 @@ async fn remote_mcp_enforces_http_admission_and_bounded_progress_streams() {
         .strip_suffix(PATH)
         .unwrap();
     let mut pending = Vec::new();
-    for _ in 0..32 {
+    for _ in 0..96 {
         let mut stream = TcpStream::connect(address).await.unwrap();
         stream.write_all(format!("POST {PATH} HTTP/1.1\r\nHost: {HOST}\r\nAuthorization: Bearer {token}\r\nAccept: application/json, text/event-stream\r\nContent-Type: application/json\r\nContent-Length: 1024\r\nMcp-Protocol-Version: {LEGACY}\r\n\r\n{{").as_bytes()).await.unwrap();
         pending.push(stream);
@@ -660,11 +694,10 @@ async fn call_read(
     http: &Client,
     replica: &Replica,
     token: &str,
-    name: &str,
+    target: (&str, &str),
     args: Value,
 ) -> Value {
-    let mut request = legacy("tools/call", &json!({"name":name}));
-    request["params"]["arguments"] = args;
+    let request = legacy("tools/call", &call_params(target, args));
     let response = post(http, replica, LEGACY)
         .bearer_auth(token)
         .json(&request)
@@ -716,10 +749,14 @@ async fn mcp_columns_supply_the_revision_fences_for_card_creation_and_move() {
     let replica = serve(f.app.clone()).await;
     let http = Client::new();
     let invoke = |name, args| call_read(&http, &replica, &token, name, args);
-    let boards = invoke("list_boards", json!({"workspace_id":workspace})).await;
+    let boards = invoke(
+        ("call_read_tool", "kanban.list_boards"),
+        json!({"workspace_id":workspace}),
+    )
+    .await;
     let board = &structured(&boards)["items"][0]["id"];
     let small = invoke(
-        "list_columns",
+        ("call_read_tool", "kanban.list_columns"),
         json!({"workspace_id":workspace,"board_id":board,"limit":1}),
     )
     .await;
@@ -727,13 +764,13 @@ async fn mcp_columns_supply_the_revision_fences_for_card_creation_and_move() {
     assert_eq!(first["items"].as_array().unwrap().len(), 1);
     assert!(first["next_cursor"].is_string());
     let next = invoke(
-        "list_columns",
+        ("call_read_tool", "kanban.list_columns"),
         json!({"workspace_id":workspace,"board_id":board,"limit":1,"cursor":first["next_cursor"]}),
     )
     .await;
     assert_ne!(structured(&next)["items"][0]["id"], first["items"][0]["id"]);
     let args = || json!({"workspace_id":workspace,"board_id":board});
-    let columns = invoke("list_columns", args()).await;
+    let columns = invoke(("call_read_tool", "kanban.list_columns"), args()).await;
     let columns = structured(&columns);
     let column = |columns: &Value, category: &str| {
         columns["items"]
@@ -746,17 +783,17 @@ async fn mcp_columns_supply_the_revision_fences_for_card_creation_and_move() {
     };
     let backlog = column(columns, "backlog");
     assert!(backlog["name"].is_string() && backlog["position"].is_i64());
-    let created = invoke("create_card", json!({"workspace_id":workspace,"board_id":board,"column_id":backlog["id"],
+    let created = invoke(("call_write_tool", "kanban.create_card"), json!({"workspace_id":workspace,"board_id":board,"column_id":backlog["id"],
         "expected_board_revision":columns["board_revision"],"expected_column_revision":backlog["revision"],"position":0,"title":"Pure MCP card"})).await;
     let card = structured(&created);
-    let columns = invoke("list_columns", args()).await;
+    let columns = invoke(("call_read_tool", "kanban.list_columns"), args()).await;
     let columns = structured(&columns);
     let location = |category| {
         let column = column(columns, category);
         json!({"board_id":board,"column_id":column["id"],"expected_board_revision":columns["board_revision"],"expected_column_revision":column["revision"]})
     };
     let moved = invoke(
-        "move_card",
+        ("call_write_tool", "kanban.move_card"),
         json!({"workspace_id":workspace,"card_id":card["id"],"expected_revision":card["revision"],
         "from":location("backlog"),"to":location("ready"),"position":0}),
     )
@@ -774,9 +811,9 @@ async fn mcp_columns_supply_the_revision_fences_for_card_creation_and_move() {
         VALUES ($1,$2,$3,$4,$5,'work','work','system',$6,$3,$7,$8,$9,'greenfield','pending')")
         .bind(org).bind(workspace).bind(delivery_id).bind(machine).bind(agent).bind(f.actor.account_id)
         .bind(card_id).bind(board_id).bind(card["eligibility_generation"].as_i64().unwrap()).execute(&f.pool).await.unwrap();
-    let list = invoke("list_cards", args()).await;
+    let list = invoke(("call_read_tool", "kanban.list_cards"), args()).await;
     let details = invoke(
-        "get_card",
+        ("call_read_tool", "kanban.get_card"),
         json!({"workspace_id":workspace,"card_id":card_id}),
     )
     .await;
@@ -932,10 +969,24 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
     };
     let workspace_id = scope.workspace_id;
     let args = json!({"workspace_id":workspace_id});
-    let owner_list = call_read(&http, &a, &owner_token, "list_channels", args.clone()).await;
-    assert!(has(&owner_list, &private) && has(&owner_list, &dm) && !has(&owner_list, &human_dm));
+    let owner_list = call_read(
+        &http,
+        &a,
+        &owner_token,
+        ("call_read_tool", "channels.list_channels"),
+        args.clone(),
+    )
+    .await;
+    assert!(has(&owner_list, &private) && has(&owner_list, &dm) && has(&owner_list, &human_dm));
     let write_token = pat_for(&f, &f.owner, "mcp_only", &[(workspace_id, "write")]).await;
-    let write_list = call_read(&http, &a, &write_token, "list_channels", args.clone()).await;
+    let write_list = call_read(
+        &http,
+        &a,
+        &write_token,
+        ("call_read_tool", "channels.list_channels"),
+        args.clone(),
+    )
+    .await;
     for (listed, expected) in [(&owner_list, false), (&write_list, true)] {
         let row = listed["result"]["structuredContent"]["items"]
             .as_array()
@@ -945,18 +996,30 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
             .unwrap();
         assert_eq!(row["can_send"], expected);
     }
-    let peer_list = call_read(&http, &b, &member_token, "list_channels", args.clone()).await;
-    assert!(!has(&peer_list, &private) && !has(&peer_list, &dm) && !has(&peer_list, &human_dm));
-    for (token, id) in [
-        (&member_token, &private),
-        (&member_token, &dm),
-        (&owner_token, &human_dm),
-    ] {
+    let peer_list = call_read(
+        &http,
+        &b,
+        &member_token,
+        ("call_read_tool", "channels.list_channels"),
+        args.clone(),
+    )
+    .await;
+    assert!(!has(&peer_list, &private) && !has(&peer_list, &dm) && has(&peer_list, &human_dm));
+    let direct = call_read(
+        &http,
+        &b,
+        &owner_token,
+        ("call_read_tool", "channels.get_channel_messages"),
+        json!({"workspace_id":workspace_id,"channel_id":human_dm}),
+    )
+    .await;
+    assert!(structured(&direct)["messages"].is_array());
+    for (token, id) in [(&member_token, &private), (&member_token, &dm)] {
         let body = call_read(
             &http,
             &b,
             token,
-            "get_channel_messages",
+            ("call_read_tool", "channels.get_channel_messages"),
             json!({"workspace_id":workspace_id,"channel_id":id}),
         )
         .await;
@@ -978,7 +1041,7 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
         &http,
         &a,
         &member_token,
-        "list_channels",
+        ("call_read_tool", "channels.list_channels"),
         json!({"workspace_id":workspace_id,"limit":1}),
     )
     .await;
@@ -998,30 +1061,58 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
         &http,
         &b,
         &member_token,
-        "list_channels",
+        ("call_read_tool", "channels.list_channels"),
         json!({"workspace_id":workspace_id,"limit":1,"cursor":cursor}),
     )
     .await;
     assert_eq!(stale["error"]["code"], -32602, "{stale}");
     assert!(has(
-        &call_read(&http, &b, &member_token, "list_channels", args.clone()).await,
+        &call_read(
+            &http,
+            &b,
+            &member_token,
+            ("call_read_tool", "channels.list_channels"),
+            args.clone()
+        )
+        .await,
         &private
     ));
     let (board, cards) = add_cards(&f, &root).await;
     let list = |cursor: Value| json!({"workspace_id":workspace_id,"board_id":board,"limit":1,"cursor":cursor});
-    let first = call_read(&http, &a, &member_token, "list_cards", list(Value::Null)).await;
+    let first = call_read(
+        &http,
+        &a,
+        &member_token,
+        ("call_read_tool", "kanban.list_cards"),
+        list(Value::Null),
+    )
+    .await;
     assert_eq!(
         first["result"]["structuredContent"]["items"][0]["id"],
         cards[0]["id"]
     );
     let cursor = first["result"]["structuredContent"]["next_cursor"].clone();
     assert!(cursor.is_string());
-    let second = call_read(&http, &b, &member_token, "list_cards", list(cursor.clone())).await;
+    let second = call_read(
+        &http,
+        &b,
+        &member_token,
+        ("call_read_tool", "kanban.list_cards"),
+        list(cursor.clone()),
+    )
+    .await;
     assert_eq!(
         second["result"]["structuredContent"]["items"][0]["id"],
         cards[1]["id"]
     );
-    let cross = call_read(&http, &b, &owner_token, "list_cards", list(cursor.clone())).await;
+    let cross = call_read(
+        &http,
+        &b,
+        &owner_token,
+        ("call_read_tool", "kanban.list_cards"),
+        list(cursor.clone()),
+    )
+    .await;
     assert_eq!(cross["error"]["code"], -32602);
     let mut tx = f.auth.begin().await.unwrap();
     f.auth
@@ -1036,17 +1127,31 @@ async fn mcp_hides_private_conversations_and_fences_cross_replica_card_cursors()
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let stale = call_read(&http, &b, &member_token, "list_cards", list(cursor)).await;
+    let stale = call_read(
+        &http,
+        &b,
+        &member_token,
+        ("call_read_tool", "kanban.list_cards"),
+        list(cursor),
+    )
+    .await;
     assert_eq!(stale["error"]["code"], -32602);
-    let admin_list = call_read(&http, &b, &member_token, "list_channels", args).await;
-    assert!(has(&admin_list, &private) && !has(&admin_list, &dm) && !has(&admin_list, &human_dm));
+    let admin_list = call_read(
+        &http,
+        &b,
+        &member_token,
+        ("call_read_tool", "channels.list_channels"),
+        args,
+    )
+    .await;
+    assert!(has(&admin_list, &private) && !has(&admin_list, &dm) && has(&admin_list, &human_dm));
     let number = format!("#{}", cards[0]["card_number"].as_i64().unwrap());
     for reference in [cards[0]["id"].as_str().unwrap(), &number] {
         let body = call_read(
             &http,
             &b,
             &member_token,
-            "get_card",
+            ("call_read_tool", "kanban.get_card"),
             json!({"workspace_id":workspace_id,"card_id":reference}),
         )
         .await;
@@ -1117,14 +1222,27 @@ struct ExampleExtension(usize);
 
 impl owlspace_server::McpExtensionProvider for ExampleExtension {
     fn tools(&self) -> Vec<owlspace_server::McpExtensionTool> {
-        (0..self.0).map(|index| owlspace_server::McpExtensionTool {
-            definition: rmcp::model::Tool::new(
-                if index == 0 { "hosted_page_workspace".to_owned() } else { format!("hosted_page_workspace_{index:02}") },
-                "Read the Workspace name for its hosted page.", json!({
-                "type":"object", "properties": {"workspace_id":{"type":"string","format":"uuid","x-mcp-header":"Workspace-Id"}}, "required":["workspace_id"], "additionalProperties":false
-            }).as_object().unwrap().clone()),
-            action: owlspace_server::authority::WorkspaceAction::Read,
-        }).collect()
+        (0..self.0)
+            .map(|index| owlspace_server::McpExtensionTool {
+                group: "hosted",
+                read_only: true,
+                definition: rmcp::model::Tool::new(
+                    if index == 0 {
+                        "hosted_page_workspace".to_owned()
+                    } else {
+                        format!("hosted_page_workspace_{index:02}")
+                    },
+                    "Read the Workspace name for its hosted page.",
+                    json!({
+                        "type":"object", "additionalProperties":false
+                    })
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+                ),
+                action: owlspace_server::authority::WorkspaceAction::Read,
+            })
+            .collect()
     }
 
     fn skills(&self) -> Vec<owlspace_server::McpStaticSkill> {
@@ -1194,12 +1312,20 @@ fn oversized_extension_error() -> rmcp::model::ErrorData {
 impl owlspace_server::McpExtensionProvider for WakeExtension {
     fn tools(&self) -> Vec<owlspace_server::McpExtensionTool> {
         vec![owlspace_server::McpExtensionTool {
-            definition: rmcp::model::Tool::new("observe_commit", "Test the extension commit boundary.", json!({
-                "type":"object", "properties": {
-                    "workspace_id":{"type":"string","format":"uuid","x-mcp-header":"Workspace-Id"},
-                    "phase":{"enum":["rollback","committed_error","committed_large_error"]}
-                }, "required":["workspace_id","phase"], "additionalProperties":false
-            }).as_object().unwrap().clone()),
+            group: "test",
+            read_only: false,
+            definition: rmcp::model::Tool::new(
+                "observe_commit",
+                "Test the extension commit boundary.",
+                json!({
+                    "type":"object", "properties": {
+                        "phase":{"enum":["rollback","committed_error","committed_large_error"]}
+                    }, "required":["phase"], "additionalProperties":false
+                })
+                .as_object()
+                .unwrap()
+                .clone(),
+            ),
             action: owlspace_server::authority::WorkspaceAction::Write,
         }]
     }
@@ -1303,27 +1429,25 @@ async fn in_process_agent_mcp_shares_authority_dispatch_and_committed_wakes() {
         .unwrap();
     let mcp = built.mcp.unwrap();
     let tools = mcp.list_tools(&credential, None).await.unwrap();
-    assert!(
-        tools
-            .tools
-            .iter()
-            .any(|tool| tool.name == "list_workspaces")
-    );
+    assert!(tools.tools.iter().any(|tool| tool.name == "call_read_tool"));
     for wrong in [machine, pat] {
         assert!(mcp.list_tools(&wrong, None).await.is_err());
     }
 
     let replica = serve(built.router).await;
     let http = Client::new();
-    let request = json!({"name":"list_workspaces","arguments":{}});
+    let request = call_params(("call_read_tool", "identity.list_workspaces"), json!({}));
     let wire = rpc(post(&http, &replica, PRIMARY)
         .bearer_auth(&credential)
         .header("mcp-method", "tools/call")
-        .header("mcp-name", "list_workspaces")
+        .header("mcp-name", "call_read_tool")
         .json(&modern("tools/call", request, false)))
     .await;
     let direct = mcp
-        .call_tool(&credential, tool_args("list_workspaces", &json!({})))
+        .call_tool(
+            &credential,
+            tool_args(("call_read_tool", "identity.list_workspaces"), &json!({})),
+        )
         .await;
     assert_eq!(
         direct.result.unwrap().structured_content.as_ref(),
@@ -1349,10 +1473,13 @@ async fn in_process_agent_mcp_shares_authority_dispatch_and_committed_wakes() {
     .await;
     assert!(mcp.list_tools(&credential, None).await.is_err());
     assert!(
-        mcp.call_tool(&credential, tool_args("list_workspaces", &json!({})))
-            .await
-            .result
-            .is_err()
+        mcp.call_tool(
+            &credential,
+            tool_args(("call_read_tool", "identity.list_workspaces"), &json!({}))
+        )
+        .await
+        .result
+        .is_err()
     );
 }
 
@@ -1378,7 +1505,7 @@ async fn assert_extension_wake_and_response_budget(
             .call_tool(
                 credential,
                 tool_args(
-                    "observe_commit",
+                    ("call_write_tool", "test.observe_commit"),
                     &json!({"workspace_id":f.scope.workspace_id,"phase":phase}),
                 ),
             )
@@ -1396,7 +1523,21 @@ async fn assert_extension_wake_and_response_budget(
             assert_ne!(name, phase);
         }
     }
-    let failure = mcp.list_tools(credential, None).await.unwrap_err();
+    let tools = mcp.list_tools(credential, None).await.unwrap();
+    assert_eq!(tools.tools.len(), 3);
+    let failure = mcp
+        .call_tool(
+            credential,
+            CallToolRequestParams::new("discover_tools").with_arguments(
+                json!({"group":"test","workspace_id":f.scope.workspace_id})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            ),
+        )
+        .await
+        .result
+        .unwrap_err();
     assert_eq!(failure.message, oversized);
     assert_eq!(failure.data, Some(bounded));
 }
@@ -1482,8 +1623,11 @@ async fn hosted_extension_skills_and_tools_recheck_authority_on_every_request() 
         request(
             token,
             "tools/call",
-            json!({"name":"hosted_page_workspace","arguments":{"workspace_id":workspace}}),
-            Some("hosted_page_workspace"),
+            call_params(
+                ("call_read_tool", "hosted.hosted_page_workspace"),
+                json!({"workspace_id":workspace}),
+            ),
+            Some("call_read_tool"),
         )
     };
     assert_eq!(
@@ -1497,18 +1641,20 @@ async fn hosted_extension_skills_and_tools_recheck_authority_on_every_request() 
         json!(f.actor.account_id)
     );
     for token in [&human, &agent] {
-        let tools = rpc(request(token, "tools/list", json!({}), None)).await;
-        let list = tools["result"]["tools"].as_array().unwrap();
+        let tools = rpc(request(
+            token,
+            "tools/call",
+            json!({"name":"discover_tools","arguments":{}}),
+            Some("discover_tools"),
+        ))
+        .await;
+        let list = discovered_names(&tools);
         assert_eq!(
-            list.iter()
-                .any(|tool| tool["name"] == "hosted_page_workspace"),
+            list.contains(&"hosted.hosted_page_workspace"),
             token == &human
         );
-        assert_eq!(
-            list.iter().any(|tool| tool["name"] == "agent_notify"),
-            token == &agent
-        );
-        assert!(!list.iter().any(|tool| tool["name"] == "create_card"));
+        assert_eq!(list.contains(&"automation.agent_notify"), token == &agent);
+        assert!(!list.contains(&"kanban.create_card"));
     }
     assert!(invoke(&agent).await["error"].is_object());
     assert_eq!(
@@ -1627,7 +1773,7 @@ async fn oauth_refresh_keeps_archived_read_bindings_and_rejects_archived_write_b
                 &http,
                 &replica,
                 access,
-                "list_boards",
+                ("call_read_tool", "kanban.list_boards"),
                 json!({"workspace_id":scope.workspace_id}),
             )
             .await;
@@ -1691,33 +1837,41 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
     let list_tools = |token: &str| {
         post(&http, &replica, PRIMARY)
             .bearer_auth(token)
-            .header("mcp-method", "tools/list")
-            .json(&modern("tools/list", json!({}), false))
+            .header("mcp-method", "tools/call")
+            .header("mcp-name", "discover_tools")
+            .json(&modern(
+                "tools/call",
+                json!({"name":"discover_tools","arguments":{}}),
+                false,
+            ))
     };
-    let names = |body: &Value| {
-        body["result"]["tools"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|row| row["name"].clone())
-            .collect::<Vec<_>>()
-    };
-    let reads = names(&rpc(list_tools(&single_read)).await);
-    assert!(reads.contains(&json!("list_columns")));
-    assert!(!reads.contains(&json!("create_card")) && !reads.contains(&json!("create_schedule")));
-    let writes = names(&rpc(list_tools(&single_write)).await);
+    let reads = rpc(list_tools(&single_read)).await;
+    let reads = discovered_names(&reads);
+    assert!(reads.contains(&"kanban.list_columns"));
     assert!(
-        writes.contains(&json!("create_card"))
-            && writes.contains(&json!("create_schedule"))
-            && !writes.contains(&json!("agent_notify"))
+        !reads.contains(&"kanban.create_card") && !reads.contains(&"automation.create_schedule")
     );
-
-    let mixed_names = names(&rpc(list_tools(&mixed)).await);
+    let writes = rpc(list_tools(&single_write)).await;
+    let writes = discovered_names(&writes);
     assert!(
-        mixed_names.contains(&json!("create_schedule"))
-            && mixed_names.contains(&json!("list_columns"))
+        writes.contains(&"kanban.create_card")
+            && writes.contains(&"automation.create_schedule")
+            && !writes.contains(&"automation.agent_notify")
     );
-    let mixed_workspaces = call_read(&http, &replica, &mixed, "list_workspaces", json!({})).await;
+    let mixed_names = rpc(list_tools(&mixed)).await;
+    let mixed_names = discovered_names(&mixed_names);
+    assert!(
+        mixed_names.contains(&"automation.create_schedule")
+            && mixed_names.contains(&"kanban.list_columns")
+    );
+    let mixed_workspaces = call_read(
+        &http,
+        &replica,
+        &mixed,
+        ("call_read_tool", "identity.list_workspaces"),
+        json!({}),
+    )
+    .await;
     assert_eq!(
         structured(&mixed_workspaces)["items"]
             .as_array()
@@ -1736,7 +1890,7 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
         &http,
         &replica,
         &many,
-        "list_workspaces",
+        ("call_read_tool", "identity.list_workspaces"),
         json!({"limit":1}),
     )
     .await;
@@ -1760,7 +1914,7 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
         &http,
         &replica,
         &many,
-        "list_workspaces",
+        ("call_read_tool", "identity.list_workspaces"),
         json!({"limit":1,"cursor":ws_cursor}),
     )
     .await;
@@ -1768,16 +1922,23 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
     let rs = rpc(resources(json!({"cursor":rs_cursor}))).await;
     assert_eq!(rs["error"]["code"], -32602);
     assert_eq!(
-        names(&rpc(list_tools(&single_write)).await),
-        [json!("list_workspaces")]
+        discovered_names(&rpc(list_tools(&single_write)).await),
+        ["identity.list_workspaces", "identity.whoami"]
     );
-    let empty = call_read(&http, &replica, &single_write, "list_workspaces", json!({})).await;
+    let empty = call_read(
+        &http,
+        &replica,
+        &single_write,
+        ("call_read_tool", "identity.list_workspaces"),
+        json!({}),
+    )
+    .await;
     assert_eq!(structured(&empty)["items"], json!([]));
     let hidden = call_read(
         &http,
         &replica,
         &single_write,
-        "list_boards",
+        ("call_read_tool", "kanban.list_boards"),
         json!({"workspace_id":f.scope.workspace_id}),
     )
     .await;
@@ -1793,9 +1954,11 @@ async fn workspace_cursors_and_tool_discovery_follow_live_workspace_access() {
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let narrowed = names(&rpc(list_tools(&mixed)).await);
+    let narrowed = rpc(list_tools(&mixed)).await;
+    let narrowed = discovered_names(&narrowed);
     assert!(
-        narrowed.contains(&json!("list_columns")) && !narrowed.contains(&json!("create_schedule"))
+        narrowed.contains(&"kanban.list_columns")
+            && !narrowed.contains(&"automation.create_schedule")
     );
 }
 
@@ -1829,30 +1992,25 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
     let token = scoped_pat(&f, "mcp_only").await;
     let replica = serve(f.app.clone()).await;
     let http = Client::new();
-    let list_tools = |params| {
-        post(&http, &replica, PRIMARY)
-            .bearer_auth(&token)
-            .header("mcp-method", "tools/list")
-            .json(&modern("tools/list", params, false))
+    let list_tools = |cursor: Option<&Value>| {
+        post(&http, &replica, PRIMARY).bearer_auth(&token)
+            .header("mcp-method", "tools/call").header("mcp-name", "discover_tools")
+            .json(&modern("tools/call", json!({"name":"discover_tools","arguments":{"group":"hosted","cursor":cursor,"detail":"full"}}), false))
     };
-    let first = rpc(list_tools(json!({}))).await;
-    let first = &first["result"];
-    assert_eq!(first["cacheScope"], "private");
-    assert_eq!(first["ttlMs"], 0);
-    assert_eq!(first["tools"].as_array().unwrap().len(), 50);
-    let cursor = &first["nextCursor"];
+    let first = rpc(list_tools(None)).await;
+    let first = structured(&first);
+    assert_eq!(first["items"].as_array().unwrap().len(), 50);
+    let cursor = &first["next_cursor"];
     assert!(cursor.is_string());
-    let second = rpc(list_tools(json!({"cursor":cursor}))).await;
-    let second = &second["result"];
-    assert_eq!(second["tools"].as_array().unwrap().len(), 21);
-    assert_eq!(second["cacheScope"], "private");
-    assert_eq!(second["ttlMs"], 0);
-    assert!(second.get("nextCursor").is_none());
-    let names = first["tools"]
+    let second = rpc(list_tools(Some(cursor))).await;
+    let second = structured(&second);
+    assert_eq!(second["items"].as_array().unwrap().len(), 1);
+    assert!(second["next_cursor"].is_null());
+    let names = first["items"]
         .as_array()
         .unwrap()
         .iter()
-        .chain(second["tools"].as_array().unwrap())
+        .chain(second["items"].as_array().unwrap())
         .map(|tool| tool["name"].as_str().unwrap())
         .collect::<Vec<_>>();
     assert!(names.windows(2).all(|pair| pair[0] < pair[1]));
@@ -1861,23 +2019,19 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
         .execute(&f.pool)
         .await
         .unwrap();
-    assert_eq!(
-        rpc(list_tools(json!({"cursor":cursor}))).await["error"]["code"],
-        -32602
-    );
+    assert_eq!(rpc(list_tools(Some(cursor))).await["error"]["code"], -32602);
 
-    for name in ["list_schedules", "list_event_triggers"] {
+    for target in [
+        ("call_read_tool", "automation.list_schedules"),
+        ("call_read_tool", "automation.list_event_triggers"),
+    ] {
         let invoke = |args| {
             post(&http, &replica, PRIMARY)
                 .bearer_auth(&token)
                 .header("mcp-method", "tools/call")
-                .header("mcp-name", name)
+                .header("mcp-name", target.0)
                 .header("mcp-param-workspace-id", workspace.to_string())
-                .json(&modern(
-                    "tools/call",
-                    json!({"name":name,"arguments":args}),
-                    false,
-                ))
+                .json(&modern("tools/call", call_params(target, args), false))
         };
         let first = rpc(invoke(json!({"workspace_id":workspace}))).await;
         let first = structured(&first);
@@ -1900,7 +2054,7 @@ async fn tools_and_automation_lists_bound_pages_and_bind_current_visibility() {
             .collect::<Vec<_>>();
         assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
         let hidden: Uuid = ids[0].parse().unwrap();
-        let update = if name == "list_schedules" {
+        let update = if target.1 == "automation.list_schedules" {
             "UPDATE schedules SET state = 'deleted', deleted_at = now() WHERE (organization_id,workspace_id,id) = ($1,$2,$3)"
         } else {
             "UPDATE event_triggers SET state = 'deleted', deleted_at = now() WHERE (organization_id,workspace_id,id) = ($1,$2,$3)"
@@ -1946,7 +2100,10 @@ async fn mcp_writes_preserve_structured_authorized_quota_and_suspension_errors()
             .header("idempotency-key", key)
             .json(&legacy(
                 "tools/call",
-                &json!({"name":"create_schedule","arguments":args}),
+                &call_params(
+                    ("call_write_tool", "automation.create_schedule"),
+                    args.clone(),
+                ),
             ))
     };
     let first = rpc(create("create")).await;

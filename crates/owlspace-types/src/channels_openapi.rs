@@ -104,7 +104,8 @@ macro_rules! routes {
 
         #[derive(OpenApi)]
         #[openapi(paths(list_channels, get_channel, list_channel_messages, get_channel_message, create_channel_message, edit_channel_message, delete_channel_message,
-            create_message_upload, put_local_message_upload, cancel_message_upload, list_message_attachments $(, $($extra),+)?) )]
+            create_message_upload, put_local_message_upload, cancel_message_upload, list_message_attachments $(, $($extra),+)?),
+            components(schemas(dto::ChannelMemberKind)))]
         pub(crate) struct WorkspaceChannels;
     };
 }
@@ -114,6 +115,26 @@ macro_rules! reset_thread {
         endpoint!(reset_channel_thread, post "/channels/{channel}/reset-thread", ($($security)*), (("channel" = Uuid, Path)),
             ((status = 200, body = dto::MessageMutation), (status = 409, body = dto::ThreadEpochConflict), (status = "default", body = AuthFailure)),
             request_body (content = dto::ExpectedThreadEpoch));
+    };
+}
+
+macro_rules! human_routes {
+    ([$($security:tt)*]) => {
+    endpoint!(create_channel, post "/channels", ($($security)*), (),
+        ((status = 201, body = dto::Channel), (status = "default", body = AuthFailure)), request_body (content = dto::CreateChannel));
+    endpoint!(update_channel, patch "/channels/{channel}", ($($security)*), (("channel" = Uuid, Path)),
+        ((status = 200, body = dto::Channel), (status = 409, body = KanbanConflict), (status = "default", body = AuthFailure)), request_body (content = dto::UpdateChannel));
+    endpoint!(set_channel_member, put "/channels/{channel}/members/{kind}/{id}", ($($security)*), (("channel" = Uuid, Path), ("kind" = dto::ChannelMemberKind, Path), ("id" = Uuid, Path)),
+        ((status = 204, description = "Membership saved"), (status = "default", body = AuthFailure)), request_body (content = dto::SetChannelMember));
+    endpoint!(remove_channel_member, delete "/channels/{channel}/members/{kind}/{id}", ($($security)*), (("channel" = Uuid, Path), ("kind" = dto::ChannelMemberKind, Path), ("id" = Uuid, Path)),
+        ((status = 204, description = "Membership removed"), (status = "default", body = AuthFailure)));
+    endpoint!(advance_channel_read_cursor, put "/channels/{channel}/read-cursor", ($($security)*), (("channel" = Uuid, Path)),
+        ((status = 200, body = dto::ChannelReadCursor), (status = "default", body = AuthFailure)), request_body (content = dto::ChannelReadCursor));
+    reset_thread!([$($security)*]);
+    endpoint!(open_agent_dm, put "/agent-dms/{agent}", ($($security)*), (("agent" = Uuid, Path)),
+        ((status = 200, body = dto::Channel), (status = "default", body = AuthFailure)));
+    endpoint!(open_human_dm, put "/human-dms/{account}", ($($security)*), (("account" = Uuid, Path)),
+        ((status = 200, body = dto::ChannelSnapshot), (status = "default", body = AuthFailure)));
     };
 }
 
@@ -139,34 +160,15 @@ pub(crate) mod browser {
         )]
     );
 
-    macro_rules! browser_write {
-        ($name:ident, $method:ident $path:literal, $params:tt, $responses:tt $(, request_body $body:tt)?) => {
-            endpoint!($name, $method $path, (("browser_session" = [], "csrf" = [], "origin" = [])), $params, $responses $(, request_body $body)?);
-        };
-    }
+    human_routes!([("browser_session" = [], "csrf" = [], "origin" = [])]);
 
-    browser_write!(create_channel, post "/channels", (),
-        ((status = 201, body = dto::Channel), (status = "default", body = AuthFailure)), request_body (content = dto::CreateChannel));
-    browser_write!(update_channel, patch "/channels/{channel}", (("channel" = Uuid, Path)),
-        ((status = 200, body = dto::Channel), (status = 409, body = KanbanConflict), (status = "default", body = AuthFailure)), request_body (content = dto::UpdateChannel));
-    browser_write!(set_channel_member, put "/channels/{channel}/members/{kind}/{id}", (("channel" = Uuid, Path), ("kind" = dto::ChannelMemberKind, Path), ("id" = Uuid, Path)),
-        ((status = 204, description = "Membership saved"), (status = "default", body = AuthFailure)), request_body (content = dto::SetChannelMember));
-    browser_write!(remove_channel_member, delete "/channels/{channel}/members/{kind}/{id}", (("channel" = Uuid, Path), ("kind" = dto::ChannelMemberKind, Path), ("id" = Uuid, Path)),
-        ((status = 204, description = "Membership removed"), (status = "default", body = AuthFailure)));
-    browser_write!(advance_channel_read_cursor, put "/channels/{channel}/read-cursor", (("channel" = Uuid, Path)),
-        ((status = 200, body = dto::ChannelReadCursor), (status = "default", body = AuthFailure)), request_body (content = dto::ChannelReadCursor));
-    reset_thread!([("browser_session" = [], "csrf" = [], "origin" = [])]);
-    browser_write!(open_agent_dm, put "/agent-dms/{agent}", (("agent" = Uuid, Path)),
-        ((status = 200, body = dto::Channel), (status = "default", body = AuthFailure)));
-    browser_write!(open_human_dm, put "/human-dms/{account}", (("account" = Uuid, Path)),
-        ((status = 200, body = dto::ChannelSnapshot), (status = "default", body = AuthFailure)));
     read!(
         get_channel_creation_policy,
         "/channel-creation-policy",
         (),
         dto::ChannelCreationPolicy
     );
-    browser_write!(set_channel_creation_policy, patch "/channel-creation-policy", (),
+    endpoint!(set_channel_creation_policy, patch "/channel-creation-policy", (("browser_session" = [], "csrf" = [], "origin" = [])), (),
         ((status = 200, body = dto::ChannelCreationPolicy), (status = "default", body = AuthFailure)), request_body (content = dto::ChannelCreationPolicy));
 }
 
@@ -174,7 +176,16 @@ pub(crate) mod machine {
     routes!(
         [("scoped_pat" = []), ("agent_bearer" = [])],
         [("scoped_pat" = []), ("agent_bearer" = [])],
-        [reset_channel_thread]
+        [
+            create_channel,
+            update_channel,
+            set_channel_member,
+            remove_channel_member,
+            advance_channel_read_cursor,
+            reset_channel_thread,
+            open_agent_dm,
+            open_human_dm
+        ]
     );
-    reset_thread!([("scoped_pat" = [])]);
+    human_routes!([("scoped_pat" = [])]);
 }

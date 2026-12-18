@@ -1271,7 +1271,7 @@ async fn cloud_anthropic_mounts_cached_files_and_keeps_personal_off_shared_conte
             input["mcp_note"]
                 .as_str()
                 .unwrap()
-                .contains("list_skills and read_skill")
+                .contains("skills.list_skills and skills.read_skill")
         );
         // The mock has no POST /v1/agents route and would reject any mutation of the saved Agent.
     }

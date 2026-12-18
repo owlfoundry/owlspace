@@ -10,7 +10,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    auth::{AuthError, AuthService, VerifiedSession},
+    auth::{AuthError, AuthService},
     authority::{
         AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
     },
@@ -476,15 +476,18 @@ impl<'a> Channels<'a> {
     pub(crate) async fn open_human_dm(
         &self,
         scope: WorkspaceScope,
-        session: &VerifiedSession,
+        caller: Caller<'_>,
         peer: Uuid,
     ) -> Result<Committed> {
-        let account = session.account_id();
+        let mut tx = self.auth.begin().await?;
+        let account = self
+            .human_caller(&mut tx, scope, caller, WorkspaceAction::Read)
+            .await?
+            .account_id;
         if peer == account {
             return Err(ChannelError::Invalid("cannot open a DM with yourself"));
         }
         let (low, high) = (account.min(peer), account.max(peer));
-        let mut tx = self.auth.begin().await?;
         lock_accounts(&mut tx, &[low, high]).await?;
         // The participant locks serialize creation of this pair. Check policy only for
         // a new DM and before taking the Workspace authority lock.
@@ -498,7 +501,6 @@ impl<'a> Channels<'a> {
             Ok(())
         };
         lock_workspace(&mut tx, scope).await?;
-        let caller = Caller::Session(session);
         let actor = self
             .resolve(&mut tx, scope, caller, WorkspaceAction::Read)
             .await?;
@@ -683,14 +685,6 @@ impl<'a> Channels<'a> {
                 command.allows_public_write_only(),
             )
             .await?;
-        if channel.kind == Kind::HumanDm
-            && matches!(
-                caller,
-                Caller::Delegated(_, crate::auth::BearerSurface::Mcp)
-            )
-        {
-            return Err(ChannelError::NotFound);
-        }
         let leaves_private = channel.kind == Kind::Private
             && !actor.is_admin()
             && matches!(&command, Command::RemoveMember(participant) if *participant == actor.participant());
@@ -819,11 +813,7 @@ impl<'a> Channels<'a> {
         caller: Caller<'_>,
         channel_id: Uuid,
     ) -> Result<Channel> {
-        let channel = self.readable_channel(tx, scope, caller, channel_id).await?;
-        if channel.kind == Kind::HumanDm {
-            return Err(ChannelError::NotFound);
-        }
-        Ok(channel)
+        self.readable_channel(tx, scope, caller, channel_id).await
     }
 
     pub(crate) async fn mcp_history(

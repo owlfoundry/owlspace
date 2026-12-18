@@ -372,7 +372,7 @@ async fn credential_planes_creation_policy_and_live_channel_access() {
         Method::PUT,
         &format!("{m}/channels/{private}/members/agent/{}", agent.agent_id),
         json!({"role":"member"}),
-        S::NOT_FOUND,
+        S::FORBIDDEN,
     )
     .await;
     f.send(
@@ -1300,6 +1300,295 @@ async fn dm_posting_matches_detail_with_constant_list_queries() {
         BROWSER,
         &suspended_viewer,
         &viewer_expected.map(|(id, _)| (id, false)),
+    )
+    .await;
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn delegated_human_dm_and_personal_inbox_keep_surface_and_credential_fences() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let (peer, peer_browser) = f.person("delegated-peer@example.test", "member").await;
+    f.local_role(
+        peer,
+        Some(owlspace_server::authority::WorkspaceRole::Member),
+    )
+    .await;
+    let (viewer, viewer_browser) = f.person("delegated-viewer@example.test", "viewer").await;
+    f.local_role(
+        viewer,
+        Some(owlspace_server::authority::WorkspaceRole::Viewer),
+    )
+    .await;
+    let owner_id: Uuid =
+        sqlx::query_scalar("SELECT id FROM accounts WHERE email='owner@example.test'")
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    let (_, agent) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let enroll = async |browser: &Browser| {
+        expect(
+            call(
+                &f.app,
+                Method::POST,
+                &format!("{BROWSER}/pats"),
+                json!({
+                    "organization_id": f.scope.organization_id,
+                    "workspaces":[{"workspace_id":f.scope.workspace_id,"scope":"read"}],
+                    "label":"Read only", "surface":"all",
+                }),
+                Some(browser),
+            )
+            .await,
+            S::CREATED,
+        )
+        .await["token"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let all = f.mint_pat(&owner).await;
+    let reader = enroll(&owner).await;
+    let other_reader = enroll(&owner).await;
+    let peer_token = f.mint_pat(&peer_browser).await;
+    let viewer_token = enroll(&viewer_browser).await;
+    let root = f.root(MACHINE);
+    let browser_root = f.root(BROWSER);
+    let dm_path = |account| format!("{root}/human-dms/{account}");
+    let first = dm_path(peer);
+    let second = dm_path(owner_id);
+    let (a, b) = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        tokio::join!(
+            f.send(
+                Credential::Bearer(&all),
+                Method::PUT,
+                &first,
+                Value::Null,
+                S::OK
+            ),
+            f.send(
+                Credential::Bearer(&peer_token),
+                Method::PUT,
+                &second,
+                Value::Null,
+                S::OK
+            )
+        )
+    })
+    .await
+    .expect("both account orderings should finish");
+    assert_eq!(a["id"], b["id"]);
+    let channel = uid(&a["id"]);
+    let detail = format!("{root}/channels/{channel}");
+    let messages = format!("{detail}/messages");
+    let agent = Credential::Bearer(&agent.credential);
+    for (method, path) in [
+        (Method::GET, &detail),
+        (Method::GET, &messages),
+        (Method::PUT, &first),
+    ] {
+        let response = json_request(&f.app, agent, method, path, Value::Null, None).await;
+        assert!(matches!(
+            response.status(),
+            S::UNAUTHORIZED | S::FORBIDDEN | S::NOT_FOUND
+        ));
+    }
+    for text in ["First note", "Second note"] {
+        f.send(
+            Credential::Bearer(&peer_token),
+            Method::POST,
+            &messages,
+            json!({"body":text,"expected_thread_epoch":1}),
+            S::CREATED,
+        )
+        .await;
+    }
+    f.send(
+        Credential::Bearer(&reader),
+        Method::GET,
+        &messages,
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    f.send(
+        Credential::Bearer(&reader),
+        Method::PUT,
+        &format!("{detail}/read-cursor"),
+        json!({"last_read_message_seq":1}),
+        S::OK,
+    )
+    .await;
+    let viewer_dm_path = dm_path(viewer);
+    let viewer_dm = f
+        .send(
+            Credential::Bearer(&all),
+            Method::PUT,
+            &viewer_dm_path,
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    let viewer_channel = uid(&viewer_dm["id"]);
+    let viewer_post = json!({"body":"Viewer reply","expected_thread_epoch":1});
+    f.send(
+        Credential::Bearer(&viewer_token),
+        Method::POST,
+        &format!("{root}/channels/{viewer_channel}/messages"),
+        viewer_post.clone(),
+        S::FORBIDDEN,
+    )
+    .await;
+    f.send(
+        Credential::Browser(&viewer_browser),
+        Method::POST,
+        &format!("{browser_root}/channels/{viewer_channel}/messages"),
+        viewer_post,
+        S::CREATED,
+    )
+    .await;
+    let inbox = format!("{root}/inbox");
+    let notices = format!("/inbox/notices?anchor_kind=channel&anchor_id={channel}&limit=1");
+    let active = f
+        .send(
+            Credential::Bearer(&reader),
+            Method::GET,
+            &format!("{root}{notices}"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    let cursor = active["next_cursor"].as_str().expect("two peer notices");
+    let continued = format!("{notices}&cursor={cursor}");
+    f.send(
+        Credential::Bearer(&reader),
+        Method::GET,
+        &format!("{root}{continued}"),
+        Value::Null,
+        S::OK,
+    )
+    .await;
+    f.send(
+        Credential::Bearer(&other_reader),
+        Method::GET,
+        &format!("{root}{continued}"),
+        Value::Null,
+        S::BAD_REQUEST,
+    )
+    .await;
+    f.send(
+        Credential::Browser(&owner),
+        Method::GET,
+        &format!("{browser_root}{continued}"),
+        Value::Null,
+        S::BAD_REQUEST,
+    )
+    .await;
+    f.send(agent, Method::GET, &inbox, Value::Null, S::UNAUTHORIZED)
+        .await;
+    for action in ["read", "done", "reopen"] {
+        f.send(
+            Credential::Bearer(&reader),
+            Method::POST,
+            &format!("{inbox}/{action}"),
+            json!({"notification_ids":[active["notices"][0]["id"]]}),
+            S::NO_CONTENT,
+        )
+        .await;
+    }
+}
+
+#[tokio::test]
+async fn machine_channel_management_is_human_only_even_for_agent_managers() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let pat = f.mint_pat(&owner).await;
+    let human = Credential::Bearer(&pat);
+    let (_, manager) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let (_, member) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let channel = f
+        .post_channel(Credential::Browser(&owner), "private", "Manager boundary")
+        .await;
+    let path = format!("{}/channels/{channel}", f.root(MACHINE));
+    let manager_path = format!("{path}/members/agent/{}", manager.agent_id);
+    let member_path = format!("{path}/members/agent/{}", member.agent_id);
+    f.send(
+        human,
+        Method::PUT,
+        &manager_path,
+        json!({"role":"manager"}),
+        S::NO_CONTENT,
+    )
+    .await;
+    f.send(
+        human,
+        Method::PUT,
+        &member_path,
+        json!({"role":"member"}),
+        S::NO_CONTENT,
+    )
+    .await;
+    let info = f.send(human, Method::GET, &path, Value::Null, S::OK).await;
+    let settings =
+        json!({"action":"update","expected_revision":info["revision"],"name":"Human managed"});
+    let agent = Credential::Bearer(&manager.credential);
+    f.send(agent, Method::PATCH, &path, settings.clone(), S::FORBIDDEN)
+        .await;
+    f.send(
+        agent,
+        Method::PUT,
+        &member_path,
+        json!({"role":"manager"}),
+        S::FORBIDDEN,
+    )
+    .await;
+    f.send(
+        agent,
+        Method::DELETE,
+        &member_path,
+        Value::Null,
+        S::FORBIDDEN,
+    )
+    .await;
+    f.send(
+        Credential::Bearer(&member.credential),
+        Method::DELETE,
+        &member_path,
+        Value::Null,
+        S::FORBIDDEN,
+    )
+    .await;
+    f.send(
+        agent,
+        Method::POST,
+        &format!("{path}/messages"),
+        json!({"expected_thread_epoch":1,"body":"Still eligible for discussion"}),
+        S::CREATED,
+    )
+    .await;
+    assert_eq!(
+        f.send(human, Method::PATCH, &path, settings, S::OK).await["name"],
+        "Human managed"
+    );
+    f.send(
+        human,
+        Method::DELETE,
+        &member_path,
+        Value::Null,
+        S::NO_CONTENT,
     )
     .await;
 }

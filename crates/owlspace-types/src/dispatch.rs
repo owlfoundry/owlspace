@@ -363,6 +363,8 @@ pub struct DeliveryChannelInput {
 
 #[derive(Debug, Default, Serialize, Deserialize, ToSchema)]
 pub struct DeliveryContext {
+    #[serde(rename = "self", skip_serializing_if = "Option::is_none")]
+    pub self_identity: Option<DeliverySelf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instructions: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -371,6 +373,17 @@ pub struct DeliveryContext {
     pub skills: Option<Vec<DeliverySkillEntry>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub connectors: Vec<DeliveryConnector>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct DeliverySelf {
+    pub agent_id: Uuid,
+    pub principal_id: Uuid,
+    pub name: String,
+    pub owner_account_id: Uuid,
+    pub owner_display_name: String,
+    pub machine_id: Uuid,
+    pub machine_name: String,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

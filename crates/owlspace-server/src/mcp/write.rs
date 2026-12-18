@@ -18,7 +18,7 @@ use crate::{
         channels::write::message_mutation,
         kanban::write::{card_fields, category, committed_card, location},
     },
-    authority::{WorkspaceAction, WorkspaceScope},
+    authority::WorkspaceScope,
     automation::{self, schedules::Schedules, triggers::EventTriggers},
     channels::{self, Channels},
     kanban::{self, CardAction, CardChange, Command, Kanban, Revision, links::CardLinkScope},
@@ -27,12 +27,8 @@ use crate::{
 // A single catalog feeds discovery, synchronous routing-header validation, and dispatch.
 macro_rules! write_tools {
     ($($name:ident: $description:literal, $mode:ident, $params:literal;)+) => {
-        pub(super) fn tools() -> Vec<Tool> { vec![$(definition(stringify!($name), $description, Mode::$mode, $params)),+] }
         pub(super) fn tool(name: &str) -> Option<Tool> {
             match name { $(stringify!($name) => Some(definition(name, $description, Mode::$mode, $params)),)+ _ => None }
-        }
-        pub(super) fn action(name: &str) -> Option<WorkspaceAction> {
-            match name { $(stringify!($name) => Some(Mode::$mode.action()),)+ _ => None }
         }
         impl Server {
             pub(super) async fn call_write(&self, caller: &McpCaller, mut request: CallToolRequestParams, headers: &HeaderMap) -> Result<CallToolResult, ErrorData> {
@@ -98,16 +94,6 @@ impl Mode {
             self,
             Self::Retry | Self::AutomationRetry | Self::AutomationRetryReplace
         )
-    }
-
-    const fn action(self) -> WorkspaceAction {
-        match self {
-            Self::Read => WorkspaceAction::Read,
-            Self::AutomationRetry | Self::AutomationRetryReplace => {
-                WorkspaceAction::AutomationWrite
-            }
-            _ => WorkspaceAction::Write,
-        }
     }
 }
 
@@ -370,35 +356,44 @@ struct Write<'a> {
 
 impl Write<'_> {
     fn key(&self) -> Result<&str, ErrorData> {
-        let invalid_key = || invalid("Invalid Idempotency-Key header or idempotency_key argument");
-        let header = super::single_value(self.headers, HeaderName::from_static("idempotency-key"))
-            .map_err(|()| invalid("Supply at most one Idempotency-Key header"))?
-            .map(HeaderValue::to_str)
-            .transpose()
-            .map_err(|_| invalid_key())?;
-        if header
-            .into_iter()
-            .chain(self.idempotency_key)
-            .any(|key| key.trim() != key)
-        {
-            return Err(invalid_key());
-        }
-        match (header, self.idempotency_key) {
-            (Some(header), Some(arg)) if header != arg => Err(invalid(
-                "Idempotency-Key header conflicts with idempotency_key argument",
-            )),
-            (Some(header), _) => Ok(header),
-            (None, Some(arg)) => {
-                // Match the HTTP header's character rules; Core validates length and deduplicates.
-                HeaderValue::from_str(arg).map_err(|_| invalid_key())?;
-                Ok(arg)
-            }
-            (None, None) => Err(invalid(
-                "Idempotency-Key header or idempotency_key argument required",
-            )),
-        }
+        idempotency_key(self.headers, self.idempotency_key)
     }
+}
 
+pub(super) fn idempotency_key<'a>(
+    headers: &'a HeaderMap,
+    argument: Option<&'a str>,
+) -> Result<&'a str, ErrorData> {
+    let invalid_key = || invalid("Invalid Idempotency-Key header or idempotency_key argument");
+    let header = super::single_value(headers, HeaderName::from_static("idempotency-key"))
+        .map_err(|()| invalid("Supply at most one Idempotency-Key header"))?
+        .map(HeaderValue::to_str)
+        .transpose()
+        .map_err(|_| invalid_key())?;
+    if header
+        .into_iter()
+        .chain(argument)
+        .any(|key| key.trim() != key)
+    {
+        return Err(invalid_key());
+    }
+    match (header, argument) {
+        (Some(header), Some(arg)) if header != arg => Err(invalid(
+            "Idempotency-Key header conflicts with idempotency_key argument",
+        )),
+        (Some(header), _) => Ok(header),
+        (None, Some(arg)) => {
+            // Match the HTTP header's character rules; Core validates length and deduplicates.
+            HeaderValue::from_str(arg).map_err(|_| invalid_key())?;
+            Ok(arg)
+        }
+        (None, None) => Err(invalid(
+            "Idempotency-Key header or idempotency_key argument required",
+        )),
+    }
+}
+
+impl Write<'_> {
     async fn card_id(
         &self,
         card: &str,

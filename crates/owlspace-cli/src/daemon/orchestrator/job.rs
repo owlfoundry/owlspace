@@ -1531,7 +1531,7 @@ fn json_fits(input: &impl serde::Serialize, budget: usize) -> bool {
 }
 
 fn fit_turn_input(turn: &mut TurnInput, budget: usize) -> bool {
-    for field in ["connectors", "skills", "memory", "instructions"] {
+    for field in ["connectors", "skills", "memory", "instructions", "self"] {
         if json_fits(turn, budget) {
             return true;
         }
@@ -1706,6 +1706,7 @@ mod tests {
                     project_mappings: vec![],
                     agents: vec![MachineBindingAgent {
                         agent_id: agent,
+                        name: "Test Agent".into(),
                         desired_runtime_config: None,
                     }],
                 }],
@@ -1926,6 +1927,7 @@ mod tests {
             with_context(
                 payload,
                 Some(DeliveryContext {
+                    self_identity: None,
                     instructions: Some("<instructions>Keep this instruction</instructions>".into()),
                     memory: None,
                     skills: Some(

@@ -10,7 +10,7 @@ use axum::{
 };
 use futures_util::TryStreamExt as _;
 use owlspace_types::files::{SpaceFileDownload, SpaceFileUploadIntent, SpaceFileVersion};
-use sqlx::{AssertSqlSafe, PgConnection};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use url::Url;
 
@@ -22,9 +22,10 @@ use super::{
 };
 use crate::{
     auth::{
-        AuthError, AuthService, channels as channel_http, extract::ApiQuery, feed,
-        files as file_http,
+        AuthError, AuthService, BearerSurface, Caller, channels as channel_http, extract::ApiQuery,
+        feed, files as file_http,
     },
+    authority::{HumanCaller, WorkspaceAdmission},
     channels::{ChannelError, Channels, Command, Reader, read_sql},
     files::{
         SpaceFiles, Upload, UploadOwner,
@@ -257,22 +258,68 @@ pub(super) struct AttachmentQuery {
     owner_kind: Option<dto::AttachmentOwnerKind>,
 }
 
+async fn attachment_reader(
+    ctx: &Context,
+) -> Result<(Transaction<'_, Postgres>, Reader, WorkspaceAdmission)> {
+    let result = match ctx.caller() {
+        Caller::Session(session) => {
+            let (tx, admission) = feed::read(&ctx.auth, session, ctx.scope).await?;
+            (
+                tx,
+                Reader::human(session.account_id(), admission),
+                admission,
+            )
+        }
+        Caller::Delegated(bearer, surface) => {
+            let mut tx = ctx.auth.begin_read().await?;
+            let (account, admission, _) = ctx
+                .auth
+                .delegated_channel_reader(&mut tx, bearer, surface, ctx.scope)
+                .await?;
+            (tx, Reader::human(account, admission), admission)
+        }
+        Caller::Agent(bearer) => {
+            let mut tx = ctx.auth.begin_read().await?;
+            let agent = ctx
+                .auth
+                .agent_identity(&mut tx, bearer, ctx.scope, WorkspaceAction::Read)
+                .await?;
+            let admission = ctx
+                .auth
+                .authority()
+                .authorizer()
+                .workspace_admission(
+                    &mut tx,
+                    HumanCaller {
+                        account_id: agent.owner_account_id,
+                    },
+                    ctx.scope,
+                )
+                .await?;
+            (tx, Reader::agent(agent.agent_id), admission)
+        }
+        Caller::Human(_) => return Err(AuthError::Unauthorized.into()),
+    };
+    Ok(result)
+}
+
 pub(super) async fn workspace_list(
     ctx: Context,
     files: Option<Extension<SpaceFiles>>,
     ApiQuery(query): ApiQuery<AttachmentQuery>,
 ) -> Result<Json<dto::AttachmentPage>> {
-    let super::Credential::Browser(session) = &ctx.credential else {
-        return Err(AuthError::Unauthorized.into());
-    };
     let limit = feed::page_limit(query.limit)?;
-    let (mut tx, admission) = feed::read(&ctx.auth, session, ctx.scope).await?;
-    let reader = Reader::human(session.account_id(), admission);
+    let (mut tx, reader, admission) = attachment_reader(&ctx).await?;
+    let surface = match &ctx.credential {
+        super::Credential::Browser(_) => "browser",
+        super::Credential::Bearer(_, BearerSurface::Machine) => "machine",
+        super::Credential::Bearer(_, BearerSurface::Mcp) => "mcp",
+    };
     let binding = feed::binding(
         ctx.scope,
         reader.id,
         admission,
-        &("attachments", query.owner_kind),
+        &("attachments", surface, reader.kind, query.owner_kind),
     )?;
     let position: Option<(OffsetDateTime, Uuid)> = query
         .cursor

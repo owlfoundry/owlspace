@@ -48,7 +48,7 @@ function transportFetch(endpoint, events, key) {
         const rpc = typeof init.body === 'string' ? JSON.parse(init.body) : null;
         const headers = new Headers(init.headers);
         headers.set('host', 'localhost:8080');
-        if (rpc?.params?.name === 'create_schedule') headers.set('idempotency-key', key);
+        if (rpc?.params?.arguments?.tool === 'automation.create_schedule') headers.set('idempotency-key', key);
         const req = request(url, { method: init.method, headers: Object.fromEntries(headers), signal: init.signal }, (res) => {
             const responseHeaders = new Headers();
             for (const [name, value] of Object.entries(res.headers)) {
@@ -84,26 +84,27 @@ async function verifyModern(endpoint, label) {
         assert(client.getDiscoverResult()?.supportedVersions.includes('2026-07-28'));
         assert(events.some(({ rpc }) => rpc?.method === 'server/discover'));
         const { tools } = await client.listTools();
-        assert(tools.some(({ name }) => name === 'create_schedule'));
-        const boards = await client.callTool({ name: 'list_boards', arguments: { workspace_id: workspace } });
+        assert.deepEqual(tools.map(({ name }) => name), ['discover_tools', 'call_read_tool', 'call_write_tool']);
+        const discovery = await client.callTool({ name: 'discover_tools', arguments: { workspace_id: workspace, tools: ['automation.create_schedule'] } });
+        assert.equal(discovery.structuredContent.items[0].effect, 'write');
+        const boards = await client.callTool({ name: 'call_read_tool', arguments: { workspace_id: workspace, tool: 'kanban.list_boards' } });
         assert(Array.isArray(boards.structuredContent.items));
-        const reads = events.find(({ rpc }) => rpc?.params?.name === 'list_boards');
+        const reads = events.find(({ rpc }) => rpc?.params?.arguments?.tool === 'kanban.list_boards');
         assert.equal(reads.headers.get('mcp-param-workspace-id'), workspace);
 
         const result = await client.callTool({
-            name: 'create_schedule',
-            arguments: {
-                workspace_id: workspace,
+            name: 'call_write_tool',
+            arguments: { workspace_id: workspace, tool: 'automation.create_schedule', arguments: {
                 name: `TypeScript interop ${label}`,
                 timing: { kind: 'once', once_at: new Date(Date.now() + 20 * 60_000).toISOString() },
                 timezone: 'UTC',
                 prompt: 'Test scheduled coordination',
                 target_agent_ids: [targetAgent],
-            },
+            } },
         });
         assert.equal(result.isError ?? false, false);
         assert.equal(typeof result.structuredContent.id, 'string');
-        const write = events.find(({ rpc }) => rpc?.params?.name === 'create_schedule');
+        const write = events.find(({ rpc }) => rpc?.params?.arguments?.tool === 'automation.create_schedule');
         assert.match(write.responseHeaders.get('content-type'), /^application\/json/);
         const wake = write.responseHeaders.get('x-owlspace-next-wake-at');
         if (label === 'Core') assert(Number.isFinite(Date.parse(wake)), 'Core publishes a committed wake deadline');
@@ -152,8 +153,8 @@ async function verifyLegacy(endpoint, label) {
     try {
         await client.connect(transport);
         assert(events.some(({ rpc }) => rpc?.method === 'initialize' && rpc.params.protocolVersion === '2025-11-25'));
-        assert((await client.listTools()).tools.some(({ name }) => name === 'list_boards'));
-        const result = await client.callTool({ name: 'list_boards', arguments: { workspace_id: workspace } });
+        assert.deepEqual((await client.listTools()).tools.map(({ name }) => name), ['discover_tools', 'call_read_tool', 'call_write_tool']);
+        const result = await client.callTool({ name: 'call_read_tool', arguments: { workspace_id: workspace, tool: 'kanban.list_boards' } });
         assert(Array.isArray(result.structuredContent.items));
         assert.equal((await client.readResource({ uri })).contents[0].uri, uri);
         assertStateless(events);

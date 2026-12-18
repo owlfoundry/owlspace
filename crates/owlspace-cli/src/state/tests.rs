@@ -447,6 +447,7 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
             project_mappings: vec![],
             agents: vec![MachineBindingAgent {
                 agent_id: AGENT,
+                name: "Test Agent".into(),
                 desired_runtime_config: Some(AgentRuntimeConfig {
                     model: Some(model.into()),
                     max_concurrent_turns: Some(2),

@@ -12,9 +12,10 @@ use super::{
     required,
 };
 use crate::{
+    authority::AuthorityError,
     channels::{
-        ChannelFields, Content, CreationPolicy, Kind, MessageEdit, MessageTarget, Participant,
-        PostingPolicy, Role,
+        Caller, ChannelFields, Content, CreationPolicy, Kind, MessageEdit, MessageTarget,
+        Participant, PostingPolicy, Role,
     },
     files::{SpaceFiles, chat::AttachmentUpload},
     kanban::links::CardLinkScope,
@@ -54,10 +55,18 @@ pub(super) async fn resume_guard(
     Ok(StatusCode::NO_CONTENT)
 }
 
+fn require_human(ctx: &Context) -> Result<()> {
+    if matches!(ctx.caller(), Caller::Agent(_)) {
+        return Err(AuthorityError::Denied.into());
+    }
+    Ok(())
+}
+
 pub(super) async fn update(
     ctx: Context,
     ApiJson(body): ApiJson<dto::UpdateChannel>,
 ) -> Result<Json<dto::Channel>> {
+    require_human(&ctx)?;
     let command = match body {
         dto::UpdateChannel::Update {
             expected_revision,
@@ -85,6 +94,7 @@ pub(super) async fn put_member(
     ctx: Context,
     ApiJson(body): ApiJson<dto::SetChannelMember>,
 ) -> Result<StatusCode> {
+    require_human(&ctx)?;
     let participant = participant(&ctx)?;
     ctx.apply(Command::SetMember {
         participant,
@@ -98,6 +108,7 @@ pub(super) async fn put_member(
 }
 
 pub(super) async fn remove_member(ctx: Context) -> Result<StatusCode> {
+    require_human(&ctx)?;
     let participant = participant(&ctx)?;
     ctx.apply(Command::RemoveMember(participant)).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -113,12 +124,9 @@ pub(super) async fn open_dm(ctx: Context) -> Result<Json<dto::Channel>> {
 }
 
 pub(super) async fn open_human_dm(ctx: Context) -> Result<axum::response::Response> {
-    let super::Credential::Browser(session) = &ctx.credential else {
-        return Err(crate::authority::AuthorityError::Denied.into());
-    };
     let committed = ctx
         .service()
-        .open_human_dm(ctx.scope, session, required(ctx.path.account)?)
+        .open_human_dm(ctx.scope, ctx.caller(), required(ctx.path.account)?)
         .await?;
     committed.hint(&ctx.feed.jobs, &ctx.auth).await;
     super::read::channel_snapshot(&ctx, committed.channel_id).await
@@ -170,9 +178,7 @@ pub(super) async fn reset(
     ctx: Context,
     ApiJson(body): ApiJson<dto::ExpectedThreadEpoch>,
 ) -> Result<Json<dto::MessageMutation>> {
-    if matches!(ctx.caller(), crate::channels::Caller::Agent(_)) {
-        return Err(crate::authority::AuthorityError::Denied.into());
-    }
+    require_human(&ctx)?;
     let committed = ctx
         .apply(Command::Reset {
             expected_thread_epoch: body.expected_thread_epoch,

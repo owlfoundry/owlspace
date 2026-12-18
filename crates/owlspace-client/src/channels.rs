@@ -16,6 +16,7 @@ use crate::{
 #[derive(Clone, Debug, Default, Serialize)]
 pub struct ChannelHistoryQuery {
     pub after_seq: Option<i64>,
+    pub before_seq: Option<i64>,
     pub limit: Option<i64>,
 }
 
@@ -111,6 +112,68 @@ impl<C> WorkspaceClient<C> {
 
 impl WorkspaceClient<ScopedPat> {
     endpoint!(
+        create_channel(request: &dto::CreateChannel) -> dto::Channel,
+        General,
+        json,
+        POST,
+        "/channels",
+        json(request)
+    );
+    endpoint!(
+        update_channel(channel: Uuid, request: &dto::UpdateChannel) -> dto::Channel,
+        Kanban,
+        json,
+        PATCH,
+        format!("/channels/{channel}"),
+        json(request)
+    );
+    endpoint!(
+        set_channel_member(
+            channel: Uuid,
+            kind: dto::ChannelMemberKind,
+            id: Uuid,
+            request: &dto::SetChannelMember,
+        ) -> (),
+        General,
+        empty,
+        PUT,
+        format!("/channels/{channel}/members/{}/{id}", member_kind(kind)),
+        json(request)
+    );
+    endpoint!(
+        remove_channel_member(channel: Uuid, kind: dto::ChannelMemberKind, id: Uuid) -> (),
+        General,
+        empty,
+        DELETE,
+        format!("/channels/{channel}/members/{}/{id}", member_kind(kind))
+    );
+    endpoint!(
+        mark_channel_read(
+            channel: Uuid,
+            request: &dto::ChannelReadCursor,
+        ) -> dto::ChannelReadCursor,
+        General,
+        json,
+        PUT,
+        format!("/channels/{channel}/read-cursor"),
+        json(request)
+    );
+    endpoint!(
+        open_agent_dm(agent: Uuid) -> dto::Channel,
+        General,
+        json,
+        PUT,
+        format!("/agent-dms/{agent}")
+    );
+    endpoint!(
+        open_human_dm(account: Uuid) -> dto::ChannelSnapshot,
+        General,
+        json,
+        PUT,
+        format!("/human-dms/{account}")
+    );
+
+    endpoint!(
         reset_channel_thread(
             channel: Uuid,
             body: &dto::ExpectedThreadEpoch,
@@ -121,4 +184,11 @@ impl WorkspaceClient<ScopedPat> {
         format!("/channels/{channel}/reset-thread"),
         json(body)
     );
+}
+
+const fn member_kind(kind: dto::ChannelMemberKind) -> &'static str {
+    match kind {
+        dto::ChannelMemberKind::Human => "human",
+        dto::ChannelMemberKind::Agent => "agent",
+    }
 }

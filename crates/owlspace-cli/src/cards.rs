@@ -1,21 +1,19 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use clap::{Args, Subcommand, ValueEnum};
-use owlspace_client::{CardListQuery, WorkspaceClient};
+use owlspace_client::{CardListQuery, ClientError, WorkspaceClient};
 use owlspace_types::{dispatch::DispatchCard, kanban as dto};
 use uuid::Uuid;
 
 use crate::{
     Failure, Result, encode, request_file,
-    scope::{Authority, Context, with_workspace},
+    scope::{Authority, Context, Workspace, with_workspace},
+    shortcuts,
 };
 
 #[derive(Subcommand)]
 pub(super) enum Command {
-    List {
-        #[arg(long)]
-        include_archived: bool,
-    },
+    List(ListFilters),
     Show {
         card: String,
         #[arg(long)]
@@ -92,8 +90,135 @@ pub(super) enum Command {
     Comment(Comment),
     /// Hand off work by posting a Card comment.
     Handoff(Comment),
+    #[command(subcommand)]
+    Deps(Dependencies),
+    #[command(subcommand)]
+    Artifact(Artifacts),
+    Follow {
+        card: String,
+    },
+    Unfollow {
+        card: String,
+    },
+    ResumeGuard {
+        card: String,
+        #[arg(long)]
+        idempotency_key: Option<String>,
+    },
+    CommentEdit {
+        card: String,
+        comment: Uuid,
+        #[arg(long)]
+        request: PathBuf,
+        #[arg(long)]
+        idempotency_key: String,
+    },
+    CommentDelete {
+        card: String,
+        comment: Uuid,
+        #[arg(long)]
+        expected_revision: i64,
+    },
+    #[command(name = "+my")]
+    My,
+    #[command(name = "+create")]
+    CreateShortcut(shortcuts::CreateCard),
+    #[command(name = "+move")]
+    MoveShortcut(shortcuts::MoveCard),
+    #[command(name = "+assign")]
+    AssignShortcut(shortcuts::AssignCard),
+    #[command(name = "+dispatch")]
+    DispatchShortcut(shortcuts::DispatchCard),
+    #[command(name = "+comment")]
+    CommentShortcut(shortcuts::CommentCard),
     Activity {
         card: String,
+    },
+}
+
+#[derive(Args)]
+pub(super) struct ListFilters {
+    #[arg(long)]
+    view_id: Option<String>,
+    #[arg(long, value_delimiter = ',', value_parser = crate::wire_enum::<dto::ColumnCategory>)]
+    categories: Vec<dto::ColumnCategory>,
+    #[arg(long, value_delimiter = ',', value_parser = crate::wire_enum::<dto::Priority>)]
+    priorities: Vec<dto::Priority>,
+    #[arg(long, value_delimiter = ',')]
+    label_ids: Vec<Uuid>,
+    #[arg(long, value_parser = crate::wire_enum::<dto::MilestoneMode>)]
+    milestone_mode: Option<dto::MilestoneMode>,
+    #[arg(long, value_delimiter = ',')]
+    milestone_ids: Vec<Uuid>,
+    #[arg(long, value_parser = crate::wire_enum::<dto::AssigneeMode>)]
+    assignee_mode: Option<dto::AssigneeMode>,
+    #[arg(long, value_delimiter = ',')]
+    assignee_ids: Vec<Uuid>,
+    #[arg(long)]
+    has_open_gate: Option<bool>,
+    #[arg(long, value_parser = crate::wire_enum::<dto::DependencyState>)]
+    dependency_state: Option<dto::DependencyState>,
+    #[arg(long)]
+    include_archived: bool,
+    #[arg(long)]
+    completed_within_days: Option<i32>,
+    #[arg(long, value_parser = crate::wire_enum::<dto::ViewSort>)]
+    sort_by: Option<dto::ViewSort>,
+    #[arg(long, value_parser = crate::wire_enum::<dto::SubCardsMode>)]
+    sub_cards_mode: Option<dto::SubCardsMode>,
+}
+
+impl From<ListFilters> for CardListQuery {
+    fn from(args: ListFilters) -> Self {
+        Self {
+            view_id: args.view_id,
+            categories: args.categories,
+            priorities: args.priorities,
+            label_ids: args.label_ids,
+            milestone_mode: args.milestone_mode,
+            milestone_ids: args.milestone_ids,
+            assignee_mode: args.assignee_mode,
+            assignee_ids: args.assignee_ids,
+            has_open_gate: args.has_open_gate,
+            dependency_state: args.dependency_state,
+            include_archived: args.include_archived.then_some(true),
+            completed_within_days: args.completed_within_days,
+            sort_by: args.sort_by,
+            sub_cards_mode: args.sub_cards_mode,
+            ..Self::default()
+        }
+    }
+}
+
+#[derive(Subcommand)]
+pub(super) enum Dependencies {
+    Add(Dependency),
+    Remove(Dependency),
+}
+
+#[derive(Args)]
+pub(super) struct Dependency {
+    card: String,
+    prerequisite: String,
+    #[arg(long)]
+    expected_revision: i64,
+}
+
+#[derive(Subcommand)]
+pub(super) enum Artifacts {
+    List {
+        card: String,
+    },
+    Add {
+        card: String,
+        #[arg(long)]
+        request: PathBuf,
+    },
+    Remove {
+        card: String,
+        artifact: Uuid,
+        #[arg(long)]
+        expected_revision: i64,
     },
 }
 
@@ -248,14 +373,35 @@ impl Command {
     fn writes(&self) -> bool {
         !matches!(
             self,
-            Self::Show { .. } | Self::List { .. } | Self::Activity { .. }
+            Self::Show { .. }
+                | Self::List(_)
+                | Self::Artifact(Artifacts::List { .. })
+                | Self::Activity { .. }
         )
     }
 
     fn card(&self) -> Option<&str> {
         match self {
-            Self::List { .. } | Self::Create { .. } => None,
-            Self::Show { card, .. }
+            Self::List(_)
+            | Self::Create { .. }
+            | Self::My
+            | Self::CreateShortcut(_)
+            | Self::MoveShortcut(_)
+            | Self::AssignShortcut(_)
+            | Self::DispatchShortcut(_)
+            | Self::CommentShortcut(_) => None,
+            Self::Deps(Dependencies::Add(args) | Dependencies::Remove(args)) => Some(&args.card),
+            Self::Artifact(
+                Artifacts::List { card }
+                | Artifacts::Add { card, .. }
+                | Artifacts::Remove { card, .. },
+            )
+            | Self::Follow { card }
+            | Self::Unfollow { card }
+            | Self::ResumeGuard { card, .. }
+            | Self::CommentEdit { card, .. }
+            | Self::CommentDelete { card, .. }
+            | Self::Show { card, .. }
             | Self::Edit { card, .. }
             | Self::Assign { card, .. }
             | Self::Dispatch { card, .. }
@@ -270,8 +416,48 @@ impl Command {
 }
 
 pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
+    let command = match command {
+        Command::My => return shortcuts::my_cards(context).await,
+        Command::CreateShortcut(args) => return shortcuts::create_card(context, args).await,
+        Command::MoveShortcut(args) => return shortcuts::move_card(context, args).await,
+        Command::AssignShortcut(args) => return shortcuts::assign_card(context, args).await,
+        Command::DispatchShortcut(args) => return shortcuts::dispatch_card(context, args).await,
+        Command::CommentShortcut(args) => return shortcuts::comment_card(context, args).await,
+        command => command,
+    };
     let card = command.card().map(resolve_card).transpose()?;
     context.scope.card.clone_from(&card);
+    if matches!(
+        command,
+        Command::Follow { .. } | Command::Unfollow { .. } | Command::ResumeGuard { .. }
+    ) {
+        let Workspace::Pat(client) = context.workspace(true, Authority::Human).await? else {
+            return Err(ClientError::CredentialScope.into());
+        };
+        let card = card.as_deref().expect("Card argument");
+        ensure_board(context, &client, card, true).await?;
+        return match command {
+            Command::ResumeGuard {
+                idempotency_key, ..
+            } => encode(
+                client
+                    .resume_card_guard(card, idempotency_key.as_deref())
+                    .await?,
+            ),
+            command => {
+                let state = if matches!(command, Command::Follow { .. }) {
+                    dto::FollowState::Following
+                } else {
+                    dto::FollowState::Unfollowed
+                };
+                encode(
+                    client
+                        .set_card_follow(card, &dto::CardFollow { state })
+                        .await?,
+                )
+            }
+        };
+    }
     let workspace = context
         .workspace(command.writes(), Authority::Workspace)
         .await?;
@@ -288,11 +474,8 @@ async fn execute<C>(
     command: Command,
     card: Option<&str>,
 ) -> Result {
-    if let Command::List { include_archived } = command {
-        let filter = CardListQuery {
-            include_archived: Some(include_archived),
-            ..CardListQuery::default()
-        };
+    if let Command::List(filters) = command {
+        let filter = filters.into();
         return if context.options.board.is_some() {
             let board = context.board(client, false).await?;
             encode(client.list_cards(board, &filter).await?)
@@ -315,21 +498,22 @@ async fn execute<C>(
         );
     }
     let card = card.expect("remaining Card commands have a Card argument");
-    if context.options.board.is_some() {
-        let board = context.board(client, command.writes()).await?;
-        let snapshot = client.get_card(card, Some(true)).await?;
-        if snapshot.card.board_id != board {
-            return Err(Failure::input(
-                "board_mismatch",
-                "The Card does not belong to the selected Board.",
-            ));
-        }
-    }
+    ensure_board(context, client, card, command.writes()).await?;
     if command.writes() && !matches!(command, Command::Move { .. }) {
         context.announce("Update Card");
     }
     match command {
-        Command::List { .. } | Command::Create { .. } => {
+        Command::List(_)
+        | Command::Create { .. }
+        | Command::Follow { .. }
+        | Command::Unfollow { .. }
+        | Command::ResumeGuard { .. }
+        | Command::My
+        | Command::CreateShortcut(_)
+        | Command::MoveShortcut(_)
+        | Command::AssignShortcut(_)
+        | Command::DispatchShortcut(_)
+        | Command::CommentShortcut(_) => {
             unreachable!("handled before Card-specific commands")
         }
         Command::Show {
@@ -477,6 +661,81 @@ async fn execute<C>(
                     .await?,
             )
         }
+        Command::Deps(Dependencies::Add(args)) => encode(
+            client
+                .add_card_dependency(
+                    card,
+                    &resolve_card(&args.prerequisite)?,
+                    &dto::ExpectedRevision {
+                        expected_revision: args.expected_revision,
+                    },
+                )
+                .await?,
+        ),
+        Command::Deps(Dependencies::Remove(args)) => encode(
+            client
+                .remove_card_dependency(
+                    card,
+                    &resolve_card(&args.prerequisite)?,
+                    args.expected_revision,
+                )
+                .await?,
+        ),
+        Command::Artifact(Artifacts::List { .. }) => {
+            encode(client.list_card_artifacts(card).await?)
+        }
+        Command::Artifact(Artifacts::Add { request, .. }) => encode(
+            client
+                .create_card_artifact(card, &request_file(&request)?)
+                .await?,
+        ),
+        Command::Artifact(Artifacts::Remove {
+            artifact,
+            expected_revision,
+            ..
+        }) => encode(
+            client
+                .remove_card_artifact(card, artifact, expected_revision)
+                .await?,
+        ),
+        Command::CommentEdit {
+            comment,
+            idempotency_key,
+            request,
+            ..
+        } => encode(
+            client
+                .edit_card_comment(card, comment, &idempotency_key, &request_file(&request)?)
+                .await?,
+        ),
+        Command::CommentDelete {
+            comment,
+            expected_revision,
+            ..
+        } => encode(
+            client
+                .delete_card_comment(card, comment, expected_revision)
+                .await?,
+        ),
         Command::Activity { .. } => encode(client.list_card_activity(card).await?),
     }
+}
+
+async fn ensure_board<C>(
+    context: &mut Context<'_>,
+    client: &WorkspaceClient<C>,
+    card: &str,
+    write: bool,
+) -> Result<()> {
+    if context.options.board.is_some() {
+        let board = context.board(client, write).await?;
+        let snapshot = client.get_card(card, Some(true)).await?;
+        if snapshot.card.board_id != board {
+            return Err(Failure::input(
+                "board_mismatch",
+                "The Card does not belong to the selected Board.",
+            ));
+        }
+    }
+    Ok(())
 }

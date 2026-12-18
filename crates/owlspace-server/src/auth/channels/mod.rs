@@ -12,10 +12,9 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    AuthError, AuthService, BearerSurface,
+    AuthError, AuthService,
     feed::{self, Feed},
     files::{Credential, Surface},
-    fleet::agents::AGENT_PREFIX,
 };
 use crate::{
     authority::{AuthorityError, WorkspaceAction, WorkspaceAdmission, WorkspaceScope},
@@ -54,27 +53,27 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
                 .delete(write::remove)
                 .layer(crate::auth::http::CONTENT_JSON_LIMIT),
         );
+    routes = routes
+        .route(
+            "/channels",
+            post(write::create).layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        )
+        .route(
+            "/channels/{channel}",
+            patch(write::update).layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        )
+        .route(
+            "/channels/{channel}/members/{kind}/{id}",
+            put(write::put_member).delete(write::remove_member),
+        )
+        .route("/channels/{channel}/read-cursor", put(write::mark_read))
+        .route("/agent-dms/{agent}", put(write::open_dm))
+        .route("/human-dms/{account}", put(write::open_human_dm));
     if matches!(surface, Surface::Browser) {
-        routes = routes
-            .route(
-                "/channels",
-                post(write::create).layer(crate::auth::http::CONTENT_JSON_LIMIT),
-            )
-            .route(
-                "/channels/{channel}",
-                patch(write::update).layer(crate::auth::http::CONTENT_JSON_LIMIT),
-            )
-            .route(
-                "/channels/{channel}/members/{kind}/{id}",
-                put(write::put_member).delete(write::remove_member),
-            )
-            .route("/channels/{channel}/read-cursor", put(write::mark_read))
-            .route("/agent-dms/{agent}", put(write::open_dm))
-            .route("/human-dms/{account}", put(write::open_human_dm))
-            .route(
-                "/channel-creation-policy",
-                get(read::policies).patch(write::policies),
-            );
+        routes = routes.route(
+            "/channel-creation-policy",
+            get(read::policies).patch(write::policies),
+        );
     }
     if let Some(files) = files {
         routes = routes
@@ -219,11 +218,7 @@ pub(super) async fn hint(feed: &Feed, auth: &AuthService, scope: WorkspaceScope,
 }
 
 pub(super) fn caller(credential: &Credential) -> Caller<'_> {
-    match credential {
-        Credential::Browser(session) => Caller::Session(session),
-        Credential::Machine(bearer) if bearer.starts_with(AGENT_PREFIX) => Caller::Agent(bearer),
-        Credential::Machine(bearer) => Caller::Delegated(bearer, BearerSurface::Machine),
-    }
+    credential.actor()
 }
 
 fn required<T>(value: Option<T>) -> Result<T> {

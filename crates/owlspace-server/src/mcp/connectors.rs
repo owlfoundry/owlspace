@@ -20,20 +20,11 @@ use crate::{
     dispatch::context,
 };
 
-pub(super) const CALL: &str = "call_connector_tool";
+const CALL: &str = "call_tool";
 const LIST: &str = "list_connectors";
 const BROWSE: &str = "list_connector_tools";
 const SEARCH: &str = "discover_connector_tools";
 const DESCRIBE: &str = "describe_connector_tool";
-const NAMES: &[&str] = &[LIST, BROWSE, SEARCH, DESCRIBE, CALL];
-
-pub(super) fn recognizes(name: &str) -> bool {
-    NAMES.contains(&name)
-}
-
-pub(super) fn tools() -> impl Iterator<Item = Tool> {
-    NAMES.iter().filter_map(|name| tool(name))
-}
 
 pub(super) fn tool(name: &str) -> Option<Tool> {
     let description = match name {

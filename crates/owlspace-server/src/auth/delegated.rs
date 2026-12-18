@@ -260,6 +260,8 @@ pub(crate) struct McpCaller {
     pub organization_id: Uuid,
     pub workspaces: BTreeMap<Uuid, String>,
     pub is_agent: bool,
+    pub account_id: Option<Uuid>,
+    pub(crate) surface: BearerSurface,
     pub token: crate::config::SecretValue,
 }
 
@@ -364,7 +366,7 @@ impl McpCaller {
         }
         let candidates: Vec<_> = self.workspaces.keys().copied().collect();
         let rows = match auth
-            .delegated_admissions(tx, token, BearerSurface::Mcp, organization_id, &candidates)
+            .delegated_admissions(tx, token, self.surface, organization_id, &candidates)
             .await
         {
             Ok(rows) => rows,
@@ -419,7 +421,7 @@ impl McpCaller {
             McpPrincipal::Agent(auth.agent_identity(tx, token, scope, action).await?)
         } else {
             McpPrincipal::Human(
-                auth.delegated_identity(tx, token, BearerSurface::Mcp, scope, action)
+                auth.delegated_identity(tx, token, self.surface, scope, action)
                     .await?,
             )
         };
@@ -429,63 +431,82 @@ impl McpCaller {
 
 impl AuthService {
     pub(crate) async fn authenticate_agent_mcp(&self, token: &str) -> Result<McpCaller> {
-        let secret = Secret::parse(token, super::fleet::agents::AGENT_PREFIX)?;
-        let mut tx = self.begin_read().await?;
-        let scope = self.agent_credential_scope(&mut tx, &secret).await?;
-        tx.commit().await?;
-        Ok(McpCaller {
-            credential_id: secret.id,
-            organization_id: scope.organization_id,
-            workspaces: BTreeMap::from([(scope.workspace_id, "agent".into())]),
-            is_agent: true,
-            token: crate::config::SecretValue::new(token.to_owned()),
-        })
+        if !token.starts_with(super::fleet::agents::AGENT_PREFIX) {
+            return Err(AuthError::Unauthorized);
+        }
+        self.authenticate_mcp(token).await
     }
 
     pub(crate) async fn authenticate_mcp(&self, token: &str) -> Result<McpCaller> {
-        if token.starts_with(super::fleet::agents::AGENT_PREFIX) {
-            return self.authenticate_agent_mcp(token).await;
-        }
         let mut tx = self.begin_read().await?;
-        let (credential_id, organization_id, workspaces) = {
+        let caller = self
+            .authenticate_bearer_snapshot(&mut tx, token, BearerSurface::Mcp)
+            .await?;
+        tx.commit().await?;
+        Ok(caller)
+    }
+
+    pub(super) async fn authenticate_bearer_snapshot(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        token: &str,
+        surface: BearerSurface,
+    ) -> Result<McpCaller> {
+        if token.starts_with(super::fleet::agents::AGENT_PREFIX) {
+            let secret = Secret::parse(token, super::fleet::agents::AGENT_PREFIX)?;
+            let scope = self.agent_credential_scope(tx, &secret).await?;
+            return Ok(McpCaller {
+                credential_id: secret.id,
+                organization_id: scope.organization_id,
+                workspaces: BTreeMap::from([(scope.workspace_id, "agent".into())]),
+                is_agent: true,
+                account_id: None,
+                surface,
+                token: crate::config::SecretValue::new(token.to_owned()),
+            });
+        }
+        let (credential_id, organization_id, account_id, workspaces) = {
             // Admission uses the credential's own scope. A valid token used against a
             // different Workspace fails authorization inside the operation, not OAuth discovery.
-            let (secret, row) = if token.starts_with(oauth::ACCESS_PREFIX) {
+            let (secret, row) = if surface == BearerSurface::Mcp
+                && token.starts_with(oauth::ACCESS_PREFIX)
+            {
                 let secret = Secret::parse(token, oauth::ACCESS_PREFIX)?;
-                let row = sqlx::query_as::<_, (Uuid, Vec<u8>, Json<BTreeMap<Uuid, String>>)>(
-                    "SELECT g.organization_id, t.verifier, COALESCE((SELECT jsonb_object_agg(workspace_id, scope)
+                let row = sqlx::query_as::<_, (Uuid, Uuid, Vec<u8>, Json<BTreeMap<Uuid, String>>)>(
+                    "SELECT g.organization_id, g.account_id, t.verifier, COALESCE((SELECT jsonb_object_agg(workspace_id, scope)
                      FROM oauth_grant_workspaces w WHERE (w.organization_id, w.grant_id) = (g.organization_id, g.id)), '{}'::jsonb)
                      FROM oauth_tokens t JOIN oauth_grants g ON (g.organization_id, g.id) = (t.organization_id, t.grant_id)
                      WHERE t.id = $1 AND t.kind = 'access' AND g.resource = $2
                        AND t.revoked_at IS NULL AND t.expires_at > clock_timestamp()
                        AND g.revoked_at IS NULL AND g.expires_at > clock_timestamp()",
                 )
-                .bind(secret.id).bind(self.mcp_resource()).fetch_optional(&mut *tx).await?;
+                .bind(secret.id).bind(self.mcp_resource()).fetch_optional(&mut **tx).await?;
                 (secret, row)
             } else {
-                let (surface, secret) = pat::pat_secret(token, BearerSurface::Mcp)?;
-                let row = sqlx::query_as::<_, (Uuid, Vec<u8>, Json<BTreeMap<Uuid, String>>)>(
-                    "SELECT p.organization_id, p.verifier, COALESCE((SELECT jsonb_object_agg(workspace_id, scope)
+                let (surface, secret) = pat::pat_secret(token, surface)?;
+                let row = sqlx::query_as::<_, (Uuid, Uuid, Vec<u8>, Json<BTreeMap<Uuid, String>>)>(
+                    "SELECT p.organization_id, p.account_id, p.verifier, COALESCE((SELECT jsonb_object_agg(workspace_id, scope)
                      FROM personal_access_token_workspaces w WHERE (w.organization_id, w.token_id) = (p.organization_id, p.id)), '{}'::jsonb)
                      FROM personal_access_tokens p WHERE p.id = $1 AND p.surface = $2
                        AND p.revoked_at IS NULL AND (p.expires_at IS NULL OR p.expires_at > clock_timestamp())",
                 )
-                .bind(secret.id).bind(pat::surface_text(surface)).fetch_optional(&mut *tx).await?;
+                .bind(secret.id).bind(pat::surface_text(surface)).fetch_optional(&mut **tx).await?;
                 (secret, row)
             };
-            let (organization_id, verifier, Json(workspaces)) =
+            let (organization_id, account_id, verifier, Json(workspaces)) =
                 row.ok_or(AuthError::Unauthorized)?;
             if !matches_digest(&verifier, &secret.verifier()) {
                 return Err(AuthError::Unauthorized);
             }
-            (secret.id, organization_id, workspaces)
+            (secret.id, organization_id, account_id, workspaces)
         };
-        tx.commit().await?;
         Ok(McpCaller {
             credential_id,
             organization_id,
             workspaces,
             is_agent: false,
+            account_id: Some(account_id),
+            surface,
             token: crate::config::SecretValue::new(token.to_owned()),
         })
     }

@@ -19,6 +19,8 @@ pub mod files;
 mod files_openapi;
 pub mod fleet;
 mod fleet_openapi;
+pub mod identity;
+mod identity_openapi;
 mod instruction_openapi;
 /// Itemized Instructions and mutation contracts.
 pub mod instructions;
@@ -771,6 +773,16 @@ pub struct BrowserOpenApi;
         description = "Machine and Agent HTTP contract."
     ),
     paths(
+        identity_openapi::whoami,
+        identity_openapi::members,
+        identity_openapi::agents,
+        identity_openapi::list_projects,
+        identity_openapi::create_project,
+        identity_openapi::inbox,
+        identity_openapi::inbox_notices,
+        identity_openapi::inbox_read,
+        identity_openapi::inbox_done,
+        identity_openapi::inbox_reopen,
         openapi_paths::machine_capabilities, auth_openapi::exchange_pat, ws::machine_socket,
         skills_openapi::list_machine_skills,
         skills_openapi::get_machine_skill,
@@ -796,6 +808,7 @@ pub struct BrowserOpenApi;
         DeploymentCapabilities,
         MachineCapabilitiesResponse,
         skills::SkillFilter,
+        kanban::AttachmentOwnerKind,
     ))
 )]
 pub struct MachineOpenApi;
@@ -1059,7 +1072,24 @@ mod tests {
         );
         let follow = &browser["paths"][format!("{b}{path}/follow")];
         assert!(follow.get("put").is_some() && follow.get("delete").is_none());
-        assert!(machine["paths"].get(format!("{m}{path}/follow")).is_none());
+        assert!(
+            follow["get"]["responses"]["200"]["headers"]
+                .get("x-owlspace-replay-cursor")
+                .is_some()
+        );
+        let machine_follow = &machine["paths"][format!("{m}{path}/follow")];
+        for method in ["get", "put"] {
+            assert_eq!(
+                machine_follow[method]["security"],
+                serde_json::json!([{"scoped_pat": []}])
+            );
+        }
+        assert!(machine_follow.get("delete").is_none());
+        assert!(
+            machine_follow["get"]["responses"]["200"]
+                .get("headers")
+                .is_none()
+        );
         assert!(browser["paths"].get(format!("{b}/notify")).is_none());
         let notify = &machine["paths"][format!("{m}/notify")]["post"];
         assert_eq!(
@@ -1179,12 +1209,25 @@ mod tests {
         );
         for route in [
             "/agent-dms/{agent}",
+            "/human-dms/{account}",
             "/channels/{channel}/read-cursor",
-            "/channel-creation-policy",
         ] {
             assert!(browser["paths"].get(format!("{b}{route}")).is_some());
-            assert!(machine["paths"].get(format!("{m}{route}")).is_none());
+            assert_eq!(
+                machine["paths"][format!("{m}{route}")]["put"]["security"],
+                serde_json::json!([{"scoped_pat": []}])
+            );
         }
+        assert!(
+            browser["paths"]
+                .get(format!("{b}/channel-creation-policy"))
+                .is_some()
+        );
+        assert!(
+            machine["paths"]
+                .get(format!("{m}/channel-creation-policy"))
+                .is_none()
+        );
         for (prefix, doc) in [(b, browser), (m, machine)] {
             let upload = &doc["paths"][format!("{prefix}{timeline}/upload-intents")]["post"];
             assert_eq!(

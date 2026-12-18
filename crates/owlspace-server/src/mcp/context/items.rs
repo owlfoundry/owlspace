@@ -23,11 +23,19 @@ use crate::{
 };
 
 #[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "entity selector IDs in the public schema"
+)]
 pub(super) struct Instructions {
     workspace_id: Uuid,
     delivery_id: Option<Uuid>,
-    #[serde(flatten)]
-    targets: InstructionTargets,
+    board_id: Option<Uuid>,
+    column_id: Option<Uuid>,
+    channel_id: Option<Uuid>,
+    machine_id: Option<Uuid>,
+    agent_id: Option<Uuid>,
 }
 
 impl Server {
@@ -37,23 +45,62 @@ impl Server {
         args: Instructions,
         budget: ToolResponseBudget,
     ) -> Result<CallToolResult, ErrorData> {
+        let selectors = InstructionTargets {
+            board_id: args.board_id,
+            column_id: args.column_id,
+            channel_id: args.channel_id,
+            machine_id: args.machine_id,
+            agent_id: args.agent_id,
+        };
         if !caller.is_agent {
+            if args.delivery_id.is_some() {
+                return Err(invalid("delivery_id requires an Agent Credential"));
+            }
             let xml = self
-                .human_instructions(caller, args.workspace_id, args.targets)
+                .human_instructions(caller, args.workspace_id, selectors)
                 .await?;
             return budget.fit(CallToolResult::structured(
                 json!({"instructions": xml.unwrap_or_default()}),
             ));
         }
         let scope = caller_scope(caller, args.workspace_id)?;
-        let id = args.delivery_id.ok_or_else(|| {
-            invalid("Agents must supply an active claimed delivery_id to get_instructions")
-        })?;
+        let Some(id) = args.delivery_id else {
+            let mut tx = self.auth.begin_read().await.map_err(failure)?;
+            let (_, principal) = caller
+                .read_workspace(&self.auth, &mut tx, args.workspace_id)
+                .await
+                .map_err(failure)?;
+            let McpPrincipal::Agent(agent) = principal else {
+                return Err(hidden());
+            };
+            let actual = InstructionTargets {
+                machine_id: Some(agent.machine_id),
+                agent_id: Some(agent.agent_id),
+                ..InstructionTargets::default()
+            };
+            if !selectors.within(actual) {
+                return Err(invalid(
+                    "Without a delivery, an Agent may select only its own Machine and Agent",
+                ));
+            }
+            let (xml, _) = context::delivery_instructions(&mut tx, scope, actual, None)
+                .await
+                .map_err(database)?;
+            return self
+                .finish_context_read(
+                    tx,
+                    None,
+                    &[],
+                    CallToolResult::structured(json!({"instructions":xml.unwrap_or_default()})),
+                    budget,
+                )
+                .await;
+        };
         let mut run = context::claimed(&self.auth, scope, caller.token.expose(), id, None)
             .await
             .map_err(claimed_error)?;
         let targets = run.instruction_targets().await.map_err(database)?;
-        if !args.targets.within(targets) {
+        if !selectors.within(targets) {
             return Err(invalid(
                 "Instruction selectors must match the claimed delivery",
             ));
