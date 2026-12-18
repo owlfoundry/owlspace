@@ -92,25 +92,28 @@ export function Entry({
             className="automation-targets"
             aria-label={t("automationEntry.targetOrder")}
           >
-            {entry.target_agent_ids.slice(0, 2).map((id) => (
+            {entry.target_agent_ids.map((id) => (
               <li key={id}>
-                <AgentBadge
-                  name={agentLabel(agents, id)}
-                  status={
-                    agents.find((agent) => agent.agent_id === id)?.presence ??
-                    "unknown"
-                  }
-                />
-                <span>{agentLabel(agents, id)}</span>
+                <span className="automation-target">
+                  <AgentBadge
+                    name={agentLabel(agents, id)}
+                    status={
+                      agents.find((agent) => agent.agent_id === id)?.presence ??
+                      "unknown"
+                    }
+                  />
+                  <span>{agentLabel(agents, id)}</span>
+                </span>
               </li>
             ))}
-            {entry.target_agent_ids.length > 2 && (
-              <li>+{entry.target_agent_ids.length - 2}</li>
-            )}
           </ol>
         </div>
         <div className="row automation-entry-actions">
-          <Button size="sm" onClick={() => setDialog("history")}>
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={() => setDialog("history")}
+          >
             {t("automationEntry.history")}
           </Button>
           {writable && entry.state !== "deleted" ? (

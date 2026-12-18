@@ -2,12 +2,7 @@ import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { api, queryClient, required } from "../../api/session";
 import { readable, workspaceKey, type Scope } from "../../api/workspace";
-import {
-  ErrorState,
-  SettingRow,
-  SettingsCard,
-  ToggleSwitch,
-} from "../../components/ui";
+import { ErrorState, SettingRow, ToggleSwitch } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
 import { inheritApi } from "./model";
 
@@ -28,15 +23,13 @@ export function WorkspaceInheritance({
   });
   const inheritance = readable(query);
   return (
-    <SettingsCard
-      title={t("webhooks.organizationDefaults")}
-      detail={t(
-        "workspaceInheritance.inheritOrganizationSubscriptionsInAdditionToWebhooks",
-      )}
-    >
+    <div className="settings-group webhook-inheritance">
       {inheritance && (
         <SettingRow
           label={t("workspaceInheritance.inheritOrganizationWebhooks")}
+          hint={t(
+            "workspaceInheritance.inheritOrganizationSubscriptionsInAdditionToWebhooks",
+          )}
         >
           <ToggleSwitch
             checked={inheritance.inherit_org_webhooks}
@@ -59,6 +52,6 @@ export function WorkspaceInheritance({
         </SettingRow>
       )}
       <ErrorState error={query.error ?? action.error} />
-    </SettingsCard>
+    </div>
   );
 }

@@ -1,20 +1,23 @@
 .automation-targets {
   display: flex;
   flex-wrap: wrap;
-  gap: 6px;
-  margin: 0;
-  padding: 0;
-  list-style: none;
-}
-.automation-targets li {
-  display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 2px 8px 2px 3px;
-  border: 1px solid var(--owl-border);
-  border-radius: 999px;
+  gap: 4px 24px;
+  padding-inline-start: 16px;
+  margin: 4px 0 0;
+  list-style: decimal;
   color: var(--owl-muted);
   font-size: 12px;
+}
+.automation-targets li {
+  min-inline-size: 0;
+  padding-inline-start: 2px;
+}
+.automation-target {
+  display: inline-flex;
+  align-items: center;
+  vertical-align: middle;
+  gap: 4px;
 }
 .automation-targets .agent-badge {
   inline-size: 19px;
@@ -61,19 +64,15 @@
 .automation-entry-actions {
   gap: 6px;
 }
-.automation-entry .automation-targets {
-  margin: 1px 0 0;
+.automation-history-tabs {
+  gap: 4px;
+  border-block-end: 1px solid var(--owl-border);
 }
-.automation-targets li + li::before {
-  content: "→";
-  color: var(--owl-muted);
+.automation-history-tabs [aria-pressed="true"] {
+  box-shadow: inset 0 -2px var(--owl-accent);
 }
-.automation-entry .automation-targets li {
-  min-inline-size: 0;
-}
-.automation-entry .automation-targets li span:not(.agent-badge) {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  max-inline-size: clamp(45px, 12vw, 140px);
+@media (width < 600px) {
+  .automation-entry-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }

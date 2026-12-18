@@ -416,7 +416,7 @@ function AnchorGroup({
         </div>
       </div>
       {expanded && (
-        <>
+        <div className="inbox-expanded">
           <NoticeRows notices={rows.slice(1)} cardLink={cardLink} open={open} />
           {notices.hasNextPage && (
             <Button
@@ -429,7 +429,7 @@ function AnchorGroup({
             </Button>
           )}
           <ErrorState error={notices.error} />
-        </>
+        </div>
       )}
     </article>
   );
@@ -574,7 +574,7 @@ export function Inbox({
           </Button>
         </ActionMenu>
       </WorkBar>
-      <div className="inbox-toolbar">
+      <div className="list-tabs">
         <SegmentedControl
           label={t("inbox.categories")}
           value={tab}

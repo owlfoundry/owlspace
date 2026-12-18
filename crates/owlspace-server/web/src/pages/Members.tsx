@@ -315,8 +315,10 @@ function WorkspaceMembers({
       await finish();
     });
   return (
-    <section className="section">
-      <h2>{t("members.workspaceMembers")}</h2>
+    <section
+      className="member-section"
+      aria-label={t("members.workspaceMembers")}
+    >
       <p>
         {viewAdmin
           ? t(
@@ -337,7 +339,7 @@ function WorkspaceMembers({
       {displayed.length > 0 ? (
         <ul className="people">
           {displayed.map((person) => (
-            <li key={person.account_id} className="row spread">
+            <li key={person.account_id} className="row spread member-row">
               <div className="row">
                 <Person
                   name={person.display_name}
@@ -576,20 +578,19 @@ function OrgMembers({
   const [url, setUrl] = useState("");
   const action = useAction();
   return (
-    <section className="section">
-      <div className="row spread">
-        <h2>{t("org.members")}</h2>
-        {editable && canReset && !denied && (
+    <section className="member-section" aria-label={t("org.members")}>
+      {editable && canReset && !denied && (
+        <div className="row operation-actions">
           <Button variant="primary" onClick={() => setCreate(true)}>
             {t("members.createLocalAccount")}
           </Button>
-        )}
-      </div>
+        </div>
+      )}
       {members.isPending && <Skeleton />}
       <ErrorState error={members.error} again={() => void members.refetch()} />
       <ul className="people">
         {readable(members)?.map((person) => (
-          <li key={person.account_id} className="row spread">
+          <li key={person.account_id} className="row spread member-row">
             <Person
               name={person.display_name}
               role={t(roleLabels[person.role])}
@@ -833,21 +834,26 @@ function Invites({
   const manage = editable && !accessLost(invites.error);
   const canRevoke = revocable && !accessLost(invites.error);
   return (
-    <section className="section">
-      <div className="row spread">
-        <h2>{t("members.invitationLinks")}</h2>
-        {manage && (
-          <Button
-            variant="primary"
-            onClick={() => {
-              setUrl("");
-              setCreate(true);
-            }}
-          >
-            {t("members.createInvitation")}
-          </Button>
-        )}
-      </div>
+    <section
+      className="member-section"
+      aria-label={t("members.invitationLinks")}
+    >
+      {(scope === "organization" || manage) && (
+        <div className="row spread member-section-heading">
+          {scope === "organization" && <h2>{t("members.invitationLinks")}</h2>}
+          {manage && (
+            <Button
+              variant="primary"
+              onClick={() => {
+                setUrl("");
+                setCreate(true);
+              }}
+            >
+              {t("members.createInvitation")}
+            </Button>
+          )}
+        </div>
+      )}
       <p>{t("members.shareOneTimeLinksWithThePeople")}</p>
       {invites.isPending && <Skeleton />}
       <ErrorState error={invites.error} again={() => void invites.refetch()} />
@@ -861,7 +867,7 @@ function Invites({
       {visibleInvites && visibleInvites.length > 0 && (
         <ul className="people">
           {visibleInvites.map((invite) => (
-            <li className="row spread" key={invite.invite_id}>
+            <li className="row spread member-row" key={invite.invite_id}>
               <div className="row">
                 <Pill>{t(roleLabels[invite.role])}</Pill>
                 <small>

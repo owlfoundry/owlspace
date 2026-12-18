@@ -304,22 +304,16 @@ function CredentialList({
   const error = grants.error ?? tokens.error;
   return (
     <section
-      className="operation-section"
+      className="credential-section"
       aria-label={t("credentials.organizationCredentials")}
     >
-      <header className="row spread operation-wrap operation-section-head">
-        <div>
-          <h2>{t("credentials.issuedCredentials")}</h2>
-          <p className="muted">
-            {org.name} ·{" "}
-            {pending
-              ? t("credentials.loading")
-              : error
-                ? t("credentials.partialResults")
-                : t("credential.total", { count: entries.length })}
-          </p>
-        </div>
-      </header>
+      <p className="credential-count">
+        {pending
+          ? t("credentials.loading")
+          : error
+            ? t("credentials.partialResults")
+            : t("credential.total", { count: entries.length })}
+      </p>
       <ErrorState error={error} again={refresh} />
       {pending && <Skeleton label={t("credentials.loadingCredentials")} />}
       {!pending && !error && !entries.length && (
@@ -330,15 +324,17 @@ function CredentialList({
         />
       )}
       {entries.length > 0 && (
-        <ul className="operation-list credential-list">
+        <ul className="settings-group settings-list credential-list">
           {entries.map((entry) => (
-            <li key={`${entry.kind}:${entry.id}`} className="operation-card">
+            <li key={`${entry.kind}:${entry.id}`} className="credential-row">
               <div className="row spread operation-wrap">
                 <div>
                   <p className="eyebrow">{t(kinds[entry.kind])}</p>
                   <h2>{entry.label}</h2>
                 </div>
                 <Button
+                  size="sm"
+                  variant="quiet"
                   onClick={() => setDialog(entry)}
                   aria-label={t(
                     entry.kind === "code"
@@ -453,10 +449,7 @@ export function Credentials({
   const [issuing, setIssuing] = useState(false);
   return (
     <>
-      <WorkspaceHeading
-        title={t("credentials.credentials")}
-        detail={t("credentials.manageTheClientsTokensAndOneTime")}
-      >
+      <WorkspaceHeading title={t("credentials.credentials")}>
         {org && (
           <Button
             variant="primary"

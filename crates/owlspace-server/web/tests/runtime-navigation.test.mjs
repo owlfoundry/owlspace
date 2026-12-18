@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MemoryRouter } from "react-router";
+import { MemoryRouter, createMemoryRouter, RouterProvider } from "react-router";
 import { createServer } from "vite";
 import {
   safeReturn,
@@ -286,6 +286,124 @@ test("rendered rail under /app has only the current scope's authorized pages and
     `/app${p}/for-agents`,
     `/app${p}/connectors`,
   ]);
+
+  const { SettingsShell } = await vite.ssrLoadModule(
+    "/src/shell/SettingsShell.tsx",
+  );
+  const renderShell = (url, tenancy, organizations, state) => {
+    const router = createMemoryRouter(
+      [
+        {
+          path: "*",
+          element: createElement(SettingsShell, {
+            target: resolve(url, tenancy, organizations).target,
+            tenancy,
+            session: {
+              account_id: "alex",
+              display_name: "Alex Morgan",
+              email: "alex@example.test",
+              organizations,
+            },
+            capabilities: { surfaces: [] },
+            recent: null,
+            locked: false,
+            dirty: false,
+            children: () => createElement("h1", null, "Page title"),
+          }),
+        },
+      ],
+      { basename: "/app", initialEntries: [{ pathname: `/app${url}`, state }] },
+    );
+    try {
+      return renderToStaticMarkup(createElement(RouterProvider, { router }));
+    } finally {
+      router.dispose();
+    }
+  };
+  const [first] = fixture("owner", "admin");
+  first.name = "Demo Studio";
+  first.workspaces[0].name = "Studio";
+  const second = {
+    ...first,
+    organization_id: other,
+    name: "Field Office",
+    workspaces: [{ ...first.workspaces[0], workspace_id: mid }],
+  };
+  for (const tenancy of modes) {
+    const multi = tenancy === "multi_organization";
+    const orgs = multi ? [first, second] : [first];
+    const { work, w, o, p } = paths(tenancy);
+    for (const [url, scope] of [
+      [`${w}/general`, "Workspace"],
+      [`${o}/general`, "Organization"],
+      ["/account", "Personal"],
+      [`${p}/credentials`, "Personal"],
+      [`${p}/for-agents`, "Personal"],
+      [`${p}/connectors`, "Personal"],
+    ]) {
+      const html = renderShell(url, tenancy, orgs, {
+        account: "alex",
+        returnTo: `${work}/boards?view=review#card`,
+      });
+      const rail = html.match(
+        /<aside[^>]*class="sidebar ui-sidebar"[\s\S]*?<\/aside>/,
+      )[0];
+      const main = html.match(/<main[\s\S]*?<\/main>/)[0];
+      assert.match(
+        rail,
+        new RegExp(`<nav aria-label="${scope} settings"`),
+        url,
+      );
+      assert.match(
+        rail,
+        /<footer[\s\S]*Alex Morgan[\s\S]*aria-label="Account and theme"/,
+      );
+      assert.match(
+        rail,
+        /aria-label="Search" aria-haspopup="dialog" title="Open command palette"/,
+      );
+      assert.match(rail, /aria-label="Back to Studio" title="Back to Studio"/);
+      assert.ok(hrefs(rail).includes(`/app${work}/boards?view=review#card`));
+      assert.match(html, /href="#workspace-content"[^>]*>Skip to content/);
+      assert.match(main, /id="workspace-content" tabindex="-1"/);
+      assert.match(main, /<h1>Page title<\/h1>/);
+      assert.doesNotMatch(main, /Demo Studio|settings-back|settings-identity/);
+      assert.equal(
+        (rail.match(/aria-haspopup="listbox"/g) ?? []).length,
+        Number(scope === "Workspace") + Number(multi && url !== "/account"),
+        url,
+      );
+      if (url === "/account")
+        assert.doesNotMatch(rail, /Demo Studio|Field Office/);
+      else if (scope !== "Workspace" || multi)
+        assert.match(rail, /Demo Studio/);
+    }
+    for (const [organizations, path, label] of [
+      [[], "/workspaces", "Back to workspaces"],
+      [
+        [{ ...first, workspaces: [] }],
+        multi ? `/organization/${oid}` : "/workspaces",
+        multi ? "Back to Demo Studio" : "Back to workspaces",
+      ],
+    ]) {
+      const html = renderShell("/account", tenancy, organizations);
+      assert.doesNotMatch(html, /aria-haspopup="listbox"/);
+      assert.ok(hrefs(html).includes(`/app${path}`));
+      assert.ok(html.includes(`aria-label="${label}"`));
+    }
+  }
+  const duplicate = renderShell(
+    `/${other}/${mid}/settings/general`,
+    modes[1],
+    [first, second],
+    {
+      account: "alex",
+      returnTo: `/${oid}/${wid}/boards#wrong`,
+    },
+  );
+  assert.match(duplicate, /Field Office/);
+  assert.ok(hrefs(duplicate).includes(`/app/${other}/${mid}/boards`));
+  assert.doesNotMatch(duplicate, /#wrong/);
 });
 
 test("Profile carries the selected Organization across settings scopes and ignores a stale recent Workspace", () => {

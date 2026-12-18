@@ -62,18 +62,21 @@
   padding-inline: var(--board-gutter);
 }
 .board-tools {
-  border-block-end: 1px solid var(--owl-border);
-  padding-block-end: 10px;
+  padding-block-end: 8px;
 }
 .board-toolbar {
   display: flex;
   align-items: center;
   gap: 8px;
-  flex-wrap: nowrap;
+  flex-wrap: wrap;
 }
 .board-view-picker {
   flex: 0 1 172px;
   min-inline-size: min(124px, 100%);
+}
+.workspace-board-jump {
+  flex: 0 1 176px;
+  min-inline-size: 124px;
 }
 .board-toolbar > .board-search {
   flex: 1 1 130px;
@@ -276,10 +279,10 @@
 }
 @media (width < 480px) {
   .board-view-picker {
-    flex: 1 1 42%;
+    flex: 1 1 36%;
   }
   .board-toolbar > .board-search {
-    flex-basis: 42%;
+    flex-basis: 36%;
     max-inline-size: none;
   }
 }

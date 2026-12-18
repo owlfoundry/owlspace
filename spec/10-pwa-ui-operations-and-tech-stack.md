@@ -23,7 +23,7 @@ Build Vite with relative asset paths (`base: './'`) so one prebuilt `web/dist` a
 
 ### Settings scopes and navigation
 
-The work sidebar pins Workspace settings, Organization settings, and Personal settings below the work navigation. Settings share a rail, top bar, and mobile drawer. Each rail lists pages for its own scope; the footer links to the other scopes and keeps account actions available. Search and the command palette label results by scope.
+The work sidebar pins Workspace settings, Organization settings, and Personal settings below the work navigation. The Settings rail groups Back, Search, scope identity, and navigation. Below the desktop breakpoint, a single bar opens the rail in a drawer. The rail footer links to the other scopes and keeps account actions available. Search and the command palette label results by scope.
 
 | Scope        | Pages                                                                                              |
 | ------------ | -------------------------------------------------------------------------------------------------- |

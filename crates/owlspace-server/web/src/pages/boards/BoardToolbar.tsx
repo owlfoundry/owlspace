@@ -154,11 +154,13 @@ export function CardViewToolbar({
   changeFilter,
   changeView,
   manage,
+  children,
 }: {
   model: ReturnType<typeof useCardView>;
   changeFilter: (_key: string, _value: string) => void;
   changeView: (_id: string) => void;
   manage: () => void;
+  children?: React.ReactNode;
 }) {
   const { t } = useLocale();
   const {
@@ -213,6 +215,7 @@ export function CardViewToolbar({
           {t("common.filters")}
           {local ? t("boardToolbar.applied") : ""}
         </Button>
+        {children}
       </div>
       {local && !showFilters && (
         <div className="board-applied" aria-label={t("common.filters")}>

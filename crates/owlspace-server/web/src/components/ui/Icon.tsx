@@ -1,6 +1,22 @@
 import type { ReactNode } from "react";
 
 const shapes = {
+  menu: <path d="M2.5 4h11m-11 4h11m-11 4h11" />,
+  sidebar: <path d="M2.5 3h11v10h-11zM6.5 3v10" />,
+  back: <path d="M13.5 8h-11m4-4-4 4 4 4" />,
+  people: (
+    <>
+      <circle cx="6" cy="5" r="2.25" />
+      <path d="M2 13v-1a4 4 0 0 1 8 0v1m1-10a2.25 2.25 0 0 1 0 4.3m.7 2a3.7 3.7 0 0 1 2.3 3V13" />
+    </>
+  ),
+  clock: (
+    <>
+      <circle cx="8" cy="8" r="5.5" />
+      <path d="M8 5v3l2 1.5" />
+    </>
+  ),
+  gauge: <path d="M3.1 12a6 6 0 1 1 9.8 0H3.1ZM8 9l2.5-3" />,
   sliders: <path d="M2 4h12M2 8h12M2 12h12M8 2.5v3M5 6.5v3m6 1v3" />,
   lock: (
     <>

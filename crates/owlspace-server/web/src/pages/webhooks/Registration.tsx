@@ -3,6 +3,7 @@ import { useLocale } from "../../i18n/provider";
 import { useState } from "react";
 import { api, ensureOk } from "../../api/session";
 import { Button, Pill } from "../../components/ui";
+import { ActionMenu } from "../../components/ui/ActionMenu";
 import { RevisionDelete } from "../../components/ui/RevisionDialogs";
 import {
   type Webhook,
@@ -31,8 +32,40 @@ export function Registration({
   return (
     <li className="collab-item">
       <div className="row spread collab-wrap">
-        <strong className="collab-name">{entry.url}</strong>
-        <Pill>{entry.enabled ? t("common.yes") : t("common.no")}</Pill>
+        <div className="row collab-wrap operation-wrap">
+          <strong className="collab-name">
+            <bdi dir="ltr">{entry.url}</bdi>
+          </strong>
+          <span className="muted">
+            {t(entry.enabled ? "webhook.enabled" : "webhook.disabled")}
+          </span>
+        </div>
+        <div className="row collab-wrap">
+          <Button
+            variant="quiet"
+            size="sm"
+            onClick={() => setMode("deliveries")}
+          >
+            {t("deliveryHistory.deliveryHistory")}
+          </Button>
+          {(writable || canDelete) && (
+            <ActionMenu label={t("webhook.actions", { endpoint: entry.url })}>
+              {writable && (
+                <Button variant="quiet" onClick={() => setMode("edit")}>
+                  {t("registration.editWebhook")}
+                </Button>
+              )}
+              {canDelete && (
+                <Button
+                  variant="quiet-danger"
+                  onClick={() => setMode("delete")}
+                >
+                  {t("registration.deleteWebhook")}
+                </Button>
+              )}
+            </ActionMenu>
+          )}
+        </div>
       </div>
       <div
         className="row collab-wrap"
@@ -41,21 +74,6 @@ export function Registration({
         {entry.event_types.map((value) => (
           <Pill key={value}>{value}</Pill>
         ))}
-      </div>
-      <div className="row collab-wrap">
-        <Button onClick={() => setMode("deliveries")}>
-          {t("deliveryHistory.deliveryHistory")}
-        </Button>
-        {writable && (
-          <Button onClick={() => setMode("edit")}>
-            {t("registration.editWebhook")}
-          </Button>
-        )}
-        {canDelete && (
-          <Button variant="quiet-danger" onClick={() => setMode("delete")}>
-            {t("registration.deleteWebhook")}
-          </Button>
-        )}
       </div>
       {mode === "deliveries" && (
         <Deliveries

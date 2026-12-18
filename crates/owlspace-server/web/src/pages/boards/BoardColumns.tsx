@@ -407,6 +407,10 @@ export function BoardSurface({
   const boardCards = allCards.filter(
     (entry) => entry.board_id === boardId && !entry.archived_at,
   );
+  const noMatches =
+    cards?.length === 0 &&
+    !all.isPending &&
+    (boardCards.length > 0 || local || search.trim().length > 0 || !!view);
   const root = workspacePath(props.tenancy, props.org, props.workspace);
   const boardUrl = `${root}/boards/${boardId}`;
   const refresh = () => refreshWorkspace(scope, `board:${boardId}`);
@@ -555,25 +559,17 @@ export function BoardSurface({
             (cardsQuery.isPending &&
               !views.views.error &&
               !views.effective.error)) && <SurfaceSkeleton kind="board" />}
-          {cards?.length === 0 &&
-            !all.isPending &&
-            (boardCards.length > 0 || local || search.trim() || !!view ? (
-              <EmptyState
-                variant="filtered"
-                title={t("board.noMatching")}
-                detail={t("boardColumns.clearTheFiltersToSeeAllActive")}
-              >
-                <Button onClick={() => changeView("all")}>
-                  {t("common.clearFilters")}
-                </Button>
-              </EmptyState>
-            ) : (
-              <EmptyState
-                variant="section"
-                title={t("board.empty")}
-                detail={t("boardColumns.cardsWillAppearInTheirWorkflowColumns")}
-              />
-            ))}
+          {noMatches ? (
+            <EmptyState variant="filtered" title={t("board.noMatching")}>
+              <Button onClick={() => changeView("all")}>
+                {t("common.clearFilters")}
+              </Button>
+            </EmptyState>
+          ) : cards?.length === 0 &&
+            columnsQuery.isSuccess &&
+            !columns.length ? (
+            <EmptyState variant="section" title={t("board.empty")} />
+          ) : null}
           <div
             className="board-columns"
             ref={scroll}
@@ -686,9 +682,12 @@ export function BoardSurface({
                         })}
                       </p>
                     )}
-                    {cards && !entries.length && !(target && legal) && (
-                      <p className="column-empty">{t("board.noCards")}</p>
-                    )}
+                    {cards &&
+                      !noMatches &&
+                      !entries.length &&
+                      !(target && legal) && (
+                        <p className="column-empty">{t("board.noCards")}</p>
+                      )}
                     {writable && column.category === "backlog" && (
                       <Button
                         variant="quiet"

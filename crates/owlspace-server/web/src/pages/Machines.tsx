@@ -620,10 +620,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
           </Link>
         )}
       </div>
-      <WorkspaceHeading
-        title={item?.name ?? t("settings.machines")}
-        detail={org.name}
-      />
+      <WorkspaceHeading title={item?.name ?? t("settings.machines")} />
       <ErrorState
         error={
           registrations.error ??

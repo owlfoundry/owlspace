@@ -99,7 +99,7 @@ export function History({
       close={close}
     >
       <nav
-        className="collab-tabs row"
+        className="automation-history-tabs row"
         aria-label={t("historyDialog.historyType")}
       >
         <Button

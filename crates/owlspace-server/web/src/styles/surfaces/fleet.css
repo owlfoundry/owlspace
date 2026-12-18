@@ -311,10 +311,6 @@ ul.runtime-section > li + li {
   overflow-wrap: anywhere;
 }
 
-.machines-page > .settings-card + .settings-card {
-  margin-block-start: 12px;
-}
-
 .machines-page .machine-row {
   padding-inline: 14px;
 }

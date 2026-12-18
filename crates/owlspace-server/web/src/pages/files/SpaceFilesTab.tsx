@@ -11,7 +11,6 @@ import {
   Icon,
   EmptyState,
   ErrorState,
-  Pill,
   Skeleton,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
@@ -153,18 +152,18 @@ function SpaceItem({
         </span>
         <span className="file-name">
           <strong>
-            <bdi>{name}</bdi>
+            <bdi dir="ltr">{name}</bdi>
           </strong>
           {directory && (
-            <code className="muted" dir="auto">
+            <code className="muted" dir="ltr">
               {directory}
             </code>
           )}
         </span>
-        <Pill>
-          <bdi>r{entry.revision}</bdi>
-        </Pill>
-        <span aria-hidden="true">›</span>
+        <bdi className="space-file-version mono muted" dir="ltr">
+          r{entry.revision}
+        </bdi>
+        <Icon name="chevron" className="file-chevron" />
       </button>
       {expanded && (
         <Dialog
@@ -175,7 +174,7 @@ function SpaceItem({
           dismissible={!action.pending}
         >
           <p className="muted">
-            <code dir="auto">{entry.canonical_path}</code>
+            <code dir="ltr">{entry.canonical_path}</code>
           </p>
           <ErrorState error={detail.error} />
           {detail.isPending && (

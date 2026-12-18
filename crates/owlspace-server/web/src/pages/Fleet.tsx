@@ -546,10 +546,7 @@ export function AgentsPage(props: FleetProps) {
   };
   return (
     <div className="operations-page runtime-page">
-      <WorkspaceHeading
-        title={t("settings.agents")}
-        detail={props.workspace.name}
-      >
+      <WorkspaceHeading title={t("settings.agents")}>
         {eligible && machines.length > 0 && (busy || hasAgents || selected) && (
           <Button variant="primary" onClick={add} disabled={!sourcesReady}>
             {t("runtime.addAgent")}

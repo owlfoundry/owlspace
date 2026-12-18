@@ -4,7 +4,7 @@ import { useLocale, type Translate } from "../i18n/provider";
 import { useSettingsEntry } from "./SettingsNav";
 import { scopeLabels, settingScopes, visibleSettings } from "./settings";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { type Schema } from "../api/session";
 import { boardsOptions, cardsOptions, usePeople } from "../api/boards";
@@ -38,7 +38,13 @@ import { discussionIdentity } from "../api/discussion-identity";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { commandPaletteShortcut } from "./keyboard";
 import { TopBar, sectionLabels } from "./TopBar";
-import { navigation, Icon } from "./navigation";
+import { navigation } from "./navigation";
+import { Icon } from "../components/ui";
+import {
+  ConnectionStatus,
+  SkipLink,
+  useCloseDrawerOnDesktop,
+} from "./ShellControls";
 
 export function sameOriginPath(href: string | null | undefined) {
   if (!href?.startsWith("/") || href.startsWith("//") || href.includes("\\"))
@@ -187,6 +193,19 @@ export function AppShell({
   const settingsEntry = useSettingsEntry(session.account_id);
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  const expandToggle = useRef<HTMLButtonElement>(null);
+  const collapseToggle = useRef<HTMLButtonElement>(null);
+  useCloseDrawerOnDesktop(
+    drawer,
+    setDrawer,
+    collapsed ? expandToggle : collapseToggle,
+  );
+  function toggleSidebar(next: boolean) {
+    setCollapsed(next);
+    requestAnimationFrame(() =>
+      (next ? expandToggle : collapseToggle).current?.focus(),
+    );
+  }
   const [palette, setPalette] = useState(false);
   const [create, setCreate] = useState(false);
   const [createOrg, setCreateOrg] = useState(false);
@@ -352,16 +371,15 @@ export function AppShell({
           <Button
             variant="quiet"
             size="sm"
-            className="collapse"
-            aria-label={
-              collapsed
-                ? t("appShell.expandSidebar")
-                : t("appShell.collapseSidebar")
-            }
-            onClick={() => setCollapsed(!collapsed)}
-          >
-            <Icon path="M3 3h12v12H3z M7 3v12" />
-          </Button>
+            className="sidebar-toggle"
+            ref={collapseToggle}
+            aria-label={t("appShell.collapseSidebar")}
+            aria-controls="work-sidebar"
+            aria-expanded={true}
+            title={t("appShell.collapseSidebar")}
+            icon={<Icon name="sidebar" />}
+            onClick={() => toggleSidebar(true)}
+          />
         )
       }
     />
@@ -369,6 +387,7 @@ export function AppShell({
   const content = (
     <main className="content" id="workspace-content" tabIndex={-1}>
       <div className="shell-notices">
+        <ConnectionStatus reconnecting={reconnecting} />
         <Notices
           key={capabilities.notices
             ?.map(({ notice_id }) => notice_id)
@@ -394,28 +413,19 @@ export function AppShell({
     <div
       className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : ""}`}
     >
-      <a
-        className="skip-link"
-        href="#workspace-content"
-        onClick={(event) => {
-          const content = document.getElementById("workspace-content");
-          if (!content) return;
-          // Move focus without adding an untracked fragment history entry.
-          event.preventDefault();
-          content.focus();
-          content.scrollIntoView();
-        }}
-      >
-        {t("nav.skip")}
-      </a>
-      <aside className="sidebar ui-sidebar">{menu()}</aside>
+      <SkipLink />
+      <aside id="work-sidebar" className="sidebar ui-sidebar">
+        {menu()}
+      </aside>
       <div className="shell-main">
         <TopBar
           section={section}
           workspace={workspace.name}
           title={title}
-          reconnecting={reconnecting}
+          organization={tenancy === "multi_organization" ? org.name : undefined}
           onMenu={() => setDrawer(true)}
+          expandToggle={expandToggle}
+          onExpand={() => toggleSidebar(false)}
           onSearch={search}
           {...(work
             ? { titleSlot: setBarTitle, actionsSlot: setBarActions }
