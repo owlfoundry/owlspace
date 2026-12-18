@@ -5,4 +5,5 @@ branch=${1:?expected a branch name}
 slug=$(printf '%s' "$branch" | tr '[:upper:]' '[:lower:]' | sed -E 's/[^a-z0-9]+/-/g; s/^-+//; s/-+$//')
 digest=$(printf '%s' "$branch" | sha256sum)
 prefix=${slug:0:17}
+prefix=${prefix%-}
 printf '%s-%s\n' "${prefix:-branch}" "${digest:0:20}"

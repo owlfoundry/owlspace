@@ -8,6 +8,11 @@ right=$(alias_for feat/foo/bar)
 [[ "$left" != "$(alias_for feat/Foo-bar)" ]]
 long=$(alias_for feat/a-branch-name-that-exceeds-the-maximum-preview-alias-length)
 [[ "$long" =~ ^[a-z0-9][a-z0-9-]{36}[a-z0-9]$ ]]
+truncated=$(alias_for feat/site-seo-p0-p1)
+if [[ "$truncated" == *--* || ! "$truncated" =~ ^[a-z0-9][a-z0-9-]*-[0-9a-f]{20}$ || ${#truncated} -gt 38 ]]; then
+  printf 'Invalid preview alias after truncation: %s\n' "$truncated" >&2
+  exit 1
+fi
 
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
