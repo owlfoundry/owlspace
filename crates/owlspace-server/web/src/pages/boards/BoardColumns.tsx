@@ -389,7 +389,6 @@ export function BoardSurface({
     columns,
   );
   const {
-    params,
     views,
     selected,
     filters,
@@ -463,11 +462,6 @@ export function BoardSurface({
     where.state,
   ]);
 
-  function changeFilter(key: string, value: string) {
-    if (value) params.set(key, value);
-    else params.delete(key);
-    navigate(`${boardUrl}?${params}`, { replace: true });
-  }
   function changeView(view: string) {
     navigate(`${boardUrl}?view=${view}`, { replace: true });
   }
@@ -542,7 +536,9 @@ export function BoardSurface({
           />
           <CardViewToolbar
             model={model}
-            changeFilter={changeFilter}
+            changeParams={(params) =>
+              navigate(`${boardUrl}?${params}`, { replace: true })
+            }
             changeView={changeView}
             manage={() => setDialog("views")}
           />

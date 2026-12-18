@@ -80,6 +80,9 @@ const shapes = {
   ),
   moon: <path d="M13.5 9A5.7 5.7 0 0 1 7 2.4a5.7 5.7 0 1 0 6.5 6.6z" />,
   monitor: <path d="M2 3h12v8H2zM8 11v2m-3 0h6" />,
+  cloud: (
+    <path d="M4.5 12a3 3 0 0 1-.6-5.9 4 4 0 0 1 7.7.8 2.6 2.6 0 0 1-.1 5.1Z" />
+  ),
   logout: <path d="M7 3H3v10h4m3-8 3 3-3 3m-4-3h7" />,
   up: <path d="m4 10 4-4 4 4" />,
   down: <path d="m4 6 4 4 4-4" />,

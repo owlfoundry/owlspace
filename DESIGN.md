@@ -92,6 +92,12 @@ The React primitives in [`site/src/components/ui/`](site/src/components/ui/) tak
 
 An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named decision owner, a question, and explicit resolution. Put the question and action in Card detail and the inbox; show a short amber cue on the Board. Keep a waiting dependency neutral and name the prerequisite. The [handoff contract](spec/04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates) owns legal destinations and the authority to resolve.
 
+### Filter controls
+
+- Use a `32px` compact scale for toolbar inputs, pickers, and buttons: `13px` type, `6px` radius, and a `1px` hairline on outlined controls. Keep standard form controls at `36px` and align adjacent controls on the same centerline.
+- Keep segmented switchers in one horizontally scrollable row. Use `26px` items in a `32px` frame, or `32px` outlined chips for an icon-and-name filter. Keep labels intact and focused items visible as the strip scrolls.
+- Use `FilterBar` for saved views, search, and additional filters. From `640px`, keep them on one row with secondary navigation at the trailing edge. Below `640px`, put Search and Filters on the first row and divide the second row equally between the saved view and secondary navigation when both are present. Use equal-width tracks for expanded filter fields and keep applied filters on one scrollable line with a visible clear action.
+
 ### Page archetypes
 
 | Layout         | Use                                                                                                                                                                                                                                                |

@@ -1607,7 +1607,6 @@ export const en = {
     "Boards appear here when a colleague creates them.",
   "boardSettings.default": "· Default",
   "boardSettings.cards": "Cards",
-  "boardToolbar.applied": "· Applied",
   "cardInspector.cancelGate": "Cancel gate",
   "cardInspector.decisionForAWorkspaceColleague":
     "Decision for a Workspace colleague",

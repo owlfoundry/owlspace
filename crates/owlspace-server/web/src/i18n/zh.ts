@@ -1517,7 +1517,6 @@ export const zh = {
     "同事创建的看板会在这里显示。",
   "boardSettings.default": "· 默认",
   "boardSettings.cards": "卡片",
-  "boardToolbar.applied": "· 已应用",
   "cardInspector.cancelGate": "取消决策",
   "cardInspector.decisionForAWorkspaceColleague": "请工作区成员做出决策",
   "cardInspector.none": "无",

@@ -22,6 +22,7 @@ export function SegmentedControl<T extends string>({
   defaultValue,
   onChange,
   compact = false,
+  variant = "segmented",
   name,
   disabled,
 }: {
@@ -31,6 +32,7 @@ export function SegmentedControl<T extends string>({
   defaultValue?: T;
   onChange?: (_value: T) => void;
   compact?: boolean;
+  variant?: "segmented" | "chips";
   name?: string;
   disabled?: boolean;
 }) {
@@ -107,6 +109,7 @@ export function SegmentedControl<T extends string>({
       ref={group}
       className="segmented"
       data-compact={compact}
+      data-variant={variant}
       role="radiogroup"
       aria-label={label}
       aria-labelledby={label ? undefined : context["aria-labelledby"]}
@@ -134,6 +137,12 @@ export function SegmentedControl<T extends string>({
           title={compact ? option.label : undefined}
           disabled={disabled || option.disabled}
           onClick={() => select(option.value)}
+          onFocus={({ currentTarget }) =>
+            currentTarget.scrollIntoView({
+              inline: "nearest",
+              block: "nearest",
+            })
+          }
           onKeyDown={(event) => keyboard(event, option.value)}
         >
           {option.icon}
