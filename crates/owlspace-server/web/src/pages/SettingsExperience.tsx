@@ -8,7 +8,7 @@ import { readable } from "../api/workspace";
 import { SettingsShell } from "../shell/SettingsShell";
 import {
   settingsWorkspace,
-  settingsPath,
+  workspacePath,
   uuid,
   type resolveSettings,
   type Org,
@@ -33,9 +33,6 @@ const AgentContext = lazy(() =>
 );
 const Connectors = lazy(() =>
   import("./Connectors").then(({ Connectors }) => ({ default: Connectors })),
-);
-const Agents = lazy(() =>
-  import("./Fleet").then(({ AgentsPage }) => ({ default: AgentsPage })),
 );
 const DispatchGroups = lazy(() =>
   import("./Fleet").then(({ DispatchGroupsPage }) => ({
@@ -214,9 +211,6 @@ export function SettingsExperience({
                 {target.page === "members" && (
                   <Members {...target} tenancy={tenancy} session={session} />
                 )}
-                {target.page === "agents" && (
-                  <Agents {...target} tenancy={tenancy} account={account} />
-                )}
                 {target.page === "dispatch-groups" && (
                   <DispatchGroups
                     {...target}
@@ -275,7 +269,7 @@ function LegacyMachineRedirect({
     (row) => row.machine_id === machine && !row.owned_by_me,
   );
   const path = projected
-    ? `${settingsPath(tenancy, org, workspace, "agents")}?machine=${machine}`
+    ? `${workspacePath(tenancy, org, workspace, "agents")}?machine=${machine}`
     : redirect;
   return <Navigate to={path + where.hash} replace state={where.state} />;
 }

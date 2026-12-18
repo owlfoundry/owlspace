@@ -124,37 +124,36 @@ export function AgentContext(
         title={t(
           layer === "personal" ? "nav.forAgents" : "settings.agentContext",
         )}
-      >
-        <div className="context-actions context-shortcuts">
-          {links.map((next) => {
-            const to = agentContextPath(tenancy, org, workspace, next, tab);
-            if (!to) return null;
-            return lock.pending || lock.editing ? (
-              <span
-                key={next}
-                className="button button--quiet button--sm"
-                aria-disabled="true"
-              >
-                <Icon name="settings" />
-                {t(`context.open.${next}`)}
-              </span>
-            ) : (
-              <Link
-                key={next}
-                className="button button--quiet button--sm"
-                to={to}
-                state={where.state}
-                onClick={(event) => {
-                  if (lock.locked()) event.preventDefault();
-                }}
-              >
-                <Icon name={next === "personal" ? "sliders" : "settings"} />
-                {t(`context.open.${next}`)}
-              </Link>
-            );
-          })}
-        </div>
-      </WorkspaceHeading>
+      />
+      <div className="context-actions context-shortcuts">
+        {links.map((next) => {
+          const to = agentContextPath(tenancy, org, workspace, next, tab);
+          if (!to) return null;
+          return lock.pending || lock.editing ? (
+            <span
+              key={next}
+              className="button button--quiet button--sm"
+              aria-disabled="true"
+            >
+              <Icon name="settings" />
+              {t(`context.open.${next}`)}
+            </span>
+          ) : (
+            <Link
+              key={next}
+              className="button button--quiet button--sm"
+              to={to}
+              state={where.state}
+              onClick={(event) => {
+                if (lock.locked()) event.preventDefault();
+              }}
+            >
+              <Icon name={next === "personal" ? "sliders" : "settings"} />
+              {t(`context.open.${next}`)}
+            </Link>
+          );
+        })}
+      </div>
       <div
         className="context-tabs"
         role="tablist"

@@ -24,6 +24,7 @@ import { forgetConnectorReturn } from "./pages/connectors/OAuthNotice";
 import { OAuthConsent } from "./pages/OAuthConsent";
 import { CreateOrganization } from "./pages/Workspace";
 import {
+  agentsRedirect,
   defaultWorkspace,
   inboxWorkspace,
   recentWorkspaceKey,
@@ -55,6 +56,10 @@ const Discussions = lazy(() =>
 
 const Files = lazy(() =>
   import("./pages/Files").then(({ Files }) => ({ default: Files })),
+);
+
+const Agents = lazy(() =>
+  import("./pages/Fleet").then(({ AgentsPage }) => ({ default: AgentsPage })),
 );
 
 function DefaultLanding({ fallback }: { fallback: string }) {
@@ -99,6 +104,7 @@ function AvailableWorkspaces({
     ).org,
   );
   const scope = resolveWorkspace(pathname, tenancy, session.organizations);
+  const redirectAgents = scope && agentsRedirect(where, tenancy, scope);
   const activeWorkspaceId =
     scope?.workspace.lifecycle === "active" && !settings?.redirect
       ? scope.workspace.workspace_id
@@ -137,6 +143,7 @@ function AvailableWorkspaces({
       />
     );
   }
+  if (redirectAgents) return <Navigate replace to={redirectAgents} />;
   if (settings)
     return (
       <SettingsExperience
@@ -199,6 +206,9 @@ function AvailableWorkspaces({
                 reference={scope.reference}
                 account={session.account_id}
               />
+            )}
+            {scope.section === "agents" && (
+              <Agents {...props} account={session.account_id} />
             )}
             {scope.section === "files" && (
               <Files {...props} account={session.account_id} />

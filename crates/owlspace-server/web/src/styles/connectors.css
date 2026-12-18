@@ -1,7 +1,5 @@
 .connector-row {
   min-inline-size: 0;
-  border-block-end: 1px solid var(--owl-border);
-  padding-block: 10px;
 }
 
 .connector-row-main {

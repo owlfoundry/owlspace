@@ -324,7 +324,7 @@ function CredentialList({
         />
       )}
       {entries.length > 0 && (
-        <ul className="settings-group settings-list credential-list">
+        <ul className="settings-list credential-list collection-list">
           {entries.map((entry) => (
             <li key={`${entry.kind}:${entry.id}`} className="credential-row">
               <div className="row spread operation-wrap">

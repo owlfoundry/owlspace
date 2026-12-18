@@ -2,7 +2,7 @@ import { createContext, useContext, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 
 type Bar = { title: HTMLElement | null; actions: HTMLElement | null };
-export const WorkBarSlots = createContext<Bar>({ title: null, actions: null });
+export const WorkBarSlots = createContext<Bar | null>(null);
 
 export function WorkBar({
   title,
@@ -14,8 +14,10 @@ export function WorkBar({
   const slots = useContext(WorkBarSlots);
   return (
     <>
-      {title && slots.title ? createPortal(title, slots.title) : null}
-      {children && slots.actions ? createPortal(children, slots.actions) : null}
+      {title && slots?.title ? createPortal(title, slots?.title) : null}
+      {children && slots?.actions
+        ? createPortal(children, slots?.actions)
+        : null}
     </>
   );
 }

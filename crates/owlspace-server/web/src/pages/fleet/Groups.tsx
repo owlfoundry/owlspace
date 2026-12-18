@@ -173,7 +173,7 @@ function GroupControls({
           </Button>
         </div>
       )}
-      <div className="operation-card stack">
+      <div className="stack">
         <h3>{t("groups.whoCanDispatch")}</h3>
         <ErrorState
           error={
@@ -252,7 +252,7 @@ function GroupControls({
           </form>
         )}
       </div>
-      <div className="operation-card stack">
+      <div className="stack">
         <h3>{t("groups.grantedMachines")}</h3>
         {group.machine_grants.length === 0 && (
           <p className="muted">{t("groups.noMachinesGranted")}</p>
@@ -479,7 +479,7 @@ export function DispatchGroups({
         <EmptyState variant="section" title={t("groups.noGroups")} />
       )}
       {machines && rows.length > 0 && (
-        <ul className="operation-list">
+        <ul className="operation-list collection-list">
           {rows.map((group) => {
             const matches = group.machine_grants.some(
               ({ machine_id }) => machine_id === machine,
@@ -495,7 +495,7 @@ export function DispatchGroups({
                     ))
                 : expanded === group.group_id;
             return (
-              <li key={group.group_id} className="operation-card stack">
+              <li key={group.group_id} className="stack">
                 <div className="row spread operation-wrap">
                   <div>
                     <strong>

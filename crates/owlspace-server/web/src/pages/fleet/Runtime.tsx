@@ -1,3 +1,7 @@
+import {
+  useNavigationDraft,
+  useNavigationLock,
+} from "../../components/ui/navigation-lock";
 import { useLocale, type Key } from "../../i18n/provider";
 import { useId, useState } from "react";
 import { api, appUrl, ensureOk, type Schema } from "../../api/session";
@@ -86,6 +90,7 @@ export function AgentIdentity({
   agent: Schema<"AgentRegistration">;
   secondary?: import("react").ReactNode;
 }) {
+  const { t } = useLocale();
   // A desired harness is not an observation of the running process.
   const harness = agent.observed_runtime_state?.effective.harness;
   const icon = iconUrl(harness);
@@ -111,7 +116,17 @@ export function AgentIdentity({
         <strong>{agent.name}</strong>
         <div className="row agent-status">
           {secondary}
-          {harness && <bdi>{harness}</bdi>}
+          {harness ? (
+            <bdi>{harness}</bdi>
+          ) : (
+            agent.desired_runtime_config?.harness && (
+              <bdi>
+                {t("runtime.desiredHarness", {
+                  harness: agent.desired_runtime_config.harness,
+                })}
+              </bdi>
+            )
+          )}
         </div>
       </div>
     </div>
@@ -219,6 +234,9 @@ export function AgentRuntime({
 }) {
   const { t } = useLocale();
   const action = useAction();
+  const [dirty, setDirty] = useState(false);
+  useNavigationDraft(edit && dirty, "machine");
+  useNavigationLock(action.pending);
   const harnessId = useId();
   const channelId = useId();
   const config = agent.desired_runtime_config;
@@ -237,6 +255,7 @@ export function AgentRuntime({
           )
         ).response,
       );
+      setDirty(false);
       await refresh();
     });
   return (
@@ -249,6 +268,23 @@ export function AgentRuntime({
         {edit ? (
           <form
             className="stack"
+            onChange={(event) => {
+              const data = new FormData(event.currentTarget);
+              setDirty(
+                (
+                  [
+                    "harness",
+                    "channel",
+                    "model",
+                    "reasoning_effort",
+                    "max_concurrent_turns",
+                  ] as const
+                ).some(
+                  (key) =>
+                    field(data, key).trim() !== String(config?.[key] ?? ""),
+                ),
+              );
+            }}
             onSubmit={(event) => {
               event.preventDefault();
               const data = new FormData(event.currentTarget);

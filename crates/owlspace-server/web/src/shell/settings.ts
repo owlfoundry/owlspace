@@ -17,7 +17,7 @@ const orgAdmin = ({ org }: SettingAuthority) =>
   org?.role === "owner" || org?.role === "admin";
 const member = ({ workspace }: SettingAuthority) =>
   !!workspace && workspace.effective_role !== "viewer";
-const runtimeReader = (authority: SettingAuthority) =>
+export const runtimeReader = (authority: SettingAuthority) =>
   member(authority) || orgAdmin(authority);
 const hasOrg = ({ org }: SettingAuthority) => !!org;
 const always = () => true;
@@ -43,7 +43,6 @@ export const settingsRegistry = {
   workspace: [
     ["general", "settings.general", "settings", admin],
     ["members", "settings.members", "people", admin],
-    ["agents", "settings.agents", "bot", runtimeReader],
     ["dispatch-groups", "settings.dispatchGroups", "lock", admin],
     ["agent-context", "settings.agentContext", "sliders", runtimeReader],
     ["automation", "settings.automation", "clock", member],

@@ -58,3 +58,34 @@ test("settings and runtime states have distinct localized scope and action copy"
   }
   assert.equal(translator("zh")("runtime.noAgentsYet"), "尚无 Agent");
 });
+
+test("Agent roster and DM actions localize readiness, history, and dynamic Details labels", () => {
+  const keys = [
+    "runtime.message",
+    "runtime.messageAgent",
+    "runtime.viewConversation",
+    "runtime.messageReadOnly",
+    "runtime.messageOwnerReadOnly",
+    "runtime.messageNoAttention",
+    "runtime.messageUnverified",
+    "runtime.messageChecking",
+    "runtime.openingConversation",
+    "runtime.attentionReady",
+    "runtime.attentionUnavailable",
+  ];
+  const english = translator("en");
+  const chinese = translator("zh");
+  for (const key of keys) assert.notEqual(chinese(key), english(key), key);
+  assert.equal(
+    english("runtime.detailsForAgent", { name: "Release" }),
+    "Details for Release",
+  );
+  assert.match(
+    chinese("runtime.detailsForAgent", { name: "Release" }),
+    /Release/,
+  );
+  assert.match(
+    chinese("runtime.desiredHarness", { harness: "Codex" }),
+    /Codex/,
+  );
+});

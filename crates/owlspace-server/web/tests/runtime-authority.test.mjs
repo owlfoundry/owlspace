@@ -1391,3 +1391,70 @@ test("a denied runtime read clears instructions, connections, bindings, catalog,
   }
   queryClient.clear();
 });
+
+test("workspace machine Agent projections have a shared access-loss key and scoped requests", async (t) => {
+  const vite = await applicationModules(t);
+  const { machineAgentsOptions } =
+    await vite.ssrLoadModule("/src/api/boards.ts");
+  const { api } = await vite.ssrLoadModule("/src/api/session.ts");
+  const data = [{ agent_id: "release" }];
+  const get = t.mock.method(api, "GET", async () => ({
+    data,
+    response: new globalThis.Response(),
+  }));
+  const scope = { org: "design", workspace: "studio" };
+  const options = machineAgentsOptions(scope, "machine");
+  assert.deepEqual(
+    options.queryKey,
+    machineAgentsOptions({ ...scope }, "machine").queryKey,
+  );
+  assert.notDeepEqual(
+    options.queryKey,
+    machineAgentsOptions(scope, "other").queryKey,
+  );
+  assert.notDeepEqual(
+    options.queryKey,
+    machineAgentsOptions({ ...scope, workspace: "other" }, "machine").queryKey,
+  );
+  assert.equal(options.meta.clearOnAccessLoss, true);
+  const signal = new globalThis.AbortController().signal;
+  assert.equal(await options.queryFn({ signal }), data);
+  assert.deepEqual(get.mock.calls[0].arguments, [
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents",
+    { params: { path: { ...scope, machine: "machine" } }, signal },
+  ]);
+});
+
+test("opening an Agent DM retries the same bodyless PUT and returns the server channel", async (t) => {
+  const vite = await applicationModules(t);
+  const { openDm } = await vite.ssrLoadModule("/src/api/discussions.ts");
+  const { api, ApiError } = await vite.ssrLoadModule("/src/api/session.ts");
+  const channel = {
+    id: "dm",
+    kind: "dm",
+    dm_agent_id: "release",
+    dm_user_account_id: "alex",
+  };
+  const put = t.mock.method(api, "PUT", async () => ({
+    data: channel,
+    response: new globalThis.Response(),
+  }));
+  put.mock.mockImplementationOnce(async () => ({
+    error: { code: "unavailable" },
+    response: new globalThis.Response(null, { status: 503 }),
+  }));
+  const scope = { org: "design", workspace: "studio" };
+  await assert.rejects(
+    openDm(scope, "agent", "release"),
+    (error) => error instanceof ApiError && error.status === 503,
+  );
+  assert.equal(await openDm(scope, "agent", "release"), channel);
+  assert.equal(await openDm(scope, "agent", "release"), channel);
+  assert.deepEqual(
+    put.mock.calls.map((call) => call.arguments),
+    Array.from({ length: 3 }, () => [
+      "/api/browser/organizations/{org}/workspaces/{workspace}/agent-dms/{agent}",
+      { params: { path: { ...scope, agent: "release" } } },
+    ]),
+  );
+});

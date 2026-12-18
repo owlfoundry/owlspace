@@ -129,6 +129,19 @@ export const milestonesOptions = (scope: Scope) =>
         }),
       ),
   });
+export const machineAgentsOptions = (scope: Scope, machine: string) =>
+  queryOptions({
+    queryKey: workspaceKey(scope, "fleet", machine, "agents"),
+    meta: { clearOnAccessLoss: true },
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(`${workspaceApi}/machines/{machine}/agents`, {
+          params: { path: { ...scope, machine } },
+          signal,
+        }),
+      ),
+  });
+
 export function usePeople(scope: Scope) {
   const roster = useQuery({
     queryKey: workspaceKey(scope, "roster"),
@@ -152,17 +165,20 @@ export function usePeople(scope: Scope) {
     },
   });
   const machines = useQuery(workspaceMachineOptions(scope));
+  const visibleMachines = readable(machines) ?? [];
   const agents = useQueries({
-    queries: (readable(machines) ?? []).map(({ machine_id }) => ({
-      queryKey: workspaceKey(scope, "fleet", machine_id, "agents"),
-      queryFn: async ({ signal }: { signal: AbortSignal }) =>
-        required(
-          await api.GET(`${workspaceApi}/machines/{machine}/agents`, {
-            params: { path: { ...scope, machine: machine_id } },
-            signal,
-          }),
-        ),
-    })),
+    queries: visibleMachines.map(({ machine_id }) =>
+      machineAgentsOptions(scope, machine_id),
+    ),
+  });
+  const fleet = visibleMachines.map((machine, index) => {
+    const query = agents[index];
+    return {
+      machine,
+      agents: query ? (readable(query) ?? []) : [],
+      error: query?.error,
+      pending: query?.isPending ?? true,
+    };
   });
   return {
     members: (readable(roster) ?? []).flatMap((member) =>
@@ -171,7 +187,12 @@ export function usePeople(scope: Scope) {
         : [],
     ),
     roster: readable(roster) ?? [],
-    agents: agents.flatMap((query) => readable(query) ?? []),
+    fleet,
+    fleetPending: machines.isPending,
+    fleetError: machines.error,
+    agents: fleet.flatMap(({ machine, agents }) =>
+      agents.map((agent) => ({ ...agent, machine_id: machine.machine_id })),
+    ),
     agentsReady: machines.isSuccess && agents.every((query) => query.isSuccess),
   };
 }

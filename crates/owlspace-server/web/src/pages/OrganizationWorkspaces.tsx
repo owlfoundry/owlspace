@@ -49,7 +49,7 @@ export function OrganizationWorkspaces({
           </Button>
         )}
       </WorkspaceHeading>
-      <ul className="settings-group settings-list">
+      <ul className="settings-list collection-list">
         {org.workspaces
           .filter((item) => item.lifecycle !== "deleted")
           .map((item) => (

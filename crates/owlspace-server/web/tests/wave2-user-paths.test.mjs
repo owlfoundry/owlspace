@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+  agentDmUnavailable,
+  existingAgentDm,
+} from "../src/pages/fleet/agent-dm.ts";
+import {
   InfiniteQueryObserver,
   QueryClient,
   QueryObserver,
@@ -359,4 +363,57 @@ test("scope switching looks up recent Workspace within the target Organization o
     true,
   );
   assert.equal(readRecentWorkspace("alice"), "alpha");
+});
+
+// Direct agent chat is a personal workspace discussion, not a dispatch target.
+test("agent DM reuse and readiness use the exact participant pair and attention authority", () => {
+  const target = {
+    id: "dm",
+    kind: "dm",
+    dm_user_account_id: "alex",
+    dm_agent_id: "release",
+    can_send: false,
+  };
+  const summaries = [
+    { ...target, id: "channel", kind: "channel" },
+    { ...target, id: "someone-else", dm_user_account_id: "casey" },
+    { ...target, id: "other-agent", dm_agent_id: "review" },
+    { ...target, id: "human-chat", dm_agent_id: null },
+    target,
+  ];
+  assert.equal(existingAgentDm(summaries, "alex", "release"), target);
+  assert.equal(existingAgentDm(summaries, "alex", "unknown"), undefined);
+  const registration = {
+    credential_active: true,
+    owner_can_write: true,
+    delivery_purposes: ["attention"],
+    dispatch_eligible: false,
+  };
+  for (const presence of ["online", "busy", "offline", "unknown"]) {
+    assert.equal(
+      agentDmUnavailable({ ...registration, presence }, { readOnly: false }),
+      undefined,
+    );
+  }
+  assert.equal(
+    agentDmUnavailable(registration, { readOnly: true }),
+    "runtime.messageReadOnly",
+  );
+  assert.equal(
+    agentDmUnavailable(registration, { readOnly: false, unverified: true }),
+    "runtime.messageUnverified",
+  );
+  for (const [patch, expected] of [
+    [{ credential_active: false }, "runtime.noActiveCredential"],
+    [{ owner_can_write: false }, "runtime.messageOwnerReadOnly"],
+    [
+      { delivery_purposes: [], dispatch_eligible: true },
+      "runtime.messageNoAttention",
+    ],
+  ]) {
+    assert.equal(
+      agentDmUnavailable({ ...registration, ...patch }, { readOnly: false }),
+      expected,
+    );
+  }
 });

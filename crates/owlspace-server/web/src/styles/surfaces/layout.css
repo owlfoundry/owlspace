@@ -93,7 +93,7 @@
   padding-block: 8px;
   border-block-end: 1px solid var(--owl-border);
 }
-.people li:first-child {
+.people:not(.collection-list) li:first-child {
   border-block-start: 1px solid var(--owl-border);
 }
 .people strong {
@@ -427,19 +427,33 @@ dialog[data-dialog-kind="compact"] {
 }
 .list-page,
 .settings-page {
-  --page-gutter: clamp(16px, 3vw, 32px);
-
   display: flow-root;
-  max-inline-size: 1040px;
   min-inline-size: 0;
-  margin-inline: auto;
-  padding: clamp(16px, 2vw, 24px) var(--page-gutter) 40px;
-}
-.settings-page {
-  max-inline-size: 800px;
-  padding-block: 24px 48px;
+  padding: 20px var(--page-gutter, 24px) 40px;
 }
 .list-page > .board-tools {
   padding: 0 0 12px;
   margin-block-end: 12px;
+}
+
+/* Full-width directory rows share geometry; feature styles own the columns. */
+:is(.collab-list, .operation-list, .people).collection-list {
+  gap: 0;
+  border: 0;
+}
+.collection-row,
+.collection-list > li {
+  min-block-size: 52px;
+  padding-block: 10px;
+  padding-inline: 0;
+  gap: 12px;
+  border: 0;
+  border-radius: 0;
+}
+.collection-list > li + li {
+  border-block-start: 1px solid var(--owl-border);
+}
+.collection-row:is(:hover, :focus-within),
+.collection-list > li:is(:hover, :focus-within) {
+  background: var(--owl-surface-hover);
 }

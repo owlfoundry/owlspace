@@ -1,6 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { resolveSettings } from "../src/routes.ts";
+import {
+  agentsRedirect,
+  resolveSettings,
+  resolveWorkspace,
+  workspaceReturn,
+} from "../src/routes.ts";
 import {
   applyPromptCopyResult,
   deriveAgentOnboardingState,
@@ -383,14 +388,30 @@ test("local and cloud setup context round-trips through Machines and returns to 
       alias.redirect,
       `/organization/${orgId}/settings/machines?machine=${machine}&workspace=${spaceId}&setup=${setup}&return=agents`,
     );
-    const back = resolveSettings(
-      `${w}/agents`,
-      `?machine=${machine}&add=1`,
-      tenancy,
-      organizations,
+    const path = `/${orgId}/${spaceId}/agents`;
+    const work = resolveWorkspace(path, tenancy, organizations);
+    assert.equal(work.section, "agents");
+    assert.equal(work.workspace.workspace_id, spaceId);
+    assert.equal(
+      agentsRedirect(
+        {
+          pathname: path,
+          search: `?machine=${machine}&add=1`,
+          hash: "#source",
+        },
+        tenancy,
+        work,
+      ),
+      null,
     );
-    assert.equal(back.redirect, null);
-    assert.equal(back.target.workspace.workspace_id, spaceId);
-    assert.equal(back.target.page, "agents");
+    assert.equal(
+      workspaceReturn(
+        `${path}?machine=${machine}&add=1#source`,
+        tenancy,
+        work.org,
+        work.workspace,
+      ),
+      `${path}?machine=${machine}#source`,
+    );
   }
 });

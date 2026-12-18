@@ -1,3 +1,5 @@
+import { useContext } from "react";
+import { WorkBar, WorkBarSlots } from "../shell/WorkBar";
 import {
   useNavigationDraft,
   useNavigationLock,
@@ -64,6 +66,14 @@ export function WorkspaceHeading({
   detail?: string;
   children?: React.ReactNode;
 }) {
+  const bar = useContext(WorkBarSlots);
+  if (bar)
+    return (
+      <>
+        <WorkBar title={<bdi>{title}</bdi>}>{children}</WorkBar>
+        {detail && <p className="lead">{detail}</p>}
+      </>
+    );
   return (
     <header className="page-heading">
       <div>
@@ -219,13 +229,9 @@ export function WorkspaceSettings({
       <WorkspaceHeading
         title={t(page === "general" ? "settings.general" : "settings.limits")}
       />
-      {readOnly && (
+      {!isReadOnly(org, workspace) && !workspaceAdmin && (
         <p className="callout">
-          {org.suspended
-            ? t("workspace.thisOrganizationIsSuspendedSettingsAreRead")
-            : !workspaceAdmin
-              ? t("workspace.yourCurrentRoleHasReadOnlyAccess")
-              : t("workspace.thisWorkspaceIsArchivedReopenItTo")}
+          {t("workspace.yourCurrentRoleHasReadOnlyAccess")}
         </p>
       )}
       {page === "general" && (

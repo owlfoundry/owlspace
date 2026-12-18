@@ -95,14 +95,8 @@ export function Members({
           ]}
         />
       )}
-      {(readOnly || workspace.effective_role === "viewer") && (
-        <p className="callout">
-          {org.suspended
-            ? t("members.organizationSuspended")
-            : workspace.lifecycle !== "active"
-              ? t("members.thisWorkspaceIsArchivedItsMembershipsAre")
-              : t("members.yourWorkspaceAccessIsReadOnly")}
-        </p>
+      {!readOnly && workspace.effective_role === "viewer" && (
+        <p className="callout">{t("members.yourWorkspaceAccessIsReadOnly")}</p>
       )}
       {(!workspaceAdmin || tab === "members") && (
         <WorkspaceMembers
@@ -337,7 +331,7 @@ function WorkspaceMembers({
         }}
       />
       {displayed.length > 0 ? (
-        <ul className="people">
+        <ul className="people collection-list">
           {displayed.map((person) => (
             <li key={person.account_id} className="row spread member-row">
               <div className="row">
@@ -588,7 +582,7 @@ function OrgMembers({
       )}
       {members.isPending && <Skeleton />}
       <ErrorState error={members.error} again={() => void members.refetch()} />
-      <ul className="people">
+      <ul className="people collection-list">
         {readable(members)?.map((person) => (
           <li key={person.account_id} className="row spread member-row">
             <Person
@@ -865,7 +859,7 @@ function Invites({
         />
       )}
       {visibleInvites && visibleInvites.length > 0 && (
-        <ul className="people">
+        <ul className="people collection-list">
           {visibleInvites.map((invite) => (
             <li className="row spread member-row" key={invite.invite_id}>
               <div className="row">

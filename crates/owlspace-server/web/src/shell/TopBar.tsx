@@ -1,5 +1,5 @@
 import { useLocale, type Key } from "../i18n/provider";
-import type { Ref } from "react";
+import type { Ref, ReactNode } from "react";
 import { Button, Icon } from "../components/ui";
 import type { Section } from "../routes";
 
@@ -10,6 +10,7 @@ export const sectionLabels = {
   channels: "nav.channels",
   dms: "nav.dms",
   files: "nav.files",
+  agents: "settings.agents",
   "for-agents": "nav.forAgents",
   settings: "settings",
 } satisfies Record<Section, Key>;
@@ -38,61 +39,94 @@ export function TopBar({
   actionsSlot?: Ref<HTMLDivElement>;
 }) {
   const { t } = useLocale();
-  const destination = title ?? t(sectionLabels[section]);
   return (
-    <header className="topbar ui-topbar">
+    <TopBarFrame
+      title={title ?? t(sectionLabels[section])}
+      context={
+        organization ? (
+          <>
+            <bdi>{workspace}</bdi> · <bdi>{organization}</bdi>
+          </>
+        ) : (
+          <bdi>{workspace}</bdi>
+        )
+      }
+      onMenu={onMenu}
+      titleSlot={titleSlot}
+      actionsSlot={actionsSlot}
+      trailing={
+        <>
+          <Button
+            className="topbar-search"
+            variant="quiet"
+            size="sm"
+            aria-label={t("nav.searchPages")}
+            aria-haspopup="dialog"
+            title={t("nav.openPalette")}
+            icon={<Icon name="search" />}
+            onClick={onSearch}
+          />
+          <Button
+            className="sidebar-toggle sidebar-toggle--expand"
+            ref={expandToggle}
+            variant="quiet"
+            size="sm"
+            aria-label={t("appShell.expandSidebar")}
+            aria-controls="work-sidebar"
+            aria-expanded={false}
+            title={t("appShell.expandSidebar")}
+            icon={<Icon name="sidebar" />}
+            onClick={onExpand}
+          />
+        </>
+      }
+    />
+  );
+}
+
+export function TopBarFrame({
+  title,
+  context,
+  onMenu,
+  drawer,
+  titleSlot,
+  actionsSlot,
+  trailing,
+  inert,
+}: {
+  title: string;
+  context?: ReactNode;
+  onMenu: () => void;
+  drawer?: boolean;
+  titleSlot?: Ref<HTMLSpanElement> | undefined;
+  actionsSlot?: Ref<HTMLDivElement> | undefined;
+  trailing?: ReactNode;
+  inert?: boolean;
+}) {
+  const { t } = useLocale();
+  return (
+    <header className="topbar ui-topbar" inert={inert}>
       <Button
         className="mobile-menu"
         variant="quiet"
         size="sm"
         aria-label={t("nav.open")}
         aria-haspopup="dialog"
+        aria-expanded={drawer}
         icon={<Icon name="menu" />}
         onClick={onMenu}
       />
-      <Button
-        className="sidebar-toggle sidebar-toggle--expand"
-        ref={expandToggle}
-        variant="quiet"
-        size="sm"
-        aria-label={t("appShell.expandSidebar")}
-        aria-controls="work-sidebar"
-        aria-expanded={false}
-        title={t("appShell.expandSidebar")}
-        icon={<Icon name="sidebar" />}
-        onClick={onExpand}
-      />
-      <Button
-        className="topbar-search"
-        variant="quiet"
-        size="sm"
-        aria-label={t("nav.searchPages")}
-        aria-haspopup="dialog"
-        title={t("nav.openPalette")}
-        icon={<Icon name="search" />}
-        onClick={onSearch}
-      />
       <div className="topbar-context">
-        <span
-          className="topbar-workspace"
-          title={organization ? `${workspace} · ${organization}` : workspace}
-        >
-          <bdi>{workspace}</bdi>
-          {organization && (
-            <>
-              {" "}
-              · <bdi>{organization}</bdi>
-            </>
+        {context && <div className="topbar-workspace">{context}</div>}
+        <h1 className="topbar-heading">
+          {titleSlot && (
+            <span className="topbar-title-override" ref={titleSlot} />
           )}
-        </span>
-        {titleSlot && (
-          <span className="topbar-title-override" ref={titleSlot} />
-        )}
-        <strong className="topbar-title-default" title={destination}>
-          {destination}
-        </strong>
+          <span className="topbar-title-default">{title}</span>
+        </h1>
       </div>
       {actionsSlot && <div className="topbar-page-actions" ref={actionsSlot} />}
+      {trailing}
     </header>
   );
 }

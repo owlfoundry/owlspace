@@ -1,26 +1,12 @@
-import {
-  NavigationDraftContext,
-  NavigationLockContext,
-} from "../components/ui/navigation-lock";
-import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type ReactNode,
-} from "react";
-import {
-  Link,
-  useBlocker,
-  useLocation,
-  useNavigate,
-  type BlockerFunction,
-} from "react-router";
+import { TopBarFrame } from "./TopBar";
+import { WorkBarSlots } from "./WorkBar";
+import { NavigationGuard, useShellGuard } from "./NavigationGuard";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation, useNavigate } from "react-router";
 import { useWorkspaceSocket } from "../api/ws";
 import type { Schema } from "../api/session";
 import { SettingsPage } from "../components/layout/PageLayout";
 import {
-  Button,
   Combobox,
   Dialog,
   ErrorState,
@@ -28,12 +14,10 @@ import {
   WorkspaceMark,
 } from "../components/ui";
 import { CommandPalette } from "../components/ui/CommandPalette";
-import { ConfirmAction } from "../components/ui/Operations";
 import { useAction } from "../components/ui/action";
 import { useLocale } from "../i18n/provider";
 import { signOut } from "../pages/Auth";
 import {
-  blockAgentContextNavigation,
   firstSettings,
   inboxWorkspace,
   organizationSettingsPath,
@@ -88,49 +72,15 @@ export function SettingsShell({
   const where = useLocation();
   const navigate = useNavigate();
   const [drawer, setDrawer] = useState(false);
+  const [barTitle, setBarTitle] = useState<HTMLSpanElement | null>(null);
+  const [barActions, setBarActions] = useState<HTMLDivElement | null>(null);
   const desktopBack = useRef<HTMLAnchorElement>(null);
   useCloseDrawerOnDesktop(drawer, setDrawer, desktopBack);
   const [palette, setPalette] = useState(false);
-  const [leave, setLeave] = useState<(() => void) | null>(null);
-  const [modalLocks, setModalLocks] = useState(0);
-  const acquireModalLock = useCallback(() => {
-    setModalLocks((count) => count + 1);
-    return () => setModalLocks((count) => count - 1);
-  }, []);
-  const [drafts, setDrafts] = useState<{ queryKey: string | undefined }[]>([]);
-  const acquireDraft = useCallback((queryKey?: string) => {
-    const draft = { queryKey };
-    setDrafts((current) => [...current, draft]);
-    return () =>
-      setDrafts((current) => current.filter((entry) => entry !== draft));
-  }, []);
-  const dirty = pageDirty || drafts.length > 0;
   const logout = useAction();
-  const locked = draftLocked || modalLocks > 0 || logout.pending;
-  const approvedUnload = useRef(false);
+  const guard = useShellGuard(draftLocked || logout.pending, pageDirty);
+  const { locked, openExternal } = guard;
   const close = () => setDrawer(false);
-  const shouldBlock = useCallback<BlockerFunction>(
-    (attempt) =>
-      blockAgentContextNavigation(
-        attempt,
-        locked,
-        pageDirty,
-        drafts.map(({ queryKey }) => queryKey),
-      ),
-    [locked, pageDirty, drafts],
-  );
-  const blocker = useBlocker(shouldBlock);
-  useEffect(() => {
-    if (locked && blocker.state === "blocked") blocker.reset();
-  }, [blocker, locked]);
-  useEffect(() => {
-    if (!locked && !dirty) return;
-    const prevent = (event: BeforeUnloadEvent) => {
-      if (!approvedUnload.current) event.preventDefault();
-    };
-    window.addEventListener("beforeunload", prevent);
-    return () => window.removeEventListener("beforeunload", prevent);
-  }, [locked, dirty]);
   useEffect(() => {
     const keyboard = (event: KeyboardEvent) => {
       if (
@@ -177,23 +127,7 @@ export function SettingsShell({
       : tenancy === "multi_organization" && org
         ? t("settings.backNamed", { workspace: org.name })
         : t("settings.backWorkspaces");
-  const leaveSettings = (action: () => void) => {
-    if (locked) return;
-    if (dirty) setLeave(() => action);
-    else action();
-  };
-  const requestSignOut = () => leaveSettings(() => void logout.run(signOut));
-  function openExternal(path: string) {
-    leaveSettings(() => {
-      approvedUnload.current = true;
-      try {
-        location.assign(path);
-      } catch (error) {
-        approvedUnload.current = false;
-        throw error;
-      }
-    });
-  }
+  const requestSignOut = () => guard.run(() => void logout.run(signOut));
   function open(path: string, nextState = state) {
     if (locked) return;
     close();
@@ -338,144 +272,132 @@ export function SettingsShell({
     </>
   );
   return (
-    <div className="shell shell--settings">
-      <SkipLink />
-      <aside className="sidebar ui-sidebar" inert={locked}>
-        <div className="settings-rail-actions">
-          <Link
-            className="nav-link settings-back"
-            to={back}
-            ref={desktopBack}
-            aria-label={backLabel}
-            title={backLabel}
-          >
-            <Icon name="back" />
-            <span>{t("settings.backShort")}</span>
-          </Link>
-          <SidebarSearch onClick={() => setPalette(true)} />
-        </div>
-        {switchers}
-        {menu}
-      </aside>
-      <div className="shell-main">
-        <header className="settings-mobile-header ui-topbar" inert={locked}>
-          <Link
-            className="nav-link settings-back"
-            to={back}
-            aria-label={backLabel}
-            title={backLabel}
-          >
-            <Icon name="back" />
-          </Link>
-          <Button
-            variant="quiet"
-            className="settings-drawer-trigger"
-            aria-haspopup="dialog"
-            aria-expanded={drawer}
-            title={[scopeLabel, mobileName, mobileContext]
-              .filter(Boolean)
-              .join(" · ")}
-            onClick={() => setDrawer(true)}
-          >
-            <span className="settings-mobile-label">
-              {mobileName ? (
-                <>
-                  <small>{scopeLabel}</small>
-                  <strong>
-                    <bdi>{mobileName}</bdi>
-                    {mobileContext && (
-                      <>
-                        {" "}
-                        · <bdi>{mobileContext}</bdi>
-                      </>
-                    )}
-                  </strong>
-                </>
-              ) : (
-                <strong>{scopeLabel}</strong>
-              )}
-            </span>
-            <Icon name="chevron" />
-          </Button>
-          <Button
-            variant="quiet"
-            size="sm"
-            className="settings-mobile-search"
-            aria-label={t("nav.searchPages")}
-            aria-haspopup="dialog"
-            title={t("nav.openPalette")}
-            icon={<Icon name="search" />}
-            onClick={() => setPalette(true)}
+    <NavigationGuard guard={guard}>
+      <div className="shell shell--settings">
+        <SkipLink />
+        <aside className="sidebar ui-sidebar" inert={locked}>
+          <div className="settings-rail-actions">
+            <Link
+              className="nav-link settings-back"
+              to={back}
+              ref={desktopBack}
+              aria-label={backLabel}
+              title={backLabel}
+            >
+              <Icon name="back" />
+              <span>{t("settings.backShort")}</span>
+            </Link>
+            <SidebarSearch onClick={() => setPalette(true)} />
+          </div>
+          {switchers}
+          {menu}
+        </aside>
+        <div className="shell-main">
+          <TopBarFrame
+            title={t(
+              visibleSettings(target.scope, { org, workspace }).find(
+                ([page]) => page === target.page,
+              )?.[1] ?? scopeLabels[target.scope],
+            )}
+            context={
+              <>
+                {scopeLabel}
+                {mobileName && (
+                  <>
+                    {" "}
+                    · <bdi>{mobileName}</bdi>
+                  </>
+                )}
+                {mobileContext && (
+                  <>
+                    {" "}
+                    · <bdi>{mobileContext}</bdi>
+                  </>
+                )}
+              </>
+            }
+            onMenu={() => setDrawer(true)}
+            drawer={drawer}
+            titleSlot={setBarTitle}
+            actionsSlot={setBarActions}
+            inert={locked}
           />
-        </header>
-        <div className="settings-scroll">
-          <main className="content" id="workspace-content" tabIndex={-1}>
-            <div className="shell-notices">
-              <ConnectionStatus reconnecting={reconnecting} />
-              <Notices
-                notices={capabilities.notices ?? []}
-                openExternal={openExternal}
-              />
-            </div>
+          <div className="shell-notices">
+            <ConnectionStatus reconnecting={reconnecting} />
+            <Notices
+              notices={capabilities.notices ?? []}
+              openExternal={openExternal}
+            />
+            {target.scope === "workspace" &&
+              (target.workspace.lifecycle === "archived" || org?.suspended) && (
+                <aside className="notice">
+                  {t(
+                    org?.suspended
+                      ? "appShell.organizationSuspendedWorkspaceDataIsReadOnly"
+                      : "appShell.workspaceArchivedDataIsReadOnly",
+                  )}
+                </aside>
+              )}
+          </div>
+          <main
+            className="content settings-scroll"
+            id="workspace-content"
+            tabIndex={-1}
+          >
             <SettingsPage>
-              <NavigationLockContext value={acquireModalLock}>
-                <NavigationDraftContext value={acquireDraft}>
-                  {children({
-                    run: requestSignOut,
-                    pending: logout.pending,
-                    error: logout.error,
-                  })}
-                </NavigationDraftContext>
-              </NavigationLockContext>
+              <WorkBarSlots value={{ title: barTitle, actions: barActions }}>
+                {children({
+                  run: requestSignOut,
+                  pending: logout.pending,
+                  error: logout.error,
+                })}
+              </WorkBarSlots>
             </SettingsPage>
           </main>
         </div>
-      </div>
-      <Dialog
-        open={drawer && !locked && blocker.state !== "blocked" && !leave}
-        close={close}
-        title={t(scopeLabels[target.scope])}
-        kind="navigation"
-      >
-        <div className="mobile-sidebar">
-          {switchers}
-          {menu}
-        </div>
-      </Dialog>
-      <CommandPalette
-        open={palette && !locked && blocker.state !== "blocked" && !leave}
-        close={() => setPalette(false)}
-        commands={[
-          ...settingsCommands(t, tenancy, org, workspace, open),
-          ...capabilities.surfaces.flatMap(({ label, href, scope }) => {
-            const path = sameOriginPath(href);
-            return path
-              ? [{ label, scope, run: () => openExternal(path) }]
-              : [];
-          }),
-        ]}
-      />
-      {!locked && blocker.state === "blocked" && (
-        <Dialog open title={t("context.discard")} close={blocker.reset}>
-          <p>{t("context.leaveDetail")}</p>
-          <div className="row operation-actions">
-            <Button onClick={blocker.reset}>{t("common.cancel")}</Button>
-            <Button variant="danger" onClick={blocker.proceed}>
-              {t("context.discard")}
-            </Button>
+        <Dialog
+          open={drawer && !locked && !guard.confirming}
+          close={close}
+          title={t(scopeLabels[target.scope])}
+          kind="navigation"
+        >
+          <div className="mobile-sidebar">
+            <div className="settings-rail-actions">
+              <Link
+                className="nav-link settings-back"
+                to={back}
+                aria-label={backLabel}
+                onClick={close}
+              >
+                <Icon name="back" />
+                {t("settings.backShort")}
+              </Link>
+              <SidebarSearch
+                onClick={() => {
+                  close();
+                  setPalette(true);
+                }}
+              />
+            </div>
+            {switchers}
+            {menu}
           </div>
         </Dialog>
-      )}
-      {!locked && blocker.state !== "blocked" && leave && (
-        <ConfirmAction
-          title={t("context.discard")}
-          detail={t("context.leaveDetail")}
-          label={t("context.discard")}
-          close={() => setLeave(null)}
-          perform={async () => leave()}
+        <CommandPalette
+          open={palette && !locked && !guard.confirming}
+          close={() => setPalette(false)}
+          commands={[
+            ...settingsCommands(t, tenancy, org, workspace, open),
+            ...capabilities.surfaces.flatMap(({ label, href, scope }) => {
+              const path = sameOriginPath(href);
+              return path
+                ? [{ label, scope, run: () => openExternal(path) }]
+                : [];
+            }),
+          ]}
         />
-      )}
-    </div>
+      </div>
+    </NavigationGuard>
   );
 }
 

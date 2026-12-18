@@ -249,7 +249,7 @@ function MachineDetails({
               </p>
             </SettingsCard>
           )}
-          <SettingsCard title={t("org.workspaces")}>
+          <SettingsCard kind="collection" title={t("org.workspaces")}>
             {cloud && (
               <div className="machine-scope-setting stack">
                 <SegmentedControl
@@ -567,7 +567,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
       );
   };
   const list = (rows: Machine[]) => (
-    <ul className="operation-list machine-list">
+    <ul className="operation-list machine-list collection-list">
       {rows.map((row) => {
         const search = new URLSearchParams(context);
         search.set("machine", row.id);
@@ -620,7 +620,13 @@ export function MachinesPage(props: OrganizationFleetProps) {
           </Link>
         )}
       </div>
-      <WorkspaceHeading title={item?.name ?? t("settings.machines")} />
+      <WorkspaceHeading title={item?.name ?? t("settings.machines")}>
+        {!selected && canEnroll && (
+          <Button variant="primary" onClick={() => setOpening("local")}>
+            {t("runtime.enrollMachineTitle")}
+          </Button>
+        )}
+      </WorkspaceHeading>
       <ErrorState
         error={
           registrations.error ??
@@ -657,16 +663,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
         )
       ) : (
         <>
-          <SettingsCard
-            title={t("runtime.localMachines")}
-            actions={
-              canEnroll && (
-                <Button variant="primary" onClick={() => setOpening("local")}>
-                  {t("runtime.enrollMachineTitle")}
-                </Button>
-              )
-            }
-          >
+          <SettingsCard kind="collection" title={t("runtime.localMachines")}>
             {registrations.isPending ? (
               <Skeleton />
             ) : locals.length ? (
@@ -682,6 +679,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
           </SettingsCard>
           {cloud && (
             <SettingsCard
+              kind="collection"
               title={t("runtime.cloudConnections")}
               actions={
                 canConnect && (

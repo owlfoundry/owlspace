@@ -156,13 +156,7 @@ export function ConfirmAction({
   const { t } = useLocale();
   const action = useAction();
   return (
-    <Dialog
-      open
-      title={title}
-      close={() => {
-        if (!action.pending) close();
-      }}
-    >
+    <Dialog open title={title} close={close} dismissible={!action.pending}>
       <p>{detail}</p>
       <ErrorState error={action.error} />
       <div className="row operation-actions">

@@ -1,8 +1,15 @@
+import { WorkspaceProjection } from "./WorkspaceProjection";
+import { WorkNavigationGuard, useShellGuard } from "./NavigationGuard";
 import { WorkBarSlots } from "./WorkBar";
 import { workspaceCapabilities } from "../api/capabilities";
 import { useLocale, type Translate } from "../i18n/provider";
 import { useSettingsEntry } from "./SettingsNav";
-import { scopeLabels, settingScopes, visibleSettings } from "./settings";
+import {
+  runtimeReader,
+  scopeLabels,
+  settingScopes,
+  visibleSettings,
+} from "./settings";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
@@ -185,6 +192,7 @@ export function AppShell({
     "channels",
     "dms",
     "files",
+    "agents",
     "inbox",
   ].includes(section);
   const [barTitle, setBarTitle] = useState<HTMLSpanElement | null>(null);
@@ -218,7 +226,8 @@ export function AppShell({
     !!capabilities.web_push_vapid_public_key,
   );
   const boards = readable(useQuery(boardsOptions(scope))) ?? [];
-  const discussions = readable(useQuery(channelsOptions(scope))) ?? [];
+  const channels = useQuery(channelsOptions(scope));
+  const discussions = readable(channels) ?? [];
   const people = usePeople(scope);
   const readOnly = isReadOnly(org, workspace);
   const workspaceWrite = authority.workspaceWrite;
@@ -232,18 +241,21 @@ export function AppShell({
       policy?.private === "members_and_admins");
   const quickCards = useQuery({ ...cardsOptions(scope), enabled: palette });
   const logout = useAction();
+  const guard = useShellGuard(logout.pending);
   const allowCreate = authority.organizationWrite;
   const surfaceLinks = capabilities.surfaces.flatMap((surface) => {
     const href = sameOriginPath(surface.href);
     return href ? [{ ...surface, href }] : [];
   });
   const open = (path: string, state?: unknown) => {
+    if (guard.locked) return;
     setDrawer(false);
     void navigate(path, { state });
   };
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
+        !guard.locked &&
         commandPaletteShortcut(
           event,
           Array.from(
@@ -259,9 +271,11 @@ export function AppShell({
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, []);
+  }, [guard.locked]);
   const availableNavigation = navigation.filter(({ section }) =>
-    ["boards", "inbox", "channels", "dms", "files"].includes(section),
+    section === "agents"
+      ? runtimeReader({ org, workspace })
+      : ["boards", "inbox", "channels", "dms", "files"].includes(section),
   );
   const commands: Command[] = [
     ...availableNavigation.map(({ section }) => ({
@@ -294,7 +308,7 @@ export function AppShell({
     ...surfaceLinks.map(({ label, href, scope }) => ({
       label,
       scope,
-      run: () => location.assign(href),
+      run: () => guard.openExternal(href),
     })),
   ];
   const title =
@@ -326,7 +340,7 @@ export function AppShell({
   };
   const accountMenu = {
     session,
-    onSignOut: () => void logout.run(signOut),
+    onSignOut: () => guard.run(() => void logout.run(signOut)),
     signingOut: logout.pending,
     signOutNotice: <ErrorState error={logout.error} />,
   };
@@ -384,27 +398,32 @@ export function AppShell({
       }
     />
   );
+  const notices = (
+    <div className="shell-notices">
+      <ConnectionStatus reconnecting={reconnecting} />
+      <Notices
+        key={capabilities.notices?.map(({ notice_id }) => notice_id).join(":")}
+        notices={capabilities.notices ?? []}
+        openExternal={guard.openExternal}
+      />
+      {isReadOnly(org, workspace) && (
+        <aside className="notice">
+          {org.suspended
+            ? t("appShell.organizationSuspendedWorkspaceDataIsReadOnly")
+            : t("appShell.workspaceArchivedDataIsReadOnly")}
+        </aside>
+      )}
+    </div>
+  );
   const content = (
     <main className="content" id="workspace-content" tabIndex={-1}>
-      <div className="shell-notices">
-        <ConnectionStatus reconnecting={reconnecting} />
-        <Notices
-          key={capabilities.notices
-            ?.map(({ notice_id }) => notice_id)
-            .join(":")}
-          notices={capabilities.notices ?? []}
-        />
-        {isReadOnly(org, workspace) && (
-          <aside className="notice">
-            {org.suspended
-              ? t("appShell.organizationSuspendedWorkspaceDataIsReadOnly")
-              : t("appShell.workspaceArchivedDataIsReadOnly")}
-          </aside>
-        )}
-      </div>
       <div className="shell-page">
         <WorkBarSlots.Provider value={{ title: barTitle, actions: barActions }}>
-          {children}
+          <WorkspaceProjection value={{ people, channels }}>
+            <WorkNavigationGuard section={section} guard={guard}>
+              {children}
+            </WorkNavigationGuard>
+          </WorkspaceProjection>
         </WorkBarSlots.Provider>
       </div>
     </main>
@@ -414,7 +433,11 @@ export function AppShell({
       className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : ""}`}
     >
       <SkipLink />
-      <aside id="work-sidebar" className="sidebar ui-sidebar">
+      <aside
+        id="work-sidebar"
+        className="sidebar ui-sidebar"
+        inert={guard.locked}
+      >
         {menu()}
       </aside>
       <div className="shell-main">
@@ -431,10 +454,11 @@ export function AppShell({
             ? { titleSlot: setBarTitle, actionsSlot: setBarActions }
             : {})}
         />
+        {notices}
         {content}
       </div>
       <Dialog
-        open={drawer}
+        open={drawer && !guard.locked && !guard.confirming}
         close={() => setDrawer(false)}
         title={t("nav.title")}
         kind="navigation"
@@ -442,7 +466,7 @@ export function AppShell({
         <div className="mobile-sidebar">{menu(true)}</div>
       </Dialog>
       <CommandPalette
-        open={palette}
+        open={palette && !guard.locked && !guard.confirming}
         close={() => setPalette(false)}
         commands={commands}
       />
