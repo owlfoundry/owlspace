@@ -70,7 +70,7 @@ sha2 = "0.11.3"
 tokio = { version = "1.53.1", features = ["process", "test-util"] }
 owlspace-client = { version = "=0.0.0-dev", path = "../owlspace-client" }
 tempfile = "3"
-testcontainers = "0.28.0"
+testcontainers = "0.29.2"
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect"] }
 
 [target.'cfg(unix)'.dev-dependencies]
