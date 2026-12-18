@@ -310,6 +310,7 @@ export const ko: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "원격 MCP",
     compare: "도구 비교",
     privacy: "개인정보 처리방침",
     terms: "서비스 이용약관",

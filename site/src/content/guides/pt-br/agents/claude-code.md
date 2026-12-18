@@ -8,7 +8,7 @@ publishedDate: "2026-12-18"
 
 Os [subagentes do Claude Code](https://code.claude.com/docs/en/sub-agents) ajudam a dividir uma conversa em tarefas especializadas. O recurso [Agent Teams](https://code.claude.com/docs/en/agent-teams) coordena sessões separadas do Claude Code. Quando a equipe precisa distribuir a execução entre máquinas macOS, Linux e Windows, misturar runtimes e pedir que alguém aprove uma etapa, é útil acompanhar tudo em um quadro próprio.
 
-No OwlSpace, o Claude Code pode preparar uma mudança no Mac, o Gemini CLI pode pesquisar um caso limite no Linux, e o Codex pode testar o cliente no Windows. O OpenCode também pode receber cartões nesse quadro. Cada agente roda no ambiente em que já trabalha; o workspace guarda o histórico de decisões e libera a próxima tarefa.
+No OwlSpace, o Claude Code pode preparar uma mudança no Mac, o [Gemini CLI](/pt-br/agents/gemini-cli/) pode pesquisar um caso limite no Linux, e o Codex pode testar o cliente no Windows. O [OpenCode](/pt-br/agents/opencode/) também pode receber cartões nesse quadro. Cada agente roda no ambiente em que já trabalha; o workspace guarda o histórico de decisões e libera a próxima tarefa.
 
 ## Cadastre as máquinas e conecte os agentes
 

@@ -33,24 +33,35 @@ const {
 const labels = {
   en: {
     breadcrumb: "Breadcrumb",
-    guides: "Agent guides",
+    agents: "Agent guides",
+    architecture: "Workspace guides",
+    ade: "Agentic development environment",
     onThisPage: "On this page",
   },
   ja: {
     breadcrumb: "パンくずリスト",
-    guides: "エージェント導入ガイド",
+    agents: "エージェント導入ガイド",
+    architecture: "ワークスペースガイド",
+    ade: "エージェント型開発環境",
     onThisPage: "目次",
   },
   "pt-br": {
     breadcrumb: "Caminho da página",
-    guides: "Guias de agentes",
+    agents: "Guias de agentes",
+    architecture: "Guias do workspace",
+    ade: "Ambiente de desenvolvimento agêntico",
     onThisPage: "Nesta página",
   },
 }[locale];
 const copy = getCopy(locale);
 const { prefix: home, htmlLang } = localeMeta(locale);
 const canonicalPath = guidePath(locale, slug);
-const isComparison = slug.startsWith("compare");
+const isComparison = slug === "compare" || slug.startsWith("compare/");
+const eyebrow = isComparison
+  ? copy.footer.compare
+  : slug.startsWith("agents/")
+    ? labels.agents
+    : labels.architecture;
 const currentCrumb = {
   compare: copy.footer.compare,
   "compare/vibe-kanban": "Vibe Kanban",
@@ -58,6 +69,10 @@ const currentCrumb = {
   "compare/paperclip-and-multica": "Paperclip / Multica",
   "agents/claude-code": "Claude Code",
   "agents/codex": "Codex CLI",
+  "agents/opencode": "OpenCode",
+  "agents/gemini-cli": "Gemini CLI",
+  "agentic-development-environment": labels.ade,
+  "remote-mcp": copy.footer.remoteMcp,
 }[slug];
 const breadcrumbs = [
   { path: home, label: "OwlSpace" },
@@ -123,9 +138,7 @@ const sections = headings.filter(({ depth }) => depth === 2);
           </ol>
         </nav>
         <div class="guide-meta">
-          <p class="eyebrow">
-            {isComparison ? copy.footer.compare : labels.guides}
-          </p>
+          <p class="eyebrow">{eyebrow}</p>
           <time datetime={updatedDate}>{dateLabel}</time>
         </div>
         <h1 id="guide-title" class="display-title">

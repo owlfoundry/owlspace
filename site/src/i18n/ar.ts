@@ -323,6 +323,7 @@ export const ar: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "MCP عن بُعد",
     compare: "مقارنة الأدوات",
     privacy: "سياسة الخصوصية",
     terms: "شروط الخدمة",

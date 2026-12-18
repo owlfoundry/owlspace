@@ -341,6 +341,7 @@ export const fr: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "MCP distant",
     compare: "Comparer les outils",
     privacy: "Politique de confidentialité",
     terms: "Conditions d’utilisation",

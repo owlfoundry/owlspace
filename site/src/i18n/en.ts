@@ -322,6 +322,7 @@ export const en: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "Remote MCP",
     compare: "Compare",
     privacy: "Privacy Policy",
     terms: "Terms of Service",

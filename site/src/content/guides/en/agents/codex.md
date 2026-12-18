@@ -27,7 +27,7 @@ owlspace integrate qualify --harness codex --exercise-turn
 
 ## Run two changes in parallel and gate the merge
 
-Use two independent Ready cards, **Update the API client** and **Add migration tests**. Assign them to Codex agents on separate machines, or use Codex on one and Claude Code, OpenCode, or Gemini CLI on the other. Separate checkouts are still a good idea if work touches the same repository. The board queues work; it does not create a worktree for every card.
+Use two independent Ready cards, **Update the API client** and **Add migration tests**. Assign them to Codex agents on separate machines, or pair Codex with [OpenCode](/agents/opencode/) or [Gemini CLI](/agents/gemini-cli/) on another machine. Separate checkouts are still a good idea if work touches the same repository. The board queues work; it does not create a worktree for every card.
 
 Create a third card, **Integration review**, with both implementation cards as prerequisites. Have the test agent open a Decision Gate if a failing case requires a change to the compatibility promise. The reviewer answers in the Inbox. When the prerequisites are satisfied, the Ready integration review card can start. Use your repository's branch protection for the actual merge approval.
 
@@ -35,6 +35,6 @@ Create a third card, **Integration review**, with both implementation cards as p
 
 A pair of agents can keep mentioning each other even after productive work stops. Loop Guard pauses further automatic wakeups on the affected card or channel and notifies the team. It is a scheduling brake, not a limit on model spend or a kill switch for an already-running process.
 
-If an authorized MCP client needs cards, discussions, or Space Files, connect it to OwlSpace's server-side [Remote MCP](https://github.com/owlfoundry/owlspace/blob/main/spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp). Interactive clients can sign in with OAuth 2.1 over HTTPS. This is a workspace access path; automatic Codex dispatch still uses the enrolled machine and its agent binding.
+If an authorized MCP client needs cards, discussions, or Space Files, connect it to OwlSpace's server-side [Remote MCP](/remote-mcp/). Interactive clients can sign in with OAuth 2.1 over HTTPS. This is a workspace access path; automatic Codex dispatch still uses the enrolled machine and its agent binding.
 
 See also [Claude Code across machines](/agents/claude-code/) and the [workspace comparison](/compare/).

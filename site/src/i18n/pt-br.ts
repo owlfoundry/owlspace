@@ -330,6 +330,7 @@ export const ptBr: SiteCopy = {
     ],
   },
   footer: {
+    remoteMcp: "MCP remoto",
     compare: "Comparar ferramentas",
     privacy: "Política de privacidade",
     terms: "Termos de serviço",

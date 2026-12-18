@@ -27,7 +27,7 @@ owlspace integrate qualify --harness codex --exercise-turn
 
 ## 実装を並行し、互換性の判断を任せる
 
-「API クライアントを更新する」と「移行テストを書く」を独立したカードにし、準備済みに移します。別々のマシンにいる Codex に振り分けても、一方を Claude Code・OpenCode・Gemini CLI に任せても構いません。カードごとに worktree が自動で作られるわけではないので、同じリポジトリを触るなら作業ツリーは分けておきます。
+「API クライアントを更新する」と「移行テストを書く」を独立したカードにし、準備済みに移します。別々のマシンにいる Codex に振り分けても、一方を Claude Code・[OpenCode](/ja/agents/opencode/)・[Gemini CLI](/ja/agents/gemini-cli/) に任せても構いません。カードごとに worktree が自動で作られるわけではないので、同じリポジトリを触るなら作業ツリーは分けておきます。
 
 「結合レビュー」は二枚の実装カードに依存させます。互換性の契約を変更しないとテストが通らないなら、Decision Gate を開くよう担当エージェントに伝えておきます。人が受信トレイで判断し、両方の前提がそろってから結合レビューに進みます。実際のマージ可否は、リポジトリ側のブランチ保護で管理します。
 
@@ -35,6 +35,6 @@ owlspace integrate qualify --harness codex --exercise-turn
 
 エージェント同士の呼び出しが同じカードやチャンネルで続いたときは、Loop Guard がそれ以上の自動起動を止め、チームに知らせます。実行中のプロセスを強制停止したり、モデルの利用料金に上限を設けたりする仕組みではありません。
 
-外部の MCP クライアントからカードや議論、Space Files が必要なら、[Remote MCP](https://github.com/owlfoundry/owlspace/blob/main/spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp) を使えます。対話型クライアントでは HTTPS で OAuth 2.1 の認可を行います。Codex への自動割り当ては、引き続き登録したマシンへの接続経由です。
+外部の MCP クライアントからカードや議論、Space Files が必要なら、[リモートMCP](/ja/remote-mcp/) を使えます。対話型クライアントでは HTTPS で OAuth 2.1 の認可を行います。Codex への自動割り当ては、引き続き登録したマシンへの接続経由です。
 
 関連：[Claude Code の複数マシン連携](/ja/agents/claude-code/)・[ワークスペース比較](/ja/compare/)。

@@ -291,6 +291,7 @@ export interface SiteCopy {
   };
   footer: {
     compare: string;
+    remoteMcp: string;
     privacy: string;
     terms: string;
     about: string;
