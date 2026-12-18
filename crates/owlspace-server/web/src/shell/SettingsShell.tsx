@@ -1,3 +1,5 @@
+import { useWindowControlsOverlay } from "../platform/window-mode";
+import { DesktopNavigation, WindowTitlebar } from "./WindowChrome";
 import { TopBarFrame } from "./TopBar";
 import { WorkBarSlots } from "./WorkBar";
 import { NavigationGuard, useShellGuard } from "./NavigationGuard";
@@ -7,6 +9,7 @@ import { useWorkspaceSocket } from "../api/ws";
 import type { Schema } from "../api/session";
 import { SettingsPage } from "../components/layout/PageLayout";
 import {
+  Button,
   Combobox,
   Dialog,
   ErrorState,
@@ -72,10 +75,19 @@ export function SettingsShell({
   const where = useLocation();
   const navigate = useNavigate();
   const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [where.key]);
+  const titlebar = useWindowControlsOverlay();
+  const [railCollapsed, setRailCollapsed] = useState(false);
+  const collapsed = railCollapsed && titlebar === "standalone";
+  const railToggle = useRef<HTMLButtonElement>(null);
   const [barTitle, setBarTitle] = useState<HTMLSpanElement | null>(null);
   const [barActions, setBarActions] = useState<HTMLDivElement | null>(null);
   const desktopBack = useRef<HTMLAnchorElement>(null);
-  useCloseDrawerOnDesktop(drawer, setDrawer, desktopBack);
+  useCloseDrawerOnDesktop(
+    drawer,
+    setDrawer,
+    titlebar === "standalone" ? railToggle : desktopBack,
+  );
   const [palette, setPalette] = useState(false);
   const logout = useAction();
   const guard = useShellGuard(draftLocked || logout.pending, pageDirty);
@@ -273,9 +285,46 @@ export function SettingsShell({
   );
   return (
     <NavigationGuard guard={guard}>
-      <div className="shell shell--settings">
+      <div
+        className={`shell shell--settings${collapsed ? " shell--collapsed" : ""}`}
+        data-titlebar={titlebar}
+      >
         <SkipLink />
-        <aside className="sidebar ui-sidebar" inert={locked}>
+        {titlebar === "standalone" && (
+          <WindowTitlebar
+            locked={locked}
+            drawer={drawer}
+            onMenu={() => setDrawer(true)}
+            desktopToggle={
+              <Button
+                className="window-sidebar-toggle"
+                ref={railToggle}
+                variant="quiet"
+                size="sm"
+                aria-label={t(
+                  collapsed
+                    ? "appShell.expandSidebar"
+                    : "appShell.collapseSidebar",
+                )}
+                aria-controls="settings-sidebar"
+                aria-expanded={!collapsed}
+                disabled={locked}
+                icon={<Icon name="sidebar" />}
+                onClick={() => setRailCollapsed(!collapsed)}
+              />
+            }
+          />
+        )}
+        <aside
+          id="settings-sidebar"
+          className="sidebar ui-sidebar"
+          inert={locked}
+        >
+          {titlebar === "integrated" && (
+            <div className="window-rail">
+              <DesktopNavigation locked={locked} />
+            </div>
+          )}
           <div className="settings-rail-actions">
             <Link
               className="nav-link settings-back"
@@ -316,7 +365,22 @@ export function SettingsShell({
                 )}
               </>
             }
-            onMenu={() => setDrawer(true)}
+            onMenu={
+              titlebar === "standalone" ? undefined : () => setDrawer(true)
+            }
+            trailing={
+              collapsed && (
+                <Button
+                  className="topbar-search"
+                  variant="quiet"
+                  size="sm"
+                  aria-label={t("nav.searchPages")}
+                  aria-haspopup="dialog"
+                  icon={<Icon name="search" />}
+                  onClick={() => setPalette(true)}
+                />
+              )
+            }
             drawer={drawer}
             titleSlot={setBarTitle}
             actionsSlot={setBarActions}

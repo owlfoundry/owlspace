@@ -298,10 +298,12 @@ kbd {
 }
 dialog {
   position: fixed;
-  inset: 0;
+  inset-block: calc(var(--view-top) + var(--app-top))
+    calc(var(--view-bottom) + var(--safe-bottom));
+  inset-inline: var(--safe-start) var(--safe-end);
   margin: auto;
-  inline-size: min(560px, calc(100vw - 32px));
-  max-block-size: calc(100dvh - 32px);
+  inline-size: min(560px, calc(var(--dialog-width) - 32px));
+  max-inline-size: var(--dialog-width);
   border: 1px solid var(--owl-border);
   padding: 0;
   border-radius: var(--radius-lg);
@@ -313,7 +315,7 @@ dialog[open] {
   display: flex;
   flex-direction: column;
   block-size: fit-content;
-  max-block-size: min(86dvh, 780px);
+  max-block-size: min(calc(var(--dialog-height) - 32px), 780px);
   overflow: hidden;
 }
 dialog::backdrop {
@@ -422,9 +424,11 @@ dialog::backdrop {
 }
 .toast {
   position: fixed;
-  inset-inline-end: 20px;
-  inset-block-end: 20px;
-  inline-size: min(320px, calc(100vw - 40px));
+  inset-inline-end: calc(20px + var(--safe-end));
+  inset-block-end: calc(20px + var(--view-bottom) + var(--safe-bottom));
+  inline-size: min(320px, calc(var(--dialog-width) - 40px));
+  max-block-size: max(0px, calc(var(--dialog-height) - 40px));
+  overflow: auto;
   z-index: 3;
   pointer-events: none;
 }

@@ -21,6 +21,7 @@ export function TopBar({
   organization,
   title,
   onMenu,
+  leading,
   expandToggle,
   onExpand,
   onSearch,
@@ -31,7 +32,8 @@ export function TopBar({
   workspace: string;
   organization: string | undefined;
   title?: string | undefined;
-  onMenu: () => void;
+  onMenu?: (() => void) | undefined;
+  leading?: ReactNode;
   expandToggle: Ref<HTMLButtonElement>;
   onExpand: () => void;
   onSearch: () => void;
@@ -52,6 +54,7 @@ export function TopBar({
         )
       }
       onMenu={onMenu}
+      leading={leading}
       titleSlot={titleSlot}
       actionsSlot={actionsSlot}
       trailing={
@@ -88,6 +91,7 @@ export function TopBarFrame({
   title,
   context,
   onMenu,
+  leading,
   drawer,
   titleSlot,
   actionsSlot,
@@ -96,7 +100,8 @@ export function TopBarFrame({
 }: {
   title: string;
   context?: ReactNode;
-  onMenu: () => void;
+  onMenu?: (() => void) | undefined;
+  leading?: ReactNode;
   drawer?: boolean;
   titleSlot?: Ref<HTMLSpanElement> | undefined;
   actionsSlot?: Ref<HTMLDivElement> | undefined;
@@ -106,16 +111,19 @@ export function TopBarFrame({
   const { t } = useLocale();
   return (
     <header className="topbar ui-topbar" inert={inert}>
-      <Button
-        className="mobile-menu"
-        variant="quiet"
-        size="sm"
-        aria-label={t("nav.open")}
-        aria-haspopup="dialog"
-        aria-expanded={drawer}
-        icon={<Icon name="menu" />}
-        onClick={onMenu}
-      />
+      {onMenu && (
+        <Button
+          className="mobile-menu"
+          variant="quiet"
+          size="sm"
+          aria-label={t("nav.open")}
+          aria-haspopup="dialog"
+          aria-expanded={drawer}
+          icon={<Icon name="menu" />}
+          onClick={onMenu}
+        />
+      )}
+      {leading}
       <div className="topbar-context">
         {context && <div className="topbar-workspace">{context}</div>}
         <h1 className="topbar-heading">

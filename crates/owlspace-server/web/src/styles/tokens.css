@@ -29,6 +29,22 @@
 }
 
 :root {
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-start: var(--safe-left);
+  --safe-end: var(--safe-right);
+  --overlay-bottom: 0px;
+  --app-top: max(var(--safe-top), var(--overlay-bottom));
+  --view-height: var(--visible-height, 100dvh);
+  --view-top: var(--visible-top, 0px);
+  --view-bottom: max(0px, calc(100dvh - var(--view-top) - var(--view-height)));
+  --dialog-height: calc(
+    var(--view-height) - var(--app-top) - var(--safe-bottom)
+  );
+  --dialog-width: calc(100vw - var(--safe-left) - var(--safe-right));
+
   color-scheme: light;
   --owl-canvas: #f9f9fb;
   --owl-shell: #f4f4f6;
@@ -193,4 +209,17 @@
   --swatch-border: light-dark(#c6e5d0, #324d3b);
   --swatch-ink: light-dark(#235d3b, #a5dfb7);
   --swatch-dot: light-dark(#327749, #7bc393);
+}
+
+:root[dir="rtl"] {
+  --safe-start: var(--safe-right);
+  --safe-end: var(--safe-left);
+}
+:root[data-keyboard-open] {
+  --safe-bottom: 0px;
+}
+:root[data-window-overlay] {
+  --titlebar-height: max(34px, env(titlebar-area-height, 34px));
+  --titlebar-y: env(titlebar-area-y, 0px);
+  --overlay-bottom: calc(var(--titlebar-y) + var(--titlebar-height));
 }

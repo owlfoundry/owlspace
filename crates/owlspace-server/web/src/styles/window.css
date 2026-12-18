@@ -1,0 +1,97 @@
+.shell[data-titlebar="standalone"] {
+  grid-template-rows: auto minmax(0, 1fr);
+}
+.window-titlebar {
+  grid-column: 1 / -1;
+  block-size: var(--titlebar-height);
+  margin-block-start: var(--titlebar-y);
+  min-inline-size: 0;
+  padding-left: max(8px, var(--safe-left), env(titlebar-area-x, 0px));
+  padding-right: max(
+    8px,
+    var(--safe-right),
+    calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw))
+  );
+  background: var(--owl-shell);
+  container: titlebar / inline-size;
+}
+.window-titlebar-controls,
+.window-history,
+.window-rail {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+}
+.window-titlebar-controls {
+  block-size: 100%;
+  min-inline-size: 0;
+}
+.window-rail {
+  block-size: var(--titlebar-height);
+  margin-block-start: var(--titlebar-y);
+  padding-left: max(0px, calc(env(titlebar-area-x, 0px) - 12px));
+}
+.shell[data-titlebar="integrated"] > .sidebar {
+  padding-block-start: 0;
+}
+.shell[data-titlebar="integrated"].shell--collapsed .ui-topbar {
+  padding-left: max(var(--page-gutter), env(titlebar-area-x, 0px));
+  padding-top: var(--titlebar-y);
+  block-size: max(48px, var(--overlay-bottom));
+  background: var(--owl-shell);
+}
+[dir="rtl"] .shell[data-titlebar="integrated"] .window-rail {
+  padding-left: 0;
+}
+[dir="rtl"]
+  .shell[data-titlebar="integrated"]:not(.shell--collapsed)
+  .shell-main {
+  margin-block-start: var(--overlay-bottom);
+}
+.window-titlebar,
+.window-rail,
+.shell[data-titlebar="integrated"].shell--collapsed .ui-topbar {
+  -webkit-app-region: drag;
+  app-region: drag;
+}
+:is(.window-titlebar, .window-rail, .ui-topbar)
+  :is(button, a, input, [role="button"], .topbar-page-actions, [popover]) {
+  -webkit-app-region: no-drag;
+  app-region: no-drag;
+}
+.window-history .button {
+  flex: none;
+  min-inline-size: 30px;
+  min-block-size: 26px;
+  block-size: 26px;
+  padding-inline: 6px;
+}
+.window-history-forward svg,
+[dir="rtl"] .window-history-back svg {
+  scale: -1 1;
+}
+[dir="rtl"] .window-history-forward svg {
+  scale: 1;
+}
+.shell[data-titlebar="standalone"] .sidebar-toggle--expand {
+  display: none;
+}
+@container titlebar (width < 136px) {
+  .window-titlebar-controls .window-history {
+    display: none;
+  }
+}
+@media (width < 960px) {
+  .window-titlebar .mobile-menu {
+    display: inline-flex;
+    flex: none;
+  }
+  .window-sidebar-toggle {
+    display: none;
+  }
+  .shell[data-titlebar="standalone"] .ui-topbar {
+    block-size: 48px;
+    padding-block-start: 0;
+    padding-inline-start: var(--page-gutter);
+  }
+}

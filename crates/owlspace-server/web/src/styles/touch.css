@@ -1,0 +1,45 @@
+@media (pointer: coarse) {
+  :is(
+    .button,
+    .picker-trigger,
+    .search-trigger,
+    .nav-link,
+    .mobile-sidebar .nav-link,
+    .nav-disclosure.button,
+    .organization-switcher .picker-trigger,
+    .workspace-switcher .picker-trigger,
+    .nav-add,
+    .profile-link,
+    .segmented[data-compact="true"] button,
+    .segmented[data-variant="chips"] button,
+    .topbar .mobile-menu,
+    summary,
+    .sign-in-methods .control,
+    input.control,
+    select.control
+  ) {
+    min-block-size: 44px;
+  }
+  :is(.nav-disclosure.button, .button, .nav-add) {
+    min-inline-size: 44px;
+  }
+  :is(input, textarea, [contenteditable]:not([contenteditable="false"])) {
+    font-size: max(16px, 1em);
+  }
+  :is(
+    input.control,
+    textarea.control,
+    .picker-search .control,
+    .inspector-comment-anchor textarea
+  ) {
+    font-size: 16px;
+  }
+  .auth-password-input .control {
+    min-block-size: 52px;
+    padding-inline-end: 52px;
+  }
+  /* OS-owned caption bars may be shorter than a touch target. */
+  .window-titlebar .button {
+    min-block-size: min(44px, var(--titlebar-height));
+  }
+}

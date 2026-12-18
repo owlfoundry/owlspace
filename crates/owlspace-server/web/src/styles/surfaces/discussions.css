@@ -169,7 +169,7 @@
   background: var(--owl-surface);
 }
 .discussion-compose-gutter {
-  padding-block: 8px max(10px, env(safe-area-inset-bottom));
+  padding-block: 8px 10px;
 }
 .timeline-jump {
   position: absolute;

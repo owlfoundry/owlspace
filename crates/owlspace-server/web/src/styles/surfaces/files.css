@@ -69,11 +69,12 @@
 }
 dialog[data-dialog-kind="file-details"][open] {
   position: fixed;
-  inset-block: 0;
+  inset-block: calc(var(--view-top) + var(--overlay-bottom)) auto;
   inset-inline: auto 0;
   margin: 0;
   inline-size: min(380px, 100%);
-  block-size: 100dvh;
+  block-size: calc(var(--view-height) - var(--overlay-bottom));
+  padding: var(--safe-top) var(--safe-right) var(--safe-bottom) var(--safe-left);
   max-inline-size: none;
   max-block-size: none;
   border-radius: var(--radius-md) 0 0 var(--radius-md);

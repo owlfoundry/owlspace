@@ -1,3 +1,4 @@
+import { InstallSettings } from "../platform/install";
 import { useContext } from "react";
 import { WorkBar, WorkBarSlots } from "../shell/WorkBar";
 import {
@@ -598,6 +599,7 @@ export function Account({
         </SettingRow>
         <PresencePreference account={session.account_id} />
       </SettingsCard>
+      <InstallSettings />
       <SettingsCard title={t("account.securitySession")}>
         {local && (
           <SettingRow label={t("auth.password")}>

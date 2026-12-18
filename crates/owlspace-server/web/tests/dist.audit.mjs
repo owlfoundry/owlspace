@@ -273,3 +273,56 @@ test("PWA push defers to an Inbox refresh only when a focused client confirms it
   assert.equal(message, "owlspace:refresh-inbox");
   assert.deepEqual(worker.calls, []);
 });
+
+test("install metadata preserves relative asset order and serves the Apple icon", async () => {
+  const index = await text(dist, "index.html");
+  assert.match(index, /viewport-fit=cover, interactive-widget=resizes-content/);
+  assert.match(
+    index,
+    /<meta name="theme-color" content="#f4f4f6"[^>]*>\s*<script[^>]*src="\.\/theme-init\.js"/,
+  );
+  assert.match(
+    index.match(/<head>[\s\S]*?<\/head>/)[0].match(/<[^>]+="\.\/[^>]*>/)[0],
+    /theme-init\.js/,
+  );
+  assert.match(
+    index,
+    /<link\s+rel="apple-touch-icon"\s+sizes="180x180"\s+href="\.\/apple-touch-icon\.png"/,
+  );
+  assert.match(
+    index,
+    /<link rel="manifest" href="\.\/manifest\.webmanifest"\s*\/?\s*>/,
+  );
+  const png = await readFile(new URL("apple-touch-icon.png", dist));
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  assert.equal(png.subarray(12, 16).toString(), "IHDR");
+  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [180, 180]);
+});
+
+test("pre-paint theme colors match the exact light and dark CSS tokens", async () => {
+  const source = await text(dist, "theme-init.js");
+  const tokens = await text(
+    new URL("../src/styles/", import.meta.url),
+    "tokens.css",
+  );
+  for (const theme of ["light", "dark"]) {
+    const vars = tokens.split(`color-scheme: ${theme};`)[1].split("}")[0];
+    for (const desktop of [false, true]) {
+      const root = { dataset: {} };
+      const meta = {};
+      runInNewContext(source, {
+        localStorage: { getItem: () => null },
+        matchMedia: (query) => ({
+          matches: query.includes("960px") ? desktop : theme === "dark",
+        }),
+        document: { documentElement: root, querySelector: () => meta },
+      });
+      const token = desktop ? "shell" : "surface";
+      assert.equal(root.dataset.theme, theme);
+      assert.equal(
+        meta.content,
+        vars.match(new RegExp(`--owl-${token}: (#[0-9a-f]{6});`))[1],
+      );
+    }
+  }
+});

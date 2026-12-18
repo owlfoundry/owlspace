@@ -199,7 +199,8 @@ impl Pwa {
             Json(json!({
                 "id": self.base, "start_url": self.base, "scope": self.base,
                 "name": "OwlSpace", "short_name": "OwlSpace", "display": "standalone",
-                "background_color": "#fbfbfc", "theme_color": "#0f766e",
+                "display_override": ["window-controls-overlay"],
+                "background_color": "#f4f4f6", "theme_color": "#f4f4f6",
                 "icons": [
                     icon("192x192", "icon-192.png", "any"),
                     icon("512x512", "icon-512.png", "any"),

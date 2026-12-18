@@ -1,8 +1,9 @@
 .entry {
-  min-block-size: 100dvh;
+  min-block-size: var(--view-height);
+  padding-block: var(--app-top) var(--safe-bottom);
   display: grid;
   grid-template-rows: minmax(min-content, 1fr) auto;
-  padding-inline: 16px;
+  padding-inline: max(16px, var(--safe-start)) max(16px, var(--safe-end));
 }
 .entry-center {
   align-self: center;

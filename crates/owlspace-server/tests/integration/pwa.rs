@@ -103,6 +103,12 @@ async fn core_routes_verified_pwa_under_both_bases_without_shadowing_non_pwa_rou
         let favicon = get(&app, &format!("{base}favicon.svg")).await;
         assert_eq!(favicon.headers()[header::CACHE_CONTROL], "no-cache");
         assert_eq!(favicon.headers()[header::CONTENT_TYPE], "image/svg+xml");
+        let apple_icon = get(&app, &format!("{base}apple-touch-icon.png")).await;
+        assert_eq!(apple_icon.status(), StatusCode::OK);
+        assert_eq!(apple_icon.headers()[header::CACHE_CONTROL], "no-cache");
+        assert_eq!(apple_icon.headers()[header::CONTENT_TYPE], "image/png");
+        let bytes = to_bytes(apple_icon.into_body(), 100_000).await.unwrap();
+        assert_eq!(&bytes[..8], b"\x89PNG\r\n\x1a\n");
         let manifest = get(&app, &format!("{base}manifest.webmanifest")).await;
         assert_eq!(
             manifest.headers()[header::CONTENT_TYPE],
@@ -112,6 +118,14 @@ async fn core_routes_verified_pwa_under_both_bases_without_shadowing_non_pwa_rou
         let manifest: Value = serde_json::from_str(&body(manifest).await).unwrap();
         for field in ["id", "start_url", "scope"] {
             assert_eq!(manifest[field], base);
+        }
+        assert_eq!(manifest["display"], "standalone");
+        assert_eq!(
+            manifest["display_override"],
+            serde_json::json!(["window-controls-overlay"])
+        );
+        for field in ["background_color", "theme_color"] {
+            assert_eq!(manifest[field], "#f4f4f6");
         }
         assert_eq!(manifest["icons"][2]["purpose"], "maskable");
         for icon in manifest["icons"].as_array().unwrap() {

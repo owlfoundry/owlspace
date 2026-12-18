@@ -1,3 +1,4 @@
+import { requestPushPermission } from "./push-permission";
 import { ValidationError } from "../i18n/validation-error.ts";
 import { useEffect } from "react";
 import {
@@ -58,6 +59,11 @@ export async function changePush(
 ) {
   const proof = sessionProof(account);
   proof();
+  if (enabled) {
+    // Run the permission prompt in the click task, before any SW or API await.
+    await requestPushPermission();
+    proof();
+  }
   await registration();
   const reg = await navigator.serviceWorker.ready;
   const previous = await reg.pushManager.getSubscription();

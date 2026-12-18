@@ -1,3 +1,5 @@
+import { useWindowControlsOverlay } from "../platform/window-mode";
+import { DesktopNavigation, WindowTitlebar } from "./WindowChrome";
 import { WorkspaceProjection } from "./WorkspaceProjection";
 import { WorkNavigationGuard, useShellGuard } from "./NavigationGuard";
 import { WorkBarSlots } from "./WorkBar";
@@ -199,8 +201,10 @@ export function AppShell({
   const [barActions, setBarActions] = useState<HTMLDivElement | null>(null);
   const where = useLocation();
   const settingsEntry = useSettingsEntry(session.account_id);
+  const titlebar = useWindowControlsOverlay();
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
+  useEffect(() => setDrawer(false), [where.key]);
   const expandToggle = useRef<HTMLButtonElement>(null);
   const collapseToggle = useRef<HTMLButtonElement>(null);
   useCloseDrawerOnDesktop(
@@ -381,7 +385,8 @@ export function AppShell({
         />
       }
       collapse={
-        !mobile && (
+        !mobile &&
+        titlebar !== "standalone" && (
           <Button
             variant="quiet"
             size="sm"
@@ -430,14 +435,45 @@ export function AppShell({
   );
   return (
     <div
+      data-titlebar={titlebar}
       className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : ""}`}
     >
       <SkipLink />
+      {titlebar === "standalone" && (
+        <WindowTitlebar
+          locked={guard.locked}
+          drawer={drawer}
+          onMenu={() => setDrawer(true)}
+          desktopToggle={
+            <Button
+              className="window-sidebar-toggle"
+              ref={collapsed ? expandToggle : collapseToggle}
+              variant="quiet"
+              size="sm"
+              aria-label={t(
+                collapsed
+                  ? "appShell.expandSidebar"
+                  : "appShell.collapseSidebar",
+              )}
+              aria-controls="work-sidebar"
+              aria-expanded={!collapsed}
+              disabled={guard.locked}
+              icon={<Icon name="sidebar" />}
+              onClick={() => toggleSidebar(!collapsed)}
+            />
+          }
+        />
+      )}
       <aside
         id="work-sidebar"
         className="sidebar ui-sidebar"
         inert={guard.locked}
       >
+        {titlebar === "integrated" && (
+          <div className="window-rail">
+            <DesktopNavigation locked={guard.locked} />
+          </div>
+        )}
         {menu()}
       </aside>
       <div className="shell-main">
@@ -446,8 +482,14 @@ export function AppShell({
           workspace={workspace.name}
           title={title}
           organization={tenancy === "multi_organization" ? org.name : undefined}
-          onMenu={() => setDrawer(true)}
-          expandToggle={expandToggle}
+          onMenu={titlebar === "standalone" ? undefined : () => setDrawer(true)}
+          leading={
+            collapsed &&
+            titlebar === "integrated" && (
+              <DesktopNavigation locked={guard.locked} />
+            )
+          }
+          expandToggle={titlebar === "standalone" ? null : expandToggle}
           onExpand={() => toggleSidebar(false)}
           onSearch={search}
           {...(work

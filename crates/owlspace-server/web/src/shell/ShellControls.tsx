@@ -1,12 +1,11 @@
+import { desktopQuery, modifierLabel } from "../platform/platform";
 import { useEffect, type RefObject } from "react";
 import { Icon, Kbd } from "../components/ui";
 import { useLocale } from "../i18n/provider";
 
 export function SidebarSearch({ onClick }: { onClick: () => void }) {
   const { t } = useLocale();
-  const shortcut = /Mac|iPhone|iPad/.test(globalThis.navigator?.platform ?? "")
-    ? "⌘ K"
-    : "Ctrl K";
+  const shortcut = `${modifierLabel()} K`;
   return (
     <button
       className="search-trigger"
@@ -60,7 +59,7 @@ export function useCloseDrawerOnDesktop(
 ) {
   useEffect(() => {
     if (!open) return;
-    const desktop = window.matchMedia("(width >= 960px)");
+    const desktop = window.matchMedia(desktopQuery);
     function closeOnDesktop() {
       if (!desktop.matches) return;
       setOpen(false);
