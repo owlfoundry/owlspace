@@ -152,10 +152,7 @@ function ConnectorHeading({
 }) {
   const { t } = useLocale();
   return (
-    <WorkspaceHeading
-      title={t("settings.connectors")}
-      detail={t("connectors.subtitle")}
-    >
+    <WorkspaceHeading title={t("settings.connectors")}>
       {add && (
         <Button variant="primary" disabled={busy} onClick={add}>
           {t("connectors.add")}
@@ -517,6 +514,7 @@ function ConnectorRow({
         <div className="connector-row-actions">
           {available.connect && (
             <Button
+              variant="secondary"
               size="sm"
               pending={action.pending}
               disabled={busy}

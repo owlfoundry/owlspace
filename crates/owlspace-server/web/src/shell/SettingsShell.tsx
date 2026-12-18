@@ -19,7 +19,14 @@ import {
 import { useWorkspaceSocket } from "../api/ws";
 import type { Schema } from "../api/session";
 import { SettingsPage } from "../components/layout/PageLayout";
-import { Button, Combobox, Dialog, ErrorState } from "../components/ui";
+import {
+  Button,
+  Combobox,
+  Dialog,
+  ErrorState,
+  Icon,
+  WorkspaceMark,
+} from "../components/ui";
 import { CommandPalette } from "../components/ui/CommandPalette";
 import { ConfirmAction } from "../components/ui/Operations";
 import { useAction } from "../components/ui/action";
@@ -45,7 +52,12 @@ import { scopeLabels, visibleSettings } from "./settings";
 import { SettingsCrossLinks, SettingsNav } from "./SettingsNav";
 import { Notices, settingsCommands, sameOriginPath } from "./AppShell";
 import { SidebarAccount } from "./Sidebar";
-import { TopBar } from "./TopBar";
+import {
+  ConnectionStatus,
+  SidebarSearch,
+  SkipLink,
+  useCloseDrawerOnDesktop,
+} from "./ShellControls";
 
 export type SettingsSignOut = {
   run: () => void;
@@ -76,6 +88,8 @@ export function SettingsShell({
   const where = useLocation();
   const navigate = useNavigate();
   const [drawer, setDrawer] = useState(false);
+  const desktopBack = useRef<HTMLAnchorElement>(null);
+  useCloseDrawerOnDesktop(drawer, setDrawer, desktopBack);
   const [palette, setPalette] = useState(false);
   const [leave, setLeave] = useState<(() => void) | null>(null);
   const [modalLocks, setModalLocks] = useState(0);
@@ -157,6 +171,12 @@ export function SettingsShell({
       : tenancy === "multi_organization" && org
         ? `/organization/${org.organization_id}`
         : "/workspaces";
+  const backLabel =
+    workspace?.lifecycle === "active"
+      ? t("settings.backNamed", { workspace: workspace.name })
+      : tenancy === "multi_organization" && org
+        ? t("settings.backNamed", { workspace: org.name })
+        : t("settings.backWorkspaces");
   const leaveSettings = (action: () => void) => {
     if (locked) return;
     if (dirty) setLeave(() => action);
@@ -224,39 +244,69 @@ export function SettingsShell({
       );
     }
   }
-  const switcher = (
-    <div className="settings-switchers" inert={locked}>
-      {target.scope === "workspace" && (
-        <Combobox
-          aria-label={t("nav.switchWorkspace")}
-          value={target.workspace.workspace_id}
-          options={target.org.workspaces
-            .filter((item) => item.lifecycle !== "deleted")
-            .map((item) => ({ value: item.workspace_id, label: item.name }))}
-          onValueChange={(id) => {
-            const next = target.org.workspaces.find(
-              ({ workspace_id }) => workspace_id === id,
-            );
-            if (next && next !== target.workspace)
-              switchWorkspace(target.org, next);
-          }}
-        />
+  const scopeLabel = t(scopeLabels[target.scope]);
+  const identityOrg =
+    target.scope === "personal" && target.page === "profile" ? undefined : org;
+  const switchers = (
+    <div className="settings-identity">
+      <span className="settings-scope">{scopeLabel}</span>
+      {identityOrg && (
+        <div className="workspace-switchers">
+          {target.scope === "workspace" && (
+            <Combobox
+              aria-label={t("nav.switchWorkspace")}
+              className="workspace-switcher"
+              value={target.workspace.workspace_id}
+              options={target.org.workspaces
+                .filter((item) => item.lifecycle !== "deleted")
+                .map((item) => ({
+                  value: item.workspace_id,
+                  label: item.name,
+                  icon: <WorkspaceMark name={item.name} />,
+                  description:
+                    item.lifecycle !== "active"
+                      ? t("workspace.archivedReadOnly")
+                      : undefined,
+                }))}
+              onValueChange={(id) => {
+                const next = target.org.workspaces.find(
+                  ({ workspace_id }) => workspace_id === id,
+                );
+                if (next && next !== target.workspace)
+                  switchWorkspace(target.org, next);
+              }}
+            />
+          )}
+          {tenancy === "multi_organization" ? (
+            <Combobox
+              aria-label={t("nav.switchOrganization")}
+              className={
+                target.scope === "workspace"
+                  ? "organization-switcher"
+                  : "workspace-switcher"
+              }
+              value={identityOrg.organization_id}
+              options={session.organizations.map((entry) => ({
+                value: entry.organization_id,
+                label: entry.name,
+              }))}
+              onValueChange={switchOrganization}
+            />
+          ) : target.scope !== "workspace" ? (
+            <bdi className="settings-static-name" title={identityOrg.name}>
+              {identityOrg.name}
+            </bdi>
+          ) : null}
+        </div>
       )}
-      {tenancy === "multi_organization" &&
-        org &&
-        !(target.scope === "personal" && target.page === "profile") && (
-          <Combobox
-            aria-label={t("nav.switchOrganization")}
-            value={org.organization_id}
-            options={session.organizations.map((entry) => ({
-              value: entry.organization_id,
-              label: entry.name,
-            }))}
-            onValueChange={switchOrganization}
-          />
-        )}
     </div>
   );
+  const mobileName =
+    target.scope === "workspace" ? target.workspace.name : identityOrg?.name;
+  const mobileContext =
+    target.scope === "workspace" && tenancy === "multi_organization"
+      ? identityOrg?.name
+      : undefined;
   const menu = (
     <>
       <div className="settings-nav-stack">
@@ -289,34 +339,79 @@ export function SettingsShell({
   );
   return (
     <div className="shell shell--settings">
+      <SkipLink />
       <aside className="sidebar ui-sidebar" inert={locked}>
+        <div className="settings-rail-actions">
+          <Link
+            className="nav-link settings-back"
+            to={back}
+            ref={desktopBack}
+            aria-label={backLabel}
+            title={backLabel}
+          >
+            <Icon name="back" />
+            <span>{t("settings.backShort")}</span>
+          </Link>
+          <SidebarSearch onClick={() => setPalette(true)} />
+        </div>
+        {switchers}
         {menu}
       </aside>
       <div className="shell-main">
-        <TopBar
-          section="settings"
-          workspace={t(scopeLabels[target.scope])}
-          reconnecting={reconnecting}
-          title={
-            target.scope === "workspace"
-              ? target.workspace.name
-              : (org?.name ?? t("settings.account"))
-          }
-          onMenu={() => !locked && setDrawer(true)}
-          onSearch={() => !locked && setPalette(true)}
-        />
-        <div className="settings-context" inert={locked}>
-          <Link className="nav-link settings-back" to={back} onClick={close}>
-            <span aria-hidden="true">←</span>
-            {workspace && workspace.lifecycle === "active"
-              ? t("settings.backNamed", { workspace: workspace.name })
-              : t("settings.back")}
+        <header className="settings-mobile-header ui-topbar" inert={locked}>
+          <Link
+            className="nav-link settings-back"
+            to={back}
+            aria-label={backLabel}
+            title={backLabel}
+          >
+            <Icon name="back" />
           </Link>
-          {switcher}
-        </div>
+          <Button
+            variant="quiet"
+            className="settings-drawer-trigger"
+            aria-haspopup="dialog"
+            aria-expanded={drawer}
+            title={[scopeLabel, mobileName, mobileContext]
+              .filter(Boolean)
+              .join(" · ")}
+            onClick={() => setDrawer(true)}
+          >
+            <span className="settings-mobile-label">
+              {mobileName ? (
+                <>
+                  <small>{scopeLabel}</small>
+                  <strong>
+                    <bdi>{mobileName}</bdi>
+                    {mobileContext && (
+                      <>
+                        {" "}
+                        · <bdi>{mobileContext}</bdi>
+                      </>
+                    )}
+                  </strong>
+                </>
+              ) : (
+                <strong>{scopeLabel}</strong>
+              )}
+            </span>
+            <Icon name="chevron" />
+          </Button>
+          <Button
+            variant="quiet"
+            size="sm"
+            className="settings-mobile-search"
+            aria-label={t("nav.searchPages")}
+            aria-haspopup="dialog"
+            title={t("nav.openPalette")}
+            icon={<Icon name="search" />}
+            onClick={() => setPalette(true)}
+          />
+        </header>
         <div className="settings-scroll">
-          <main className="content" id="workspace-content">
+          <main className="content" id="workspace-content" tabIndex={-1}>
             <div className="shell-notices">
+              <ConnectionStatus reconnecting={reconnecting} />
               <Notices
                 notices={capabilities.notices ?? []}
                 openExternal={openExternal}
@@ -342,7 +437,10 @@ export function SettingsShell({
         title={t(scopeLabels[target.scope])}
         kind="navigation"
       >
-        <div className="mobile-sidebar">{menu}</div>
+        <div className="mobile-sidebar">
+          {switchers}
+          {menu}
+        </div>
       </Dialog>
       <CommandPalette
         open={palette && !locked && blocker.state !== "blocked" && !leave}

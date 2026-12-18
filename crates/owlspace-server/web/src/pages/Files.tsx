@@ -36,7 +36,7 @@ export function Files({
           </Button>
         )}
       </WorkBar>
-      <div className="collab-tabs">
+      <div className="list-tabs">
         <SegmentedControl
           label={t("files.type")}
           value={chat ? "chat" : "space"}

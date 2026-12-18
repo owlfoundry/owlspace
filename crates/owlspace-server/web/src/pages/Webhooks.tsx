@@ -26,7 +26,6 @@ export function Webhooks({
   const scope: WebhookScope = workspace
     ? { org: org.organization_id, workspace: workspace.workspace_id }
     : { org: org.organization_id };
-  const defaults = !("workspace" in scope);
   const canDelete = workspace
     ? workspace.effective_role === "admin"
     : isOrgAdmin(org);
@@ -69,9 +68,7 @@ export function Webhooks({
             <WorkspaceInheritance scope={scope} writable={maintainable} />
           )}
           <p className="muted">
-            {defaults || !workspace
-              ? t("webhook.orgDetail", { name: org.name })
-              : t("webhook.workspaceDetail", { name: workspace.name })}
+            {t(workspace ? "webhook.workspaceDetail" : "webhook.orgDetail")}
           </p>
           <ErrorState error={hooks.error} />
           {hooks.isPending && (

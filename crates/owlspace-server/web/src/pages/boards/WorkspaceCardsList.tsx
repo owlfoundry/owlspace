@@ -97,9 +97,16 @@ export function WorkspaceCards({
     navigate(`${base}?scope=workspace&view=${id}`, { replace: true });
   return (
     <ListPage className="product-page workspace-cards-page">
-      <WorkBar title={<strong>{t("nav.allCards")}</strong>}>
+      <WorkBar title={<strong>{t("nav.allCards")}</strong>} />
+      <CardViewToolbar
+        model={model}
+        changeFilter={changeFilter}
+        changeView={changeView}
+        manage={() => setManage(true)}
+      >
         {boards.length > 0 && (
           <Combobox
+            className="workspace-board-jump"
             aria-label={t("workspaceCardsList.goToBoard")}
             value=""
             placeholder={t("workspaceCardsList.goToBoard2")}
@@ -110,13 +117,7 @@ export function WorkspaceCards({
             onValueChange={(next) => navigate(`${base}/${next}`)}
           />
         )}
-      </WorkBar>
-      <CardViewToolbar
-        model={model}
-        changeFilter={changeFilter}
-        changeView={changeView}
-        manage={() => setManage(true)}
-      />
+      </CardViewToolbar>
       <ErrorState
         error={
           cardsQuery.error ??

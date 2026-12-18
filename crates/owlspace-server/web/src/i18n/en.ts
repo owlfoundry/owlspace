@@ -201,11 +201,11 @@ export const en = {
   "context.memory": "Memory",
   "context.skills": "Skills",
   "context.instructionsScope.personal":
-    "Applies to agents you trigger by direct message, schedule or mention in any {name} workspace.",
+    "Applies when you trigger agents in this organization by direct message, schedule, or mention.",
   "context.instructionsScope.workspace":
-    "Applies to agent runs across boards and channels in {name}.",
+    "Applies to agent runs across this workspace’s boards and channels.",
   "context.instructionsScope.organization":
-    "Sets the baseline instructions for every workspace in {name}.",
+    "Sets the baseline instructions for every workspace in this organization.",
   "context.inheritedInstructions": "Inherited instructions",
   "context.instructionsEmpty": "No instructions yet",
   "context.instructionsHint": "Give agents standing guidance for this scope.",
@@ -338,6 +338,8 @@ export const en = {
   "settings.machines": "Machines",
   "settings.personal": "Personal settings",
   "settings.workspace": "Workspace settings",
+  "settings.backShort": "Back",
+  "settings.backWorkspaces": "Back to workspaces",
   "settings.backNamed": "Back to {workspace}",
   "settings.dispatchGroups": "Dispatch groups",
   "runtime.attachBeforeRegistering":
@@ -528,7 +530,7 @@ export const en = {
   "nav.dms": "Direct messages",
   "nav.files": "Files",
   "nav.skip": "Skip to content",
-  "nav.search": "Go to…",
+  "nav.search": "Search",
   "nav.choose": "Choose a Workspace",
   "nav.open": "Open navigation menu",
   "nav.account": "Account and theme",
@@ -570,6 +572,7 @@ export const en = {
   "org.changeRole": "Change role",
   "org.workspaces": "Workspaces",
   "org.createWorkspace": "Create workspace",
+  "org.workspaceActions": "Actions for {name}",
   "org.archiveWorkspace": "Archive workspace",
   "org.reopenWorkspace": "Restore workspace",
   "org.deleteWorkspace": "Delete workspace",
@@ -1696,7 +1699,7 @@ export const en = {
     "Deliver subscribed events to this endpoint.",
   "webhookDialog.saveWebhook": "Save webhook",
   "workspaceInheritance.inheritOrganizationSubscriptionsInAdditionToWebhooks":
-    "Inherit Organization subscriptions in addition to webhooks registered below.",
+    "Organization defaults apply alongside the additional subscriptions below.",
   "workspaceInheritance.inheritOrganizationWebhooks":
     "Inherit Organization webhooks",
   "common.copy": "Copy",
@@ -1903,9 +1906,11 @@ export const en = {
   "fleet.machineDetachWarning":
     "Detach “{name}” from {workspace}? This removes its Agents, revokes their credentials, and removes dispatch grants in this workspace.",
   "members.messageNamed": "Message {name}",
-  "webhook.orgDetail":
-    "Default subscriptions for {name}. Workspaces can opt out.",
-  "webhook.workspaceDetail": "Additional subscriptions for {name}.",
+  "webhook.orgDetail": "Workspaces can opt out of these default subscriptions.",
+  "webhook.workspaceDetail": "Additional workspace subscriptions",
+  "webhook.enabled": "Enabled",
+  "webhook.disabled": "Disabled",
+  "webhook.actions": "Actions for {endpoint}",
   "field.decrease": "Decrease {label}",
   "field.increase": "Increase {label}",
   "oauth.accessNamed": "Access for {name}",

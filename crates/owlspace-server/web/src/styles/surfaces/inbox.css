@@ -1,13 +1,19 @@
-.inbox-toolbar {
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
 .inbox-groups {
   display: grid;
-  gap: 12px;
-  margin-block: 10px;
+  margin-block: 12px;
 }
-.inbox-group,
+.inbox-group {
+  min-inline-size: 0;
+}
+.inbox-group + .inbox-group {
+  border-block-start: 1px solid var(--owl-border);
+}
+.inbox-expanded {
+  margin-inline-start: 16px;
+  padding-inline-start: 12px;
+  padding-block-end: 8px;
+  border-inline-start: 1px solid var(--owl-border);
+}
 .inbox-selection {
   background: var(--owl-surface);
   border: 1px solid var(--owl-border);
@@ -22,16 +28,18 @@
 .notice-list {
   list-style: none;
   padding: 0;
-  margin: 9px 0 0;
+  margin: 0;
 }
 .notice-list li {
   display: grid;
   grid-template-columns: 9px minmax(0, 1fr) auto;
   gap: 8px;
   align-items: baseline;
-  border-block-start: 1px solid var(--owl-border);
   padding: 8px 0;
   font-size: 13px;
+}
+.notice-list li + li {
+  border-block-start: 1px solid var(--owl-border);
 }
 .notice-list .notice-title {
   color: var(--owl-ink);
@@ -68,17 +76,9 @@
   background: var(--owl-warning);
 }
 @media (width < 480px) {
-  .inbox-toolbar button {
-    padding-inline: 8px;
-    font-size: 12px;
-  }
   .notice-list li {
     gap: 5px;
   }
-}
-.inbox-toolbar .segmented {
-  flex-wrap: nowrap;
-  white-space: nowrap;
 }
 .inbox-selection {
   padding: 10px 13px;
@@ -88,8 +88,8 @@
   grid-template-columns: auto minmax(0, 1fr) auto auto;
   align-items: center;
   gap: 8px;
-  min-block-size: 68px;
-  padding: 7px 10px;
+  min-block-size: 64px;
+  padding-block: 8px;
 }
 .inbox-summary .notice-dot {
   margin: 0;

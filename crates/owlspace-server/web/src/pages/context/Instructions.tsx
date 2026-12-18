@@ -52,17 +52,12 @@ const fieldsOf = ({ title, body, enabled }: InstructionFields) => ({
   enabled,
 });
 
-export function Instructions(
-  props: ModuleProps & { orgName: string; workspaceName: string },
-) {
-  const { target, orgName, workspaceName } = props;
+export function Instructions(props: ModuleProps) {
   const { t } = useLocale();
   return (
     <div className="context-flow">
       <p className="context-scope-line">
-        {t(`context.instructionsScope.${target.layer}`, {
-          name: target.layer === "workspace" ? workspaceName : orgName,
-        })}
+        {t(`context.instructionsScope.${props.target.layer}`)}
       </p>
       <InstructionEditor {...props} />
       <InheritedInstructions {...props} />

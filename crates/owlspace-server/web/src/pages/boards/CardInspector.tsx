@@ -44,6 +44,7 @@ import {
   Dialog,
   ErrorState,
   Field,
+  Icon,
   Select,
   Textarea,
   Option,
@@ -993,85 +994,99 @@ export function CardInspector(model: Model) {
     ) : (
       <p className="muted">{t("cardInspector.addDescription")}</p>
     );
-  const headerActions = (
-    <>
-      {!!readable(following) && (
-        <Button
-          size="sm"
-          variant="quiet"
-          disabled={action.pending}
-          aria-pressed={followed}
-          onClick={() =>
-            void action.run(async () => {
-              try {
-                checkRevision(
-                  await api.PUT(`${cardApi}/follow`, {
-                    params: { path },
-                    body: { state: followed ? "unfollowed" : "following" },
-                  }),
-                );
-              } finally {
-                await following.refetch();
-              }
-            })
-          }
-        >
-          {followed
-            ? t("cardInspector.unfollowCard")
-            : t("cardInspector.followCard")}
-        </Button>
-      )}
-      <Button
-        size="sm"
-        variant="quiet"
-        disabled={action.pending}
-        onClick={() =>
-          void action.run(async () => {
-            await navigator.clipboard.writeText(appUrl(cardLink(card.id)));
-            setCopied(true);
-          })
-        }
-      >
-        {copied ? t("cardInspector.linkCopied") : t("cardInspector.copyLink")}
-      </Button>
-    </>
-  );
+  const copyLink = () =>
+    void action.run(async () => {
+      await navigator.clipboard.writeText(appUrl(cardLink(card.id)));
+      setCopied(true);
+    });
   return (
     <div className="inspector-inner">
       <header className="inspector-kicker" ref={title} tabIndex={-1}>
-        <span>{model.board.name}</span>
+        <bdi className="inspector-board-name" title={model.board.name}>
+          {model.board.name}
+        </bdi>
         <span aria-hidden="true">/</span>
         <CardNumber card={card} />
         <div className="inspector-actions">
-          {headerActions}
-          {writable && (
+          {!!readable(following) && (
+            <Button
+              size="sm"
+              variant="quiet"
+              disabled={action.pending}
+              aria-pressed={followed}
+              onClick={() =>
+                void action.run(async () => {
+                  try {
+                    checkRevision(
+                      await api.PUT(`${cardApi}/follow`, {
+                        params: { path },
+                        body: { state: followed ? "unfollowed" : "following" },
+                      }),
+                    );
+                  } finally {
+                    await following.refetch();
+                  }
+                })
+              }
+            >
+              {followed
+                ? t("cardInspector.unfollowCard")
+                : t("cardInspector.followCard")}
+            </Button>
+          )}
+          <Button
+            size="sm"
+            variant="quiet"
+            className="inspector-copy"
+            disabled={action.pending}
+            onClick={copyLink}
+          >
+            {copied
+              ? t("cardInspector.linkCopied")
+              : t("cardInspector.copyLink")}
+          </Button>
+          <div className={writable ? undefined : "inspector-mobile-action"}>
             <ActionMenu label={t("common.moreActions")}>
+              <Button
+                variant="quiet"
+                className="inspector-mobile-action"
+                disabled={action.pending}
+                onClick={copyLink}
+              >
+                {t("cardInspector.copyLink")}
+              </Button>
               {requestDecision && (
                 <Button variant="quiet" onClick={requestDecision}>
                   {t("cardInspector.openDecisionGate")}
                 </Button>
               )}
-              <Button
-                variant="quiet"
-                onClick={() => setParentEditing(!parentEditing)}
-              >
-                {t("cardInspector.setParent")}
-              </Button>
+              {writable && (
+                <Button
+                  variant="quiet"
+                  onClick={() => setParentEditing(!parentEditing)}
+                >
+                  {t("cardInspector.setParent")}
+                </Button>
+              )}
             </ActionMenu>
-          )}
+          </div>
           <Button
             variant="quiet"
             size="sm"
             aria-label={t("common.close")}
+            icon={<Icon name="close" />}
             onClick={back}
-          >
-            ×
-          </Button>
+          />
         </div>
       </header>
       <div className="inspector-layout">
         <div className="inspector-main">
           <div className="inspector-scroll">
+            {copied && (
+              <p className="inspector-mobile-action muted" role="status">
+                {t("cardInspector.linkCopied")}
+              </p>
+            )}
             <CardAttachments
               scope={scope}
               card={card}

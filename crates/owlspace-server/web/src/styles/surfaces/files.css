@@ -89,3 +89,14 @@ dialog[data-dialog-kind="file-details"][open] {
     border-radius: 0;
   }
 }
+
+.space-file-version {
+  font-size: 12px;
+}
+.file-chevron {
+  rotate: -90deg;
+  color: var(--owl-muted);
+}
+[dir="rtl"] .file-chevron {
+  rotate: 90deg;
+}

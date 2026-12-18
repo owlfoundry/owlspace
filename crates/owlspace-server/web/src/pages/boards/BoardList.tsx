@@ -50,12 +50,6 @@ export function BoardList({
     <ListPage className="product-page board-directory">
       <WorkBar title={<strong>{t("nav.boards")}</strong>}>
         <div className="product-actions">
-          <Link
-            className="button button--secondary"
-            to={`${base}?scope=workspace`}
-          >
-            {t("boardList.allWorkspaceCards")}
-          </Link>
           {writable && !empty && (
             <Button variant="primary" onClick={() => setCreate(true)}>
               {t("board.new")}

@@ -1,4 +1,4 @@
-import type { ButtonHTMLAttributes, ReactNode } from "react";
+import type { ComponentPropsWithRef, ReactNode } from "react";
 
 export function Button({
   variant = "secondary",
@@ -9,7 +9,7 @@ export function Button({
   children,
   className = "",
   ...props
-}: ButtonHTMLAttributes<HTMLButtonElement> & {
+}: ComponentPropsWithRef<"button"> & {
   variant?:
     "primary" | "secondary" | "quiet" | "quiet-danger" | "decision" | "danger";
   size?: "sm" | "md";

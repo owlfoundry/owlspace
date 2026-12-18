@@ -218,7 +218,6 @@ export function WorkspaceSettings({
     <div className="settings-stack">
       <WorkspaceHeading
         title={t(page === "general" ? "settings.general" : "settings.limits")}
-        detail={workspace.name}
       />
       {readOnly && (
         <p className="callout">

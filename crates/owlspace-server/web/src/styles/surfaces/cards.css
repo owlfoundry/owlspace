@@ -7,13 +7,14 @@
   block-size: 100dvh;
   max-block-size: none;
   margin: 0;
-  border-radius: var(--radius-md) 0 0 var(--radius-md);
+  border-start-start-radius: var(--radius-md);
+  border-end-start-radius: var(--radius-md);
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
   padding: 0;
 }
 .card-inspector {
   background: var(--owl-surface);
-  border: 1px solid var(--owl-border);
-  border-radius: 8px;
   block-size: 100%;
   min-inline-size: 0;
   overflow: hidden;
@@ -42,20 +43,19 @@
   color: var(--owl-muted);
   font-size: 12px;
   border-block-end: 1px solid var(--owl-border);
-  padding: 0 12px 0 16px;
+  padding-inline: 16px 12px;
   flex-wrap: nowrap;
   min-inline-size: 0;
-}
-.inspector-kicker .inspector-back {
-  margin-inline-start: auto;
 }
 .inspector-actions {
   display: flex;
   align-items: center;
-  flex-wrap: wrap;
-  gap: 6px;
-  margin-block-start: 6px;
+  margin-inline-start: auto;
+  gap: 4px;
   flex: none;
+}
+.inspector-mobile-action {
+  display: none;
 }
 .inspector-section {
   border-block-start: 1px solid var(--owl-border);
@@ -179,17 +179,6 @@
   color: var(--owl-ink);
   font-weight: 540;
 }
-@media (width < 820px) {
-  .inspector-frame[open] {
-    inline-size: 100%;
-    border: 0;
-    border-radius: 0;
-  }
-  .card-inspector {
-    border: 0;
-    border-radius: 0;
-  }
-}
 .inspector-collection {
   border-block-start: 1px solid var(--owl-border);
   margin-block-start: 8px;
@@ -215,9 +204,6 @@
 }
 .inspector-collection--child {
   margin-block-start: 2px;
-}
-.inspector-kicker .inspector-actions {
-  margin: 0 0 0 auto;
 }
 .inspector-layout {
   min-block-size: 0;
@@ -260,7 +246,7 @@
 .inspector-gate .product-form {
   inline-size: 100%;
 }
-.inspector-kicker > span:first-child {
+.inspector-board-name {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -514,10 +500,6 @@
     border: 0;
     border-radius: 0;
   }
-  .card-inspector {
-    border: 0;
-    border-radius: 0;
-  }
   .inspector-layout {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -540,7 +522,21 @@
     display: none;
   }
 }
+@media (width < 640px) {
+  .inspector-copy {
+    display: none;
+  }
+  .inspector-mobile-action {
+    display: revert;
+  }
+  .inspector-actions button.inspector-mobile-action {
+    display: inline-flex;
+  }
+}
 @media (width < 768px) {
+  .inspector-kicker {
+    padding-inline: 12px 8px;
+  }
   .inspector-scroll {
     padding: 16px;
   }

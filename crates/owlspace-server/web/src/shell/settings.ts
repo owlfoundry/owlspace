@@ -42,19 +42,19 @@ export const settingsRegistry = {
   ],
   workspace: [
     ["general", "settings.general", "settings", admin],
-    ["members", "settings.members", "mail", admin],
+    ["members", "settings.members", "people", admin],
     ["agents", "settings.agents", "bot", runtimeReader],
     ["dispatch-groups", "settings.dispatchGroups", "lock", admin],
     ["agent-context", "settings.agentContext", "sliders", runtimeReader],
-    ["automation", "settings.automation", "check", member],
+    ["automation", "settings.automation", "clock", member],
     ["connectors", "settings.connectors", "link", always],
     ["webhooks", "settings.webhooks", "globe", admin],
-    ["limits", "settings.limits", "file", admin],
+    ["limits", "settings.limits", "gauge", admin],
   ],
   organization: [
     ["general", "settings.general", "settings", orgAdmin],
     ["workspaces", "org.workspaces", "folder", orgAdmin],
-    ["members", "settings.members", "mail", orgAdmin],
+    ["members", "settings.members", "people", orgAdmin],
     [
       "machines",
       "settings.machines",
@@ -64,7 +64,7 @@ export const settingsRegistry = {
     ["agent-context", "settings.agentContext", "sliders", orgAdmin],
     ["connectors", "settings.connectors", "link", always],
     ["webhooks", "settings.webhooks", "globe", orgAdmin],
-    ["limits", "settings.limits", "file", orgAdmin],
+    ["limits", "settings.limits", "gauge", orgAdmin],
   ],
 } as const satisfies Record<SettingScope, readonly Item[]>;
 

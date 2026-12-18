@@ -1,8 +1,7 @@
 import { useLocale, type Key } from "../i18n/provider";
-import type { ReactNode, Ref } from "react";
+import type { Ref } from "react";
 import { Button, Icon } from "../components/ui";
 import type { Section } from "../routes";
-import { navigation, Icon as NavIcon } from "./navigation";
 
 export const sectionLabels = {
   inbox: "nav.inbox",
@@ -18,29 +17,28 @@ export const sectionLabels = {
 export function TopBar({
   section,
   workspace,
+  organization,
   title,
-  reconnecting,
   onMenu,
+  expandToggle,
+  onExpand,
   onSearch,
-  actions,
   titleSlot,
   actionsSlot,
 }: {
   section: Section;
   workspace: string;
+  organization: string | undefined;
   title?: string | undefined;
-  reconnecting: boolean;
   onMenu: () => void;
+  expandToggle: Ref<HTMLButtonElement>;
+  onExpand: () => void;
   onSearch: () => void;
-  actions?: ReactNode;
   titleSlot?: Ref<HTMLSpanElement>;
   actionsSlot?: Ref<HTMLDivElement>;
 }) {
   const { t } = useLocale();
-  const item =
-    navigation.find((item) => item.section === section) ??
-    navigation.find((item) => item.section === "boards");
-  const sectionTitle = t(sectionLabels[section]);
+  const destination = title ?? t(sectionLabels[section]);
   return (
     <header className="topbar ui-topbar">
       <Button
@@ -48,42 +46,53 @@ export function TopBar({
         variant="quiet"
         size="sm"
         aria-label={t("nav.open")}
+        aria-haspopup="dialog"
+        icon={<Icon name="menu" />}
         onClick={onMenu}
-      >
-        <NavIcon path="M3 5h12 M3 9h12 M3 13h12" />
-      </Button>
+      />
+      <Button
+        className="sidebar-toggle sidebar-toggle--expand"
+        ref={expandToggle}
+        variant="quiet"
+        size="sm"
+        aria-label={t("appShell.expandSidebar")}
+        aria-controls="work-sidebar"
+        aria-expanded={false}
+        title={t("appShell.expandSidebar")}
+        icon={<Icon name="sidebar" />}
+        onClick={onExpand}
+      />
+      <Button
+        className="topbar-search"
+        variant="quiet"
+        size="sm"
+        aria-label={t("nav.searchPages")}
+        aria-haspopup="dialog"
+        title={t("nav.openPalette")}
+        icon={<Icon name="search" />}
+        onClick={onSearch}
+      />
       <div className="topbar-context">
-        {item && <NavIcon path={item.icon} />}
-        <span className="topbar-workspace">{workspace}</span>
-        <span className="topbar-divider" aria-hidden="true">
-          /
+        <span
+          className="topbar-workspace"
+          title={organization ? `${workspace} · ${organization}` : workspace}
+        >
+          <bdi>{workspace}</bdi>
+          {organization && (
+            <>
+              {" "}
+              · <bdi>{organization}</bdi>
+            </>
+          )}
         </span>
         {titleSlot && (
           <span className="topbar-title-override" ref={titleSlot} />
         )}
-        <strong className="topbar-title-default" title={title ?? sectionTitle}>
-          {title ?? sectionTitle}
+        <strong className="topbar-title-default" title={destination}>
+          {destination}
         </strong>
       </div>
-      <div className="topbar-actions">
-        {reconnecting && (
-          <span className="connection-state" role="status">
-            {t("nav.reconnecting")}
-          </span>
-        )}
-        {actions}
-        {actionsSlot && (
-          <div className="topbar-page-actions" ref={actionsSlot} />
-        )}
-        <Button
-          variant="quiet"
-          size="sm"
-          className="topbar-search"
-          aria-label={t("nav.searchPages")}
-          icon={<Icon name="search" />}
-          onClick={onSearch}
-        />
-      </div>
+      {actionsSlot && <div className="topbar-page-actions" ref={actionsSlot} />}
     </header>
   );
 }

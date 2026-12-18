@@ -48,7 +48,7 @@ export function Automation({ org, workspace }: WorkspaceProps) {
           </Button>
         )}
       </WorkspaceHeading>
-      <div className="collab-tabs">
+      <div className="list-tabs">
         <SegmentedControl
           label={t("automation.automationType")}
           value={kind}

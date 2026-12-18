@@ -19,7 +19,8 @@ import {
 import { Instructions } from "./context/Instructions";
 import { Memory } from "./context/Memory";
 import { Skills } from "./context/Skills";
-import { Badge, useWorkbenchLock } from "./context/Workbench";
+import { useWorkbenchLock } from "./context/Workbench";
+import { WorkspaceHeading } from "./Workspace";
 import "../styles/agent-context.css";
 
 export function AgentContext(
@@ -119,17 +120,11 @@ export function AgentContext(
   }
   return (
     <div className="agent-context">
-      <header className="context-header">
-        <div className="context-title">
-          <h1>
-            {t(
-              layer === "personal" ? "nav.forAgents" : "settings.agentContext",
-            )}
-          </h1>
-          <Badge>
-            {t(layer === "personal" ? "context.personalScope" : layer)}
-          </Badge>
-        </div>
+      <WorkspaceHeading
+        title={t(
+          layer === "personal" ? "nav.forAgents" : "settings.agentContext",
+        )}
+      >
         <div className="context-actions context-shortcuts">
           {links.map((next) => {
             const to = agentContextPath(tenancy, org, workspace, next, tab);
@@ -159,7 +154,7 @@ export function AgentContext(
             );
           })}
         </div>
-      </header>
+      </WorkspaceHeading>
       <div
         className="context-tabs"
         role="tablist"
@@ -193,11 +188,7 @@ export function AgentContext(
         >
           {(visited.includes(value) || tab === value) &&
             (value === "instructions" ? (
-              <Instructions
-                {...modules}
-                orgName={org.name}
-                workspaceName={workspace?.name ?? ""}
-              />
+              <Instructions {...modules} />
             ) : value === "memory" ? (
               <Memory {...modules} />
             ) : (

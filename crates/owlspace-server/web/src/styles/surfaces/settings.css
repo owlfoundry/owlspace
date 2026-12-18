@@ -1,5 +1,66 @@
-.settings-stack > .settings-card + .settings-card {
-  margin-block-start: 12px;
+.settings-page .page-heading {
+  align-items: center;
+  margin-block-end: 24px;
+}
+.settings-page .page-heading h1 {
+  font-size: 20px;
+  line-height: 1.25;
+  font-weight: 620;
+  letter-spacing: -0.025em;
+}
+:is(:lang(zh), :lang(ja), :lang(ko)) .settings-page .page-heading h1 {
+  letter-spacing: 0;
+  line-height: 1.2;
+}
+:lang(ar) .settings-page .page-heading h1 {
+  letter-spacing: 0;
+  line-height: 1.33;
+}
+.settings-page .settings-card + .settings-card {
+  margin-block-start: 24px;
+}
+.settings-list {
+  padding: 0;
+  margin: 0;
+  list-style: none;
+}
+.settings-list > li {
+  padding: 12px 16px;
+  overflow-wrap: anywhere;
+}
+.settings-list > li + li {
+  border-block-start: 1px solid var(--owl-border);
+}
+.credential-section,
+.member-section {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+}
+.credential-count {
+  color: var(--owl-muted);
+  font-size: 12px;
+}
+.member-section {
+  margin-block-start: 16px;
+}
+.member-section > p {
+  color: var(--owl-muted);
+}
+.member-section .member-row {
+  padding-block: 12px;
+  gap: 8px 16px;
+  border: 0;
+}
+.member-section .member-row + .member-row {
+  border-block-start: 1px solid var(--owl-border);
+}
+.member-row > .row:last-child {
+  margin-inline-start: auto;
+  justify-content: end;
+}
+.member-section-heading:has(> :only-child.button) {
+  justify-content: end;
 }
 .settings-card-content > .project-picker {
   padding: 14px 16px;
@@ -10,7 +71,7 @@
 .settings-form > .button {
   align-self: start;
 }
-.credential-list .operation-card > .row:first-child {
+.credential-row > .row:first-child {
   align-items: start;
 }
 .credential-list .eyebrow {
@@ -71,9 +132,6 @@
 .password-form .form-actions {
   justify-content: end;
 }
-.organization-workspaces > li {
-  padding-inline: 12px;
-}
 .guard-mode {
   justify-items: end;
 }
@@ -94,4 +152,11 @@
 }
 .organization-defaults {
   margin-block-start: 20px;
+}
+
+.webhook-inheritance:empty {
+  display: none;
+}
+.webhook-inheritance > .error {
+  margin: 12px 16px;
 }

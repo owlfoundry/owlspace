@@ -8,11 +8,12 @@ import { NavLink, useLocation } from "react-router";
 import type { Board, People } from "../api/boards";
 import type { Schema } from "../api/session";
 import { isDm } from "../api/discussions";
-import { Avatar, Button, Icon, Kbd } from "../components/ui";
+import { Avatar, Button, Icon } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
 import { workspacePath, type Section } from "../routes";
 import { SettingsCrossLinks, useSettingsEntry } from "./SettingsNav";
 import { ThemePicker } from "../theme";
+import { SidebarSearch } from "./ShellControls";
 import { navigation, Icon as NavIcon } from "./navigation";
 
 const navItem = (section: Section) =>
@@ -224,18 +225,7 @@ export function Sidebar({
         {switcher}
         {collapse}
       </div>
-      <button
-        className="search-trigger"
-        type="button"
-        aria-label={t("nav.openPalette")}
-        onClick={onSearch}
-      >
-        <Icon name="search" />
-        <span>{t("nav.search")}</span>
-        <Kbd>
-          {/Mac|iPhone|iPad/.test(navigator.platform) ? "⌘ K" : "Ctrl K"}
-        </Kbd>
-      </button>
+      <SidebarSearch onClick={onSearch} />
       <nav className="workspace-nav" aria-label={t("nav.workspace")}>
         {resource(
           "inbox",
@@ -353,8 +343,8 @@ export function SidebarAccount({
           >
             <Avatar name={session.display_name} />
             <span>
-              <strong>{t("settings.personal")}</strong>
-              <small>{session.display_name}</small>
+              <strong dir="auto">{session.display_name}</strong>
+              <small>{t("settings.personal")}</small>
             </span>
           </NavLink>
         ) : (

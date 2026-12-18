@@ -1,8 +1,6 @@
 .agent-context {
   color: var(--owl-ink);
 }
-.context-header,
-.context-title,
 .context-resource-head,
 .context-detail-head,
 .context-menu-heading,
@@ -14,20 +12,6 @@
   flex-wrap: wrap;
   gap: 0.55rem 0.85rem;
   min-width: 0;
-}
-.context-header {
-  padding-block: 0.7rem 1.25rem;
-}
-.context-title {
-  justify-content: flex-start;
-}
-.context-title h1 {
-  margin: 0;
-  font-size: clamp(1.45rem, 1.1rem + 1vw, 2rem);
-  letter-spacing: -0.045em;
-}
-.context-title h1:lang(zh) {
-  letter-spacing: 0;
 }
 .context-actions {
   display: flex;
@@ -365,9 +349,6 @@
   display: none;
 }
 @media (max-width: 700px) {
-  .context-header {
-    padding-block: 0.4rem 0.8rem;
-  }
   .context-master {
     display: block;
   }

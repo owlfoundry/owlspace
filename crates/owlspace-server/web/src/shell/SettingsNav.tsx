@@ -59,7 +59,7 @@ export function SettingsCrossLinks({
         className="nav-link"
         title={t(scopeLabels[scope])}
       >
-        <Icon name={scope === "organization" ? "folder" : "settings"} />
+        <Icon name={scope === "organization" ? "building" : "settings"} />
         <span>{t(scopeLabels[scope])}</span>
       </NavLink>
     ) : null;

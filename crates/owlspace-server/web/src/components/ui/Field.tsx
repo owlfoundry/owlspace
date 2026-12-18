@@ -69,16 +69,17 @@ export function SettingsCard({
   children: ReactNode;
   actions?: ReactNode;
 }) {
+  const id = useId();
   return (
-    <section className="settings-card">
+    <section className="settings-card" aria-labelledby={id}>
       <header className="settings-card-head">
         <div>
-          <h2>{title}</h2>
+          <h2 id={id}>{title}</h2>
           {detail && <p>{detail}</p>}
         </div>
         {actions}
       </header>
-      <div className="settings-card-content">{children}</div>
+      <div className="settings-card-content settings-group">{children}</div>
     </section>
   );
 }

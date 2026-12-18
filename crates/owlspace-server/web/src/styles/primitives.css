@@ -869,6 +869,9 @@ dialog::backdrop {
   font-weight: 660;
 }
 .settings-card {
+  min-inline-size: 0;
+}
+.settings-group {
   border: 1px solid var(--owl-border);
   border-radius: var(--radius-md);
   background: var(--owl-surface);
@@ -880,15 +883,12 @@ dialog::backdrop {
   align-items: center;
   justify-content: space-between;
   gap: 8px 16px;
-  padding: 14px 16px;
+  margin-block-end: 10px;
 }
 .settings-card-head p {
   color: var(--owl-muted);
   font-size: 13px;
   margin-block-start: 4px;
-}
-.settings-card-content > *:not(:empty) {
-  border-block-start: 1px solid var(--owl-border);
 }
 .settings-card-content > .empty--section {
   padding: 16px;
@@ -897,7 +897,7 @@ dialog::backdrop {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 6px 18px;
+  gap: 8px 16px;
   padding: 12px 16px;
 }
 .setting-row + .setting-row {
@@ -947,6 +947,12 @@ dialog::backdrop {
 @media (width < 600px) {
   .setting-row {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .setting-row-control {
+    justify-self: start;
+  }
+  .setting-row:has(.toggle-switch) {
+    grid-template-columns: minmax(0, 1fr) auto;
   }
   .setting-row-control
     > :is(.control, .picker, .number-stepper):not(
