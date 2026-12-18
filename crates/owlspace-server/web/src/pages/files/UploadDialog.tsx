@@ -1,10 +1,7 @@
-import { ValidationError } from "../../i18n/validation-error.ts";
-import { useLocale } from "../../i18n/provider";
-import { draftLocked } from "../../components/ui/draft-lock";
-import { useRef } from "react";
-import { spaceFileAtPath, publishFile } from "../../api/files";
+import { useRef, useState } from "react";
+import { publishFile, spaceFileAtPath } from "../../api/files";
 import { ApiError, type Schema } from "../../api/session";
-import { type Scope } from "../../api/workspace";
+import type { SpaceDriveTarget } from "../../api/space-files-model";
 import {
   Button,
   Dialog,
@@ -14,7 +11,10 @@ import {
   Input,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
-import { refreshFiles } from "./model";
+import { draftLocked } from "../../components/ui/draft-lock";
+import { useLocale } from "../../i18n/provider";
+import { ValidationError } from "../../i18n/validation-error.ts";
+import { refreshSpaceDrive } from "./model";
 
 const isUploadRevisionConflict = (error: unknown) =>
   error instanceof ApiError &&
@@ -22,29 +22,40 @@ const isUploadRevisionConflict = (error: unknown) =>
   error.code === "revision_conflict";
 
 export function Upload({
-  scope,
+  drive,
+  driveName,
   account,
   current,
   close,
 }: {
-  scope: Scope;
+  drive: SpaceDriveTarget;
+  driveName: string;
   account: string;
   current?: Schema<"SpaceFilePath">;
   close: () => void;
 }) {
   const { t } = useLocale();
   const action = useAction();
+  const [lockedDrive] = useState(drive);
+  const [lockedDriveName] = useState(driveName);
+  const [lockedCurrent] = useState(current);
   const attempt = useRef<
     { path: string; file: File; revision: number; key: string } | undefined
   >(undefined);
-  const conflicted = !!current && isUploadRevisionConflict(action.error);
+  const conflicted = !!lockedCurrent && isUploadRevisionConflict(action.error);
   const locked = draftLocked(action.pending, conflicted);
+  const pathLabel =
+    lockedDrive.scope === "organization"
+      ? t("uploadDialog.organizationRelativePath")
+      : lockedDrive.scope === "personal"
+        ? t("uploadDialog.personalRelativePath")
+        : t("uploadDialog.workspaceRelativePath");
   return (
     <Dialog
       open
       close={close}
       title={
-        current
+        lockedCurrent
           ? t("spaceFilesTab.uploadNewVersion")
           : t("uploadDialog.uploadSpaceFile")
       }
@@ -58,7 +69,8 @@ export function Upload({
           const data = new FormData(event.currentTarget);
           const file = data.get("file");
           if (!(file instanceof File)) return;
-          const path = current?.canonical_path ?? field(data, "path").trim();
+          const path =
+            lockedCurrent?.canonical_path ?? field(data, "path").trim();
           void action.run(async () => {
             const last = attempt.current;
             const same =
@@ -68,43 +80,57 @@ export function Upload({
               last.file.size === file.size &&
               last.file.lastModified === file.lastModified;
             const existing =
-              current || same ? null : await spaceFileAtPath(scope, path);
+              lockedCurrent || same
+                ? null
+                : await spaceFileAtPath(lockedDrive, path);
             if (existing?.current_version_id)
               throw new ValidationError("validation.existingFile");
             const revision = same
               ? last.revision
-              : (current?.revision ?? existing?.revision ?? 0);
+              : (lockedCurrent?.revision ?? existing?.revision ?? 0);
             const key = same ? last.key : crypto.randomUUID();
             attempt.current = { path, file, revision, key };
             try {
-              await publishFile(scope, account, path, revision, file, key);
+              await publishFile(
+                lockedDrive,
+                account,
+                path,
+                revision,
+                file,
+                key,
+              );
             } catch (error) {
               if (error instanceof ApiError && error.status < 500)
                 attempt.current = undefined;
               if (isUploadRevisionConflict(error)) {
                 await Promise.allSettled([
-                  refreshFiles(scope),
-                  ...(current ? [] : [spaceFileAtPath(scope, path)]),
+                  refreshSpaceDrive(lockedDrive),
+                  ...(lockedCurrent
+                    ? []
+                    : [spaceFileAtPath(lockedDrive, path)]),
                 ]);
               }
               throw error;
             }
             close();
-            await refreshFiles(scope);
+            await refreshSpaceDrive(lockedDrive);
           });
         }}
       >
+        <p className="meta">
+          {t("uploadDialog.targetDrive")} <strong>{lockedDriveName}</strong>
+        </p>
         <fieldset
           className="operation-fieldset stack"
           disabled={action.pending}
         >
-          {current ? (
+          {lockedCurrent ? (
             <p>
-              <code>{current.canonical_path}</code>{" "}
-              {t("files.versionRevision", { revision: current.revision })}
+              <code>{lockedCurrent.canonical_path}</code>{" "}
+              {t("files.versionRevision", { revision: lockedCurrent.revision })}
             </p>
           ) : (
-            <Field label={t("uploadDialog.workspaceRelativePath")}>
+            <Field label={pathLabel}>
               <Input name="path" required />
             </Field>
           )}

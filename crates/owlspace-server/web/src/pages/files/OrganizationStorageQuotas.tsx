@@ -1,0 +1,793 @@
+import { useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import {
+  fetchOrganizationUsage,
+  organizationUsageKey,
+  organizationUsageOptions,
+  personalFileUsageOptions,
+  setDefaultPersonalFileQuota,
+  setMemberPersonalFileQuota,
+} from "../../api/files";
+import { formatBytes } from "../../api/format";
+import { api, queryClient, required, type Schema } from "../../api/session";
+import {
+  isQuotaUnit,
+  memberDiffersFromOrgDefault,
+  parseMemberQuotaDraft,
+  parseQuotaDraft,
+  quotaBytesToDraft,
+  quotaUnits,
+  type QuotaUnit,
+} from "../../api/space-files-model";
+import { readable } from "../../api/workspace";
+import {
+  Avatar,
+  Button,
+  Dialog,
+  EmptyState,
+  ErrorState,
+  Field,
+  FormActions,
+  Input,
+  Option,
+  Pill,
+  Select,
+  SettingRow,
+  SettingsCard,
+  Skeleton,
+  Toast,
+} from "../../components/ui";
+import { useAction } from "../../components/ui/action";
+import { roleLabels } from "../../i18n/labels";
+import { useLocale, type Translate } from "../../i18n/provider";
+import { ValidationError } from "../../i18n/validation-error";
+import type { Org } from "../../routes";
+
+function formatQuotaSummary(
+  limit: number | null | undefined,
+  locale: "en" | "zh",
+  t: Translate,
+) {
+  if (limit == null) return t("storage.unlimited");
+  if (limit === 0) return t("storage.uploadsDisabledShort");
+  return formatBytes(limit, locale);
+}
+
+function formatUsedWithReserved(
+  used: number,
+  reserved: number,
+  locale: "en" | "zh",
+  t: Translate,
+) {
+  const base = formatBytes(used, locale);
+  return reserved > 0
+    ? `${base} · ${t("storage.reservedCount", {
+        reserved: formatBytes(reserved, locale),
+      })}`
+    : base;
+}
+
+export function PersonalStorageCard({ org }: { org: Org }) {
+  const { locale, t } = useLocale();
+  const query = useQuery({
+    ...personalFileUsageOptions(org.organization_id),
+    enabled: org.role !== "viewer",
+  });
+  if (org.role === "viewer") return null;
+  const usage = readable(query);
+  const limit = usage?.limit;
+  const overQuota = limit != null && limit > 0 && (usage?.used ?? 0) > limit;
+  const poolTotal = usage ? usage.used + usage.reserved : 0;
+  return (
+    <SettingsCard title={t("storage.personalTitle")}>
+      {query.isPending && <Skeleton label={t("storage.loading")} />}
+      <ErrorState error={query.error} again={() => void query.refetch()} />
+      {usage && (
+        <SettingRow
+          label={t("storage.personalDrive")}
+          hint={
+            limit === 0
+              ? t("storage.personalDisabledHint")
+              : limit == null
+                ? t("storage.personalUnlimitedHint")
+                : t("storage.personalLimitHint", {
+                    limit: formatBytes(limit, locale),
+                  })
+          }
+        >
+          <div className="storage-metric-cell">
+            <span className="mono storage-metric-value">
+              {limit != null && limit > 0
+                ? `${formatBytes(usage.used, locale)} / ${formatBytes(limit, locale)}`
+                : formatBytes(usage.used, locale)}
+            </span>
+            {usage.reserved > 0 && (
+              <small className="muted mono">
+                {t("storage.reservedCount", {
+                  reserved: formatBytes(usage.reserved, locale),
+                })}
+              </small>
+            )}
+            {overQuota && <Pill tone="warning">{t("storage.overQuota")}</Pill>}
+            {limit != null && limit > 0 && (
+              <progress
+                className="storage-meter"
+                value={Math.min(poolTotal, limit)}
+                max={limit}
+              />
+            )}
+          </div>
+        </SettingRow>
+      )}
+    </SettingsCard>
+  );
+}
+
+export function OrganizationStorageQuotas({
+  org,
+  editable,
+}: {
+  org: Org;
+  editable: boolean;
+}) {
+  const { locale, t } = useLocale();
+  const usageQuery = useQuery(organizationUsageOptions(org.organization_id));
+  const membersQuery = useQuery({
+    queryKey: ["org-members", org.organization_id],
+    meta: { clearOnAccessLoss: true },
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET("/api/browser/organizations/{org}/members", {
+          params: { path: { org: org.organization_id } },
+          signal,
+        }),
+      ),
+  });
+  const usage = readable(usageQuery);
+  const memberDirectory = new Map(
+    (readable(membersQuery) ?? []).map((entry) => [entry.account_id, entry]),
+  );
+  const workspaceDirectory = new Map(
+    org.workspaces.map((entry) => [entry.workspace_id, entry]),
+  );
+
+  // Pagination tail state resets when switching orgs, after explicit quota writes,
+  // or when a refetched page-1 snapshot changes its IDs, next cursor, or default quota.
+  const [pageEpoch, setPageEpoch] = useState(0);
+  const [workspacePages, setWorkspacePages] = useState<{
+    signature: string;
+    epoch: number;
+    rows: Schema<"WorkspaceFileUsage">[];
+    nextAfter: string | null;
+  }>();
+  const [memberPages, setMemberPages] = useState<{
+    signature: string;
+    epoch: number;
+    rows: Schema<"PersonalFileUsage">[];
+    nextAfter: string | null;
+  }>();
+  const loadMoreWorkspaces = useAction();
+  const loadMoreMembers = useAction();
+  const [editingMember, setEditingMember] =
+    useState<Schema<"PersonalFileUsage">>();
+  const [toast, setToast] = useState("");
+
+  const drives = usage?.space_file_drives;
+  const workspacePage1Signature = drives
+    ? `${org.organization_id}|${drives.next_workspace_after ?? ""}|${drives.workspaces.map((entry) => entry.workspace_id).join(",")}`
+    : "";
+  const memberPage1Signature = drives
+    ? `${org.organization_id}|${drives.default_personal_file_quota_bytes ?? ""}|${drives.next_member_after ?? ""}|${drives.members.map((entry) => entry.account_id).join(",")}`
+    : "";
+  const currentPagingRef = useRef({
+    workspaceSignature: workspacePage1Signature,
+    memberSignature: memberPage1Signature,
+    epoch: pageEpoch,
+  });
+  useEffect(() => {
+    currentPagingRef.current = {
+      workspaceSignature: workspacePage1Signature,
+      memberSignature: memberPage1Signature,
+      epoch: pageEpoch,
+    };
+  }, [workspacePage1Signature, memberPage1Signature, pageEpoch]);
+
+  const activeWorkspacePages =
+    workspacePages?.signature === workspacePage1Signature &&
+    workspacePages.epoch === pageEpoch
+      ? workspacePages
+      : undefined;
+  const activeMemberPages =
+    memberPages?.signature === memberPage1Signature &&
+    memberPages.epoch === pageEpoch
+      ? memberPages
+      : undefined;
+
+  const workspaceRows = drives
+    ? [
+        ...drives.workspaces,
+        ...(activeWorkspacePages?.rows ?? []).filter(
+          (extra) =>
+            !drives.workspaces.some(
+              (base) => base.workspace_id === extra.workspace_id,
+            ),
+        ),
+      ]
+    : [];
+  const nextWorkspaceAfter = activeWorkspacePages
+    ? activeWorkspacePages.nextAfter
+    : (drives?.next_workspace_after ?? null);
+
+  const memberRows = drives
+    ? [
+        ...drives.members,
+        ...(activeMemberPages?.rows ?? []).filter(
+          (extra) =>
+            !drives.members.some(
+              (base) => base.account_id === extra.account_id,
+            ),
+        ),
+      ]
+    : [];
+  const nextMemberAfter = activeMemberPages
+    ? activeMemberPages.nextAfter
+    : (drives?.next_member_after ?? null);
+
+  const refreshUsage = async () => {
+    setPageEpoch((value) => value + 1);
+    setWorkspacePages(undefined);
+    setMemberPages(undefined);
+    await Promise.all([
+      queryClient.invalidateQueries({
+        queryKey: organizationUsageKey(org.organization_id),
+      }),
+      queryClient.invalidateQueries({
+        queryKey: ["personal-file-usage", org.organization_id],
+      }),
+    ]);
+  };
+
+  const pool = usage?.space_files;
+  const poolLimit = pool?.limit;
+  const poolTotal =
+    (pool?.used ?? 0) + (pool?.reserved ?? 0) + (drives?.external_bytes ?? 0);
+
+  return (
+    <div className="settings-stack" aria-label={t("storage.sectionTitle")}>
+      {usageQuery.isPending && <Skeleton label={t("storage.loading")} />}
+      <ErrorState
+        error={usageQuery.error}
+        again={() => void usageQuery.refetch()}
+      />
+      {usage && drives && pool && (
+        <>
+          <SettingsCard
+            title={t("storage.poolTitle")}
+            detail={t("storage.poolDetail")}
+          >
+            <SettingRow
+              label={t("storage.organizationPool")}
+              hint={
+                poolLimit != null
+                  ? t("storage.poolLimitHint", {
+                      limit: formatBytes(poolLimit, locale),
+                    })
+                  : t("storage.unlimited")
+              }
+            >
+              <div className="storage-metric-cell">
+                <span className="mono storage-metric-value">
+                  {poolLimit != null
+                    ? `${formatBytes(poolTotal, locale)} / ${formatBytes(poolLimit, locale)}`
+                    : formatBytes(poolTotal, locale)}
+                </span>
+                {pool.reserved > 0 && (
+                  <small className="muted mono">
+                    {t("storage.reservedCount", {
+                      reserved: formatBytes(pool.reserved, locale),
+                    })}
+                  </small>
+                )}
+                {poolLimit != null && poolLimit > 0 && (
+                  <progress
+                    className="storage-meter"
+                    value={Math.min(poolTotal, poolLimit)}
+                    max={poolLimit}
+                  />
+                )}
+              </div>
+            </SettingRow>
+            <SettingRow label={t("files.scopeOrganization")}>
+              <span className="mono storage-metric-value">
+                {formatUsedWithReserved(
+                  drives.organization.used,
+                  drives.organization.reserved,
+                  locale,
+                  t,
+                )}
+              </span>
+            </SettingRow>
+            <SettingRow label={t("storage.workspaceDrivesTotal")}>
+              <span className="mono storage-metric-value">
+                {formatUsedWithReserved(
+                  drives.workspace.used,
+                  drives.workspace.reserved,
+                  locale,
+                  t,
+                )}
+              </span>
+            </SettingRow>
+            <SettingRow label={t("storage.personalDrivesTotal")}>
+              <span className="mono storage-metric-value">
+                {formatUsedWithReserved(
+                  drives.personal.used,
+                  drives.personal.reserved,
+                  locale,
+                  t,
+                )}
+              </span>
+            </SettingRow>
+            {drives.external_bytes > 0 && (
+              <SettingRow label={t("storage.externalBytes")}>
+                <span className="mono storage-metric-value">
+                  {formatBytes(drives.external_bytes, locale)}
+                </span>
+              </SettingRow>
+            )}
+          </SettingsCard>
+
+          <DefaultPersonalQuotaCard
+            key={`${org.organization_id}:${drives.default_personal_file_quota_bytes ?? "unlimited"}`}
+            orgId={org.organization_id}
+            currentBytes={drives.default_personal_file_quota_bytes ?? null}
+            editable={editable}
+            onSaved={async () => {
+              await refreshUsage();
+              setToast(t("storage.defaultQuotaSaved"));
+            }}
+          />
+
+          <SettingsCard
+            kind="collection"
+            title={t("storage.workspacesTitle")}
+            detail={t("storage.workspacesDetail")}
+          >
+            {workspaceRows.length > 0 ? (
+              <ul className="settings-list collection-list">
+                {workspaceRows.map((entry) => {
+                  const ws = workspaceDirectory.get(entry.workspace_id);
+                  const over =
+                    entry.limit != null &&
+                    entry.limit > 0 &&
+                    entry.used > entry.limit;
+                  return (
+                    <li
+                      key={entry.workspace_id}
+                      className="row spread storage-usage-row"
+                    >
+                      <div className="row storage-usage-identity">
+                        <strong>
+                          <bdi>{ws?.name ?? entry.workspace_id}</bdi>
+                        </strong>
+                        {ws?.lifecycle === "archived" && (
+                          <Pill>{t("org.archived")}</Pill>
+                        )}
+                        {over && (
+                          <Pill tone="warning">{t("storage.overQuota")}</Pill>
+                        )}
+                      </div>
+                      <span className="mono storage-metric-value">
+                        {formatUsedWithReserved(
+                          entry.used,
+                          entry.reserved,
+                          locale,
+                          t,
+                        )}
+                        {entry.limit != null
+                          ? ` / ${formatBytes(entry.limit, locale)}`
+                          : ""}
+                      </span>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <EmptyState variant="section" title={t("storage.noWorkspaces")} />
+            )}
+            <ErrorState error={loadMoreWorkspaces.error} />
+            {nextWorkspaceAfter && (
+              <div className="storage-list-footer">
+                <Button
+                  size="sm"
+                  disabled={loadMoreWorkspaces.pending}
+                  onClick={() =>
+                    void loadMoreWorkspaces.run(async () => {
+                      const startSignature = workspacePage1Signature;
+                      const startEpoch = pageEpoch;
+                      const startRows = activeWorkspacePages?.rows ?? [];
+                      const next = await fetchOrganizationUsage(
+                        org.organization_id,
+                        { workspace_after: nextWorkspaceAfter },
+                      );
+                      if (
+                        currentPagingRef.current.workspaceSignature !==
+                          startSignature ||
+                        currentPagingRef.current.epoch !== startEpoch
+                      )
+                        return;
+                      setWorkspacePages({
+                        signature: startSignature,
+                        epoch: startEpoch,
+                        rows: [
+                          ...startRows,
+                          ...next.space_file_drives.workspaces,
+                        ],
+                        nextAfter:
+                          next.space_file_drives.next_workspace_after ?? null,
+                      });
+                    })
+                  }
+                >
+                  {t("storage.loadMoreWorkspaces")}
+                </Button>
+              </div>
+            )}
+          </SettingsCard>
+
+          <SettingsCard
+            kind="collection"
+            title={t("storage.membersTitle")}
+            detail={t("storage.membersDetail")}
+          >
+            <ErrorState error={membersQuery.error} />
+            {memberRows.length > 0 ? (
+              <ul className="settings-list collection-list">
+                {memberRows.map((entry) => {
+                  const member = memberDirectory.get(entry.account_id);
+                  const displayName = member?.display_name ?? entry.account_id;
+                  const differs = memberDiffersFromOrgDefault(
+                    entry.limit,
+                    drives.default_personal_file_quota_bytes,
+                  );
+                  const over =
+                    entry.limit != null &&
+                    entry.limit > 0 &&
+                    entry.used > entry.limit;
+                  return (
+                    <li
+                      key={entry.account_id}
+                      className="row spread storage-usage-row"
+                    >
+                      <div className="row storage-usage-identity">
+                        <Avatar name={displayName} />
+                        <strong>
+                          <bdi>{displayName}</bdi>
+                        </strong>
+                        {member && <Pill>{t(roleLabels[member.role])}</Pill>}
+                        {differs && (
+                          <Pill tone="info">{t("storage.customQuota")}</Pill>
+                        )}
+                        {over && (
+                          <Pill tone="warning">{t("storage.overQuota")}</Pill>
+                        )}
+                      </div>
+                      <div className="row storage-usage-actions">
+                        <span className="mono storage-metric-value">
+                          {formatUsedWithReserved(
+                            entry.used,
+                            entry.reserved,
+                            locale,
+                            t,
+                          )}{" "}
+                          · {formatQuotaSummary(entry.limit, locale, t)}
+                        </span>
+                        {editable && (
+                          <Button
+                            size="sm"
+                            onClick={() => setEditingMember(entry)}
+                          >
+                            {t("storage.setQuota")}
+                          </Button>
+                        )}
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+            ) : (
+              <EmptyState variant="section" title={t("storage.noMembers")} />
+            )}
+            <ErrorState error={loadMoreMembers.error} />
+            {nextMemberAfter && (
+              <div className="storage-list-footer">
+                <Button
+                  size="sm"
+                  disabled={loadMoreMembers.pending}
+                  onClick={() =>
+                    void loadMoreMembers.run(async () => {
+                      const startSignature = memberPage1Signature;
+                      const startEpoch = pageEpoch;
+                      const startRows = activeMemberPages?.rows ?? [];
+                      const next = await fetchOrganizationUsage(
+                        org.organization_id,
+                        { member_after: nextMemberAfter },
+                      );
+                      if (
+                        currentPagingRef.current.memberSignature !==
+                          startSignature ||
+                        currentPagingRef.current.epoch !== startEpoch
+                      )
+                        return;
+                      setMemberPages({
+                        signature: startSignature,
+                        epoch: startEpoch,
+                        rows: [...startRows, ...next.space_file_drives.members],
+                        nextAfter:
+                          next.space_file_drives.next_member_after ?? null,
+                      });
+                    })
+                  }
+                >
+                  {t("storage.loadMoreMembers")}
+                </Button>
+              </div>
+            )}
+          </SettingsCard>
+
+          {editable && editingMember && (
+            <MemberQuotaDialog
+              key={editingMember.account_id}
+              orgId={org.organization_id}
+              member={editingMember}
+              memberName={
+                memberDirectory.get(editingMember.account_id)?.display_name ??
+                editingMember.account_id
+              }
+              orgDefaultBytes={drives.default_personal_file_quota_bytes ?? null}
+              close={() => setEditingMember(undefined)}
+              onSaved={async () => {
+                setEditingMember(undefined);
+                await refreshUsage();
+                setToast(t("storage.memberQuotaSaved"));
+              }}
+            />
+          )}
+        </>
+      )}
+      <Toast message={toast} />
+    </div>
+  );
+}
+
+function DefaultPersonalQuotaCard({
+  orgId,
+  currentBytes,
+  editable,
+  onSaved,
+}: {
+  orgId: string;
+  currentBytes: number | null;
+  editable: boolean;
+  onSaved: () => Promise<void>;
+}) {
+  const { locale, t } = useLocale();
+  const initial = quotaBytesToDraft(currentBytes);
+  const [amount, setAmount] = useState(initial.amount);
+  const [unit, setUnit] = useState<QuotaUnit>(initial.unit);
+  const action = useAction();
+
+  const parsed = parseQuotaDraft(amount, unit);
+  const dirty = !parsed.ok || parsed.bytes !== currentBytes;
+
+  return (
+    <SettingsCard
+      title={t("storage.defaultPersonalTitle")}
+      detail={t("storage.defaultPersonalDetail")}
+    >
+      <form
+        className="settings-card-form"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!editable || action.pending || !dirty) return;
+          void action.run(async () => {
+            if (!parsed.ok)
+              throw new ValidationError("validation.defaultQuotaValue");
+            await setDefaultPersonalFileQuota(orgId, parsed.bytes);
+            await onSaved();
+          });
+        }}
+      >
+        <SettingRow
+          label={t("storage.defaultPersonalLabel")}
+          hint={t("storage.currentEffective", {
+            value: formatQuotaSummary(currentBytes, locale, t),
+          })}
+        >
+          <div className="quota-input-group">
+            <Input
+              name="default_personal_quota"
+              type="text"
+              inputMode="numeric"
+              controlSize="sm"
+              placeholder={t("storage.unlimited")}
+              value={amount}
+              disabled={!editable || action.pending}
+              onChange={(event) => setAmount(event.currentTarget.value)}
+            />
+            <Select
+              aria-label={t("storage.unit")}
+              controlSize="sm"
+              value={unit}
+              disabled={!editable || action.pending}
+              onValueChange={(value) => {
+                if (isQuotaUnit(value)) setUnit(value);
+              }}
+            >
+              {quotaUnits.map((item) => (
+                <Option key={item} value={item}>
+                  {item}
+                </Option>
+              ))}
+            </Select>
+          </div>
+        </SettingRow>
+        <ErrorState error={action.error} />
+        {editable && (
+          <FormActions>
+            {currentBytes !== null && (
+              <Button
+                variant="quiet"
+                disabled={action.pending}
+                onClick={() => {
+                  void action.run(async () => {
+                    await setDefaultPersonalFileQuota(orgId, null);
+                    await onSaved();
+                  });
+                }}
+              >
+                {t("storage.clearLimit")}
+              </Button>
+            )}
+            <Button
+              type="submit"
+              variant={dirty ? "primary" : "secondary"}
+              disabled={action.pending || !dirty}
+            >
+              {t("common.save")}
+            </Button>
+          </FormActions>
+        )}
+      </form>
+    </SettingsCard>
+  );
+}
+
+function MemberQuotaDialog({
+  orgId,
+  member,
+  memberName,
+  orgDefaultBytes,
+  close,
+  onSaved,
+}: {
+  orgId: string;
+  member: Schema<"PersonalFileUsage">;
+  memberName: string;
+  orgDefaultBytes: number | null;
+  close: () => void;
+  onSaved: () => Promise<void>;
+}) {
+  const { locale, t } = useLocale();
+  const initialBytes = member.limit ?? null;
+  const initial = quotaBytesToDraft(initialBytes);
+  const [amount, setAmount] = useState(initial.amount);
+  const [unit, setUnit] = useState<QuotaUnit>(initial.unit);
+  const action = useAction();
+
+  const trimmed = amount.trim();
+  const parsed = parseMemberQuotaDraft(amount, unit);
+  const unchanged =
+    (trimmed === "" && initialBytes === null) ||
+    (parsed.ok && parsed.bytes === initialBytes);
+
+  return (
+    <Dialog
+      open
+      close={close}
+      title={t("storage.memberQuotaDialogTitle")}
+      dismissible={!action.pending}
+    >
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (action.pending || unchanged) return;
+          void action.run(async () => {
+            if (!parsed.ok)
+              throw new ValidationError("validation.memberQuotaValue");
+            await setMemberPersonalFileQuota(
+              orgId,
+              member.account_id,
+              parsed.bytes,
+            );
+            await onSaved();
+          });
+        }}
+      >
+        <p>
+          <strong>
+            <bdi>{memberName}</bdi>
+          </strong>{" "}
+          <span className="meta mono">
+            · {formatUsedWithReserved(member.used, member.reserved, locale, t)}
+          </span>
+        </p>
+        <p className="meta">
+          {t("storage.memberOrgDefaultHint", {
+            value: formatQuotaSummary(orgDefaultBytes, locale, t),
+          })}
+        </p>
+        <Field
+          label={t("storage.memberQuotaLabel")}
+          hint={t("storage.memberQuotaHint")}
+        >
+          <div className="quota-input-group">
+            <Input
+              name="member_personal_quota"
+              type="text"
+              inputMode="numeric"
+              autoFocus
+              placeholder={t("storage.unlimited")}
+              value={amount}
+              disabled={action.pending}
+              onChange={(event) => setAmount(event.currentTarget.value)}
+            />
+            <Select
+              aria-label={t("storage.unit")}
+              value={unit}
+              disabled={action.pending}
+              onValueChange={(value) => {
+                if (isQuotaUnit(value)) setUnit(value);
+              }}
+            >
+              {quotaUnits.map((item) => (
+                <Option key={item} value={item}>
+                  {item}
+                </Option>
+              ))}
+            </Select>
+          </div>
+        </Field>
+        <ErrorState error={action.error} />
+        <div className="row collab-wrap">
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={action.pending || unchanged}
+          >
+            {t("common.save")}
+          </Button>
+          <Button
+            variant="secondary"
+            disabled={action.pending}
+            onClick={() =>
+              void action.run(async () => {
+                await setMemberPersonalFileQuota(
+                  orgId,
+                  member.account_id,
+                  null,
+                );
+                await onSaved();
+              })
+            }
+          >
+            {t("storage.useOrgDefault")}
+          </Button>
+          <Button variant="quiet" disabled={action.pending} onClick={close}>
+            {t("common.cancel")}
+          </Button>
+        </div>
+      </form>
+    </Dialog>
+  );
+}

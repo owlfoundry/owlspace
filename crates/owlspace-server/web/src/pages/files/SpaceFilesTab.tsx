@@ -1,21 +1,34 @@
-import { formatBytes } from "../../api/format";
-import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { downloadVersion, spaceFilesApi } from "../../api/files";
-import { api, required, type Schema } from "../../api/session";
-import { readable, workspaceKey, type Scope } from "../../api/workspace";
+import {
+  deleteSpaceFile,
+  downloadVersion,
+  getSpaceFile,
+  listSpaceFiles,
+} from "../../api/files";
+import { formatBytes } from "../../api/format";
+import { type Schema } from "../../api/session";
+import {
+  spaceDriveQueryKey,
+  writablePromoteTargets,
+  type SpaceDriveTarget,
+} from "../../api/space-files-model";
+import { readable } from "../../api/workspace";
 import {
   Button,
   Dialog,
-  Icon,
   EmptyState,
   ErrorState,
+  Icon,
+  Pill,
   Skeleton,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
 import { RevisionDelete } from "../../components/ui/RevisionDialogs";
-import { refreshFiles } from "./model";
+import { useLocale } from "../../i18n/provider";
+import type { Org, Workspace } from "../../routes";
+import { refreshSpaceDrive } from "./model";
+import { Promotion, type PromoteSource } from "./PromoteDialog";
 import { Upload } from "./UploadDialog";
 
 export function SpaceVersionFacts({
@@ -43,54 +56,132 @@ export function SpaceVersionFacts({
 }
 
 export function SpaceFilesTab({
-  scope,
+  drive,
+  driveName,
+  org,
+  workspace,
   account,
   writable,
   canDelete,
+  personalUsage,
+  personalUsageError,
+  retryPersonalUsage,
 }: {
-  scope: Scope;
+  drive: SpaceDriveTarget;
+  driveName: string;
+  org: Org;
+  workspace: Workspace;
   account: string;
   writable: boolean;
   canDelete: boolean;
+  personalUsage?: Schema<"StorageUsage"> | undefined;
+  personalUsageError?: unknown;
+  retryPersonalUsage?: (() => void) | undefined;
 }) {
-  const { t } = useLocale();
+  const { locale, t } = useLocale();
   const query = useInfiniteQuery({
-    queryKey: workspaceKey(scope, "files", "space"),
+    queryKey: spaceDriveQueryKey(drive),
+    meta: { clearOnAccessLoss: true },
     initialPageParam: "",
-    queryFn: async ({ pageParam, signal }) =>
-      required(
-        await api.GET(spaceFilesApi, {
-          params: { path: scope, query: pageParam ? { after: pageParam } : {} },
-          signal,
-        }),
-      ),
+    queryFn: ({ pageParam, signal }) =>
+      listSpaceFiles(drive, pageParam || undefined, signal),
     getNextPageParam: (page) => page.next_after ?? undefined,
   });
   const files = readable(query)?.pages.flatMap((page) => page.paths);
+  const canPromote =
+    writablePromoteTargets(org, workspace.workspace_id).scopes.length > 0;
+  const personalUploadsDisabled =
+    drive.scope === "personal" && personalUsage?.limit === 0;
+  const personalUploadsBlocked =
+    drive.scope === "personal" && (!personalUsage || personalUsage.limit === 0);
+  const personalOverQuota =
+    personalUsage?.limit != null &&
+    personalUsage.limit > 0 &&
+    personalUsage.used > personalUsage.limit;
+
+  const emptyTitle =
+    drive.scope === "organization"
+      ? t("files.noOrganization")
+      : drive.scope === "personal"
+        ? t("files.noPersonal")
+        : t("files.noSpace");
+  const emptyDetail =
+    drive.scope === "organization"
+      ? t(
+          writable
+            ? "spaceFilesTab.organizationEmptyAdmin"
+            : "spaceFilesTab.organizationEmptyReader",
+        )
+      : drive.scope === "personal"
+        ? t(
+            personalUploadsDisabled
+              ? "spaceFilesTab.personalEmptyDisabled"
+              : "spaceFilesTab.personalEmpty",
+          )
+        : t("spaceFilesTab.publishAFileToShareItWith");
+
   return (
     <>
+      {drive.scope === "organization" && !writable && (
+        <p className="meta">{t("spaceFilesTab.organizationReadOnly")}</p>
+      )}
+      {drive.scope === "personal" && personalUsage && (
+        <p className="meta files-usage-summary">
+          <span>
+            {personalUsage.limit == null
+              ? t("files.personalUsageUnlimited", {
+                  used: formatBytes(personalUsage.used, locale),
+                })
+              : personalUsage.limit === 0
+                ? t("files.personalUsageDisabled", {
+                    used: formatBytes(personalUsage.used, locale),
+                  })
+                : t("files.personalUsageLimited", {
+                    used: formatBytes(personalUsage.used, locale),
+                    limit: formatBytes(personalUsage.limit, locale),
+                  })}
+            {personalUsage.reserved > 0
+              ? ` · ${t("storage.reservedCount", {
+                  reserved: formatBytes(personalUsage.reserved, locale),
+                })}`
+              : ""}
+          </span>
+          {personalOverQuota && (
+            <Pill tone="warning">{t("storage.overQuota")}</Pill>
+          )}
+        </p>
+      )}
+      {drive.scope === "personal" && personalUsageError != null && (
+        <ErrorState
+          error={personalUsageError}
+          {...(retryPersonalUsage ? { again: retryPersonalUsage } : {})}
+        />
+      )}
       {query.isPending && <Skeleton label={t("files.loading")} />}
-      <ErrorState error={query.error} />
+      <ErrorState
+        error={query.error}
+        again={() => void query.refetch({ cancelRefetch: false })}
+      />
       {files &&
         (files.length ? (
           <ul className="collab-list space-file-list collection-list">
             {files.map((entry) => (
               <SpaceItem
                 key={entry.path_id}
-                scope={scope}
+                drive={drive}
+                driveName={driveName}
+                org={org}
+                workspace={workspace}
                 entry={entry}
                 account={account}
-                writable={writable}
+                writable={writable && !personalUploadsBlocked}
                 canDelete={canDelete}
+                canPromote={canPromote}
               />
             ))}
           </ul>
         ) : (
-          <EmptyState
-            icon="folder"
-            title={t("files.noSpace")}
-            detail={t("spaceFilesTab.publishAFileToShareItWith")}
-          />
+          <EmptyState icon="folder" title={emptyTitle} detail={emptyDetail} />
         ))}
       {query.hasNextPage && (
         <Button
@@ -105,40 +196,51 @@ export function SpaceFilesTab({
 }
 
 function SpaceItem({
-  scope,
+  drive,
+  driveName,
+  org,
+  workspace,
   entry,
   writable,
   canDelete,
+  canPromote,
   account,
 }: {
-  scope: Scope;
+  drive: SpaceDriveTarget;
+  driveName: string;
+  org: Org;
+  workspace: Workspace;
   entry: Schema<"SpaceFilePath">;
   writable: boolean;
   canDelete: boolean;
+  canPromote: boolean;
   account: string;
 }) {
   const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
   const [upload, setUpload] = useState<Schema<"SpaceFilePath">>();
+  const [promoteSource, setPromoteSource] =
+    useState<Extract<PromoteSource, { kind: "space" }>>();
   const [remove, setRemove] = useState(false);
   const action = useAction();
-  const path = { ...scope, path_id: entry.path_id };
   const detail = useQuery({
-    queryKey: workspaceKey(scope, "files", "space", entry.path_id),
+    queryKey: spaceDriveQueryKey(drive, entry.path_id),
+    meta: { clearOnAccessLoss: true },
     enabled: expanded,
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(`${spaceFilesApi}/{path_id}`, {
-          params: { path },
-          signal,
-        }),
-      ),
+    queryFn: ({ signal }) => getSpaceFile(drive, entry.path_id, signal),
   });
   const current = readable(detail);
   const version = current?.current_version;
   const index = entry.canonical_path.lastIndexOf("/");
   const name = entry.canonical_path.slice(index + 1);
   const directory = index >= 0 ? entry.canonical_path.slice(0, index + 1) : "";
+  const driveBadge =
+    drive.scope === "organization"
+      ? t("files.scopeOrganization")
+      : drive.scope === "personal"
+        ? t("files.scopePersonal")
+        : t("files.scopeWorkspace");
+
   return (
     <li className="space-file-item">
       <button
@@ -169,13 +271,19 @@ function SpaceItem({
         <Dialog
           open
           title={name}
-          close={() => setExpanded(false)}
+          close={() => {
+            setExpanded(false);
+            setPromoteSource(undefined);
+          }}
           kind="file-details"
           dismissible={!action.pending}
         >
-          <p className="muted">
-            <code dir="ltr">{entry.canonical_path}</code>
-          </p>
+          <div className="file-drawer-meta">
+            <Pill>{driveBadge}</Pill>
+            <code className="muted" dir="ltr">
+              {entry.canonical_path}
+            </code>
+          </div>
           <ErrorState error={detail.error} />
           {detail.isPending && (
             <Skeleton label={t("spaceFilesTab.loadingFile")} />
@@ -189,12 +297,28 @@ function SpaceItem({
                   disabled={action.pending}
                   onClick={() =>
                     void action.run(() =>
-                      downloadVersion(scope, entry.path_id, version.version_id),
+                      downloadVersion(drive, entry.path_id, version.version_id),
                     )
                   }
                 >
                   {t("spaceFilesTab.downloadCurrentVersion")}
                 </Button>
+                {canPromote && (
+                  <Button
+                    disabled={action.pending}
+                    onClick={() =>
+                      setPromoteSource({
+                        kind: "space",
+                        drive,
+                        path: current.canonical_path,
+                        pathId: entry.path_id,
+                        versionId: version.version_id,
+                      })
+                    }
+                  >
+                    {t("files.promoteSpaceFile")}
+                  </Button>
+                )}
                 {writable && (
                   <Button
                     disabled={current.revision < entry.revision}
@@ -205,7 +329,7 @@ function SpaceItem({
                 )}
                 {canDelete && (
                   <Button
-                    variant="quiet"
+                    variant="quiet-danger"
                     disabled={current.revision < entry.revision}
                     onClick={() => setRemove(true)}
                   >
@@ -215,7 +339,8 @@ function SpaceItem({
               </div>
               {writable && upload && (
                 <Upload
-                  scope={scope}
+                  drive={drive}
+                  driveName={driveName}
                   account={account}
                   current={upload}
                   close={() => setUpload(undefined)}
@@ -228,16 +353,9 @@ function SpaceItem({
                   close={() => setRemove(false)}
                   title={t("spaceFilesTab.deleteSpaceFile")}
                   label={t("spaceFilesTab.deletePath")}
-                  refresh={() => refreshFiles(scope)}
+                  refresh={() => refreshSpaceDrive(drive)}
                   remove={async (revision) => {
-                    required(
-                      await api.DELETE(`${spaceFilesApi}/{path_id}`, {
-                        params: {
-                          path,
-                          query: { expected_revision: revision },
-                        },
-                      }),
-                    );
+                    await deleteSpaceFile(drive, entry.path_id, revision);
                     setExpanded(false);
                   }}
                 >
@@ -251,6 +369,16 @@ function SpaceItem({
               )}
               <ErrorState error={action.error} />
             </div>
+          )}
+          {canPromote && promoteSource && (
+            <Promotion
+              key={`${promoteSource.pathId}:${promoteSource.versionId}`}
+              org={org}
+              currentWorkspaceId={workspace.workspace_id}
+              account={account}
+              source={promoteSource}
+              close={() => setPromoteSource(undefined)}
+            />
           )}
         </Dialog>
       )}

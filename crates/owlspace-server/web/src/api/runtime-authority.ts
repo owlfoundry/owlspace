@@ -135,6 +135,9 @@ const orgFamilies = new Set<unknown>([
   "pat-credentials",
   "webhook-defaults",
   "organization-guard",
+  "organization-usage",
+  "personal-file-usage",
+  "space-files",
   "composio",
 ]);
 

@@ -626,9 +626,12 @@ function OrgMembers({
         <ConfirmAction
           title={t("members.removeOrganizationMember")}
           label={t("members.removeOrganizationMember")}
-          detail={t("members.removeOrganizationMemberDetail", {
-            name: remove.display_name,
-          })}
+          detail={t(
+            remove.role === "viewer"
+              ? "members.removeOrganizationMemberDetail"
+              : "members.removeOrganizationMemberPersonalDetail",
+            { name: remove.display_name },
+          )}
           close={() => setRemove(null)}
           perform={async () => {
             ensureOk(
@@ -654,46 +657,14 @@ function OrgMembers({
         />
       )}
       {editable && !denied && edit && (
-        <Dialog open close={() => setEdit(null)} title={t("org.changeRole")}>
-          <OperationForm
-            label={t("common.save")}
-            onSubmit={async (data) => {
-              const value = field(data, "role");
-              if (
-                value !== "viewer" &&
-                value !== "member" &&
-                !(owner && (value === "admin" || value === "owner"))
-              )
-                return;
-              authorized(
-                await api.PUT(
-                  "/api/browser/organizations/{org}/members/{account}",
-                  {
-                    params: {
-                      path: { org: path.org, account: edit.account_id },
-                    },
-                    body: { role: value },
-                  },
-                ),
-              );
-              setEdit(null);
-              await members.refetch();
-            }}
-          >
-            <Field label={edit.display_name}>
-              <Select name="role" defaultValue={edit.role}>
-                {(owner
-                  ? ([...roles, "owner"] as const)
-                  : roles.slice(0, 2)
-                ).map((role) => (
-                  <Option key={role} value={role}>
-                    {t(roleLabels[role])}
-                  </Option>
-                ))}
-              </Select>
-            </Field>
-          </OperationForm>
-        </Dialog>
+        <EditOrgMemberRoleDialog
+          key={edit.account_id}
+          org={path.org}
+          member={edit}
+          owner={owner}
+          close={() => setEdit(null)}
+          refresh={() => members.refetch()}
+        />
       )}
       <Dialog
         open={canReset && !denied && reset !== null}
@@ -735,6 +706,85 @@ function OrgMembers({
           ))}
       </Dialog>
     </section>
+  );
+}
+
+function EditOrgMemberRoleDialog({
+  org,
+  member,
+  owner,
+  close,
+  refresh,
+}: {
+  org: string;
+  member: Schema<"OrgMembership">;
+  owner: boolean;
+  close: () => void;
+  refresh: () => Promise<unknown>;
+}) {
+  const { t } = useLocale();
+  const [selectedRole, setSelectedRole] = useState<Schema<"OrgRole">>(
+    member.role,
+  );
+  const demotingToViewer =
+    member.role !== "viewer" && selectedRole === "viewer";
+  return (
+    <Dialog open close={close} title={t("org.changeRole")}>
+      <OperationForm
+        label={t("common.save")}
+        onSubmit={async (data) => {
+          const value = field(data, "role");
+          if (
+            value !== "viewer" &&
+            value !== "member" &&
+            !(owner && (value === "admin" || value === "owner"))
+          )
+            return;
+          authorized(
+            await api.PUT(
+              "/api/browser/organizations/{org}/members/{account}",
+              {
+                params: {
+                  path: { org, account: member.account_id },
+                },
+                body: { role: value },
+              },
+            ),
+          );
+          close();
+          await refresh();
+        }}
+      >
+        <Field label={member.display_name}>
+          <Select
+            name="role"
+            value={selectedRole}
+            onValueChange={(next) => {
+              if (
+                next === "viewer" ||
+                next === "member" ||
+                next === "admin" ||
+                next === "owner"
+              )
+                setSelectedRole(next);
+            }}
+          >
+            {(owner ? ([...roles, "owner"] as const) : roles.slice(0, 2)).map(
+              (role) => (
+                <Option key={role} value={role}>
+                  {t(roleLabels[role])}
+                </Option>
+              ),
+            )}
+          </Select>
+        </Field>
+        {demotingToViewer && (
+          <aside className="notice" role="status">
+            {t("members.demoteViewerPersonalWarning")}
+          </aside>
+        )}
+      </OperationForm>
+    </Dialog>
   );
 }
 

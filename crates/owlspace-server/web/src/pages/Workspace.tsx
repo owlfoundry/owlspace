@@ -45,6 +45,10 @@ import { type Org, type Tenancy, type Workspace } from "../routes";
 import { ThemePicker } from "../theme";
 import { ChangePasswordDialog } from "./Auth";
 import type { SettingsSignOut } from "../shell/SettingsShell";
+import {
+  OrganizationStorageQuotas,
+  PersonalStorageCard,
+} from "./files/OrganizationStorageQuotas";
 
 export type WorkspaceProps = {
   org: Org;
@@ -476,24 +480,29 @@ export function OrganizationGeneral({
 export function OrganizationLimits({ org }: { org: Org }) {
   const { t } = useLocale();
   return (
-    <>
-      <WorkspaceHeading title={t("settings.limits")} />
+    <div className="settings-stack">
+      <WorkspaceHeading title={t("settings.orgLimits")} />
+      <OrganizationStorageQuotas org={org} editable={!org.suspended} />
       <GuardPolicy
         scope={{ org: org.organization_id }}
         editable={!org.suspended}
       />
-    </>
+    </div>
   );
 }
 
 export function Account({
   session,
+  org,
+  spaceFilesEnabled = false,
   local,
   signOut,
   onDirtyChange,
   onLockChange,
 }: {
   session: Schema<"SessionContext">;
+  org?: Org | undefined;
+  spaceFilesEnabled?: boolean;
   local: boolean;
   signOut: SettingsSignOut;
   onDirtyChange: (_dirty: boolean) => void;
@@ -600,6 +609,9 @@ export function Account({
         <PresencePreference account={session.account_id} />
       </SettingsCard>
       <InstallSettings />
+      {spaceFilesEnabled && org && org.role !== "viewer" && (
+        <PersonalStorageCard org={org} />
+      )}
       <SettingsCard title={t("account.securitySession")}>
         {local && (
           <SettingRow label={t("auth.password")}>

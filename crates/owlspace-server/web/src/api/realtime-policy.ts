@@ -15,6 +15,12 @@ import {
 import type { Schema } from "./session";
 import type { QueryClient } from "@tanstack/react-query";
 
+const orgFileFamilies = new Set<unknown>([
+  "space-files",
+  "personal-file-usage",
+  "organization-usage",
+]);
+
 export function workspaceEventQuery(
   key: readonly unknown[],
   scope: Scope,
@@ -27,7 +33,8 @@ export function workspaceEventQuery(
     (owner.workspace && owner.workspace !== scope.workspace)
   )
     return false;
-  if (!topic || topic === "workspace") return true;
+  if (topic === "workspace" && orgFileFamilies.has(key[0])) return false;
+  if (!topic || topic === "organization" || topic === "workspace") return true;
   if (topic === "agent-context") return key[0] === "agent-context";
   if (topic === "channels")
     return workspaceDomains(
@@ -56,7 +63,9 @@ async function refreshWorkspaceDomains(
     predicate: ({ queryKey }) =>
       (isDiscussionBodyQuery(queryKey) &&
         workspaceEventQuery(queryKey, scope, topic)) ||
-      ((topic === "workspace" || topic === "channels") &&
+      ((topic === "organization" ||
+        topic === "workspace" ||
+        topic === "channels") &&
         isDiscussionDetail(queryKey, scope)),
   });
   const matching = (key: readonly unknown[]) =>
@@ -169,14 +178,20 @@ export function coalesceRecovery(
   };
 }
 
-type VisibilityTopic = "channels" | "workspace";
+type VisibilityTopic = "channels" | "workspace" | "organization";
+const visibilityPriority: Record<VisibilityTopic, number> = {
+  channels: 1,
+  workspace: 2,
+  organization: 3,
+};
 export function queueVisibilityRefresh(
   job: (_topic: VisibilityTopic) => Promise<void>,
 ) {
   let next: VisibilityTopic | undefined;
   let running: Promise<void> | undefined;
   return (topic: VisibilityTopic) => {
-    if (next !== "workspace") next = topic;
+    if (!next || visibilityPriority[topic] > visibilityPriority[next])
+      next = topic;
     running ??= Promise.resolve().then(async () => {
       try {
         while (next) {

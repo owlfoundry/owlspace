@@ -1,4 +1,9 @@
+import { organizationUsageKey } from "../../api/files";
 import { queryClient, type Schema } from "../../api/session";
+import {
+  spaceDriveQueryKey,
+  type SpaceDriveTarget,
+} from "../../api/space-files-model";
 import { workspaceKey, type Scope } from "../../api/workspace";
 import { chatFilesAccess, isChatFilesQuery } from "../../api/workspace-cache";
 
@@ -10,5 +15,29 @@ export const refreshFiles = (scope: Scope) =>
     queryClient.invalidateQueries({
       queryKey: workspaceKey(scope, "files"),
       predicate: ({ queryKey }) => !isChatFilesQuery(queryKey, scope),
+    }),
+  ]);
+
+export const refreshSpaceDrive = (drive: SpaceDriveTarget) =>
+  Promise.all([
+    queryClient.invalidateQueries({
+      queryKey: spaceDriveQueryKey(drive),
+    }),
+    drive.scope === "workspace"
+      ? queryClient.invalidateQueries({
+          queryKey: workspaceKey(
+            { org: drive.org, workspace: drive.workspace },
+            "files",
+            "usage",
+          ),
+        })
+      : undefined,
+    drive.scope === "personal"
+      ? queryClient.invalidateQueries({
+          queryKey: ["personal-file-usage", drive.org],
+        })
+      : undefined,
+    queryClient.invalidateQueries({
+      queryKey: organizationUsageKey(drive.org),
     }),
   ]);
