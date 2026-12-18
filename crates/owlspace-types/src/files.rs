@@ -1,8 +1,28 @@
-//! Wire types for permanent Workspace files and storage accounting.
+//! Wire types for permanent Space Files and storage accounting.
 
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum SpaceFileScope {
+    Organization,
+    #[default]
+    Workspace,
+    Personal,
+}
+
+impl SpaceFileScope {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Organization => "organization",
+            Self::Workspace => "workspace",
+            Self::Personal => "personal",
+        }
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct SpaceFilePath {
@@ -37,7 +57,7 @@ pub struct SpaceFilesResponse {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateSpaceFileUpload {
-    /// Canonical Workspace-relative path, without URI or percent escaping.
+    /// Canonical namespace-relative path, without URI or percent escaping.
     pub path: String,
     /// Use zero for a new path. Recreating a tombstone requires its current revision.
     pub expected_revision: i64,
@@ -46,6 +66,17 @@ pub struct CreateSpaceFileUpload {
     /// Lowercase, hex-encoded SHA-256 of the exact payload.
     pub sha256: String,
     pub content_type: String,
+}
+
+/// Copy a readable immutable version into a revision-fenced destination path.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct PromoteSpaceFile {
+    pub path: String,
+    pub expected_revision: i64,
+    pub operation_id: String,
+    #[serde(default)]
+    pub target_scope: SpaceFileScope,
+    pub target_workspace_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -130,9 +161,52 @@ pub struct WorkspaceUsageResponse {
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct OrganizationSpaceFileDrives {
+    pub organization: StorageUsage,
+    pub workspace: FileBytes,
+    pub personal: FileBytes,
+    /// Other storage charged to the Organization pool by its deployment.
+    pub external_bytes: i64,
+    pub default_personal_file_quota_bytes: Option<i64>,
+    pub workspaces: Vec<WorkspaceFileUsage>,
+    pub members: Vec<PersonalFileUsage>,
+    pub next_workspace_after: Option<Uuid>,
+    pub next_member_after: Option<Uuid>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct FileBytes {
+    pub used: i64,
+    pub reserved: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceFileUsage {
+    pub workspace_id: Uuid,
+    #[serde(flatten)]
+    pub usage: StorageUsage,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct PersonalFileUsage {
+    pub account_id: Uuid,
+    #[serde(flatten)]
+    pub usage: StorageUsage,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SetPersonalFileQuota {
+    /// Null inherits the enclosing policy. Zero prevents positive growth.
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true, minimum = 0)]
+    pub quota_bytes: Option<i64>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct OrganizationUsageResponse {
     #[serde(flatten)]
     pub files: FileUsageResponse,
+    pub space_file_drives: OrganizationSpaceFileDrives,
     pub seats: ResourceUsage,
     pub workspaces: ResourceUsage,
     pub machines: ResourceUsage,

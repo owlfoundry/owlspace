@@ -33,6 +33,7 @@ use uuid::Uuid;
 
 use common::postgres_empty;
 
+const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
 const VIEWER_POSTING_VERSION: i64 = 20_261_218_000_001;
@@ -86,7 +87,7 @@ async fn core_migrations_serialize_and_verify_read_only_against_postgresql_17() 
     let (one, two) = concurrent.await.unwrap();
     one.unwrap();
     two.unwrap();
-    assert_baseline(&admin).await;
+    assert_full_history(&admin).await;
     assert_read_only_verify_policy(&admin, &reader, &role).await;
 }
 
@@ -96,7 +97,7 @@ async fn appended_migration_preserves_core_history_for_rolling_verification() {
         return;
     };
     migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
+    assert_full_history(&admin).await;
 
     let mut upgraded: Vec<_> = CORE_MIGRATOR.iter().cloned().collect();
     let next_version = upgraded.last().unwrap().version + 1;
@@ -157,7 +158,7 @@ async fn connectors_migration_upgrades_the_agent_context_baseline() {
         Err(MigrationError::MissingVersion(CONNECTORS_VERSION))
     ));
     migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
+    assert_full_history(&admin).await;
     assert_eq!(
         sqlx::query_scalar::<_, Vec<u8>>(history)
             .bind(AGENT_CONTEXT_BASELINE_VERSION)
@@ -263,7 +264,7 @@ async fn core_verify_rejects_a_missing_baseline_module() {
         ))
     ));
     migrations::apply(&inline(&url)).await.unwrap();
-    assert_baseline(&admin).await;
+    assert_full_history(&admin).await;
 }
 
 #[tokio::test]
@@ -340,7 +341,7 @@ async fn migrate_only_needs_only_the_direct_secret_and_exits() {
         String::from_utf8_lossy(&output.stdout),
         String::from_utf8_lossy(&output.stderr)
     );
-    assert_baseline(&admin).await;
+    assert_full_history(&admin).await;
 }
 
 #[tokio::test]
@@ -459,7 +460,7 @@ async fn history_exists(pool: &PgPool) -> bool {
         .unwrap()
 }
 
-async fn assert_baseline(pool: &PgPool) {
+async fn assert_full_history(pool: &PgPool) {
     let versions: Vec<i64> =
         sqlx::query_scalar("SELECT version FROM _sqlx_migrations WHERE success ORDER BY version")
             .fetch_all(pool)
@@ -476,6 +477,7 @@ async fn assert_baseline(pool: &PgPool) {
             AGENT_CONTEXT_BASELINE_VERSION,
             CONNECTORS_VERSION,
             VIEWER_POSTING_VERSION,
+            SCOPED_FILES_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -858,4 +860,61 @@ async fn json_body(response: axum::response::Response) -> Value {
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), 8_192).await.unwrap();
     serde_json::from_slice(&body).unwrap()
+}
+
+#[tokio::test]
+async fn scoped_files_upgrade_preserves_workspace_pins_and_rejects_cross_drive_fks() {
+    let Some((_db, url, pool)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version < SCOPED_FILES_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&pool).await.unwrap();
+    sqlx::raw_sql(r"
+        BEGIN;
+        INSERT INTO accounts (id,display_name) VALUES ('00000000-0000-0000-0000-000000000001','Owner');
+        INSERT INTO organizations (id,kind,name,default_workspace_id)
+            VALUES ('00000000-0000-0000-0000-000000000002','team','Upgrade','00000000-0000-0000-0000-000000000003');
+        INSERT INTO workspaces (organization_id,id,name) SELECT '00000000-0000-0000-0000-000000000002', id::uuid, name
+            FROM (VALUES ('00000000-0000-0000-0000-000000000003','First'),('00000000-0000-0000-0000-000000000004','Second')) AS dest(id,name);
+        INSERT INTO workspace_usage (organization_id,workspace_id,space_files_bytes,space_files_reserved_bytes)
+            SELECT organization_id,id,10,2 FROM workspaces;
+        INSERT INTO space_paths (organization_id,workspace_id,path_id,canonical_path,revision)
+            SELECT organization_id,id,'00000000-0000-0000-0000-000000000005','same.txt',1 FROM workspaces;
+        INSERT INTO space_file_versions (organization_id,workspace_id,path_id,version_id,storage_key,size_bytes,sha256,content_type,created_by_account_id)
+            SELECT organization_id,workspace_id,path_id,workspace_id,workspace_id::text,10,repeat('a',64),'text/plain','00000000-0000-0000-0000-000000000001' FROM space_paths;
+        UPDATE space_paths SET current_version_id=workspace_id;
+        INSERT INTO boards (organization_id,workspace_id,id,name)
+            SELECT organization_id,id,id,'Upgrade' FROM workspaces;
+        INSERT INTO columns (organization_id,workspace_id,board_id,id,name,category,position)
+            SELECT organization_id,workspace_id,id,id,'Ready','ready',1 FROM boards;
+        INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,card_number,title,position)
+            SELECT organization_id,workspace_id,id,board_id,id,1,'Pinned',1 FROM columns;
+        INSERT INTO card_artifacts (organization_id,workspace_id,card_id,id,path_id,version_id,title)
+            SELECT c.organization_id,c.workspace_id,c.id,c.id,p.path_id,p.current_version_id,'Artifact'
+            FROM cards c JOIN space_paths p USING (organization_id,workspace_id);
+        COMMIT;").execute(&pool).await.unwrap();
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_full_history(&pool).await;
+    let counts: (i64,i64,i64,i64) = sqlx::query_as("SELECT space_files_bytes,space_files_reserved_bytes,
+        (SELECT count(*) FROM card_artifacts a JOIN space_file_versions v USING (organization_id,workspace_id,path_id,version_id)),
+        (SELECT count(DISTINCT path_id) FROM space_paths WHERE scope='workspace' AND ns_id=workspace_id)
+        FROM organization_file_usage").fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (20, 4, 2, 1));
+    for statement in [
+        "INSERT INTO space_paths (organization_id,scope,path_id,canonical_path,current_version_id)
+            SELECT organization_id,'organization',path_id,canonical_path,current_version_id FROM space_paths ORDER BY workspace_id LIMIT 1",
+        "INSERT INTO space_file_versions (organization_id,scope,path_id,version_id,storage_key,size_bytes,sha256,content_type,created_by_account_id)
+            SELECT organization_id,'organization',path_id,version_id,'cross-drive',size_bytes,sha256,content_type,created_by_account_id
+            FROM space_file_versions ORDER BY workspace_id LIMIT 1",
+        "UPDATE card_artifacts a SET version_id=(SELECT max(workspace_id::text)::uuid FROM space_paths) WHERE a.workspace_id=(SELECT min(workspace_id::text)::uuid FROM space_paths)",
+    ] {
+        let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
+        assert!(error.as_database_error().unwrap().is_foreign_key_violation(), "{error}");
+    }
 }

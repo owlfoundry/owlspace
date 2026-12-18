@@ -1213,6 +1213,7 @@ async fn channel_and_dm_claims_recover_fixed_paginated_input_with_live_visibilit
         let claim = api.claim(FIXTURE_BINDING_VERSION, S::OK).await;
         assert_eq!(claim["status"], "held");
         assert!(claim.get("run_fence").is_none());
+        personal_file_claim(&f, &target.credential, id, is_dm).await;
         let input = &claim["input"];
         assert_eq!(input["kind"], "channel");
         assert_eq!(input["from_seq"], from);
@@ -1355,6 +1356,7 @@ async fn channel_and_dm_claims_recover_fixed_paginated_input_with_live_visibilit
             );
         }
         if is_dm {
+            personal_file_claim(&f, &target.credential, id, false).await;
             assert_eq!(
                 api.input(&claim, Some(cursor), S::CONFLICT).await["code"],
                 "stale_delivery"
@@ -1838,5 +1840,205 @@ async fn assert_delivery_instruction_reads(
             .as_str()
             .expect("proactive instructions");
         assert!(!proactive.contains("&lt;provider&gt;"));
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep the upload generation fence and download on one live delivery"
+)]
+async fn owner_schedule_claim_reads_writes_and_fences_older_personal_uploads() {
+    use owlspace_types::files::{SpaceFileUploadIntent, SpaceFileUploadTarget};
+    use sha2::{Digest as _, Sha256};
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let storage = tempfile::tempdir().unwrap();
+    let (f, _) = crate::kanban::server_fixture(
+        url.clone(),
+        pool,
+        Some(owlspace_server::config::PayloadStorage::Local(
+            storage.path().into(),
+        )),
+    )
+    .await;
+    let target = agent(&f, DeliveryPurpose::Automation).await;
+    let gateway = Gateway::start().await;
+    let (_, epoch) = open_carrier(&f, target.agent_id, &gateway, false).await;
+    let delivery = claim_owner_schedule(&f, url, &target, epoch).await;
+    let machine = root(&f, MACHINE);
+    let query = format!("?scope=personal&delivery_id={delivery}");
+    let intents = format!("{machine}/space-files/upload-intents");
+    let bearer = Credential::Bearer(&target.credential);
+    let bytes = b"schedule payload";
+    let create = async |name: &str| {
+        let response = expect(json_request(&f.app, bearer, Method::POST, &format!("{intents}{query}"),
+            json!({"path":name,"expected_revision":0,"operation_id":name,"declared_size_bytes":bytes.len(),
+                "sha256":hex::encode(Sha256::digest(bytes)),"content_type":"text/plain"}), None).await, S::CREATED).await;
+        serde_json::from_value::<SpaceFileUploadIntent>(response).unwrap()
+    };
+    let put = async |i: &SpaceFileUploadIntent| {
+        let SpaceFileUploadTarget::Local { url } = &i.upload else {
+            panic!("local upload fixture");
+        };
+        crate::channels::http::raw_request(
+            &f.app,
+            bearer,
+            Method::PUT,
+            url,
+            axum::body::Body::from(bytes.as_slice()),
+            None,
+            None,
+        )
+        .await
+    };
+    let publish = async |id: Uuid| {
+        json_request(
+            &f.app,
+            bearer,
+            Method::POST,
+            &format!("{intents}/{id}/publish{query}"),
+            Value::Null,
+            None,
+        )
+        .await
+    };
+    let old_uploaded = create("old-uploaded.txt").await;
+    let old_unstaged = create("old-unstaged.txt").await;
+    expect(put(&old_uploaded).await, S::NO_CONTENT).await;
+    // Recreate a different live claim for the same delivery without changing any other authority.
+    sqlx::query("UPDATE deliveries SET claim_generation=gen_random_uuid() WHERE id=$1")
+        .bind(delivery)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(
+        expect(put(&old_unstaged).await, S::CONFLICT).await["code"],
+        "intent_unavailable"
+    );
+    assert_eq!(
+        expect(publish(old_uploaded.intent_id).await, S::CONFLICT).await["code"],
+        "intent_unavailable"
+    );
+    let live = create("live.txt").await;
+    expect(put(&live).await, S::NO_CONTENT).await;
+    let version = expect(publish(live.intent_id).await, S::OK).await;
+    let path_id = uid(&version["path_id"]);
+    let version_id = uid(&version["version_id"]);
+    let download = expect(
+        json_request(
+            &f.app,
+            bearer,
+            Method::POST,
+            &format!("{machine}/space-files/{path_id}/versions/{version_id}/download{query}"),
+            Value::Null,
+            None,
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let response = json_request(
+        &f.app,
+        Credential::None,
+        Method::GET,
+        download["url"].as_str().unwrap(),
+        Value::Null,
+        None,
+    )
+    .await;
+    assert_eq!(response.status(), S::OK);
+    assert_eq!(
+        to_bytes(response.into_body(), bytes.len()).await.unwrap(),
+        &bytes[..]
+    );
+}
+
+async fn claim_owner_schedule(
+    f: &Fixture,
+    url: String,
+    target: &AgentCredentialIssued,
+    epoch: i64,
+) -> Uuid {
+    use owlspace_server::automation::{
+        Caller as AutomationCaller,
+        calendar::Timing,
+        schedules::{ScheduleFields, Schedules},
+    };
+    Schedules::new(&f.auth)
+        .create(
+            f.scope,
+            AutomationCaller::Human(account(f)),
+            &ScheduleFields {
+                name: "Personal files".into(),
+                timing: Timing::Once {
+                    once_at: time::OffsetDateTime::now_utc() - time::Duration::seconds(1),
+                },
+                timezone: "UTC".into(),
+                prompt: "Use personal files".into(),
+                board_id: None,
+                card_id: None,
+                target_agent_ids: vec![target.agent_id],
+                failure_limit: 5,
+            },
+            "personal-files-schedule",
+        )
+        .await
+        .unwrap();
+    let built = core(url, std::convert::identity).await;
+    built.jobs.unwrap().run_due_jobs(None).await.unwrap();
+    let delivery: Uuid = sqlx::query_scalar(
+        "SELECT id FROM deliveries WHERE schedule_run_id IS NOT NULL AND target_agent_id=$1",
+    )
+    .bind(target.agent_id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    let offer = from_offer(f, delivery).await;
+    let api = DeliveryHttp::new(
+        f,
+        &built.router,
+        &target.credential,
+        delivery,
+        offer.attempt.attempt_generation,
+        epoch,
+    );
+    assert_eq!(
+        api.claim(FIXTURE_BINDING_VERSION, S::OK).await["status"],
+        "held"
+    );
+    delivery
+}
+
+async fn personal_file_claim(f: &Fixture, credential: &str, delivery: Uuid, allowed: bool) {
+    let machine = root(f, MACHINE);
+    let path =
+        format!("{machine}/space-files/upload-intents?scope=personal&delivery_id={delivery}");
+    let response = json_request(&f.app, Credential::Bearer(credential), Method::POST, &path,
+        json!({"path":"claim.txt","expected_revision":0,"operation_id":"claim-test","declared_size_bytes":0,
+          "sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","content_type":"text/plain"}),
+        None).await;
+    if allowed {
+        let intent = uid(&expect(response, S::CREATED).await["intent_id"]);
+        let attributed: bool = sqlx::query_scalar(
+            "SELECT owner_account_id=$2 AND workspace_id IS NULL
+            AND auth_workspace_id=$3 AND actor_principal_id IS NOT NULL AND auth_delivery_id=$4
+            FROM upload_intents WHERE intent_id=$1",
+        )
+        .bind(intent)
+        .bind(f.owner)
+        .bind(f.scope.workspace_id)
+        .bind(delivery)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+        assert!(attributed);
+    } else {
+        assert!(
+            matches!(response.status(), S::NOT_FOUND | S::FORBIDDEN),
+            "{}",
+            response.status()
+        );
     }
 }

@@ -66,12 +66,13 @@ async fn resolve_personal_context_access(
         sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM channels
             WHERE (organization_id, workspace_id, id) = ($1, $2, $3)
-            AND kind = 'dm' AND dm_user_account_id = $4)",
+            AND kind = 'dm' AND dm_user_account_id = $4 AND thread_epoch = $5)",
         )
         .bind(scope.organization_id)
         .bind(scope.workspace_id)
         .bind(delivery.channel_id)
         .bind(owner)
+        .bind(delivery.thread_epoch)
         .fetch_one(&mut **tx)
         .await?
     } else if delivery.automation() && delivery.schedule_run_id.is_some() {
@@ -268,12 +269,10 @@ pub(crate) async fn claimed<'a>(
         WorkspaceAction::Read
     };
     let agent = auth.agent_identity(&mut tx, bearer, scope, action).await?;
-    if !matches_claim(auth, &mut tx, key, agent, &delivery).await? {
-        return Err(DeliveryError::NotFound);
-    }
+    let access = claim_access(auth, &mut tx, key, agent, &delivery)
+        .await?
+        .ok_or(DeliveryError::NotFound)?;
     write_admission?;
-    let owner = agent.owner_account_id;
-    let access = resolve_personal_context_access(&mut tx, scope, owner, &delivery).await?;
     Ok(ClaimedContext {
         tx,
         agent,
@@ -312,6 +311,40 @@ async fn matches_claim(
     )
 }
 
+async fn claim_access(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    agent: AgentAuthority,
+    delivery: &Delivery,
+) -> Result<Option<PersonalContextAccess>> {
+    if !matches_claim(auth, tx, key, agent, delivery).await? {
+        return Ok(None);
+    }
+    Ok(Some(
+        resolve_personal_context_access(tx, key.scope, agent.owner_account_id, delivery).await?,
+    ))
+}
+
+/// The caller already owns the Workspace fence (mutation) or a read-only snapshot.
+/// Reuse Personal Memory admission without opening a second transaction.
+pub(crate) async fn personal_file_claim(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    agent: AgentAuthority,
+    id: Uuid,
+) -> Result<Option<Uuid>> {
+    let key = Key { scope, id };
+    let Some(delivery) = load_claim(tx, key).await? else {
+        return Ok(None);
+    };
+    let access = claim_access(auth, tx, key, agent, &delivery).await?;
+    Ok(access
+        .filter(|access| access.personal_memory)
+        .and(delivery.claim_generation))
+}
+
 pub(crate) async fn personal_connector_owner(
     auth: &AuthService,
     tx: &mut Transaction<'_, Postgres>,
@@ -323,14 +356,10 @@ pub(crate) async fn personal_connector_owner(
     let Some(delivery) = load_claim(tx, key).await? else {
         return Ok(None);
     };
-    if !matches_claim(auth, tx, key, agent, &delivery).await? {
-        return Ok(None);
-    }
-    let owner = agent.owner_account_id;
-    Ok(resolve_personal_context_access(tx, scope, owner, &delivery)
+    Ok(claim_access(auth, tx, key, agent, &delivery)
         .await?
-        .personal_instructions
-        .then_some(owner))
+        .filter(|access| access.personal_instructions)
+        .map(|_| agent.owner_account_id))
 }
 
 #[derive(Default, sqlx::FromRow)]

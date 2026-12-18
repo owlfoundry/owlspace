@@ -2512,7 +2512,7 @@ impl owlspace_server::UsageSink for WorkspaceDeletionSink {
                     organization_id,
                     workspace_id,
                 }),
-                UsageEvent::StorageDelta { scope, .. } => Some(scope),
+                UsageEvent::StorageDelta { scope, .. } => scope.workspace(),
                 _ => None,
             };
             let committed = if let Some(scope) = scope {
@@ -2631,6 +2631,14 @@ async fn workspace_delete_meters_active_agents_and_both_storage_ledgers_once_aft
     .execute(&pool)
     .await
     .unwrap();
+    sqlx::query(
+        "UPDATE organization_file_usage SET space_files_bytes = 13, space_files_reserved_bytes = 3
+         WHERE organization_id = $1",
+    )
+    .bind(scope.organization_id)
+    .execute(&pool)
+    .await
+    .unwrap();
     sink.records.lock().unwrap().clear();
 
     let mut tx = f.auth.begin().await.unwrap();
@@ -2663,7 +2671,7 @@ async fn workspace_delete_meters_active_agents_and_both_storage_ledgers_once_aft
             (resource(UsageResource::Agent, -2), true),
             (
                 UsageEvent::StorageDelta {
-                    scope,
+                    scope: scope.into(),
                     pool: StoragePool::SpaceFiles,
                     used: -13,
                     reserved: -3
@@ -2672,7 +2680,7 @@ async fn workspace_delete_meters_active_agents_and_both_storage_ledgers_once_aft
             ),
             (
                 UsageEvent::StorageDelta {
-                    scope,
+                    scope: scope.into(),
                     pool: StoragePool::ChatFiles,
                     used: -29,
                     reserved: -5

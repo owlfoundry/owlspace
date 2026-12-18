@@ -13,10 +13,11 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::TryStreamExt as _;
 use owlspace_types::files::{
-    ChatFileUsage, CreateSpaceFileUpload, FileUsageResponse, OrganizationUsageResponse,
-    ResourceUsage, SpaceFileConflict, SpaceFileDetails, SpaceFileDownload, SpaceFilePath,
-    SpaceFileUploadIntent, SpaceFileUploadTarget, SpaceFileVersion, SpaceFilesResponse,
-    StorageUsage, WorkspaceUsageResponse,
+    ChatFileUsage, CreateSpaceFileUpload, FileBytes, FileUsageResponse,
+    OrganizationSpaceFileDrives, OrganizationUsageResponse, PersonalFileUsage, PromoteSpaceFile,
+    ResourceUsage, SetPersonalFileQuota, SpaceFileConflict, SpaceFileDetails, SpaceFileDownload,
+    SpaceFilePath, SpaceFileScope, SpaceFileUploadIntent, SpaceFileUploadTarget, SpaceFileVersion,
+    SpaceFilesResponse, StorageUsage, WorkspaceFileUsage, WorkspaceUsageResponse,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use ring::hmac;
@@ -34,8 +35,10 @@ use crate::{
     authority::{AuthorityLimits, OrgAction, WorkspaceAction, WorkspaceScope},
     config::SecretValue,
     files::{
-        self, FileCaller, FileError, FileLimits, PathLookup, SpaceFiles, SpacePath, SpaceVersion,
-        Upload, UploadIntent, VersionRef, WorkspaceUsage, canonical_relative_path,
+        self, CopySource, FileCaller, FileError, FileLimits, FileNamespace, FileRequestScope,
+        PathLookup, SpaceFiles, SpacePath, SpaceVersion, Upload, UploadIntent, VersionRef,
+        WorkspaceUsage, canonical_relative_path,
+        chat::Promotion,
         store::{
             DOWNLOAD_TYPE, DownloadOptions, DownloadTarget, ObjectStore, StoreError, UploadTarget,
             open_local,
@@ -73,6 +76,17 @@ pub(super) fn routes(
     signer: &DownloadSigner,
 ) -> Router<AuthService> {
     let mut workspace = Router::new().route("/usage", get(workspace_usage));
+    let mut organizations = Router::new()
+        .route("/usage", get(organization_usage))
+        .route("/space-files/personal-usage", get(personal_usage))
+        .route(
+            "/file-quotas/default-personal",
+            put(set_default_personal_quota),
+        )
+        .route(
+            "/members/{account}/personal-file-quota",
+            put(set_member_personal_quota),
+        );
     if let Some(files) = files {
         let mut paths = Router::new()
             .route("/space-files", get(list))
@@ -82,6 +96,10 @@ pub(super) fn routes(
             .route(
                 "/space-files/{path_id}/versions/{version_id}/download",
                 post(download),
+            )
+            .route(
+                "/space-files/{path_id}/versions/{version_id}/promote",
+                post(promote),
             )
             .route("/space-files/upload-intents", post(create_upload))
             .route(
@@ -98,15 +116,20 @@ pub(super) fn routes(
                 put(upload_content).layer(DefaultBodyLimit::disable()),
             );
         }
-        workspace = workspace.merge(
-            paths
-                .layer(Extension(files.clone()))
-                .layer(Extension(signer.clone())),
-        );
+        let paths = paths
+            .layer(Extension(files.clone()))
+            .layer(Extension(signer.clone()));
+        if matches!(surface, Surface::Browser) {
+            organizations = organizations.merge(paths.clone());
+        }
+        workspace = workspace.merge(paths);
     }
     let routes = Router::new().nest(WORKSPACE, workspace.layer(Extension(surface)));
     match surface {
-        Surface::Browser => routes.route("/organizations/{org}/usage", get(organization_usage)),
+        Surface::Browser => routes.nest(
+            "/organizations/{org}",
+            organizations.layer(Extension(surface)),
+        ),
         Surface::Machine => Router::new().nest(MACHINE, routes),
     }
 }
@@ -192,18 +215,31 @@ impl FromRequestParts<AuthService> for Credential {
 #[derive(Deserialize)]
 struct ScopePath {
     org: Uuid,
-    workspace: Uuid,
+    workspace: Option<Uuid>,
     path_id: Option<Uuid>,
     version_id: Option<Uuid>,
     intent_id: Option<Uuid>,
 }
 
 impl ScopePath {
-    const fn scope(&self) -> WorkspaceScope {
-        WorkspaceScope {
+    fn request(&self, query: ScopedQuery) -> Result<FileRequestScope> {
+        let scope = match (self.workspace, query.scope) {
+            (Some(_), scope) => scope.unwrap_or_default(),
+            (None, Some(scope @ (SpaceFileScope::Organization | SpaceFileScope::Personal))) => {
+                scope
+            }
+            _ => {
+                return Err(FileError::Invalid(
+                    "Organization route requires organization or personal scope",
+                ));
+            }
+        };
+        Ok(FileRequestScope {
             organization_id: self.org,
-            workspace_id: self.workspace,
-        }
+            scope,
+            entry_workspace_id: self.workspace,
+            delivery_id: query.delivery_id,
+        })
     }
 
     fn path_id(&self) -> Result<Uuid> {
@@ -222,8 +258,34 @@ impl ScopePath {
     }
 }
 
+#[derive(Clone, Copy, Deserialize)]
+struct ScopedQuery {
+    scope: Option<SpaceFileScope>,
+    delivery_id: Option<Uuid>,
+}
+
+impl ScopedQuery {
+    fn suffix(self) -> String {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        if let Some(scope) = self.scope {
+            query.append_pair("scope", scope.as_str());
+        }
+        if let Some(delivery) = self.delivery_id {
+            query.append_pair("delivery_id", &delivery.to_string());
+        }
+        let query = query.finish();
+        if query.is_empty() {
+            query
+        } else {
+            format!("?{query}")
+        }
+    }
+}
+
 #[derive(Deserialize)]
 struct ListQuery {
+    #[serde(flatten)]
+    scoped: ScopedQuery,
     prefix: Option<String>,
     after: Option<String>,
 }
@@ -246,6 +308,7 @@ fn canonical_prefix(prefix: &str) -> Result<String> {
 async fn list(
     State(auth): State<AuthService>,
     feed: Option<Extension<Feed>>,
+    Extension(files): Extension<SpaceFiles>,
     cred: Credential,
     Path(path): Path<ScopePath>,
     Query(query): Query<ListQuery>,
@@ -256,28 +319,30 @@ async fn list(
         .as_deref()
         .map(canonical_relative_path)
         .transpose()?;
-    let scope = path.scope();
-    let (mut tx, cursor) = if let Credential::Browser(session) = &cred {
-        let Extension(feed) = feed.ok_or(AuthError::Internal)?;
-        let (mut tx, admission) =
-            feed::read_action(&auth, session, scope, WorkspaceAction::FileRead).await?;
-        let cursor = feed
-            .snapshot_cursor(
-                &mut tx,
-                scope,
-                session.account_id(),
-                admission,
-                Some(SPACE_FILE),
-            )
-            .await?;
-        (tx, Some(cursor))
-    } else {
-        let mut tx = auth.begin_read().await?;
-        cred.caller(&auth)
-            .authorize(&auth.authority, &mut tx, scope, WorkspaceAction::FileRead)
-            .await?;
-        (tx, None)
-    };
+    let request = path.request(query.scoped)?;
+    let (mut tx, scope, cursor) =
+        if let (Credential::Browser(session), SpaceFileScope::Workspace) = (&cred, request.scope) {
+            let scope = request.entry()?;
+            let Extension(feed) = feed.ok_or(AuthError::Internal)?;
+            let (mut tx, admission) =
+                feed::read_action(&auth, session, scope, WorkspaceAction::FileRead).await?;
+            let cursor = feed
+                .snapshot_cursor(
+                    &mut tx,
+                    scope,
+                    session.account_id(),
+                    admission,
+                    Some(SPACE_FILE),
+                )
+                .await?;
+            (tx, scope.into(), Some(cursor))
+        } else {
+            let mut tx = auth.begin_read().await?;
+            let (scope, _, _) = files
+                .authorize_read(&mut tx, cred.caller(&auth), request)
+                .await?;
+            (tx, scope, None)
+        };
     let mut paths = files::list_active_paths(
         &mut tx,
         scope,
@@ -308,20 +373,25 @@ async fn list(
 
 #[derive(Deserialize)]
 struct CanonicalQuery {
+    #[serde(flatten)]
+    scoped: ScopedQuery,
     path: String,
 }
 
 async fn by_path(
     State(auth): State<AuthService>,
+    Extension(files): Extension<SpaceFiles>,
     cred: Credential,
     Path(path): Path<ScopePath>,
     Query(query): Query<CanonicalQuery>,
 ) -> Result<Json<SpaceFileDetails>> {
-    let canonical = canonical_relative_path(&query.path)?;
+    let request = path.request(query.scoped)?;
+    let canonical = files::canonical_input(request, &query.path)?;
     lookup(
         &auth,
+        &files,
         &cred,
-        path.scope(),
+        request,
         PathLookup::Canonical(&canonical),
     )
     .await
@@ -329,21 +399,31 @@ async fn by_path(
 
 async fn details(
     State(auth): State<AuthService>,
+    Extension(files): Extension<SpaceFiles>,
     cred: Credential,
     Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
 ) -> Result<Json<SpaceFileDetails>> {
-    lookup(&auth, &cred, path.scope(), PathLookup::Id(path.path_id()?)).await
+    lookup(
+        &auth,
+        &files,
+        &cred,
+        path.request(query)?,
+        PathLookup::Id(path.path_id()?),
+    )
+    .await
 }
 
 async fn lookup(
     auth: &AuthService,
+    files: &SpaceFiles,
     cred: &Credential,
-    scope: WorkspaceScope,
+    request: FileRequestScope,
     lookup: PathLookup<'_>,
 ) -> Result<Json<SpaceFileDetails>> {
     let mut tx = auth.begin_read().await?;
-    cred.caller(auth)
-        .authorize(&auth.authority, &mut tx, scope, WorkspaceAction::FileRead)
+    let (scope, _, _) = files
+        .authorize_read(&mut tx, cred.caller(auth), request)
         .await?;
     let path = lookup.find(&mut tx, scope).await?;
     let current_version = if let Some(version_id) = path.current_version_id {
@@ -366,6 +446,8 @@ async fn lookup(
 
 #[derive(Deserialize)]
 struct DeleteQuery {
+    #[serde(flatten)]
+    scoped: ScopedQuery,
     expected_revision: i64,
 }
 
@@ -379,7 +461,7 @@ async fn remove(
     let path = files
         .delete_at(
             cred.caller(&auth),
-            path.scope(),
+            path.request(query.scoped)?,
             PathLookup::Id(path.path_id()?),
             query.expected_revision,
         )
@@ -392,10 +474,11 @@ async fn version(
     Extension(files): Extension<SpaceFiles>,
     cred: Credential,
     Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
 ) -> Result<Json<SpaceFileVersion>> {
     Ok(Json(version_dto(
         files
-            .get_version(cred.caller(&auth), path.scope(), path.reference()?)
+            .get_version(cred.caller(&auth), path.request(query)?, path.reference()?)
             .await?,
     )))
 }
@@ -405,12 +488,13 @@ async fn create_upload(
     Extension(files): Extension<SpaceFiles>,
     cred: Credential,
     Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
     Json(input): Json<CreateSpaceFileUpload>,
 ) -> Result<(StatusCode, Json<SpaceFileUploadIntent>)> {
     let intent = files
         .create_relative_upload(
             cred.caller(&auth),
-            path.scope(),
+            path.request(query)?,
             &input.path,
             input.expected_revision,
             Upload {
@@ -424,11 +508,14 @@ async fn create_upload(
     Ok((
         StatusCode::CREATED,
         Json(upload_intent_dto(intent, |id| {
+            let workspace = path
+                .workspace
+                .map_or_else(String::new, |id| format!("/workspaces/{id}"));
             format!(
-                "{}/organizations/{}/workspaces/{}/space-files/upload-intents/{id}/content",
+                "{}/organizations/{}{workspace}/space-files/upload-intents/{id}/content{}",
                 cred.surface().base(),
                 path.org,
-                path.workspace,
+                query.suffix()
             )
         })?),
     ))
@@ -464,13 +551,14 @@ async fn upload_content(
     Extension(files): Extension<SpaceFiles>,
     cred: Credential,
     Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
     body: Body,
 ) -> Result<StatusCode> {
     let stream = body.into_data_stream().map_err(io::Error::other);
     files
         .stage_upload(
             cred.caller(&auth),
-            path.scope(),
+            path.request(query)?,
             path.intent()?,
             Some(files::UploadOwner::SpaceFile),
             stream,
@@ -484,9 +572,10 @@ async fn cancel_upload(
     Extension(files): Extension<SpaceFiles>,
     cred: Credential,
     Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
 ) -> Result<StatusCode> {
     files
-        .cancel_upload_intent(cred.caller(&auth), path.scope(), path.intent()?)
+        .cancel_upload_intent(cred.caller(&auth), path.request(query)?, path.intent()?)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -496,12 +585,38 @@ async fn publish(
     Extension(files): Extension<SpaceFiles>,
     cred: Credential,
     Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
 ) -> Result<Json<SpaceFileVersion>> {
     Ok(Json(version_dto(
         files
-            .publish_upload_intent(cred.caller(&auth), path.scope(), path.intent()?)
+            .publish_upload_intent(cred.caller(&auth), path.request(query)?, path.intent()?)
             .await?,
     )))
+}
+
+async fn promote(
+    State(auth): State<AuthService>,
+    Extension(files): Extension<SpaceFiles>,
+    cred: Credential,
+    Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
+    Json(input): Json<PromoteSpaceFile>,
+) -> Result<Json<SpaceFileVersion>> {
+    let source = path.request(query)?;
+    let target = source.target(input.target_scope, input.target_workspace_id)?;
+    let version = files
+        .copy_to_space(
+            cred.caller(&auth),
+            CopySource::Space(source, path.reference()?),
+            target,
+            Promotion {
+                uri: &input.path,
+                expected_revision: input.expected_revision,
+                operation_id: &input.operation_id,
+            },
+        )
+        .await?;
+    Ok(Json(version_dto(version)))
 }
 
 async fn workspace_usage(
@@ -509,7 +624,10 @@ async fn workspace_usage(
     cred: Credential,
     Path(path): Path<ScopePath>,
 ) -> Result<Json<WorkspaceUsageResponse>> {
-    let scope = path.scope();
+    let scope = WorkspaceScope {
+        organization_id: path.org,
+        workspace_id: path.workspace.ok_or(FileError::NotFound)?,
+    };
     let mut tx = auth.begin_read().await?;
     let (_, actor) = cred
         .caller(&auth)
@@ -560,10 +678,18 @@ async fn workspace_usage(
     }))
 }
 
+#[derive(Deserialize)]
+struct UsageQuery {
+    workspace_after: Option<Uuid>,
+    member_after: Option<Uuid>,
+    detail_limit: Option<u32>,
+}
+
 async fn organization_usage(
     State(auth): State<AuthService>,
     session: VerifiedSession,
     Path(org): Path<Uuid>,
+    Query(query): Query<UsageQuery>,
 ) -> Result<Json<OrganizationUsageResponse>> {
     let mut tx = auth.begin_read().await?;
     let caller = auth.recheck_caller(&mut tx, &session).await?;
@@ -592,6 +718,7 @@ async fn organization_usage(
         .await
         .map_err(AuthError::from)?;
     let (schedules, event_triggers) = automation_usage(&mut tx, org, None).await?;
+    let space_file_drives = drive_usage(&mut tx, org, limits, usage, query).await?;
     tx.commit().await?;
     Ok(Json(OrganizationUsageResponse {
         files: usage_dto(
@@ -600,6 +727,7 @@ async fn organization_usage(
             &authority,
             limits.space_files_organization_bytes,
         ),
+        space_file_drives,
         seats: ResourceUsage {
             used: seats,
             limit: authority.billable_seats,
@@ -621,6 +749,172 @@ async fn organization_usage(
     }))
 }
 
+async fn drive_usage(
+    db: &mut sqlx::PgConnection,
+    org: Uuid,
+    limits: FileLimits,
+    totals: WorkspaceUsage,
+    query: UsageQuery,
+) -> Result<OrganizationSpaceFileDrives> {
+    let limit = query.detail_limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(FileError::Invalid("usage detail limit"));
+    }
+    let (org_used, org_reserved, default): (i64, i64, Option<i64>) = sqlx::query_as(
+        "SELECT u.org_drive_bytes,u.org_drive_reserved_bytes,o.default_personal_file_quota_bytes
+         FROM organization_file_usage u JOIN organizations o ON o.id=u.organization_id WHERE o.id=$1",
+    ).bind(org).fetch_one(&mut *db).await?;
+    let (personal_used, personal_reserved): (i64,i64) = sqlx::query_as("SELECT coalesce(sum(personal_files_bytes),0)::bigint,
+        coalesce(sum(personal_files_reserved_bytes),0)::bigint FROM organization_members WHERE organization_id=$1")
+        .bind(org).fetch_one(&mut *db).await?;
+    let mut workspaces: Vec<_> = sqlx::query_as::<_, (Uuid, i64, i64)>("SELECT w.id, coalesce(u.space_files_bytes,0), coalesce(u.space_files_reserved_bytes,0)
+        FROM workspaces w LEFT JOIN workspace_usage u ON (u.organization_id,u.workspace_id)=(w.organization_id,w.id)
+        WHERE w.organization_id=$1 AND w.status<>'deleted' AND ($2::uuid IS NULL OR w.id>$2) ORDER BY w.id LIMIT $3")
+        .bind(org).bind(query.workspace_after).bind(i64::from(limit) + 1).fetch_all(&mut *db).await?
+        .into_iter().map(|(workspace_id,used,reserved)| WorkspaceFileUsage { workspace_id, usage: storage_usage(used, reserved, limits.space_files_workspace_bytes, limits) }).collect();
+    let mut members: Vec<_> = sqlx::query_as::<_, (Uuid, i64, i64, Option<i64>)>("SELECT account_id,personal_files_bytes,personal_files_reserved_bytes,personal_file_quota_bytes
+        FROM organization_members WHERE organization_id=$1 AND active AND role<>'viewer' AND ($2::uuid IS NULL OR account_id>$2) ORDER BY account_id LIMIT $3")
+        .bind(org).bind(query.member_after).bind(i64::from(limit) + 1).fetch_all(db).await?
+        .into_iter().map(|(account_id,used,reserved,over)| PersonalFileUsage { account_id, usage: storage_usage(used, reserved, over.or(default), limits) }).collect();
+    let next_workspace_after = page_after(&mut workspaces, limit, |row| row.workspace_id);
+    let next_member_after = page_after(&mut members, limit, |row| row.account_id);
+    Ok(OrganizationSpaceFileDrives {
+        organization: storage_usage(
+            org_used,
+            org_reserved,
+            limits.space_files_organization_bytes,
+            limits,
+        ),
+        workspace: FileBytes {
+            used: (totals.space_files_bytes - org_used)
+                .saturating_sub(personal_used)
+                .max(0),
+            reserved: (totals.space_files_reserved_bytes - org_reserved)
+                .saturating_sub(personal_reserved)
+                .max(0),
+        },
+        personal: FileBytes {
+            used: personal_used,
+            reserved: personal_reserved,
+        },
+        external_bytes: limits.external_organization_bytes.max(0),
+        default_personal_file_quota_bytes: default,
+        workspaces,
+        members,
+        next_workspace_after,
+        next_member_after,
+    })
+}
+
+fn page_after<T>(rows: &mut Vec<T>, limit: u32, key: impl Fn(&T) -> Uuid) -> Option<Uuid> {
+    if rows.len() <= limit as usize {
+        return None;
+    }
+    rows.pop();
+    rows.last().map(key)
+}
+
+fn storage_usage(used: i64, reserved: i64, limit: Option<i64>, limits: FileLimits) -> StorageUsage {
+    StorageUsage {
+        used,
+        reserved,
+        limit,
+        max_file_size_bytes: limits.max_file_size_bytes,
+    }
+}
+
+async fn personal_usage(
+    State(auth): State<AuthService>,
+    session: VerifiedSession,
+    Path(org): Path<Uuid>,
+) -> Result<Json<StorageUsage>> {
+    let mut tx = auth.begin_read().await?;
+    let caller = auth.recheck_caller(&mut tx, &session).await?;
+    auth.authority
+        .authorizer()
+        .organization(&mut tx, caller, org, OrgAction::UsePersonalFiles)
+        .await?;
+    let limits = auth.authority.file_limits(&mut tx, org).await?;
+    let (used, reserved, limit) = sqlx::query_as(
+        "SELECT m.personal_files_bytes,m.personal_files_reserved_bytes,
+        coalesce(m.personal_file_quota_bytes,o.default_personal_file_quota_bytes)
+        FROM organization_members m JOIN organizations o ON o.id=m.organization_id
+        WHERE (m.organization_id,m.account_id)=($1,$2)",
+    )
+    .bind(org)
+    .bind(caller.account_id)
+    .fetch_one(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    Ok(Json(storage_usage(used, reserved, limit, limits)))
+}
+
+async fn set_default_personal_quota(
+    State(auth): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(org): Path<Uuid>,
+    Json(input): Json<SetPersonalFileQuota>,
+) -> Result<StatusCode> {
+    update_personal_quota(&auth, &session, org, None, input).await
+}
+
+async fn set_member_personal_quota(
+    State(auth): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, account)): Path<(Uuid, Uuid)>,
+    Json(input): Json<SetPersonalFileQuota>,
+) -> Result<StatusCode> {
+    update_personal_quota(&auth, &session, org, Some(account), input).await
+}
+
+async fn update_personal_quota(
+    auth: &AuthService,
+    session: &VerifiedSession,
+    org: Uuid,
+    owner: Option<Uuid>,
+    input: SetPersonalFileQuota,
+) -> Result<StatusCode> {
+    if input.quota_bytes.is_some_and(|bytes| bytes < 0) {
+        return Err(FileError::Invalid("personal file quota"));
+    }
+    let session = auth.verify_provider_session(session.clone()).await?;
+    let mut tx = auth.begin().await?;
+    let caller = auth.recheck_caller(&mut tx, &session).await?;
+    crate::authority::lock_accounts(
+        &mut tx,
+        &[caller.account_id, owner.unwrap_or(caller.account_id)],
+    )
+    .await?;
+    auth.authority.lock_org_exclusive(&mut tx, org).await?;
+    let caller = auth.recheck_caller(&mut tx, &session).await?;
+    auth.authority
+        .authorizer()
+        .organization(&mut tx, caller, org, OrgAction::ManageFileQuotas)
+        .await?;
+    if let Some(owner) = owner {
+        let updated = sqlx::query(
+            "UPDATE organization_members SET personal_file_quota_bytes=$3
+            WHERE (organization_id,account_id)=($1,$2) AND active",
+        )
+        .bind(org)
+        .bind(owner)
+        .bind(input.quota_bytes)
+        .execute(&mut *tx)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(FileError::NotFound);
+        }
+    } else {
+        sqlx::query("UPDATE organizations SET default_personal_file_quota_bytes=$2 WHERE id=$1")
+            .bind(org)
+            .bind(input.quota_bytes)
+            .execute(&mut *tx)
+            .await?;
+    }
+    tx.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn automation_usage(
     db: &mut sqlx::PgConnection,
     org: Uuid,
@@ -640,6 +934,7 @@ async fn download(
     Extension(signer): Extension<DownloadSigner>,
     cred: Credential,
     Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
 ) -> Result<Json<SpaceFileDownload>> {
     Ok(Json(
         space_download(
@@ -647,7 +942,7 @@ async fn download(
             &files,
             &signer,
             cred.caller(&auth),
-            path.scope(),
+            path.request(query)?,
             path.reference()?,
         )
         .await?,
@@ -659,13 +954,11 @@ pub(crate) async fn space_download(
     files: &SpaceFiles,
     signer: &DownloadSigner,
     caller: FileCaller<'_>,
-    scope: WorkspaceScope,
+    scope: impl Into<FileRequestScope> + Send,
     reference: VersionRef,
 ) -> Result<SpaceFileDownload> {
     let mut tx = auth.begin_read().await?;
-    let (account, _) = caller
-        .authorize(&auth.authority, &mut tx, scope, WorkspaceAction::FileRead)
-        .await?;
+    let (scope, account, _) = files.authorize_read(&mut tx, caller, scope.into()).await?;
     let version = files::version_by_ref(&mut tx, scope, reference).await?;
     let path = PathLookup::Id(reference.path_id)
         .find(&mut tx, scope)
@@ -724,11 +1017,18 @@ pub(crate) struct DownloadSigner(Arc<hmac::Key>);
 #[derive(Deserialize, Serialize)]
 struct DownloadClaims {
     org: Uuid,
-    workspace: Uuid,
+    workspace: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "is_workspace")]
+    scope: SpaceFileScope,
     version: Uuid,
     storage_key: String,
     disposition: String,
     exp: i64,
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // Serde skip predicate.
+fn is_workspace(scope: &SpaceFileScope) -> bool {
+    *scope == SpaceFileScope::Workspace
 }
 
 impl DownloadSigner {
@@ -741,19 +1041,21 @@ impl DownloadSigner {
     pub(crate) fn response(
         &self,
         target: DownloadTarget,
-        scope: WorkspaceScope,
+        scope: impl Into<FileNamespace>,
         id: Uuid,
         disposition: String,
         now: OffsetDateTime,
         ttl: Duration,
     ) -> Result<SpaceFileDownload> {
+        let scope = scope.into();
         let (url, expires_at) = match target {
             DownloadTarget::Local { storage_key, ttl } => {
                 let expires_at = OffsetDateTime::from_unix_timestamp((now + ttl).unix_timestamp())
                     .map_err(|_| AuthError::Internal)?;
                 let token = self.issue(&DownloadClaims {
                     org: scope.organization_id,
-                    workspace: scope.workspace_id,
+                    workspace: scope.workspace_id(),
+                    scope: scope.scope(),
                     version: id,
                     storage_key,
                     disposition,

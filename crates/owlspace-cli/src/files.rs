@@ -1,8 +1,13 @@
 use std::path::PathBuf;
 
-use clap::Subcommand;
-use owlspace_client::{AttachmentQuery, SpaceFileList, SpaceFileUpload, WorkspaceClient};
-use owlspace_types::kanban::{AttachmentOwnerKind, PromoteAttachment};
+use clap::{Args, Subcommand, ValueEnum};
+use owlspace_client::{
+    AttachmentQuery, SpaceFileList, SpaceFileSelection, SpaceFileUpload, WorkspaceClient,
+};
+use owlspace_types::{
+    files::{PromoteSpaceFile, SpaceFileScope},
+    kanban::{AttachmentOwnerKind, PromoteAttachment},
+};
 use serde_json::json;
 use uuid::Uuid;
 
@@ -18,6 +23,8 @@ pub(super) enum Command {
         prefix: Option<String>,
         #[arg(long)]
         after: Option<String>,
+        #[command(flatten)]
+        drive: ScopeArgs,
     },
     Attachments {
         #[arg(long)]
@@ -28,18 +35,22 @@ pub(super) enum Command {
         owner_kind: Option<OwnerKind>,
     },
     Stat {
-        /// Workspace-relative path.
+        /// Namespace-relative path or space:// URI.
         path: String,
         #[arg(long)]
         version: Option<Uuid>,
+        #[command(flatten)]
+        drive: ScopeArgs,
     },
     Pull {
-        /// Workspace-relative path.
+        /// Namespace-relative path or space:// URI.
         path: String,
         /// Local output file.
         output: PathBuf,
         #[arg(long)]
         version: Option<Uuid>,
+        #[command(flatten)]
+        drive: ScopeArgs,
         /// Replace an existing file with differing contents.
         #[arg(long)]
         force: bool,
@@ -47,7 +58,7 @@ pub(super) enum Command {
     Push {
         /// Local file to stream.
         input: PathBuf,
-        /// Workspace-relative path to publish.
+        /// Namespace-relative path or space:// URI to publish.
         path: String,
         #[arg(long)]
         expected_revision: i64,
@@ -55,9 +66,104 @@ pub(super) enum Command {
         operation_id: String,
         #[arg(long, default_value = "application/octet-stream")]
         content_type: String,
+        #[command(flatten)]
+        drive: ScopeArgs,
+    },
+    /// Tombstone a remote path at the expected revision.
+    Rm {
+        path: String,
+        #[arg(long)]
+        expected_revision: i64,
+        #[command(flatten)]
+        drive: ScopeArgs,
+    },
+    /// Copy a Space File version to a new revision-fenced path.
+    Promote {
+        source: String,
+        path: String,
+        #[arg(long)]
+        version: Option<Uuid>,
+        #[command(flatten)]
+        drive: ScopeArgs,
+        #[command(flatten)]
+        target: TargetArgs,
     },
     #[command(subcommand)]
     Chat(Chat),
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+pub(super) enum DriveScope {
+    Workspace,
+    Organization,
+    Personal,
+}
+
+impl From<DriveScope> for SpaceFileScope {
+    fn from(scope: DriveScope) -> Self {
+        match scope {
+            DriveScope::Workspace => Self::Workspace,
+            DriveScope::Organization => Self::Organization,
+            DriveScope::Personal => Self::Personal,
+        }
+    }
+}
+
+#[derive(Args)]
+pub(super) struct ScopeArgs {
+    /// Select a drive. Defaults to Workspace for relative paths.
+    #[arg(long, value_enum)]
+    scope: Option<DriveScope>,
+    /// A live owner DM or Schedule claim when an Agent uses Personal Space Files.
+    #[arg(long)]
+    delivery_id: Option<Uuid>,
+}
+
+impl ScopeArgs {
+    fn selection(self, path: &str) -> SpaceFileSelection {
+        SpaceFileSelection {
+            scope: scope_from_path(self.scope, path),
+            delivery_id: self.delivery_id,
+        }
+    }
+}
+
+fn scope_from_path(scope: Option<DriveScope>, path: &str) -> SpaceFileScope {
+    scope.map_or_else(
+        || {
+            if path.starts_with("space://org/") {
+                SpaceFileScope::Organization
+            } else if path.starts_with("space://personal/") {
+                SpaceFileScope::Personal
+            } else {
+                SpaceFileScope::Workspace
+            }
+        },
+        Into::into,
+    )
+}
+
+#[derive(Args)]
+pub(super) struct TargetArgs {
+    /// Destination drive. Defaults to Workspace for relative paths.
+    #[arg(long, value_enum)]
+    target_scope: Option<DriveScope>,
+    #[arg(long)]
+    target_workspace_id: Option<Uuid>,
+    #[arg(long)]
+    expected_revision: i64,
+    #[arg(long)]
+    operation_id: String,
+}
+
+impl TargetArgs {
+    fn workspace(&self, path: &str) -> Option<Uuid> {
+        self.target_workspace_id.or_else(|| {
+            path.strip_prefix("space://")?
+                .split_once('/')
+                .and_then(|(id, _)| Uuid::parse_str(id).ok())
+        })
+    }
 }
 
 #[derive(Clone, Copy, clap::ValueEnum)]
@@ -89,10 +195,10 @@ pub(super) enum Chat {
     Promote {
         attachment: Uuid,
         path: String,
+        #[command(flatten)]
+        target: TargetArgs,
         #[arg(long)]
-        expected_revision: i64,
-        #[arg(long)]
-        operation_id: String,
+        delivery_id: Option<Uuid>,
     },
 }
 
@@ -136,20 +242,34 @@ async fn execute<C>(
                 })
                 .await?,
         ),
-        Command::Ls { prefix, after } => encode(
+        Command::Ls {
+            prefix,
+            after,
+            drive,
+        } => encode(
             client
-                .list_space_files(&SpaceFileList {
-                    prefix: prefix.as_deref(),
-                    after: after.as_deref(),
-                })
+                .list_space_files_scoped(
+                    drive.selection(""),
+                    &SpaceFileList {
+                        prefix: prefix.as_deref(),
+                        after: after.as_deref(),
+                    },
+                )
                 .await?,
         ),
-        Command::Stat { path, version } => {
-            let details = client.get_space_file_by_path(&path).await?;
+        Command::Stat {
+            path,
+            version,
+            drive,
+        } => {
+            let selection = drive.selection(&path);
+            let details = client
+                .get_space_file_by_path_scoped(selection, &path)
+                .await?;
             if let Some(id) = version {
                 encode(
                     client
-                        .get_space_file_version(details.path.path_id, id)
+                        .get_space_file_version_scoped(selection, details.path.path_id, id)
                         .await?,
                 )
             } else {
@@ -161,11 +281,15 @@ async fn execute<C>(
             output,
             version,
             force,
+            drive,
         } => {
-            let details = client.get_space_file_by_path(&path).await?;
+            let selection = drive.selection(&path);
+            let details = client
+                .get_space_file_by_path_scoped(selection, &path)
+                .await?;
             let version = if let Some(id) = version {
                 client
-                    .get_space_file_version(details.path.path_id, id)
+                    .get_space_file_version_scoped(selection, details.path.path_id, id)
                     .await?
             } else {
                 details.current_version.ok_or_else(|| {
@@ -177,7 +301,9 @@ async fn execute<C>(
                 })?
             };
             context.announce("Pull Space File");
-            client.pull_space_file(&version, &output, force).await?;
+            client
+                .pull_space_file_scoped(selection, &version, &output, force)
+                .await?;
             Ok(json!({"version": version, "output": output}))
         }
         Command::Push {
@@ -186,6 +312,7 @@ async fn execute<C>(
             expected_revision,
             operation_id,
             content_type,
+            drive,
         } => {
             context.announce("Push Space File");
             let upload = SpaceFileUpload {
@@ -194,7 +321,63 @@ async fn execute<C>(
                 operation_id: &operation_id,
                 content_type: &content_type,
             };
-            encode(client.upload_space_file(&input, &upload).await?)
+            encode(
+                client
+                    .upload_space_file_scoped(drive.selection(&path), &input, &upload)
+                    .await?,
+            )
+        }
+        Command::Rm {
+            path,
+            expected_revision,
+            drive,
+        } => {
+            let selection = drive.selection(&path);
+            let details = client
+                .get_space_file_by_path_scoped(selection, &path)
+                .await?;
+            context.announce("Remove Space File");
+            encode(
+                client
+                    .delete_space_file_scoped(selection, details.path.path_id, expected_revision)
+                    .await?,
+            )
+        }
+        Command::Promote {
+            source,
+            path,
+            version,
+            drive,
+            target,
+        } => {
+            let selection = drive.selection(&source);
+            let details = client
+                .get_space_file_by_path_scoped(selection, &source)
+                .await?;
+            let version = version.or(details.path.current_version_id).ok_or_else(|| {
+                Failure::new(
+                    1,
+                    "version_missing",
+                    "The Space File has no current version.",
+                )
+            })?;
+            context.announce("Promote Space File");
+            encode(
+                client
+                    .promote_space_file(
+                        selection,
+                        details.path.path_id,
+                        version,
+                        &PromoteSpaceFile {
+                            target_scope: scope_from_path(target.target_scope, &path),
+                            target_workspace_id: target.workspace(&path),
+                            path,
+                            expected_revision: target.expected_revision,
+                            operation_id: target.operation_id,
+                        },
+                    )
+                    .await?,
+            )
         }
         Command::Chat(Chat::Download {
             attachment,
@@ -221,8 +404,8 @@ async fn execute<C>(
         Command::Chat(Chat::Promote {
             attachment,
             path,
-            expected_revision,
-            operation_id,
+            target,
+            delivery_id,
         }) => {
             context.announce("Promote Chat File");
             encode(
@@ -230,9 +413,12 @@ async fn execute<C>(
                     .promote_attachment(
                         attachment,
                         &PromoteAttachment {
+                            target_scope: scope_from_path(target.target_scope, &path),
+                            target_workspace_id: target.workspace(&path),
+                            delivery_id,
                             path,
-                            expected_revision,
-                            operation_id,
+                            expected_revision: target.expected_revision,
+                            operation_id: target.operation_id,
                         },
                     )
                     .await?,

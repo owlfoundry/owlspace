@@ -550,6 +550,10 @@ impl Authority {
             .bind(scope.organization_id).bind(kind).bind(name(organization_name)?)
             .bind(scope.workspace_id)
             .execute(&mut *db).await?;
+        sqlx::query("INSERT INTO organization_file_usage (organization_id) VALUES ($1)")
+            .bind(scope.organization_id)
+            .execute(&mut *db)
+            .await?;
         let organization = Organization {
             organization_id: scope.organization_id,
             default_workspace_id: scope.workspace_id,

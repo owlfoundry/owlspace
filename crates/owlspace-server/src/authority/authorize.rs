@@ -49,6 +49,9 @@ pub enum OrgAction {
     IssueEnrollment,
     RedeemEnrollment,
     ReadUsage,
+    WriteFiles,
+    UsePersonalFiles,
+    ManageFileQuotas,
     ManageWorkspaces,
     DeleteWorkspace,
     ChangeMembership,
@@ -125,10 +128,14 @@ impl Authorizer {
         let role = self.org_role(tx, caller.account_id, org).await?;
         let minimum = match action {
             OrgAction::Discover => OrgRole::Viewer,
-            OrgAction::IssueEnrollment | OrgAction::RedeemEnrollment => OrgRole::Member,
+            OrgAction::IssueEnrollment
+            | OrgAction::RedeemEnrollment
+            | OrgAction::UsePersonalFiles => OrgRole::Member,
             OrgAction::ChangeOwner | OrgAction::MintInvite(WorkspaceRole::Admin) => OrgRole::Owner,
             OrgAction::DeleteWorkspace
             | OrgAction::ReadUsage
+            | OrgAction::WriteFiles
+            | OrgAction::ManageFileQuotas
             | OrgAction::ManageWorkspaces
             | OrgAction::MintInvite(_)
             | OrgAction::ChangeMembership

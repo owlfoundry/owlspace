@@ -1275,6 +1275,189 @@ async fn chat_admission_expiry_fifo_and_cross_workspace_copy_share_transactional
         files.usage(caller, scope).await.unwrap().chat_files_bytes,
         12
     );
+    sqlx::query("UPDATE fixture_attachments SET visible=false WHERE attachment_id=$1")
+        .bind(admitted.attachment_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(matches!(
+        files
+            .promote_chat_file(
+                caller,
+                &Discussion,
+                source,
+                target,
+                Promotion {
+                    uri: &copy_uri,
+                    expected_revision: 0,
+                    operation_id: "good-copy"
+                }
+            )
+            .await,
+        Err(FileError::NotFound)
+    ));
+    assert_eq!(
+        files
+            .get_version(caller, target, reference(&copied))
+            .await
+            .unwrap()
+            .storage_key,
+        copied.storage_key
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn in_flight_s3_copy_rechecks_source_access_and_refunds_candidate() {
+    use axum::{
+        Router,
+        body::{Body, to_bytes},
+        extract::Request,
+        response::Response,
+    };
+    use std::sync::Arc;
+    use tokio::{net::TcpListener, sync::Notify};
+
+    let Some((_pg, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let limits = chat_policy();
+    let fixture = fixture(&pool, limits).await;
+    chat_fixture(&pool).await;
+    let s3 = Versity::start().await;
+    let store_at = |endpoint| {
+        ObjectStore::s3(
+            endpoint,
+            s3.bucket.clone(),
+            "us-east-1".into(),
+            s3.access_key.clone(),
+            s3.secret_key.clone(),
+        )
+        .unwrap()
+    };
+    let store = store_at(s3.endpoint.clone());
+    let source_files = SpaceFiles::new(pool.clone(), fixture.authority.clone(), store.clone())
+        .with_references(Discussion);
+    let caller = fixture.caller();
+    let scope = fixture.scope;
+    let bytes = b"copy";
+    let intent = source_files
+        .create_chat_upload_intent(
+            caller,
+            scope,
+            &Discussion,
+            "source",
+            upload("source-stage", 4, &digest(bytes)),
+        )
+        .await
+        .unwrap();
+    let staged = stage_s3(&s3.client, &intent, bytes).await;
+    assert!(
+        staged.status().is_success(),
+        "{}",
+        staged.text().await.unwrap()
+    );
+    let attachment = source_files
+        .publish_chat_uploads(caller, scope, &Discussion, "source", &[intent.intent_id])
+        .await
+        .unwrap()
+        .remove(0);
+
+    let copying = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxied = store_at(
+        format!("http://{}", listener.local_addr().unwrap())
+            .parse()
+            .unwrap(),
+    );
+    let proxy = Router::new().fallback({
+        let (copying, release) = (copying.clone(), release.clone());
+        let (upstream, client) = (s3.endpoint.clone(), s3.client.clone());
+        move |request: Request| {
+            let (copying, release) = (copying.clone(), release.clone());
+            let (upstream, client) = (upstream.clone(), client.clone());
+            async move {
+                let (parts, body) = request.into_parts();
+                if parts.headers.contains_key("x-amz-copy-source") {
+                    copying.notify_one();
+                    release.notified().await;
+                }
+                let url = upstream
+                    .join(parts.uri.path_and_query().unwrap().as_str())
+                    .unwrap();
+                let bytes = to_bytes(body, 64 * 1024).await.unwrap();
+                // Retain the signed Host and query; only the connection destination changes.
+                let upstream = client
+                    .request(parts.method, url)
+                    .headers(parts.headers)
+                    .body(bytes)
+                    .send()
+                    .await
+                    .unwrap();
+                let mut response = Response::builder().status(upstream.status());
+                *response.headers_mut().unwrap() = upstream.headers().clone();
+                response
+                    .body(Body::from(upstream.bytes().await.unwrap()))
+                    .unwrap()
+            }
+        }
+    });
+    let proxy = tokio::spawn(async move { axum::serve(listener, proxy).await.unwrap() });
+    let files = SpaceFiles::new(pool.clone(), fixture.authority.clone(), proxied)
+        .with_references(Discussion);
+    let target = fixture.workspace(&pool).await;
+    let copy_uri = uri(target, "revoked.txt");
+    let promotion = files.promote_chat_file(
+        caller,
+        &Discussion,
+        ChatSource {
+            scope,
+            attachment_id: attachment.attachment_id,
+        },
+        target,
+        Promotion {
+            uri: &copy_uri,
+            expected_revision: 0,
+            operation_id: "revoke-copy",
+        },
+    );
+    tokio::pin!(promotion);
+    tokio::select! {
+        () = copying.notified() => {},
+        returned = &mut promotion => panic!("promotion finished before CopyObject: {returned:?}"),
+        () = tokio::time::sleep(std::time::Duration::from_secs(10)) => panic!("CopyObject never started"),
+    }
+    let (candidate, stage, reserved): (String,String,i64) = sqlx::query_as("SELECT
+        i.candidate_key,i.stage_key,w.space_files_reserved_bytes FROM upload_intents i JOIN workspace_usage w USING (organization_id,workspace_id)
+        WHERE i.operation_id='revoke-copy' AND i.status='publishing'")
+        .fetch_one(&pool).await.unwrap();
+    assert_eq!(reserved, 4);
+    sqlx::query("UPDATE fixture_attachments SET visible=false WHERE attachment_id=$1")
+        .bind(attachment.attachment_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    release.notify_one();
+    assert!(matches!(promotion.await, Err(FileError::NotFound)));
+    proxy.abort();
+    assert_eq!(
+        read_s3(&s3.client, &store, &candidate)
+            .await
+            .bytes()
+            .await
+            .unwrap(),
+        &bytes[..]
+    );
+    let cleaned: (String,i64,i64,i64,bool,bool) = sqlx::query_as("SELECT
+        i.status,w.space_files_reserved_bytes,w.space_files_bytes,o.space_files_reserved_bytes,
+        EXISTS(SELECT 1 FROM blob_gc_jobs j WHERE j.storage_key=i.candidate_key AND j.workspace_id=i.workspace_id
+            AND j.not_before>i.expires_at AND j.recheck_at>j.not_before),
+        EXISTS(SELECT 1 FROM blob_gc_jobs WHERE storage_key=$2)
+        FROM upload_intents i JOIN workspace_usage w USING (organization_id,workspace_id)
+        JOIN organization_file_usage o USING (organization_id) WHERE i.candidate_key=$1")
+        .bind(candidate).bind(stage).fetch_one(&pool).await.unwrap();
+    assert_eq!(cleaned, ("failed".into(), 0, 0, 0, true, false));
 }
 
 #[tokio::test]
@@ -1819,6 +2002,67 @@ async fn local_stage_has_one_writer_and_cancel_removes_payload_after_refunding_q
         FROM upload_intents i JOIN workspace_usage u USING (organization_id,workspace_id) WHERE i.intent_id=$1")
         .bind(intent.intent_id).fetch_one(&pool).await.unwrap();
     assert_eq!((reserved, stage_held, gc), (1, false, false));
+}
+
+#[tokio::test]
+async fn local_chat_upload_reserves_both_stage_and_candidate() {
+    const MIB: i64 = 1024 * 1024;
+    const CAP: i64 = 1024 * MIB;
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let limits = FileLimits {
+        space_files_organization_bytes: Some(384 * MIB),
+        chat_files_pool_bytes: 128 * MIB,
+        max_chat_file_size_bytes: 64 * MIB,
+        ..FileLimits::default()
+    };
+    let f = fixture(&pool, limits).await;
+    chat_fixture(&pool).await;
+    let root = tempfile::tempdir().unwrap();
+    let files = local_service(&pool, root.path(), limits);
+    let sha256 = digest(b"admission checks only the declared size");
+    let path = uri(f.scope, "space.txt");
+    let reserve_space = |operation, size| {
+        files.create_upload_intent(
+            f.caller(),
+            f.scope,
+            SpaceUpload {
+                uri: &path,
+                expected_revision: 0,
+                upload: upload(operation, size, &sha256),
+            },
+        )
+    };
+    let cancelled = reserve_space("cancelled", 384 * MIB).await.unwrap();
+    // Keep the cancelled stage charged to physical capacity, without writing its declared size.
+    tokio::fs::create_dir(root.path().join(&cancelled.stage_key))
+        .await
+        .unwrap();
+    files
+        .cancel_upload_intent(f.caller(), f.scope, cancelled.intent_id)
+        .await
+        .unwrap();
+    reserve_space("pending", 300 * MIB).await.unwrap();
+    let reserve_chat = |operation, size| {
+        files.create_chat_upload_intent(
+            f.caller(),
+            f.scope,
+            &Discussion,
+            "message",
+            upload(operation, size, &sha256),
+        )
+    };
+    // 40 MiB remain: one 32 MiB copy fits, but its stage and candidate cannot both fit.
+    assert!(matches!(
+        reserve_chat("over-cap", 32 * MIB).await,
+        Err(FileError::Quota {
+            limit: "local_staging_bytes",
+            max: CAP,
+            ..
+        })
+    ));
+    reserve_chat("exact-cap", 20 * MIB).await.unwrap();
 }
 
 #[tokio::test]

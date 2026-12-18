@@ -78,12 +78,17 @@ impl Kanban<'_> {
             .workspace_replay_ttl(&mut tx, scope)
             .await?;
         let actor = self
-            .authorize_write(
+            .authorize_locked(
                 &mut tx,
                 scope,
                 caller,
+                WorkspaceAction::Write,
                 Some(&super::DispatchAccounts::direct(card, [])),
-                !removing,
+                if removing {
+                    crate::authority::OrganizationWrite::Policy
+                } else {
+                    crate::authority::OrganizationWrite::Active
+                },
             )
             .await?;
         let mut row = find_card_with_archived(&mut tx, scope, card, removing).await?;

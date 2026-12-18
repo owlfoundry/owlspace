@@ -1249,7 +1249,13 @@ async fn failed_due_tick_returns_the_concurrent_file_gc_wake_header() {
         .await
         .unwrap();
     assert!(retry.next_wake_at.is_some());
-    assert_eq!(retry.processed, 0);
+    let retired: bool = sqlx::query_scalar(
+        "SELECT deleted_at IS NOT NULL FROM space_file_versions WHERE storage_key='retired-object'",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(!retired, "retirement cannot pass the locked Workspace");
     lock.rollback().await.unwrap();
     ready_maintenance_retry(&pool).await;
     // Break only the due scans; an ordinary tick must still resume the open

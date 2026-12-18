@@ -5,14 +5,18 @@
 pub mod chat;
 pub mod gc;
 pub(crate) mod intents;
+mod namespace;
 pub mod store;
+
+pub use namespace::{Drive, FileNamespace, FileRequestScope};
+use namespace::{FileClaim, FileIdentity};
 
 use std::{borrow::Cow, future::Future, io, pin::Pin, sync::Arc};
 
 use futures_util::Stream;
 
 use percent_encoding::percent_decode_str;
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use unicode_normalization::UnicodeNormalization as _;
 use uuid::Uuid;
@@ -88,18 +92,19 @@ impl FileError {
 
 /// Capture only when metering is installed, and emit only net changes after commit.
 #[derive(Default)]
-pub(crate) struct StorageChanges(Vec<(WorkspaceScope, WorkspaceUsage)>);
+pub(crate) struct StorageChanges(Vec<(FileNamespace, WorkspaceUsage)>);
 
 impl StorageChanges {
     pub(crate) async fn capture(
         db: &mut PgConnection,
         authority: &Authority,
-        scopes: impl IntoIterator<Item = WorkspaceScope> + Send,
+        scopes: impl IntoIterator<Item = impl Into<FileNamespace> + Send> + Send,
     ) -> sqlx::Result<Self> {
         let mut changes = Self::default();
         if authority.usage.enabled() {
             for scope in scopes {
-                changes.0.push((scope, workspace_usage(db, scope).await?));
+                let scope = scope.into();
+                changes.0.push((scope, namespace_usage(db, scope).await?));
             }
         }
         Ok(changes)
@@ -111,7 +116,7 @@ impl StorageChanges {
     ) -> sqlx::Result<Vec<crate::UsageEvent>> {
         let mut events = Vec::new();
         for (scope, before) in self.0 {
-            let after = workspace_usage(db, scope).await?;
+            let after = namespace_usage(db, scope).await?;
             for (pool, used, reserved) in [
                 (
                     crate::StoragePool::SpaceFiles,
@@ -424,10 +429,75 @@ impl UploadOwner<'_> {
 }
 
 #[derive(Clone, Copy)]
+pub enum CopySource<'a> {
+    Chat(&'a dyn chat::ChatOwner, chat::ChatSource),
+    Space(FileRequestScope, VersionRef),
+}
+
+struct CopyBlob {
+    storage_key: String,
+    content_type: String,
+    size_bytes: i64,
+    sha256: String,
+}
+
+impl CopySource<'_> {
+    fn request(self) -> FileRequestScope {
+        match self {
+            Self::Chat(_, source) => source.scope.into(),
+            Self::Space(scope, _) => scope,
+        }
+    }
+
+    async fn read(
+        self,
+        tx: &mut Tx,
+        identity: FileIdentity,
+        limits: FileLimits,
+    ) -> Result<CopyBlob> {
+        let (storage_key, content_type, size_bytes, sha256) = match self {
+            Self::Chat(owner, source) => {
+                let file = chat::read_source(tx, owner, identity.actor, source, limits).await?;
+                (
+                    file.storage_key,
+                    file.content_type,
+                    file.size_bytes,
+                    file.sha256,
+                )
+            }
+            Self::Space(_, version) => {
+                let file = version_by_ref(tx, identity.namespace, version).await?;
+                (
+                    file.storage_key,
+                    file.content_type,
+                    file.size_bytes,
+                    file.sha256,
+                )
+            }
+        };
+        Ok(CopyBlob {
+            storage_key,
+            content_type,
+            size_bytes,
+            sha256,
+        })
+    }
+}
+
+#[derive(Clone, Copy)]
 enum Access {
     Read,
     Write,
     Reclaim,
+}
+
+struct ScopedTransaction {
+    tx: Tx,
+    identity: FileIdentity,
+    claim: Option<FileClaim>,
+    source: Option<(FileIdentity, Option<FileClaim>)>,
+    limits: FileLimits,
+    replay_ttl: Duration,
 }
 
 impl SpaceFiles {
@@ -467,95 +537,44 @@ impl SpaceFiles {
             .await?)
     }
 
-    async fn fenced(
+    // Chat Files retain their owner-account and Organization-wide eviction fences.
+    async fn fenced_chat(
         &self,
         caller: FileCaller<'_>,
         scope: WorkspaceScope,
-        access: Access,
-    ) -> Result<(Tx, FileActor, FileLimits)> {
-        let (tx, actor, limits, _) = self
-            .fenced_with_source(caller, scope, access, None, None, false, None)
-            .await?;
-        Ok((tx, actor, limits))
-    }
-
-    // Resolve account lock IDs on the same transaction, then recheck all credentials and
-    // Workspace permissions after acquiring the fences. Attachments can add owner checks there.
-    #[expect(
-        clippy::too_many_arguments,
-        clippy::too_many_lines,
-        reason = "Keep the account, Organization, and ordered Workspace fences together"
-    )]
-    async fn fenced_with_source(
-        &self,
-        caller: FileCaller<'_>,
-        scope: WorkspaceScope,
-        access: Access,
-        source: Option<WorkspaceScope>,
-        chat_owner: Option<&dyn chat::ChatOwner>,
+        owner: &dyn chat::ChatOwner,
         replay: bool,
         mut evictions: Option<&mut chat::ChatEvictions>,
     ) -> Result<(Tx, FileActor, FileLimits, Duration)> {
-        if source.is_some_and(|s| s.organization_id != scope.organization_id) {
-            return Err(AuthorityError::Denied.into());
-        }
         loop {
             let mut tx = self.begin().await?;
-            let action = if matches!(access, Access::Read) {
-                WorkspaceAction::FileRead
-            } else {
-                WorkspaceAction::FileWrite
-            };
+            let action = WorkspaceAction::FileWrite;
             let (account, actor) = caller
                 .authorize(&self.authority, &mut tx, scope, action)
                 .await?;
-            let source_account = if let Some(s) = source {
-                caller
-                    .authorize(&self.authority, &mut tx, s, WorkspaceAction::FileRead)
-                    .await?
-                    .0
-            } else {
-                account
-            };
-            let mut accounts = vec![account, source_account];
-            if let Some(owner) = chat_owner {
-                accounts.extend(owner.account_locks(&mut tx, scope).await?);
-            }
+            let mut accounts = owner.account_locks(&mut tx, scope).await?;
+            accounts.push(account);
             lock_accounts(&mut tx, &accounts).await?;
-            let (admission, limits) = match access {
-                Access::Read => (Ok(()), Ok(FileLimits::default())),
-                Access::Write | Access::Reclaim => {
-                    self.authority
-                        .lock_org_exclusive(&mut tx, scope.organization_id)
-                        .await?;
-                    if matches!(access, Access::Write) {
-                        let admission = self
-                            .authority
-                            .check_write_access(&mut tx, scope.organization_id)
-                            .await;
-                        let limits = self
-                            .authority
-                            .file_limits(&mut tx, scope.organization_id)
-                            .await;
-                        (admission, limits)
-                    } else {
-                        (Ok(()), Ok(FileLimits::default()))
-                    }
-                }
-            };
+            self.authority
+                .lock_org_exclusive(&mut tx, scope.organization_id)
+                .await?;
+            let admission = self
+                .authority
+                .check_write_access(&mut tx, scope.organization_id)
+                .await;
+            let limits = self
+                .authority
+                .file_limits(&mut tx, scope.organization_id)
+                .await;
             let replay_ttl = if replay {
                 self.authority.workspace_replay_ttl(&mut tx, scope).await?
             } else {
                 events::DEFAULT_REPLAY_TTL
             };
             let mut workspace_ids = std::collections::BTreeSet::from([scope.workspace_id]);
-            workspace_ids.extend(source.map(|s| s.workspace_id));
-            if let (Some(plan), Some(owner), true, Ok(limits)) = (
-                evictions.as_deref_mut(),
-                chat_owner,
-                admission.is_ok(),
-                limits.as_ref(),
-            ) {
+            if let (Some(plan), true, Ok(limits)) =
+                (evictions.as_deref_mut(), admission.is_ok(), limits.as_ref())
+            {
                 plan.preselect(&mut tx, scope, actor, owner, *limits)
                     .await?;
                 workspace_ids.extend(&plan.workspaces);
@@ -570,12 +589,11 @@ impl SpaceFiles {
                 )
                 .await?;
             }
-            if let Some(owner) = chat_owner
-                && owner
-                    .account_locks(&mut tx, scope)
-                    .await?
-                    .iter()
-                    .any(|id| !accounts.contains(id))
+            if owner
+                .account_locks(&mut tx, scope)
+                .await?
+                .iter()
+                .any(|id| !accounts.contains(id))
             {
                 tx.rollback().await?;
                 continue;
@@ -586,18 +604,7 @@ impl SpaceFiles {
             if live_account != account {
                 return Err(AuthorityError::Denied.into());
             }
-            if let Some(s) = source
-                && caller
-                    .authorize(&self.authority, &mut tx, s, WorkspaceAction::FileRead)
-                    .await?
-                    .0
-                    != source_account
-            {
-                return Err(AuthorityError::Denied.into());
-            }
-            if (admission.is_err() || limits.is_err())
-                && let Some(owner) = chat_owner
-            {
+            if admission.is_err() || limits.is_err() {
                 owner
                     .authorize_before_admission_error(&mut tx, scope)
                     .await?;
@@ -609,12 +616,128 @@ impl SpaceFiles {
         }
     }
 
+    /// Fence all identifiers before issuing queries that can publish, pin, or retire bytes.
+    #[allow(clippy::too_many_lines)] // One transaction owns the complete lock order.
+    async fn fenced_scoped(
+        &self,
+        caller: FileCaller<'_>,
+        target: FileRequestScope,
+        access: Access,
+        source: Option<FileRequestScope>,
+    ) -> Result<ScopedTransaction> {
+        let org = target.organization_id;
+        if source.is_some_and(|scope| scope.organization_id != org) {
+            return Err(AuthorityError::Denied.into());
+        }
+        let mut tx = self.begin().await?;
+        let write = !matches!(access, Access::Read);
+        let identity = caller
+            .identify(&self.authority, &mut tx, target, write)
+            .await?;
+        let source_identity = if let Some(scope) = source {
+            Some(
+                caller
+                    .identify(&self.authority, &mut tx, scope, false)
+                    .await?,
+            )
+        } else {
+            None
+        };
+        lock_accounts(
+            &mut tx,
+            &[
+                identity.account,
+                source_identity.map_or(identity.account, |s| s.account),
+            ],
+        )
+        .await?;
+        if matches!(access, Access::Write)
+            || (write && identity.namespace.drive == Drive::Organization)
+        {
+            self.authority.lock_org_exclusive(&mut tx, org).await?;
+        } else if write {
+            // Keep the GC foreign key's Organization lock ahead of all namespace fences.
+            self.authority.lock_org_shared(&mut tx, org).await?;
+        }
+        let admission = if matches!(access, Access::Write) {
+            self.authority.check_write_access(&mut tx, org).await
+        } else {
+            Ok(())
+        };
+        let limits = if matches!(access, Access::Write) {
+            self.authority.file_limits(&mut tx, org).await
+        } else {
+            Ok(FileLimits::default())
+        };
+        let replay_ttl = match identity.namespace.workspace() {
+            Some(scope) if write => self.authority.workspace_replay_ttl(&mut tx, scope).await?,
+            _ => events::DEFAULT_REPLAY_TTL,
+        };
+        let mut owners = std::collections::BTreeSet::new();
+        owners.extend(identity.namespace.owner());
+        owners.extend(source_identity.and_then(|s| s.namespace.owner()));
+        for owner in owners {
+            crate::authority::lock_personal_member(&mut tx, org, owner).await?;
+        }
+        let mut workspaces = std::collections::BTreeSet::new();
+        for (request, resolved) in [(Some(target), Some(identity)), (source, source_identity)] {
+            if let (Some(request), Some(resolved)) = (request, resolved) {
+                workspaces.extend(resolved.namespace.workspace_id());
+                if matches!(caller, FileCaller::Agent(..) | FileCaller::Delegated(..)) {
+                    workspaces.extend(request.entry_workspace_id);
+                }
+            }
+        }
+        for workspace_id in workspaces {
+            lock_workspace(
+                &mut tx,
+                WorkspaceScope {
+                    organization_id: org,
+                    workspace_id,
+                },
+            )
+            .await?;
+        }
+        let live = caller
+            .identify(&self.authority, &mut tx, target, write)
+            .await?;
+        if (live.account, live.actor) != (identity.account, identity.actor) {
+            return Err(AuthorityError::Denied.into());
+        }
+        let claim = caller.file_claim(&mut tx, target, live).await?;
+        let source = if let (Some(request), Some(prior)) = (source, source_identity) {
+            let live = caller
+                .identify(&self.authority, &mut tx, request, false)
+                .await?;
+            if (live.account, live.actor) != (prior.account, prior.actor) {
+                return Err(AuthorityError::Denied.into());
+            }
+            Some((live, caller.file_claim(&mut tx, request, live).await?))
+        } else {
+            None
+        };
+        if let Err(error) = admission {
+            return Err(self
+                .rollback_file_error(tx, live.namespace, error.into())
+                .await);
+        }
+        Ok(ScopedTransaction {
+            tx,
+            identity: live,
+            claim,
+            source,
+            limits: limits?,
+            replay_ttl,
+        })
+    }
+
     async fn rollback_file_error(
         &self,
         mut tx: Tx,
-        scope: WorkspaceScope,
+        scope: impl Into<FileNamespace> + Send,
         mut error: FileError,
     ) -> FileError {
+        let scope = scope.into();
         if let FileError::Quota { manage_url, .. } = &mut error {
             match self.authority.limits(&mut tx, scope.organization_id).await {
                 Ok(limits) => *manage_url = limits.manage_url,
@@ -628,7 +751,7 @@ impl SpaceFiles {
                 .usage
                 .record(crate::UsageEvent::QuotaRejected {
                     organization_id: scope.organization_id,
-                    workspace_id: Some(scope.workspace_id),
+                    workspace_id: scope.workspace_id(),
                     quota,
                 })
                 .await;
@@ -639,10 +762,11 @@ impl SpaceFiles {
     pub async fn create_upload_intent(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         request: SpaceUpload<'_>,
     ) -> Result<UploadIntent> {
-        let path = canonical_path(scope, request.uri)?;
+        let scope = scope.into();
+        let path = canonical_for(scope, request.uri)?;
         self.create_upload_at(
             caller,
             scope,
@@ -656,12 +780,13 @@ impl SpaceFiles {
     pub(crate) async fn create_relative_upload(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         path: &str,
         expected_revision: i64,
         upload: Upload<'_>,
     ) -> Result<UploadIntent> {
-        let path = canonical_relative_path(path)?;
+        let scope = scope.into();
+        let path = canonical_input(scope, path)?;
         self.create_upload_at(caller, scope, &path, expected_revision, upload)
             .await
     }
@@ -669,23 +794,34 @@ impl SpaceFiles {
     async fn create_upload_at(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: FileRequestScope,
         path: &str,
         expected_revision: i64,
         upload: Upload<'_>,
     ) -> Result<UploadIntent> {
         upload.validate()?;
-        let (mut tx, actor, limits) = self.fenced(caller, scope, Access::Write).await?;
+        let ScopedTransaction {
+            mut tx,
+            identity,
+            limits,
+            claim,
+            ..
+        } = self
+            .fenced_scoped(caller, scope, Access::Write, None)
+            .await?;
+        let scope = identity.namespace;
         let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let reservation = self
             .reserve_space(
                 &mut tx,
                 scope,
-                actor,
+                identity.actor,
                 limits,
                 path,
                 expected_revision,
                 upload,
+                None,
+                claim,
             )
             .await;
         let intent = match reservation {
@@ -705,20 +841,23 @@ impl SpaceFiles {
     async fn reserve_space(
         &self,
         db: &mut PgConnection,
-        scope: WorkspaceScope,
+        scope: FileNamespace,
         actor: FileActor,
         limits: FileLimits,
         path: &str,
         expected_revision: i64,
         upload: Upload<'_>,
+        source_key: Option<&str>,
+        claim: Option<FileClaim>,
     ) -> Result<UploadRow> {
-        let usage = intents::usage(db, scope).await?;
         if let Some(prior) =
             intents::by_operation(db, scope, actor, Pool::SpaceFiles, upload.operation_id).await?
         {
             upload.check_replay(&prior)?;
+            prior.check_claim(claim)?;
             if prior.canonical_path.as_deref() != Some(path)
                 || prior.expected_revision != Some(expected_revision)
+                || prior.source_key.as_deref() != source_key
             {
                 return Err(FileError::OperationConflict);
             }
@@ -728,8 +867,8 @@ impl SpaceFiles {
             .await?
             .map_or(0, |value| value.revision);
         revision(expected_revision, current)?;
-        check_space_quota(db, scope, limits, usage, upload.size_bytes, true).await?;
-        self.check_local_staging(db, scope, limits, upload.size_bytes)
+        check_space_quota(db, scope, limits, upload.size_bytes, true).await?;
+        self.check_local_staging(db, scope, limits, upload.size_bytes, source_key.is_some())
             .await?;
         let expires_at = intents::now(db).await? + Duration::minutes(15);
         intents::insert(
@@ -743,6 +882,8 @@ impl SpaceFiles {
                 owner_operation_id: None,
                 expires_at,
                 local: self.store.is_local(),
+                source_key,
+                claim,
             },
         )
         .await
@@ -771,7 +912,7 @@ impl SpaceFiles {
     pub async fn stage_local_upload(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         id: Uuid,
         body: impl Stream<Item = io::Result<impl AsRef<[u8]>>> + Unpin,
     ) -> Result<()> {
@@ -781,11 +922,12 @@ impl SpaceFiles {
     pub(crate) async fn stage_upload(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         id: Uuid,
         owner: Option<UploadOwner<'_>>,
         body: impl Stream<Item = io::Result<impl AsRef<[u8]>>> + Unpin,
     ) -> Result<()> {
+        let scope = scope.into();
         let ObjectStore::Local(root) = &self.store else {
             return Err(FileError::NotFound);
         };
@@ -859,11 +1001,13 @@ impl SpaceFiles {
     async fn check_local_staging(
         &self,
         db: &mut PgConnection,
-        scope: WorkspaceScope,
+        scope: impl Into<FileNamespace> + Send,
         limits: FileLimits,
         size: i64,
+        server_side_copy: bool,
     ) -> Result<()> {
         const FLOOR: i64 = 1024 * 1024 * 1024;
+        let scope = scope.into();
         if !self.store.is_local() {
             return Ok(());
         }
@@ -893,19 +1037,37 @@ impl SpaceFiles {
         .bind(scope.organization_id)
         .fetch_one(db)
         .await?;
-        quota("local_staging_bytes", cap, reserved, size.saturating_mul(2))
+        // Uploads need a stage and a candidate; a server-side copy only needs the candidate.
+        let copies = if server_side_copy { 1 } else { 2 };
+        quota(
+            "local_staging_bytes",
+            cap,
+            reserved,
+            size.saturating_mul(copies),
+        )
     }
 
     async fn local_upload_admission(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: FileRequestScope,
         id: Uuid,
         owner: Option<UploadOwner<'_>>,
     ) -> Result<(UploadRow, OffsetDateTime)> {
-        let (mut tx, actor, _) = self.fenced(caller, scope, Access::Write).await?;
-        let intent = intents::get(&mut tx, scope, id).await?;
-        intent.check_owner(actor, intent.pool)?;
+        let ScopedTransaction {
+            mut tx,
+            identity,
+            claim,
+            ..
+        } = self
+            .fenced_scoped(caller, scope, Access::Write, None)
+            .await?;
+        let intent = intents::get(&mut tx, identity.namespace, id).await?;
+        intent.check_owner(identity.actor, intent.pool)?;
+        intent.check_claim(claim)?;
+        if intent.source_key.is_some() {
+            return Err(FileError::IntentUnavailable);
+        }
         if let Some(owner) = owner {
             owner.check(&intent)?;
         }
@@ -917,7 +1079,7 @@ impl SpaceFiles {
     pub async fn cancel_upload_intent(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         id: Uuid,
     ) -> Result<()> {
         self.cancel(caller, scope, id, Pool::SpaceFiles, None).await
@@ -926,16 +1088,24 @@ impl SpaceFiles {
     async fn cancel(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         id: Uuid,
         pool: Pool,
         owner: Option<UploadOwner<'_>>,
     ) -> Result<()> {
-        let (mut tx, actor, _) = self.fenced(caller, scope, Access::Reclaim).await?;
-        intents::usage(&mut tx, scope).await?;
+        let ScopedTransaction {
+            mut tx,
+            identity,
+            claim,
+            ..
+        } = self
+            .fenced_scoped(caller, scope.into(), Access::Reclaim, None)
+            .await?;
+        let scope = identity.namespace;
         let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let intent = intents::locked(&mut tx, scope, id).await?;
-        intent.check_owner(actor, pool)?;
+        intent.check_owner(identity.actor, pool)?;
+        intent.check_claim(claim)?;
         if let Some(owner) = owner {
             owner.check(&intent)?;
         }
@@ -945,7 +1115,7 @@ impl SpaceFiles {
         }
         let cleanup = intent.active() || intent.status == "cancelled";
         changes.commit(tx, &self.authority).await?;
-        if cleanup && self.store.is_local() {
+        if cleanup && intent.source_key.is_none() && self.store.is_local() {
             self.reclaim_local_stage(scope, &intent.stage_key).await;
         }
         Ok(())
@@ -954,13 +1124,25 @@ impl SpaceFiles {
     pub async fn publish_upload_intent(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         id: Uuid,
     ) -> Result<SpaceVersion> {
-        let (mut tx, actor, _) = self.fenced(caller, scope, Access::Write).await?;
-        intents::usage(&mut tx, scope).await?;
+        let request = scope.into();
+        let ScopedTransaction {
+            mut tx,
+            identity,
+            claim,
+            ..
+        } = self
+            .fenced_scoped(caller, request, Access::Write, None)
+            .await?;
+        let scope = identity.namespace;
         let intent = intents::locked(&mut tx, scope, id).await?;
-        intent.check_owner(actor, Pool::SpaceFiles)?;
+        intent.check_owner(identity.actor, Pool::SpaceFiles)?;
+        intent.check_claim(claim)?;
+        if intent.source_key.is_some() {
+            return Err(FileError::OperationConflict);
+        }
         if let Some(version) = intent.result_version_id {
             let path = find_path(
                 &mut tx,
@@ -986,19 +1168,160 @@ impl SpaceFiles {
         tx.commit().await?;
         let result = async {
             let blob = self.copy_claim(scope, &claim, &claim.stage_key).await?;
-            let (mut tx, actor, limits, replay_ttl) = self
-                .fenced_with_source(caller, scope, Access::Write, None, None, true, None)
+            let ScopedTransaction {
+                mut tx,
+                identity,
+                limits,
+                claim: live_claim,
+                replay_ttl,
+                ..
+            } = self
+                .fenced_scoped(caller, request, Access::Write, None)
                 .await?;
+            claim.check_claim(live_claim)?;
             let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
-            let (version, replay) =
-                match Self::commit_space(&mut tx, scope, actor, limits, &claim, blob, replay_ttl)
-                    .await
-                {
-                    Ok(result) => result,
-                    Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
-                };
+            let (version, replay) = match Self::commit_space(
+                &mut tx,
+                scope,
+                identity.actor,
+                limits,
+                &claim,
+                blob,
+                replay_ttl,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
+            };
             changes.commit(tx, &self.authority).await?;
-            replay.committed(scope);
+            commit_replay(scope, replay);
+            Ok(version)
+        }
+        .await;
+        self.clean_failure(scope, &claim, result).await
+    }
+
+    /// Copy a readable immutable source under the same reservation and publication fence as uploads.
+    pub async fn copy_to_space(
+        &self,
+        caller: FileCaller<'_>,
+        source: CopySource<'_>,
+        target: FileRequestScope,
+        request: chat::Promotion<'_>,
+    ) -> Result<SpaceVersion> {
+        let canonical = canonical_input(target, request.uri)?;
+        self.copy_to_space_at(
+            caller,
+            source,
+            target,
+            &canonical,
+            request.expected_revision,
+            request.operation_id,
+        )
+        .await
+    }
+
+    async fn copy_to_space_at(
+        &self,
+        caller: FileCaller<'_>,
+        source: CopySource<'_>,
+        target: FileRequestScope,
+        path: &str,
+        expected_revision: i64,
+        operation_id: &str,
+    ) -> Result<SpaceVersion> {
+        let ScopedTransaction {
+            mut tx,
+            identity,
+            limits,
+            claim,
+            source: source_identity,
+            ..
+        } = self
+            .fenced_scoped(caller, target, Access::Write, Some(source.request()))
+            .await?;
+        let (source_identity, source_claim) = source_identity.ok_or(FileError::NotFound)?;
+        let file = source.read(&mut tx, source_identity, limits).await?;
+        let upload = Upload {
+            operation_id,
+            content_type: &file.content_type,
+            size_bytes: file.size_bytes,
+            sha256: &file.sha256,
+        };
+        upload.validate()?;
+        let scope = identity.namespace;
+        let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
+        let intent = match self
+            .reserve_space(
+                &mut tx,
+                scope,
+                identity.actor,
+                limits,
+                path,
+                expected_revision,
+                upload,
+                Some(&file.storage_key),
+                claim,
+            )
+            .await
+        {
+            Ok(intent) => intent,
+            Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
+        };
+        if let Some(version_id) = intent.result_version_id {
+            let path = find_path(&mut tx, scope, path)
+                .await?
+                .ok_or(FileError::NotFound)?;
+            return version_by_ref(
+                &mut tx,
+                scope,
+                VersionRef {
+                    path_id: path.path_id,
+                    version_id,
+                },
+            )
+            .await;
+        }
+        let claim = intents::claim(&mut tx, scope, intent).await?;
+        changes.commit(tx, &self.authority).await?;
+        crate::jobs::record_committed_wake(claim.expires_at);
+        let result = async {
+            let blob = self.copy_claim(scope, &claim, &file.storage_key).await?;
+            let ScopedTransaction {
+                mut tx,
+                identity,
+                limits,
+                claim: live_claim,
+                source: live_source,
+                replay_ttl,
+            } = self
+                .fenced_scoped(caller, target, Access::Write, Some(source.request()))
+                .await?;
+            claim.check_claim(live_claim)?;
+            let (live_source, live_source_claim) = live_source.ok_or(FileError::NotFound)?;
+            if live_source_claim != source_claim
+                || source.read(&mut tx, live_source, limits).await?.storage_key != file.storage_key
+            {
+                return Err(FileError::NotFound);
+            }
+            let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
+            let (version, replay) = match Self::commit_space(
+                &mut tx,
+                scope,
+                identity.actor,
+                limits,
+                &claim,
+                blob,
+                replay_ttl,
+            )
+            .await
+            {
+                Ok(result) => result,
+                Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
+            };
+            changes.commit(tx, &self.authority).await?;
+            commit_replay(scope, replay);
             Ok(version)
         }
         .await;
@@ -1007,10 +1330,11 @@ impl SpaceFiles {
 
     async fn copy_claim(
         &self,
-        scope: WorkspaceScope,
+        scope: impl Into<FileNamespace> + Send,
         claim: &UploadRow,
         source: &str,
     ) -> Result<VerifiedBlob> {
+        let scope = scope.into();
         let candidate = claim
             .candidate_key
             .as_deref()
@@ -1040,11 +1364,11 @@ impl SpaceFiles {
         // For local copies, hold both keys across the fresh check and the copy itself.
         let live: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM upload_intents
-            WHERE (organization_id, workspace_id, intent_id, claim_generation) = ($1,$2,$3,$4)
+            WHERE organization_id = $1 AND workspace_id IS NOT DISTINCT FROM $2 AND intent_id = $3 AND claim_generation = $4
             AND status = 'publishing' AND expires_at > clock_timestamp())",
         )
         .bind(scope.organization_id)
-        .bind(scope.workspace_id)
+        .bind(scope.workspace_id())
         .bind(claim.intent_id)
         .bind(claim.claim_generation)
         .fetch_one(&self.pool)
@@ -1066,22 +1390,31 @@ impl SpaceFiles {
 
     async fn clean_failure<T>(
         &self,
-        scope: WorkspaceScope,
+        scope: impl Into<FileNamespace> + Send,
         claim: &UploadRow,
         result: Result<T>,
     ) -> Result<T> {
         if result.is_err()
-            && let Err(error) = self.fail_claim(scope, claim).await
+            && let Err(error) = self.fail_claim(scope.into(), claim).await
         {
             tracing::warn!(intent_id = %claim.intent_id, %error, "failed to release file reservation; expiry will retry");
         }
         result
     }
 
-    async fn fail_claim(&self, scope: WorkspaceScope, claim: &UploadRow) -> Result<()> {
+    async fn fail_claim(&self, scope: FileNamespace, claim: &UploadRow) -> Result<()> {
         let mut tx = self.begin().await?;
-        lock_workspace(&mut tx, scope).await?;
-        intents::usage(&mut tx, scope).await?;
+        if scope.drive != Drive::Organization {
+            self.authority
+                .lock_org_shared(&mut tx, scope.organization_id)
+                .await?;
+        }
+        if !scope
+            .lock_for_failure_cleanup(&mut tx, &self.authority)
+            .await?
+        {
+            return Ok(());
+        }
         let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let current = intents::locked(&mut tx, scope, claim.intent_id).await?;
         if current.status == "publishing" && current.claim_generation == claim.claim_generation {
@@ -1094,18 +1427,17 @@ impl SpaceFiles {
 
     async fn commit_space(
         tx: &mut Tx,
-        scope: WorkspaceScope,
+        scope: FileNamespace,
         actor: FileActor,
         limits: FileLimits,
         claim: &UploadRow,
         blob: VerifiedBlob,
         replay_ttl: Duration,
     ) -> Result<(SpaceVersion, events::ReplayEffects)> {
-        let usage = intents::usage(tx, scope).await?;
         let intent = intents::locked(tx, scope, claim.intent_id).await?;
         intent.check_owner(actor, Pool::SpaceFiles)?;
         intents::confirm(tx, scope, &intent, claim).await?;
-        check_space_quota(tx, scope, limits, usage, blob.size_bytes, false).await?;
+        check_space_quota(tx, scope, limits, blob.size_bytes, false).await?;
         let canonical = intent
             .canonical_path
             .as_deref()
@@ -1125,16 +1457,16 @@ impl SpaceFiles {
             path.path_id
         } else {
             let path_id = Uuid::new_v4();
-            sqlx::query("INSERT INTO space_paths (organization_id, workspace_id, path_id, canonical_path) VALUES ($1,$2,$3,$4)")
-                .bind(scope.organization_id).bind(scope.workspace_id).bind(path_id).bind(canonical).execute(&mut **tx).await?;
+            sqlx::query("INSERT INTO space_paths (organization_id, workspace_id, scope, owner_account_id, path_id, canonical_path) VALUES ($1,$2,$3,$4,$5,$6)")
+                .bind(scope.organization_id).bind(scope.workspace_id()).bind(scope.scope().as_str()).bind(scope.owner()).bind(path_id).bind(canonical).execute(&mut **tx).await?;
             path_id
         };
         let (account, principal) = actor.ids();
         let version: SpaceVersion = sqlx::query_as("INSERT INTO space_file_versions
-            (organization_id, workspace_id, path_id, version_id, storage_key, size_bytes, sha256, content_type, created_by_account_id, created_by_principal_id)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) RETURNING *")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(path_id).bind(Uuid::new_v4()).bind(blob.storage_key)
-            .bind(blob.size_bytes).bind(blob.sha256).bind(&intent.content_type).bind(account).bind(principal).fetch_one(&mut **tx).await?;
+            (organization_id, workspace_id, path_id, version_id, storage_key, size_bytes, sha256, content_type, created_by_account_id, created_by_principal_id, scope, owner_account_id, auth_workspace_id)
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13) RETURNING *")
+            .bind(scope.organization_id).bind(scope.workspace_id()).bind(path_id).bind(Uuid::new_v4()).bind(blob.storage_key)
+            .bind(blob.size_bytes).bind(blob.sha256).bind(&intent.content_type).bind(account).bind(principal).bind(scope.scope().as_str()).bind(scope.owner()).bind(intent.auth_workspace_id).fetch_one(&mut **tx).await?;
         let path = set_path(tx, scope, path_id, Some(version.version_id)).await?;
         let now = intents::now(tx).await?;
         intents::finish(
@@ -1162,17 +1494,30 @@ impl SpaceFiles {
         Ok((version, replay))
     }
 
+    pub(crate) async fn authorize_read(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: FileCaller<'_>,
+        request: FileRequestScope,
+    ) -> Result<(FileNamespace, Uuid, Option<Uuid>)> {
+        let identity = caller.identify(&self.authority, tx, request, false).await?;
+        let generation = caller
+            .file_claim(tx, request, identity)
+            .await?
+            .map(|claim| claim.generation);
+        Ok((identity.namespace, identity.account, generation))
+    }
+
     pub async fn get_path(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         uri: &str,
     ) -> Result<SpacePath> {
-        let path = canonical_path(scope, uri)?;
+        let scope = scope.into();
+        let path = canonical_for(scope, uri)?;
         let mut tx = self.begin_read().await?;
-        caller
-            .authorize(&self.authority, &mut tx, scope, WorkspaceAction::FileRead)
-            .await?;
+        let scope = self.authorize_read(&mut tx, caller, scope).await?.0;
         find_path(&mut tx, scope, &path)
             .await?
             .ok_or(FileError::NotFound)
@@ -1181,7 +1526,7 @@ impl SpaceFiles {
     pub async fn list_paths(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         after: Option<&str>,
         limit: u32,
     ) -> Result<Vec<SpacePath>> {
@@ -1189,22 +1534,18 @@ impl SpaceFiles {
             return Err(FileError::Invalid("path list limit"));
         }
         let mut tx = self.begin_read().await?;
-        caller
-            .authorize(&self.authority, &mut tx, scope, WorkspaceAction::FileRead)
-            .await?;
+        let scope = self.authorize_read(&mut tx, caller, scope.into()).await?.0;
         list_active_paths(&mut tx, scope, None, after, limit).await
     }
 
     pub async fn get_version(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         reference: VersionRef,
     ) -> Result<SpaceVersion> {
         let mut tx = self.begin_read().await?;
-        caller
-            .authorize(&self.authority, &mut tx, scope, WorkspaceAction::FileRead)
-            .await?;
+        let scope = self.authorize_read(&mut tx, caller, scope.into()).await?.0;
         version_by_ref(&mut tx, scope, reference).await
     }
 
@@ -1216,14 +1557,13 @@ impl SpaceFiles {
     pub async fn get_current_version(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         uri: &str,
     ) -> Result<(SpacePath, SpaceVersion)> {
-        let path = canonical_path(scope, uri)?;
+        let scope = scope.into();
+        let path = canonical_for(scope, uri)?;
         let mut tx = self.begin_read().await?;
-        caller
-            .authorize(&self.authority, &mut tx, scope, WorkspaceAction::FileRead)
-            .await?;
+        let scope = self.authorize_read(&mut tx, caller, scope).await?.0;
         let path = find_path(&mut tx, scope, &path)
             .await?
             .ok_or(FileError::NotFound)?;
@@ -1258,11 +1598,12 @@ impl SpaceFiles {
     pub async fn delete_path(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         uri: &str,
         expected_revision: i64,
     ) -> Result<SpacePath> {
-        let canonical = canonical_path(scope, uri)?;
+        let scope = scope.into();
+        let canonical = canonical_for(scope, uri)?;
         self.delete_at(
             caller,
             scope,
@@ -1275,14 +1616,19 @@ impl SpaceFiles {
     pub(crate) async fn delete_at(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         lookup: PathLookup<'_>,
         expected_revision: i64,
     ) -> Result<SpacePath> {
-        let (mut tx, actor, _, replay_ttl) = self
-            .fenced_with_source(caller, scope, Access::Reclaim, None, None, true, None)
+        let ScopedTransaction {
+            mut tx,
+            identity,
+            replay_ttl,
+            ..
+        } = self
+            .fenced_scoped(caller, scope.into(), Access::Reclaim, None)
             .await?;
-        intents::usage(&mut tx, scope).await?;
+        let scope = identity.namespace;
         let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let path = lookup.find(&mut tx, scope).await?;
         revision(expected_revision, path.revision)?;
@@ -1291,24 +1637,47 @@ impl SpaceFiles {
         }
         let path = set_path(&mut tx, scope, path.path_id, None).await?;
         let now = intents::now(&mut tx).await?;
-        let versions: Vec<SpaceVersion> = sqlx::query_as("SELECT * FROM space_file_versions
-            WHERE (organization_id, workspace_id, path_id) = ($1, $2, $3) AND deleted_at IS NULL ORDER BY version_id FOR UPDATE")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(path.path_id).fetch_all(&mut *tx).await?;
-        sqlx::query(
-            "UPDATE space_file_versions SET retirement_requested_at = $4
-            WHERE (organization_id, workspace_id, path_id) = ($1, $2, $3) AND deleted_at IS NULL",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .bind(path.path_id)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
-        self.retire_versions(&mut tx, scope, versions, now).await?;
+        if let Some(workspace) = scope.workspace() {
+            let versions: Vec<SpaceVersion> = sqlx::query_as("SELECT * FROM space_file_versions
+                WHERE (organization_id, scope, ns_id, path_id) = ($1, $2, $3, $4) AND deleted_at IS NULL ORDER BY version_id FOR UPDATE")
+                .bind(scope.organization_id).bind(scope.scope().as_str()).bind(scope.id()).bind(path.path_id).fetch_all(&mut *tx).await?;
+            sqlx::query(
+                "UPDATE space_file_versions SET retirement_requested_at = $5
+                WHERE (organization_id, scope, ns_id, path_id) = ($1, $2, $3, $4) AND deleted_at IS NULL",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.scope().as_str()).bind(scope.id())
+            .bind(path.path_id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            self.retire_versions(&mut tx, workspace, versions, now)
+                .await?;
+        } else {
+            let bytes: i64 = sqlx::query_scalar(
+                "WITH retired AS (
+                UPDATE space_file_versions SET retirement_requested_at=$5, deleted_at=$5
+                WHERE (organization_id,scope,ns_id,path_id)=($1,$2,$3,$4) AND deleted_at IS NULL
+                RETURNING storage_key, owner_account_id, read_pinned_until, size_bytes
+            ), queued AS (
+                INSERT INTO blob_gc_jobs (storage_key,organization_id,owner_account_id,not_before)
+                SELECT storage_key,$1,owner_account_id,GREATEST($5,read_pinned_until)
+                FROM retired ORDER BY storage_key ON CONFLICT (storage_key) DO NOTHING
+            ) SELECT COALESCE(sum(size_bytes),0)::bigint FROM retired",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.scope().as_str())
+            .bind(scope.id())
+            .bind(path.path_id)
+            .bind(now)
+            .fetch_one(&mut *tx)
+            .await?;
+            intents::adjust(&mut tx, scope, Pool::SpaceFiles, -bytes, 0).await?;
+        }
         let replay = append(
             &mut tx,
             scope,
-            actor,
+            identity.actor,
             &path,
             "space_file.deleted",
             now,
@@ -1316,7 +1685,7 @@ impl SpaceFiles {
         )
         .await?;
         changes.commit(tx, &self.authority).await?;
-        replay.committed(scope);
+        commit_replay(scope, replay);
         crate::jobs::record_committed_wake(now);
         Ok(path)
     }
@@ -1360,7 +1729,7 @@ impl SpaceFiles {
                 .card_pinned(db, scope, version.reference())
                 .await?
             {
-                sqlx::query("UPDATE space_file_versions SET deleted_at = $5 WHERE (organization_id, workspace_id, path_id, version_id) = ($1,$2,$3,$4)")
+                sqlx::query("UPDATE space_file_versions SET deleted_at = $5 WHERE (organization_id,workspace_id,path_id,version_id)=($1,$2,$3,$4)")
                     .bind(scope.organization_id).bind(scope.workspace_id).bind(version.path_id).bind(version.version_id).bind(now).execute(&mut *db).await?;
                 deleted.push(version);
             }
@@ -1369,7 +1738,6 @@ impl SpaceFiles {
             .iter()
             .map(|version| version.size_bytes)
             .sum::<i64>();
-        intents::adjust(db, scope, Pool::SpaceFiles, -bytes, 0).await?;
         deleted.sort_unstable_by(|a, b| a.storage_key.cmp(&b.storage_key));
         for version in deleted {
             gc::enqueue(
@@ -1380,13 +1748,14 @@ impl SpaceFiles {
             )
             .await?;
         }
+        intents::adjust(db, scope, Pool::SpaceFiles, -bytes, 0).await?;
         Ok(())
     }
 
     pub async fn begin_read_snapshot(
         &self,
         caller: FileCaller<'_>,
-        scope: WorkspaceScope,
+        scope: impl Into<FileRequestScope> + Send,
         references: &[VersionRef],
         ttl: Duration,
     ) -> Result<ReadSnapshotLease> {
@@ -1397,18 +1766,23 @@ impl SpaceFiles {
         {
             return Err(FileError::Invalid("read snapshot bounds"));
         }
-        let (mut tx, _, _) = self.fenced(caller, scope, Access::Read).await?;
+        let ScopedTransaction {
+            mut tx, identity, ..
+        } = self
+            .fenced_scoped(caller, scope.into(), Access::Read, None)
+            .await?;
+        let scope = identity.namespace;
         let expires_at = intents::now(&mut tx).await? + ttl;
         let mut references = references.to_vec();
         references.sort_unstable();
         references.dedup();
         let mut versions = Vec::with_capacity(references.len());
         for reference in references {
-            let version = sqlx::query_as("UPDATE space_file_versions v SET read_pinned_until = GREATEST(COALESCE(read_pinned_until, '-infinity'), $5)
-                WHERE (v.organization_id, v.workspace_id, v.path_id, v.version_id) = ($1,$2,$3,$4) AND v.deleted_at IS NULL
+            let version = sqlx::query_as("UPDATE space_file_versions v SET read_pinned_until = GREATEST(COALESCE(read_pinned_until, '-infinity'), $6)
+                WHERE (v.organization_id, v.scope, v.ns_id, v.path_id, v.version_id) = ($1,$2,$3,$4,$5) AND v.deleted_at IS NULL
                 AND NOT EXISTS (SELECT 1 FROM blob_gc_jobs g WHERE g.storage_key = v.storage_key)
                 RETURNING v.*")
-                .bind(scope.organization_id).bind(scope.workspace_id).bind(reference.path_id).bind(reference.version_id).bind(expires_at)
+                .bind(scope.organization_id).bind(scope.scope().as_str()).bind(scope.id()).bind(reference.path_id).bind(reference.version_id).bind(expires_at)
                 .fetch_optional(&mut *tx).await?.ok_or(FileError::NotFound)?;
             versions.push(version);
         }
@@ -1422,36 +1796,76 @@ impl SpaceFiles {
 
 async fn check_space_quota(
     db: &mut PgConnection,
-    scope: WorkspaceScope,
+    scope: FileNamespace,
     limits: FileLimits,
-    usage: WorkspaceUsage,
     size: i64,
     reserve: bool,
 ) -> Result<()> {
     quota("max_file_size_bytes", limits.max_file_size_bytes, 0, size)?;
     let additional = if reserve { size } else { 0 };
-    let current = usage.space_files_bytes + usage.space_files_reserved_bytes;
-    // BIGINT accounting is bounded even if a deployment leaves its Workspace limit unset.
-    quota(
-        "space_files_workspace_bytes",
-        limits.space_files_workspace_bytes.unwrap_or(i64::MAX),
-        current,
-        additional,
-    )?;
-    if let Some(max) = limits.space_files_organization_bytes {
-        let current: Option<i64> = sqlx::query_scalar("SELECT LEAST(COALESCE(SUM(space_files_bytes::numeric + space_files_reserved_bytes), 0), 9223372036854775807)::bigint
-            FROM workspace_usage WHERE organization_id = $1")
-            .bind(scope.organization_id).fetch_one(db).await?;
-        quota(
-            "space_files_organization_bytes",
-            max,
-            current
-                .unwrap_or_default()
-                .saturating_add(limits.external_organization_bytes.max(0)),
-            additional,
-        )?;
+    match scope.drive {
+        Drive::Workspace(workspace) => {
+            let usage = intents::usage(
+                db,
+                WorkspaceScope {
+                    organization_id: scope.organization_id,
+                    workspace_id: workspace,
+                },
+            )
+            .await?;
+            quota(
+                "space_files_workspace_bytes",
+                limits.space_files_workspace_bytes.unwrap_or(i64::MAX),
+                usage
+                    .space_files_bytes
+                    .saturating_add(usage.space_files_reserved_bytes),
+                additional,
+            )?;
+        }
+        Drive::Personal(owner) => {
+            let (used, reserved, max): (i64, i64, Option<i64>) = sqlx::query_as(
+                "SELECT m.personal_files_bytes, m.personal_files_reserved_bytes,
+                 coalesce(m.personal_file_quota_bytes, o.default_personal_file_quota_bytes)
+                 FROM organization_members m JOIN organizations o ON o.id=m.organization_id
+                 WHERE (m.organization_id, m.account_id)=($1,$2)",
+            )
+            .bind(scope.organization_id)
+            .bind(owner)
+            .fetch_one(&mut *db)
+            .await?;
+            quota(
+                "personal_file_quota_bytes",
+                max.unwrap_or(i64::MAX),
+                used.saturating_add(reserved),
+                additional,
+            )?;
+        }
+        Drive::Organization => (),
     }
+    let (used, reserved) = organization_space_totals(db, scope.organization_id).await?;
+    // Fold the external pool into the effective limit; each deployment reports it once per Organization.
+    let maximum = limits
+        .space_files_organization_bytes
+        .map_or(i64::MAX, |limit| {
+            limit.saturating_sub(limits.external_organization_bytes.max(0))
+        });
+    let current = used.saturating_add(reserved);
+    // Check using the full precision of both counters, even with an unlimited Organization policy.
+    if i128::from(used) + i128::from(reserved) + i128::from(additional) > i128::from(maximum) {
+        return Err(FileError::Quota {
+            manage_url: None,
+            limit: "space_files_organization_bytes",
+            max: limits.space_files_organization_bytes.unwrap_or(i64::MAX),
+            current: None,
+        });
+    }
+    debug_assert!(current.checked_add(additional).is_some());
     Ok(())
+}
+
+async fn organization_space_totals(db: &mut PgConnection, org: Uuid) -> sqlx::Result<(i64, i64)> {
+    sqlx::query_as("SELECT space_files_bytes, space_files_reserved_bytes FROM organization_file_usage WHERE organization_id = $1")
+        .bind(org).fetch_one(db).await
 }
 
 pub(crate) fn quota_scope(metric: &str) -> &'static str {
@@ -1463,6 +1877,7 @@ pub(crate) fn quota_scope(metric: &str) -> &'static str {
         | "chat_pending_per_actor"
         | "chat_issuance_per_window"
         | "chat_admitted_bytes_per_window" => "organization",
+        "personal_file_quota_bytes" => "personal",
         _ => "workspace",
     }
 }
@@ -1473,7 +1888,7 @@ fn quota(limit: &'static str, max: i64, current: i64, add: i64) -> Result<()> {
             manage_url: None,
             limit,
             max,
-            current: (quota_scope(limit) == "workspace").then_some(current),
+            current: (quota_scope(limit) != "organization").then_some(current),
         });
     }
     Ok(())
@@ -1488,36 +1903,40 @@ impl PathLookup<'_> {
     pub(crate) async fn find(
         &self,
         db: &mut PgConnection,
-        scope: WorkspaceScope,
+        scope: impl Into<FileNamespace> + Send,
     ) -> Result<SpacePath> {
+        let scope = scope.into();
         match self {
             Self::Canonical(path) => find_path(db, scope, path).await?,
             Self::Id(id) => sqlx::query_as(
-                "SELECT * FROM space_paths WHERE (organization_id, workspace_id, path_id) = ($1, $2, $3)",
-            ).bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(db).await?,
+                "SELECT * FROM space_paths WHERE (organization_id, scope, ns_id, path_id) = ($1, $2, $3, $4)",
+            ).bind(scope.organization_id).bind(scope.scope().as_str()).bind(scope.id()).bind(id).fetch_optional(db).await?,
         }.ok_or(FileError::NotFound)
     }
 }
 
 pub(crate) async fn list_active_paths(
     db: &mut PgConnection,
-    scope: WorkspaceScope,
+    scope: impl Into<FileNamespace> + Send,
     prefix: Option<&str>,
     after: Option<&str>,
     limit: u32,
 ) -> Result<Vec<SpacePath>> {
-    Ok(sqlx::query_as(
-        "SELECT * FROM space_paths WHERE (organization_id, workspace_id) = ($1, $2)
+    let scope = scope.into();
+    let sql = format!(
+        "SELECT * FROM space_paths WHERE {}
         AND current_version_id IS NOT NULL AND ($3::text IS NULL OR starts_with(canonical_path, $3))
         AND ($4::text IS NULL OR canonical_path > $4) ORDER BY canonical_path LIMIT $5",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .bind(prefix)
-    .bind(after)
-    .bind(i64::from(limit))
-    .fetch_all(db)
-    .await?)
+        scope.partition()
+    );
+    Ok(sqlx::query_as(AssertSqlSafe(sql))
+        .bind(scope.organization_id)
+        .bind(scope.id())
+        .bind(prefix)
+        .bind(after)
+        .bind(i64::from(limit))
+        .fetch_all(db)
+        .await?)
 }
 
 pub(crate) async fn workspace_usage(
@@ -1534,6 +1953,26 @@ pub(crate) async fn workspace_usage(
     .unwrap_or_default())
 }
 
+async fn namespace_usage(
+    db: &mut PgConnection,
+    scope: FileNamespace,
+) -> sqlx::Result<WorkspaceUsage> {
+    if let Some(workspace) = scope.workspace() {
+        return workspace_usage(db, workspace).await;
+    }
+    let (space_files_bytes, space_files_reserved_bytes) = match scope.drive {
+        Drive::Personal(owner) => sqlx::query_as("SELECT personal_files_bytes, personal_files_reserved_bytes FROM organization_members WHERE (organization_id, account_id)=($1,$2)")
+            .bind(scope.organization_id).bind(owner).fetch_one(db).await?,
+        _ => sqlx::query_as("SELECT org_drive_bytes, org_drive_reserved_bytes FROM organization_file_usage WHERE organization_id=$1")
+            .bind(scope.organization_id).fetch_one(db).await?,
+    };
+    Ok(WorkspaceUsage {
+        space_files_bytes,
+        space_files_reserved_bytes,
+        ..WorkspaceUsage::default()
+    })
+}
+
 /// The caller holds Organization `ReadUsage`, which grants read access to all of its non-deleted Workspaces.
 pub(crate) async fn organization_usage(
     db: &mut PgConnection,
@@ -1542,14 +1981,8 @@ pub(crate) async fn organization_usage(
     actor: FileActor,
     retention: Option<Duration>,
 ) -> Result<WorkspaceUsage> {
-    let (space_files_bytes, space_files_reserved_bytes) = sqlx::query_as(
-        "SELECT LEAST(COALESCE(SUM(space_files_bytes), 0), 9223372036854775807)::bigint,
-            LEAST(COALESCE(SUM(space_files_reserved_bytes), 0), 9223372036854775807)::bigint
-         FROM workspace_usage WHERE organization_id = $1",
-    )
-    .bind(org)
-    .fetch_one(&mut *db)
-    .await?;
+    let (space_files_bytes, space_files_reserved_bytes) =
+        organization_space_totals(db, org).await?;
     let (chat_files_bytes, chat_files_reserved_bytes) =
         crate::kanban::attachments::visible_chat_usage(db, authorizer, org, None, actor, retention)
             .await?;
@@ -1563,44 +1996,57 @@ pub(crate) async fn organization_usage(
 
 async fn find_path(
     db: &mut PgConnection,
-    scope: WorkspaceScope,
+    scope: impl Into<FileNamespace> + Send,
     canonical: &str,
 ) -> Result<Option<SpacePath>> {
-    Ok(sqlx::query_as("SELECT * FROM space_paths WHERE (organization_id, workspace_id, canonical_path) = ($1,$2,$3)")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(canonical).fetch_optional(db).await?)
+    let scope = scope.into();
+    let sql = format!(
+        "SELECT * FROM space_paths WHERE {} AND canonical_path = $3",
+        scope.partition()
+    );
+    Ok(sqlx::query_as(AssertSqlSafe(sql))
+        .bind(scope.organization_id)
+        .bind(scope.id())
+        .bind(canonical)
+        .fetch_optional(db)
+        .await?)
 }
 
 async fn set_path(
     db: &mut PgConnection,
-    scope: WorkspaceScope,
+    scope: FileNamespace,
     path: Uuid,
     version: Option<Uuid>,
 ) -> Result<SpacePath> {
-    Ok(sqlx::query_as("UPDATE space_paths SET current_version_id = $4, revision = revision + 1, updated_at = clock_timestamp()
-            WHERE (organization_id, workspace_id, path_id) = ($1,$2,$3) RETURNING *")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(path).bind(version).fetch_one(db).await?)
+    Ok(sqlx::query_as("UPDATE space_paths SET current_version_id = $5, revision = revision + 1, updated_at = clock_timestamp()
+            WHERE (organization_id, scope, ns_id, path_id) = ($1,$2,$3,$4) RETURNING *")
+        .bind(scope.organization_id).bind(scope.scope().as_str()).bind(scope.id()).bind(path).bind(version).fetch_one(db).await?)
 }
 
 pub(crate) async fn version_by_ref(
     db: &mut PgConnection,
-    scope: WorkspaceScope,
+    scope: impl Into<FileNamespace> + Send,
     reference: VersionRef,
 ) -> Result<SpaceVersion> {
-    sqlx::query_as("SELECT * FROM space_file_versions v WHERE (v.organization_id, v.workspace_id, v.path_id, v.version_id) = ($1,$2,$3,$4)
+    let scope = scope.into();
+    sqlx::query_as("SELECT * FROM space_file_versions v WHERE (v.organization_id, v.scope, v.ns_id, v.path_id, v.version_id) = ($1,$2,$3,$4,$5)
         AND v.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM blob_gc_jobs g WHERE g.storage_key = v.storage_key)")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(reference.path_id).bind(reference.version_id)
+        .bind(scope.organization_id).bind(scope.scope().as_str()).bind(scope.id()).bind(reference.path_id).bind(reference.version_id)
         .fetch_optional(db).await?.ok_or(FileError::NotFound)
 }
 
 async fn append(
     tx: &mut Tx,
-    scope: WorkspaceScope,
+    scope: FileNamespace,
     actor: FileActor,
     path: &SpacePath,
     kind: &str,
     now: OffsetDateTime,
     replay_ttl: Duration,
 ) -> Result<events::ReplayEffects> {
+    let Some(scope) = scope.workspace() else {
+        return Ok(events::ReplayEffects::default());
+    };
     let (actor_kind, actor_id) = match actor {
         FileActor::Account(id) => ("human", id),
         FileActor::Agent(id) => ("agent", id),
@@ -1614,6 +2060,12 @@ async fn append(
     Ok(events::ReplayEffects::one(None, entry))
 }
 
+fn commit_replay(scope: FileNamespace, replay: events::ReplayEffects) {
+    if let Some(scope) = scope.workspace() {
+        replay.committed(scope);
+    }
+}
+
 fn revision(expected: i64, current: i64) -> Result<()> {
     if expected < 0 {
         return Err(FileError::Invalid("expected revision"));
@@ -1624,14 +2076,26 @@ fn revision(expected: i64, current: i64) -> Result<()> {
     Ok(())
 }
 
-/// Decode URI segments once and return the normalized, Workspace-relative index key.
+/// Decode URI segments once and return the normalized namespace-relative index key.
 pub fn canonical_path(scope: WorkspaceScope, uri: &str) -> Result<String> {
-    let invalid = FileError::Invalid("space path");
-    let (workspace, body) = uri
+    canonical_for(scope.into(), uri)
+}
+
+fn canonical_for(scope: FileRequestScope, uri: &str) -> Result<String> {
+    use owlspace_types::files::SpaceFileScope;
+    let (namespace, body) = uri
         .strip_prefix("space://")
         .and_then(|uri| uri.split_once('/'))
-        .ok_or(invalid)?;
-    if Uuid::parse_str(workspace).ok() != Some(scope.workspace_id) || body.len() > 3072 {
+        .ok_or(FileError::Invalid("space path"))?;
+    let matches = match scope.scope {
+        SpaceFileScope::Organization => namespace == "org",
+        SpaceFileScope::Personal => namespace == "personal",
+        SpaceFileScope::Workspace => Uuid::parse_str(namespace)
+            .ok()
+            .zip(scope.entry_workspace_id)
+            .is_some_and(|(actual, expected)| actual == expected),
+    };
+    if !matches || body.len() > 3072 {
         return Err(FileError::Invalid("space path"));
     }
     normalize_parts(body.split('/').map(|part| {
@@ -1649,6 +2113,14 @@ pub fn canonical_path(scope: WorkspaceScope, uri: &str) -> Result<String> {
             .decode_utf8()
             .map_err(|_| FileError::Invalid("space path encoding"))
     }))
+}
+
+pub(crate) fn canonical_input(scope: FileRequestScope, input: &str) -> Result<String> {
+    if input.starts_with("space://") {
+        canonical_for(scope, input)
+    } else {
+        canonical_relative_path(input)
+    }
 }
 
 /// Validate relative wire paths after transport decoding. Percent characters are literal.

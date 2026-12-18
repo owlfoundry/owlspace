@@ -42,11 +42,18 @@ impl Queue {
                 "state = 'pending_selection'",
             ),
             Self::FileIntent => (
-                "(SELECT intent_id AS id,organization_id,workspace_id,expires_at,status FROM upload_intents) i",
+                "(SELECT intent_id AS id,organization_id,workspace_id,owner_account_id,expires_at,status FROM upload_intents) i",
                 "expires_at",
                 "status IN ('pending','publishing')",
             ),
             Self::FileBlob => ("blob_gc_jobs", "GREATEST(not_before,lease_until)", "true"),
+        }
+    }
+
+    const fn workspace_order(self) -> &'static str {
+        match self {
+            Self::FileIntent | Self::FileBlob => "coalesce(workspace_id, organization_id)",
+            _ => "workspace_id",
         }
     }
 
@@ -174,6 +181,7 @@ impl Sweep {
 pub(crate) struct Position {
     due_at: OffsetDateTime,
     organization_id: Uuid,
+    #[sqlx(rename = "cursor_workspace_id")]
     workspace_id: Uuid,
     id: Uuid,
 }
@@ -192,7 +200,7 @@ pub(crate) struct Scan {
 impl Scan {
     pub(crate) async fn open(pool: &PgPool, queue: Queue) -> sqlx::Result<Self> {
         let row = sqlx::query(
-            "SELECT *,statement_timestamp() AS cutoff FROM due_scan_cursors WHERE queue=$1",
+            "SELECT *,workspace_id AS cursor_workspace_id,statement_timestamp() AS cutoff FROM due_scan_cursors WHERE queue=$1",
         )
         .bind(queue.name())
         .fetch_one(pool)
@@ -229,7 +237,8 @@ impl Scan {
         loop {
             let (table, due, pending) = self.queue.table();
             let ceiling = self.start.filter(|_| self.wrapped);
-            let key = format!("({due},organization_id,workspace_id,id)");
+            let workspace_order = self.queue.workspace_order();
+            let key = format!("({due},organization_id,{workspace_order},id)");
             let lower = self.after.map(|_| format!("AND {key} > ($3,$4,$5,$6)"));
             let upper = ceiling.map(|_| {
                 let args = if lower.is_some() {
@@ -240,9 +249,9 @@ impl Scan {
                 format!("AND {key} <= ({args})")
             });
             let query = format!(
-                "SELECT {due} AS due_at,organization_id,workspace_id,id{columns}
+                "SELECT {due} AS due_at,organization_id,workspace_id,{workspace_order} AS cursor_workspace_id,id{columns}
                 FROM {table} WHERE {pending} AND {due} <= $1 {} {}
-                ORDER BY {due},organization_id,workspace_id,id LIMIT $2",
+                ORDER BY {due},organization_id,{workspace_order},id LIMIT $2",
                 lower.as_deref().unwrap_or_default(),
                 upper.as_deref().unwrap_or_default()
             );

@@ -7,11 +7,11 @@ use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
 use super::{
-    Access, FileActor, FileCaller, FileError, FileFuture, FileLimits, Result, SpaceFiles,
-    SpaceVersion, StorageChanges, Upload, UploadIntent, VersionRef, WorkspaceScope, canonical_path,
-    find_path, gc,
+    CopySource, FileActor, FileCaller, FileError, FileFuture, FileLimits, FileRequestScope, Result,
+    SpaceFiles, SpaceVersion, StorageChanges, Upload, UploadIntent, WorkspaceScope, canonical_path,
+    gc,
     intents::{self, Pool, Reservation, UploadRow},
-    quota, version_by_ref,
+    quota,
 };
 
 /// An attachment's durable payload metadata. Its owner determines visibility and mutability.
@@ -181,9 +181,8 @@ impl SpaceFiles {
     ) -> Result<UploadIntent> {
         upload.validate()?;
         validate_operation(owner_operation)?;
-        let (mut tx, actor, limits, _) = self
-            .fenced_with_source(caller, scope, Access::Write, None, Some(owner), false, None)
-            .await?;
+        let (mut tx, actor, limits, _) =
+            self.fenced_chat(caller, scope, owner, false, None).await?;
         let changes = StorageChanges::capture(&mut tx, &self.authority, [scope]).await?;
         let result = async {
             let existing = owner
@@ -250,7 +249,7 @@ impl SpaceFiles {
                     issued,
                     1,
                 )?;
-                self.check_local_staging(&mut tx, scope, limits, upload.size_bytes)
+                self.check_local_staging(&mut tx, scope, limits, upload.size_bytes, false)
                     .await?;
                 intents::insert(
                     &mut tx,
@@ -263,6 +262,8 @@ impl SpaceFiles {
                         owner_operation_id: Some(owner_operation),
                         expires_at: now + limits.chat_intent_ttl,
                         local: self.store.is_local(),
+                        claim: None,
+                        source_key: None,
                     },
                 )
                 .await?
@@ -316,9 +317,8 @@ impl SpaceFiles {
         ids: &[Uuid],
     ) -> Result<Vec<ChatFile>> {
         validate_operation(owner_operation)?;
-        let (mut tx, actor, limits, _) = self
-            .fenced_with_source(caller, scope, Access::Write, None, Some(owner), false, None)
-            .await?;
+        let (mut tx, actor, limits, _) =
+            self.fenced_chat(caller, scope, owner, false, None).await?;
         if owner.replay(&mut tx, scope, actor).await? {
             return Ok(Vec::new());
         }
@@ -350,7 +350,7 @@ impl SpaceFiles {
         let result = self.admit_chat_uploads(caller, scope, publication).await;
         if result.is_err() {
             for claim in &claims {
-                if let Err(error) = self.fail_claim(scope, claim).await {
+                if let Err(error) = self.fail_claim(scope.into(), claim).await {
                     tracing::warn!(intent_id = %claim.intent_id, %error, "failed to release Chat File reservation; expiry will retry");
                 }
             }
@@ -380,12 +380,10 @@ impl SpaceFiles {
         let mut evictions =
             ChatEvictions::new(blobs.iter().map(|blob| i128::from(blob.size_bytes)).sum());
         let (mut tx, actor, limits, replay_ttl) = self
-            .fenced_with_source(
+            .fenced_chat(
                 caller,
                 scope,
-                Access::Write,
-                None,
-                Some(owner),
+                owner,
                 owner.uses_workspace_replay(),
                 Some(&mut evictions),
             )
@@ -531,7 +529,7 @@ impl SpaceFiles {
         self.authority
             .usage
             .record(crate::UsageEvent::Egress {
-                scope: source.scope,
+                scope: source.scope.into(),
                 pool: crate::StoragePool::ChatFiles,
                 bytes: file.size_bytes,
             })
@@ -549,8 +547,15 @@ impl SpaceFiles {
         request: Promotion<'_>,
     ) -> Result<SpaceVersion> {
         let path = canonical_path(target, request.uri)?;
-        self.promote_chat_at(caller, owner, source, target, path, request)
-            .await
+        self.copy_to_space_at(
+            caller,
+            CopySource::Chat(owner, source),
+            target.into(),
+            &path,
+            request.expected_revision,
+            request.operation_id,
+        )
+        .await
     }
 
     pub(crate) async fn promote_chat_relative(
@@ -558,102 +563,11 @@ impl SpaceFiles {
         caller: FileCaller<'_>,
         owner: &dyn ChatOwner,
         source: ChatSource,
+        target: FileRequestScope,
         request: Promotion<'_>,
     ) -> Result<SpaceVersion> {
-        let path = super::canonical_relative_path(request.uri)?;
-        self.promote_chat_at(caller, owner, source, source.scope, path, request)
+        self.copy_to_space(caller, CopySource::Chat(owner, source), target, request)
             .await
-    }
-
-    async fn promote_chat_at(
-        &self,
-        caller: FileCaller<'_>,
-        owner: &dyn ChatOwner,
-        source: ChatSource,
-        target: WorkspaceScope,
-        path: String,
-        request: Promotion<'_>,
-    ) -> Result<SpaceVersion> {
-        validate_operation(request.operation_id)?;
-        let (mut tx, actor, limits, _) = self
-            .fenced_with_source(
-                caller,
-                target,
-                Access::Write,
-                Some(source.scope),
-                None,
-                false,
-                None,
-            )
-            .await?;
-        let file = read_source(&mut tx, owner, actor, source, limits).await?;
-        let upload = Upload {
-            operation_id: request.operation_id,
-            content_type: &file.content_type,
-            size_bytes: file.size_bytes,
-            sha256: &file.sha256,
-        };
-        upload.validate()?;
-        let changes = StorageChanges::capture(&mut tx, &self.authority, [target]).await?;
-        let reservation = self
-            .reserve_space(
-                &mut tx,
-                target,
-                actor,
-                limits,
-                &path,
-                request.expected_revision,
-                upload,
-            )
-            .await;
-        let intent = match reservation {
-            Ok(intent) => intent,
-            Err(error) => return Err(self.rollback_file_error(tx, target, error).await),
-        };
-        if let Some(version_id) = intent.result_version_id {
-            let row = find_path(&mut tx, target, &path)
-                .await?
-                .ok_or(FileError::NotFound)?;
-            return version_by_ref(
-                &mut tx,
-                target,
-                VersionRef {
-                    path_id: row.path_id,
-                    version_id,
-                },
-            )
-            .await;
-        }
-        let claim = intents::claim(&mut tx, target, intent).await?;
-        changes.commit(tx, &self.authority).await?;
-        crate::jobs::record_committed_wake(claim.expires_at);
-        let result = async {
-            let blob = self.copy_claim(target, &claim, &file.storage_key).await?;
-            let (mut tx, actor, limits, replay_ttl) = self
-                .fenced_with_source(
-                    caller,
-                    target,
-                    Access::Write,
-                    Some(source.scope),
-                    None,
-                    true,
-                    None,
-                )
-                .await?;
-            let live = read_source(&mut tx, owner, actor, source, limits).await?;
-            if live.storage_key != file.storage_key {
-                return Err(FileError::NotFound);
-            }
-            let changes = StorageChanges::capture(&mut tx, &self.authority, [target]).await?;
-            let (version, replay) =
-                Self::commit_space(&mut tx, target, actor, limits, &claim, blob, replay_ttl)
-                    .await?;
-            changes.commit(tx, &self.authority).await?;
-            replay.committed(target);
-            Ok(version)
-        }
-        .await;
-        self.clean_failure(target, &claim, result).await
     }
 }
 
@@ -682,7 +596,7 @@ pub struct Promotion<'a> {
     pub operation_id: &'a str,
 }
 
-async fn read_source(
+pub(super) async fn read_source(
     db: &mut Transaction<'_, Postgres>,
     owner: &dyn ChatOwner,
     actor: FileActor,

@@ -365,11 +365,7 @@ impl Kanban<'_> {
                     CardReference::Id(card_id),
                     [],
                 )),
-                if attachment.is_some() {
-                    crate::authority::OrganizationWrite::Policy
-                } else {
-                    crate::authority::OrganizationWrite::Unfenced
-                },
+                crate::authority::OrganizationWrite::Policy,
             )
             .await?;
         let cutoff = if attachment.is_some() {
@@ -491,6 +487,7 @@ impl Kanban<'_> {
         files: &SpaceFiles,
         caller: Caller<'_>,
         source: ChatSource,
+        target: crate::files::FileRequestScope,
         request: Promotion<'_>,
     ) -> Result<crate::files::SpaceVersion> {
         Ok(files
@@ -498,6 +495,7 @@ impl Kanban<'_> {
                 self.file_caller(caller),
                 &Owner::reader(self, caller),
                 source,
+                target,
                 request,
             )
             .await?)
