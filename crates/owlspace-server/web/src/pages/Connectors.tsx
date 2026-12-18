@@ -1,12 +1,7 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
-import { useSearchParams } from "react-router";
 import { connectorCapabilities } from "../api/capabilities";
-import {
-  connectorActions,
-  connectorScope,
-  connectorScopes,
-} from "../api/connector-model";
+import { connectorActions } from "../api/connector-model";
 import {
   checkConnectorOAuth,
   composioConfigOptions,
@@ -38,14 +33,13 @@ import {
   Field,
   Input,
   Pill,
-  SegmentedControl,
   Skeleton,
 } from "../components/ui";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { OperationForm } from "../components/ui/Operations";
 import { field, isRevisionConflict, useAction } from "../components/ui/action";
 import { formatDate } from "../i18n/locale";
-import { useLocale, type Key } from "../i18n/provider";
+import { useLocale } from "../i18n/provider";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 import { ConnectorEditor } from "./connectors/ConnectorEditor";
 import { writeComposioKey } from "./connectors/composio-write";
@@ -67,11 +61,6 @@ import {
 type Connector = Schema<"ConnectorSummary">;
 type Config = Schema<"ComposioConfigStatus">;
 type Items = UseQueryResult<Schema<"ConnectorList">>;
-const scopeLabel = {
-  personal: "personal",
-  workspace: "workspace",
-  organization: "organization",
-} as const satisfies Record<ConnectorLocation["scope"], Key>;
 const statuses = {
   ready: "success",
   needs_auth: "warning",
@@ -79,35 +68,38 @@ const statuses = {
   disabled: "neutral",
 } as const;
 
-export function Connectors(props: WorkspaceProps & { account: string }) {
-  const [search, setSearch] = useSearchParams();
-  const scope = connectorScope(search.get("scope"));
-  const location = {
-    org: props.org.organization_id,
-    workspace: props.workspace.workspace_id,
-    scope,
-  };
+export function Connectors(
+  props: { account: string; org: WorkspaceProps["org"] } & (
+    | { scope: "workspace"; workspace: WorkspaceProps["workspace"] }
+    | { scope: "personal" | "organization"; workspace?: never }
+  ),
+) {
+  const org = props.org.organization_id;
+  const location: ConnectorLocation =
+    props.scope === "workspace"
+      ? { org, workspace: props.workspace.workspace_id, scope: props.scope }
+      : { org, scope: props.scope };
   const generation = useScopeGeneration(connectorAuthorityScope(location));
   return (
     <ConnectorScopeView
-      key={JSON.stringify([...connectorScopeKey(location), generation])}
-      {...props}
       location={location}
-      changeScope={(scope) => setSearch({ scope })}
+      account={props.account}
+      writable={connectorCapabilities(props.org, props.workspace)[props.scope]}
+      generation={generation}
     />
   );
 }
 
 function ConnectorScopeView({
-  org,
-  workspace,
   account,
   location,
-  changeScope,
-}: WorkspaceProps & {
+  writable,
+  generation,
+}: {
   account: string;
   location: ConnectorLocation;
-  changeScope: (_scope: ConnectorLocation["scope"]) => void;
+  writable: boolean;
+  generation: number;
 }) {
   const { t } = useLocale();
   const oauthStarting = useRef(false);
@@ -116,19 +108,18 @@ function ConnectorScopeView({
     enabled: () => !oauthStarting.current,
   });
   const denied = isReadDenied(items.error);
-  const { org: orgId, workspace: workspaceId, scope } = location;
+  const scopeKey = JSON.stringify(connectorScopeKey(location));
   useLayoutEffect(() => {
     if (!denied) return;
     queryClient.removeQueries({
       queryKey: [
-        ...connectorScopeKey({ org: orgId, workspace: workspaceId, scope }),
+        ...(JSON.parse(scopeKey) as ReturnType<typeof connectorScopeKey>),
         "detail",
       ],
     });
     void revalidateSession().catch(() => {});
-  }, [denied, orgId, workspaceId, scope]);
+  }, [denied, scopeKey]);
   const data = readable(items);
-  const writable = connectorCapabilities(org, workspace)[scope];
   return (
     <div className="collab-surface">
       {data ? (
@@ -139,12 +130,11 @@ function ConnectorScopeView({
           oauthStarting={oauthStarting}
           writable={writable}
           account={account}
-          changeScope={changeScope}
+          key={generation}
         />
       ) : (
         <>
           <ConnectorHeading />
-          <ScopeTabs scope={scope} changeScope={changeScope} />
           <ErrorState error={items.error} again={() => void items.refetch()} />
           {items.isPending && <Skeleton label={t("connectors.loading")} />}
         </>
@@ -175,29 +165,6 @@ function ConnectorHeading({
   );
 }
 
-function ScopeTabs({
-  scope,
-  changeScope,
-}: {
-  scope: ConnectorLocation["scope"];
-  changeScope: (_scope: ConnectorLocation["scope"]) => void;
-}) {
-  const { t } = useLocale();
-  return (
-    <div className="collab-tabs">
-      <SegmentedControl
-        label={t("connectors.scope")}
-        value={scope}
-        options={connectorScopes.map((scope) => ({
-          value: scope,
-          label: t(scopeLabel[scope]),
-        }))}
-        onChange={changeScope}
-      />
-    </div>
-  );
-}
-
 function ConnectorDirectory({
   location,
   items,
@@ -205,7 +172,6 @@ function ConnectorDirectory({
   oauthStarting,
   writable,
   account,
-  changeScope,
 }: {
   location: ConnectorLocation;
   items: Items;
@@ -213,7 +179,6 @@ function ConnectorDirectory({
   oauthStarting: { current: boolean };
   writable: boolean;
   account: string;
-  changeScope: (_scope: ConnectorLocation["scope"]) => void;
 }) {
   const { t } = useLocale();
   const [editor, setEditor] = useState<Connector | "add" | null>(null);
@@ -341,15 +306,6 @@ function ConnectorDirectory({
       <ConnectorHeading
         add={writable ? () => open(() => setEditor("add")) : undefined}
         busy={busy}
-      />
-      <ScopeTabs
-        scope={location.scope}
-        changeScope={(scope) => {
-          if (scope === location.scope) return;
-          oauthStarting.current = false;
-          owner.cancel();
-          changeScope(scope);
-        }}
       />
       {showConfig && status && (
         <ComposioConfig

@@ -1,11 +1,15 @@
+import {
+  useNavigationDraft,
+  useNavigationLock,
+} from "../components/ui/navigation-lock";
 import { LabelManager } from "../components/LabelManager";
 import { roleLabels } from "../i18n/labels";
 import { workspaceCapabilities } from "../api/capabilities";
 import { LanguagePicker } from "../i18n/LanguagePicker";
 import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
-import { Link, useNavigate } from "react-router";
+import { useEffect, useState } from "react";
+import { useNavigate } from "react-router";
 import {
   api,
   ensureOk,
@@ -34,14 +38,10 @@ import { readable } from "../api/workspace";
 import { ChannelCreationPolicy } from "./discussions/Settings";
 import { ProjectPicker } from "../components/ProjectPicker";
 import { field, useAction } from "../components/ui/action";
-import {
-  settingsPath,
-  type Org,
-  type Tenancy,
-  type Workspace,
-} from "../routes";
+import { type Org, type Tenancy, type Workspace } from "../routes";
 import { ThemePicker } from "../theme";
-import { ChangePasswordDialog, signOut } from "./Auth";
+import { ChangePasswordDialog } from "./Auth";
+import type { SettingsSignOut } from "../shell/SettingsShell";
 
 export type WorkspaceProps = {
   org: Org;
@@ -189,23 +189,17 @@ function OrganizationCreationForm({ close }: { close: () => void }) {
 export function WorkspaceSettings({
   org,
   workspace,
-  tenancy,
   page = "general",
-  children,
 }: WorkspaceProps & {
-  page?: "general" | "limits" | "organization";
-  children?: React.ReactNode;
+  page?: "general" | "limits";
 }) {
   const { t } = useLocale();
-  const [create, setCreate] = useState(false);
   const [confirm, setConfirm] = useState(false);
   const [message, setMessage] = useState("");
   const rename = useAction();
   const [draftName, setDraftName] = useState<string>();
   const [draftAccess, setDraftAccess] = useState<string>();
   const lifecycle = useAction();
-  const orgRename = useAction();
-  const [organizationName, setOrganizationName] = useState<string>();
   const workspaceAdmin = canManageWorkspace(org, workspace);
   const readOnly = isReadOnly(org, workspace) || !workspaceAdmin;
   const path = { org: org.organization_id, workspace: workspace.workspace_id };
@@ -213,6 +207,8 @@ export function WorkspaceSettings({
   const basicsDirty =
     (draftName ?? workspace.name) !== workspace.name ||
     (draftAccess ?? workspace.default_access) !== workspace.default_access;
+  useNavigationDraft(page === "general" && !readOnly && basicsDirty);
+  useNavigationLock(rename.pending);
   const canEditProjects =
     active &&
     !org.suspended &&
@@ -221,18 +217,10 @@ export function WorkspaceSettings({
   return (
     <div className="settings-stack">
       <WorkspaceHeading
-        title={
-          page === "general"
-            ? t("settings.general")
-            : page === "limits"
-              ? t("settings.limits")
-              : org.name
-        }
-        detail={
-          page === "organization" ? t(roleLabels[org.role]) : workspace.name
-        }
+        title={t(page === "general" ? "settings.general" : "settings.limits")}
+        detail={workspace.name}
       />
-      {readOnly && page !== "organization" && (
+      {readOnly && (
         <p className="callout">
           {org.suspended
             ? t("workspace.thisOrganizationIsSuspendedSettingsAreRead")
@@ -349,71 +337,6 @@ export function WorkspaceSettings({
           </SettingsCard>
         </>
       )}
-      {page === "organization" && tenancy === "multi_organization" && (
-        <>
-          <SettingsCard title={t("org.name")}>
-            {!org.suspended &&
-              isOrgAdmin(org) &&
-              tenancy === "multi_organization" && (
-                <form
-                  className="settings-card-form"
-                  onSubmit={(event) => {
-                    event.preventDefault();
-                    const name = field(
-                      new FormData(event.currentTarget),
-                      "name",
-                    );
-                    void orgRename.run(async () => {
-                      ensureOk(
-                        (
-                          await api.PATCH("/api/browser/organizations/{org}", {
-                            params: { path: { org: path.org } },
-                            body: { name },
-                          })
-                        ).response,
-                      );
-                      await reloadSession();
-                      setOrganizationName(undefined);
-                      setMessage(t("workspace.orgRenamed"));
-                    });
-                  }}
-                >
-                  <SettingRow label={t("workspace.organizationName")}>
-                    <Input
-                      name="name"
-                      controlSize="md"
-                      value={organizationName ?? org.name}
-                      onChange={(event) =>
-                        setOrganizationName(event.currentTarget.value)
-                      }
-                      required
-                    />
-                  </SettingRow>
-                  <ErrorState error={orgRename.error} />
-                  <FormActions>
-                    <Button
-                      type="submit"
-                      disabled={
-                        orgRename.pending ||
-                        !organizationName?.trim() ||
-                        organizationName.trim() === org.name
-                      }
-                    >
-                      {t("workspace.saveOrganizationName")}
-                    </Button>
-                  </FormActions>
-                </form>
-              )}
-            {tenancy === "multi_organization" && (
-              <FormActions>
-                <Button onClick={() => setCreate(true)}>
-                  {t("workspace.createOrganization")}
-                </Button>
-              </FormActions>
-            )}
-          </SettingsCard>
-        </>
-      )}
       {page === "limits" && workspace.effective_role === "admin" && (
         <>
           <GuardPolicy
@@ -423,26 +346,6 @@ export function WorkspaceSettings({
           />
         </>
       )}
-      {page === "organization" && isOrgAdmin(org) && (
-        <>
-          {children}
-          <section className="stack organization-defaults">
-            <h2>{t("webhooks.organizationDefaults")}</h2>
-            <GuardPolicy scope={path} organization editable={!org.suspended} />
-            <SettingsCard title={t("settings.webhooks")}>
-              <SettingRow label={t("org.webhookDefaults")}>
-                <Link
-                  className="button button--secondary button--sm"
-                  to={`${settingsPath(tenancy, org, workspace, "webhooks")}?scope=organization`}
-                >
-                  {t("org.manageWebhookDefaults")}
-                </Link>
-              </SettingRow>
-            </SettingsCard>
-          </section>
-        </>
-      )}
-      <CreateOrganization open={create} close={() => setCreate(false)} />
       <Dialog
         open={confirm}
         close={() => setConfirm(false)}
@@ -494,23 +397,115 @@ export function WorkspaceSettings({
   );
 }
 
+export function OrganizationGeneral({
+  org,
+  tenancy,
+}: {
+  org: Org;
+  tenancy: Tenancy;
+}) {
+  const { t } = useLocale();
+  const rename = useAction();
+  const [draft, setDraft] = useState<string>();
+  const editable =
+    tenancy === "multi_organization" && isOrgAdmin(org) && !org.suspended;
+  useNavigationDraft(editable && draft !== undefined && draft !== org.name);
+  useNavigationLock(rename.pending);
+  return (
+    <div className="settings-stack">
+      <WorkspaceHeading
+        title={t("settings.general")}
+        detail={t(roleLabels[org.role])}
+      />
+      <SettingsCard title={t("org.name")}>
+        {editable ? (
+          <form
+            className="settings-card-form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const name = field(new FormData(event.currentTarget), "name");
+              void rename.run(async () => {
+                ensureOk(
+                  (
+                    await api.PATCH("/api/browser/organizations/{org}", {
+                      params: { path: { org: org.organization_id } },
+                      body: { name },
+                    })
+                  ).response,
+                );
+                await reloadSession();
+                setDraft(undefined);
+              });
+            }}
+          >
+            <SettingRow label={t("workspace.organizationName")}>
+              <Input
+                name="name"
+                disabled={rename.pending}
+                value={draft ?? org.name}
+                onChange={({ currentTarget }) => setDraft(currentTarget.value)}
+                required
+              />
+            </SettingRow>
+            <ErrorState error={rename.error} />
+            <FormActions>
+              <Button
+                type="submit"
+                disabled={
+                  rename.pending || !draft?.trim() || draft.trim() === org.name
+                }
+              >
+                {t("workspace.saveOrganizationName")}
+              </Button>
+            </FormActions>
+          </form>
+        ) : (
+          <p>{org.name}</p>
+        )}
+      </SettingsCard>
+    </div>
+  );
+}
+
+export function OrganizationLimits({ org }: { org: Org }) {
+  const { t } = useLocale();
+  return (
+    <>
+      <WorkspaceHeading title={t("settings.limits")} />
+      <GuardPolicy
+        scope={{ org: org.organization_id }}
+        editable={!org.suspended}
+      />
+    </>
+  );
+}
+
 export function Account({
   session,
   local,
+  signOut,
+  onDirtyChange,
+  onLockChange,
 }: {
   session: Schema<"SessionContext">;
   local: boolean;
+  signOut: SettingsSignOut;
+  onDirtyChange: (_dirty: boolean) => void;
+  onLockChange: (_locked: boolean) => void;
 }) {
   const { t } = useLocale();
   const profile = useAction();
-  const logout = useAction();
   const [message, setMessage] = useState("");
   const [draft, setDraft] = useState<string>();
   const [password, setPassword] = useState(false);
-  const dirty =
-    draft !== undefined &&
-    !!draft.trim() &&
-    draft.trim() !== session.display_name;
+  const dirty = draft !== undefined && draft !== session.display_name;
+  useEffect(() => onDirtyChange(dirty), [dirty, onDirtyChange]);
+  useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
+  useEffect(
+    () => onLockChange(profile.pending || password),
+    [profile.pending, password, onLockChange],
+  );
+  useEffect(() => () => onLockChange(false), [onLockChange]);
   return (
     <div className="settings-stack account-page">
       <WorkspaceHeading title={t("settings.account")} />
@@ -534,7 +529,7 @@ export function Account({
               className="row operation-wrap"
               onSubmit={(event) => {
                 event.preventDefault();
-                if (!dirty) return;
+                if (!draft.trim() || !dirty) return;
                 void profile.run(async () => {
                   ensureOk(
                     (
@@ -565,7 +560,7 @@ export function Account({
               <Button
                 type="submit"
                 variant="primary"
-                disabled={profile.pending || !dirty}
+                disabled={profile.pending || !draft.trim() || !dirty}
               >
                 {t("common.save")}
               </Button>
@@ -611,13 +606,13 @@ export function Account({
           hint={t("account.signOutDrafts")}
         >
           <Button
-            disabled={logout.pending}
-            onClick={() => void logout.run(signOut)}
+            disabled={signOut.pending || profile.pending}
+            onClick={signOut.run}
           >
             {t("nav.signOut")}
           </Button>
         </SettingRow>
-        <ErrorState error={logout.error} />
+        <ErrorState error={signOut.error} />
       </SettingsCard>
       {local && password && (
         <ChangePasswordDialog close={() => setPassword(false)} />

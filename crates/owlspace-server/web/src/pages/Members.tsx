@@ -12,7 +12,7 @@ import {
   OperationForm,
 } from "../components/ui/Operations";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { openDm, refreshDiscussions } from "../api/discussions";
 import { workspacePath } from "../routes";
 import { accessLost, readable } from "../api/workspace";
@@ -72,7 +72,11 @@ export function Members({
   const path = { org: org.organization_id, workspace: workspace.workspace_id };
   const navigate = useNavigate();
   const dm = useAction();
-  const [tab, setTab] = useState<"members" | "invites">("members");
+  const where = useLocation();
+  const [params, setParams] = useSearchParams();
+  const tab = params.get("tab") === "invites" ? "invites" : "members";
+  const setTab = (page: "members" | "invites") =>
+    setParams(page === "invites" ? { tab: page } : {}, { state: where.state });
   const organizationAdmin = isOrgAdmin(org);
   const workspaceAdmin = workspace.effective_role === "admin";
   const readOnly = isReadOnly(org, workspace);
@@ -141,18 +145,19 @@ export function Members({
 
 export function OrganizationMemberships({
   org,
-  workspace,
   tenancy,
   session,
   passwordReset,
-}: WorkspaceProps & {
+}: Pick<WorkspaceProps, "org" | "tenancy"> & {
   session: Schema<"SessionContext">;
   passwordReset: boolean;
 }) {
+  const { t } = useLocale();
   if (!isOrgAdmin(org)) return null;
-  const path = { org: org.organization_id, workspace: workspace.workspace_id };
+  const path = { org: org.organization_id };
   return (
     <>
+      <WorkspaceHeading title={t("settings.members")} />
       <OrgMembers
         path={path}
         editable={!org.suspended}
@@ -180,7 +185,7 @@ function Person({ name, role }: { name: string; role?: string | undefined }) {
   );
 }
 
-function useOrgMembers(path: ScopePath, enabled = true) {
+function useOrgMembers(path: { org: string }, enabled = true) {
   return useQuery({
     queryKey: ["org-members", path.org],
     meta: { clearOnAccessLoss: true },
@@ -235,6 +240,7 @@ function WorkspaceMembers({
   });
   const roster = useQuery({
     queryKey: ["roster", path],
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) => {
       const result: Schema<"WorkspaceHuman">[] = [];
       let cursor: string | undefined;
@@ -554,7 +560,7 @@ function OrgMembers({
   canReset,
   owner,
 }: {
-  path: ScopePath;
+  path: { org: string };
   editable: boolean;
   self: string;
   canReset: boolean;
@@ -796,11 +802,12 @@ function Invites({
   editable,
   revocable = editable,
 }: {
-  path: ScopePath;
-  scope: "organization" | "workspace";
   editable: boolean;
   revocable?: boolean;
-}) {
+} & (
+  | { scope: "organization"; path: { org: string } }
+  | { scope: "workspace"; path: ScopePath }
+)) {
   const { locale, t } = useLocale();
   const action = useAction();
   const [url, setUrl] = useState("");
@@ -877,17 +884,17 @@ function Invites({
                   disabled={action.pending}
                   onClick={() =>
                     void action.run(async () => {
-                      const target = { ...path, invite: invite.invite_id };
+                      const target = { invite: invite.invite_id };
                       ensureOk(
                         (
                           await (orgOnly
                             ? api.DELETE(
                                 "/api/browser/organizations/{org}/invites/{invite}",
-                                { params: { path: target } },
+                                { params: { path: { ...path, ...target } } },
                               )
                             : api.DELETE(
                                 "/api/browser/organizations/{org}/workspaces/{workspace}/invites/{invite}",
-                                { params: { path: target } },
+                                { params: { path: { ...path, ...target } } },
                               ))
                         ).response,
                       );

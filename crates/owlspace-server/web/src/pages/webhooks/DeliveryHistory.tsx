@@ -1,9 +1,10 @@
+import type { WebhookScope } from "./model";
 import { codeLabel } from "../../i18n/labels";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { api, required } from "../../api/session";
-import { readable, type Scope } from "../../api/workspace";
+import { readable } from "../../api/workspace";
 import {
   Button,
   Dialog,
@@ -20,23 +21,21 @@ import {
 
 export function Deliveries({
   scope,
-  defaults,
   entry,
   close,
 }: {
-  scope: Scope;
-  defaults: boolean;
+  scope: WebhookScope;
   entry: Webhook;
   close: () => void;
 }) {
   const { locale, t } = useLocale();
   const history = useInfiniteQuery({
-    queryKey: [...hookKey(scope, defaults), entry.id, "deliveries"],
+    queryKey: [...hookKey(scope), entry.id, "deliveries"],
     initialPageParam: "",
     queryFn: async ({ pageParam, signal }) => {
       const query = pageParam ? { cursor: pageParam } : {};
       return required(
-        defaults
+        !("workspace" in scope)
           ? await api.GET(`${orgRegistration}/deliveries`, {
               params: { path: { org: scope.org, webhook: entry.id }, query },
               signal,

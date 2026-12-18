@@ -1,6 +1,7 @@
+import { accessLost, readable } from "../../api/workspace";
 import { ValidationError } from "../../i18n/validation-error.ts";
-import { useState } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useEffect, useState } from "react";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { cloudOrg, cloudWebhookSecret } from "../../api/cloud";
 import { api, required } from "../../api/session";
 import {
@@ -18,6 +19,22 @@ import { authorizedData, OperationForm } from "../../components/ui/Operations";
 import { field } from "../../components/ui/action";
 import { useLocale } from "../../i18n/provider";
 
+export const cloudWebhookOptions = (path: {
+  org: string;
+  machine_id: string;
+}) =>
+  queryOptions({
+    queryKey: ["cloud-webhook", path.org, path.machine_id],
+    meta: { clearOnAccessLoss: true },
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(`${cloudOrg}/webhooks/{machine_id}`, {
+          params: { path },
+          signal,
+        }),
+      ),
+  });
+
 export function CloudWebhook({
   path,
 
@@ -30,29 +47,28 @@ export function CloudWebhook({
   changed: () => void;
 }) {
   const { t } = useLocale();
-  const status = useQuery({
-    queryKey: ["cloud-webhook", path.org, path.machine_id],
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(`${cloudOrg}/webhooks/{machine_id}`, {
-          params: { path },
-          signal,
-        }),
-      ),
-  });
+  const status = useQuery(cloudWebhookOptions(path));
   const [edit, setEdit] = useState(false);
   const [importing, setImporting] = useState<"generate" | "import">("generate");
   const [pending, setPending] = useState(false);
   const [secret, setSecret] = useState("");
+  const data = readable(status);
+  const denied = accessLost(status.error);
+  useEffect(() => {
+    if (denied || !writable) {
+      setEdit(false);
+      setSecret("");
+    }
+  }, [denied, writable]);
   return (
     <div className="stack cloud-detail">
       <ErrorState error={status.error} again={() => void status.refetch()} />
-      {status.data && (
+      {data && (
         <>
           <div className="row spread cloud-row">
             <Pill>
               {t(
-                status.data.secret_configured
+                data.secret_configured
                   ? "cloud.webhookSet"
                   : "cloud.webhookMissing",
               )}
@@ -64,16 +80,16 @@ export function CloudWebhook({
                   setEdit(true);
                 }}
               >
-                {status.data.secret_configured
+                {data.secret_configured
                   ? t("cloud.rotateSecret")
                   : t("cloud.configureSecret")}
               </Button>
             )}
           </div>
-          <CodeBlock code={status.data.webhook_url} />
+          <CodeBlock code={data.webhook_url} />
         </>
       )}
-      {edit && (
+      {data && writable && edit && (
         <Dialog
           open
           close={() => {
@@ -145,7 +161,7 @@ export function CloudWebhook({
                       />
                     </Field>
                   )}
-                  {status.data?.secret_configured && (
+                  {data?.secret_configured && (
                     <Field label={t("cloud.signingSecretReplace")}>
                       <ToggleSwitch required />
                     </Field>

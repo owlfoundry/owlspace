@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fileURLToPath, URL, URLSearchParams } from "node:url";
+import { fileURLToPath, URL } from "node:url";
 import { createServer } from "vite";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -19,7 +19,7 @@ import { connectorsPath } from "../src/routes.ts";
 const org = "00000000-0000-4000-8000-000000000010";
 const workspace = "00000000-0000-4000-8000-000000000020";
 
-test("connector tabs choose a single settings route and scope-specific write authority", () => {
+test("connector scopes own distinct settings routes and write authority", () => {
   for (const scope of ["personal", "workspace", "organization"]) {
     assert.equal(connectorScope(scope), scope);
     const url = new URL(
@@ -31,9 +31,34 @@ test("connector tabs choose a single settings route and scope-specific write aut
       ),
       "https://owlspace.test",
     );
-    assert.equal(url.pathname, `/${org}/${workspace}/settings/connectors`);
-    assert.equal(new URLSearchParams(url.search).get("scope"), scope);
+    assert.equal(
+      url.pathname,
+      {
+        personal: `/account/${org}/connectors`,
+        workspace: `/${org}/${workspace}/settings/connectors`,
+        organization: `/organization/${org}/settings/connectors`,
+      }[scope],
+    );
+    assert.equal(url.search, "");
   }
+  assert.equal(
+    connectorsPath(
+      "single_organization",
+      { organization_id: org },
+      undefined,
+      "personal",
+    ),
+    "/account/connectors",
+  );
+  assert.equal(
+    connectorsPath(
+      "single_organization",
+      { organization_id: org },
+      undefined,
+      "workspace",
+    ),
+    undefined,
+  );
   assert.equal(connectorScope("unknown"), "workspace");
   assert.equal(connectorScope(null), "workspace");
   const allowed = (
@@ -852,12 +877,15 @@ test("OAuthNotice binds the stored return to the initiating account and current 
     scope: "organization",
     expires_at: expires,
   });
-  assert.equal(render("robin"), "");
+  assert.match(render("robin"), /role="status"/);
+  assert.doesNotMatch(render("robin"), /href=/);
   assert.deepEqual(readConnectorNotice("connected", "alex", expires), {
     oauth: "connected",
     source: null,
   });
-  assert.match(render("alex"), /settings\/connectors\?scope=organization/);
+  assert.ok(
+    render("alex").includes(`/organization/${org}/settings/connectors`),
+  );
   const { source } = readConnectorNotice("connected", "alex");
   assert.equal(
     connectorNoticeTarget(
@@ -880,13 +908,44 @@ test("OAuthNotice binds the stored return to the initiating account and current 
     ),
     undefined,
   );
+  for (const scope of ["personal", "organization"]) {
+    rememberConnectorReturn("alex", { org, scope }, expiresAt);
+    assert.deepEqual(JSON.parse([...storage.values()][0]), {
+      account: "alex",
+      org,
+      scope,
+      expires_at: expires,
+    });
+    assert.ok(
+      render("alex", [{ ...available[0], workspaces: [] }]).includes(
+        connectorsPath("multi_organization", available[0], undefined, scope),
+      ),
+    );
+  }
   rememberConnectorReturn(
     "alex",
-    { org, workspace, scope: "organization" },
+    { org, workspace, scope: "workspace" },
+    expiresAt,
+  );
+  assert.ok(
+    render("alex").includes(`/${org}/${workspace}/settings/connectors`),
+  );
+  assert.doesNotMatch(
+    render("alex", [
+      {
+        ...available[0],
+        workspaces: [{ workspace_id: workspace, lifecycle: "deleted" }],
+      },
+    ]),
+    /href=/,
+  );
+  rememberConnectorReturn(
+    "alex",
+    { org, scope: "organization" },
     new Date(0).toISOString(),
   );
   assert.match(render("alex"), /role="status"/);
-  assert.doesNotMatch(render("alex"), /scope=organization/);
+  assert.doesNotMatch(render("alex"), /href=/);
   clearIdentity(false);
   assert.equal(storage.size, 0);
   assert.equal(readConnectorNotice("error", "robin").source, null);

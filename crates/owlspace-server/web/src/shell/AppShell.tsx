@@ -1,17 +1,11 @@
-import { SettingsPage } from "../components/layout/PageLayout";
 import { WorkBarSlots } from "./WorkBar";
 import { workspaceCapabilities } from "../api/capabilities";
-import { useLocale } from "../i18n/provider";
-import { SettingsNav } from "./SettingsNav";
-import { visibleSettings } from "./settings";
+import { useLocale, type Translate } from "../i18n/provider";
+import { useSettingsEntry } from "./SettingsNav";
+import { scopeLabels, settingScopes, visibleSettings } from "./settings";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useState, type ReactNode } from "react";
-import {
-  useBlocker,
-  useLocation,
-  useNavigate,
-  type BlockerFunction,
-} from "react-router";
+import { useEffect, useState, type ReactNode } from "react";
+import { useLocation, useNavigate } from "react-router";
 import { type Schema } from "../api/session";
 import { boardsOptions, cardsOptions, usePeople } from "../api/boards";
 import { channelsOptions, channelPolicyOptions } from "../api/discussions";
@@ -21,7 +15,6 @@ import { useInboxBadge } from "../api/inbox";
 import { CommandPalette, type Command } from "../components/ui/CommandPalette";
 import { FragmentLink } from "../components/FragmentLink";
 import { Button, Dialog, ErrorState } from "../components/ui";
-import { ConfirmAction } from "../components/ui/Operations";
 import { useAction } from "../components/ui/action";
 import { signOut } from "../pages/Auth";
 import {
@@ -32,28 +25,35 @@ import {
   type WorkspaceProps,
 } from "../pages/Workspace";
 import {
-  blockAgentContextNavigation,
-  settingsPath,
+  settingsTargetPath,
+  type SettingsTarget,
+  type Tenancy,
+  type Org,
+  type Workspace,
   workspacePath,
   type Section,
 } from "../routes";
-import { Sidebar, SidebarAccount } from "./Sidebar";
+import { Sidebar } from "./Sidebar";
 import { discussionIdentity } from "../api/discussion-identity";
 import { WorkspaceSwitcher } from "./WorkspaceSwitcher";
 import { commandPaletteShortcut } from "./keyboard";
 import { TopBar, sectionLabels } from "./TopBar";
 import { navigation, Icon } from "./navigation";
 
-function sameOriginPath(href: string | null | undefined) {
+export function sameOriginPath(href: string | null | undefined) {
   if (!href?.startsWith("/") || href.startsWith("//") || href.includes("\\"))
     return null;
   const url = new URL(href, location.origin);
-  return url.origin === location.origin
-    ? url.pathname + url.search + url.hash
-    : null;
+  return url.origin === location.origin ? url.href : null;
 }
 
-function Notices({ notices }: { notices: Schema<"DeploymentNotice">[] }) {
+export function Notices({
+  notices,
+  openExternal,
+}: {
+  notices: Schema<"DeploymentNotice">[];
+  openExternal?: (_path: string) => void;
+}) {
   const { t } = useLocale();
   const [hidden, setHidden] = useState(
     () =>
@@ -82,11 +82,22 @@ function Notices({ notices }: { notices: Schema<"DeploymentNotice">[] }) {
             <aside className="notice row spread" key={notice.notice_id}>
               <div>
                 {notice.message}{" "}
-                {href && (
-                  <FragmentLink href={href}>
-                    {t("common.learnMore")}
-                  </FragmentLink>
-                )}
+                {href &&
+                  (openExternal ? (
+                    <a
+                      href={href}
+                      onClick={(event) => {
+                        event.preventDefault();
+                        openExternal(href);
+                      }}
+                    >
+                      {t("common.learnMore")}
+                    </a>
+                  ) : (
+                    <FragmentLink href={href}>
+                      {t("common.learnMore")}
+                    </FragmentLink>
+                  ))}
               </div>
               {notice.dismissible && (
                 <Button
@@ -114,21 +125,46 @@ function Notices({ notices }: { notices: Schema<"DeploymentNotice">[] }) {
   );
 }
 
+export function settingsCommands(
+  t: Translate,
+  tenancy: Tenancy,
+  org: Org | undefined,
+  workspace: Workspace | undefined,
+  open: (_path: string) => void,
+): Command[] {
+  return settingScopes.flatMap((scope) => {
+    if (
+      (scope === "organization" && !org) ||
+      (scope === "workspace" && (!org || !workspace))
+    )
+      return [];
+    return visibleSettings(scope, { org, workspace }).map(([page, label]) => ({
+      label: t(label),
+      scope: t(scopeLabels[scope]),
+      run: () =>
+        open(
+          settingsTargetPath(tenancy, {
+            scope,
+            page,
+            org,
+            workspace,
+          } as SettingsTarget),
+        ),
+    }));
+  });
+}
+
 export function AppShell({
   org,
   workspace,
   tenancy,
   section,
   reference,
-  navigationLocked,
-  contextDirty,
   capabilities,
   session,
   children,
 }: WorkspaceProps & {
   section: Section;
-  navigationLocked: boolean;
-  contextDirty: boolean;
   reference: string | undefined;
   capabilities: Schema<"CapabilitiesResponse">;
   session: Schema<"SessionContext">;
@@ -137,36 +173,23 @@ export function AppShell({
   const navigate = useNavigate();
   const { t } = useLocale();
   const authority = workspaceCapabilities(org, workspace);
-  const settings = section === "settings";
   const work = [
     "boards",
     "cards",
     "channels",
     "dms",
     "files",
-    "for-agents",
     "inbox",
   ].includes(section);
   const [barTitle, setBarTitle] = useState<HTMLSpanElement | null>(null);
   const [barActions, setBarActions] = useState<HTMLDivElement | null>(null);
   const where = useLocation();
+  const settingsEntry = useSettingsEntry(session.account_id);
   const [collapsed, setCollapsed] = useState(false);
   const [drawer, setDrawer] = useState(false);
   const [palette, setPalette] = useState(false);
   const [create, setCreate] = useState(false);
   const [createOrg, setCreateOrg] = useState(false);
-  const [confirmSignOut, setConfirmSignOut] = useState(false);
-  const shouldBlock = useCallback<BlockerFunction>(
-    (attempt) =>
-      blockAgentContextNavigation(attempt, navigationLocked, contextDirty),
-    [navigationLocked, contextDirty],
-  );
-  const blocker = useBlocker(shouldBlock);
-  useEffect(() => {
-    if (navigationLocked && blocker.state === "blocked") blocker.reset();
-  }, [blocker, navigationLocked]);
-  const blocked =
-    !navigationLocked && blocker.state === "blocked" ? blocker : null;
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const reconnecting = useWorkspaceSocket(scope.org, scope.workspace);
   const unread = useInboxBadge(
@@ -195,14 +218,13 @@ export function AppShell({
     const href = sameOriginPath(surface.href);
     return href ? [{ ...surface, href }] : [];
   });
-  const open = (path: string) => {
+  const open = (path: string, state?: unknown) => {
     setDrawer(false);
-    void navigate(path);
+    void navigate(path, { state });
   };
   useEffect(() => {
     const keydown = (event: KeyboardEvent) => {
       if (
-        !navigationLocked &&
         commandPaletteShortcut(
           event,
           Array.from(
@@ -218,34 +240,19 @@ export function AppShell({
     };
     window.addEventListener("keydown", keydown);
     return () => window.removeEventListener("keydown", keydown);
-  }, [navigationLocked]);
+  }, []);
   const availableNavigation = navigation.filter(({ section }) =>
-    [
-      "boards",
-      "inbox",
-      "channels",
-      "dms",
-      "files",
-      "for-agents",
-      "settings",
-    ].includes(section),
+    ["boards", "inbox", "channels", "dms", "files"].includes(section),
   );
   const commands: Command[] = [
     ...availableNavigation.map(({ section }) => ({
       label: t(sectionLabels[section]),
       scope: t("workspace"),
-      run: () =>
-        open(
-          section === "settings"
-            ? settingsPath(tenancy, org, workspace)
-            : workspacePath(tenancy, org, workspace, section),
-        ),
+      run: () => open(workspacePath(tenancy, org, workspace, section)),
     })),
-    ...visibleSettings(authority).map((item) => ({
-      label: t(item.key),
-      scope: t(item.group),
-      run: () => open(settingsPath(tenancy, org, workspace, item.page)),
-    })),
+    ...settingsCommands(t, tenancy, org, workspace, (path) =>
+      open(path, settingsEntry),
+    ),
     ...boards.map((board) => ({
       label: board.name,
       scope: t("nav.boards"),
@@ -295,17 +302,12 @@ export function AppShell({
           })()
         : undefined;
   const search = () => {
-    if (navigationLocked) return;
     setDrawer(false);
     setPalette(true);
   };
   const accountMenu = {
     session,
-    onSignOut: () => {
-      if (navigationLocked) return;
-      if (contextDirty) setConfirmSignOut(true);
-      else void logout.run(signOut);
-    },
+    onSignOut: () => void logout.run(signOut),
     signingOut: logout.pending,
     signOutNotice: <ErrorState error={logout.error} />,
   };
@@ -325,9 +327,7 @@ export function AppShell({
       canOpenDm={!readOnly}
       allowed={new Set(availableNavigation.map((item) => item.section))}
       close={() => setDrawer(false)}
-      onSearch={() => {
-        if (!navigationLocked) search();
-      }}
+      onSearch={search}
       switcher={
         <WorkspaceSwitcher
           org={org}
@@ -385,14 +385,14 @@ export function AppShell({
       </div>
       <div className="shell-page">
         <WorkBarSlots.Provider value={{ title: barTitle, actions: barActions }}>
-          {settings ? <SettingsPage>{children}</SettingsPage> : children}
+          {children}
         </WorkBarSlots.Provider>
       </div>
     </main>
   );
   return (
     <div
-      className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : settings ? " shell--settings" : ""}`}
+      className={`shell${collapsed ? " shell--collapsed" : ""}${work ? " shell--work" : ""}`}
     >
       <a
         className="skip-link"
@@ -408,94 +408,34 @@ export function AppShell({
       >
         {t("nav.skip")}
       </a>
-      <aside className="sidebar ui-sidebar" inert={navigationLocked}>
-        {settings ? (
-          <>
-            <SettingsNav
-              org={org}
-              workspace={workspace}
-              tenancy={tenancy}
-              page={reference}
-              close={() => setDrawer(false)}
-            />
-            <SidebarAccount
-              {...accountMenu}
-              accountPath={settingsPath(tenancy, org, workspace, "account")}
-            />
-          </>
-        ) : (
-          menu()
-        )}
-      </aside>
+      <aside className="sidebar ui-sidebar">{menu()}</aside>
       <div className="shell-main">
         <TopBar
           section={section}
           workspace={workspace.name}
           title={title}
           reconnecting={reconnecting}
-          onMenu={() => {
-            if (!navigationLocked) setDrawer(true);
-          }}
+          onMenu={() => setDrawer(true)}
           onSearch={search}
           {...(work
             ? { titleSlot: setBarTitle, actionsSlot: setBarActions }
             : {})}
         />
-        {settings ? <div className="settings-scroll">{content}</div> : content}
+        {content}
       </div>
       <Dialog
-        open={drawer && !navigationLocked && !blocked && !confirmSignOut}
+        open={drawer}
         close={() => setDrawer(false)}
         title={t("nav.title")}
         kind="navigation"
       >
-        <div className="mobile-sidebar">
-          {settings ? (
-            <SettingsNav
-              org={org}
-              workspace={workspace}
-              tenancy={tenancy}
-              page={reference}
-              close={() => setDrawer(false)}
-            />
-          ) : (
-            menu(true)
-          )}
-        </div>
+        <div className="mobile-sidebar">{menu(true)}</div>
       </Dialog>
       <CommandPalette
-        open={palette && !navigationLocked && !blocked && !confirmSignOut}
+        open={palette}
         close={() => setPalette(false)}
         commands={commands}
       />
-      {blocked ? (
-        <Dialog open title={t("context.discard")} close={blocked.reset}>
-          <p>{t("context.leaveDetail")}</p>
-          <div className="row operation-actions">
-            <Button onClick={blocked.reset}>{t("common.cancel")}</Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setConfirmSignOut(false);
-                blocked.proceed();
-              }}
-            >
-              {t("context.discard")}
-            </Button>
-          </div>
-        </Dialog>
-      ) : (
-        confirmSignOut &&
-        !navigationLocked && (
-          <ConfirmAction
-            title={t("context.discard")}
-            detail={t("context.leaveDetail")}
-            label={t("context.discard")}
-            close={() => setConfirmSignOut(false)}
-            perform={() => logout.run(signOut)}
-          />
-        )
-      )}
       {tenancy === "multi_organization" && (
         <CreateOrganization
           open={createOrg}

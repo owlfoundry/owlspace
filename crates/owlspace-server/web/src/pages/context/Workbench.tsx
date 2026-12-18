@@ -1,3 +1,4 @@
+import type { Workspace } from "../../routes";
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
 import { Button, ErrorState, Skeleton, Textarea } from "../../components/ui";
@@ -53,7 +54,7 @@ export function useWorkbenchLock(
 export type ModuleProps = {
   target: ContextTarget;
   canWrite: boolean;
-  workspaceRead: boolean;
+  inheritanceWorkspace?: Workspace | undefined;
   lock: Lock;
 };
 
@@ -244,4 +245,30 @@ export function useSelectionGuard(dirty: boolean, pending: boolean) {
       />
     ),
   };
+}
+
+export function contextLayerTarget(
+  target: ContextTarget,
+  layer: ContextLayer,
+  workspace: Workspace | undefined,
+): ContextTarget | null {
+  if (target.layer === layer) return target;
+  const { org, account } = target;
+  return layer === "workspace"
+    ? workspace
+      ? { org, account, layer, workspace: workspace.workspace_id }
+      : null
+    : { org, account, layer };
+}
+
+export function inheritedTargets({
+  target,
+  inheritanceWorkspace,
+}: ModuleProps) {
+  return visibleInherited(target.layer, !!inheritanceWorkspace).flatMap(
+    (layer) => {
+      const scope = contextLayerTarget(target, layer, inheritanceWorkspace);
+      return scope ? [scope] : [];
+    },
+  );
 }

@@ -1,7 +1,7 @@
 import { useLocale } from "../i18n/provider";
 import { useState } from "react";
 import { guardMode, guardOverride } from "../api/loop-guard";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import { api, required, type Schema } from "../api/session";
 import {
   readable,
@@ -138,12 +138,10 @@ export function GuardThreshold({
 
 export function GuardPolicy({
   scope,
-  organization = false,
   canReadOrg = false,
   editable,
 }: {
-  scope: Scope;
-  organization?: boolean;
+  scope: Scope | { org: string };
   canReadOrg?: boolean;
   editable: boolean;
 }) {
@@ -155,20 +153,27 @@ export function GuardPolicy({
     hard_stop: string;
   }>();
   const [conflicted, setConflicted] = useState(false);
+  const wsPath = "workspace" in scope ? scope : undefined;
+  const organization = !wsPath;
   const orgPath = { org: scope.org };
   const organizationKey = ["organization-guard", scope.org] as const;
-  const workspaceGuardKey = workspaceKey(scope, "loop-guard-policy");
+  const workspaceGuardKey = wsPath
+    ? workspaceKey(wsPath, "loop-guard-policy")
+    : (["inapplicable", "workspace-guard"] as const);
   const inherited = useQuery({
     queryKey: organizationKey,
     enabled: organization || canReadOrg,
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(await api.GET(orgApi, { params: { path: orgPath }, signal })),
   });
   const workspace = useQuery({
     queryKey: workspaceGuardKey,
-    enabled: !organization,
-    queryFn: async ({ signal }) =>
-      required(await api.GET(wsApi, { params: { path: scope }, signal })),
+    queryFn: wsPath
+      ? async ({ signal }) =>
+          required(await api.GET(wsApi, { params: { path: wsPath }, signal }))
+      : skipToken,
+    meta: { clearOnAccessLoss: true },
   });
   const current = organization ? inherited : workspace;
   const policy = readable(current);
@@ -246,9 +251,9 @@ export function GuardPolicy({
                     hard_stop: readThreshold(form, "hard_stop"),
                   },
                 };
-                const result = organization
-                  ? await api.PUT(orgApi, { params: { path: orgPath }, body })
-                  : await api.PUT(wsApi, { params: { path: scope }, body });
+                const result = wsPath
+                  ? await api.PUT(wsApi, { params: { path: wsPath }, body })
+                  : await api.PUT(orgApi, { params: { path: orgPath }, body });
                 if (result.response.status === 409) {
                   setConflicted(true);
                   await current.refetch();
@@ -258,7 +263,7 @@ export function GuardPolicy({
                 await current.refetch();
                 setConflicted(false);
                 setDraft(undefined);
-                await refreshWorkspace(scope);
+                if (wsPath) await refreshWorkspace(wsPath);
               });
             }}
           >

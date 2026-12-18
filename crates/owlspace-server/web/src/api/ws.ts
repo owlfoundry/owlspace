@@ -11,16 +11,20 @@ import type { Scope } from "./workspace";
 export const refreshWorkspace = (scope: Scope, topic?: string) =>
   refreshWorkspaceQueries(queryClient, scope, topic);
 
-export function useWorkspaceSocket(org: string, workspace: string) {
+export function useWorkspaceSocket(
+  org: string | undefined,
+  workspace: string | undefined,
+) {
   const [state, setState] = useState<{ workspace: string; online: boolean }>();
   useEffect(() => {
+    if (!org || !workspace) return;
     const scope = { org, workspace };
     let stopped = false;
     let socket: WebSocket | undefined;
     let timer: number | undefined;
     let attempt = 0;
     function status(online: boolean) {
-      setState({ workspace, online });
+      setState({ workspace: scope.workspace, online });
     }
     const visibility = workspaceVisibilityRefresh(
       queryClient,
@@ -59,7 +63,7 @@ export function useWorkspaceSocket(org: string, workspace: string) {
       if (stopped || socket) return;
       const url = new URL("/api/browser/ws", window.location.origin);
       url.protocol = window.location.protocol === "https:" ? "wss:" : "ws:";
-      url.searchParams.set("workspace_id", workspace);
+      url.searchParams.set("workspace_id", scope.workspace);
       const current = new WebSocket(url);
       socket = current;
       current.onopen = () => {
@@ -130,5 +134,5 @@ export function useWorkspaceSocket(org: string, workspace: string) {
       window.removeEventListener("offline", offline);
     };
   }, [org, workspace]);
-  return state?.workspace === workspace && !state.online;
+  return state !== undefined && state.workspace === workspace && !state.online;
 }

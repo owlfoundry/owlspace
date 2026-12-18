@@ -1,3 +1,4 @@
+import { readable } from "../../api/workspace";
 import { ValidationError } from "../../i18n/validation-error";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -38,7 +39,7 @@ import {
   QueryState,
   useSelectionGuard,
   useWorkbenchAction,
-  visibleInherited,
+  inheritedTargets,
   type ModuleProps,
 } from "./Workbench";
 
@@ -78,10 +79,10 @@ const sorted = (items: readonly Summary[]) =>
   );
 
 export function Memory(props: ModuleProps) {
-  const { target, workspaceRead, lock } = props;
+  const { target, inheritanceWorkspace, lock } = props;
   const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
-  const inherited = visibleInherited(target.layer, workspaceRead);
+  const inherited = inheritedTargets(props);
   return (
     <div className="context-flow">
       <div className="context-resource-head">
@@ -107,19 +108,19 @@ export function Memory(props: ModuleProps) {
           </summary>
           {expanded && (
             <div className="context-inherited-body">
-              {inherited.map((layer) => (
-                <section className="context-inherited-layer" key={layer}>
+              {inherited.map((scope) => (
+                <section className="context-inherited-layer" key={scope.layer}>
                   <div className="context-resource-head">
-                    <h3>{t(layer)}</h3>
-                    {layer === "organization" && (
+                    <h3>
+                      {scope.layer === "workspace"
+                        ? inheritanceWorkspace?.name
+                        : t(scope.layer)}
+                    </h3>
+                    {scope.layer === "organization" && (
                       <Badge>{t("context.orgMemoryBadge")}</Badge>
                     )}
                   </div>
-                  <MemoryWorkbench
-                    {...props}
-                    target={{ ...target, layer }}
-                    canWrite={false}
-                  />
+                  <MemoryWorkbench {...props} target={scope} canWrite={false} />
                 </section>
               ))}
             </div>
@@ -144,9 +145,10 @@ function MemoryWorkbench(props: ModuleProps) {
       setSelection(next);
       setDirty(false);
     });
-  if (!list.data)
+  const data = readable(list);
+  if (!data)
     return <QueryState error={list.error} retry={() => void list.refetch()} />;
-  const items = sorted(list.data);
+  const items = sorted(data);
   const full = items.length >= memoryLimits.count;
   const newFile = (path: string) =>
     select({ kind: "new", path, key: ++newKey.current });
@@ -312,11 +314,12 @@ type EditorProps = ModuleProps & {
 };
 function MemoryDetail({ path, ...props }: EditorProps & { path: string }) {
   const query = useQuery(memoryQuery(props.target, path));
-  if (!query.data)
+  const current = readable(query);
+  if (!current)
     return (
       <QueryState error={query.error} retry={() => void query.refetch()} />
     );
-  return <MemoryEditor {...props} initialPath={path} current={query.data} />;
+  return <MemoryEditor {...props} initialPath={path} current={current} />;
 }
 
 type MemoryEditorProps = EditorProps & {

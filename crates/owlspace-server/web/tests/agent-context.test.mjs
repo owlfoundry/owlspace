@@ -36,35 +36,47 @@ import {
   skillFrontmatterIssue,
   skillTemplate,
 } from "../src/api/agent-context-frontmatter.ts";
-import { workspaceCapabilities } from "../src/api/capabilities.ts";
 import {
   agentContextPath,
   blockAgentContextNavigation,
-  resolveWorkspace,
+  resolveSettings,
 } from "../src/routes.ts";
 import { visibleSettings } from "../src/shell/settings.ts";
 import { en } from "../src/i18n/en.ts";
 import { zh } from "../src/i18n/zh.ts";
 
-const org = { organization_id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa" };
-const workspace = { workspace_id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb" };
+const org = {
+  role: "owner",
+  organization_id: "aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa",
+};
+const workspace = {
+  effective_role: "admin",
+  lifecycle: "active",
+  workspace_id: "bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb",
+};
 const organizations = [{ ...org, workspaces: [workspace] }];
 
 test("sidebar destination and settings deep links resolve without losing the tab", () => {
   for (const tenancy of ["single_organization", "multi_organization"]) {
     for (const [layer, page] of [
-      ["personal", null],
+      ["personal", "for-agents"],
       ["workspace", "agent-context"],
-      ["organization", "org-agent-context"],
+      ["organization", "agent-context"],
     ]) {
       for (const tab of ["instructions", "skills", "memory"]) {
         const url = new URL(
           agentContextPath(tenancy, org, workspace, layer, tab),
           "http://localhost",
         );
-        const route = resolveWorkspace(url.pathname, tenancy, organizations);
-        assert.equal(route.section, page ? "settings" : "for-agents");
-        assert.equal(route.reference ?? null, page);
+        const { target, redirect } = resolveSettings(
+          url.pathname,
+          url.search,
+          tenancy,
+          organizations,
+        );
+        assert.equal(target.scope, layer);
+        assert.equal(target.page, page);
+        assert.equal(redirect, null);
         assert.equal(
           contextTab(new URLSearchParams(url.search).get("tab")),
           tab,
@@ -72,6 +84,26 @@ test("sidebar destination and settings deep links resolve without losing the tab
       }
     }
   }
+  assert.equal(
+    agentContextPath(
+      "multi_organization",
+      org,
+      undefined,
+      "personal",
+      "memory",
+    ),
+    `/account/${org.organization_id}/for-agents?tab=memory`,
+  );
+  assert.equal(
+    agentContextPath(
+      "multi_organization",
+      org,
+      undefined,
+      "workspace",
+      "memory",
+    ),
+    undefined,
+  );
   assert.equal(contextTab(null), "instructions");
   assert.equal(contextTab("unknown"), "instructions");
 });
@@ -79,23 +111,24 @@ test("sidebar destination and settings deep links resolve without losing the tab
 test("viewing settings, opening shortcuts, and mutating namespaces use distinct role gates", () => {
   for (const [role, effective_role, lifecycle, suspended, expected] of [
     ["owner", "admin", "active", false, [true, true, true, true, true]],
-    ["admin", "viewer", "active", false, [true, true, false, false, true]],
+    ["admin", "viewer", "active", false, [true, true, true, false, true]],
     ["member", "member", "active", false, [true, false, true, true, false]],
     ["member", "viewer", "active", false, [false, false, false, false, false]],
     ["viewer", "viewer", "active", false, [false, false, false, false, false]],
-    ["owner", "admin", "archived", false, [true, true, false, false, true]],
-    ["owner", "admin", "active", true, [true, true, false, false, false]],
+    ["owner", "admin", "archived", false, [true, true, true, false, true]],
+    ["owner", "admin", "active", true, [true, true, true, false, false]],
   ]) {
     const organization = { role, suspended };
     const workspace = { effective_role, lifecycle };
-    const settings = visibleSettings(
-      workspaceCapabilities(organization, workspace),
-    ).map(({ page }) => page);
+    const settings = (scope) =>
+      visibleSettings(scope, { org: organization, workspace }).map(
+        ([page]) => page,
+      );
     const personal = agentContextAuthority(organization, workspace, "personal");
     assert.deepEqual(
       [
-        settings.includes("agent-context"),
-        settings.includes("org-agent-context"),
+        settings("workspace").includes("agent-context"),
+        settings("organization").includes("agent-context"),
         personal.workspaceShortcut,
         agentContextAuthority(organization, workspace, "workspace").canWrite,
         agentContextAuthority(organization, workspace, "organization").canWrite,

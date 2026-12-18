@@ -4,15 +4,14 @@
 
 `crates/owlspace-server/web` builds the PWA with React 19, strict TypeScript, Tailwind CSS 4, Vite 8, TanStack Query 5, and Browser API bindings from `openapi-typescript` and `openapi-fetch`, following the shared [design system](../DESIGN.md). The decoupled [public website](../site/README.md) uses the shared UI language and its own [site design guidance](../site/DESIGN.md). Serve a Web App Manifest, icons, and a same-origin Service Worker for installation as an app. The browser UI remains available without installation.
 
-| Surface        | Responsibility                                                                                                                        |
-| -------------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Inbox          | Personal notices grouped by anchor, category tabs, and Done                                                                           |
-| Boards         | Custom Columns, dependencies, assignees and execution Agent, editable comments, handoffs, Blocking Gates, Card following, and history |
-| Channels       | Public and private discussions, unread and mention indicators, Agent attention, and linked Cards                                      |
-| Agent DMs      | Canonical conversations between a human and an Agent                                                                                  |
-| Files          | Authorized permanent Space Files and temporary Chat Files                                                                             |
-| Automation     | Schedules and event triggers, ordered target Agents, run outcomes, and change history                                                 |
-| Fleet & Agents | Machine enrollment, Workspace bindings, Groups, scheduling instructions, runtimes, and presence                                       |
+| Surface   | Responsibility                                                                                                                        |
+| --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
+| Inbox     | Personal notices grouped by anchor, category tabs, and Done                                                                           |
+| Boards    | Custom Columns, dependencies, assignees and execution Agent, editable comments, handoffs, Blocking Gates, Card following, and history |
+| Channels  | Public and private discussions, unread and mention indicators, Agent attention, and linked Cards                                      |
+| Agent DMs | Canonical conversations between a human and an Agent                                                                                  |
+| Files     | Authorized permanent Space Files and temporary Chat Files                                                                             |
+| Settings  | Independent Personal, Workspace, and Organization settings. Automation, Agents, and Dispatch groups are Workspace pages.              |
 
 Discover deployment tenancy mode (`single_organization` vs `multi_organization`) and optional extension capabilities through the Browser API (`CapabilitiesProvider`). Open-source self-host runs in `single_organization` mode with no Organization switcher, no Organization creation UI, and no dead or locked extension controls; multi-tenant wrappers advertise `multi_organization` and render only the extension surfaces authorized for the current caller. An account created on first login starts with a standard team Organization and its default Workspace; the owner can invite viewers and additional members under the normal rules.
 
@@ -21,6 +20,20 @@ Account credential settings list [MCP OAuth grants](03-identity-permissions-and-
 The Browser WS connects to the Thin WS Gateway and carries only invalidation ticks. Refetch authorized data after reconnect and on focus; notifications and changes are durable in the Core even when no Browser socket is open.
 
 Build Vite with relative asset paths (`base: './'`) so one prebuilt `web/dist` artifact is relocatable at runtime under a configurable `--pwa-base-path` (default `/`): when `base_path != "/"`, redirect bare `{base_path}` to `{base_path}/`, render the embedded SPA `index.html` response with `<base href="{base_path}/">` so nested SPA deep links (such as `/app/org/board`) resolve relative `./assets/...` paths cleanly against `{base_path}/`, and pass the same normalized `{base_path}/` to the client router, dynamic `manifest.webmanifest` (`id`, `start_url`, `scope`, icons — pinning `id` and `start_url` to `{base_path}/` so installing from any nested board URL always installs one unified OwlSpace app rather than per-board shortcuts), `sw.js`, and default post-auth BFF redirects. Clear in-memory query state on account change and logout. Embed `web/dist` with `rust-embed` 8, validate an exact SHA-256 manifest in `build.rs` and at startup, and fail on mismatch. Allow downstream Cargo consumers to supply prebuilt `web/dist` and manifest files via a build-time override (`OWLSPACE_PWA_DIST_DIR`) so Cargo git dependencies build without running Node.js inside read-only dependency checkouts. Fingerprinted assets are immutable; HTML, manifest, and worker entry revalidate or use `no-store`. Enforce same-origin `base-uri 'self'`, script, style, and worker CSP, and `connect-src 'self'` extended only with the configured object-store upload/download origin when direct presigned R2/S3 storage is enabled (with bucket CORS allowing `PUT` and `x-amz-checksum-sha256` from the app origin); deny inline script/style, framing, and object embeds. Bundle public assets locally.
+
+### Settings scopes and navigation
+
+The work sidebar pins Workspace settings, Organization settings, and Personal settings below the work navigation. Settings share a rail, top bar, and mobile drawer. Each rail lists pages for its own scope; the footer links to the other scopes and keeps account actions available. Search and the command palette label results by scope.
+
+| Scope        | Pages                                                                                              |
+| ------------ | -------------------------------------------------------------------------------------------------- |
+| Personal     | Profile, Credentials, For Agents, Connectors                                                       |
+| Workspace    | General, Members, Agents, Dispatch groups, Agent context, Automation, Connectors, Webhooks, Limits |
+| Organization | General, Workspaces, Members, Machines, Agent context, Connectors, Webhooks, Limits                |
+
+Personal Context and Connectors belong to the account in an Organization. For Agents names the readable Workspace used for its inheritance preview when one is available. Profile and Credentials remain reachable without a Workspace. Workspace settings keep Workspace selection visible; multi-Organization deployments also offer the applicable Organization switcher. Page visibility uses the current session's scope and role. Workspace viewers can read Connectors; Dispatch groups requires `ManagePolicy`. Organization members can open Machines to manage their local registrations and read authorized summaries. Cloud connection management is for Organization administrators.
+
+Back restores the entry work URL, including its query and fragment, only for the same account and reachable active Workspace. Otherwise it opens the most recently used active Workspace in scope, then the active default or first active Workspace, or offers Workspace selection. A committed scope switch retains a visible equivalent page and compatible tabs, dropping resource selection from the old scope. Pending operations and active editors block navigation; leaving a settings page with a dirty draft requires confirmation. Only a committed switch updates the recent Workspace.
 
 ### Sign-in and protected actions
 
@@ -52,11 +65,17 @@ The Files surface separates versioned **Space Files** from temporary **Chat File
 
 Show authorized Machine directories by project name and local path. Offer a project picker for Workspaces, Boards, Cards, authorized public and private Channels, and Agent DMs, select the unique name match automatically, and allow explicit per-Machine mapping when needed. When no available project matches, show that the run uses its greenfield directory. Use the [local project rules](cli/project-workspaces.md#select-or-generate-a-project). Manual directory registration stays in the CLI.
 
-Show a copyable one-line enrollment command for a Local Machine and a one-line connection command for a registered Local Agent. Commands contain only short-lived one-time codes, and the PWA does not persist them in browser storage. An existing Local Agent without an active credential can receive a replacement code. Explain that local harnesses run as the OS user. Use the ownership flag to distinguish a caller’s Machines from other visible Machines. The fleet view allows authorized operators to revoke Machine or Agent credentials.
+Organization → Machines enrolls a Local Machine with a copyable one-line command and shows its reported runtimes and Workspace attachments. The user can enroll independently or start with a target Workspace from Workspace → Agents. The owner confirms attachment before registering an Agent in that Workspace. Detaching removes that Workspace's Agents on the Machine, their credentials, and dispatch grants. Local harnesses run as the OS user.
+
+Workspace → Agents lists attached Machines and filters the Agent list by Machine. Registering an Agent shows its one-time connection command. An existing Local Agent without an active credential can receive a replacement code. The PWA does not persist either command's short-lived code. After activation, link to the Workspace's general Channel or Boards, and to Dispatch groups for administrators. Structured `@Agent` dispatch uses the destination's authorization; the automation eligibility indicator does not grant mention permission.
+
+Workspace → Dispatch groups lists the default group first and separates dispatching members from granted Machines. An automatic grant is effective only for `default_access=write`; a manager can convert an inactive automatic grant to an explicit grant. A group grants dispatch on its Machines' Workspace Agents and does not grant access to Workspace data.
 
 ### Cloud managed Agents
 
-In Fleet & Agents, distinguish Local and Cloud Machines. Let authorized administrators choose a shared or selected Workspace scope and manage a [provider connection](09-http-ws-cli-and-mcp-contracts.md#cloud-managed-agent-apis), attach its Machine to Workspaces, and grant dispatch through existing Groups. Show provider, connection and verification status, and webhook setup. A carrierless connection has no Machine enrollment or WS presence indicator; show provider availability separately.
+Organization → Machines lists Cloud connections separately from Local machines for authorized Organization administrators. Select specific Workspaces or all Workspaces, including future Workspaces. The all-Workspaces policy supports per-Workspace detachment; reapplying it restores attachments. Show the [provider connection](09-http-ws-cli-and-mcp-contracts.md#cloud-managed-agent-apis), verification, Workspace scope, and webhook setup. Show carrierless availability as provider status.
+
+The connection owner registers an unbound Agent in an attached Workspace, configures the provider's Remote MCP with the one-time URL and credential, then uses the catalog to select and verify the binding. Connection creation alone does not make an Agent dispatchable.
 
 Offer **Refresh** and a read-only catalog with selectors for the [provider's typed binding](07-daemon-and-agent-integrations.md#provider-bindings). Show only supported resource types and lightweight invocation overrides. Direct Agent, prompt, skill, model, environment, connection, and vault edits to the provider. Show the Agent Credential once on issuance for provider-side Remote MCP setup, and keep the binding unavailable for dispatch until verified. Explain that unattended tool approval defaults on and show `approval_required` or `intervention_required` from the current settled turn when it needs a human action.
 
@@ -78,9 +97,9 @@ In Organization settings, authorized admins manage the list of default webhooks.
 
 ### Connectors
 
-Settings → Runtime → Connectors provides one page with Personal, Workspace, and Organization scope tabs. Members can inspect visible Connectors and their cached tools. Management follows the scope permissions in the [HTTP Connector API](09-http-ws-cli-and-mcp-contracts.md#http-connector-api). Organization admins manage the Composio key in Organization scope. Credential fields are write-only.
+Personal, Workspace, and Organization settings each have a Connectors page. Readers can inspect authorized Connectors and their cached tools. Management follows the scope permissions in the [HTTP Connector API](09-http-ws-cli-and-mcp-contracts.md#http-connector-api). Organization administrators manage the Composio key in Organization settings. Credential fields are write-only.
 
-A Connector OAuth callback returns to Account, where a status notice links back to Connectors.
+A Connector OAuth callback lands on Account (`/account?oauth=connected|error` within the app). The one-time source records scope, Organization, account, and expiry, plus Workspace for a Workspace Connector. Link back only after revalidating the source and the current session's access; otherwise show generic status. Clear the source on consumption or identity change.
 
 ### Canonical paths
 
@@ -93,12 +112,28 @@ OwlSpace Cloud uses one origin for the static public site, app, APIs, and privat
 | Inbox                     | `/app/inbox`                                                                                       | `/inbox`                                                                            |
 | Workspace Board           | `/app/{org}/{ws}/boards/{board}`                                                                   | `/{ws}/boards/{board}` in the fixed Organization                                    |
 | Workspace Card            | `/app/{org}/{ws}/cards/{card_id}` or `/app/{org}/{ws}/cards/by-number/{card_number}`               | `/{ws}/cards/{card_id}` or `/{ws}/cards/by-number/{card_number}`                    |
+| Personal settings         | `/app/account` or `/app/account/{org}/{page}`                                                      | `/account` or `/account/{page}`                                                     |
+| Workspace settings        | `/app/{org}/{ws}/settings/{page}`                                                                  | `/{ws}/settings/{page}`                                                             |
+| Organization settings     | `/app/organization/{org}/settings/{page}`                                                          | `/organization/settings/{page}`                                                     |
 | Bootstrap and onboarding  | `/app/invite/{token}`                                                                              | `/setup`, `/invite/{token}`, `/reset-password/{token}`                              |
 | Private consoles          | `/billing/orgs/{id}`, `/admin/*`                                                                   | Not served                                                                          |
 | APIs and OwlAuth webhooks | `/api/browser/*`, `/api/machine/*`, `/api/webhooks/owlauth`; Cloud extensions under `/api/cloud/*` | `/api/browser/*`, `/api/machine/*`, `/api/webhooks/owlauth` when OwlAuth is enabled |
 | Cloud analytics ingress   | `/ingest/*` (owned by Cloud)                                                                       | Not served                                                                          |
 
 [Remote MCP and OAuth discovery](09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp) are served at origin-root API and well-known paths in both deployments. The authorization server at `{base_path}/oauth/authorize` hands valid requests to the app's `{base_path}/oauth/consent` page. The Cloud Service Worker is scoped to `/app/` and handles opt-in Web Push only without intercepting HTTP navigation. The public root remains accessible after sign-in.
+
+Settings paths use lowercase UUIDs. A bare Workspace or Organization settings root replaces to its first visible page, and `/organization/{org}` remains an Organization landing for Workspace selection. Legacy Workspace setting bookmarks replace as follows after session access is resolved:
+
+| Legacy destination                                           | Canonical destination                                                                                                                                   |
+| ------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `settings/account`, `settings/credentials`                   | Personal Profile, Personal Credentials                                                                                                                  |
+| `for-agents`, `settings/org-agent-context`                   | Personal For Agents, Organization Agent context                                                                                                         |
+| `settings/organization`, `settings/machines`                 | Organization General, Organization Machines with the original Workspace context; an authorized Workspace-only Machine projection opens Workspace Agents |
+| `settings/agents?tab=groups`                                 | Workspace Dispatch groups                                                                                                                               |
+| `settings/connectors?scope=personal` or `scope=organization` | Corresponding Personal or Organization Connectors; other scope values stay at Workspace Connectors                                                      |
+| `settings/webhooks?scope=organization`                       | Organization Webhooks; other scope values stay at Workspace Webhooks                                                                                    |
+
+Multi-Organization `/account/credentials` replaces to Personal Credentials in an accessible Organization if one exists. Other canonical Workspace setting bookmarks keep applicable tabs and filters. Unavailable pages replace to the first visible page in scope. Lost tenant access opens a selector without carrying resource IDs to another tenant. Login consumes its stored app return once; only enumerated work and settings paths and supported aliases qualify, and the signed-in session resolves them again.
 
 ## Hosted and self-hosted operations
 
@@ -182,7 +217,7 @@ Native CLI tests cover traversal, symlinks and Windows reparse points, user-only
 
 - **`ExtensionRoutes`:** `ServerBuilder::with_extension_routes` passes `ExtensionContext` (`auth`, optional `files`, `jobs`, and `wake`) to mount a deployment's routes before the embedded PWA fallback. Space Files exposes authorized path and version metadata; trusted callers can use the payload store's bounded reads and immutable copies after obtaining an authorized object key. Authenticated routes use Core's verified session, exact Origin/CSRF, live OwlAuth admission, and `Authorizer::organization` on the request transaction. Wrappers may separately mount raw-body ingress routes for externally signed webhooks. A committing route may emit `X-OwlSpace-Next-Wake-At` for deferred work and configure its own response CSP.
 
-- **`CapabilitiesProvider`:** Supplies neutral extension API descriptors (`api_capabilities`: `{ id, base_path }`, empty in the open-source binary), caller-scoped UI surface descriptors (`surface_id`, `scope`, `slot`, `label`, `href`), and optional dismissible deployment `notices` (`notice_id`, `severity`, `message`, optional `href`, `dismissible`, dismissed locally per `notice_id`) to Browser (`GET /api/browser/capabilities`) and Machine (`GET /api/machine/capabilities`) capability discovery so the embedded PWA and CLI expose only capabilities advertised and authorized by the target deployment.
+- **`CapabilitiesProvider`:** Supplies neutral extension API descriptors (`api_capabilities`: `{ id, base_path }`, empty in the open-source binary), caller-scoped UI surface descriptors (`surface_id`, `scope`, `slot`, `label`, `href`), and optional dismissible deployment `notices` (`notice_id`, `severity`, `message`, optional `href`, `dismissible`, dismissed locally per `notice_id`) to Browser (`GET /api/browser/capabilities`) and Machine (`GET /api/machine/capabilities`) capability discovery so the embedded PWA and CLI expose only capabilities advertised and authorized by the target deployment. Surface `scope` (`account`, `workspace`, or `organization`) and `slot` describe placement for caller-advertised same-origin links. A descriptor without tenant identity remains a caller-level palette entry; it cannot be shown as belonging to the selected Organization or Workspace. Treat `href` as an origin-root link, without assigning authority based on path text. Keep deployment notices and the palette available without hard-coded commercial controls.
 
 - **`McpExtensionProvider`:** Registers deployment-specific tools and compiled static [SEP-2640 Skills](09-http-ws-cli-and-mcp-contracts.md#sep-2640-skills) on the Core's Remote MCP endpoint. Core rejects colliding registrations at startup. Discovery publishes each authorized target’s argument schema. HTTP routing headers come from the meta-tool schema: `call_read_tool` and `call_write_tool` map their outer `workspace_id` through `x-mcp-header`; `discover_tools` has no such mapping. Discovery rechecks Workspace read authority; invocation authorizes the registered Workspace action in the operation transaction. The wrapper receives the validated Workspace and principal identities and the transaction connection. Commit durable changes and release database locks before external I/O by returning an `AfterCommit` phase. Any later writes use their own transaction and recheck their authority and attempt fences. Register the earliest affected deadline in the transaction or report it after a later commit. Core propagates committed deadlines on both successful and failed tool results.
 

@@ -4,15 +4,16 @@ import { connectorScopes } from "../../api/connector-model";
 import type { ConnectorLocation } from "../../api/connectors";
 import { onIdentityCleared } from "../../api/session";
 import { useLocale } from "../../i18n/provider";
-import {
-  connectorsPath,
-  defaultWorkspace,
-  type Org,
-  type Tenancy,
-} from "../../routes";
+import { connectorsPath, type Org, type Tenancy } from "../../routes";
 
 const returnKey = "owlspace.connector-oauth-return";
-type Source = ConnectorLocation & { account: string; expires_at: number };
+type Source = {
+  scope: ConnectorLocation["scope"];
+  org: string;
+  workspace?: string;
+  account: string;
+  expires_at: number;
+};
 
 export function forgetConnectorReturn() {
   try {
@@ -58,7 +59,9 @@ export function readConnectorNotice(
     if (
       source?.account === account &&
       typeof source.org === "string" &&
-      typeof source.workspace === "string" &&
+      (source.workspace === undefined ||
+        typeof source.workspace === "string") &&
+      (source.scope !== "workspace" || typeof source.workspace === "string") &&
       connectorScopes.some((scope) => scope === source.scope) &&
       Number.isFinite(source.expires_at)
     ) {
@@ -69,7 +72,7 @@ export function readConnectorNotice(
   } catch {
     // A malformed source is not an account-bound callback.
   }
-  return null;
+  return { oauth, source: null };
 }
 
 export function connectorNoticeTarget(
@@ -77,22 +80,17 @@ export function connectorNoticeTarget(
   organizations: Org[],
   tenancy: Tenancy,
 ) {
-  if (!source) {
-    const fallback = defaultWorkspace(organizations);
-    return fallback
-      ? connectorsPath(tenancy, fallback.org, fallback.workspace)
-      : undefined;
-  }
+  if (!source) return undefined;
   const org = organizations.find(
     ({ organization_id }) => organization_id === source.org,
   );
-  const workspace = org?.workspaces.find(
+  if (!org) return undefined;
+  const workspace = org.workspaces.find(
     ({ workspace_id, lifecycle }) =>
       workspace_id === source.workspace && lifecycle !== "deleted",
   );
-  return org && workspace
-    ? connectorsPath(tenancy, org, workspace, source.scope)
-    : undefined;
+  if (source.workspace !== undefined && !workspace) return undefined;
+  return connectorsPath(tenancy, org, workspace, source.scope);
 }
 
 export function ConnectorOAuthNotice({

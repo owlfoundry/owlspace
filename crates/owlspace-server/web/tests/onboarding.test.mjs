@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { resolveSettings } from "../src/routes.ts";
 import {
   applyPromptCopyResult,
   deriveAgentOnboardingState,
@@ -354,4 +355,42 @@ test("visibility polling pauses while hidden, refreshes on return, avoids overla
   stop();
   assert.equal(scheduled.size, 0);
   assert.equal(listeners.size, 0);
+});
+
+test("local and cloud setup context round-trips through Machines and returns to the selected Agent source", () => {
+  const orgId = "00000000-0000-4000-8000-000000000001";
+  const spaceId = "00000000-0000-4000-8000-000000000002";
+  const machine = "00000000-0000-4000-8000-000000000003";
+  const organizations = [
+    {
+      organization_id: orgId,
+      role: "owner",
+      workspaces: [
+        { workspace_id: spaceId, effective_role: "admin", lifecycle: "active" },
+      ],
+    },
+  ];
+  const tenancy = "multi_organization";
+  const w = `/${orgId}/${spaceId}/settings`;
+  for (const setup of ["local", "cloud"]) {
+    const alias = resolveSettings(
+      `${w}/machines`,
+      `?connection=${machine}&setup=${setup}&return=agents`,
+      tenancy,
+      organizations,
+    );
+    assert.equal(
+      alias.redirect,
+      `/organization/${orgId}/settings/machines?machine=${machine}&workspace=${spaceId}&setup=${setup}&return=agents`,
+    );
+    const back = resolveSettings(
+      `${w}/agents`,
+      `?machine=${machine}&add=1`,
+      tenancy,
+      organizations,
+    );
+    assert.equal(back.redirect, null);
+    assert.equal(back.target.workspace.workspace_id, spaceId);
+    assert.equal(back.target.page, "agents");
+  }
 });

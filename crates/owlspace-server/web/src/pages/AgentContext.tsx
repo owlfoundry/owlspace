@@ -1,10 +1,11 @@
 import { useEffect, useId, useState, type KeyboardEvent } from "react";
-import { Link, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import {
   agentContextAuthority,
   contextTab,
   contextTabs,
   type ContextLayer,
+  type ContextTarget,
   type ContextTab,
 } from "../api/agent-context-model";
 import { Icon } from "../components/ui";
@@ -19,33 +20,45 @@ import { Instructions } from "./context/Instructions";
 import { Memory } from "./context/Memory";
 import { Skills } from "./context/Skills";
 import { Badge, useWorkbenchLock } from "./context/Workbench";
-import { ListPage } from "../components/layout/PageLayout";
 import "../styles/agent-context.css";
 
-export function AgentContext({
-  org,
-  workspace,
-  tenancy,
-  account,
-  layer = "personal",
-  onLockChange,
-  onDirtyChange,
-}: {
-  org: Org;
-  workspace: Workspace;
-  tenancy: Tenancy;
-  account: string;
-  layer?: ContextLayer;
-  onDirtyChange: (_dirty: boolean) => void;
-  onLockChange: (_locked: boolean) => void;
-}) {
+export function AgentContext(
+  props: {
+    org: Org;
+    tenancy: Tenancy;
+    account: string;
+    onDirtyChange: (_dirty: boolean) => void;
+    onLockChange: (_locked: boolean) => void;
+  } & (
+    | { layer: "workspace"; workspace: Workspace; inheritanceWorkspace?: never }
+    | {
+        layer: "personal" | "organization";
+        workspace?: never;
+        inheritanceWorkspace?: Workspace | undefined;
+      }
+  ),
+) {
+  const { org, tenancy, account, layer, onDirtyChange, onLockChange } = props;
+  const workspace = props.workspace ?? props.inheritanceWorkspace;
   const { t } = useLocale();
+  const where = useLocation();
   const [params, setParams] = useSearchParams();
   const requested = contextTab(params.get("tab"));
-  const lock = useWorkbenchLock(account, {
-    org: org.organization_id,
-    ...(layer === "workspace" ? { workspace: workspace.workspace_id } : {}),
-  });
+  const target: ContextTarget =
+    props.layer === "workspace"
+      ? {
+          org: org.organization_id,
+          account,
+          layer: props.layer,
+          workspace: props.workspace.workspace_id,
+        }
+      : { org: org.organization_id, account, layer: props.layer };
+  const lock = useWorkbenchLock(
+    account,
+    target.layer === "workspace"
+      ? { org: target.org, workspace: target.workspace }
+      : { org: target.org },
+  );
   useEffect(() => {
     onLockChange(lock.pending || lock.editing);
   }, [lock.pending, lock.editing, onLockChange]);
@@ -54,12 +67,6 @@ export function AgentContext({
     onDirtyChange(lock.dirty);
   }, [lock.dirty, onDirtyChange]);
   useEffect(() => () => onDirtyChange(false), [onDirtyChange]);
-  useEffect(() => {
-    if (!lock.dirty && !lock.pending) return;
-    const protect = (event: BeforeUnloadEvent) => event.preventDefault();
-    window.addEventListener("beforeunload", protect);
-    return () => window.removeEventListener("beforeunload", protect);
-  }, [lock.dirty, lock.pending]);
   const [active, setActive] = useState(requested);
   const [visited, setVisited] = useState<ContextTab[]>([requested]);
   const id = useId();
@@ -80,23 +87,17 @@ export function AgentContext({
           ...(organizationShortcut ? ["organization" as const] : []),
         ]
       : ["personal"];
-  const target = {
-    org: org.organization_id,
-    account,
-    workspace: workspace.workspace_id,
-    layer,
-  };
-  const props = {
+  const modules = {
     target,
     canWrite,
-    workspaceRead: workspace.lifecycle !== "deleted",
+    inheritanceWorkspace: props.inheritanceWorkspace,
     lock,
   };
   function go(next: ContextTab) {
     if (!lock.locked() && next !== tab) {
       const search = new URLSearchParams(params);
       search.set("tab", next);
-      setParams(search);
+      setParams(search, { state: where.state });
     }
   }
   function keyboard(event: KeyboardEvent, current: ContextTab) {
@@ -116,9 +117,8 @@ export function AgentContext({
     go(next);
     document.getElementById(`${id}-${next}`)?.focus();
   }
-  const Page = layer === "personal" ? ListPage : "div";
   return (
-    <Page className="agent-context">
+    <div className="agent-context">
       <header className="context-header">
         <div className="context-title">
           <h1>
@@ -131,8 +131,10 @@ export function AgentContext({
           </Badge>
         </div>
         <div className="context-actions context-shortcuts">
-          {links.map((next) =>
-            lock.pending || lock.editing ? (
+          {links.map((next) => {
+            const to = agentContextPath(tenancy, org, workspace, next, tab);
+            if (!to) return null;
+            return lock.pending || lock.editing ? (
               <span
                 key={next}
                 className="button button--quiet button--sm"
@@ -145,7 +147,8 @@ export function AgentContext({
               <Link
                 key={next}
                 className="button button--quiet button--sm"
-                to={agentContextPath(tenancy, org, workspace, next, tab)}
+                to={to}
+                state={where.state}
                 onClick={(event) => {
                   if (lock.locked()) event.preventDefault();
                 }}
@@ -153,8 +156,8 @@ export function AgentContext({
                 <Icon name={next === "personal" ? "sliders" : "settings"} />
                 {t(`context.open.${next}`)}
               </Link>
-            ),
-          )}
+            );
+          })}
         </div>
       </header>
       <div
@@ -191,17 +194,17 @@ export function AgentContext({
           {(visited.includes(value) || tab === value) &&
             (value === "instructions" ? (
               <Instructions
-                {...props}
+                {...modules}
                 orgName={org.name}
-                workspaceName={workspace.name}
+                workspaceName={workspace?.name ?? ""}
               />
             ) : value === "memory" ? (
-              <Memory {...props} />
+              <Memory {...modules} />
             ) : (
-              <Skills {...props} />
+              <Skills {...modules} />
             ))}
         </div>
       ))}
-    </Page>
+    </div>
   );
 }

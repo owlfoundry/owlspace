@@ -1,9 +1,7 @@
 import { personalExchangeCommand } from "../api/runtime-commands";
 import { useLocale, type Key } from "../i18n/provider";
-import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { NavLink } from "react-router";
 import {
   api,
   ensureOk,
@@ -30,6 +28,7 @@ import {
   Field,
   Input,
   Pill,
+  SegmentedControl,
   Select,
   Skeleton,
   Option,
@@ -37,29 +36,6 @@ import {
 import { field } from "../components/ui/action";
 import type { Org } from "../routes";
 import { WorkspaceHeading } from "./Workspace";
-
-export function AccountTabs({
-  profile,
-  credentials,
-}: {
-  profile: string;
-  credentials: string;
-}) {
-  const { t } = useLocale();
-  return (
-    <nav
-      aria-label={t("credentials.accountSettings")}
-      className="operation-tabs"
-    >
-      <NavLink to={profile} end>
-        {t("credentials.profileAmpTheme")}
-      </NavLink>
-      <NavLink to={credentials} end>
-        {t("credentials.credentials")}
-      </NavLink>
-    </nav>
-  );
-}
 
 type Kind = "oauth" | "pat" | "code";
 type IssueKind = "mcp" | "pat" | "code";
@@ -468,24 +444,13 @@ function CredentialList({
 
 export function Credentials({
   session,
-  capabilities,
-  initialOrg,
+  org,
 }: {
   session: Schema<"SessionContext">;
-  capabilities: Schema<"CapabilitiesResponse">;
-  initialOrg?: Org;
+  org: Org | undefined;
 }) {
   const { t } = useLocale();
   const [issuing, setIssuing] = useState(false);
-  const [orgId, setOrgId] = useState(
-    initialOrg?.organization_id ??
-      session.organizations[0]?.organization_id ??
-      "",
-  );
-  const org =
-    session.organizations.find(
-      (candidate) => candidate.organization_id === orgId,
-    ) ?? session.organizations[0];
   return (
     <>
       <WorkspaceHeading
@@ -502,28 +467,6 @@ export function Credentials({
           </Button>
         )}
       </WorkspaceHeading>
-      {capabilities.tenancy_mode === "multi_organization" && org && (
-        <div className="operation-filter">
-          <Field label={t("credentials.credentialOrganization")}>
-            <Select
-              value={org.organization_id}
-              onValueChange={(nextValue) => {
-                setIssuing(false);
-                setOrgId(nextValue);
-              }}
-            >
-              {session.organizations.map((entry) => (
-                <Option
-                  key={entry.organization_id}
-                  value={entry.organization_id}
-                >
-                  {entry.name}
-                </Option>
-              ))}
-            </Select>
-          </Field>
-        </div>
-      )}
       {org ? (
         <CredentialList
           key={org.organization_id}

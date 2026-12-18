@@ -1,4 +1,9 @@
 import {
+  useNavigationDraft,
+  useNavigationLock,
+} from "../../components/ui/navigation-lock";
+import { accessLost, readable } from "../../api/workspace";
+import {
   agentConnectCommand,
   agentConnectionPrompt,
   availableHarnesses,
@@ -54,10 +59,25 @@ export function SchedulingInstructions({
   path: BindingPath | AgentPath;
   edit: boolean;
 }) {
-  const { t } = useLocale();
-  const instruction = useQuery({
+  return (
+    <InstructionsEditor
+      key={JSON.stringify([
+        path.org,
+        path.workspace,
+        path.machine,
+        "agent" in path ? path.agent : null,
+      ])}
+      path={path}
+      edit={edit}
+    />
+  );
+}
+
+export function schedulingInstructionsOptions(path: BindingPath | AgentPath) {
+  return {
     queryKey: ["fleet-instructions", path],
-    queryFn: async ({ signal }) =>
+    meta: { clearOnAccessLoss: true },
+    queryFn: async ({ signal }: { signal: AbortSignal }) =>
       required(
         "agent" in path
           ? await api.GET(
@@ -69,10 +89,50 @@ export function SchedulingInstructions({
               { params: { path }, signal },
             ),
       ),
-  });
+  };
+}
+
+export async function updateSchedulingInstructions(
+  path: BindingPath | AgentPath,
+  instructions: string,
+) {
+  const body = { instructions };
+  const { response } =
+    "agent" in path
+      ? await api.PUT(
+          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions",
+          { params: { path }, body },
+        )
+      : await api.PUT(
+          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions",
+          { params: { path }, body },
+        );
+  ensureOk(response);
+}
+
+function InstructionsEditor({
+  path,
+  edit,
+}: {
+  path: BindingPath | AgentPath;
+  edit: boolean;
+}) {
+  const { t } = useLocale();
+  const instruction = useQuery(schedulingInstructionsOptions(path));
+  const data = readable(instruction);
   const save = useAction();
   const [draft, setDraft] = useState<string>();
-  const dirty = draft !== undefined && draft !== instruction.data?.instructions;
+  const denied = accessLost(instruction.error);
+  useEffect(() => {
+    if (denied || !edit) setDraft(undefined);
+  }, [denied, edit]);
+  const dirty =
+    edit &&
+    data !== undefined &&
+    draft !== undefined &&
+    draft !== data.instructions;
+  useNavigationDraft(dirty, "machine");
+  useNavigationLock(save.pending);
   return (
     <section className="stack">
       <div>
@@ -94,7 +154,7 @@ export function SchedulingInstructions({
         error={instruction.error}
         again={() => void instruction.refetch()}
       />
-      {instruction.data &&
+      {data &&
         (edit ? (
           <form
             className="stack instructions-form"
@@ -106,18 +166,7 @@ export function SchedulingInstructions({
                 "instructions",
               );
               void save.run(async () => {
-                ensureOk(
-                  ("agent" in path
-                    ? await api.PUT(
-                        "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions",
-                        { params: { path }, body: { instructions } },
-                      )
-                    : await api.PUT(
-                        "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions",
-                        { params: { path }, body: { instructions } },
-                      )
-                  ).response,
-                );
+                await updateSchedulingInstructions(path, instructions);
                 await instruction.refetch();
                 setDraft(undefined);
               });
@@ -135,7 +184,7 @@ export function SchedulingInstructions({
                 rows={4}
                 maxLength={16000}
                 disabled={save.pending}
-                value={draft ?? instruction.data.instructions}
+                value={draft ?? data.instructions}
                 onChange={(event) => setDraft(event.currentTarget.value)}
               />
             </Field>
@@ -150,8 +199,7 @@ export function SchedulingInstructions({
           </form>
         ) : (
           <p className="instructions-read">
-            {instruction.data.instructions ||
-              t("agents.noInstructionsConfigured")}
+            {data.instructions || t("agents.noInstructionsConfigured")}
           </p>
         ))}
     </section>
@@ -513,6 +561,7 @@ export function RegisterAgent({
   refresh,
   embed,
   onDialogState,
+  nextSteps,
 }: {
   path: BindingPath;
   machine: string;
@@ -524,6 +573,7 @@ export function RegisterAgent({
     _content: ReactNode,
     _state: { close: () => void; locked: boolean },
   ) => ReactNode;
+  nextSteps?: ReactNode;
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
 }) {
   const { t } = useLocale();
@@ -547,18 +597,21 @@ export function RegisterAgent({
     onDialogState?.(state);
   });
   const content = reveal ? (
-    <ConnectionInstructions
-      connection={reveal}
-      status={connection.state}
-      agent={connection.agent}
-      error={connection.error}
-      refreshing={connection.refreshing}
-      onRefresh={connection.refreshNow}
-      warn={warn}
-      cancelWarn={() => setWarn(false)}
-      confirmClose={close}
-      close={exit}
-    />
+    <>
+      <ConnectionInstructions
+        connection={reveal}
+        status={connection.state}
+        agent={connection.agent}
+        error={connection.error}
+        refreshing={connection.refreshing}
+        onRefresh={connection.refreshNow}
+        warn={warn}
+        cancelWarn={() => setWarn(false)}
+        confirmClose={close}
+        close={exit}
+      />
+      {!connection.state.shouldWarnOnClose && nextSteps}
+    </>
   ) : (
     <>
       <p className="muted">
@@ -780,6 +833,7 @@ export function AgentRow({
 export function machineBindingOptions(path: BindingPath) {
   return {
     queryKey: ["machine-binding", path],
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }: { signal: AbortSignal }) =>
       required(
         await api.GET(

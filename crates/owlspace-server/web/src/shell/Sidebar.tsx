@@ -10,7 +10,8 @@ import type { Schema } from "../api/session";
 import { isDm } from "../api/discussions";
 import { Avatar, Button, Icon, Kbd } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
-import { settingsPath, workspacePath, type Section } from "../routes";
+import { workspacePath, type Section } from "../routes";
+import { SettingsCrossLinks, useSettingsEntry } from "./SettingsNav";
 import { ThemePicker } from "../theme";
 import { navigation, Icon as NavIcon } from "./navigation";
 
@@ -99,6 +100,7 @@ export function Sidebar({
   const { t } = useLocale();
   const to = (next: Section) => workspacePath(tenancy, org, workspace, next);
   const location = useLocation();
+  const state = useSettingsEntry(session.account_id);
   const allCards =
     section === "boards" &&
     !reference &&
@@ -260,7 +262,6 @@ export function Sidebar({
           <span>{t("nav.allCards")}</span>
         </NavLink>
         {resource("files", t("nav.files"))}
-        {resource("for-agents", t("nav.forAgents"))}
         <div className="nav-scroll-groups">
           <NavigationGroup
             active={(section === "boards" && !allCards) || section === "cards"}
@@ -300,14 +301,18 @@ export function Sidebar({
       <SidebarAccount
         {...{
           session,
-          accountPath: settingsPath(tenancy, org, workspace, "account"),
+          accountPath: "/account",
+          state,
           close,
           onSignOut,
           signingOut,
           signOutNotice,
         }}
       >
-        {resource("settings", t("settings"))}
+        <SettingsCrossLinks
+          {...{ tenancy, org, workspace, state, close }}
+          exclude="personal"
+        />
       </SidebarAccount>
     </>
   );
@@ -316,6 +321,7 @@ export function Sidebar({
 export function SidebarAccount({
   session,
   accountPath,
+  state,
   close,
   onSignOut,
   signingOut,
@@ -323,7 +329,8 @@ export function SidebarAccount({
   children,
 }: {
   session: Schema<"SessionContext">;
-  accountPath: string;
+  accountPath: string | undefined;
+  state: unknown;
   close?: () => void;
   onSignOut: () => void;
   signingOut: boolean;
@@ -335,18 +342,30 @@ export function SidebarAccount({
     <footer className="sidebar-bottom">
       {children}
       <div className="profile-row">
-        <NavLink
-          className="profile-link"
-          to={accountPath}
-          onClick={close}
-          aria-label={t("nav.account")}
-        >
-          <Avatar name={session.display_name} />
-          <span>
-            <strong>{session.display_name}</strong>
-            <small>{session.email}</small>
-          </span>
-        </NavLink>
+        {accountPath ? (
+          <NavLink
+            className="profile-link"
+            to={accountPath}
+            state={state}
+            onClick={close}
+            aria-label={t("settings.personal")}
+            title={t("settings.personal")}
+          >
+            <Avatar name={session.display_name} />
+            <span>
+              <strong>{t("settings.personal")}</strong>
+              <small>{session.display_name}</small>
+            </span>
+          </NavLink>
+        ) : (
+          <div className="profile-link">
+            <Avatar name={session.display_name} />
+            <span>
+              <strong>{session.display_name}</strong>
+              <small>{session.email}</small>
+            </span>
+          </div>
+        )}
         <ActionMenu label={t("nav.account")}>
           <div
             className="theme-menu"

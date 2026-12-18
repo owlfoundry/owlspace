@@ -3,7 +3,7 @@ import { SurfaceSkeleton } from "../components/ui/Loading";
 import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import { usePeople } from "../api/boards";
 import { api, required } from "../api/session";
 import { readable, workspaceKey } from "../api/workspace";
@@ -18,9 +18,13 @@ export function Automation({ org, workspace }: WorkspaceProps) {
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const writable =
     !isReadOnly(org, workspace) && workspace.effective_role !== "viewer";
+  const where = useLocation();
   const [search, setSearch] = useSearchParams();
   const [create, setCreate] = useState(false);
-  const kind = search.get("show") === "triggers" ? "event_trigger" : "schedule";
+  const kind =
+    search.get("show") === "triggers" || search.get("tab") === "triggers"
+      ? "event_trigger"
+      : "schedule";
   const isSchedule = kind === "schedule";
   const { agents, agentsReady } = usePeople(scope);
   const query = useQuery({
@@ -53,7 +57,9 @@ export function Automation({ org, workspace }: WorkspaceProps) {
             { value: "event_trigger", label: t("automation.eventTriggers") },
           ]}
           onChange={(next) =>
-            setSearch(next === "event_trigger" ? { show: "triggers" } : {})
+            setSearch(next === "event_trigger" ? { show: "triggers" } : {}, {
+              state: where.state,
+            })
           }
         />
       </div>

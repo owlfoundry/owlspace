@@ -38,13 +38,17 @@ export type WorkspaceCapabilities = ReturnType<typeof workspaceCapabilities>;
 
 export function connectorCapabilities(
   org: OrgAuthority,
-  workspace: WorkspaceAuthority,
+  workspace?: WorkspaceAuthority,
 ) {
-  const access = workspaceCapabilities(org, workspace);
+  const member = org.role !== "viewer" && !org.suspended;
   return {
-    personal: access.organizationMember && !org.suspended,
-    workspace: access.organizationMember && access.workspaceWrite,
-    organization: access.organizationWrite,
+    personal: member,
+    workspace:
+      member &&
+      !!workspace &&
+      workspaceCapabilities(org, workspace).workspaceWrite,
+    organization:
+      (org.role === "owner" || org.role === "admin") && !org.suspended,
   };
 }
 

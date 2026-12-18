@@ -22,6 +22,7 @@ export type ProjectScope = { org: string; workspace: string };
 export function workspaceMachineOptions(scope: ProjectScope) {
   return {
     queryKey: ["workspace-machines", scope.org, scope.workspace],
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }: { signal: AbortSignal }) =>
       required(
         await api.GET(

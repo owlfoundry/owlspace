@@ -1,3 +1,4 @@
+import { useNavigationLock } from "./navigation-lock";
 import { ValidationError } from "../../i18n/validation-error";
 import { formatBytes } from "../../api/format";
 import { ApiError, QuotaError } from "../../api/session";
@@ -122,6 +123,7 @@ export function Dialog({
     | "file-details";
 }) {
   const { t } = useLocale();
+  useNavigationLock(open && !dismissible);
   const dialog = useRef<HTMLDialogElement>(null);
   const id = useId();
   useEffect(() => {

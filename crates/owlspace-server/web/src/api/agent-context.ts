@@ -2,7 +2,6 @@ import { queryOptions } from "@tanstack/react-query";
 import { ValidationError } from "../i18n/validation-error";
 import { api, ApiError, required, type Schema } from "./session";
 import {
-  contextBase,
   contextQueryKey,
   contextRoutes,
   instructionItemRoutes,
@@ -34,7 +33,10 @@ function result<T>(response: {
   return response.data;
 }
 
-const spacePath = ({ org, workspace }: ContextTarget) => ({ org, workspace });
+const spacePath = ({
+  org,
+  workspace,
+}: ContextTarget & { layer: "workspace" }) => ({ org, workspace });
 
 export const instructionsQuery = (target: ContextTarget) =>
   queryOptions({
@@ -134,7 +136,7 @@ export const memoriesQuery = (target: ContextTarget) =>
     queryFn: async ({ signal }) => {
       const scope = target.layer;
       return required(
-        contextBase(scope) === "workspace"
+        scope === "workspace"
           ? await api.GET(contextRoutes.workspace.memories, {
               params: { path: { ...spacePath(target), scope } },
               signal,
@@ -161,7 +163,7 @@ export async function fetchMemory(
   const scope = target.layer;
   const query = { path };
   return result(
-    contextBase(scope) === "workspace"
+    scope === "workspace"
       ? await api.GET(contextRoutes.workspace.memory, {
           params: { path: { ...spacePath(target), scope }, query },
           ...(signal && { signal }),
@@ -179,7 +181,7 @@ export async function saveMemory(
 ) {
   const scope = target.layer;
   return result(
-    contextBase(scope) === "workspace"
+    scope === "workspace"
       ? await api.PUT(contextRoutes.workspace.memory, {
           headers: proof(),
           params: { path: { ...spacePath(target), scope } },
@@ -205,7 +207,7 @@ export async function deleteMemory(
     expected_file_id: fence.file_id,
   };
   check(
-    contextBase(scope) === "workspace"
+    scope === "workspace"
       ? await api.DELETE(contextRoutes.workspace.memory, {
           headers: proof(),
           params: { path: { ...spacePath(target), scope }, query },
@@ -224,7 +226,7 @@ export const skillsQuery = (target: ContextTarget) =>
     queryFn: async ({ signal }) => {
       const query = { scope: target.layer };
       return required(
-        contextBase(target.layer) === "workspace"
+        target.layer === "workspace"
           ? await api.GET(contextRoutes.workspace.skills, {
               params: { path: spacePath(target), query },
               signal,
@@ -248,7 +250,7 @@ export async function fetchSkill(
   signal?: AbortSignal,
 ) {
   return result(
-    contextBase(target.layer) === "workspace"
+    target.layer === "workspace"
       ? await api.GET(contextRoutes.workspace.skill, {
           params: { path: { ...spacePath(target), skill } },
           ...(signal && { signal }),
@@ -266,7 +268,7 @@ export async function createSkill(
 ) {
   const body = { scope: target.layer, files };
   return result(
-    contextBase(target.layer) === "workspace"
+    target.layer === "workspace"
       ? await api.POST(contextRoutes.workspace.skills, {
           headers: proof(),
           params: { path: spacePath(target) },
@@ -288,7 +290,7 @@ export async function updateSkill(
 ) {
   const body = { expected_revision, files };
   return result(
-    contextBase(target.layer) === "workspace"
+    target.layer === "workspace"
       ? await api.PUT(contextRoutes.workspace.skill, {
           headers: proof(),
           params: { path: { ...spacePath(target), skill } },
@@ -309,7 +311,7 @@ export async function deleteSkill(
 ) {
   const query = { expected_revision };
   check(
-    contextBase(target.layer) === "workspace"
+    target.layer === "workspace"
       ? await api.DELETE(contextRoutes.workspace.skill, {
           headers: proof(),
           params: { path: { ...spacePath(target), skill }, query },
