@@ -64,13 +64,6 @@
 .automation-entry-actions {
   gap: 6px;
 }
-.automation-history-tabs {
-  gap: 4px;
-  border-block-end: 1px solid var(--owl-border);
-}
-.automation-history-tabs [aria-pressed="true"] {
-  box-shadow: inset 0 -2px var(--owl-accent);
-}
 @media (width < 600px) {
   .automation-entry-row {
     grid-template-columns: minmax(0, 1fr);

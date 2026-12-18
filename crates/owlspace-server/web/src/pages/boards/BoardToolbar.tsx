@@ -1,7 +1,7 @@
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
 import { codeLabel, priorityLabels } from "../../i18n/labels";
 import { useLocale } from "../../i18n/provider";
-import { useId, useState } from "react";
+import { useId, useRef, useState } from "react";
 import { pickedValues, resolveCardView } from "../../api/card-views";
 import { useQuery } from "@tanstack/react-query";
 import { type Schema } from "../../api/session";
@@ -29,8 +29,18 @@ import {
   Option,
   StatusIcon,
 } from "../../components/ui";
+import { FilterBar } from "../../components/ui/FilterBar";
 import { cardText, PriorityIcon } from "./CardPresentation";
 import { SavedViewSelect, useViews } from "./SavedViews";
+
+const filterKeys = [
+  "column",
+  "category",
+  "priority",
+  "label",
+  "milestone",
+  "assignee",
+];
 
 export function useCardView(
   scope: Scope,
@@ -82,13 +92,13 @@ export function useCardView(
       ? { assignee_mode: "ids", assignee_ids: assignee }
       : null),
   };
-  const local = Boolean(
-    category.length ||
-    priority.length ||
-    label.length ||
-    milestone.length ||
-    assignee.length,
-  );
+  const filterCount =
+    category.length +
+    priority.length +
+    label.length +
+    milestone.length +
+    assignee.length;
+  const local = filterCount > 0;
   const {
     categories: status,
     completed_within_days,
@@ -139,6 +149,7 @@ export function useCardView(
     view,
     filters,
     local,
+    filterCount,
     selected,
     views,
     labels,
@@ -151,16 +162,16 @@ export function useCardView(
 
 export function CardViewToolbar({
   model,
-  changeFilter,
+  changeParams,
   changeView,
   manage,
-  children,
+  secondary,
 }: {
   model: ReturnType<typeof useCardView>;
-  changeFilter: (_key: string, _value: string) => void;
+  changeParams: (_params: URLSearchParams) => void;
   changeView: (_id: string) => void;
   manage: () => void;
-  children?: React.ReactNode;
+  secondary?: React.ReactNode;
 }) {
   const { t } = useLocale();
   const {
@@ -168,7 +179,8 @@ export function CardViewToolbar({
     boardId,
     selected,
     search,
-    local,
+    params,
+    filterCount,
     columns,
     actualColumn,
     category,
@@ -180,76 +192,113 @@ export function CardViewToolbar({
     milestones,
     people,
   } = model;
-  const [expanded, setExpanded] = useState<boolean | undefined>();
-  const showFilters = expanded ?? false;
+  const [showFilters, setShowFilters] = useState(false);
   const filterId = useId();
+  const filterTrigger = useRef<HTMLButtonElement>(null);
+  function changeFilter(key: string, value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    changeParams(next);
+  }
+  function clearFilters() {
+    const next = new URLSearchParams(params);
+    filterKeys.forEach((key) => next.delete(key));
+    filterTrigger.current?.focus();
+    changeParams(next);
+  }
   return (
     <div className="board-tools">
-      <div className="board-toolbar">
-        <SavedViewSelect
-          model={views}
-          board={boardId}
-          selected={selected}
-          select={changeView}
-          manage={manage}
-        />
-        <div className="board-search">
-          <Icon name="search" />
-          <Input
-            aria-label={t("board.searchLabel")}
-            type="search"
-            value={search}
-            placeholder={t("board.search")}
-            onChange={({ currentTarget }) =>
-              changeFilter("q", currentTarget.value)
-            }
+      <FilterBar
+        view={
+          <SavedViewSelect
+            model={views}
+            board={boardId}
+            selected={selected}
+            select={changeView}
+            manage={manage}
           />
-        </div>
-        <Button
-          size="sm"
-          aria-expanded={showFilters}
-          aria-controls={filterId}
-          onClick={() => setExpanded(!showFilters)}
-          icon={<Icon name="chevron" />}
-        >
-          {t("common.filters")}
-          {local ? t("boardToolbar.applied") : ""}
-        </Button>
-        {children}
-      </div>
-      {local && !showFilters && (
-        <div className="board-applied" aria-label={t("common.filters")}>
-          {actualColumn && <span className="pill">{actualColumn.name}</span>}
-          {category.map((value) => (
-            <span className="pill" key={value}>
-              {codeLabel(t, value)}
-            </span>
-          ))}
-          {priority.map((value) => (
-            <PriorityBadge compact key={value} priority={value} />
-          ))}
-          {labels
-            .filter((item) => label.includes(item.id))
-            .map((item) => (
-              <LabelTag label={item} key={item.id} />
+        }
+        search={
+          <div className="board-search">
+            <Icon name="search" />
+            <Input
+              aria-label={t("board.searchLabel")}
+              type="search"
+              value={search}
+              placeholder={t("board.search")}
+              onChange={({ currentTarget }) =>
+                changeFilter("q", currentTarget.value)
+              }
+            />
+          </div>
+        }
+        filters={
+          <Button
+            ref={filterTrigger}
+            size="sm"
+            aria-expanded={showFilters}
+            aria-controls={filterId}
+            onClick={() => setShowFilters(!showFilters)}
+            icon={<Icon name="chevron" />}
+          >
+            {t("common.filters")}
+            {filterCount > 0 && (
+              <span className="board-filter-count">{filterCount}</span>
+            )}
+          </Button>
+        }
+        secondary={secondary}
+      />
+      {filterCount > 0 && !showFilters && (
+        <div className="board-applied">
+          <div
+            className="board-applied-chips"
+            role="group"
+            aria-label={t("common.filters")}
+          >
+            {actualColumn ? (
+              <span className="pill">{actualColumn.name}</span>
+            ) : (
+              category.map((value) => (
+                <span className="pill" key={value}>
+                  {codeLabel(t, value)}
+                </span>
+              ))
+            )}
+            {priority.map((value) => (
+              <PriorityBadge compact key={value} priority={value} />
             ))}
-          {milestones
-            .filter((item) => milestone.includes(item.id))
-            .map((item) => (
-              <span className="pill" key={item.id}>
-                {item.name}
-              </span>
-            ))}
-          {people.members
-            .filter((item) => assignee.includes(item.principal_id))
-            .map((item) => (
-              <span className="pill" key={item.principal_id}>
-                {item.display_name}
-              </span>
-            ))}
+            {labels
+              .filter((item) => label.includes(item.id))
+              .map((item) => (
+                <LabelTag label={item} key={item.id} />
+              ))}
+            {milestones
+              .filter((item) => milestone.includes(item.id))
+              .map((item) => (
+                <span className="pill" key={item.id}>
+                  {item.name}
+                </span>
+              ))}
+            {people.members
+              .filter((item) => assignee.includes(item.principal_id))
+              .map((item) => (
+                <span className="pill" key={item.principal_id}>
+                  {item.display_name}
+                </span>
+              ))}
+          </div>
+          <Button size="sm" variant="quiet" onClick={clearFilters}>
+            {t("common.clearFilters")}
+          </Button>
         </div>
       )}
-      <div className="board-filter-strip" id={filterId} hidden={!showFilters}>
+      <div
+        className="board-filter-strip compact-controls"
+        id={filterId}
+        hidden={!showFilters}
+      >
         {columns ? (
           <Field label={t("board.column")}>
             <Select
@@ -271,6 +320,7 @@ export function CardViewToolbar({
         ) : (
           <Field label={t("board.category")}>
             <MultiSelect
+              showChips={false}
               values={category}
               placeholder={t("boardToolbar.anyCategory")}
               onValuesChange={(items) =>
@@ -286,6 +336,7 @@ export function CardViewToolbar({
         )}
         <Field label={t("board.priority")}>
           <MultiSelect
+            showChips={false}
             values={priority}
             placeholder={t("board.anyPriority")}
             onValuesChange={(items) =>
@@ -301,6 +352,7 @@ export function CardViewToolbar({
         </Field>
         <Field label={t("card.labels")}>
           <MultiSelect
+            showChips={false}
             values={label}
             placeholder={t("boardToolbar.anyLabel")}
             onValuesChange={(items) => changeFilter("label", items.join(","))}
@@ -315,6 +367,7 @@ export function CardViewToolbar({
         </Field>
         <Field label={t("boardToolbar.milestones")}>
           <MultiSelect
+            showChips={false}
             values={milestone}
             placeholder={t("boardToolbar.anyMilestone")}
             onValuesChange={(items) =>
@@ -327,6 +380,7 @@ export function CardViewToolbar({
         </Field>
         <Field label={t("card.assignees")}>
           <MultiSelect
+            showChips={false}
             values={assignee}
             placeholder={t("boardToolbar.anyAssignee")}
             onValuesChange={(items) =>
@@ -339,6 +393,13 @@ export function CardViewToolbar({
             }))}
           />
         </Field>
+        {filterCount > 0 && (
+          <div className="board-filter-actions">
+            <Button size="sm" variant="quiet" onClick={clearFilters}>
+              {t("common.clearFilters")}
+            </Button>
+          </div>
+        )}
       </div>
     </div>
   );

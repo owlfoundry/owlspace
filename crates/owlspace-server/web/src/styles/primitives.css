@@ -462,18 +462,6 @@ dialog::backdrop {
   margin: 3px 0;
 }
 
-.segmented {
-  display: inline-flex;
-  gap: 4px;
-  padding: 4px;
-  border-radius: 8px;
-  background: var(--owl-sidebar);
-}
-.segmented .button[aria-pressed="true"] {
-  background: var(--owl-surface);
-  color: var(--owl-ink);
-  border-color: var(--owl-border);
-}
 .command-list {
   list-style: none;
   margin: 0;
@@ -502,10 +490,21 @@ dialog::backdrop {
   block-size: 16px;
   flex: none;
 }
+.button--sm,
+:where(.compact-controls)
+  :is(input.control, .picker-trigger):not(:where(.picker-panel *)) {
+  min-block-size: var(--owl-toolbar-height);
+  block-size: var(--owl-toolbar-height);
+  padding-block: 0;
+  font-size: 13px;
+}
+.button--sm.button--secondary,
+:where(.compact-controls)
+  :is(input.control, .picker-trigger):not(:where(.picker-panel *)) {
+  border-color: var(--owl-border);
+}
 .button--sm {
-  min-block-size: 28px;
-  padding: 4px 7px;
-  font-size: 12px;
+  padding-inline: 9px;
 }
 .button-spinner {
   inline-size: 14px;
@@ -754,32 +753,102 @@ dialog::backdrop {
   block-size: 12px;
 }
 
-.segmented {
-  inline-size: fit-content;
-  max-inline-size: 100%;
-  flex-wrap: wrap;
-  background: var(--owl-surface-hover);
+.filter-bar {
+  display: grid;
+  gap: 8px;
+  align-items: center;
 }
-.segmented button[role="radio"] {
+.filter-bar__query,
+.filter-bar__views {
+  display: grid;
+  gap: inherit;
+  align-items: center;
+}
+.filter-bar__query {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.filter-bar__views:has(> :nth-child(2)) {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+.filter-bar__query > .button {
+  white-space: nowrap;
+}
+@media (width >= 640px) {
+  .filter-bar {
+    display: flex;
+    reading-flow: flex-visual;
+  }
+  .filter-bar__query,
+  .filter-bar__views {
+    display: contents;
+  }
+  .filter-bar__query > :first-child {
+    flex: 1 1 240px;
+    max-inline-size: 240px;
+  }
+  .filter-bar__query > :last-child {
+    flex: none;
+  }
+  .filter-bar__views > :first-child {
+    flex: 0 1 172px;
+    order: -1;
+  }
+  .filter-bar__secondary {
+    flex: 0 1 176px;
+    margin-inline-start: auto;
+  }
+}
+.filter-bar__views > * {
+  min-inline-size: 0;
+}
+
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: nowrap;
+  gap: 2px;
+  inline-size: fit-content;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  min-block-size: var(--owl-toolbar-height);
+  block-size: var(--owl-toolbar-height);
+  overflow-x: auto;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.segmented:not([data-variant="chips"]) {
+  padding: 2px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-sm);
+  background: var(--owl-surface-subtle);
+}
+.segmented button {
   display: inline-flex;
   justify-content: center;
   align-items: center;
   gap: 5px;
-  min-block-size: 28px;
-  padding: 3px 8px;
+  flex: none;
+  block-size: 26px;
+  min-block-size: 26px;
+  padding: 0 8px;
   border: 1px solid transparent;
-  border-radius: 6px;
+  border-radius: var(--radius-sm);
   color: var(--owl-muted);
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 540;
+  line-height: 1.25;
+  white-space: nowrap;
   transition:
     background-color 120ms,
     color 120ms;
 }
-.segmented button[role="radio"]:hover {
+.segmented button:hover {
   color: var(--owl-ink);
 }
-.segmented button[aria-checked="true"] {
+.segmented button:focus-visible {
+  outline-offset: -2px;
+}
+.segmented button:is([aria-checked="true"], [aria-selected="true"]) {
   border-color: var(--owl-border);
   background: var(--owl-surface);
   color: var(--owl-ink);
@@ -788,13 +857,34 @@ dialog::backdrop {
 .segmented button:disabled {
   opacity: 0.65;
 }
-.segmented[data-compact="true"] {
-  gap: 2px;
-  padding: 2px;
-}
 .segmented[data-compact="true"] button {
   padding-inline: 5px;
-  min-block-size: 24px;
+}
+@media (width < 640px) {
+  .segmented:not([data-variant="chips"]) button {
+    padding-inline: 5px;
+  }
+}
+.segmented[data-variant="chips"] {
+  gap: 6px;
+}
+.segmented[data-variant="chips"] button {
+  min-block-size: var(--owl-toolbar-height);
+  block-size: var(--owl-toolbar-height);
+  padding-inline: 9px;
+  border-color: var(--owl-border);
+  background: var(--owl-surface);
+  box-shadow: none;
+}
+.segmented[data-variant="chips"] button:is(:hover, [aria-checked="true"]) {
+  background: var(--owl-surface-hover);
+}
+.segmented[data-variant="chips"] button[aria-checked="true"] {
+  font-weight: 620;
+}
+.segmented[data-variant="chips"] .ui-icon {
+  inline-size: 14px;
+  block-size: 14px;
 }
 .segment-count {
   color: var(--owl-subtle);

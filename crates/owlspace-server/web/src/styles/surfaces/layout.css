@@ -101,13 +101,23 @@
   overflow-wrap: anywhere;
 }
 .inline-form {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 230px) minmax(0, 140px) auto;
   gap: 8px;
   align-items: end;
+  justify-content: start;
 }
-.inline-form > .field:first-child {
-  inline-size: min(100%, 230px);
+.inline-form > .field {
+  min-inline-size: 0;
+}
+@media (width < 640px) {
+  .inline-form {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+  .inline-form > .button {
+    grid-column: 1 / -1;
+    justify-self: start;
+  }
 }
 @media (width < 480px) {
   .metadata {
@@ -229,20 +239,6 @@
 }
 .collab-surface > :not(:first-child, dialog) {
   margin-block-start: 16px;
-}
-.list-tabs {
-  overflow-x: auto;
-  scrollbar-width: thin;
-}
-.list-tabs .segmented {
-  flex-wrap: nowrap;
-  white-space: nowrap;
-}
-@media (width < 480px) {
-  .list-tabs button {
-    padding-inline: 8px;
-    font-size: 12px;
-  }
 }
 .collab-wrap {
   flex-wrap: wrap;

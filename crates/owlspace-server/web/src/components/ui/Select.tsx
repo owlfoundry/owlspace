@@ -178,7 +178,10 @@ function SinglePicker({
   );
 }
 
-export function MultiSelect(props: Multiple & { closeOnChoose?: boolean }) {
+export function MultiSelect({
+  showChips = true,
+  ...props
+}: Multiple & { closeOnChoose?: boolean; showChips?: boolean }) {
   const { values, onValuesChange } = props;
   const options = props.options ?? choices(props.children);
   return (
@@ -188,8 +191,11 @@ export function MultiSelect(props: Multiple & { closeOnChoose?: boolean }) {
       values={values}
       searchable
       multiple
-      remove={(value) =>
-        onValuesChange(values.filter((selected) => selected !== value))
+      remove={
+        showChips
+          ? (value) =>
+              onValuesChange(values.filter((selected) => selected !== value))
+          : undefined
       }
       choose={(value) =>
         onValuesChange(
@@ -234,7 +240,7 @@ function Picker({
   multiple?: boolean;
   closeOnChoose?: boolean;
   choose: (_value: string) => void;
-  remove?: (_value: string) => void;
+  remove?: ((_value: string) => void) | undefined;
   carrier?: (_trigger: React.RefObject<HTMLButtonElement | null>) => ReactNode;
   triggerLabel?: string | undefined;
   selectedIcon?: ReactNode;
@@ -393,7 +399,7 @@ function Picker({
       data-add={addLabel ? true : undefined}
       ref={root}
     >
-      {multiple && triggerContent === undefined && values.length > 0 && (
+      {remove && triggerContent === undefined && values.length > 0 && (
         <div className="picker-chips">
           {values.map((value) => {
             const item = options.find((option) => option.value === value);
@@ -408,7 +414,7 @@ function Picker({
                 })}
                 onClick={() => {
                   trigger.current?.focus();
-                  remove?.(value);
+                  remove(value);
                 }}
               >
                 {item?.icon}

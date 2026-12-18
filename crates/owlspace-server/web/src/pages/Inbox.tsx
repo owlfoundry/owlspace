@@ -574,20 +574,18 @@ export function Inbox({
           </Button>
         </ActionMenu>
       </WorkBar>
-      <div className="list-tabs">
-        <SegmentedControl
-          label={t("inbox.categories")}
-          value={tab}
-          options={tabs.map((value) => ({
-            value,
-            label: t(`notice.${value}`),
-          }))}
-          onChange={(entry) => {
-            setTab(entry);
-            setSelected(null);
-          }}
-        />
-      </div>
+      <SegmentedControl
+        label={t("inbox.categories")}
+        value={tab}
+        options={tabs.map((value) => ({
+          value,
+          label: t(`notice.${value}`),
+        }))}
+        onChange={(entry) => {
+          setTab(entry);
+          setSelected(null);
+        }}
+      />
       {preferencesOpen && (
         <Preferences
           account={account}

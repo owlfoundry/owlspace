@@ -73,52 +73,50 @@ export function SavedViewSelect({
     ) ?? [];
   const defaultView = readable(model.effective);
   return (
-    <div className="board-view-picker">
-      <Combobox
-        aria-label={t("savedViews.savedView")}
-        value={
-          resolveCardView(selected, board, views, defaultView?.definition)
-            .selected
-        }
-        onValueChange={(nextValue) => select(nextValue)}
-        footer={
-          manage && (
-            <Button size="sm" variant="quiet" onClick={manage}>
-              {t("board.manageViews")}
-            </Button>
-          )
-        }
-      >
-        <Option value="default">
-          {t("board.defaultView")}
-          {defaultView?.source === "personal"
-            ? t("savedViews.personal2")
-            : defaultView?.source === "workspace"
-              ? t("savedViews.shared")
-              : ""}
-        </Option>
-        <Option value="all">{t("nav.allCards")}</Option>
-        {([true, false] as const).map((personal) => (
-          <OptionGroup
-            key={String(personal)}
-            label={
-              personal
-                ? t("savedViews.personal")
-                : t("savedViews.sharedWorkspace")
-            }
-          >
-            {views
-              .filter((view) => Boolean(view.owner_account_id) === personal)
-              .map((view) => (
-                <Option key={view.id} value={view.id}>
-                  {view.name}
-                  {t(personal ? "savedViews.personal2" : "savedViews.shared")}
-                </Option>
-              ))}
-          </OptionGroup>
-        ))}
-      </Combobox>
-    </div>
+    <Combobox
+      aria-label={t("savedViews.savedView")}
+      value={
+        resolveCardView(selected, board, views, defaultView?.definition)
+          .selected
+      }
+      onValueChange={(nextValue) => select(nextValue)}
+      footer={
+        manage && (
+          <Button size="sm" variant="quiet" onClick={manage}>
+            {t("board.manageViews")}
+          </Button>
+        )
+      }
+    >
+      <Option value="default">
+        {t("board.defaultView")}
+        {defaultView?.source === "personal"
+          ? t("savedViews.personal2")
+          : defaultView?.source === "workspace"
+            ? t("savedViews.shared")
+            : ""}
+      </Option>
+      <Option value="all">{t("nav.allCards")}</Option>
+      {([true, false] as const).map((personal) => (
+        <OptionGroup
+          key={String(personal)}
+          label={
+            personal
+              ? t("savedViews.personal")
+              : t("savedViews.sharedWorkspace")
+          }
+        >
+          {views
+            .filter((view) => Boolean(view.owner_account_id) === personal)
+            .map((view) => (
+              <Option key={view.id} value={view.id}>
+                {view.name}
+                {t(personal ? "savedViews.personal2" : "savedViews.shared")}
+              </Option>
+            ))}
+        </OptionGroup>
+      ))}
+    </Combobox>
   );
 }
 export function SavedViewManager({

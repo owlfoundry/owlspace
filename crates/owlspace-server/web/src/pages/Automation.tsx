@@ -48,21 +48,19 @@ export function Automation({ org, workspace }: WorkspaceProps) {
           </Button>
         )}
       </WorkspaceHeading>
-      <div className="list-tabs">
-        <SegmentedControl
-          label={t("automation.automationType")}
-          value={kind}
-          options={[
-            { value: "schedule", label: t("automation.schedules") },
-            { value: "event_trigger", label: t("automation.eventTriggers") },
-          ]}
-          onChange={(next) =>
-            setSearch(next === "event_trigger" ? { show: "triggers" } : {}, {
-              state: where.state,
-            })
-          }
-        />
-      </div>
+      <SegmentedControl
+        label={t("automation.automationType")}
+        value={kind}
+        options={[
+          { value: "schedule", label: t("automation.schedules") },
+          { value: "event_trigger", label: t("automation.eventTriggers") },
+        ]}
+        onChange={(next) =>
+          setSearch(next === "event_trigger" ? { show: "triggers" } : {}, {
+            state: where.state,
+          })
+        }
+      />
       <ErrorState error={query.error} />
       {query.isPending ? (
         <SurfaceSkeleton kind="list" />

@@ -171,14 +171,15 @@ label.scope-choice {
 .instructions-read {
   white-space: pre-wrap;
 }
-.project-controls,
 .group-control-form {
+  display: grid;
+  gap: 8px;
+  grid-template-columns: minmax(0, 280px) auto;
   align-items: end;
+  justify-content: start;
 }
-.project-controls .field,
-.group-control-form .field {
-  flex: 0 1 280px;
-  min-inline-size: min(200px, 100%);
+.group-control-form > .field {
+  min-inline-size: 0;
 }
 .project-machine {
   display: grid;
@@ -279,9 +280,15 @@ ul.runtime-section > li + li {
 
 .attached-machines {
   display: grid;
-  gap: 8px;
+  grid-template-columns: minmax(0, 1fr);
+  justify-items: start;
+  gap: 6px;
   padding-block-end: 10px;
   border-block-end: 1px solid var(--owl-border);
+}
+.attached-machines-heading {
+  inline-size: 100%;
+  font-size: 13px;
 }
 .attached-machines h2 {
   font-size: 14px;

@@ -36,19 +36,15 @@ export function Files({
           </Button>
         )}
       </WorkBar>
-      <div className="list-tabs">
-        <SegmentedControl
-          label={t("files.type")}
-          value={chat ? "chat" : "space"}
-          options={[
-            { value: "space", label: t("files.space") },
-            { value: "chat", label: t("files.chat") },
-          ]}
-          onChange={(next) =>
-            setParams(next === "chat" ? { show: "chat" } : {})
-          }
-        />
-      </div>
+      <SegmentedControl
+        label={t("files.type")}
+        value={chat ? "chat" : "space"}
+        options={[
+          { value: "space", label: t("files.space") },
+          { value: "chat", label: t("files.chat") },
+        ]}
+        onChange={(next) => setParams(next === "chat" ? { show: "chat" } : {})}
+      />
       {chat ? (
         <ChatFilesTab
           scope={scope}

@@ -155,7 +155,7 @@ export function AgentContext(
         })}
       </div>
       <div
-        className="context-tabs"
+        className="segmented"
         role="tablist"
         aria-label={t("settings.agentContext")}
       >

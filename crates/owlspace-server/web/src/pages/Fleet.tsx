@@ -33,6 +33,7 @@ import {
   Icon,
   Pill,
   Skeleton,
+  SegmentedControl,
   Field,
   Select,
   Option,
@@ -487,7 +488,12 @@ export function AgentsPage(props: FleetProps) {
   const params = new URLSearchParams(where.search);
   const [adding, setAdding] = useState(false);
   const [agentId, setAgentId] = useState<string>();
-  const selected = params.get("machine");
+  const requested = params.get("machine");
+  const selected = people.fleet.some(
+    ({ machine }) => machine.machine_id === requested,
+  )
+    ? requested
+    : null;
   const eligible = authority.organizationMember && authority.workspaceWrite;
   const canManageMachines = authority.organizationMember;
   const sourcesReady =
@@ -574,11 +580,8 @@ export function AgentsPage(props: FleetProps) {
           )}
       </WorkspaceHeading>
       {people.fleet.length > 0 && (
-        <section
-          className="attached-machines"
-          aria-label={t("runtime.attachedMachines")}
-        >
-          <div className="row spread operation-wrap">
+        <section className="attached-machines">
+          <div className="row spread attached-machines-heading">
             <h2>{t("runtime.attachedMachines")}</h2>
             {canManageMachines && (
               <Link to={attach} state={entry}>
@@ -586,30 +589,24 @@ export function AgentsPage(props: FleetProps) {
               </Link>
             )}
           </div>
-          <div className="row operation-wrap">
-            <Button
-              variant={selected ? "quiet" : "secondary"}
-              size="sm"
-              aria-pressed={!selected}
-              onClick={() => select()}
-            >
-              {t("runtime.allSources")}
-            </Button>
-            {people.fleet.map(({ machine }) => (
-              <Button
-                key={machine.machine_id}
-                variant={
-                  selected === machine.machine_id ? "secondary" : "quiet"
-                }
-                size="sm"
-                aria-pressed={selected === machine.machine_id}
-                icon={<MachineMark />}
-                onClick={() => select(machine.machine_id)}
-              >
-                {machine.name}
-              </Button>
-            ))}
-          </div>
+          <SegmentedControl
+            label={t("runtime.attachedMachines")}
+            variant="chips"
+            value={selected ?? ""}
+            onChange={select}
+            options={[
+              { value: "", label: t("runtime.allSources") },
+              ...people.fleet.map(({ machine }) => ({
+                value: machine.machine_id,
+                label: machine.name,
+                icon: (
+                  <Icon
+                    name={machine.kind === "local_daemon" ? "monitor" : "cloud"}
+                  />
+                ),
+              })),
+            ]}
+          />
         </section>
       )}
       <ErrorState error={error} again={() => void refresh()} />

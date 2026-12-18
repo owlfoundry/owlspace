@@ -54,8 +54,7 @@ export function WorkspaceCards({
   const boardList = useQuery(boardsOptions(scope));
   const boards = readable(boardList) ?? [];
   const model = useCardView(scope, null, where.search, null);
-  const { cards, cardsQuery, params, selected, search, local, view, views } =
-    model;
+  const { cards, cardsQuery, selected, search, local, view, views } = model;
   const boardIds = [...new Set(cards?.map(({ board_id }) => board_id))];
   const columns = useQueries({
     queries: boardIds.map((id) => columnsOptions(scope, id)),
@@ -88,11 +87,6 @@ export function WorkspaceCards({
       restoredFocus.current = focus;
     }
   }, [cards, focus]);
-  function changeFilter(key: string, value: string) {
-    if (value) params.set(key, value);
-    else params.delete(key);
-    navigate(`${base}?${params}`, { replace: true });
-  }
   const changeView = (id: string) =>
     navigate(`${base}?scope=workspace&view=${id}`, { replace: true });
   return (
@@ -100,24 +94,28 @@ export function WorkspaceCards({
       <WorkBar title={<strong>{t("nav.allCards")}</strong>} />
       <CardViewToolbar
         model={model}
-        changeFilter={changeFilter}
+        changeParams={(params) =>
+          navigate(`${base}?${params}`, { replace: true })
+        }
         changeView={changeView}
         manage={() => setManage(true)}
-      >
-        {boards.length > 0 && (
-          <Combobox
-            className="workspace-board-jump"
-            aria-label={t("workspaceCardsList.goToBoard")}
-            value=""
-            placeholder={t("workspaceCardsList.goToBoard2")}
-            options={boards.map((board) => ({
-              value: board.id,
-              label: board.name,
-            }))}
-            onValueChange={(next) => navigate(`${base}/${next}`)}
-          />
-        )}
-      </CardViewToolbar>
+        secondary={
+          boards.length > 0 && (
+            <Combobox
+              className="workspace-board-jump"
+              align="end"
+              aria-label={t("workspaceCardsList.goToBoard")}
+              value=""
+              placeholder={t("workspaceCardsList.goToBoard2")}
+              options={boards.map((board) => ({
+                value: board.id,
+                label: board.name,
+              }))}
+              onValueChange={(next) => navigate(`${base}/${next}`)}
+            />
+          )
+        }
+      />
       <ErrorState
         error={
           cardsQuery.error ??

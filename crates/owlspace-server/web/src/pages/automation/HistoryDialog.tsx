@@ -15,6 +15,7 @@ import {
   Dialog,
   ErrorState,
   Pill,
+  SegmentedControl,
   Skeleton,
 } from "../../components/ui";
 import {
@@ -98,25 +99,15 @@ export function History({
       title={t("automation.historyFor", { name: entry.name })}
       close={close}
     >
-      <nav
-        className="automation-history-tabs row"
-        aria-label={t("historyDialog.historyType")}
-      >
-        <Button
-          variant="quiet"
-          aria-pressed={!changes}
-          onClick={() => setChanges(false)}
-        >
-          {t("historyDialog.runHistory")}
-        </Button>
-        <Button
-          variant="quiet"
-          aria-pressed={changes}
-          onClick={() => setChanges(true)}
-        >
-          {t("historyDialog.changeHistory")}
-        </Button>
-      </nav>
+      <SegmentedControl
+        label={t("historyDialog.historyType")}
+        value={changes ? "changes" : "runs"}
+        onChange={(view) => setChanges(view === "changes")}
+        options={[
+          { value: "runs", label: t("historyDialog.runHistory") },
+          { value: "changes", label: t("historyDialog.changeHistory") },
+        ]}
+      />
       <ErrorState error={view.error} />
       {view.isPending ? (
         <Skeleton label={t("historyDialog.loadingHistory")} />

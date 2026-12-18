@@ -37,30 +37,6 @@
   font-weight: 500;
   overflow-wrap: anywhere;
 }
-.context-tabs {
-  display: flex;
-  gap: clamp(1.15rem, 3vw, 2rem);
-  border-bottom: 1px solid var(--owl-border);
-}
-.context-tabs button {
-  background: none;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  margin-bottom: -1px;
-  padding: 0.55rem 0.14rem 0.7rem;
-  color: var(--owl-muted);
-  font: inherit;
-  font-size: 0.89rem;
-  font-weight: 550;
-  cursor: pointer;
-}
-.context-tabs button[aria-selected="true"] {
-  border-bottom-color: var(--owl-accent);
-  color: var(--owl-ink);
-}
-.context-tabs button:disabled {
-  cursor: default;
-}
 .agent-context [role="tabpanel"] {
   min-width: 0;
 }

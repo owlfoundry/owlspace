@@ -213,7 +213,7 @@ function GroupControls({
         ))}
         {editable && candidates.length > 0 && (
           <form
-            className="row operation-wrap group-control-form"
+            className="group-control-form"
             onSubmit={(event) => {
               event.preventDefault();
               const principal = field(
@@ -303,7 +303,7 @@ function GroupControls({
         )}
         {editable && ungranted.length > 0 && (
           <form
-            className="row operation-wrap group-control-form"
+            className="group-control-form"
             onSubmit={(event) => {
               event.preventDefault();
               const machine = field(
