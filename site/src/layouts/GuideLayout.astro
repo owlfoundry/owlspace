@@ -1,0 +1,165 @@
+---
+import { HeaderControls } from "../components/HeaderControls";
+import SiteFooter from "../components/SiteFooter.astro";
+import { getCopy, localeMeta } from "../i18n";
+import {
+  guideAlternates,
+  guidePath,
+  type GuideLocale,
+  type GuideSlug,
+} from "../guides/routes";
+import "../styles/guide.css";
+import BaseLayout from "./BaseLayout.astro";
+
+interface Props {
+  locale: GuideLocale;
+  slug: GuideSlug;
+  title: string;
+  description: string;
+  publishedDate: string;
+  updatedDate?: string;
+  headings: { depth: number; slug: string; text: string }[];
+}
+
+const {
+  locale,
+  slug,
+  title,
+  description,
+  publishedDate,
+  updatedDate = publishedDate,
+  headings,
+} = Astro.props;
+const labels = {
+  en: {
+    breadcrumb: "Breadcrumb",
+    guides: "Agent guides",
+    onThisPage: "On this page",
+  },
+  ja: {
+    breadcrumb: "パンくずリスト",
+    guides: "エージェント導入ガイド",
+    onThisPage: "目次",
+  },
+  "pt-br": {
+    breadcrumb: "Caminho da página",
+    guides: "Guias de agentes",
+    onThisPage: "Nesta página",
+  },
+}[locale];
+const copy = getCopy(locale);
+const { prefix: home, htmlLang } = localeMeta(locale);
+const canonicalPath = guidePath(locale, slug);
+const isComparison = slug.startsWith("compare");
+const currentCrumb = {
+  compare: copy.footer.compare,
+  "compare/vibe-kanban": "Vibe Kanban",
+  "compare/conductor": "Conductor / Paradev",
+  "compare/paperclip-and-multica": "Paperclip / Multica",
+  "agents/claude-code": "Claude Code",
+  "agents/codex": "Codex CLI",
+}[slug];
+const breadcrumbs = [
+  { path: home, label: "OwlSpace" },
+  ...(isComparison && slug !== "compare"
+    ? [{ path: guidePath(locale, "compare"), label: copy.footer.compare }]
+    : []),
+  { path: canonicalPath, label: currentCrumb },
+];
+const parentCrumbs = breadcrumbs.slice(0, -1);
+const headerProps = {
+  locale,
+  theme: copy.nav.theme,
+  language: copy.nav.language,
+  languagePaths: Object.fromEntries(
+    guideAlternates(slug).map(({ locale, path }) => [locale, path]),
+  ),
+};
+const dateLabel = new Intl.DateTimeFormat(htmlLang, {
+  month: "long",
+  year: "numeric",
+  timeZone: "UTC",
+}).format(new Date(updatedDate));
+const guide = {
+  locale,
+  slug,
+  ogAlt: copy.meta.ogAlt,
+  publishedDate,
+  updatedDate,
+  breadcrumbs,
+};
+const sections = headings.filter(({ depth }) => depth === 2);
+---
+
+<BaseLayout {title} {description} {canonicalPath} {guide}>
+  <a class="skip-link" href="#main">
+    {copy.nav.skip}
+  </a>
+  <header class="site-header guide-header" data-owl-site-header>
+    <div class="wide-shell header-inner">
+      <a class="site-brand" href={home}>
+        <img src="/favicon.svg" width="26" height="26" alt="" />
+        <bdi>OwlSpace</bdi>
+      </a>
+      <div class="header-actions">
+        <div data-owl-header data-props={JSON.stringify(headerProps)}>
+          <HeaderControls {...headerProps} />
+        </div>
+      </div>
+    </div>
+  </header>
+  <main id="main" class="reading-shell guide-page" tabindex="-1">
+    <article aria-labelledby="guide-title">
+      <header class="guide-heading">
+        <nav class="guide-breadcrumb" aria-label={labels.breadcrumb}>
+          <ol>
+            {parentCrumbs.map(({ path, label }) => (
+              <li>
+                <a href={path}>{label}</a>
+                <span aria-hidden="true">/</span>
+              </li>
+            ))}
+            <li aria-current="page">{currentCrumb}</li>
+          </ol>
+        </nav>
+        <div class="guide-meta">
+          <p class="eyebrow">
+            {isComparison ? copy.footer.compare : labels.guides}
+          </p>
+          <time datetime={updatedDate}>{dateLabel}</time>
+        </div>
+        <h1 id="guide-title" class="display-title">
+          {title}
+        </h1>
+        <p class="guide-deck">{description}</p>
+      </header>
+      <div class="guide-body">
+        <nav class="guide-toc" aria-labelledby="guide-toc-title">
+          <p id="guide-toc-title" class="eyebrow">
+            {labels.onThisPage}
+          </p>
+          <ul>
+            {sections.map(({ slug, text }) => (
+              <li>
+                <a href={`#${slug}`}>{text}</a>
+              </li>
+            ))}
+          </ul>
+        </nav>
+        <div class="guide-prose">
+          <slot />
+        </div>
+      </div>
+    </article>
+  </main>
+  <SiteFooter {locale} {copy} currentPath={canonicalPath} />
+</BaseLayout>
+
+<script>
+  import { hydrateHeader } from "../components/hydrate";
+  import { startMotion } from "../components/motion";
+
+  startMotion();
+  const header = document.querySelector<HTMLElement>("[data-owl-header]");
+  if (header) void hydrateHeader(header);
+</script>

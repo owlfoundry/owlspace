@@ -7,12 +7,14 @@ export interface HeaderControlsProps {
   locale: Locale;
   theme: string;
   language?: string;
+  languagePaths?: Partial<Record<Locale, string>>;
 }
 
 export function HeaderControls({
   locale,
   theme,
   language,
+  languagePaths,
 }: HeaderControlsProps) {
   const [dark, setDark] = useState(false);
   const [open, setOpen] = useState(false);
@@ -82,10 +84,12 @@ export function HeaderControls({
           <ul id={listId} className="language-list" hidden={!open}>
             {LOCALES.map((code) => {
               const item = localeMeta(code);
+              const href = languagePaths ? languagePaths[code] : item.prefix;
+              if (!href) return null;
               return (
                 <li key={code}>
                   <a
-                    href={item.prefix}
+                    href={href}
                     hrefLang={item.hreflang}
                     lang={item.htmlLang}
                     dir={item.dir}

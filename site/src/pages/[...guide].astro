@@ -1,0 +1,28 @@
+---
+import { getEntry, render } from "astro:content";
+import { GUIDE_LOCALES, GUIDE_SLUGS, guidePath } from "../guides/routes";
+import GuideLayout from "../layouts/GuideLayout.astro";
+
+export async function getStaticPaths() {
+  return Promise.all(
+    GUIDE_LOCALES.flatMap((locale) =>
+      GUIDE_SLUGS.map(async (slug) => {
+        const id = `${locale}/${slug}`;
+        const entry = await getEntry("guides", id);
+        if (!entry) throw new Error(`Missing guide ${id}`);
+        return {
+          params: { guide: guidePath(locale, slug).slice(1, -1) },
+          props: { entry, locale, slug },
+        };
+      }),
+    ),
+  );
+}
+
+const { entry, locale, slug } = Astro.props;
+const { Content, headings } = await render(entry);
+---
+
+<GuideLayout {...entry.data} {locale} {slug} {headings}>
+  <Content />
+</GuideLayout>

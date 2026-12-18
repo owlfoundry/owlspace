@@ -334,6 +334,7 @@ export const de: SiteCopy = {
     ],
   },
   footer: {
+    compare: "Tools vergleichen",
     privacy: "Datenschutzerklärung",
     terms: "Nutzungsbedingungen",
     about: "Über OwlSpace",

@@ -2,10 +2,11 @@ import type { SiteCopy } from "./schema";
 
 export const en: SiteCopy = {
   meta: {
-    title: "OwlSpace — One board for people and agents",
+    title: "OwlSpace — Agentic Workspace & Kanban for AI Coding Agents",
     description:
-      "A shared workspace for your team, @Space, and the AI agents you already use. Connect work, context, decisions, and handoffs. OwlSpace Cloud is coming soon.",
-    ogAlt: "OwlSpace — One board for people and agents",
+      "Open-source workspace and Kanban board to coordinate Claude Code, Codex, Gemini CLI, and OpenCode across machines—with Decision Gates, shared context, and Remote MCP.",
+    ogAlt:
+      "OwlSpace Kanban board with Claude Code waiting on a human decision and Codex running on another machine",
   },
   nav: {
     workflow: "How it works",
@@ -321,6 +322,7 @@ export const en: SiteCopy = {
     ],
   },
   footer: {
+    compare: "Compare",
     privacy: "Privacy Policy",
     terms: "Terms of Service",
     about: "About",

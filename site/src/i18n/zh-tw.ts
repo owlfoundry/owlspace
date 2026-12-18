@@ -303,6 +303,7 @@ export const zhTw: SiteCopy = {
     ],
   },
   footer: {
+    compare: "工具比較",
     privacy: "隱私權政策",
     terms: "服務條款",
     about: "關於",

@@ -2,10 +2,11 @@ import type { SiteCopy } from "./schema";
 
 export const zh: SiteCopy = {
   meta: {
-    title: "OwlSpace — 人和 Agent 的协作看板",
+    title: "OwlSpace — 面向 AI 编码 Agent 的开源协作工作区与看板",
     description:
-      "让团队、@Space 和你已经在用的 AI Agent 共用一个工作区。规范、决策和交接都跟着任务走。OwlSpace Cloud 即将开放。",
-    ogAlt: "OwlSpace — 人和 Agent 的协作看板",
+      "跨机器协调 Claude Code、Codex、Gemini CLI 与 OpenCode 的开源协作工作区，内置 Kanban DAG 依赖、人类决策门控、共享上下文与 Remote MCP。",
+    ogAlt:
+      "OwlSpace 看板上，Claude Code 等待人工决策，Codex 在另一台机器上工作",
   },
   nav: {
     workflow: "工作机制",
@@ -302,6 +303,7 @@ export const zh: SiteCopy = {
     ],
   },
   footer: {
+    compare: "工具对比",
     privacy: "隐私政策",
     terms: "服务条款",
     about: "关于",
