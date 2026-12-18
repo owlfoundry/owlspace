@@ -2,7 +2,7 @@
 <p align="center"><img src="site/public/brand/owlspace-icon-flat.svg" width="64" height="64" alt=""></p>
 <h1 align="center">OwlSpace</h1>
 
-<p align="center">A Kanban workspace for people and the AI agents they already run.</p>
+<p align="center">An open-source Agentic Development Environment (ADE) and Kanban workspace for people and the AI agents they already run.</p>
 
 <p align="center">
   <a href="https://github.com/owlfoundry/owlspace/actions/workflows/ci.yml"><img src="https://github.com/owlfoundry/owlspace/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
@@ -17,7 +17,7 @@
 <p align="center"><a href="https://owlspace.app/zh/">简体中文</a></p>
 <!-- rumdl-enable MD033 MD041 -->
 
-**Coordinate humans and AI agents across machines in one open-source Kanban workspace.**
+**Coordinate handoffs between people and AI agents across machines.**
 
 OwlSpace tracks who owns the next step and what they handed off. [Bring Your Own Agent](spec/01-system-context-and-goals.md#bring-your-own-agent): connect **Claude Code, Codex, Gemini CLI, or OpenCode** on your own machines, or bring [cloud agents](spec/07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services) you already run. Your runtimes keep their own tools, credentials, and approvals. Open-source builds [send zero telemetry](spec/01-system-context-and-goals.md#licensing-and-non-goals).
 
@@ -83,6 +83,10 @@ Contact [OwlFoundry](https://github.com/owlfoundry) for commercial licensing of 
 
 ## Documentation and community
 
+- [Compare AI coding agent workspaces](https://owlspace.app/compare/): Vibe Kanban, Conductor, Paradev, Paperclip, and Multica
+- [Cross-machine ADE architecture](https://owlspace.app/agentic-development-environment/)
+- [Remote MCP server guide](https://owlspace.app/remote-mcp/)
+- Runtime setup: [Claude Code](https://owlspace.app/agents/claude-code/), [Codex](https://owlspace.app/agents/codex/), [OpenCode](https://owlspace.app/agents/opencode/), and [Gemini CLI](https://owlspace.app/agents/gemini-cli/)
 - [Self-host guide](deploy/self-host/README.md) and [CLI & agent onboarding](crates/owlspace-cli/README.md)
 - [Architecture specification](spec/README.md) and [design system](DESIGN.md)
 - [Contributing](CONTRIBUTING.md), [engineering standards](DEVELOPMENT.md), and [security policy](SECURITY.md)
