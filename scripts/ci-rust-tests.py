@@ -20,6 +20,7 @@ PLANS = ARTIFACTS / "shards.json"
 SERVER = "crates/owlspace-server"
 MCP = "oauth::mcp::typescript_sdks_interoperate_with_core_and_gateway"
 VERSITY = {
+    "files::in_flight_s3_copy_rechecks_source_access_and_refunds_candidate",
     "files::s3_space_files_and_verification_scenarios",
     "channels::attachments_http::versity_s3_message_attachment_wiring",
     "kanban::attachments_http::http_s3_comment_upload_download_preview_and_promotion",
