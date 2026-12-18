@@ -63,7 +63,7 @@ export const settingsRegistry = {
     ["agent-context", "settings.agentContext", "sliders", orgAdmin],
     ["connectors", "settings.connectors", "link", always],
     ["webhooks", "settings.webhooks", "globe", orgAdmin],
-    ["limits", "settings.limits", "gauge", orgAdmin],
+    ["limits", "settings.orgLimits", "gauge", orgAdmin],
   ],
 } as const satisfies Record<SettingScope, readonly Item[]>;
 

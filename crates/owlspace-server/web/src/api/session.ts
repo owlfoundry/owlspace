@@ -50,7 +50,7 @@ const subscribe = (notify: () => void) => {
   return () => subscribers.delete(notify);
 };
 export const useIdentityEpoch = () =>
-  useSyncExternalStore(subscribe, identityEpoch);
+  useSyncExternalStore(subscribe, identityEpoch, identityEpoch);
 export const useScopeGeneration = (scope: AuthorityScope) => {
   const snapshot = () => epochs.scopeGeneration(scope);
   return useSyncExternalStore(subscribe, snapshot, snapshot);

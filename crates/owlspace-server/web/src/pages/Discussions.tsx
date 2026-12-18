@@ -243,6 +243,7 @@ function CreateChannel({
 
 function Selected({
   scope,
+  org,
   id,
   direct,
   account,
@@ -254,6 +255,7 @@ function Selected({
   discussionLink,
 }: {
   scope: Scope;
+  org: WorkspaceProps["org"];
   id: string;
   direct: boolean;
   account: string;
@@ -309,6 +311,7 @@ function Selected({
   return (
     <Timeline
       path={path}
+      org={org}
       channel={channel}
       title={channelTitle(channel, account, people, t)}
       people={people}
@@ -456,6 +459,7 @@ export function Discussions({
           <Selected
             key={selected}
             scope={scope}
+            org={org}
             id={selected}
             discussionLink={(dm) =>
               `${workspacePath(tenancy, org, workspace, dm ? "dms" : "channels")}/${selected}`

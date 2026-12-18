@@ -531,6 +531,7 @@ export const en = {
   "settings.automation": "Automation",
   "settings.webhooks": "Outbound webhooks",
   "settings.limits": "Run limits",
+  "settings.orgLimits": "Usage & limits",
   "settings.organization": "Organization settings",
   "settings.back": "Back to workspace",
   "settings.change": "Change settings page",
@@ -2055,4 +2056,93 @@ export const en = {
   "labels.color.orange": "Orange",
   "labels.color.amber": "Amber",
   "labels.color.emerald": "Emerald",
+  "files.driveScope": "Drive scope",
+  "files.scopeWorkspace": "Workspace",
+  "files.scopeOrganization": "Organization",
+  "files.scopePersonal": "Personal",
+  "files.noOrganization": "No Organization files",
+  "files.noPersonal": "No Personal files",
+  "files.promoteSpaceFile": "Promote / Copy",
+  "files.promoteOrganizationVisibility":
+    "All active members of {org}, including viewers, will be able to read this file.",
+  "files.promotePersonalVisibility":
+    "Only you and your authorized agents can read files in your personal drive.",
+  "files.personalPromotion":
+    "This copies a file from your private personal drive into a shared drive.",
+  "files.personalUsageUnlimited": "Personal drive · {used} used · Unlimited",
+  "files.personalUsageDisabled":
+    "Personal drive · {used} used · Uploads disabled by organization policy",
+  "files.personalUsageLimited": "Personal drive · {used} / {limit}",
+  "spaceFilesTab.organizationReadOnly":
+    "Organization drive is read-only for your role. Organization admins can upload or delete files.",
+  "spaceFilesTab.organizationEmptyAdmin":
+    "Publish a file to share it across this organization.",
+  "spaceFilesTab.organizationEmptyReader":
+    "Files shared across this organization appear here.",
+  "spaceFilesTab.personalEmpty": "Upload files to your private personal drive.",
+  "spaceFilesTab.personalEmptyDisabled":
+    "Personal drive uploads are currently disabled by organization policy.",
+  "uploadDialog.targetDrive": "Target drive:",
+  "uploadDialog.organizationRelativePath": "Organization-relative path",
+  "uploadDialog.personalRelativePath": "Personal-relative path",
+  "promoteDialog.sourcePath": "Source path:",
+  "promoteDialog.destinationDrive": "Destination drive",
+  "promoteDialog.destinationDriveLabel": "Destination drive:",
+  "promoteDialog.destinationWorkspaceLabel": "Destination Workspace",
+  "promoteDialog.confirmCopy": "Confirm copy",
+  "members.removeOrganizationMemberPersonalDetail":
+    "{name} will lose access to this organization and its workspaces. Their personal drive files will be retired and reclaimed.",
+  "members.demoteViewerPersonalWarning":
+    "Changing this member to Viewer will retire and reclaim their personal drive files.",
+  "validation.defaultQuotaValue":
+    "Enter a whole number (0 disables uploads), or leave blank for unlimited.",
+  "validation.memberQuotaValue":
+    "Enter a whole number (0 disables uploads), or click Use org default to inherit the organization default.",
+  "storage.sectionTitle": "Storage & quotas",
+  "storage.loading": "Loading storage usage",
+  "storage.poolTitle": "Organization storage pool",
+  "storage.poolDetail":
+    "Combined Space Files usage across organization, workspace, and personal drives.",
+  "storage.organizationPool": "Total Space Files pool",
+  "storage.poolLimitHint": "Organization pool limit: {limit}",
+  "storage.workspaceDrivesTotal": "Workspace drives",
+  "storage.personalDrivesTotal": "Personal drives",
+  "storage.externalBytes": "External storage",
+  "storage.reservedCount": "{reserved} reserved",
+  "storage.unlimited": "Unlimited",
+  "storage.uploadsDisabledShort": "Uploads disabled (0 B)",
+  "storage.overQuota": "Over quota",
+  "storage.customQuota": "Custom",
+  "storage.unit": "Quota unit",
+  "storage.defaultPersonalTitle": "Default personal drive quota",
+  "storage.defaultPersonalDetail":
+    "Applies to active members without an individual override. Leave blank for unlimited, or set 0 to disable new personal uploads.",
+  "storage.defaultPersonalLabel": "Default limit per member",
+  "storage.currentEffective": "Current policy: {value}",
+  "storage.clearLimit": "Set unlimited",
+  "storage.defaultQuotaSaved": "Default personal drive quota saved.",
+  "storage.workspacesTitle": "Workspace drives",
+  "storage.workspacesDetail": "Space Files bytes used by each workspace.",
+  "storage.noWorkspaces": "No active workspaces",
+  "storage.loadMoreWorkspaces": "Load more workspaces",
+  "storage.membersTitle": "Member personal drives",
+  "storage.membersDetail":
+    "Byte totals only. Administrators cannot browse or open personal drive files.",
+  "storage.noMembers": "No active members",
+  "storage.loadMoreMembers": "Load more members",
+  "storage.setQuota": "Set quota",
+  "storage.memberQuotaDialogTitle": "Personal drive quota",
+  "storage.memberOrgDefaultHint": "Organization default: {value}",
+  "storage.memberQuotaLabel": "Personal drive limit override",
+  "storage.memberQuotaHint":
+    "Enter a whole number to set an override (0 disables uploads). Click Use org default to clear any override and inherit.",
+  "storage.useOrgDefault": "Use org default",
+  "storage.memberQuotaSaved": "Member personal drive quota saved.",
+  "storage.personalTitle": "Personal storage",
+  "storage.personalDrive": "Personal drive",
+  "storage.personalUnlimitedHint":
+    "No personal cap within the organization pool.",
+  "storage.personalDisabledHint":
+    "New personal uploads are disabled by organization policy.",
+  "storage.personalLimitHint": "Effective personal limit: {limit}",
 } as const;

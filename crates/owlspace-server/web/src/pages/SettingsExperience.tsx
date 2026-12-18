@@ -129,6 +129,8 @@ export function SettingsExperience({
                     />
                     <Account
                       session={session}
+                      org={target.org}
+                      spaceFilesEnabled={capabilities.space_files_enabled}
                       local={capabilities.auth_local_password}
                       signOut={signOut}
                       onDirtyChange={setDirty}

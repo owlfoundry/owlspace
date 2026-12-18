@@ -7,7 +7,7 @@ type WorkspaceTransport = {
   refresh: (_topic: string) => Promise<unknown>;
   observe: (_isCurrent: () => boolean) => {
     files: () => Promise<unknown>;
-    domains: (_topic: "workspace") => Promise<unknown>;
+    domains: (_topic: "workspace" | "organization") => Promise<unknown>;
     channels: () => Promise<unknown>;
   };
 };
@@ -26,6 +26,7 @@ export function startWorkspaceSocket(
   let urgentOnOpen = false;
   const visibility = observe(() => !stopped && lifecycle.phase !== "quiesced");
   let catchUpFiles = false;
+  let refreshOrg = false;
   const recover = coalesceRecovery(async () => {
     if (stopped || lifecycle.phase === "quiesced") return;
     const epoch = transportEpoch;
@@ -42,7 +43,9 @@ export function startWorkspaceSocket(
           catchUpFiles = false;
           void visibility.files();
         }
-        void visibility.domains("workspace");
+        const topic = refreshOrg ? "organization" : "workspace";
+        refreshOrg = false;
+        void visibility.domains(topic);
       }
     } catch {
       /* Preserve the last authorized snapshot while offline. */
@@ -50,6 +53,7 @@ export function startWorkspaceSocket(
   });
   function recoverTransport(urgent = false) {
     catchUpFiles = true;
+    refreshOrg = true;
     void recover(urgent);
   }
   function connect() {
@@ -79,6 +83,7 @@ export function startWorkspaceSocket(
           typeof hint.scope === "string"
         ) {
           if (hint.scope === "organization" || hint.scope === "workspace") {
+            if (hint.scope === "organization") refreshOrg = true;
             void visibility.files();
             void recover(true);
           } else if (hint.scope === "channels") void visibility.channels();

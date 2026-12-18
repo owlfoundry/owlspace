@@ -27,6 +27,7 @@ import {
   useCapabilities,
   type Schema,
 } from "../../api/session";
+import type { PromoteOrg } from "../../api/space-files-model";
 import { accessLost, readable } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
@@ -377,6 +378,7 @@ function AgentActivity({
 
 export function Timeline({
   path,
+  org,
   channel,
   title,
   people,
@@ -390,6 +392,7 @@ export function Timeline({
   onError,
 }: {
   path: DiscussionPath;
+  org: PromoteOrg;
   channel: Snapshot;
   title: string;
   people: People;
@@ -730,6 +733,7 @@ export function Timeline({
                     <MessageRow
                       key={entry.id}
                       path={path}
+                      org={org}
                       entry={entry}
                       continued={continued}
                       cardLink={cardLink}

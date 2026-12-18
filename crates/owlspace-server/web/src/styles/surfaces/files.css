@@ -1,6 +1,29 @@
 .files-page > :not(:first-child, dialog) {
   margin-block-start: 12px;
 }
+.files-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+}
+.files-usage-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  font-variant-numeric: tabular-nums;
+}
+.file-drawer-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-block-end: 12px;
+}
+.file-drawer-meta code {
+  overflow-wrap: anywhere;
+}
 .files-page .collab-list {
   gap: 0;
 }

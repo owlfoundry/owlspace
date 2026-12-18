@@ -51,6 +51,10 @@ import {
   Option,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
+import {
+  writablePromoteTargets,
+  type PromoteOrg,
+} from "../../api/space-files-model";
 import { AttachmentRow } from "../files/ChatFilesTab";
 
 type Message = Schema<"Message">;
@@ -421,6 +425,7 @@ function OwnMessageDialog({
 
 export function MessageRow({
   path,
+  org,
   entry: summary,
   continued,
   cardLink,
@@ -435,6 +440,7 @@ export function MessageRow({
   onError,
 }: {
   path: DiscussionPath;
+  org: PromoteOrg;
   entry: Schema<"MessageSummary">;
   continued: boolean;
   cardLink: (_id: string) => string;
@@ -627,10 +633,14 @@ export function MessageRow({
                   <AttachmentRow
                     key={file.id}
                     scope={path}
+                    org={org}
                     file={file}
                     account={account}
                     workspace={workspace}
-                    canPromote={canWrite}
+                    canPromote={
+                      writablePromoteTargets(org, path.workspace).scopes
+                        .length > 0
+                    }
                     refresh={() => refreshDiscussions(path)}
                     privateSource={privateSource}
                   />

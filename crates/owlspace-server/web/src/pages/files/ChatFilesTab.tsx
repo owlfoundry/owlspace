@@ -28,22 +28,26 @@ import {
 } from "../../components/ui";
 import { useAttachmentRemoval } from "../../components/AttachmentRemoval";
 import { useAction } from "../../components/ui/action";
+import {
+  writablePromoteTargets,
+  type PromoteOrg,
+} from "../../api/space-files-model";
 import { type Attachment, refreshFiles } from "./model";
 import { Promotion } from "./PromoteDialog";
 
 export function ChatFilesTab({
   scope,
+  org,
   root,
   workspace,
   account,
-  writable,
   transfers,
 }: {
   scope: Scope;
+  org: PromoteOrg;
   root: string;
   workspace: string;
   account: string;
-  writable: boolean;
   transfers: boolean;
 }) {
   const { locale, t } = useLocale();
@@ -81,11 +85,18 @@ export function ChatFilesTab({
   const files = query.data?.pages.flatMap((page) => page.items);
   const visible = authorized !== undefined;
   const usage = readable(storage)?.chat_files;
+  const canPromote =
+    writablePromoteTargets(org, scope.workspace).scopes.length > 0;
   function source(file: Attachment) {
     if (file.owner_kind === "card_comment")
       return `${root}/cards/${file.card_id}#comment-${file.comment_id}`;
     const channel = channels?.find(({ id }) => id === file.channel_id);
     return `${root}/${channel && isDm(channel.kind) ? "dms" : "channels"}/${file.channel_id}?message=${file.message_id}`;
+  }
+  function isPrivateSource(file: Attachment) {
+    if (file.owner_kind === "card_comment") return false;
+    const channel = channels?.find(({ id }) => id === file.channel_id);
+    return channel ? channel.kind !== "public" : true;
   }
   return (
     <>
@@ -114,10 +125,12 @@ export function ChatFilesTab({
                 key={file.id}
                 visible={visible}
                 scope={scope}
+                org={org}
                 file={file}
                 workspace={workspace}
                 account={account}
-                canPromote={writable}
+                canPromote={canPromote}
+                privateSource={isPrivateSource(file)}
                 transfers={transfers}
                 sourceLink={source(file)}
                 refresh={() => refreshFiles(scope)}
@@ -167,6 +180,7 @@ const videoTypes = ["video/mp4", "video/webm", "video/ogg"];
 
 export function AttachmentRow({
   scope,
+  org,
   file,
   workspace,
   account,
@@ -178,6 +192,7 @@ export function AttachmentRow({
   transfers = true,
 }: {
   scope: Scope;
+  org?: PromoteOrg | undefined;
   file: Attachment;
   workspace: string;
   account: string;
@@ -190,7 +205,7 @@ export function AttachmentRow({
 }) {
   const { t, locale } = useLocale();
   const [preview, setPreview] = useState<string>();
-  const [promote, setPromote] = useState(false);
+  const [promoteFile, setPromoteFile] = useState<Attachment>();
   const removal = useAttachmentRemoval(scope, file, refresh, () =>
     setPreview(undefined),
   );
@@ -264,7 +279,7 @@ export function AttachmentRow({
                 </Button>
               )}
               {canTransfer && canPromote && (
-                <Button variant="quiet" onClick={() => setPromote(true)}>
+                <Button variant="quiet" onClick={() => setPromoteFile(file)}>
                   {t("files.promote")}
                 </Button>
               )}
@@ -294,14 +309,34 @@ export function AttachmentRow({
   return (
     <li className="collab-item attachment-item" hidden={!visible}>
       {content}
-      {promote && canTransfer && (
+      {promoteFile && canTransfer && (
         <Promotion
-          scope={scope}
-          file={file}
+          key={promoteFile.id}
+          org={
+            org ?? {
+              organization_id: scope.org,
+              name: "",
+              role: "viewer",
+              suspended: false,
+              workspaces: [
+                {
+                  workspace_id: scope.workspace,
+                  name: workspace,
+                  effective_role: canPromote ? "member" : "viewer",
+                  lifecycle: "active",
+                },
+              ],
+            }
+          }
+          currentWorkspaceId={scope.workspace}
           account={account}
-          workspace={workspace}
-          privateSource={privateSource ?? true}
-          close={() => setPromote(false)}
+          source={{
+            kind: "attachment",
+            scope,
+            file: promoteFile,
+            privateSource: privateSource ?? true,
+          }}
+          close={() => setPromoteFile(undefined)}
           visible={visible}
         />
       )}
