@@ -219,7 +219,7 @@ export function WorkspaceSettings({
     org.role !== "viewer" &&
     workspace.effective_role !== "viewer";
   return (
-    <div className="settings-page">
+    <div className="settings-stack">
       <WorkspaceHeading
         title={
           page === "general"
@@ -512,7 +512,7 @@ export function Account({
     !!draft.trim() &&
     draft.trim() !== session.display_name;
   return (
-    <div className="settings-page account-page">
+    <div className="settings-stack account-page">
       <WorkspaceHeading title={t("settings.account")} />
       <section
         className="settings-card account-identity"

@@ -1,3 +1,4 @@
+import { SettingsPage } from "../components/layout/PageLayout";
 import { WorkBarSlots } from "./WorkBar";
 import { workspaceCapabilities } from "../api/capabilities";
 import { useLocale } from "../i18n/provider";
@@ -384,7 +385,7 @@ export function AppShell({
       </div>
       <div className="shell-page">
         <WorkBarSlots.Provider value={{ title: barTitle, actions: barActions }}>
-          {children}
+          {settings ? <SettingsPage>{children}</SettingsPage> : children}
         </WorkBarSlots.Provider>
       </div>
     </main>

@@ -1266,6 +1266,7 @@ export const en = {
   "bindingEditor.allowedHosts": "allowed hosts",
   "message.linkACard": "Link a Card",
   "message.selectACard": "Select a Card",
+  "message.actions": "Message actions",
   "message.linkCard": "Link Card",
   "message.createCardFromMessage": "Create Card from message",
   "message.board": "Board",

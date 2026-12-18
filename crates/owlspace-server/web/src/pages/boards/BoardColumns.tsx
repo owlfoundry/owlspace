@@ -1,3 +1,4 @@
+import { CanvasPage, ListPage } from "../../components/layout/PageLayout";
 import { cardTitleLimit, scalarCount } from "../../api/text-limits";
 import { ValidationError } from "../../i18n/validation-error";
 import { WorkBar } from "../../shell/WorkBar";
@@ -482,16 +483,16 @@ export function BoardSurface({
     accessLost(cardsQuery.error)
   )
     return (
-      <div className="product-page">
+      <ListPage className="product-page">
         <Link to={`${root}/boards`}>{t("boards.back")}</Link>
         <ErrorState
           error={boardQuery.error ?? columnsQuery.error ?? cardsQuery.error}
         />
-      </div>
+      </ListPage>
     );
   if (!board)
     return (
-      <div className="product-page">
+      <ListPage className="product-page">
         {boardQuery.isPending ? (
           <SurfaceSkeleton kind="board" />
         ) : (
@@ -500,10 +501,10 @@ export function BoardSurface({
             again={() => void boardQuery.refetch()}
           />
         )}
-      </div>
+      </ListPage>
     );
   return (
-    <div className="product-page board-page">
+    <CanvasPage className="product-page board-page">
       <WorkBar title={<strong>{board.name}</strong>}>
         {writable && !!columns.length && (
           <Button
@@ -558,6 +559,7 @@ export function BoardSurface({
             !all.isPending &&
             (boardCards.length > 0 || local || search.trim() || !!view ? (
               <EmptyState
+                variant="filtered"
                 title={t("board.noMatching")}
                 detail={t("boardColumns.clearTheFiltersToSeeAllActive")}
               >
@@ -567,6 +569,7 @@ export function BoardSurface({
               </EmptyState>
             ) : (
               <EmptyState
+                variant="section"
                 title={t("board.empty")}
                 detail={t("boardColumns.cardsWillAppearInTheirWorkflowColumns")}
               />
@@ -807,6 +810,6 @@ export function BoardSurface({
           />
         )}
       </Dialog>
-    </div>
+    </CanvasPage>
   );
 }

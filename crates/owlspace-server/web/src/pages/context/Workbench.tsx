@@ -1,12 +1,6 @@
 import { useCallback, useRef, useState, type ReactNode } from "react";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
-import {
-  Button,
-  ErrorState,
-  Icon,
-  Skeleton,
-  Textarea,
-} from "../../components/ui";
+import { Button, ErrorState, Skeleton, Textarea } from "../../components/ui";
 import { ConfirmAction } from "../../components/ui/Operations";
 import { useLocale } from "../../i18n/provider";
 import { ValidationError } from "../../i18n/validation-error";
@@ -113,29 +107,6 @@ export function Badge({
     <span className="context-badge" title={title}>
       {children}
     </span>
-  );
-}
-
-export function Empty({
-  icon,
-  title,
-  detail,
-  children,
-}: {
-  icon: "file" | "folder" | "sliders";
-  title: string;
-  detail?: string;
-  children?: ReactNode;
-}) {
-  return (
-    <div className="context-empty">
-      <span className="context-empty-icon">
-        <Icon name={icon} />
-      </span>
-      <h2>{title}</h2>
-      {detail && <p>{detail}</p>}
-      {children && <div className="context-actions">{children}</div>}
-    </div>
   );
 }
 

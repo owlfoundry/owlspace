@@ -63,6 +63,27 @@ test("source has no native selects, inline style, or unwrapped file pickers", as
   }
 });
 
+test("surface CSS does not override shared Button borders", async () => {
+  const surfaces = new URL("styles/surfaces/", src);
+  for (const name of await readdir(surfaces, { recursive: true })) {
+    if (!name.endsWith(".css")) continue;
+    const css = (await readFile(new URL(name, surfaces), "utf8")).replace(
+      /\/\*[\s\S]*?\*\//g,
+      "",
+    );
+    for (const [, selector, declarations] of css.matchAll(
+      /([^{}]+)\{([^{}]*)\}/g,
+    )) {
+      if (!/(^|[\s,>+~(])\.button\b(?!-)/.test(selector)) continue;
+      assert.doesNotMatch(
+        declarations,
+        /(?:^|;)\s*border(?:-[\w-]+)?\s*:/,
+        `${name}: ${selector.trim()}`,
+      );
+    }
+  }
+});
+
 test("source audit reads TSX syntax, not comments, strings or arbitrary type fields", () => {
   const safe =
     'const message = "<select> or style ="; // <style>\n<Picker type="file" />;';

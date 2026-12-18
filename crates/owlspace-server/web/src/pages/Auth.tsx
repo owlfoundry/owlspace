@@ -498,6 +498,7 @@ export function Invite({
     return (
       <AuthFrame kicker={t("auth.invitation")} title={t("auth.invalidInvite")}>
         <EmptyState
+          variant="section"
           title={t("auth.askInvite")}
           detail={t("auth.invalidInviteDetail")}
         >

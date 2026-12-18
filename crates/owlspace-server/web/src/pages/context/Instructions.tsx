@@ -30,12 +30,12 @@ import {
   Field,
   Icon,
   Input,
+  EmptyState,
 } from "../../components/ui";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
 import { useLocale } from "../../i18n/provider";
 import {
   Badge,
-  Empty,
   MarkdownWorkbench,
   QueryState,
   useSelectionGuard,
@@ -534,11 +534,14 @@ function InstructionEditor({ target, canWrite, lock }: ModuleProps) {
               </div>
             </div>
           ) : (
-            <Empty icon="sliders" title={t("context.instructionChoose")} />
+            <EmptyState
+              variant="section"
+              title={t("context.instructionChoose")}
+            />
           )}
         </div>
       ) : (
-        <Empty
+        <EmptyState
           icon="sliders"
           title={t("context.instructionsEmpty")}
           detail={t("context.instructionsHint")}

@@ -1,3 +1,4 @@
+import { ListPage } from "../../components/layout/PageLayout";
 import { WorkBar } from "../../shell/WorkBar";
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
 import { codeLabel } from "../../i18n/labels";
@@ -95,7 +96,7 @@ export function WorkspaceCards({
   const changeView = (id: string) =>
     navigate(`${base}?scope=workspace&view=${id}`, { replace: true });
   return (
-    <div className="product-page workspace-cards-page">
+    <ListPage className="product-page workspace-cards-page">
       <WorkBar title={<strong>{t("nav.allCards")}</strong>}>
         {boards.length > 0 && (
           <Combobox
@@ -138,6 +139,7 @@ export function WorkspaceCards({
         local ||
         view ? (
           <EmptyState
+            variant="filtered"
             title={t("board.noMatching")}
             detail={t("workspaceCardsList.clearTheFiltersToSeeAllActive")}
           >
@@ -147,10 +149,13 @@ export function WorkspaceCards({
           </EmptyState>
         ) : (
           <EmptyState
+            icon="cards"
             title={t("workspaceCardsList.noCardsYet")}
             detail={t("workspaceCardsList.createACardInAnyBoardTo")}
           >
-            <Link to={base}>{t("workspaceCardsList.browseBoards")}</Link>
+            <Link className="button button--secondary" to={base}>
+              {t("workspaceCardsList.browseBoards")}
+            </Link>
           </EmptyState>
         ))}
       {!!cards?.length && (
@@ -301,6 +306,6 @@ export function WorkspaceCards({
           />
         )}
       </Dialog>
-    </div>
+    </ListPage>
   );
 }

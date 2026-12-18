@@ -1,0 +1,26 @@
+.nav-group + .nav-group {
+  margin-block-start: 10px;
+}
+.inbox-nav-count,
+.column-count {
+  font-variant-numeric: tabular-nums;
+  color: var(--owl-subtle);
+}
+.inbox-nav-count {
+  margin-inline-start: auto;
+  border-radius: 10px;
+  background: var(--owl-surface-hover);
+  padding-inline: 6px;
+}
+.shell--collapsed .inbox-nav-count {
+  display: none;
+}
+.topbar .connection-state {
+  margin-inline-start: auto;
+  flex: 0 1 auto;
+  color: var(--owl-muted);
+  font-size: 11px;
+}
+.connection-state + .topbar-search {
+  margin-inline-start: 0;
+}

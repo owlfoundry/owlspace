@@ -1195,6 +1195,7 @@ export const zh = {
   "bindingEditor.allowedHosts": "允许的主机",
   "message.linkACard": "关联卡片",
   "message.selectACard": "选择卡片",
+  "message.actions": "消息操作",
   "message.linkCard": "关联卡片",
   "message.createCardFromMessage": "从消息创建卡片",
   "message.board": "看板",

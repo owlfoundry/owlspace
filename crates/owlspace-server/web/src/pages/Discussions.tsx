@@ -1,3 +1,4 @@
+import { CanvasPage } from "../components/layout/PageLayout";
 import { WorkBar } from "../shell/WorkBar";
 import { useLocale, type Translate } from "../i18n/provider";
 import { SurfaceSkeleton } from "../components/ui/Loading";
@@ -294,6 +295,7 @@ function Selected({
   if (lost)
     return (
       <EmptyState
+        icon="chat"
         title={t("chat.unavailable")}
         detail={t("chat.unavailableDetail")}
       />
@@ -378,9 +380,8 @@ export function Discussions({
     `${workspacePath(tenancy, org, workspace, "cards")}/${id}`;
   const select = (id: string) => navigate(`${base}/${id}`);
   return (
-    <div
-      className="collab-surface discussion-surface discussion-page"
-      data-focused-thread={reference ? "true" : undefined}
+    <CanvasPage
+      className="discussion-surface discussion-page"
       data-selected-thread={selected ? "true" : undefined}
     >
       {!selected && (
@@ -471,12 +472,12 @@ export function Discussions({
           />
         ) : list.isSuccess && items.length > 0 ? (
           <EmptyState
+            icon="chat"
             title={
               direct
                 ? t("discussions.chooseAConversation")
                 : t("discussions.chooseAChannel")
             }
-            detail=""
           />
         ) : null}
       </div>
@@ -499,6 +500,6 @@ export function Discussions({
             close={() => setOpen(false)}
           />
         ))}
-    </div>
+    </CanvasPage>
   );
 }

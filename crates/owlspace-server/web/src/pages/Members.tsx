@@ -401,6 +401,7 @@ function WorkspaceMembers({
         !query.isFetching &&
         !roster.isFetching && (
           <EmptyState
+            variant="section"
             title={t("members.noExplicitWorkspaceMemberships")}
             detail={t("members.workspaceAccessCanAlsoBeInheritedFrom")}
           />
@@ -845,6 +846,7 @@ function Invites({
       <ErrorState error={invites.error} again={() => void invites.refetch()} />
       {visibleInvites?.length === 0 && (
         <EmptyState
+          variant="section"
           title={t("members.noInvitationLinks")}
           detail={t("members.newInvitationsAppearHereUntilTheyExpire")}
         />

@@ -124,7 +124,7 @@ test("a projected message offers full content but cannot rewrite or copy the pro
     discussionDetailKey(scope, "channels", "thread", summary, 0),
     full,
   );
-  const render = (body) =>
+  const render = (body, permissions = {}) =>
     renderToStaticMarkup(
       createElement(
         QueryClientProvider,
@@ -149,28 +149,54 @@ test("a projected message offers full content but cannot rewrite or copy the pro
             canWrite: true,
             canSend: true,
             attachmentsEnabled: true,
+            ...permissions,
           }),
         ),
       ),
     );
   const outsideMenus = (markup) =>
     markup.replace(/<div class="action-menu-items"[^>]*>[\s\S]*?<\/div>/g, "");
+  const desktopActions = (markup) =>
+    /<div class="message-actions-desktop"[^>]*>([\s\S]*?)<\/div>/.exec(
+      markup,
+    )?.[1] ?? "";
   const projected = render({});
   assert.match(projected, /Load full content/);
   assert.match(projected, /<button[^>]*disabled[^>]*>Copy full text<\/button>/);
-  assert.match(projected, /<button[^>]*aria-label="Link Card"[^>]*disabled/);
-  assert.match(
-    projected,
-    /<button[^>]*aria-label="Create Card from Message"[^>]*disabled/i,
-  );
+  const labels = [
+    "Copy full text",
+    "Link Card",
+    "Create Card from Message",
+    "Edit message",
+    "Delete message",
+  ];
+  for (const label of labels) {
+    assert.match(
+      desktopActions(projected),
+      new RegExp(`<button[^>]*aria-label="${label}"[^>]*disabled`, "i"),
+    );
+  }
   assert.doesNotMatch(projected, /full body/);
-  const untruncated = render({ body_truncated: false });
+  const complete = { body_truncated: false };
+  const untruncated = render(complete);
   assert.match(
     untruncated,
     /<button(?:(?!disabled)[^>])*>Copy full text<\/button>/,
   );
-  assert.doesNotMatch(outsideMenus(untruncated), /Copy full text/);
+  assert.equal((untruncated.match(/class="action-menu"/g) ?? []).length, 1);
+  assert.doesNotMatch(desktopActions(untruncated), /popover|disabled/);
   assert.doesNotMatch(untruncated, /Load full content/);
+  const otherAuthor = desktopActions(render(complete, { account: "other" }));
+  assert.match(otherAuthor, /Create Card from Message/i);
+  assert.doesNotMatch(otherAuthor, /Link Card|Edit message|Delete message/i);
+  const readOnly = desktopActions(
+    render(complete, { canWrite: false, canSend: false }),
+  );
+  assert.match(readOnly, /Copy full text/);
+  assert.doesNotMatch(
+    readOnly,
+    /Link Card|Create Card|Edit message|Delete message/i,
+  );
 
   await t.test(
     "card comments do not allow editing or copying metadata-only projections",
@@ -849,6 +875,7 @@ test(
     };
     const external = [];
     const aReady = Promise.withResolvers();
+    const aFirstReservation = Promise.withResolvers();
     const bReady = Promise.withResolvers();
     const bFinish = Promise.withResolvers();
     const { vite, root } = await lifecycleHarness(t, {
@@ -896,7 +923,10 @@ test(
       const index = Number(options.body.operation_id.split("-").at(-1));
       const id = `${card}-${index}`;
       reservations.push({ id, options });
-      if (id === "A-0") await lateReservation.promise;
+      if (id === "A-0") {
+        aFirstReservation.resolve();
+        await lateReservation.promise;
+      }
       return {
         response: new globalThis.Response(null, { status: 201 }),
         data: {
@@ -935,7 +965,8 @@ test(
           "A",
           Array.from({ length: 6 }, (_, index) => file(index)),
         );
-        await aReady.promise;
+        // Checksums finish independently: three uploads can start before A-0 reserves.
+        await Promise.all([aReady.promise, aFirstReservation.promise]);
         // The other entry point cannot dispatch a second cohort while this one is active.
         await uploads.run(async () =>
           assert.fail("a second entry point bypassed the shared slot"),

@@ -127,6 +127,7 @@ export function ChatFilesTab({
         ) : (
           visible && (
             <EmptyState
+              icon="chat"
               title={t("files.noChat")}
               detail={t(
                 "chatFilesTab.filesSharedInReadableDiscussionsAppearHere",

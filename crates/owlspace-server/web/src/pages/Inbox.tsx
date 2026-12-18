@@ -1,3 +1,4 @@
+import { ListPage } from "../components/layout/PageLayout";
 import { discussionIdentity } from "../api/discussion-identity";
 import { inboxNoticeAnchor } from "../api/inbox-links";
 import { WorkBar } from "../shell/WorkBar";
@@ -336,7 +337,7 @@ function AnchorGroup({
   );
   const readableRows = rows.filter((notice) => !notice.read_at);
   return (
-    <article className="inbox-group inbox-tile">
+    <article className="inbox-group">
       <div className="inbox-summary">
         <span
           className={`notice-dot${alerting(latest) ? " notice-dot--gate" : ""}`}
@@ -540,7 +541,7 @@ export function Inbox({
   );
   const unreadShown = shown.filter((notice) => !notice.read_at);
   return (
-    <div className="product-page inbox-page">
+    <ListPage className="product-page inbox-page">
       <WorkBar>
         <Button
           variant="quiet"
@@ -601,6 +602,7 @@ export function Inbox({
       {query.isPending && <SurfaceSkeleton kind="list" />}
       {groups?.length === 0 && (
         <EmptyState
+          icon="inbox"
           title={
             tab === "done"
               ? t("inbox.nothingMarkedDone")
@@ -648,6 +650,6 @@ export function Inbox({
           {t("inbox.loadGroups")}
         </Button>
       )}
-    </div>
+    </ListPage>
   );
 }
