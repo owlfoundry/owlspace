@@ -1,4 +1,4 @@
-import { InstallSettings } from "../platform/install";
+import { InstallPreference } from "../platform/install";
 import { useContext } from "react";
 import { WorkBar, WorkBarSlots } from "../shell/WorkBar";
 import {
@@ -47,7 +47,7 @@ import { ChangePasswordDialog } from "./Auth";
 import type { SettingsSignOut } from "../shell/SettingsShell";
 import {
   OrganizationStorageQuotas,
-  PersonalStorageCard,
+  PersonalStoragePreference,
 } from "./files/OrganizationStorageQuotas";
 
 export type WorkspaceProps = {
@@ -522,83 +522,79 @@ export function Account({
   );
   useEffect(() => () => onLockChange(false), [onLockChange]);
   return (
-    <div className="settings-stack account-page">
+    <div className="account-page">
       <WorkspaceHeading title={t("settings.account")} />
-      <section
-        className="settings-card account-identity"
+      <form
+        className="account-identity"
         aria-label={t("account.profile")}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!draft?.trim() || !dirty) return;
+          void profile.run(async () => {
+            ensureOk(
+              (
+                await api.PATCH("/api/browser/me", {
+                  body: { display_name: draft.trim() },
+                })
+              ).response,
+            );
+            await reloadSession();
+            setDraft(undefined);
+            setMessage(t("workspace.profileSaved"));
+          });
+        }}
       >
         <Avatar name={session.display_name} size="lg" />
-        {draft === undefined ? (
-          <div className="account-identity-body">
+        <div className="account-identity-body">
+          {draft === undefined ? (
             <strong>
               <bdi>{session.display_name}</bdi>
             </strong>
-            <span className="muted">
-              <bdi>{session.email ?? t("workspace.noEmailAvailable")}</bdi>
-            </span>
-          </div>
-        ) : (
-          <div className="account-identity-body">
-            <form
-              className="row operation-wrap"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (!draft.trim() || !dirty) return;
-                void profile.run(async () => {
-                  ensureOk(
-                    (
-                      await api.PATCH("/api/browser/me", {
-                        body: { display_name: draft.trim() },
-                      })
-                    ).response,
-                  );
-                  await reloadSession();
+          ) : (
+            <Input
+              controlSize="md"
+              aria-label={t("auth.name")}
+              autoFocus
+              value={draft}
+              disabled={profile.pending}
+              onChange={(event) => setDraft(event.currentTarget.value)}
+              onKeyDown={(event) => {
+                if (event.key === "Escape" && !profile.pending)
                   setDraft(undefined);
-                  setMessage(t("workspace.profileSaved"));
-                });
               }}
-            >
-              <Input
-                controlSize="md"
-                aria-label={t("auth.name")}
-                autoFocus
-                value={draft}
-                disabled={profile.pending}
-                onChange={(event) => setDraft(event.currentTarget.value)}
-                onKeyDown={(event) => {
-                  if (event.key === "Escape" && !profile.pending)
-                    setDraft(undefined);
-                }}
-                required
-              />
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={profile.pending || !draft.trim() || !dirty}
-              >
-                {t("common.save")}
-              </Button>
-              <Button
-                variant="quiet"
-                disabled={profile.pending}
-                onClick={() => setDraft(undefined)}
-              >
-                {t("common.cancel")}
-              </Button>
-            </form>
-            <span className="muted">
-              <bdi>{session.email ?? t("workspace.noEmailAvailable")}</bdi>
-            </span>
-            <ErrorState error={profile.error} />
-          </div>
-        )}
-        {draft === undefined && (
+              required
+            />
+          )}
+          <span className="muted">
+            <bdi>{session.email ?? t("workspace.noEmailAvailable")}</bdi>
+          </span>
+        </div>
+        {draft === undefined ? (
           <Button size="sm" onClick={() => setDraft(session.display_name)}>
             {t("account.edit")}
           </Button>
+        ) : (
+          <div className="row account-identity-actions">
+            <Button
+              size="sm"
+              variant="quiet"
+              disabled={profile.pending}
+              onClick={() => setDraft(undefined)}
+            >
+              {t("common.cancel")}
+            </Button>
+            <Button
+              size="sm"
+              type="submit"
+              variant="primary"
+              disabled={profile.pending || !draft.trim() || !dirty}
+            >
+              {t("common.save")}
+            </Button>
+          </div>
         )}
-      </section>
+        {draft !== undefined && <ErrorState error={profile.error} />}
+      </form>
       <SettingsCard title={t("account.preferences")}>
         <SettingRow label={t("settings.theme")}>
           <ThemePicker />
@@ -608,10 +604,6 @@ export function Account({
         </SettingRow>
         <PresencePreference account={session.account_id} />
       </SettingsCard>
-      <InstallSettings />
-      {spaceFilesEnabled && org && org.role !== "viewer" && (
-        <PersonalStorageCard org={org} />
-      )}
       <SettingsCard title={t("account.securitySession")}>
         {local && (
           <SettingRow label={t("auth.password")}>
@@ -632,6 +624,12 @@ export function Account({
           </Button>
         </SettingRow>
         <ErrorState error={signOut.error} />
+      </SettingsCard>
+      <SettingsCard title={t("account.app")}>
+        <InstallPreference />
+        {spaceFilesEnabled && org && org.role !== "viewer" && (
+          <PersonalStoragePreference org={org} />
+        )}
       </SettingsCard>
       {local && password && (
         <ChangePasswordDialog close={() => setPassword(false)} />

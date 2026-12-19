@@ -192,6 +192,8 @@ export const en = {
   "connectors.open": "Open Connectors",
   "settings.agentContext": "Agent context",
   "context.personalScope": "Personal · All workspaces",
+  "context.otherScopes": "Other context scopes",
+  "context.previewWorkspace": "Preview for workspace: {workspace}",
   "context.open.personal": "Personal context",
   "context.open.workspace": "Workspace context",
   "context.open.organization": "Organization context",
@@ -351,10 +353,19 @@ export const en = {
   "runtime.clearMachineFilter": "Clear filter",
   "runtime.noEligibleSources":
     "Attach a machine you own, or ask its owner to add an Agent.",
+  "runtime.localMachinesDetail":
+    "Computers and servers that run the OwlSpace daemon.",
+  "runtime.cloudConnectionsDetail":
+    "Managed agent services available to attached workspaces.",
+  "runtime.returnToWorkspaceAgents": "Back to Workspace Agents",
   "runtime.localMachines": "Local machines",
   "runtime.cloudConnections": "Cloud connections",
   "runtime.noLocalMachines": "No local machines yet",
   "runtime.noCloudConnections": "No cloud connections yet",
+  "runtime.enrollFirstMachine":
+    "Run the OwlSpace daemon on a computer or server to bring its agents into a workspace.",
+  "runtime.connectFirstService":
+    "Connect a hosted agent service so attached workspaces can use it.",
   "runtime.connectService": "Connect service",
   "runtime.enrollMachineTitle": "Enroll machine",
   "runtime.connectionConfigured": "Configured",
@@ -625,6 +636,7 @@ export const en = {
   "account.edit": "Edit",
   "account.preferences": "Preferences",
   "account.securitySession": "Security & session",
+  "account.app": "App & storage",
   "account.passwordHelp":
     "After changing your password, sign in again with the new password.",
   "auth.showPasswords": "Show passwords",
@@ -1083,9 +1095,11 @@ export const en = {
     "Join this OwlSpace deployment with your email address.",
   "automation.automation": "Automation",
   "automation.automationType": "Automation type",
+  "automation.needsAgent":
+    "Add an agent that can run automations in this workspace.",
+  "automation.viewAgents": "View agents",
   "credentials.accountSettings": "Account settings",
   "credentials.profileAmpTheme": "Profile & theme",
-  "credentials.credentials": "Credentials",
   "credentials.createCredential": "Create credential",
   "credentials.credentialType": "Credential type",
   "credentials.label": "Label",
@@ -1095,8 +1109,10 @@ export const en = {
   "credentials.issuedCredentials": "Issued credentials",
   "credentials.loadingCredentials": "Loading credentials",
   "credentials.noCredentialsIssued": "No credentials issued",
-  "credentials.createACredentialForAClientOr":
-    "Create a credential for a client, or approve an MCP connection to see it here.",
+  "credentials.emptyCreateDetail":
+    "Connect an MCP client or CLI with a credential scoped to your workspaces.",
+  "credentials.emptyReadDetail":
+    "Credentials grant clients access to specific workspaces.",
   "credentials.surface": "Surface",
   "credentials.created": "Created",
   "credentials.redeemedTokenExpires": "Redeemed token expires",
@@ -1164,6 +1180,15 @@ export const en = {
   "commandPalette.open": "Open",
   "composer.mentionSomeone": "Mention someone",
   "composer.mention": "Mention",
+  "composer.formatting": "Text formatting",
+  "composer.format.bold": "Bold",
+  "composer.format.italic": "Italic",
+  "composer.format.code": "Inline code",
+  "composer.format.link": "Insert link",
+  "composer.format.list": "Bulleted list",
+  "composer.format.orderedList": "Numbered list",
+  "composer.format.quote": "Quote",
+  "composer.format.codeBlock": "Code block",
   "filePicker.changeFile": "· Change file",
   "filePicker.chooseAFile": "Choose a file",
   "filePicker.orDragItHere": "or drag it here",
@@ -1635,7 +1660,6 @@ export const en = {
   "credentials.fullAccess": "Full access",
   "credentials.redeemedTokenExpiryOptional": "Redeemed token expiry (optional)",
   "credentials.expiresOptional": "Expires (optional)",
-  "credentials.loading": "Loading…",
   "credentials.partialResults": "Partial results",
   "credentials.cancelCode": "Cancel code",
   "credentials.codeExpires": "Code expires",
@@ -1773,7 +1797,7 @@ export const en = {
     "Invite each Agent explicitly before it can participate in this private Channel.",
   "settings.assignExplicitManagersAndCollaborators":
     "Assign explicit managers and collaborators.",
-  "timeline.writeAMessage": "Write a message…",
+  "timeline.messageTo": "Message {recipient}",
   "timeline.thinking": "Thinking",
   "timeline.failed": "Failed",
   "timeline.retrying": "Retrying…",

@@ -4,7 +4,7 @@ import {
   useSyncExternalStore,
   type ReactNode,
 } from "react";
-import { Button, SettingRow, SettingsCard } from "../components/ui";
+import { Button, SettingRow } from "../components/ui";
 import { useLocale } from "../i18n/provider";
 import { captureInstall, type InstallStatus } from "./install-state";
 import { isAppleMobile, isMacDesktop } from "./platform";
@@ -34,7 +34,7 @@ export function InstallProvider({
   );
 }
 
-export function InstallSettings() {
+export function InstallPreference() {
   const { t } = useLocale();
   const standalone = useStandalone();
   const { status, install } = useContext(InstallContext);
@@ -57,23 +57,15 @@ export function InstallSettings() {
           ? manual
           : undefined;
   return (
-    <SettingsCard title={t("install.title")} detail={detail}>
+    <SettingRow label={t("install.title")} hint={detail ?? manual}>
       {detail === undefined && (
-        <>
-          <SettingRow label={t("install.device")}>
-            <Button
-              disabled={status === "prompting"}
-              onClick={() => void install()}
-            >
-              {t("install.action")}
-            </Button>
-          </SettingRow>
-          <details className="install-instructions">
-            <summary>{t("install.manual")}</summary>
-            <p>{manual}</p>
-          </details>
-        </>
+        <Button
+          disabled={status === "prompting"}
+          onClick={() => void install()}
+        >
+          {t("install.action")}
+        </Button>
       )}
-    </SettingsCard>
+    </SettingRow>
   );
 }

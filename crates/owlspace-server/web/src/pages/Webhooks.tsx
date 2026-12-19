@@ -3,7 +3,13 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { api, required } from "../api/session";
 import { readable } from "../api/workspace";
-import { Button, EmptyState, ErrorState, Skeleton } from "../components/ui";
+import {
+  Button,
+  EmptyState,
+  ErrorState,
+  Icon,
+  Skeleton,
+} from "../components/ui";
 import {
   isOrgAdmin,
   isReadOnly,
@@ -46,17 +52,23 @@ export function Webhooks({
       ),
   });
   const result = readable(hooks);
+  const createAction = writable && !hooks.error && (
+    <Button
+      variant="primary"
+      icon={<Icon name="plus" />}
+      onClick={() => setCreate(true)}
+    >
+      {t("webhooks.createWebhook")}
+    </Button>
+  );
   return (
     <div className="collab-surface">
       <WorkspaceHeading title={t("webhooks.outboundWebhooks")}>
-        {writable && result && (
-          <Button variant="primary" onClick={() => setCreate(true)}>
-            {t("webhooks.createWebhook")}
-          </Button>
-        )}
+        {!!result?.webhooks.length && createAction}
       </WorkspaceHeading>
       {!canDelete ? (
         <EmptyState
+          icon="lock"
           title={t("webhooks.adminAccessRequired")}
           detail={t(
             "webhooks.workspaceAndOrganizationAdministratorsManageWebhookSubscriptions",
@@ -67,10 +79,12 @@ export function Webhooks({
           {"workspace" in scope && (
             <WorkspaceInheritance scope={scope} writable={maintainable} />
           )}
-          <p className="muted">
-            {t(workspace ? "webhook.workspaceDetail" : "webhook.orgDetail")}
-          </p>
-          <ErrorState error={hooks.error} />
+          {!!result?.webhooks.length && (
+            <p className="muted">
+              {t(workspace ? "webhook.workspaceDetail" : "webhook.orgDetail")}
+            </p>
+          )}
+          <ErrorState error={hooks.error} again={() => void hooks.refetch()} />
           {hooks.isPending && (
             <Skeleton label={t("webhooks.loadingWebhookRegistrations")} />
           )}
@@ -89,11 +103,17 @@ export function Webhooks({
                 ))}
               </ul>
             ) : (
-              <EmptyState
-                variant="section"
-                title={t("webhooks.noWebhooksRegistered")}
-                detail={t("webhooks.chooseADestinationAndTheEventsIt")}
-              />
+              !hooks.error && (
+                <EmptyState
+                  icon="link"
+                  title={t("webhooks.noWebhooksRegistered")}
+                  {...(writable && {
+                    detail: t("webhooks.chooseADestinationAndTheEventsIt"),
+                  })}
+                >
+                  {createAction}
+                </EmptyState>
+              )
             ))}
           {writable && create && result && (
             <RegistrationForm

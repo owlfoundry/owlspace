@@ -1,5 +1,54 @@
 .agent-context {
   color: var(--owl-ink);
+  max-inline-size: 1160px;
+  margin-inline: auto;
+}
+.context-scope-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  margin-block-end: 16px;
+}
+.context-scope-identity {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-inline-size: 0;
+}
+.context-scope-identity h2 {
+  margin: 0;
+  font-size: 15px;
+  overflow-wrap: anywhere;
+}
+.context-scope-identity p {
+  margin-block-start: 2px;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.context-scope-icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  inline-size: 32px;
+  block-size: 32px;
+  border-radius: 7px;
+  color: var(--owl-muted);
+  background: var(--owl-surface-subtle);
+}
+.context-tabbar {
+  padding-block-end: 12px;
+  border-block-end: 1px solid var(--owl-border);
+}
+.context-empty {
+  padding: 12px 16px;
+  border-radius: 8px;
+  background: var(--owl-surface-subtle);
+}
+.context-empty .empty--section h3 {
+  color: var(--owl-ink);
+  font-size: 14px;
 }
 .context-resource-head,
 .context-detail-head,
@@ -353,17 +402,6 @@
   display: grid;
   gap: 0.7rem;
   min-width: 0;
-}
-.context-instruction-status {
-  padding-block: 0.3rem 0.15rem;
-}
-.context-instruction-status h2 {
-  margin: 0 0 0.25rem;
-  font-size: 0.94rem;
-  font-weight: 650;
-}
-.context-instruction-status p {
-  margin: 0;
 }
 .context-instruction-split {
   display: grid;

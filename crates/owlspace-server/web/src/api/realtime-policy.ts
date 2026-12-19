@@ -78,6 +78,18 @@ async function refreshWorkspaceDomains(
     key[3] === "cards" && key[5] === "attachments";
   const dependsOnComment = (key: readonly unknown[]) =>
     revisionPinnedComment(key) || commentAttachments(key);
+  // Invalidation joins an initial GET without cached data. A channel tail
+  // started before this recovery or hint cannot establish the current cursor.
+  await client.cancelQueries({
+    type: "active",
+    fetchStatus: "fetching",
+    predicate: ({ queryKey, state }) =>
+      state.data === undefined &&
+      queryKey[0] === "workspace" &&
+      queryKey[3] === "channels" &&
+      queryKey[5] === "history" &&
+      matching(queryKey),
+  });
   await client.invalidateQueries({
     predicate: ({ queryKey }) =>
       matching(queryKey) && !dependsOnComment(queryKey),

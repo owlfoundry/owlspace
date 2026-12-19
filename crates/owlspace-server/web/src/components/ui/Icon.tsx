@@ -94,6 +94,15 @@ const shapes = {
     <path d="M2.5 4.5h11m-7.5 0V2.8h4v1.7m2 0-.7 8.7H4.7L4 4.5m2.5 2.2v4m3-4v4" />
   ),
   send: <path d="m2 2 12 6-12 6 2-6-2-6Zm2 6h10" />,
+  list: <path d="M6 4h7M6 8h7m-7 4h7M3 4h.01M3 8h.01M3 12h.01" />,
+  orderedList: (
+    <path d="M7 4.5h6M7 8h6m-6 3.5h6M2.5 4 4 3v4M2.5 10c0-1.5 3-1.5 3 0 0 1-2 1.5-3 3h3" />
+  ),
+  quote: (
+    <path d="M6.5 5H3v4h3.5v-4ZM3 11.5c2 0 3.5-1.1 3.5-2.5M13 5H9.5v4H13V5Zm-3.5 6.5C11.5 11.5 13 10.4 13 9" />
+  ),
+  code: <path d="m5.5 4.5-4 3.5 4 3.5m5-7 4 3.5-4 3.5" />,
+  codeBlock: <path d="M2 3h12v10H2zM5 6.5 6.5 8 5 9.5M8.5 9.5H11" />,
   boards: <path d="M2.5 3h11v10h-11zM6.2 3v10M9.8 3v10" />,
   inbox: <path d="M2 9 4.5 3h7L14 9v4H2V9h3.3l1.2 1.5h3L10.7 9H14" />,
   chat: <path d="M2 3h12v8H7l-4 2.5V11H2zM5 6.8h6" />,

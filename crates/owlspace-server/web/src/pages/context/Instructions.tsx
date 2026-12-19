@@ -280,23 +280,26 @@ function InstructionEditor({ target, canWrite, lock }: ModuleProps) {
 
   return (
     <section className="context-instruction-workbench" aria-busy={lock.pending}>
-      <div className="context-instruction-status context-resource-head">
-        <div>
-          <h2>{t("context.instructions")}</h2>
-          <p className="context-counter">
+      {(list.items.length > 0 || draft) && (
+        <div className="context-resource-head">
+          <span className="context-counter">
             {t("context.instructionQuota", {
               items: counters(list.items.length, list.max_items),
               chars: counters(list.total_chars, list.max_total_chars),
             })}
-          </p>
+          </span>
+          {canWrite && (
+            <Button
+              variant="primary"
+              disabled={blocked || full}
+              icon={<Icon name="plus" />}
+              onClick={begin}
+            >
+              {t("context.newInstruction")}
+            </Button>
+          )}
         </div>
-        {canWrite && (
-          <Button variant="primary" disabled={blocked || full} onClick={begin}>
-            <Icon name="plus" />
-            {t("context.newInstruction")}
-          </Button>
-        )}
-      </div>
+      )}
       {full && canWrite && (
         <p className="context-problem">{t("context.instructionQuotaFull")}</p>
       )}
@@ -538,11 +541,24 @@ function InstructionEditor({ target, canWrite, lock }: ModuleProps) {
           )}
         </div>
       ) : (
-        <EmptyState
-          icon="sliders"
-          title={t("context.instructionsEmpty")}
-          detail={t("context.instructionsHint")}
-        />
+        <div className="context-empty">
+          <EmptyState
+            variant="section"
+            title={t("context.instructionsEmpty")}
+            detail={t("context.instructionsHint")}
+          >
+            {canWrite && (
+              <Button
+                variant="primary"
+                disabled={blocked || full}
+                icon={<Icon name="plus" />}
+                onClick={begin}
+              >
+                {t("context.newInstruction")}
+              </Button>
+            )}
+          </EmptyState>
+        </div>
       )}
       {guard.dialog}
       {confirm && (

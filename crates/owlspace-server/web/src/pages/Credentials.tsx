@@ -9,6 +9,7 @@ import {
   sessionProof,
   type Schema,
 } from "../api/session";
+import { readable } from "../api/workspace";
 import {
   authorizedData,
   ConfirmAction,
@@ -26,6 +27,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Icon,
   Input,
   Pill,
   SegmentedControl,
@@ -60,6 +62,9 @@ const kinds = {
   pat: "credential.personalToken",
   code: "credential.pendingCode",
 } satisfies Record<Kind, Key>;
+const credentialWorkspaces = (org: Org) =>
+  org.workspaces.filter((workspace) => workspace.lifecycle !== "deleted");
+
 const surfaceName = (surface: Schema<"PatSurface">) =>
   surface === "mcp_only"
     ? ("oauth.only" as const)
@@ -68,13 +73,11 @@ const surfaceName = (surface: Schema<"PatSurface">) =>
 function IssueCredential({
   org,
   account,
-
   close,
   issued,
 }: {
   org: Org;
   account: string;
-
   close: () => void;
   issued: () => void;
 }) {
@@ -83,7 +86,7 @@ function IssueCredential({
   const [issuing, setIssuing] = useState(false);
   const [kind, setKind] = useState<IssueKind>("mcp");
   const [selection, setSelection] = useState<ScopeSelection>({});
-  const choices = org.workspaces.map((ws) => ({
+  const choices = credentialWorkspaces(org).map((ws) => ({
     id: ws.workspace_id,
     name: ws.name,
     canWrite:
@@ -102,7 +105,6 @@ function IssueCredential({
     >
       <OperationForm
         onPendingChange={setIssuing}
-
         label={t("credentials.createCredential")}
         disabled={workspaces.length === 0 || workspaces.length > 100}
         onSubmit={async (form) => {
@@ -237,17 +239,7 @@ async function removeCredential(org: string, entry: Entry) {
   ensureOk(result.response);
 }
 
-function CredentialList({
-  org,
-  account,
-  issuing,
-  closeIssue,
-}: {
-  issuing: boolean;
-  closeIssue: () => void;
-  account: string;
-  org: Org;
-}) {
+function CredentialList({ org, account }: { org: Org; account: string }) {
   const { t } = useLocale();
   const params = { path: { org: org.organization_id } };
   const grants = useQuery({
@@ -270,13 +262,15 @@ function CredentialList({
         }),
       ),
   });
+  const [issuing, setIssuing] = useState(false);
   const [dialog, setDialog] = useState<Entry | null>(null);
   const refresh = () => {
     void grants.refetch();
     void tokens.refetch();
   };
+  const tokenData = readable(tokens);
   const entries: Entry[] = [
-    ...(grants.data ?? []).map((entry) => ({
+    ...(readable(grants) ?? []).map((entry) => ({
       ...entry,
       kind: "oauth" as const,
       label: entry.client_name,
@@ -284,13 +278,13 @@ function CredentialList({
       created: entry.created_at,
       expires: entry.expires_at,
     })),
-    ...(tokens.data?.pats ?? []).map((entry) => ({
+    ...(tokenData?.pats ?? []).map((entry) => ({
       ...entry,
       kind: "pat" as const,
       expires: entry.expires_at,
       setup: entry.setup_id,
     })),
-    ...(tokens.data?.pending_codes ?? []).map((entry) => ({
+    ...(tokenData?.pending_codes ?? []).map((entry) => ({
       ...entry,
       kind: "code" as const,
       id: entry.setup_id,
@@ -302,115 +296,135 @@ function CredentialList({
   const names = new Map(org.workspaces.map((ws) => [ws.workspace_id, ws.name]));
   const pending = grants.isPending || tokens.isPending;
   const error = grants.error ?? tokens.error;
+  const canIssue = !org.suspended && credentialWorkspaces(org).length > 0;
+  const create = canIssue && (
+    <Button
+      variant="primary"
+      icon={<Icon name="plus" />}
+      onClick={() => setIssuing(true)}
+    >
+      {t("credentials.createCredential")}
+    </Button>
+  );
   return (
     <section
       className="credential-section"
       aria-label={t("credentials.organizationCredentials")}
     >
-      <p className="credential-count">
-        {pending
-          ? t("credentials.loading")
-          : error
-            ? t("credentials.partialResults")
-            : t("credential.total", { count: entries.length })}
-      </p>
+      <WorkspaceHeading title={t("settings.credentials")}>
+        {!pending && !error && entries.length > 0 && create}
+      </WorkspaceHeading>
       <ErrorState error={error} again={refresh} />
       {pending && <Skeleton label={t("credentials.loadingCredentials")} />}
       {!pending && !error && !entries.length && (
         <EmptyState
-          variant="section"
+          icon="lock"
           title={t("credentials.noCredentialsIssued")}
-          detail={t("credentials.createACredentialForAClientOr")}
-        />
+          detail={t(
+            canIssue
+              ? "credentials.emptyCreateDetail"
+              : "credentials.emptyReadDetail",
+          )}
+        >
+          {canIssue ? create : undefined}
+        </EmptyState>
       )}
       {entries.length > 0 && (
-        <ul className="settings-list credential-list collection-list">
-          {entries.map((entry) => (
-            <li key={`${entry.kind}:${entry.id}`} className="credential-row">
-              <div className="row spread operation-wrap">
-                <div>
-                  <p className="eyebrow">{t(kinds[entry.kind])}</p>
-                  <h2>{entry.label}</h2>
-                </div>
-                <Button
-                  size="sm"
-                  variant="quiet"
-                  onClick={() => setDialog(entry)}
-                  aria-label={t(
-                    entry.kind === "code"
-                      ? "credential.cancelNamed"
-                      : "credential.revokeNamed",
-                    { name: entry.label },
-                  )}
-                >
-                  {entry.kind === "code"
-                    ? t("credentials.cancelCode")
-                    : t("members.revoke")}
-                </Button>
-              </div>
-              <dl className="operation-facts credential-facts">
-                <div>
-                  <dt>{t("credentials.surface")}</dt>
-                  <dd>
-                    <Pill>{t(surfaceName(entry.surface))}</Pill>
-                  </dd>
-                </div>
-                <div>
-                  <dt>
-                    {entry.kind === "code"
-                      ? t("credentials.codeExpires")
-                      : t("members.expires")}
-                  </dt>
-                  <dd>
-                    <Time
-                      value={entry.expires}
-                      fallback={t("credential.noExpiry")}
-                    />
-                  </dd>
-                </div>
-                {entry.created && (
+        <>
+          <p className="credential-count">
+            {error
+              ? t("credentials.partialResults")
+              : t("credential.total", { count: entries.length })}
+          </p>
+          <ul className="settings-list credential-list collection-list">
+            {entries.map((entry) => (
+              <li key={`${entry.kind}:${entry.id}`} className="credential-row">
+                <div className="row spread operation-wrap">
                   <div>
-                    <dt>{t("credentials.created")}</dt>
+                    <p className="eyebrow">{t(kinds[entry.kind])}</p>
+                    <h2>{entry.label}</h2>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    onClick={() => setDialog(entry)}
+                    aria-label={t(
+                      entry.kind === "code"
+                        ? "credential.cancelNamed"
+                        : "credential.revokeNamed",
+                      { name: entry.label },
+                    )}
+                  >
+                    {entry.kind === "code"
+                      ? t("credentials.cancelCode")
+                      : t("members.revoke")}
+                  </Button>
+                </div>
+                <dl className="operation-facts credential-facts">
+                  <div>
+                    <dt>{t("credentials.surface")}</dt>
                     <dd>
-                      <Time value={entry.created} />
+                      <Pill>{t(surfaceName(entry.surface))}</Pill>
                     </dd>
                   </div>
-                )}
-                {entry.kind === "code" && (
                   <div>
-                    <dt>{t("credentials.redeemedTokenExpires")}</dt>
+                    <dt>
+                      {entry.kind === "code"
+                        ? t("credentials.codeExpires")
+                        : t("members.expires")}
+                    </dt>
                     <dd>
                       <Time
-                        value={entry.patExpires}
+                        value={entry.expires}
                         fallback={t("credential.noExpiry")}
                       />
                     </dd>
                   </div>
+                  {entry.created && (
+                    <div>
+                      <dt>{t("credentials.created")}</dt>
+                      <dd>
+                        <Time value={entry.created} />
+                      </dd>
+                    </div>
+                  )}
+                  {entry.kind === "code" && (
+                    <div>
+                      <dt>{t("credentials.redeemedTokenExpires")}</dt>
+                      <dd>
+                        <Time
+                          value={entry.patExpires}
+                          fallback={t("credential.noExpiry")}
+                        />
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+                <div className="row operation-wrap credential-scopes">
+                  {entry.workspaces.map((ws) => (
+                    <Pill key={ws.workspace_id}>
+                      {names.get(ws.workspace_id) ?? ws.workspace_id} ·{" "}
+                      {ws.scope === "write"
+                        ? t("oauth.write")
+                        : t("common.read")}
+                    </Pill>
+                  ))}
+                </div>
+                {entry.setup && (
+                  <p className="muted credential-setup">
+                    {t("secrets.setupId")} <code dir="ltr">{entry.setup}</code>
+                  </p>
                 )}
-              </dl>
-              <div className="row operation-wrap credential-scopes">
-                {entry.workspaces.map((ws) => (
-                  <Pill key={ws.workspace_id}>
-                    {names.get(ws.workspace_id) ?? ws.workspace_id} ·{" "}
-                    {ws.scope === "write" ? t("oauth.write") : t("common.read")}
-                  </Pill>
-                ))}
-              </div>
-              {entry.setup && (
-                <p className="muted credential-setup">
-                  {t("secrets.setupId")} <code dir="ltr">{entry.setup}</code>
-                </p>
-              )}
-            </li>
-          ))}
-        </ul>
+              </li>
+            ))}
+          </ul>
+        </>
       )}
-      {issuing && (
+      {canIssue && issuing && (
         <IssueCredential
           org={org}
           account={account}
-
-          close={closeIssue}
+          close={() => setIssuing(false)}
           issued={refresh}
         />
       )}
@@ -446,35 +460,20 @@ export function Credentials({
   org: Org | undefined;
 }) {
   const { t } = useLocale();
-  const [issuing, setIssuing] = useState(false);
-  return (
+  return org ? (
+    <CredentialList
+      key={org.organization_id}
+      org={org}
+      account={session.account_id}
+    />
+  ) : (
     <>
-      <WorkspaceHeading title={t("credentials.credentials")}>
-        {org && (
-          <Button
-            variant="primary"
-            disabled={org.suspended || !org.workspaces.length}
-            onClick={() => setIssuing(true)}
-          >
-            {t("credentials.createCredential")}
-          </Button>
-        )}
-      </WorkspaceHeading>
-      {org ? (
-        <CredentialList
-          key={org.organization_id}
-          org={org}
-          account={session.account_id}
-          issuing={issuing}
-          closeIssue={() => setIssuing(false)}
-        />
-      ) : (
-        <EmptyState
-          variant="section"
-          title={t("credentials.noOrganizationAccess")}
-          detail={t("credentials.joinAnOrganizationBeforeCreatingCredentials")}
-        />
-      )}
+      <WorkspaceHeading title={t("settings.credentials")} />
+      <EmptyState
+        icon="lock"
+        title={t("credentials.noOrganizationAccess")}
+        detail={t("credentials.joinAnOrganizationBeforeCreatingCredentials")}
+      />
     </>
   );
 }

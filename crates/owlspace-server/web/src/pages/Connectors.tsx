@@ -31,6 +31,7 @@ import {
   EmptyState,
   ErrorState,
   Field,
+  Icon,
   Input,
   Pill,
   Skeleton,
@@ -298,12 +299,11 @@ function ConnectorDirectory({
       }
     }
   };
+  const add =
+    writable && !items.error ? () => open(() => setEditor("add")) : undefined;
   return (
     <>
-      <ConnectorHeading
-        add={writable ? () => open(() => setEditor("add")) : undefined}
-        busy={busy}
-      />
+      <ConnectorHeading add={rows.length ? add : undefined} busy={busy} />
       {showConfig && status && (
         <ComposioConfig
           org={location.org}
@@ -343,12 +343,24 @@ function ConnectorDirectory({
           ))}
         </ul>
       ) : (
-        <EmptyState
-          title={t("connectors.empty")}
-          detail={t(
-            writable ? "connectors.emptyWrite" : "connectors.emptyRead",
-          )}
-        />
+        !items.error && (
+          <EmptyState
+            icon="link"
+            title={t("connectors.empty")}
+            {...(writable && { detail: t("connectors.emptyWrite") })}
+          >
+            {add && (
+              <Button
+                variant="primary"
+                icon={<Icon name="plus" />}
+                disabled={busy}
+                onClick={add}
+              >
+                {t("connectors.add")}
+              </Button>
+            )}
+          </EmptyState>
+        )
       )}
       {editor && editorAvailable && (
         <ConnectorEditor

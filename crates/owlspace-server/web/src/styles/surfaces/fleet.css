@@ -450,3 +450,104 @@ dialog[data-dialog-kind="agent-inspector"][open] {
   font-weight: 650;
   letter-spacing: 0.08em;
 }
+
+.machines-page {
+  max-inline-size: 1160px;
+  margin-inline: auto;
+}
+.machine-directory {
+  display: grid;
+  gap: 24px;
+}
+.machine-directory--setup {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  max-inline-size: 54rem;
+  margin-inline: auto;
+  gap: 16px;
+}
+@media (width >= 900px) {
+  .machine-directory--setup {
+    margin-block-start: 24px;
+  }
+}
+.machine-section {
+  min-inline-size: 0;
+}
+.machine-section-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 12px;
+  padding-block: 12px;
+  border-block-end: 1px solid var(--owl-border);
+}
+.machine-directory--setup .machine-section-head {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  padding: 16px;
+  border: 1px solid var(--owl-border);
+  border-radius: 12px;
+  block-size: 100%;
+}
+.machine-section--setup .machine-section-copy {
+  flex-grow: 0;
+  flex-basis: auto;
+}
+.machine-directory--setup .machine-section-head > .button {
+  grid-column: 2;
+  align-self: end;
+  justify-self: start;
+  max-inline-size: 100%;
+}
+.machine-section-mark {
+  flex: none;
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: 8px;
+  color: var(--owl-muted);
+  background: var(--owl-surface-subtle);
+}
+.machine-section-copy {
+  flex: 1 1 220px;
+  min-inline-size: 0;
+}
+.machine-section-copy > :is(h2, p) {
+  margin: 0;
+}
+.machine-section-copy p {
+  max-inline-size: 46ch;
+  margin-block-start: 4px;
+  color: var(--owl-muted);
+  font-size: 13px;
+}
+.machine-detail-back {
+  margin-block-end: 16px;
+}
+[dir="rtl"] .machine-detail-back svg {
+  scale: -1 1;
+}
+.machines-page .machine-row {
+  grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) auto;
+}
+.machine-row-status {
+  flex-wrap: wrap;
+  justify-content: end;
+}
+.machine-workspace-summary {
+  overflow-wrap: anywhere;
+}
+@media (width < 640px) {
+  .machines-page .machine-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+  .machine-workspace-summary {
+    grid-row: 2;
+  }
+  .machine-row-status {
+    grid-column: 2;
+    grid-row: 1;
+  }
+}
