@@ -115,6 +115,44 @@ test("visibility hints remove inactive Chat Files and clear active private metad
   }
 });
 
+test("visibility recovery replaces an initial channel tail GET already in flight", async () => {
+  const client = new QueryClient();
+  const stale = Promise.withResolvers();
+  const attempts = [];
+  const history = new InfiniteQueryObserver(client, {
+    queryKey: workspaceKey(scope, "channels", "general", "history", 0),
+    initialPageParam: null,
+    getNextPageParam: () => undefined,
+    queryFn: ({ signal }) => {
+      attempts.push(signal);
+      return attempts.length === 1 ? stale.promise : Promise.resolve("fresh");
+    },
+  });
+  const sibling = new InfiniteQueryObserver(client, {
+    queryKey: workspaceKey(other, "channels", "general", "history", 0),
+    initialPageParam: null,
+    getNextPageParam: () => undefined,
+    queryFn: () => stale.promise,
+  });
+  const stop = history.subscribe(() => {});
+  const stopSibling = sibling.subscribe(() => {});
+  try {
+    assert.equal(attempts.length, 1);
+    const visibility = workspaceVisibilityRefresh(client, scope, () => true);
+    await visibility.domains("organization");
+    assert.equal(attempts.length, 2);
+    assert.equal(attempts[0].aborted, true);
+    const siblingRead = sibling.refetch();
+    stale.resolve("stale");
+    assert.deepEqual((await siblingRead).data.pages, ["stale"]);
+    assert.deepEqual(history.getCurrentResult().data.pages, ["fresh"]);
+  } finally {
+    stop();
+    stopSibling();
+    client.clear();
+  }
+});
+
 test("socket recovery deduplicates focus/online/open and keeps one trailing authority refresh", async () => {
   let now = 100;
   const releases = [];

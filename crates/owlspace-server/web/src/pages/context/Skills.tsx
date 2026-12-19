@@ -142,6 +142,7 @@ export function Skills(props: ModuleProps) {
       <ErrorState error={action.error} />
       {!local.length && !selection && (
         <div
+          className="context-empty"
           onDragOver={canWrite ? allowDrop : undefined}
           onDrop={
             canWrite
@@ -153,7 +154,7 @@ export function Skills(props: ModuleProps) {
           }
         >
           <EmptyState
-            icon="sliders"
+            variant="section"
             title={t("context.skillsEmpty")}
             detail={t("context.skillsHint")}
           >

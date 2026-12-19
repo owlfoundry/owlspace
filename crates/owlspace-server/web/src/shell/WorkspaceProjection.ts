@@ -5,6 +5,7 @@ import type { Schema } from "../api/session";
 
 export const WorkspaceProjection = createContext<{
   people: People;
+  interruptedAt: number;
   channels: UseQueryResult<Schema<"ChannelSummary">[]>;
 } | null>(null);
 

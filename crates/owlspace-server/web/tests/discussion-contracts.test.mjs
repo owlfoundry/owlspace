@@ -162,6 +162,7 @@ test("a projected message offers full content but cannot rewrite or copy the pro
     )?.[1] ?? "";
   const projected = render({});
   assert.match(projected, /Load full content/);
+  assert.doesNotMatch(projected, /data-message-body-complete/);
   assert.match(projected, /<button[^>]*disabled[^>]*>Copy full text<\/button>/);
   const labels = [
     "Copy full text",
@@ -186,6 +187,7 @@ test("a projected message offers full content but cannot rewrite or copy the pro
   assert.equal((untruncated.match(/class="action-menu"/g) ?? []).length, 1);
   assert.doesNotMatch(desktopActions(untruncated), /popover|disabled/);
   assert.doesNotMatch(untruncated, /Load full content/);
+  assert.match(untruncated, /data-message-body-complete="true"/);
   const otherAuthor = desktopActions(render(complete, { account: "other" }));
   assert.match(otherAuthor, /Create Card from Message/i);
   assert.doesNotMatch(otherAuthor, /Link Card|Edit message|Delete message/i);
@@ -196,6 +198,53 @@ test("a projected message offers full content but cannot rewrite or copy the pro
   assert.doesNotMatch(
     readOnly,
     /Link Card|Create Card|Edit message|Delete message/i,
+  );
+
+  await t.test(
+    "discussion messages render Markdown blocks and keep the soft line break",
+    () => {
+      const body = [
+        "First line with **bold**, *italic*, and `inline`.",
+        "Second line with a [link](https://example.test/guide).",
+        "",
+        "- Item one",
+        "- Item two",
+        "",
+        "1. Step one",
+        "2. Step two",
+        "",
+        "> Quoted text",
+        "",
+        "```text",
+        "  indented line",
+        "```",
+      ].join("\n");
+      const markup = render({ ...complete, body });
+      assert.match(
+        markup,
+        /<strong>bold<\/strong>, <em>italic<\/em>, and <code>inline<\/code>\.\nSecond line/,
+      );
+      assert.match(
+        markup,
+        /<a href="https:\/\/example\.test\/guide"[^>]*>link<\/a>/,
+      );
+      assert.match(
+        markup,
+        /<ul>\s*<li>Item one<\/li>\s*<li>Item two<\/li>\s*<\/ul>/,
+      );
+      assert.match(
+        markup,
+        /<ol>\s*<li>Step one<\/li>\s*<li>Step two<\/li>\s*<\/ol>/,
+      );
+      assert.match(
+        markup,
+        /<blockquote>\s*<p>Quoted text<\/p>\s*<\/blockquote>/,
+      );
+      assert.match(
+        markup,
+        /<pre><code class="language-text"> {2}indented line\n<\/code><\/pre>/,
+      );
+    },
   );
 
   await t.test(

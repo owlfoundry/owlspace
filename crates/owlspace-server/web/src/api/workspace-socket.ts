@@ -108,7 +108,7 @@ export function startWorkspaceSocket(
     };
   }
   function focus() {
-    if (lifecycle.phase === "active" && !urgentOnOpen) recoverTransport();
+    if (lifecycle.phase === "active" && !urgentOnOpen) recoverTransport(true);
   }
   function park() {
     transportEpoch++;
@@ -131,7 +131,7 @@ export function startWorkspaceSocket(
         urgentOnOpen = true;
       }
       connect();
-      if (!urgentOnOpen) recoverTransport();
+      if (!urgentOnOpen) recoverTransport(true);
     }
   }, host);
   function stop() {

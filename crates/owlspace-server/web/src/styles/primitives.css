@@ -1141,35 +1141,6 @@ dialog::backdrop {
 .composer--form .composer-footer {
   border-block-start: 1px solid var(--owl-border);
 }
-.composer--chat > textarea {
-  min-block-size: 48px;
-  max-block-size: min(12em, 30dvh);
-  field-sizing: content;
-}
-.composer--chat .composer-attachments {
-  display: grid;
-  gap: 4px;
-}
-.composer--chat .composer-footer {
-  padding: 4px 6px 6px;
-}
-.composer--chat .inline-attachments > .button,
-.composer--chat .composer-mention .picker-trigger {
-  justify-content: center;
-  inline-size: 32px;
-  block-size: 32px;
-  padding: 0;
-}
-.composer--chat .composer-mention :is(.picker-trigger-value, .picker-chevron) {
-  display: none;
-}
-.composer--chat .composer-mention .picker-panel:not([popover]) {
-  inset-block-start: auto;
-  inset-block-end: calc(100% + 4px);
-}
-.composer--chat .composer-mention .picker-trigger:hover:not(:disabled) {
-  background: var(--owl-surface-hover);
-}
 .composer-footer > .button {
   margin-inline-start: auto;
 }

@@ -1,6 +1,3 @@
-.discussion-surface {
-  --discussion-width: 800px;
-}
 .discussion-layout {
   display: grid;
   grid-template-columns: minmax(150px, 210px) minmax(0, 1fr);
@@ -51,7 +48,8 @@
   background: var(--owl-accent);
 }
 .discussion-thread {
-  container-type: inline-size;
+  --discussion-rail: 1120px;
+
   display: grid;
   min-inline-size: 0;
   grid-template-rows: minmax(0, 1fr) auto;
@@ -73,7 +71,7 @@
   border-radius: 8px;
   padding-block: 7px 4px;
   padding-inline: 46px 8px;
-  gap: 3px;
+  gap: 2px;
 }
 .discussion-message[aria-current="true"] {
   box-shadow: inset 3px 0 var(--owl-accent);
@@ -109,6 +107,9 @@
 }
 .discussion-author .meta {
   margin-inline-start: 0;
+  color: var(--owl-subtle);
+  font-size: 11px;
+  font-weight: 400;
 }
 @media (width < 760px) {
   .discussion-layout {
@@ -136,18 +137,21 @@
 .discussion-history {
   min-block-size: 0;
   overflow-y: auto;
+  overflow-anchor: none;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
+.discussion-history,
+.discussion-compose-gutter {
+  /* Align the composer edge with the scrollport on classic scrollbars, too. */
+  scrollbar-gutter: stable;
+  scrollbar-width: thin;
+  padding-inline: var(--page-gutter);
+}
 .discussion-history-inner,
-.discussion-compose-gutter > :is(.composer-form, .notice) {
-  /* Size from the thread, not the history's scrollport. */
-  inline-size: min(
-    var(--discussion-width),
-    calc(100cqi - 2 * var(--page-gutter))
-  );
-  margin-inline-start: var(--page-gutter);
-  max-inline-size: calc(100% - 2 * var(--page-gutter));
+.discussion-compose-gutter > * {
+  inline-size: min(100%, var(--discussion-rail));
+  margin-inline: auto;
 }
 .discussion-history-inner {
   min-block-size: 100%;
@@ -169,12 +173,16 @@
   background: var(--owl-surface);
 }
 .discussion-compose-gutter {
+  overflow-y: auto;
   padding-block: 8px 10px;
 }
 .timeline-jump {
   position: absolute;
   inset-block-end: calc(100% + 6px);
-  inset-inline-end: 14px;
+  inset-inline-end: max(
+    var(--page-gutter),
+    (100% - var(--discussion-rail)) / 2
+  );
 }
 .thread-title {
   display: flex;
@@ -265,12 +273,6 @@
 .discussion-message:focus-within .message-actions-desktop {
   opacity: 1;
 }
-@media (width >= 640px) and (not (pointer: coarse)) {
-  .discussion-message[data-continued] .discussion-message-actions {
-    inset-block-start: auto;
-    inset-block-end: 100%;
-  }
-}
 .message-actions-mobile {
   display: none;
 }
@@ -297,13 +299,162 @@
 .discussion-message .safe-markdown {
   max-inline-size: 72ch;
 }
-@media (width >= 1600px) {
-  .discussion-surface {
-    --discussion-width: 880px;
+.discussion-message .safe-markdown > * {
+  margin-block: 0;
+}
+.discussion-message .safe-markdown > * + * {
+  margin-block-start: 7px;
+}
+.discussion-message .safe-markdown :is(p, li) {
+  white-space: pre-line;
+}
+.discussion-message .safe-markdown pre {
+  direction: ltr;
+  text-align: start;
+  white-space: pre;
+}
+.discussion-message .safe-markdown blockquote {
+  border-inline-start: 2px solid var(--owl-control-border);
+  padding-block: 3px;
+  padding-inline-start: 12px;
+  color: var(--owl-muted);
+}
+.discussion-message .safe-markdown blockquote > p {
+  margin-block: 0;
+}
+.discussion-message .safe-markdown :is(blockquote > p + p, li + li) {
+  margin-block-start: 3px;
+}
+.discussion-message .safe-markdown :is(ul, ol) {
+  padding-inline-start: 22px;
+}
+.discussion-message .safe-markdown ul {
+  list-style-type: disc;
+}
+.discussion-message .safe-markdown ol {
+  list-style-type: decimal;
+}
+.discussion-message .safe-markdown :not(pre) > code {
+  padding: 1px 4px;
+  border-radius: 4px;
+  background: var(--owl-sidebar);
+}
+.discussion-message .safe-markdown a:not(.inline-card-link) {
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.discussion-compose-area .composer--chat,
+.discussion-edit {
+  --editor-control: 32px;
+}
+.composer-chat-bar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 0 5px 3px 6px;
+}
+.composer--chat > .composer-chat-input {
+  min-block-size: 40px;
+  max-block-size: min(12em, 30dvh);
+  border-radius: 0;
+  background: transparent;
+  padding: 10px 12px;
+  line-height: 20px;
+  field-sizing: content;
+}
+.composer-chat-bar > .composer-send {
+  margin-inline-start: auto;
+}
+.discussion-editor-button,
+.composer-chat-bar .inline-attachments > .button,
+.composer-chat-bar .composer-mention .picker-trigger {
+  flex: none;
+  justify-content: center;
+  inline-size: var(--editor-control);
+  block-size: var(--editor-control);
+  min-block-size: var(--editor-control);
+  padding: 0;
+}
+.composer-chat-bar .composer-send:disabled:not([aria-busy="true"]) {
+  border-color: transparent;
+  background: var(--owl-surface-subtle);
+  color: var(--owl-subtle);
+}
+.composer-chat-bar
+  .composer-mention
+  :is(.picker-trigger-value, .picker-chevron) {
+  display: none;
+}
+.composer-chat-bar .composer-mention .picker-panel:not([popover]) {
+  inset-block-start: auto;
+  inset-block-end: calc(100% + 4px);
+  inset-inline: 0 auto;
+}
+.composer-chat-bar .composer-mention .picker-trigger:hover:not(:disabled),
+.discussion-format-toggle[aria-expanded="true"] {
+  background: var(--owl-surface-hover);
+}
+.discussion-format-toggle {
+  font-weight: 600;
+}
+.discussion-format-tools:not([hidden]),
+.discussion-edit-format {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+}
+.discussion-format-group {
+  display: flex;
+  align-items: center;
+  position: relative;
+}
+.discussion-format-group + .discussion-format-group {
+  margin-inline-start: 4px;
+  padding-inline-start: 5px;
+}
+.discussion-format-group + .discussion-format-group::before {
+  content: "";
+  position: absolute;
+  inset-inline-start: 0;
+  inset-block: 24%;
+  border-inline-start: 1px solid var(--owl-border);
+}
+.composer--chat {
+  display: flex;
+  flex-direction: column;
+}
+.composer--chat .discussion-format-tools {
+  background: var(--owl-surface-subtle);
+  border-start-start-radius: 9px;
+  border-start-end-radius: 9px;
+  padding: 2px 4px 2px 6px;
+  border-block-end: 1px solid var(--owl-border);
+}
+.composer--chat .composer-attachments {
+  display: grid;
+  gap: 4px;
+  padding: 0 8px 5px;
+}
+.discussion-edit-format {
+  margin-block-start: 4px;
+}
+@media (pointer: coarse) {
+  .discussion-compose-area .composer--chat,
+  .discussion-edit {
+    --editor-control: 44px;
+  }
+  .composer--chat > .composer-chat-input {
+    font-size: 16px;
+  }
+  .discussion-format-group + .discussion-format-group {
+    margin-inline-start: 0;
+    padding-inline-start: 1px;
   }
 }
-@media (1024px <= width < 1280px) {
-  .discussion-surface {
-    --discussion-width: 760px;
-  }
+:dir(rtl) .composer-send > svg {
+  transform: scaleX(-1);
+}
+:lang(zh) .discussion-message .safe-markdown,
+:lang(ja) .discussion-message .safe-markdown {
+  max-inline-size: 44ic;
 }
