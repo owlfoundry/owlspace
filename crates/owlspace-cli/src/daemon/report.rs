@@ -17,7 +17,7 @@ use crate::{
 
 use super::{
     carrier::unauthorized,
-    runtime::{self, RuntimeAdapter, qualification::InventoryState},
+    runtime::{self, RuntimeAdapter, accounts::AccountTarget, qualification::InventoryState},
 };
 
 type Selection = Option<(IntegrationSelection, Box<dyn RuntimeAdapter>)>;
@@ -31,6 +31,12 @@ pub(super) struct Settings {
 
 pub(super) struct Report {
     pub runtime: Vec<ReportRuntimeState>,
+    pub binding_version: i64,
+    pub codex_targets: Vec<AccountTarget>,
+    pub shared_targets: std::collections::BTreeMap<
+        owlspace_types::runtime_accounts::RuntimeAccountProvider,
+        Vec<AccountTarget>,
+    >,
     pub directories: Vec<ProjectDirectory>,
     pub unavailable: usize,
 }
@@ -174,18 +180,24 @@ impl Settings {
         &self,
         snapshot: &MachineBindingSnapshot,
         mut manifest: impl FnMut(AgentKey) -> Option<IntegrationSelection>,
+        mut connected: impl FnMut(AgentKey) -> bool,
     ) -> Report {
         let Some(inventory) = self.inventory.observed() else {
             // Keep the last confirmed runtime observations in Core until we
             // have a new snapshot. Directory reports don't depend on probing.
             return Report {
                 runtime: Vec::new(),
+                binding_version: snapshot.binding_version,
+                codex_targets: Vec::new(),
+                shared_targets: std::collections::BTreeMap::new(),
                 directories: self.directories.clone(),
                 unavailable: 0,
             };
         };
         let mut agents = Vec::new();
         let mut unavailable = 0;
+        let mut codex_targets = Vec::new();
+        let mut shared_targets = std::collections::BTreeMap::<_, Vec<_>>::new();
         for binding in &snapshot.bindings {
             for agent in &binding.agents {
                 let key = AgentKey {
@@ -195,6 +207,31 @@ impl Settings {
                 let (effective, selected) =
                     self.select(key, agent.desired_runtime_config.as_ref(), manifest(key));
                 unavailable += usize::from(selected.is_none());
+                if let Some((_, adapter)) = &selected
+                    && agent.runtime_account_eligible
+                    && connected(key)
+                {
+                    let target = adapter
+                        .codex_account_program()
+                        .map(|program| (&mut codex_targets, program))
+                        .or_else(|| {
+                            adapter.shared_account_program().map(|(provider, program)| {
+                                (shared_targets.entry(provider).or_default(), program)
+                            })
+                        });
+                    if let Some((targets, program)) = target
+                        && let Some(runtime_identity) = adapter.probe()
+                    {
+                        targets.push(AccountTarget {
+                            workspace_id: binding.workspace_id,
+                            agent_id: agent.agent_id,
+                            slot_id: agent.desired_runtime_account,
+                            model: effective.config.model.clone(),
+                            program,
+                            runtime_identity,
+                        });
+                    }
+                }
                 agents.push(ReportAgentRuntimeState {
                     workspace_id: key.workspace_id,
                     agent_id: key.agent_id,
@@ -218,6 +255,9 @@ impl Settings {
         }
         Report {
             runtime,
+            binding_version: snapshot.binding_version,
+            codex_targets,
+            shared_targets,
             directories: self.directories.clone(),
             unavailable,
         }
@@ -352,6 +392,9 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
                 .map(|id| MachineBindingAgent {
                     agent_id: Uuid::from_u128(id),
                     name: "Test Agent".into(),
+                    desired_runtime_account: None,
+                    runtime_account_generation: 0,
+                    runtime_account_eligible: true,
                     desired_runtime_config: Some(if id == 2049 {
                         AgentRuntimeConfig {
                             channel: Some("incompatible".into()),
@@ -364,7 +407,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
                 .collect(),
         }],
     };
-    let report = settings.report(&snapshot, |_| None);
+    let report = settings.report(&snapshot, |_| None, |_| false);
     let sizes: Vec<_> = report
         .runtime
         .iter()

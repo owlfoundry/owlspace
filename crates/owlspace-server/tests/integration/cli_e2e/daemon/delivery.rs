@@ -69,15 +69,72 @@ struct Traffic {
     completions: AtomicUsize,
     renewals: AtomicUsize,
     renewed: Notify,
+    prepared_logins: AtomicUsize,
+    lose_first_preparation: AtomicBool,
+    pause_preparation: AtomicBool,
+    preparation_committed: Notify,
+    release_preparation: Notify,
+    pause_unconfirmed_report: AtomicBool,
+    lose_account_receipts: AtomicBool,
+    unconfirmed_report_started: Notify,
+    release_unconfirmed_report: Notify,
+    unconfirmed_report_committed: Notify,
+}
+
+async fn observe_account_report(traffic: &Traffic, request: Request, next: Next) -> Response {
+    let (head, body) = request.into_parts();
+    let body = axum::body::to_bytes(body, 128 * 1024).await.unwrap();
+    let unconfirmed = serde_json::from_slice::<Value>(&body).is_ok_and(|value| {
+        value["unconfirmed_slots"]
+            .as_array()
+            .is_some_and(|slots| !slots.is_empty())
+    });
+    if unconfirmed && traffic.pause_unconfirmed_report.load(Ordering::Relaxed) {
+        traffic.unconfirmed_report_started.notify_one();
+        traffic.release_unconfirmed_report.notified().await;
+    }
+    let response = next.run(Request::from_parts(head, Body::from(body))).await;
+    if unconfirmed && response.status().is_success() {
+        traffic.unconfirmed_report_committed.notify_one();
+        if traffic.lose_account_receipts.load(Ordering::Relaxed) {
+            return std::future::pending().await;
+        }
+    }
+    response
 }
 
 async fn observe(State(traffic): State<Arc<Traffic>>, request: Request, next: Next) -> Response {
     let path = request.uri().path();
+    if path == "/api/machine/runtime-accounts" && request.method() == Method::PUT {
+        return observe_account_report(&traffic, request, next).await;
+    }
     if path == "/api/machine/bindings" && request.method() == Method::GET {
         traffic.binding_reads.fetch_add(1, Ordering::Relaxed);
         if traffic.deny_bindings.load(Ordering::Relaxed) {
             return StatusCode::SERVICE_UNAVAILABLE.into_response();
         }
+    }
+    if path.starts_with("/api/machine/runtime-logins/") && request.method() == Method::PUT {
+        let (head, body) = request.into_parts();
+        let body = axum::body::to_bytes(body, 8192).await.unwrap();
+        let prepared =
+            serde_json::from_slice::<Value>(&body).is_ok_and(|value| value["action"] == "prepared");
+        let response = next.run(Request::from_parts(head, Body::from(body))).await;
+        if prepared && response.status().is_success() {
+            traffic.prepared_logins.fetch_add(1, Ordering::Relaxed);
+            traffic.preparation_committed.notify_one();
+            if traffic
+                .lose_first_preparation
+                .swap(false, Ordering::Relaxed)
+            {
+                // The PUT committed in Core, but the daemon sees no response.
+                return std::future::pending().await;
+            }
+            if traffic.pause_preparation.load(Ordering::Relaxed) {
+                traffic.release_preparation.notified().await;
+            }
+        }
+        return response;
     }
     if path.contains("/deliveries/") {
         if path.ends_with("/claim") {

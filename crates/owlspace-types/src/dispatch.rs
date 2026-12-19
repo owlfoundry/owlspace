@@ -122,6 +122,8 @@ pub struct ClaimDelivery {
     pub attempt_generation: i64,
     pub carrier_epoch: i64,
     pub applied_binding_version: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_account_slot: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

@@ -36,6 +36,12 @@ On Windows, private local state belongs to the current user or uses the elevated
 
 The CLI client reads up to 16 MiB per JSON control-plane response. File payloads use a separate streaming path.
 
+### Runtime account management
+
+Enable the local profile that owns the Machine with `owlspace daemon runtime-accounts --profile <alias> enable`. Run the same command with `disable` to withdraw permission. Profiles start disabled. The daemon watches this local setting, stops remote sign-in when disabled, and removes the profile’s account observations from Core. Disabling account management keeps locally enrolled credentials and blocks new work that requires an isolated slot while the selection cannot be verified. The daemon records renamed homes as unconfirmed until Core returns a durable decision, and resubmits their IDs after a lost response or restart. Rejected homes stop counting toward the slot limit and are no longer inspected or used. Their native credentials stay on disk.
+
+Use `owlspace daemon runtime-accounts --profile <alias> label --slot <id-or-suffix> --name <label>` to name a verified isolated slot. The full slot ID or its unique last eight characters identifies the slot. Use a short, recognizable label without an email address. Machine owners see the labels; shared Agent usage omits them. See [provider support](harness-playbooks.md#runtime-account-support) and [account selection and privacy](../07-daemon-and-agent-integrations.md#runtime-accounts-and-usage).
+
 ## Binding reconciliation
 
 Fetch the versioned Machine binding snapshot at startup, reload, reconnect, and after the first carrier becomes routable. The post-open read closes the gap before invalidations can arrive. Keep one outbound carrier per attached Workspace. Each daemon process uses a fresh `generation`; Core advances `connection_epoch` on admission. Discard older snapshots, apply current bindings and project mappings together, close removed carriers, and stop their admission. Publish the bounded project directory list when it changes; never send history contents.

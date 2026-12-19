@@ -1,0 +1,1054 @@
+//! Account RPCs use the same native executable and credential context as a turn.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    future::Future,
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
+
+use owlspace_client::{ClientError, MachineClient};
+use owlspace_types::runtime_accounts::{
+    ReportRuntimeAccounts, RuntimeAccountLink, RuntimeAccountObservation, RuntimeAccountProvider,
+    RuntimeDeviceChallenge, RuntimeDevicePage, RuntimeLoginClaim, RuntimeLoginProvider,
+    RuntimeLoginUpdate, RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
+};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use tokio::{io::AsyncReadExt, process::Command, sync::watch, time};
+use uuid::Uuid;
+
+use super::{
+    native::{invalid, scrub},
+    process::Tree,
+    rpc::Rpc,
+    stdio::Stdio,
+};
+use crate::{daemon::report::Report, state::ProfileState};
+
+pub(super) mod claude;
+mod copilot;
+mod grok;
+pub(super) mod kimi;
+mod kiro;
+pub(in crate::daemon) mod observed;
+pub(super) mod opencode;
+mod qoder;
+pub(super) mod qwen;
+pub(super) mod trae;
+
+const DEVICE_URL: &str = "https://auth.openai.com/codex/device";
+const REQUEST: Duration = Duration::from_secs(5);
+const PROBE: Duration = Duration::from_secs(6);
+const CODEX_OVERRIDES: &[&str] = &[
+    "OPENAI_API_KEY",
+    "CODEX_API_KEY",
+    "OPENAI_BASE_URL",
+    "OPENAI_ORG_ID",
+    "OPENAI_PROJECT_ID",
+    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+    "CODEX_CHATGPT_BASE_URL",
+    "CODEX_OPENAI_BASE_URL",
+];
+
+fn observed_at() -> i64 {
+    ::time::OffsetDateTime::now_utc().unix_timestamp()
+}
+
+pub(in crate::daemon) struct AccountTarget {
+    pub workspace_id: Uuid,
+    pub agent_id: Uuid,
+    pub slot_id: Option<Uuid>,
+    pub model: Option<String>,
+    pub program: PathBuf,
+    pub runtime_identity: String,
+}
+
+pub(super) fn isolated(command: &mut Command, home: &Path) {
+    // The file backend is scoped to CODEX_HOME; keychain entries and ambient API
+    // keys are shared by the OS user and cannot participate in an isolated slot.
+    for key in CODEX_OVERRIDES {
+        command.env_remove(key);
+    }
+    command
+        .env("CODEX_HOME", home)
+        .env_remove("CODEX_USE_KEYRING")
+        .args([
+            "-c",
+            "cli_auth_credentials_store=\"file\"",
+            "-c",
+            "forced_login_method=\"chatgpt\"",
+            "-c",
+            "model_provider=\"openai\"",
+        ]);
+}
+
+pub(super) async fn initialize(rpc: &mut Rpc) -> io::Result<()> {
+    let id = rpc.request("initialize", json!({"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await?;
+    let initialized = rpc.reply(id, |_| None).await?;
+    if !initialized["userAgent"].is_string() {
+        return Err(invalid());
+    }
+    rpc.notify("initialized", None).await
+}
+
+async fn codex_account(rpc: &mut Rpc) -> io::Result<Value> {
+    let id = rpc
+        .request("account/read", json!({"refreshToken":false}))
+        .await?;
+    let mut reply = rpc.reply(id, |_| None).await?;
+    Ok(reply["account"].take())
+}
+
+pub(super) async fn fingerprint(rpc: &mut Rpc) -> io::Result<String> {
+    codex_fingerprint(&codex_account(rpc).await?).ok_or_else(invalid)
+}
+
+fn codex_fingerprint(account: &Value) -> Option<String> {
+    let email = account["email"]
+        .as_str()
+        .filter(|value| !value.is_empty() && value.len() <= 254)?;
+    (account["type"] == "chatgpt").then(|| hex::encode(Sha256::digest(email.as_bytes())))
+}
+
+fn app_server(program: &Path, home: &Path) -> io::Result<Rpc> {
+    let mut command = Command::new(program);
+    command
+        .current_dir(home)
+        .args(["app-server", "--listen", "stdio://"]);
+    scrub(&mut command);
+    isolated(&mut command, home);
+    Ok(Rpc::new(Stdio::spawn(command)?, false))
+}
+
+fn unavailable() -> RuntimeUsage {
+    RuntimeUsage {
+        status: RuntimeUsageStatus::Unavailable,
+        windows: Vec::new(),
+        balance: None,
+        credits: None,
+    }
+}
+
+fn read_window(frame: &Value, bucket: RuntimeQuotaBucket) -> Option<RuntimeQuotaWindow> {
+    let used_percent = frame["usedPercent"]
+        .as_f64()
+        .filter(|p| (0.0..=100.0).contains(p))?;
+    Some(RuntimeQuotaWindow {
+        bucket: Some(bucket),
+        used_percent: Some(used_percent),
+        duration_minutes: frame["windowDurationMins"]
+            .as_u64()
+            .and_then(|n| u32::try_from(n).ok())
+            .filter(|n| (1..=525_600).contains(n)),
+        resets_at: frame["resetsAt"]
+            .as_i64()
+            .filter(|n| (0..=253_402_300_799).contains(n)),
+    })
+}
+
+fn read_credits(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    (!whole.is_empty()
+        && whole.len() <= 12
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && !fraction.is_empty()
+        && fraction.len() <= 6
+        && fraction.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| text.to_owned())
+}
+
+fn codex_bucket(id: &str, snapshot: &Value) -> RuntimeQuotaBucket {
+    match id {
+        "codex" => return RuntimeQuotaBucket::Codex,
+        "codex_bengalfox" => return RuntimeQuotaBucket::CodexSpark,
+        "gpt-reserve" | "gpt_reserve" => return RuntimeQuotaBucket::CodexReserve,
+        "codex_other" => return RuntimeQuotaBucket::CodexOther,
+        _ => {}
+    }
+    // Pass known public model/pool names through a closed vocabulary. Upstream
+    // free-form names and opaque IDs are never included in the observation.
+    for field in ["limitName", "normalModelSlug"] {
+        if let Some(name) = snapshot[field].as_str() {
+            if name.eq_ignore_ascii_case("GPT-5.3-Codex-Spark") {
+                return RuntimeQuotaBucket::CodexSpark;
+            }
+            if name.eq_ignore_ascii_case("gpt-reserve") {
+                return RuntimeQuotaBucket::CodexReserve;
+            }
+        }
+    }
+    RuntimeQuotaBucket::CodexAdditional
+}
+
+fn bucket_windows<'a>(
+    id: &str,
+    snapshot: &'a Value,
+) -> impl Iterator<Item = RuntimeQuotaWindow> + use<'a> {
+    let bucket = codex_bucket(id, snapshot);
+    ["primary", "secondary"]
+        .into_iter()
+        .filter_map(move |key| read_window(&snapshot[key], bucket))
+}
+
+fn limited_credits(snapshot: &Value) -> Option<String> {
+    let credits = &snapshot["credits"];
+    (credits["unlimited"] == false)
+        .then(|| read_credits(&credits["balance"]))
+        .flatten()
+}
+
+fn rate_limits(frame: &Value) -> RuntimeUsage {
+    let legacy = &frame["rateLimits"];
+    let legacy_id = legacy["limitId"].as_str().unwrap_or("codex");
+    let by_id = frame["rateLimitsByLimitId"].as_object();
+    let primary = by_id.and_then(|map| map.get(legacy_id));
+    let bucket = codex_bucket(legacy_id, primary.unwrap_or(legacy));
+    let mut windows: Vec<_> = ["primary", "secondary"]
+        .into_iter()
+        .filter_map(|key| {
+            primary
+                .and_then(|snapshot| read_window(&snapshot[key], bucket))
+                .or_else(|| read_window(&legacy[key], bucket))
+        })
+        .collect();
+    if let Some(map) = by_id {
+        windows.extend(
+            map.iter()
+                .filter(|(id, _)| id.as_str() != legacy_id)
+                .flat_map(|(id, snapshot)| bucket_windows(id, snapshot))
+                .take(8 - windows.len()),
+        );
+    }
+    let credits = primary
+        .filter(|snapshot| snapshot["credits"].is_object())
+        .map_or_else(|| limited_credits(legacy), limited_credits);
+    if windows.is_empty() && credits.is_none() {
+        return unavailable();
+    }
+    RuntimeUsage {
+        status: RuntimeUsageStatus::Available,
+        windows,
+        credits,
+        balance: None,
+    }
+}
+
+async fn inspect(
+    program: &Path,
+    home: &Path,
+    include_usage: bool,
+) -> io::Result<(String, RuntimeUsage)> {
+    time::timeout(PROBE, async {
+        let mut rpc = app_server(program, home)?;
+        initialize(&mut rpc).await?;
+        let id = fingerprint(&mut rpc).await?;
+        let usage = if include_usage {
+            time::timeout(Duration::from_secs(3), async {
+                let request = rpc.request("account/rateLimits/read", Value::Null).await?;
+                let output = rpc.reply(request, |_| None).await?;
+                Ok::<_, io::Error>(rate_limits(&output))
+            })
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .unwrap_or_else(unavailable)
+        } else {
+            unavailable()
+        };
+        rpc.finish().await;
+        Ok((id, usage))
+    })
+    .await?
+}
+
+async fn inspect_default_codex(program: &Path) -> io::Result<RuntimeUsage> {
+    // Keep the native credential context intact. An ambient authentication or
+    // endpoint override makes this source ambiguous, even if account/read says ChatGPT.
+    if CODEX_OVERRIDES
+        .iter()
+        .any(|key| std::env::var_os(key).is_some())
+    {
+        return Ok(unavailable());
+    }
+    let work = tempfile::tempdir()?;
+    let mut command = Command::new(program);
+    command
+        .current_dir(work.path())
+        .args(["app-server", "--listen", "stdio://"]);
+    scrub(&mut command);
+    time::timeout(PROBE, async {
+        let mut rpc = Rpc::new(Stdio::spawn(command)?, false);
+        initialize(&mut rpc).await?;
+        let id = rpc
+            .request("config/read", json!({"includeLayers":false}))
+            .await?;
+        let conf = rpc.reply(id, |_| None).await?;
+        let config = &conf["config"];
+        let usage = if default_codex_provider(config) {
+            let account = codex_account(&mut rpc).await?;
+            if account.is_null() {
+                RuntimeUsage {
+                    status: RuntimeUsageStatus::SignedOut,
+                    ..unavailable()
+                }
+            } else if let Some(identity) = codex_fingerprint(&account) {
+                let id = rpc.request("account/rateLimits/read", Value::Null).await?;
+                let reply = rpc.reply(id, |_| None).await?;
+                if fingerprint(&mut rpc).await? != identity {
+                    return Err(invalid());
+                }
+                rate_limits(&reply)
+            } else {
+                unavailable()
+            }
+        } else {
+            unavailable()
+        };
+        rpc.finish().await;
+        Ok(usage)
+    })
+    .await?
+}
+
+fn default_codex_provider(config: &Value) -> bool {
+    config.is_object()
+        && (config["model_provider"].is_null() || config["model_provider"] == "openai")
+        && config["openai_base_url"].is_null()
+        && config["chatgpt_base_url"].is_null()
+        && config["model_providers"]["openai"].is_null()
+}
+
+async fn request<T>(
+    future: impl Future<Output = Result<T, owlspace_client::ClientError>>,
+) -> io::Result<T> {
+    time::timeout(REQUEST, future)
+        .await?
+        .map_err(|_| io::ErrorKind::ConnectionAborted.into())
+}
+
+async fn authenticate_codex(
+    program: &Path,
+    home: &Path,
+    machine: &MachineClient,
+    claim: &RuntimeLoginClaim,
+) -> io::Result<String> {
+    let mut rpc = app_server(program, home)?;
+    let response = time::timeout(PROBE, async {
+        initialize(&mut rpc).await?;
+        let id = rpc
+            .request("account/login/start", json!({"type":"chatgptDeviceCode"}))
+            .await?;
+        rpc.reply(id, |_| None).await
+    })
+    .await??;
+    if response["type"] != "chatgptDeviceCode" || response["verificationUrl"] != DEVICE_URL {
+        return Err(invalid());
+    }
+    let login = response["loginId"]
+        .as_str()
+        .and_then(|id| Uuid::parse_str(id).ok())
+        .ok_or_else(invalid)?;
+    let code = response["userCode"].as_str().ok_or_else(invalid)?;
+    if !valid_user_code(code) {
+        return Err(invalid());
+    }
+    request(machine.update_runtime_login(
+        claim.operation_id,
+        &RuntimeLoginUpdate::Challenge {
+            claim_id: claim.claim_id,
+            challenge: RuntimeDeviceChallenge {
+                page: RuntimeDevicePage::Codex,
+                user_code: code.to_owned(),
+            },
+        },
+    ))
+    .await?;
+    loop {
+        let frame = rpc.next().await?;
+        if frame["method"] != "account/login/completed" {
+            if frame.get("id").is_some() && frame.get("method").is_some() {
+                return Err(invalid());
+            }
+            continue;
+        }
+        let params = &frame["params"];
+        if params["loginId"]
+            .as_str()
+            .and_then(|id| Uuid::parse_str(id).ok())
+            != Some(login)
+        {
+            continue;
+        }
+        if params["success"] != true {
+            return Err(invalid());
+        }
+        break;
+    }
+    rpc.finish().await;
+    let (identity, _) = inspect(program, home, false).await?;
+    Ok(identity)
+}
+
+fn valid_user_code(code: &str) -> bool {
+    (6..=16).contains(&code.len())
+        && code
+            .bytes()
+            .all(|byte| byte.is_ascii_uppercase() || byte.is_ascii_digit() || byte == b'-')
+}
+
+async fn authenticate(
+    program: &Path,
+    home: &Path,
+    machine: &MachineClient,
+    claim: &RuntimeLoginClaim,
+) -> io::Result<String> {
+    match claim.provider {
+        RuntimeLoginProvider::Codex => authenticate_codex(program, home, machine, claim).await,
+        RuntimeLoginProvider::KimiCode => {
+            kimi::authenticate(program, home, async |challenge| {
+                request(machine.update_runtime_login(
+                    claim.operation_id,
+                    &RuntimeLoginUpdate::Challenge {
+                        claim_id: claim.claim_id,
+                        challenge,
+                    },
+                ))
+                .await
+            })
+            .await
+        }
+    }
+}
+
+async fn login(
+    machine: &MachineClient,
+    state: &ProfileState,
+    program: &Path,
+    claim: RuntimeLoginClaim,
+) {
+    let Ok(staging) = state.create_account_staging() else {
+        let _ = request(machine.update_runtime_login(
+            claim.operation_id,
+            &RuntimeLoginUpdate::Failed {
+                claim_id: claim.claim_id,
+            },
+        ))
+        .await;
+        return;
+    };
+    let home = staging.path().join("account");
+    let mut timer = time::interval_at(time::Instant::now() + REQUEST, REQUEST);
+    let auth = authenticate(program, &home, machine, &claim);
+    tokio::pin!(auth);
+    let deadline = time::sleep(Duration::from_secs(300));
+    tokio::pin!(deadline);
+    let result = loop {
+        tokio::select! {
+            () = &mut deadline => return,
+            _ = timer.tick() => {
+                if !state.runtime_accounts_enabled().unwrap_or(false)
+                    || request(machine.update_runtime_login(claim.operation_id, &RuntimeLoginUpdate::Renew { claim_id: claim.claim_id })).await.is_err()
+                {
+                    return;
+                }
+            }
+            result = &mut auth => break result,
+        }
+    };
+    if let Ok(fingerprint) = result
+        && let Ok(pending) =
+            state.prepare_runtime_account(claim.operation_id, claim.provider, &staging, fingerprint)
+    {
+        let update = RuntimeLoginUpdate::Prepared {
+            claim_id: claim.claim_id,
+        };
+        // Reconcile a lost preparation response on the same claim. Only a later
+        // directory report proves the slot is installed and makes the operation succeed.
+        for _ in 0..2 {
+            if !state.runtime_accounts_enabled().unwrap_or(false) {
+                return;
+            }
+            match time::timeout(
+                REQUEST,
+                machine.update_runtime_login(claim.operation_id, &update),
+            )
+            .await
+            {
+                Ok(Ok(())) => {
+                    if state.runtime_accounts_enabled().unwrap_or(false)
+                        && pending.publish().is_err()
+                    {
+                        let _ = request(machine.update_runtime_login(
+                            claim.operation_id,
+                            &RuntimeLoginUpdate::Failed {
+                                claim_id: claim.claim_id,
+                            },
+                        ))
+                        .await;
+                    }
+                    return;
+                }
+                Err(_) | Ok(Err(ClientError::Transport | ClientError::UnknownCommit)) => {}
+                _ => return,
+            }
+        }
+    } else {
+        let _ = request(machine.update_runtime_login(
+            claim.operation_id,
+            &RuntimeLoginUpdate::Failed {
+                claim_id: claim.claim_id,
+            },
+        ))
+        .await;
+    }
+}
+
+async fn report_shared(
+    state: &ProfileState,
+    report: &Report,
+    publication: &mut ReportRuntimeAccounts,
+) {
+    for (&provider, targets) in &report.shared_targets {
+        if publication.accounts.len() == 32 {
+            break;
+        }
+        let Some(slot_id) = state.shared_account_slot(provider) else {
+            continue;
+        };
+        let Some(first) = targets.first() else {
+            continue;
+        };
+        if targets.iter().any(|target| target.program != first.program) {
+            continue;
+        }
+        let probe = match provider {
+            RuntimeAccountProvider::Antigravity => antigravity_usage(&first.program)
+                .await
+                .map(|usage| (usage, targets.iter().collect())),
+            RuntimeAccountProvider::KimiCode => kimi::usage(&first.program, targets).await,
+            RuntimeAccountProvider::GrokBuild => grok::usage(&first.program, targets).await,
+            RuntimeAccountProvider::Copilot => copilot::usage(&first.program)
+                .await
+                .map(|usage| (usage, targets.iter().collect())),
+            RuntimeAccountProvider::Kiro => kiro::usage(&first.program)
+                .await
+                .map(|usage| (usage, targets.iter().collect())),
+            RuntimeAccountProvider::Qoder => qoder::usage(&first.program)
+                .await
+                .map(|usage| (usage, targets.iter().collect())),
+            RuntimeAccountProvider::Codex
+            | RuntimeAccountProvider::Claude
+            | RuntimeAccountProvider::OpenCode
+            | RuntimeAccountProvider::QwenCode
+            | RuntimeAccountProvider::Trae => continue,
+        };
+        let (usage, linked) = probe.unwrap_or_else(|_| (unavailable(), Vec::new()));
+        let available = usage.status == RuntimeUsageStatus::Available;
+        publication.accounts.push(RuntimeAccountObservation {
+            slot_id,
+            provider,
+            selectable: false,
+            alias: None,
+            observed_at: observed_at(),
+            usage,
+        });
+        publication.links.extend(
+            linked
+                .into_iter()
+                .filter(|target| available && target.slot_id.is_none())
+                .take(256 - publication.links.len())
+                .map(|target| RuntimeAccountLink {
+                    workspace_id: target.workspace_id,
+                    agent_id: target.agent_id,
+                    slot_id,
+                }),
+        );
+    }
+}
+
+fn login_programs(report: &Report) -> BTreeMap<RuntimeLoginProvider, &Path> {
+    let mut programs = BTreeMap::new();
+    // ACP qualification proves the turn protocol. Kimi's separate native
+    // Web device and account contracts were verified starting at 2.9.1.
+    let kimi_web = report.runtime.first().is_some_and(|report| {
+        report.harnesses.iter().any(|harness| {
+            harness.harness == RuntimeLoginProvider::KimiCode.harness()
+                && harness
+                    .version
+                    .as_deref()
+                    .and_then(|value| semver::Version::parse(value).ok())
+                    .is_some_and(|version| version >= semver::Version::new(2, 9, 1))
+        })
+    });
+    for (provider, targets) in [
+        (RuntimeLoginProvider::Codex, report.codex_targets.as_slice()),
+        (
+            RuntimeLoginProvider::KimiCode,
+            report
+                .shared_targets
+                .get(&RuntimeAccountProvider::KimiCode)
+                .map_or(&[][..], Vec::as_slice),
+        ),
+    ] {
+        if (provider != RuntimeLoginProvider::KimiCode || kimi_web)
+            && let Some(first) = targets.first()
+            && targets.iter().all(|target| target.program == first.program)
+        {
+            programs.insert(provider, first.program.as_path());
+        }
+    }
+    programs
+}
+
+fn isolated_targets(
+    report: &Report,
+) -> impl Iterator<Item = (RuntimeLoginProvider, Uuid, &AccountTarget)> {
+    report
+        .codex_targets
+        .iter()
+        .map(|target| (RuntimeLoginProvider::Codex, target))
+        .chain(
+            report
+                .shared_targets
+                .get(&RuntimeAccountProvider::KimiCode)
+                .into_iter()
+                .flatten()
+                .map(|target| (RuntimeLoginProvider::KimiCode, target)),
+        )
+        .filter_map(|(provider, target)| target.slot_id.map(|slot| (provider, slot, target)))
+}
+
+async fn report_accounts(
+    state: &ProfileState,
+    report: &Report,
+    programs: &BTreeMap<RuntimeLoginProvider, &Path>,
+    observed: &observed::Observed,
+    local_slots: Vec<(Uuid, bool)>,
+) -> ReportRuntimeAccounts {
+    let enabled = state.runtime_accounts_enabled().unwrap_or(false);
+    let mut publication = ReportRuntimeAccounts {
+        binding_version: report.binding_version,
+        sequence: 0,
+        device_login_providers: programs.keys().copied().collect(),
+        enabled,
+        accounts: Vec::new(),
+        links: Vec::new(),
+        unconfirmed_slots: local_slots
+            .iter()
+            .filter_map(|(slot, pending)| pending.then_some(*slot))
+            .collect(),
+    };
+    if !enabled {
+        return publication;
+    }
+    let selected: HashSet<_> = isolated_targets(report)
+        .map(|(provider, slot, _)| (provider, slot))
+        .collect();
+    let mut slots: Vec<_> = local_slots
+        .into_iter()
+        .filter_map(|(id, _)| state.runtime_account(id).ok().map(|account| (id, account)))
+        .filter(|(_, account)| programs.contains_key(&account.provider))
+        .collect();
+    // All enrolled local slots fit the same directory limit. Reserve their
+    // selections first, including when comparison rows were enrolled later.
+    slots.sort_unstable_by_key(|(slot, account)| {
+        (
+            !selected.contains(&(account.provider, *slot)),
+            std::cmp::Reverse(*slot),
+        )
+    });
+    let proof = report_isolated_slots(slots, programs, &mut publication.accounts).await;
+    link_accounts(
+        &mut publication,
+        isolated_targets(report).filter_map(|(provider, slot, target)| {
+            let allowed = match (provider, proof.get(&slot)?) {
+                (RuntimeLoginProvider::Codex, None) => true,
+                (RuntimeLoginProvider::KimiCode, Some(models)) => {
+                    models.allows(target.model.as_deref())
+                }
+                _ => false,
+            };
+            allowed.then_some((slot, target))
+        }),
+    );
+    if let Some(program) = programs.get(&RuntimeLoginProvider::Codex) {
+        report_default_codex(state, report, program, &mut publication).await;
+    }
+    report_shared(state, report, &mut publication).await;
+    for provider in [
+        RuntimeAccountProvider::Claude,
+        RuntimeAccountProvider::OpenCode,
+        RuntimeAccountProvider::QwenCode,
+        RuntimeAccountProvider::Trae,
+    ] {
+        if let Some(targets) = report.shared_targets.get(&provider) {
+            observed.report(provider, targets, &mut publication);
+        }
+    }
+    publication
+}
+
+async fn report_default_codex(
+    state: &ProfileState,
+    report: &Report,
+    program: &Path,
+    publication: &mut ReportRuntimeAccounts,
+) {
+    let defaults = || {
+        report
+            .codex_targets
+            .iter()
+            .filter(|target| target.slot_id.is_none())
+    };
+    if publication.accounts.len() == 32 || defaults().next().is_none() {
+        return;
+    }
+    let Some(slot_id) = state.shared_account_slot(RuntimeAccountProvider::Codex) else {
+        return;
+    };
+    let usage = inspect_default_codex(program)
+        .await
+        .unwrap_or_else(|_| unavailable());
+    let available = usage.status == RuntimeUsageStatus::Available;
+    publication.accounts.push(RuntimeAccountObservation {
+        slot_id,
+        provider: RuntimeAccountProvider::Codex,
+        selectable: false,
+        alias: None,
+        observed_at: observed_at(),
+        usage,
+    });
+    if available {
+        link_accounts(publication, defaults().map(|target| (slot_id, target)));
+    }
+}
+
+fn link_accounts<'a>(
+    publication: &mut ReportRuntimeAccounts,
+    targets: impl Iterator<Item = (Uuid, &'a AccountTarget)>,
+) {
+    let accounts = &publication.accounts;
+    publication.links.extend(
+        targets
+            .filter_map(|(slot_id, target)| {
+                accounts
+                    .iter()
+                    .any(|account| account.slot_id == slot_id)
+                    .then_some(RuntimeAccountLink {
+                        workspace_id: target.workspace_id,
+                        agent_id: target.agent_id,
+                        slot_id,
+                    })
+            })
+            .take(256 - publication.links.len()),
+    );
+}
+
+type IsolatedProbe = (RuntimeAccountObservation, Option<kimi::ManagedModels>);
+
+async fn report_isolated_slots(
+    slots: Vec<(Uuid, crate::state::NativeAccount)>,
+    programs: &BTreeMap<RuntimeLoginProvider, &Path>,
+    accounts: &mut Vec<RuntimeAccountObservation>,
+) -> HashMap<Uuid, Option<kimi::ManagedModels>> {
+    let mut probes = tokio::task::JoinSet::new();
+    let mut proof = HashMap::new();
+    for (slot, account) in slots.into_iter().take(32) {
+        let provider = account.provider;
+        let program = programs[&provider].to_path_buf();
+        probes.spawn(async move {
+            let (identity, usage, models) = match provider {
+                RuntimeLoginProvider::Codex => {
+                    let (identity, usage) = inspect(&program, &account.home, true).await.ok()?;
+                    (identity, usage, None)
+                }
+                RuntimeLoginProvider::KimiCode => {
+                    let (identity, usage, models) =
+                        kimi::observe_isolated(&program, &account.home).await.ok()?;
+                    (identity, usage, Some(models))
+                }
+            };
+            (identity == account.fingerprint).then_some((
+                RuntimeAccountObservation {
+                    slot_id: slot,
+                    provider: provider.account(),
+                    selectable: true,
+                    alias: account.alias,
+                    observed_at: observed_at(),
+                    usage,
+                },
+                models,
+            ))
+        });
+        if probes.len() == 4 {
+            collect_probe(&mut probes, accounts, &mut proof).await;
+        }
+    }
+    while !probes.is_empty() {
+        collect_probe(&mut probes, accounts, &mut proof).await;
+    }
+    proof
+}
+
+fn antigravity_windows(frame: &Value) -> RuntimeUsage {
+    let mut windows = Vec::new();
+    let Some(groups) = frame["command"]["data"]["groups"].as_array() else {
+        return unavailable();
+    };
+    for bucket in groups
+        .iter()
+        .filter_map(|group| group["buckets"].as_array())
+        .flatten()
+    {
+        let (kind, duration_minutes) = match bucket["id"].as_str() {
+            Some("gemini-5h") => (RuntimeQuotaBucket::Gemini, 300),
+            Some("gemini-weekly") => (RuntimeQuotaBucket::Gemini, 10_080),
+            Some("3p-5h") => (RuntimeQuotaBucket::ClaudeAndGpt, 300),
+            Some("3p-weekly") => (RuntimeQuotaBucket::ClaudeAndGpt, 10_080),
+            Some("gemini-argon-5h") => (RuntimeQuotaBucket::GeminiArgon, 300),
+            Some("gemini-argon-weekly") => (RuntimeQuotaBucket::GeminiArgon, 10_080),
+            _ => continue,
+        };
+        if bucket["disabled"] == true
+            || windows.iter().any(|w: &RuntimeQuotaWindow| {
+                w.bucket == Some(kind) && w.duration_minutes == Some(duration_minutes)
+            })
+        {
+            continue;
+        }
+        let Some(fraction) = bucket["remaining_fraction"]
+            .as_f64()
+            .filter(|f| (0.0..=1.0).contains(f))
+        else {
+            continue;
+        };
+        windows.push(RuntimeQuotaWindow {
+            bucket: Some(kind),
+            duration_minutes: Some(duration_minutes),
+            used_percent: Some((1.0 - fraction) * 100.0),
+            resets_at: bucket["reset_time"].as_str().and_then(reset_timestamp),
+        });
+    }
+    let mut usage = unavailable();
+    if !windows.is_empty() {
+        usage.status = RuntimeUsageStatus::Available;
+        usage.windows = windows;
+    }
+    usage
+}
+
+fn reset_timestamp(raw: &str) -> Option<i64> {
+    ::time::OffsetDateTime::parse(raw, &::time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(::time::OffsetDateTime::unix_timestamp)
+        .filter(|reset| (0..=253_402_300_799).contains(reset))
+}
+
+async fn antigravity_usage(program: &Path) -> io::Result<RuntimeUsage> {
+    let mut command = Command::new(program);
+    scrub(&mut command);
+    command.args(["usage", "--json"]);
+    Ok(antigravity_windows(
+        &time::timeout(PROBE, native_json(command)).await??,
+    ))
+}
+
+async fn native_json(command: Command) -> io::Result<Value> {
+    let mut tree = Tree::spawn(command, true)?;
+    let (stdin, stdout, mut stderr) = tree.pipes();
+    drop(stdin);
+    let mut buffer = Vec::new();
+    let mut output = stdout.take(128 * 1024 + 1);
+    let mut sink = tokio::io::sink();
+    tokio::try_join!(
+        output.read_to_end(&mut buffer),
+        tokio::io::copy(&mut stderr, &mut sink)
+    )?;
+    if buffer.len() > 128 * 1024 || !tree.wait_success().await? {
+        return Err(invalid());
+    }
+    serde_json::from_slice(&buffer).map_err(|_| invalid())
+}
+
+async fn collect_probe(
+    probes: &mut tokio::task::JoinSet<Option<IsolatedProbe>>,
+    accounts: &mut Vec<RuntimeAccountObservation>,
+    proof: &mut HashMap<Uuid, Option<kimi::ManagedModels>>,
+) {
+    if let Some(Ok(Some((account, models)))) = probes.join_next().await {
+        proof.insert(account.slot_id, models);
+        accounts.push(account);
+    }
+}
+
+pub(in crate::daemon) async fn publish(
+    machine: MachineClient,
+    state: ProfileState,
+    mut reports: watch::Receiver<Option<std::sync::Arc<Report>>>,
+    observed: observed::Observed,
+) {
+    let mut timer = time::interval(Duration::from_secs(60));
+    timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut cleared = None;
+    let mut logins = tokio::task::JoinSet::new();
+    loop {
+        let report = reports.borrow_and_update().clone();
+        if state.runtime_accounts_configured()
+            && let Some(report) = report
+        {
+            let enabled = state.runtime_accounts_enabled().unwrap_or(false);
+            let programs = if enabled {
+                login_programs(&report)
+            } else {
+                BTreeMap::new()
+            };
+            let slots = state.runtime_account_slots().unwrap_or_default();
+            if enabled
+                || cleared != Some(report.binding_version)
+                || slots.iter().any(|(_, pending)| *pending)
+            {
+                if logins.is_empty()
+                    && !programs.is_empty()
+                    && let Ok(Some(claim)) = request(machine.claim_runtime_login()).await
+                    && let Some(program) = programs.get(&claim.provider)
+                {
+                    let (machine, state, program) =
+                        (machine.clone(), state.clone(), program.to_path_buf());
+                    logins.spawn(async move { login(&machine, &state, &program, claim).await });
+                }
+                let mut input = report_accounts(&state, &report, &programs, &observed, slots).await;
+                if enabled != state.runtime_accounts_enabled().unwrap_or(false) {
+                    continue;
+                }
+                if let Ok(sequence) = state.next_runtime_account_sequence() {
+                    input.sequence = sequence;
+                    if let Ok(receipt) = request(machine.put_runtime_accounts(&input)).await
+                        && state
+                            .apply_runtime_account_receipt(&input.unconfirmed_slots, receipt)
+                            .is_ok()
+                    {
+                        cleared = (!enabled).then_some(report.binding_version);
+                    }
+                }
+            }
+        }
+        tokio::select! {
+            changed = reports.changed() => if changed.is_err() { return },
+            _ = logins.join_next(), if !logins.is_empty() => {},
+            _ = timer.tick() => {},
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn codex_native_readback_uses_isolated_home_and_only_reports_usage() {
+        use crate::daemon::runtime::protocol_tests::fixture_bin;
+
+        let directory = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        let binary = directory
+            .path()
+            .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
+        std::fs::copy(fixture_bin(), &binary).unwrap();
+        let (identity, value) = inspect(&binary, home.path(), true).await.unwrap();
+        assert_eq!(
+            identity,
+            hex::encode(Sha256::digest(b"fixture-account@example.test"))
+        );
+        assert_eq!(value.windows[0].used_percent, Some(23.5));
+        assert!(
+            !serde_json::to_string(&value)
+                .unwrap()
+                .contains("example.test")
+        );
+    }
+
+    #[test]
+    fn codex_uses_populated_buckets_without_repeating_the_legacy_default() {
+        let snapshot = json!({
+            "accountId":"private-id",
+            "rateLimits":{
+                "limitId":"codex", "primary":{"usedPercent":16},
+                "credits":{"unlimited":false,"balance":"4.20"}
+            },
+            "rateLimitsByLimitId":{
+                "codex":{"limitId":"codex","primary":{"usedPercent":32,"windowDurationMins":300},
+                         "secondary":{"usedPercent":45,"windowDurationMins":10080}},
+                "codex_bengalfox":{"limitId":"codex_bengalfox","limitName":"GPT-5.3-Codex-Spark",
+                                    "primary":{"usedPercent":77}},
+                "gpt-reserve":{"limitId":"gpt-reserve","primary":{"usedPercent":1}},
+                "private-id":{"limitName":"private@example.test","primary":{"usedPercent":14}},
+                "empty":null
+            }
+        });
+        let usage = rate_limits(&snapshot);
+        assert_eq!(usage.status, RuntimeUsageStatus::Available);
+        assert_eq!(usage.credits.as_deref(), Some("4.20"));
+        assert_eq!(usage.windows.len(), 5);
+        assert_eq!(usage.windows[0].bucket, Some(RuntimeQuotaBucket::Codex));
+        assert!((usage.windows[0].used_percent.unwrap() - 32.0).abs() < f64::EPSILON);
+        assert_eq!(usage.windows[1].duration_minutes, Some(10_080));
+        assert_eq!(
+            usage.windows[2].bucket,
+            Some(RuntimeQuotaBucket::CodexSpark)
+        );
+        assert_eq!(
+            usage.windows[3].bucket,
+            Some(RuntimeQuotaBucket::CodexReserve)
+        );
+        assert_eq!(
+            usage.windows[4].bucket,
+            Some(RuntimeQuotaBucket::CodexAdditional)
+        );
+        assert!(!serde_json::to_string(&usage).unwrap().contains("private"));
+    }
+
+    #[test]
+    fn codex_prefers_valid_new_windows_individually_and_fills_missing_or_invalid_ones() {
+        for modern_secondary in [Value::Null, json!({"usedPercent": 101})] {
+            let usage = rate_limits(&json!({
+                "rateLimits": {
+                    "limitId":"codex", "primary":{"usedPercent":10,"windowDurationMins":300},
+                    "secondary":{"usedPercent":55,"windowDurationMins":10080}
+                },
+                "rateLimitsByLimitId": {
+                    "codex": {"primary":{"usedPercent":25,"windowDurationMins":300},"secondary":modern_secondary},
+                    "codex_bengalfox":{"primary":{"usedPercent":85,"windowDurationMins":300}}
+                }
+            }));
+            assert_eq!(
+                usage
+                    .windows
+                    .iter()
+                    .map(|window| (window.bucket, window.used_percent, window.duration_minutes))
+                    .collect::<Vec<_>>(),
+                [
+                    (Some(RuntimeQuotaBucket::Codex), Some(25.0), Some(300)),
+                    (Some(RuntimeQuotaBucket::Codex), Some(55.0), Some(10_080)),
+                    (Some(RuntimeQuotaBucket::CodexSpark), Some(85.0), Some(300)),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn codex_keeps_legacy_windows_when_the_corresponding_bucket_is_empty() {
+        let usage = rate_limits(&json!({
+            "rateLimits":{"primary":{"usedPercent":32}},
+            "rateLimitsByLimitId":{"codex": {"primary":null}, "codex_other": {"primary":{"usedPercent":16}}}
+        }));
+        assert_eq!(usage.windows.len(), 2);
+        assert_eq!(usage.windows[0].bucket, Some(RuntimeQuotaBucket::Codex));
+        assert_eq!(
+            usage.windows[1].bucket,
+            Some(RuntimeQuotaBucket::CodexOther)
+        );
+    }
+}

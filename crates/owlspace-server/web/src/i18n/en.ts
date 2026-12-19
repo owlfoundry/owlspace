@@ -1436,6 +1436,109 @@ export const en = {
   "groups.loadingGroups": "Loading Groups",
   "groups.machine": "Machine",
   "groups.explicit": "explicit",
+  "runtimeAccounts.agentTitle": "Runtime account usage",
+  "runtimeAccounts.machineTitle": "Runtime accounts and usage",
+  "runtimeAccounts.nativeHelp": "Commands to run on this Machine",
+  "runtimeAccounts.aliases": "Account aliases",
+  "runtimeAccounts.loading": "Loading runtime accounts",
+  "runtimeAccounts.sharedPool":
+    "These limits apply to the shared provider account, not just this Agent.",
+  "runtimeAccounts.noLink":
+    "No effective runtime account usage is available for this Agent.",
+  "runtimeAccounts.unobserved":
+    "The daemon has not verified an account for this Agent’s effective runtime.",
+  "runtimeAccounts.signed_out": "No native subscription sign-in was found.",
+  "runtimeAccounts.reporting.unreported":
+    "This profile has not reported its account-management setting. Enable it locally to get started.",
+  "runtimeAccounts.reporting.disabled":
+    "Account reporting is disabled in the local profile.",
+  "runtimeAccounts.reporting.enabled":
+    "Account reporting is enabled on this Machine.",
+  "runtimeAccounts.reporting.stale":
+    "The Machine’s account report is out of date.",
+  "runtimeAccounts.support.turn":
+    "Usage appears after a supported Agent turn identifies the account.",
+  "runtimeAccounts.support.exhaustion":
+    "Choose the subscription in the native CLI. Only quota exhaustion and reset are reported.",
+  "runtimeAccounts.support.unsupported":
+    "OwlSpace does not read usage for this runtime.",
+  "runtimeAccounts.login.publishing":
+    "Sign-in verified. Waiting for the Machine to publish the account…",
+  "runtimeAccounts.login.verifying": "Checking the existing sign-in request…",
+  "runtimeAccounts.labelHint":
+    "Set an account label locally using the slot’s displayed suffix.",
+  "runtimeAccounts.noSlots": "No reported accounts.",
+  "runtimeAccounts.unavailable":
+    "Usage is not available from this runtime account.",
+  "runtimeAccounts.expired":
+    "This observation expired. Wait for the Machine to report again.",
+  "runtimeAccounts.bucketWindow": "{bucket} · {window}",
+  "runtimeAccounts.bucket.codex": "Codex",
+  "runtimeAccounts.bucket.codex_spark": "GPT-5.3-Codex-Spark",
+  "runtimeAccounts.bucket.codex_reserve": "Luna Reserve (gpt-reserve)",
+  "runtimeAccounts.bucket.codex_other": "Other Codex models",
+  "runtimeAccounts.bucket.codex_additional": "Additional Codex pool",
+  "runtimeAccounts.bucket.claude_plan": "Claude plan",
+  "runtimeAccounts.bucket.claude_opus": "Claude Opus",
+  "runtimeAccounts.bucket.claude_sonnet": "Claude Sonnet",
+  "runtimeAccounts.bucket.claude_apps": "Claude OAuth apps",
+  "runtimeAccounts.bucket.open_code_rolling": "OpenCode Go rolling",
+  "runtimeAccounts.bucket.open_code_weekly": "OpenCode Go weekly",
+  "runtimeAccounts.bucket.open_code_monthly": "OpenCode Go monthly",
+  "runtimeAccounts.bucket.kimi_plan": "Kimi plan",
+  "runtimeAccounts.bucket.kimi_monthly": "Kimi monthly total",
+  "runtimeAccounts.bucket.kimi_code": "Kimi Code monthly",
+  "runtimeAccounts.bucket.grok_plan": "Grok Build plan",
+  "runtimeAccounts.bucket.grok_monthly": "Grok Build monthly",
+  "runtimeAccounts.bucket.copilot_premium": "Premium interactions",
+  "runtimeAccounts.bucket.copilot_chat": "Copilot chat",
+  "runtimeAccounts.bucket.copilot_completions": "Copilot completions",
+  "runtimeAccounts.bucket.kiro_plan": "Kiro plan",
+  "runtimeAccounts.bucket.kiro_add_on": "Kiro add-on",
+  "runtimeAccounts.bucket.qoder_plan": "Qoder plan",
+  "runtimeAccounts.bucket.qoder_add_on": "Qoder add-on",
+  "runtimeAccounts.bucket.qwen_plan": "Qwen plan",
+  "runtimeAccounts.bucket.trae_personal_plan": "Trae personal plan",
+  "runtimeAccounts.bucket.trae_employee_plan": "Trae employee plan",
+  "runtimeAccounts.bucket.gemini": "Gemini",
+  "runtimeAccounts.bucket.claude_and_gpt": "Claude and GPT",
+  "runtimeAccounts.bucket.gemini_argon": "Gemini Argon",
+  "runtimeAccounts.windowDays": "{count}-day window",
+  "runtimeAccounts.windowHours": "{count}-hour window",
+  "runtimeAccounts.windowMinutes": "{count}-minute window",
+  "runtimeAccounts.window": "Quota window",
+  "runtimeAccounts.usedPercent": "{used} used",
+  "runtimeAccounts.limitReached": "Limit reached",
+  "runtimeAccounts.resets": "Resets {time}",
+  "runtimeAccounts.observed": "Observed {time}",
+  "runtimeAccounts.credits": "Provider credits",
+  "runtimeAccounts.balance": "Monetary balance",
+  "runtimeAccounts.share": "Share runtime usage",
+  "runtimeAccounts.shareHint":
+    "People who can view this Agent can see its pool usage. Other Agents can still share the same pool.",
+  "runtimeAccounts.selection": "Runtime account",
+  "runtimeAccounts.selectionHint":
+    "Applies to new work. Switching accounts starts a new native session.",
+  "runtimeAccounts.defaultSlot": "Machine runtime default",
+  "runtimeAccounts.unavailableSlot": "Unavailable account · {slot}",
+  "runtimeAccounts.writeRequired":
+    "Device sign-in requires write access to an attached Workspace.",
+  "runtimeAccounts.optIn":
+    "Enable remote account management for the enrolled local daemon profile. A connected Codex Agent is required for Codex device sign-in.",
+  "runtimeAccounts.addAccount": "Sign in to another {provider} account",
+  "runtimeAccounts.deviceInstructions":
+    "Open the official provider device page and confirm this one-time code. You can return here after you finish signing in.",
+  "runtimeAccounts.openDevice": "Open official device page",
+  "runtimeAccounts.cancel": "Cancel sign-in",
+  "runtimeAccounts.refresh": "Refresh accounts",
+  "runtimeAccounts.login.pending": "Waiting for the Machine daemon…",
+  "runtimeAccounts.login.running": "Waiting for device sign-in…",
+  "runtimeAccounts.login.succeeded":
+    "Sign-in completed. The verified account is ready to select.",
+  "runtimeAccounts.login.failed":
+    "The Machine could not complete provider sign-in.",
+  "runtimeAccounts.login.cancelled": "Sign-in cancelled.",
+  "runtimeAccounts.login.expired": "This sign-in request expired.",
   "runtime.detectedRuntimes": "Detected runtimes",
   "runtime.reported": "Reported",
   "runtime.noVerifiedChannels": "No verified channels",

@@ -131,6 +131,12 @@ const KINDS: &[Kind] = &[
     Kind::Audit,
     Kind::DeletedWorkspace,
     Kind::ViewerPostingRateLimit,
+    Kind::Rows(
+        "RuntimeDeviceLogin",
+        "runtime_device_logins",
+        "e.deadline <= $2 - interval '1 day'",
+        "e.deadline, e.id",
+    ),
 ];
 
 #[derive(Clone, Copy)]

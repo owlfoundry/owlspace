@@ -134,7 +134,7 @@ pub(super) async fn claim(
         .claim_from_carrier(
             &ctx.bearer,
             ctx.attempt(body.attempt_generation),
-            body.applied_binding_version,
+            (body.applied_binding_version, body.runtime_account_slot),
             body.carrier_epoch,
         )
         .await?;

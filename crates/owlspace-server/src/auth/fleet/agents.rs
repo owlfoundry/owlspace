@@ -341,6 +341,7 @@ impl AuthService {
             .await?;
         invalidate_connect_code(&mut tx, scope, machine.id, agent_id).await?;
         let issued = mint_agent_credential(&mut tx, scope, agent_id).await?;
+        let wake = bump_bindings(&mut tx, machine).await?;
         audit(
             &mut tx,
             InviteScope::Workspace(scope),
@@ -350,6 +351,7 @@ impl AuthService {
         )
         .await?;
         tx.commit().await?;
+        crate::jobs::record_committed_wake(wake);
         Ok(issued)
     }
 
@@ -435,6 +437,7 @@ impl AuthService {
             return Err(AuthError::Unauthorized);
         }
         let issued = mint_agent_credential(&mut tx, scope, agent_id).await?;
+        let wake = bump_bindings(&mut tx, machine).await?;
         audit(
             &mut tx,
             InviteScope::Workspace(scope),
@@ -444,6 +447,7 @@ impl AuthService {
         )
         .await?;
         tx.commit().await?;
+        crate::jobs::record_committed_wake(wake);
         Ok(issued)
     }
 
@@ -531,16 +535,18 @@ impl AuthService {
         if active {
             crate::authority::revoke_agents(tx, scope, &[agent_id]).await?;
         }
-        let mut wake = active.then(OffsetDateTime::now_utc);
         if remove {
             crate::authority::mark_agents_removed(tx, scope, &[agent_id]).await?;
             sqlx::query("UPDATE workspace_machines SET default_agent_id = NULL
                WHERE (organization_id, workspace_id, machine_id, default_agent_id) = ($1, $2, $3, $4)")
                 .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
                 .execute(&mut **tx).await?;
-            let binding_wake = bump_bindings(tx, machine).await?;
-            wake = Some(wake.map_or(binding_wake, |prior| prior.min(binding_wake)));
         }
+        let wake = if active || remove {
+            Some(bump_bindings(tx, machine).await?)
+        } else {
+            None
+        };
         if active || remove || invalidated {
             let operation = if remove {
                 "agent.remove"

@@ -1,4 +1,6 @@
-use std::{io, time::Duration};
+use std::{io, path::PathBuf, time::Duration};
+
+use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 
 use serde_json::{Value, json};
 use tokio::{sync::oneshot, time};
@@ -9,6 +11,7 @@ use crate::harnesses::{AcpDialect, ChannelSpec};
 use super::{
     ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
     STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome,
+    accounts::{kimi, observed, opencode, qwen, trae},
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
     rpc::{InteractiveRequestDeclined, Rpc, result, server_request},
     setup_timeout,
@@ -19,13 +22,58 @@ const INTERACTIVE_DECLINED: &str = "acp_interactive_request_declined";
 
 pub(super) struct Acp(pub Launch);
 
+enum UsageEvidence {
+    Kimi(PathBuf),
+    OpenCode(PathBuf),
+    Qwen,
+    Trae(PathBuf),
+}
+
 impl RuntimeAdapter for Acp {
     fn probe(&self) -> Option<String> {
         self.0.identity()
     }
 
+    fn shared_account_program(&self) -> Option<(RuntimeAccountProvider, PathBuf)> {
+        let provider = match self.0.harness {
+            "antigravity" => RuntimeAccountProvider::Antigravity,
+            "kimi-code" => RuntimeAccountProvider::KimiCode,
+            "grok-build" => RuntimeAccountProvider::GrokBuild,
+            "copilot" => RuntimeAccountProvider::Copilot,
+            "qoder" => RuntimeAccountProvider::Qoder,
+            "kiro" => RuntimeAccountProvider::Kiro,
+            "qwen-code" => RuntimeAccountProvider::QwenCode,
+            "trae" => RuntimeAccountProvider::Trae,
+            "opencode" if !self.0.channel.has_acp_launch_override() => {
+                RuntimeAccountProvider::OpenCode
+            }
+            _ => return None,
+        };
+        self.0.program().map(|program| (provider, program))
+    }
+
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
-        let io = Stdio::spawn(self.0.command(&turn)?)?;
+        let mut command = self.0.command(&turn)?;
+        if let Some(account) = &turn.account {
+            if self.0.harness != "kimi-code" || account.provider.harness() != self.0.harness {
+                return Err(invalid());
+            }
+            kimi::isolate(&mut command, &account.home);
+        }
+        let usage_evidence = match self.0.harness {
+            "kimi-code" if turn.account.is_some() => Some(UsageEvidence::Kimi(PathBuf::from(
+                command.as_std().get_program(),
+            ))),
+            "opencode" if !self.0.channel.has_acp_launch_override() => Some(
+                UsageEvidence::OpenCode(PathBuf::from(command.as_std().get_program())),
+            ),
+            "qwen-code" => Some(UsageEvidence::Qwen),
+            "trae" => Some(UsageEvidence::Trae(PathBuf::from(
+                command.as_std().get_program(),
+            ))),
+            _ => None,
+        };
+        let io = Stdio::spawn(command)?;
         let (active, driver) = Driver::open(&turn);
         let (model, effort) = (self.0.model.clone(), self.0.effort.clone());
         tokio::spawn(own(
@@ -35,6 +83,7 @@ impl RuntimeAdapter for Acp {
             self.0.channel,
             model,
             effort,
+            usage_evidence,
         ));
         Ok(active)
     }
@@ -78,7 +127,7 @@ async fn setup(
     channel: &ChannelSpec,
     model: Option<String>,
     effort: Option<String>,
-) -> io::Result<String> {
+) -> io::Result<(String, Option<String>)> {
     let initialized = call(rpc, "initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")}})).await?;
     let method = session_method(&initialized, turn.input.resume_thread.is_some())?;
     let mut params = json!({"cwd":turn.cwd.to_str().ok_or_else(invalid)?,"mcpServers":[]});
@@ -134,26 +183,84 @@ async fn setup(
             }
         }
     }
-    Ok(id)
+    let effective_model = session["configOptions"]
+        .as_array()
+        .and_then(|options| {
+            options
+                .iter()
+                .find(|option| option["category"] == "model" && option["type"] == "select")
+        })
+        .and_then(|option| option["currentValue"].as_str())
+        .map(ToOwned::to_owned);
+    Ok((id, effective_model))
 }
 
 async fn own(
     mut rpc: Rpc,
-    turn: PinnedTurn,
+    mut turn: PinnedTurn,
     mut driver: Driver,
     channel: &ChannelSpec,
     model: Option<String>,
     effort: Option<String>,
+    usage_evidence: Option<UsageEvidence>,
 ) {
+    let qwen_sample = matches!(usage_evidence, Some(UsageEvidence::Qwen))
+        && turn
+            .observed_usage
+            .as_ref()
+            .is_some_and(observed::Sink::begin);
+    let start = async {
+        let verified = if let (Some(UsageEvidence::Kimi(program)), Some(account)) =
+            (&usage_evidence, &turn.account)
+        {
+            let (identity, verified_model) =
+                kimi::inspect(program, &account.home, Some(&turn.cwd), model.as_deref()).await?;
+            if identity != account.fingerprint {
+                return Err(invalid());
+            }
+            Some(verified_model)
+        } else {
+            None
+        };
+        let result = setup(&mut rpc, &turn, channel, model, effort).await?;
+        if verified
+            .as_ref()
+            .is_some_and(|verified| result.1.as_ref() != Some(verified))
+        {
+            return Err(invalid());
+        }
+        Ok(result)
+    };
     let setup = tokio::select! {
         () = driver.stop() => None,
-        result = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), setup(&mut rpc, &turn, channel, model, effort)) => Some(result),
+        result = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), start) => Some(result),
     };
     let outcome = match setup {
-        Some(Ok(Ok(session))) => {
-            prompt(&mut rpc, &turn, &mut driver, &session, channel.acp_dialect)
-                .await
-                .unwrap_or(TurnOutcome::Uncertain)
+        Some(Ok(Ok((session, model)))) => {
+            let quota_sink = match (usage_evidence, turn.observed_usage.take()) {
+                (Some(UsageEvidence::OpenCode(program)), Some(sink)) => {
+                    opencode::observe(program, turn.cwd.clone(), model.as_deref(), sink);
+                    None
+                }
+                (Some(UsageEvidence::Trae(program)), Some(sink)) => {
+                    trae::observe(program, turn.cwd.clone(), sink);
+                    None
+                }
+                (Some(UsageEvidence::Qwen), Some(sink)) => {
+                    (qwen_sample && qwen::subscription_model(model.as_deref())).then_some(sink)
+                }
+                _ => None,
+            };
+            prompt(
+                &mut rpc,
+                &turn,
+                &mut driver,
+                &session,
+                channel.acp_dialect,
+                quota_sink.as_ref(),
+            )
+            .await
+            .unwrap_or(TurnOutcome::Uncertain)
         }
         Some(Ok(Err(error))) if matches!(error.get_ref(), Some(source) if source.is::<InteractiveRequestDeclined>()) => {
             intervention(INTERACTIVE_DECLINED)
@@ -253,6 +360,7 @@ async fn prompt(
     driver: &mut Driver,
     session: &str,
     dialect: AcpDialect,
+    quota_sink: Option<&observed::Sink>,
 ) -> io::Result<TurnOutcome> {
     let turn_id = (dialect == AcpDialect::A13nHarnessUi).then(|| Uuid::new_v4().to_string());
     let mut params =
@@ -309,6 +417,13 @@ async fn prompt(
                 driver.running(&turn.input, turn_id.is_some())?;
             }
             if let Some(response) = response {
+                if response.is_err()
+                    && frame.get("result").is_none()
+                    && let Some(sink) = quota_sink
+                    && let Some(quota) = qwen::quota(&frame["error"])
+                {
+                    sink.record_scoped(quota);
+                }
                 return match response {
                     Ok(response) => Ok(PromptExit::Terminal(terminal(response))),
                     Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {

@@ -1,3 +1,6 @@
+use owlspace_types::runtime_accounts::{
+    ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginClaim, RuntimeLoginUpdate,
+};
 use owlspace_types::{
     HealthResponse, MachineCapabilitiesResponse,
     fleet::{
@@ -62,6 +65,23 @@ impl MachineClient {
         empty,
         PUT,
         "/api/machine/runtime-state",
+        json(request)
+    );
+    endpoint!(
+        put_runtime_accounts(request: &ReportRuntimeAccounts) -> RuntimeAccountReportReceipt,
+        General,
+        json,
+        PUT,
+        "/api/machine/runtime-accounts",
+        json(request)
+    );
+    endpoint!(claim_runtime_login() -> Option<RuntimeLoginClaim>, General, json, POST, "/api/machine/runtime-logins/claim");
+    endpoint!(
+        update_runtime_login(operation: Uuid, request: &RuntimeLoginUpdate) -> (),
+        General,
+        empty,
+        PUT,
+        format!("/api/machine/runtime-logins/{operation}"),
         json(request)
     );
 }

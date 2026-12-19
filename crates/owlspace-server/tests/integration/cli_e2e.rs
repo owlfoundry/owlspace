@@ -1573,6 +1573,7 @@ async fn gateway_and_delivery(
         .claim_delivery(
             delivery,
             &ClaimDelivery {
+                runtime_account_slot: None,
                 attempt_generation: offer.attempt_generation,
                 carrier_epoch: epoch,
                 applied_binding_version: version,

@@ -37,7 +37,7 @@ impl AuthService {
             .lock_settings_machine(&mut tx, scope, machine_id, caller, actor.organization_role)
             .await?;
         let updated = sqlx::query(
-            "UPDATE agents SET desired_runtime_config = $5
+            "UPDATE agents SET desired_runtime_config = $5, observed_runtime_account = NULL
              WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4)
                AND removed_at IS NULL",
         )
@@ -123,7 +123,9 @@ impl AuthService {
         .await?;
         for agent in input.agents {
             let updated = sqlx::query(
-                "UPDATE agents SET observed_runtime_state = $5
+                "UPDATE agents SET observed_runtime_state = $5,
+                    observed_runtime_account = CASE WHEN observed_runtime_state->'effective' IS DISTINCT FROM ($5::jsonb)->'effective'
+                        THEN NULL ELSE observed_runtime_account END
                  WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4)
                    AND removed_at IS NULL",
             )

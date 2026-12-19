@@ -329,7 +329,7 @@ impl Dispatch {
         self.claim_as(
             Executor::Agent(bearer),
             attempt,
-            applied_binding_version,
+            applied_binding_version.map(|version| (version, None)),
             None,
         )
         .await
@@ -339,7 +339,7 @@ impl Dispatch {
         &self,
         bearer: &str,
         attempt: AttemptFence,
-        applied_binding_version: i64,
+        applied_binding_version: (i64, Option<Uuid>),
         carrier_epoch: i64,
     ) -> Result<Claim> {
         self.claim_as(
@@ -355,7 +355,7 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
-        applied: Option<i64>,
+        applied: Option<(i64, Option<Uuid>)>,
         expected_epoch: Option<i64>,
     ) -> Result<Claim> {
         match self
@@ -375,7 +375,7 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
-        applied: Option<i64>,
+        applied: Option<(i64, Option<Uuid>)>,
         expected_epoch: Option<i64>,
         worker: Option<Uuid>,
     ) -> Result<Option<ClaimedDelivery>> {
@@ -1093,17 +1093,21 @@ async fn check_binding(
     tx: &mut Transaction<'_, Postgres>,
     k: Key,
     d: &Delivery,
-    applied: Option<i64>,
+    applied: Option<(i64, Option<Uuid>)>,
 ) -> Result<()> {
     if d.local() {
-        let current: i64 = sqlx::query_scalar(
-            "SELECT binding_version FROM machines WHERE (organization_id,id)=($1,$2)",
+        let (current, desired): (i64, Option<Uuid>) = sqlx::query_as(
+            "SELECT m.binding_version, a.desired_runtime_account FROM machines m
+             JOIN agents a ON (a.organization_id, a.machine_id) = (m.organization_id, m.id)
+             WHERE (m.organization_id, m.id, a.workspace_id, a.id) = ($1, $2, $3, $4)",
         )
         .bind(k.scope.organization_id)
         .bind(d.machine_id)
+        .bind(k.scope.workspace_id)
+        .bind(d.target_agent_id)
         .fetch_one(&mut **tx)
         .await?;
-        if applied != Some(current) {
+        if applied != Some((current, desired)) {
             return Err(DeliveryError::BindingStale { current });
         }
     }

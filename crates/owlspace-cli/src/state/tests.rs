@@ -35,6 +35,65 @@ thread_local! {
 }
 
 #[test]
+fn rejected_native_home_releases_capacity_without_removing_credentials() {
+    use owlspace_types::runtime_accounts::{RuntimeAccountReportReceipt, RuntimeLoginProvider};
+
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    state.set_runtime_accounts(true).unwrap();
+    let slots: Vec<_> = (0..32).map(|_| Uuid::new_v4()).collect();
+    for &slot in &slots {
+        let staging = state.create_account_staging().unwrap();
+        fs::write(staging.path().join("account/fixture-auth"), "test-only").unwrap();
+        state
+            .prepare_runtime_account(
+                slot,
+                RuntimeLoginProvider::Codex,
+                &staging,
+                "fixture-account".into(),
+            )
+            .unwrap()
+            .publish()
+            .unwrap();
+    }
+    let rejected = slots[0];
+    let confirmed = slots[1];
+    let abandoned = state.runtime_account(rejected).unwrap().home;
+    assert!(state.create_account_staging().is_err());
+    state
+        .apply_runtime_account_receipt(&slots, RuntimeAccountReportReceipt::default())
+        .unwrap();
+    assert!(state.create_account_staging().is_err());
+    state
+        .apply_runtime_account_receipt(
+            &slots,
+            RuntimeAccountReportReceipt {
+                confirmed_slots: vec![confirmed],
+                rejected_slots: vec![rejected],
+            },
+        )
+        .unwrap();
+    assert!(state.runtime_account(rejected).is_err());
+    assert_eq!(
+        fs::read_to_string(abandoned.join("fixture-auth")).unwrap(),
+        "test-only"
+    );
+    assert!(state.create_account_staging().is_ok());
+    assert!(
+        state
+            .runtime_account_slots()
+            .unwrap()
+            .contains(&(confirmed, false))
+    );
+    assert!(
+        state
+            .runtime_account_slots()
+            .unwrap()
+            .contains(&(slots[2], true))
+    );
+}
+
+#[test]
 fn explicit_state_reads_do_not_resolve_the_os_account_default() {
     let before = ACCOUNT_DEFAULT_LOOKUPS.with(Cell::get);
     let (_temp, opened) = home();
@@ -448,6 +507,9 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
             agents: vec![MachineBindingAgent {
                 agent_id: AGENT,
                 name: "Test Agent".into(),
+                desired_runtime_account: None,
+                runtime_account_generation: 0,
+                runtime_account_eligible: true,
                 desired_runtime_config: Some(AgentRuntimeConfig {
                     model: Some(model.into()),
                     max_concurrent_turns: Some(2),

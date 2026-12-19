@@ -62,6 +62,26 @@ enum DaemonCommand {
     },
     /// Validate and reload profiles in the running daemon.
     Reload,
+    /// Configure account management and label native slots for an enrolled local profile.
+    RuntimeAccounts {
+        #[arg(long)]
+        profile: ProfileAlias,
+        #[arg(value_enum)]
+        mode: RuntimeAccountsMode,
+        /// Slot UUID or eight-character suffix shown in Machine details.
+        #[arg(long, required_if_eq("mode", "label"), requires("name"))]
+        slot: Option<String>,
+        /// Local alias shown only to the Machine owner (letters, digits, spaces, - and _).
+        #[arg(long, required_if_eq("mode", "label"), requires("slot"))]
+        name: Option<String>,
+    },
+}
+
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RuntimeAccountsMode {
+    Enable,
+    Disable,
+    Label,
 }
 
 pub(super) async fn run(args: Daemon) -> Result {
@@ -83,6 +103,12 @@ pub(super) async fn run(args: Daemon) -> Result {
         _ => StateHome::discover_read_only()?,
     };
     match command {
+        DaemonCommand::RuntimeAccounts {
+            profile,
+            mode,
+            slot,
+            name,
+        } => runtime_accounts(&home, &profile, mode, slot.as_deref(), name.as_deref()).await,
         DaemonCommand::Status => status(&home).await,
         DaemonCommand::Logs { lines } => {
             Ok(json!({"events": daemon::recent_logs(&home, usize::from(lines))?}))
@@ -146,6 +172,32 @@ pub(super) async fn run(args: Daemon) -> Result {
             }
         }
     }
+}
+
+async fn runtime_accounts(
+    home: &StateHome,
+    profile: &ProfileAlias,
+    mode: RuntimeAccountsMode,
+    slot: Option<&str>,
+    name: Option<&str>,
+) -> Result {
+    let state = home.profile(profile)?;
+    let mut result = match mode {
+        RuntimeAccountsMode::Label => {
+            let (Some(slot), Some(name)) = (slot, name) else {
+                return Err(StateError::InvalidState.into());
+            };
+            let id = state.set_runtime_account_alias(slot, name)?;
+            json!({"profile": profile, "slot_id": id, "alias": name})
+        }
+        RuntimeAccountsMode::Enable | RuntimeAccountsMode::Disable => {
+            let enabled = matches!(mode, RuntimeAccountsMode::Enable);
+            state.set_runtime_accounts(enabled)?;
+            json!({"profile": profile, "runtime_accounts_enabled": enabled})
+        }
+    };
+    result["daemon_reload"] = json!(request_reload(home, profile).await);
+    Ok(result)
 }
 
 pub(super) async fn check_linger(data: &mut Value) {

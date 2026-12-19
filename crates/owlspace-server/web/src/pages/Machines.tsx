@@ -40,6 +40,7 @@ import { updateCloudConnection } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import { AddMachine } from "./fleet/AddMachine";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
+import { MachineRuntimeAccounts } from "./fleet/RuntimeAccounts";
 import { isOrgAdmin, WorkspaceHeading } from "./Workspace";
 
 type Registration = Schema<"MachineRegistration">;
@@ -179,6 +180,14 @@ function MachineDetails({
         ),
       ]
     : workspaces;
+  const loginWorkspace = spaces.find((space) => {
+    const access = workspaceCapabilities(org, space);
+    return (
+      attachments.get(space.workspace_id) === true &&
+      access.organizationMember &&
+      access.workspaceWrite
+    );
+  });
   async function change(space: Workspace, attach: boolean) {
     const params = {
       path: { org: path.org, workspace: space.workspace_id, machine: item.id },
@@ -236,6 +245,27 @@ function MachineDetails({
       )}
       {tab === "overview" && (
         <>
+          {item.kind === "local" && item.own && (
+            <MachineRuntimeAccounts
+              path={{ org: org.organization_id, machine: item.id }}
+              account={props.account}
+              connected={connected}
+              runtimes={
+                item.registration.observed_runtime_capabilities?.harnesses.map(
+                  (entry) => entry.harness,
+                ) ?? []
+              }
+              {...(loginWorkspace
+                ? {
+                    loginScope: {
+                      org: org.organization_id,
+                      workspace: loginWorkspace.workspace_id,
+                      machine: item.id,
+                    },
+                  }
+                : {})}
+            />
+          )}
           {item.kind === "local" ? (
             <SettingsCard title={t("runtime.detectedRuntimes")}>
               <ObservedHarnesses

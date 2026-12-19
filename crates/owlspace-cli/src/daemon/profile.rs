@@ -195,6 +195,7 @@ impl Running {
         ));
         let (stop_deliveries, delivery_stop) = watch::channel(false);
         let serial = Arc::new(Mutex::new(()));
+        let observed_usage = super::runtime::accounts::observed::Observed::default();
         let delivery = orchestrator::Context {
             profile: identity.clone(),
             state: state.clone(),
@@ -206,6 +207,7 @@ impl Running {
             epochs: epochs.clone(),
             draining: draining.clone(),
             stop: delivery_stop.clone(),
+            observed_usage: observed_usage.clone(),
         };
         let deliveries = Task(tokio::spawn(orchestrator::run(
             delivery,
@@ -231,6 +233,7 @@ impl Running {
             deliveries,
             stop_deliveries,
             serial,
+            observed_usage,
         };
         Self {
             installation_id,
@@ -312,11 +315,18 @@ struct ProfileLoop {
     deliveries: Task,
     stop_deliveries: watch::Sender<bool>,
     serial: Arc<Mutex<()>>,
+    observed_usage: super::runtime::accounts::observed::Observed,
 }
 
 impl ProfileLoop {
     async fn run(mut self) {
         let machine = self.prepared.machine.clone();
+        let mut account_reporter = Task(tokio::spawn(super::runtime::accounts::publish(
+            machine.clone(),
+            self.prepared.state.clone(),
+            self.report_rx.clone(),
+            self.observed_usage.clone(),
+        )));
         let mut reporter = Task(tokio::spawn(report::publish(
             machine,
             self.report_rx.clone(),
@@ -326,6 +336,8 @@ impl ProfileLoop {
         self.stop_deliveries.send_replace(true);
         let _ = (&mut self.deliveries.0).await;
         // The control command may remove credentials and state as soon as this task returns.
+        account_reporter.0.abort();
+        let _ = (&mut account_reporter.0).await;
         reporter.0.abort();
         let _ = (&mut reporter.0).await;
         self.replace_workers(&BTreeSet::new()).await;
@@ -468,19 +480,34 @@ impl ProfileLoop {
         let Some(snapshot) = &self.snapshot else {
             return;
         };
-        let report = settings.report(snapshot, |key: AgentKey| {
-            self.prepared
-                .state
-                .integration(
-                    &self.alias,
-                    self.prepared.identity.installation_id,
-                    key.workspace_id,
-                    key.agent_id,
-                )
-                .selection()
-                .ok()
-                .flatten()
-        });
+        let report = settings.report(
+            snapshot,
+            |key: AgentKey| {
+                self.prepared
+                    .state
+                    .integration(
+                        &self.alias,
+                        self.prepared.identity.installation_id,
+                        key.workspace_id,
+                        key.agent_id,
+                    )
+                    .selection()
+                    .ok()
+                    .flatten()
+            },
+            |key| {
+                self.prepared.state.runtime_accounts_configured()
+                    && self
+                        .prepared
+                        .state
+                        .credentials_for(&self.prepared.identity)
+                        .get(crate::state::CredentialIdentity::Agent {
+                            workspace_id: key.workspace_id,
+                            agent_id: key.agent_id,
+                        })
+                        .is_ok()
+            },
+        );
         self.status
             .send_modify(|status| status.unavailable_agents = report.unavailable);
         self.reports.send_replace(Some(Arc::new(report)));

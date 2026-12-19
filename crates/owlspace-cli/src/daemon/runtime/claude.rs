@@ -1,4 +1,6 @@
-use std::io;
+use std::{io, path::PathBuf};
+
+use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 
 use serde_json::{Value, json};
 use tokio::time;
@@ -7,6 +9,7 @@ use uuid::Uuid;
 use super::{
     ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
     SteerResult, TurnOutcome,
+    accounts::claude::Reader,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid},
     stdio::Stdio,
 };
@@ -16,6 +19,13 @@ pub(super) struct Claude(pub Launch);
 impl RuntimeAdapter for Claude {
     fn probe(&self) -> Option<String> {
         self.0.identity()
+    }
+
+    fn shared_account_program(&self) -> Option<(RuntimeAccountProvider, PathBuf)> {
+        (self.0.channel.protocol == crate::harnesses::Protocol::ClaudeStream)
+            .then(|| self.0.program())
+            .flatten()
+            .map(|program| (RuntimeAccountProvider::Claude, program))
     }
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
@@ -118,8 +128,19 @@ fn decline(frame: &Value) -> Option<Value> {
     Some(json!({"type":"control_response","response":response}))
 }
 
-async fn own(mut io: Stdio, turn: PinnedTurn, session: Uuid, mut driver: Driver) {
-    let outcome = run(&mut io, &turn, session, &mut driver)
+async fn own(mut io: Stdio, mut turn: PinnedTurn, session: Uuid, mut driver: Driver) {
+    let mut reader = if let Some(sink) = turn.observed_usage.take() {
+        tokio::select! {
+            () = driver.stop() => {
+                driver.finish(TurnOutcome::Interrupted, io.finish().await).await;
+                return;
+            }
+            reader = Reader::start(&mut io, sink) => reader,
+        }
+    } else {
+        None
+    };
+    let outcome = run(&mut io, &turn, session, &mut driver, reader.as_mut())
         .await
         .unwrap_or(TurnOutcome::Uncertain);
     driver.finish(outcome, io.finish().await).await;
@@ -130,6 +151,7 @@ async fn run(
     turn: &PinnedTurn,
     session: Uuid,
     driver: &mut Driver,
+    mut reader: Option<&mut Reader>,
 ) -> io::Result<TurnOutcome> {
     io.send(
         &json!({"type":"user","uuid":turn.input.input_id,"session_id":session,
@@ -155,6 +177,9 @@ async fn run(
         if let Some(reply) = decline(&frame) {
             io.send(&reply).await?;
             return Ok(intervention("claude_interactive_request_declined"));
+        }
+        if let Some(reader) = reader.as_deref_mut() {
+            reader.observe(io, &frame).await;
         }
         if !running
             && frame["type"] == "result"

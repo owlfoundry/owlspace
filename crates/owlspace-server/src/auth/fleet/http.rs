@@ -11,11 +11,15 @@ use owlspace_types::fleet::{
     Instructions, ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
     WorkspaceProjectName,
 };
+use owlspace_types::runtime_accounts::{
+    ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginUpdate, SelectRuntimeAccount,
+    SetRuntimeUsageSharing, StartRuntimeLogin,
+};
 use serde::Deserialize;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Machine, bindings::InstructionTarget};
+use super::{Machine, bindings::InstructionTarget, device_login::BrowserLoginAction};
 use crate::{
     auth::{
         AuthError, AuthService, BrowserMutation, Result, VerifiedSession,
@@ -140,7 +144,21 @@ impl AuthService {
                     .put(set_machine_instructions)
                     .layer(crate::auth::http::CONTENT_JSON_LIMIT),
             )
-            .route("/project-directories", get(project_directories));
+            .route("/project-directories", get(project_directories))
+            .route(
+                "/agents/{agent}/runtime-usage",
+                get(agent_runtime_usage).put(set_usage_sharing),
+            )
+            .route(
+                "/agents/{agent}/runtime-account",
+                put(select_runtime_account),
+            )
+            .route(
+                "/runtime-logins/{operation}",
+                post(start_runtime_login)
+                    .put(renew_runtime_login)
+                    .delete(cancel_runtime_login),
+            );
         Router::new()
             .route(
                 "/organizations/{org}/machine-enrollments",
@@ -148,6 +166,10 @@ impl AuthService {
             )
             .route("/organizations/{org}/machines", get(organization_machines))
             .route("/organizations/{org}/machines/{machine}", get(get_machine))
+            .route(
+                "/organizations/{org}/machines/{machine}/runtime-accounts",
+                get(runtime_accounts),
+            )
             .route(
                 "/organizations/{org}/workspaces/{workspace}/machines",
                 get(workspace_machines),
@@ -194,6 +216,9 @@ impl AuthService {
             .route("/api/machine/enrollments/inspect", post(inspect_enrollment))
             .route("/api/machine/enrollments/redeem", post(redeem_enrollment))
             .route("/api/machine/bindings", get(bindings))
+            .route("/api/machine/runtime-accounts", put(report_runtime_accounts).layer(DefaultBodyLimit::max(128 * 1024)))
+            .route("/api/machine/runtime-logins/claim", post(claim_runtime_login))
+            .route("/api/machine/runtime-logins/{operation}", put(update_runtime_login).layer(DefaultBodyLimit::max(1024)))
             .route("/api/machine/organizations/{org}/workspaces/{workspace}/agents/{agent}/connect-exchange",
                 post(exchange_agent_connect_code))
             .route(
@@ -832,4 +857,170 @@ async fn set_mapping(
             )
             .await?,
     ))
+}
+
+async fn runtime_accounts(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<OrgMachine>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service.runtime_accounts(&session, path.machine()).await?,
+    ))
+}
+
+#[derive(Deserialize)]
+struct AgentPath {
+    #[serde(flatten)]
+    binding: Binding,
+    agent: Uuid,
+}
+
+async fn agent_runtime_usage(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<AgentPath>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .agent_runtime_usage(
+                &session,
+                path.binding.scope(),
+                path.binding.machine(),
+                path.agent,
+            )
+            .await?,
+    ))
+}
+
+async fn set_usage_sharing(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<AgentPath>,
+    Json(input): Json<SetRuntimeUsageSharing>,
+) -> Result<StatusCode> {
+    service
+        .set_usage_sharing(
+            &session,
+            path.binding.scope(),
+            path.binding.machine(),
+            path.agent,
+            input.share_runtime_usage,
+        )
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn select_runtime_account(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<AgentPath>,
+    Json(input): Json<SelectRuntimeAccount>,
+) -> Result<Response> {
+    let wake = service
+        .select_runtime_account(
+            &session,
+            path.binding.scope(),
+            path.binding.machine(),
+            path.agent,
+            input.slot_id,
+        )
+        .await?;
+    Ok(response(StatusCode::NO_CONTENT, wake))
+}
+
+#[derive(Deserialize)]
+struct RuntimeLoginPath {
+    #[serde(flatten)]
+    binding: Binding,
+    operation: Uuid,
+}
+
+async fn browser_runtime_login(
+    service: AuthService,
+    session: VerifiedSession,
+    path: RuntimeLoginPath,
+    action: BrowserLoginAction,
+) -> Result<Response> {
+    let (login, wake) = service
+        .browser_runtime_login(
+            &session,
+            path.binding.scope(),
+            path.binding.machine(),
+            path.operation,
+            action,
+        )
+        .await?;
+    Ok(response(
+        ([(header::CACHE_CONTROL, "no-store")], Json(login)),
+        wake,
+    ))
+}
+
+async fn start_runtime_login(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<RuntimeLoginPath>,
+    input: std::result::Result<Json<StartRuntimeLogin>, JsonRejection>,
+) -> Result<Response> {
+    let Json(input) = input.map_err(|_| AuthError::InvalidInput)?;
+    browser_runtime_login(
+        service,
+        session,
+        path,
+        BrowserLoginAction::Start(input.provider),
+    )
+    .await
+}
+
+async fn renew_runtime_login(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<RuntimeLoginPath>,
+) -> Result<Response> {
+    browser_runtime_login(service, session, path, BrowserLoginAction::Renew).await
+}
+
+async fn cancel_runtime_login(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<RuntimeLoginPath>,
+) -> Result<Response> {
+    browser_runtime_login(service, session, path, BrowserLoginAction::Cancel).await
+}
+
+async fn report_runtime_accounts(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    input: std::result::Result<Json<ReportRuntimeAccounts>, JsonRejection>,
+) -> Result<Json<RuntimeAccountReportReceipt>> {
+    let Json(input) = input.map_err(|_| AuthError::InvalidInput)?;
+    Ok(Json(
+        service
+            .report_runtime_accounts(bearer(&headers)?, input)
+            .await?,
+    ))
+}
+
+async fn claim_runtime_login(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(service.claim_runtime_login(bearer(&headers)?).await?),
+    ))
+}
+
+async fn update_runtime_login(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Path(operation): Path<Uuid>,
+    input: std::result::Result<Json<RuntimeLoginUpdate>, JsonRejection>,
+) -> Result<StatusCode> {
+    let Json(input) = input.map_err(|_| AuthError::InvalidInput)?;
+    service
+        .update_runtime_login(bearer(&headers)?, operation, input)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }

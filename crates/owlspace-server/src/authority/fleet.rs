@@ -106,6 +106,9 @@ pub(crate) async fn detach_binding(
     .rows_affected()
         != 0;
     if changed {
+        sqlx::query("UPDATE runtime_device_logins SET status = 'cancelled', user_code = NULL, verification_page = NULL
+            WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) AND status IN ('pending', 'running', 'publishing')")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?;
         crate::carriers::kick_machine(
             db,
             scope.organization_id,
@@ -135,7 +138,7 @@ pub(crate) async fn revoke_agents(
 ) -> Result<()> {
     sqlx::query("WITH revoked AS (UPDATE agent_credentials SET revoked_at = clock_timestamp()
         WHERE (organization_id, workspace_id) = ($1, $2) AND agent_id = ANY($3) AND revoked_at IS NULL RETURNING agent_id)
-        UPDATE agents SET credential_version = credential_version + 1
+        UPDATE agents SET credential_version = credential_version + 1, observed_runtime_account = NULL
         WHERE (organization_id, workspace_id) = ($1, $2) AND id IN (SELECT agent_id FROM revoked)")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(ids).execute(&mut *db).await?;
     crate::dispatch::supersede_revoked(db, scope, ids).await?;

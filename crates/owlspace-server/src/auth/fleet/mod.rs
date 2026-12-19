@@ -1,13 +1,15 @@
 //! Fleet operations share human session admission without sharing credential authority.
 
+pub(super) mod accounts;
 pub(super) mod agents;
-pub(super) mod bindings;
+mod bindings;
 mod cloud;
 mod cloud_binding;
 pub(super) mod cloud_http;
 mod cloud_webhook;
 mod connectors;
 mod context;
+mod device_login;
 mod enrollment;
 pub(super) mod http;
 mod instructions;

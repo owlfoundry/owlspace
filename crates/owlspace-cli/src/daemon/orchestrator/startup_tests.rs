@@ -110,6 +110,9 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                 agents: vec![MachineBindingAgent {
                     agent_id: agent,
                     name: "Test Agent".into(),
+                    desired_runtime_account: None,
+                    runtime_account_generation: 0,
+                    runtime_account_eligible: true,
                     desired_runtime_config: None,
                 }],
             }],
@@ -150,6 +153,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
         cwd: cwd.clone(),
         greenfield_fallback: false,
         applied_binding_version: 1,
+        account: crate::state::AccountSelection::default(),
         adapter: selection.harness.clone(),
         channel: selection.channel.clone(),
         runtime_identity: runtime::resolve(&selection, &AgentRuntimeConfig::default(), None)
@@ -211,6 +215,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
         epochs,
         draining: Arc::default(),
         stop,
+        observed_usage: crate::daemon::runtime::accounts::observed::Observed::default(),
     }));
     let replies = tokio::spawn(async move {
         let done = json!({"outcome":"succeeded"});

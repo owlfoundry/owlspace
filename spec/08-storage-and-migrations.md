@@ -169,6 +169,12 @@ Persist the selected Agent (or `skipped_no_available_target`) as part of the fir
 
 `cloud_service_connections.workspace_scope` distinguishes shared and selected attachments. Scope changes and Workspace creation serialize on the Organization row. These writes materialize inherited `workspace_machines` and default automatic Group grants transactionally, using the same binding version and retry fence as explicit attachments.
 
+## Runtime account storage
+
+An Agent stores `share_runtime_usage` and its desired isolated account slot. Core stores the latest observations by `(organization_id, machine_id, slot_id)` and the effective link per live Workspace/Machine/Agent. A report matches the current Machine Credential generation and binding version and advances the report sequence. Directory replacement and changed links commit together. A selection change, Agent Credential revocation, or credential replacement clears the Agent's effective link. Expired observations stop exposing amounts. Local aliases are visible only to the Machine owner; no vendor identity or credential belongs in these records.
+
+A device operation records its provider, initiating Browser session, deadline, leases, and single claim. One active operation per Machine owns pending authorization or publication. Challenge data is temporary and is erased together on any exit from authorization. Current lease and authority checks fence transitions against expiration and cancellation. Successful publication commits a provider-specific slot proof and its first fresh account observation alongside the terminal operation. An interrupted claim is never reissued.
+
 ## Execution observation storage
 
 Derive Agent presence from current transport or managed executor availability and authorized current work. Keep a single latest advisory Agent task observation per Card-bound delivery, scoped to its live execution generation and, on an enrolled Machine, the current carrier epoch. Keep committed results and workflow history separately. Accept observations under the current execution fence; they never change Card revision or decide workflow transitions. Expiry and supersession affect projection reads without a dedicated timer.

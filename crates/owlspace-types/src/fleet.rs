@@ -338,6 +338,12 @@ pub struct MachineBindingAgent {
     pub agent_id: Uuid,
     pub name: String,
     pub desired_runtime_config: Option<AgentRuntimeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired_runtime_account: Option<Uuid>,
+    #[serde(default)]
+    pub runtime_account_generation: i64,
+    #[serde(default)]
+    pub runtime_account_eligible: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

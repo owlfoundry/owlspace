@@ -756,6 +756,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/machines/{machine}/runtime-accounts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["runtime_accounts"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/members": {
         parameters: {
             query?: never;
@@ -2628,6 +2644,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-account": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["select_runtime_account"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-config": {
         parameters: {
             query?: never;
@@ -2637,6 +2669,22 @@ export interface paths {
         };
         get?: never;
         put: operations["set_agent_runtime_config"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["agent_runtime_usage"];
+        put: operations["set_runtime_usage_sharing"];
         post?: never;
         delete?: never;
         options?: never;
@@ -2703,6 +2751,22 @@ export interface paths {
         put?: never;
         post?: never;
         delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/runtime-logins/{operation}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["renew_runtime_login"];
+        post: operations["start_runtime_login"];
+        delete: operations["cancel_runtime_login"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3516,6 +3580,13 @@ export interface components {
             max_concurrent_turns?: number | null;
             model?: string | null;
             reasoning_effort?: string | null;
+        };
+        AgentRuntimeUsage: {
+            account?: components["schemas"]["RuntimeAccountSummary"] | null;
+            /** Format: uuid */
+            desired_slot_id?: string | null;
+            /** @description Returned only to the owner. */
+            share_runtime_usage?: boolean | null;
         };
         AnthropicCatalogAgent: {
             description?: string | null;
@@ -4903,6 +4974,11 @@ export interface components {
             /** @description Active attachments visible to this caller. */
             workspace_ids: string[];
         };
+        MachineRuntimeAccounts: {
+            accounts: components["schemas"]["RuntimeAccountObservation"][];
+            device_login_providers: components["schemas"]["RuntimeLoginProvider"][];
+            reporting: components["schemas"]["RuntimeAccountReporting"];
+        };
         MemoryFile: components["schemas"]["MemoryFileSummary"] & {
             content: string;
         };
@@ -5434,8 +5510,91 @@ export interface components {
         };
         /** @enum {string} */
         RouteResolution: "greenfield_fallback";
+        RuntimeAccountObservation: {
+            /** @description Machine-owner alias, entered locally and excluded from the shared Agent view. */
+            alias?: string | null;
+            /**
+             * Format: int64
+             * @description UTC Unix seconds when the daemon obtained the native result, not a retry time.
+             */
+            observed_at: number;
+            provider: components["schemas"]["RuntimeAccountProvider"];
+            /** @description This slot is isolated and a fresh native process confirmed its login. */
+            selectable: boolean;
+            /** Format: uuid */
+            slot_id: string;
+            usage: components["schemas"]["RuntimeUsage"];
+        };
+        /** @enum {string} */
+        RuntimeAccountProvider: "codex" | "claude" | "antigravity" | "kimi_code" | "grok_build" | "copilot" | "qoder" | "kiro" | "qwen_code" | "trae" | "opencode";
+        /** @enum {string} */
+        RuntimeAccountReporting: "unreported" | "disabled" | "enabled" | "stale";
+        RuntimeAccountSummary: {
+            /**
+             * Format: int64
+             * @description UTC Unix seconds when the daemon obtained the native result.
+             */
+            observed_at: number;
+            provider: components["schemas"]["RuntimeAccountProvider"];
+            usage: components["schemas"]["RuntimeUsage"];
+        };
+        RuntimeBalance: {
+            /** @description A provider-reported decimal amount in the specified currency. */
+            amount: string;
+            currency: components["schemas"]["RuntimeCurrency"];
+        };
         /** @enum {string} */
         RuntimeConfigSource: "local_override" | "remote_desired" | "auto_detected";
+        /** @enum {string} */
+        RuntimeCurrency: "USD" | "EUR" | "CNY" | "GBP" | "JPY";
+        RuntimeDeviceChallenge: {
+            page: components["schemas"]["RuntimeDevicePage"];
+            /** @description Standard provider-issued user code, not the private device or callback code. */
+            user_code: string;
+        };
+        /**
+         * @description A fixed first-party page identifier, never an arbitrary URL from a Machine.
+         * @enum {string}
+         */
+        RuntimeDevicePage: "codex" | "kimi_china" | "kimi_global";
+        RuntimeLogin: {
+            challenge?: components["schemas"]["RuntimeDeviceChallenge"] | null;
+            provider: components["schemas"]["RuntimeLoginProvider"];
+            status: components["schemas"]["RuntimeLoginStatus"];
+        };
+        /**
+         * @description Providers with an isolated native device login and identity readback.
+         * @enum {string}
+         */
+        RuntimeLoginProvider: "codex" | "kimi_code";
+        /** @enum {string} */
+        RuntimeLoginStatus: "pending" | "running" | "publishing" | "succeeded" | "failed" | "cancelled" | "expired";
+        /** @enum {string} */
+        RuntimeQuotaBucket: "codex" | "codex_spark" | "codex_reserve" | "codex_other" | "codex_additional" | "claude_plan" | "claude_opus" | "claude_sonnet" | "claude_apps" | "open_code_rolling" | "open_code_weekly" | "open_code_monthly" | "kimi_plan" | "kimi_monthly" | "kimi_code" | "grok_plan" | "grok_monthly" | "copilot_premium" | "copilot_chat" | "copilot_completions" | "kiro_plan" | "kiro_add_on" | "qoder_plan" | "qoder_add_on" | "qwen_plan" | "trae_personal_plan" | "trae_employee_plan" | "gemini" | "claude_and_gpt" | "gemini_argon";
+        RuntimeQuotaWindow: {
+            bucket?: components["schemas"]["RuntimeQuotaBucket"] | null;
+            /** Format: int32 */
+            duration_minutes?: number | null;
+            /**
+             * Format: int64
+             * @description Provider-reported UTC Unix seconds.
+             */
+            resets_at?: number | null;
+            /**
+             * Format: double
+             * @description Null when the provider explicitly reports exhausted quota without a measured percentage.
+             */
+            used_percent?: number | null;
+        };
+        RuntimeUsage: {
+            balance?: components["schemas"]["RuntimeBalance"] | null;
+            /** @description Provider credits, without a currency or implied cash value. */
+            credits?: string | null;
+            status: components["schemas"]["RuntimeUsageStatus"];
+            windows: components["schemas"]["RuntimeQuotaWindow"][];
+        };
+        /** @enum {string} */
+        RuntimeUsageStatus: "available" | "signed_out" | "unavailable" | "expired";
         SavedView: {
             /** Format: uuid */
             board_id: string | null;
@@ -5600,6 +5759,10 @@ export interface components {
             /** @enum {string} */
             kind: "cron";
         };
+        SelectRuntimeAccount: {
+            /** Format: uuid */
+            slot_id?: string | null;
+        };
         SessionContext: {
             /** Format: uuid */
             account_id: string;
@@ -5647,6 +5810,9 @@ export interface components {
              * @description Null inherits the enclosing policy. Zero prevents positive growth.
              */
             quota_bytes: number | null;
+        };
+        SetRuntimeUsageSharing: {
+            share_runtime_usage: boolean;
         };
         SetSavedViewDefault: {
             /** Format: uuid */
@@ -5777,6 +5943,9 @@ export interface components {
             size_bytes: number;
             /** Format: uuid */
             version_id: string;
+        };
+        StartRuntimeLogin: {
+            provider: components["schemas"]["RuntimeLoginProvider"];
         };
         StaticOAuthClient: {
             client_id: string;
@@ -8430,6 +8599,40 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    runtime_accounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owner-only Machine runtime accounts */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineRuntimeAccounts"];
+                };
             };
             /** @description Authentication or action failed */
             default: {
@@ -15528,6 +15731,44 @@ export interface operations {
             };
         };
     };
+    select_runtime_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SelectRuntimeAccount"];
+            };
+        };
+        responses: {
+            /** @description Desired Agent runtime account updated */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     set_agent_runtime_config: {
         parameters: {
             query?: never;
@@ -15556,6 +15797,80 @@ export interface operations {
                 };
                 content?: never;
             };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    agent_runtime_usage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Effective Agent account usage */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentRuntimeUsage"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_runtime_usage_sharing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetRuntimeUsageSharing"];
+            };
+        };
+        responses: {
+            /** @description Agent usage sharing updated */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -15738,6 +16053,118 @@ export interface operations {
                     "application/json": components["schemas"]["MachineProjectDirectories"];
                 };
             };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    renew_runtime_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                operation: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browser lease and device login status */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeLogin"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    start_runtime_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                operation: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartRuntimeLogin"];
+            };
+        };
+        responses: {
+            /** @description Device login started or already recorded */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeLogin"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    cancel_runtime_login: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                operation: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Device login cancelled or already terminal */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeLogin"];
+                };
+            };
+            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;

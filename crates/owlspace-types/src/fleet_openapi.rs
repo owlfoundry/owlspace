@@ -171,3 +171,42 @@ json_endpoint!(bearer_machine_instructions, get "/api/machine/organizations/{org
 json_endpoint!(bearer_agent_instructions, get "/api/machine/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions", 200 "Agent instructions for an authorized human or the addressed Agent" => Instructions,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("agent_bearer" = []), ("scoped_pat" = [])));
+
+use crate::runtime_accounts::{
+    AgentRuntimeUsage, MachineRuntimeAccounts, ReportRuntimeAccounts, RuntimeAccountReportReceipt,
+    RuntimeLogin, RuntimeLoginClaim, RuntimeLoginUpdate, SelectRuntimeAccount,
+    SetRuntimeUsageSharing, StartRuntimeLogin,
+};
+
+json_endpoint!(runtime_accounts, get "/api/browser/organizations/{org}/machines/{machine}/runtime-accounts", 200 "Owner-only Machine runtime accounts" => MachineRuntimeAccounts,
+    params(("org" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [])));
+json_endpoint!(agent_runtime_usage, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-usage", 200 "Effective Agent account usage" => AgentRuntimeUsage,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [])));
+endpoint!(set_runtime_usage_sharing, put "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-usage", 204 "Agent usage sharing updated",
+    request_body(content = SetRuntimeUsageSharing),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(select_runtime_account, put "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-account", 204 "Desired Agent runtime account updated",
+    request_body(content = SelectRuntimeAccount),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(start_runtime_login, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/runtime-logins/{operation}", 200 "Device login started or already recorded" => RuntimeLogin,
+    request_body(content = StartRuntimeLogin),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("operation" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(renew_runtime_login, put "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/runtime-logins/{operation}", 200 "Browser lease and device login status" => RuntimeLogin,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("operation" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(cancel_runtime_login, delete "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/runtime-logins/{operation}", 200 "Device login cancelled or already terminal" => RuntimeLogin,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("operation" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(report_runtime_accounts, put "/api/machine/runtime-accounts", 200 "Binding-scoped directory replaced and unconfirmed slots reconciled" => RuntimeAccountReportReceipt,
+    request_body(content = ReportRuntimeAccounts),
+    security(("machine_bearer" = [])));
+json_endpoint!(claim_runtime_login, post "/api/machine/runtime-logins/claim", 200 "One-time device login lease, if pending" => Option<RuntimeLoginClaim>,
+    security(("machine_bearer" = [])));
+endpoint!(update_runtime_login, put "/api/machine/runtime-logins/{operation}", 204 "Device login lease renewed or outcome recorded",
+    request_body(content = RuntimeLoginUpdate), params(("operation" = Uuid, Path)),
+    security(("machine_bearer" = [])));

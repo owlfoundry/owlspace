@@ -1,5 +1,6 @@
 mod connect_codes;
 pub(super) mod gateway;
+mod runtime_accounts;
 
 use crate::common::{self, auth as browser};
 use axum::{
@@ -43,7 +44,15 @@ async fn fixture(url: String, pool: &PgPool) -> Fixture {
 }
 
 async fn fleet_fixture(url: String, pool: &PgPool, gateway_url: String) -> Fixture {
-    fixture_from_builder(
+    fleet_fixture_with_jobs(url, pool, gateway_url).await.0
+}
+
+async fn fleet_fixture_with_jobs(
+    url: String,
+    pool: &PgPool,
+    gateway_url: String,
+) -> (Fixture, owlspace_server::jobs::JobRunner) {
+    fixture_with_jobs(
         owlspace_server::ServerBuilder::single_organization(ServerConfig {
             mode: ServerMode::Core,
             gateway_url: Some(gateway_url),

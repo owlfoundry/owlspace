@@ -21,9 +21,9 @@ use tokio::{
 use uuid::Uuid;
 
 use crate::state::{
-    AgentKey, Attempt, AttemptKey, AttemptPlan, CredentialIdentity, DeliveryLedger, Evidence,
-    Profile, ProfileAlias, ProfileState, RoutePin, ScopeKey, StateError, StateResult, ThreadMap,
-    ThreadScope, integrations::IntegrationSelection,
+    AccountSelection, AgentKey, Attempt, AttemptKey, AttemptPlan, CredentialIdentity,
+    DeliveryLedger, Evidence, Profile, ProfileAlias, ProfileState, RoutePin, ScopeKey, StateError,
+    StateResult, ThreadMap, ThreadScope, integrations::IntegrationSelection,
 };
 
 use super::{
@@ -63,6 +63,7 @@ pub(super) struct Context {
     pub epochs: watch::Receiver<Epochs>,
     pub draining: Arc<Mutex<bool>>,
     pub stop: watch::Receiver<bool>,
+    pub observed_usage: super::runtime::accounts::observed::Observed,
 }
 
 type AgentClient = WorkspaceClient<AgentCredential>;
@@ -148,7 +149,10 @@ impl Context {
     }
 
     // Verify the same snapshot that the Profile loop has published as applied.
-    fn binding(&self, offer: &WakeupOffer) -> Option<(i64, Option<String>, usize)> {
+    fn binding(
+        &self,
+        offer: &WakeupOffer,
+    ) -> Option<(i64, Option<String>, usize, AccountSelection)> {
         let version = self.applied.borrow().version?;
         let snapshot = self.state.synced_agents().ok()??;
         if version != snapshot.binding_version {
@@ -179,13 +183,23 @@ impl Context {
         } else {
             None
         };
-        Some((version, mapping, limit))
+        Some((version, mapping, limit, snapshot.account(key)))
+    }
+
+    fn account_ready(&self, account: AccountSelection, harness: &str) -> bool {
+        account.slot_id.is_none_or(|slot| {
+            self.state
+                .runtime_account(slot)
+                .is_ok_and(|account| account.provider.harness() == harness)
+        })
     }
 
     fn revalidate(&self, plan: &AttemptPlan, adapter: &dyn RuntimeAdapter) -> Option<i64> {
-        let (version, mapping, _) = self.binding(&plan.offer)?;
+        let (version, mapping, _, account) = self.binding(&plan.offer)?;
         let (selection, resolved) = self.integration(&plan.offer)?;
-        (selection.harness == plan.adapter
+        (account == plan.account
+            && self.account_ready(account, &selection.harness)
+            && selection.harness == plan.adapter
             && selection.channel == plan.channel
             && resolved.probe()? == plan.runtime_identity
             && adapter.probe()? == plan.runtime_identity
@@ -438,12 +452,15 @@ impl Engine {
             );
             return;
         }
-        let Some((version, _, limit)) = self.context.binding(&envelope) else {
+        let Some((version, _, limit, account)) = self.context.binding(&envelope) else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
         let Some((selection, adapter)) = self.context.integration(&envelope) else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
+        if !self.context.account_ready(account, &selection.harness) {
+            return refusal(WakeupRefusalReason::Incompatible, None);
+        }
         let Some(runtime_identity) = adapter.probe() else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
@@ -471,6 +488,7 @@ impl Engine {
             adapter: selection.harness,
             channel: selection.channel,
             runtime_identity,
+            account,
         };
         let (execution, control, blocker) = match self.capacity(&plan, &ledger, limit) {
             Ok(Capacity::Control(permit, blocker)) => (None, Some(permit), Some(blocker)),
@@ -598,7 +616,8 @@ impl Engine {
             let same_pin = running.plan.cwd == plan.cwd
                 && running.plan.adapter == plan.adapter
                 && running.plan.channel == plan.channel
-                && running.plan.runtime_identity == plan.runtime_identity;
+                && running.plan.runtime_identity == plan.runtime_identity
+                && running.plan.account == plan.account;
             let eligible = same_pin
                 && match scope.scope {
                     ScopeKey::Card { .. } => {
@@ -722,7 +741,7 @@ impl Engine {
             let limit = self
                 .context
                 .binding(&plan.offer)
-                .map_or(RUNTIME_EXECUTIONS, |(_, _, limit)| limit);
+                .map_or(RUNTIME_EXECUTIONS, |(_, _, limit, _)| limit);
             let adapter = self
                 .context
                 .integration(&plan.offer)

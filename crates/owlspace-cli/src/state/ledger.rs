@@ -68,6 +68,8 @@ pub(crate) struct AttemptPlan {
     pub channel: String,
     #[serde(default)]
     pub runtime_identity: String,
+    #[serde(default)]
+    pub account: super::AccountSelection,
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -517,6 +519,8 @@ pub(crate) struct CurrentThread {
     pub channel: String,
     #[serde(default)]
     pub runtime_identity: String,
+    #[serde(default)]
+    pub account: super::AccountSelection,
     pub project_dir: PathBuf,
     pub native_thread_id: String,
 }
@@ -537,6 +541,7 @@ impl ThreadMap {
                     && entry.channel == plan.channel
                     && !plan.runtime_identity.is_empty()
                     && entry.runtime_identity == plan.runtime_identity
+                    && entry.account == plan.account
                     && entry.project_dir == plan.cwd
             })
             .map(|entry| entry.native_thread_id.as_str())
@@ -641,6 +646,7 @@ mod recovery_tests {
             adapter: "custom".into(),
             channel: "exec".into(),
             runtime_identity: "fixture-runtime".into(),
+            account: crate::state::AccountSelection::default(),
         };
         (key, scope, plan)
     }
@@ -830,6 +836,7 @@ mod recovery_tests {
             adapter: plan.adapter.clone(),
             channel: plan.channel.clone(),
             runtime_identity: plan.runtime_identity.clone(),
+            account: crate::state::AccountSelection::default(),
             project_dir: plan.cwd.clone(),
             native_thread_id: "card-thread".into(),
         };

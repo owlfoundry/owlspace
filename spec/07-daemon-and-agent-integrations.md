@@ -76,6 +76,16 @@ An Agent's desired runtime configuration stores portable adapter settings in Cor
 
 A Machine reports its detected runtime capabilities and the effective configuration and source for its attached Agents. Desired and observed values are independent: a successful write records intent; an observation reports what the executor selected. Executables, arguments, paths, and credentials stay local.
 
+### Runtime accounts and usage
+
+An opted-in local daemon observes native account sources for connected Agents and checks verified isolated slots so the Machine owner can compare accounts before selecting one. Profiles start disabled. The runtime owns credentials; the daemon publishes bounded, structured usage with the native observation time. Re-sending a sample retains its original timestamp. An account can be signed out, unavailable, or expired independently of the Machine's reporting policy and remote sign-in capabilities.
+
+A runtime account is an opaque Machine-local slot. A provider subscription or wallet can be shared by several Agents. Each linked Agent sees the same pool observation without division or aggregation. A quota window carries a measured percentage, or a typed provider exhaustion signal with no estimated percentage. Actual monetary balance carries currency; provider credits are separate. These observations do not measure thread context or OwlSpace storage. See the [profile controls](cli/profiles-and-daemon.md#runtime-account-management) and [provider support](cli/harness-playbooks.md#runtime-account-support).
+
+Account selection applies only to new Agent work. An isolated slot uses the same native credential context for login, read-back, usage, and execution. A configured slot that cannot be verified blocks new work instead of falling back to another credential. The daemon pins an admitted execution to its slot and never resumes a thread with a different slot or credential generation. Runtimes without verified isolation keep their local account selection; a shared host-level credential is not a single-Agent switch.
+
+For remote sign-in, the daemon runs an official device flow in a fresh isolated slot. It keeps credentials locally and reports only the standard user-visible device challenge and typed progress. A fresh native process verifies the signed-in identity before the daemon requests permission to publish. The daemon publishes the isolated directory locally, then reports the verified slot. Core confirms completion and exposes the new slot in one transaction. Private callback, pasted-code, and interactive terminal flows stay local. See the [account operations](09-http-ws-cli-and-mcp-contracts.md#fleet-runtime-accounts) for control and completion fences.
+
 ### Embedded thin Skill and managed files
 
 The binary embeds a canonical thin `SKILL.md` from `skills/`, describing OwlSpace coordination and pointing to installed help, authorized instructions, and user documentation. Agents read authorized Workspace, Board, and Channel `instructions` and Space Files directly. The [managed asset contract](cli/runtime-adapters.md#managed-assets-and-drift) governs Skill file copy, SHA-256 drift detection, sync, and uninstall.

@@ -71,7 +71,7 @@ impl Launch {
         Some(self.fingerprint(&self.program()?))
     }
 
-    fn program(&self) -> Option<PathBuf> {
+    pub(super) fn program(&self) -> Option<PathBuf> {
         let path = resolve_candidates(self.candidates)?;
         self.installation
             .as_ref()
