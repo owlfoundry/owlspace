@@ -3,17 +3,23 @@ import { SurfaceSkeleton } from "../components/ui/Loading";
 import { SegmentedControl } from "../components/ui";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { useLocation, useSearchParams } from "react-router";
+import { Link, useLocation, useSearchParams } from "react-router";
 import { usePeople } from "../api/boards";
 import { api, required } from "../api/session";
 import { readable, workspaceKey } from "../api/workspace";
-import { Button, EmptyState, ErrorState } from "../components/ui";
+import { Button, EmptyState, ErrorState, Icon } from "../components/ui";
+import { workspacePath } from "../routes";
 import { isReadOnly, WorkspaceHeading, type WorkspaceProps } from "./Workspace";
-import { type Config, schedules, triggers } from "./automation/model";
+import {
+  canTargetAutomation,
+  type Config,
+  schedules,
+  triggers,
+} from "./automation/model";
 import { Entry } from "./automation/AutomationEntry";
 import { EditAutomation } from "./automation/ScheduleDialog";
 
-export function Automation({ org, workspace }: WorkspaceProps) {
+export function Automation({ org, workspace, tenancy }: WorkspaceProps) {
   const { t } = useLocale();
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const writable =
@@ -37,16 +43,24 @@ export function Automation({ org, workspace }: WorkspaceProps) {
       ),
   });
   const items = readable(query) ?? [];
+  const canCreate = writable && agentsReady && agents.some(canTargetAutomation);
+  const createAction = canCreate && (
+    <Button
+      variant="primary"
+      icon={<Icon name="plus" />}
+      onClick={() => setCreate(true)}
+    >
+      {t(
+        isSchedule
+          ? "automation.createSchedule"
+          : "automation.createEventTrigger",
+      )}
+    </Button>
+  );
   return (
     <div className="collab-surface">
       <WorkspaceHeading title={t("automation.automation")}>
-        {writable && (
-          <Button variant="primary" onClick={() => setCreate(true)}>
-            {isSchedule
-              ? t("automation.createSchedule")
-              : t("automation.createEventTrigger")}
-          </Button>
-        )}
+        {items.length > 0 && createAction}
       </WorkspaceHeading>
       <SegmentedControl
         label={t("automation.automationType")}
@@ -61,7 +75,7 @@ export function Automation({ org, workspace }: WorkspaceProps) {
           })
         }
       />
-      <ErrorState error={query.error} />
+      <ErrorState error={query.error} again={() => void query.refetch()} />
       {query.isPending ? (
         <SurfaceSkeleton kind="list" />
       ) : items.length ? (
@@ -79,21 +93,40 @@ export function Automation({ org, workspace }: WorkspaceProps) {
           ))}
         </ul>
       ) : (
-        <EmptyState
-          variant="section"
-          title={
-            isSchedule
-              ? t("automation.noSchedules")
-              : t("automation.noEventTriggers")
-          }
-          detail={
-            isSchedule
-              ? t("automation.setATimeAndOrderedAgentTargets")
-              : t("automation.chooseACardEventAndTheAgents")
-          }
-        />
+        !query.error && (
+          <EmptyState
+            icon={isSchedule ? "clock" : "sliders"}
+            title={t(
+              isSchedule
+                ? "automation.noSchedules"
+                : "automation.noEventTriggers",
+            )}
+            {...(writable &&
+              agentsReady && {
+                detail: t(
+                  canCreate
+                    ? isSchedule
+                      ? "automation.setATimeAndOrderedAgentTargets"
+                      : "automation.chooseACardEventAndTheAgents"
+                    : "automation.needsAgent",
+                ),
+              })}
+          >
+            {canCreate
+              ? createAction
+              : writable &&
+                agentsReady && (
+                  <Link
+                    className="button button--secondary"
+                    to={workspacePath(tenancy, org, workspace, "agents")}
+                  >
+                    {t("automation.viewAgents")}
+                  </Link>
+                )}
+          </EmptyState>
+        )
       )}
-      {create && (
+      {writable && create && (
         <EditAutomation
           scope={scope}
           kind={kind}

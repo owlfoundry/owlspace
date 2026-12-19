@@ -222,7 +222,10 @@ export function AppShell({
   const [create, setCreate] = useState(false);
   const [createOrg, setCreateOrg] = useState(false);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
-  const reconnecting = useWorkspaceSocket(scope.org, scope.workspace);
+  const { reconnecting, interruptedAt } = useWorkspaceSocket(
+    scope.org,
+    scope.workspace,
+  );
   const unread = useInboxBadge(
     scope.org,
     scope.workspace,
@@ -424,7 +427,7 @@ export function AppShell({
     <main className="content" id="workspace-content" tabIndex={-1}>
       <div className="shell-page">
         <WorkBarSlots.Provider value={{ title: barTitle, actions: barActions }}>
-          <WorkspaceProjection value={{ people, channels }}>
+          <WorkspaceProjection value={{ people, channels, interruptedAt }}>
             <WorkNavigationGuard section={section} guard={guard}>
               {children}
             </WorkNavigationGuard>

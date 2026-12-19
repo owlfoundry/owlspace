@@ -154,26 +154,28 @@ function MemoryWorkbench(props: ModuleProps) {
     select({ kind: "new", path, key: ++newKey.current });
   if (!items.length && !selection)
     return (
-      <EmptyState
-        icon="folder"
-        title={t("context.memoryEmpty")}
-        detail={t("context.memoryHint")}
-      >
-        {canWrite && (
-          <>
-            <Button
-              variant="primary"
-              disabled={lock.pending}
-              onClick={() => newFile(indexPath)}
-            >
-              {t("context.createIndex")}
-            </Button>
-            <Button disabled={lock.pending} onClick={() => newFile("")}>
-              {t("context.newFile")}
-            </Button>
-          </>
-        )}
-      </EmptyState>
+      <div className="context-empty">
+        <EmptyState
+          variant="section"
+          title={t("context.memoryEmpty")}
+          detail={t("context.memoryHint")}
+        >
+          {canWrite && (
+            <>
+              <Button
+                variant="primary"
+                disabled={lock.pending}
+                onClick={() => newFile(indexPath)}
+              >
+                {t("context.createIndex")}
+              </Button>
+              <Button disabled={lock.pending} onClick={() => newFile("")}>
+                {t("context.newFile")}
+              </Button>
+            </>
+          )}
+        </EmptyState>
+      </div>
     );
   return (
     <div className={`context-master ${selection ? "context-has-detail" : ""}`}>

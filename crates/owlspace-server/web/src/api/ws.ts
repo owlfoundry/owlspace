@@ -18,6 +18,7 @@ export function useWorkspaceSocket(
     org: string;
     workspace: string;
     reconnecting: boolean;
+    interruptedAt: number;
   }>();
   useEffect(() => {
     if (!org || !workspace) return;
@@ -37,7 +38,20 @@ export function useWorkspaceSocket(
           ) ?? false
         );
       },
-      status: (reconnecting) => setState({ ...scope, reconnecting }),
+      status: (reconnecting) => {
+        const now = performance.now();
+        setState((previous) => ({
+          ...scope,
+          reconnecting,
+          interruptedAt: reconnecting
+            ? Infinity
+            : previous?.org === org && previous.workspace === workspace
+              ? previous.reconnecting
+                ? now
+                : previous.interruptedAt
+              : 0,
+        }));
+      },
       refresh: (topic) => refreshWorkspace(scope, topic),
       observe: (isCurrent) =>
         workspaceVisibilityRefresh(queryClient, scope, isCurrent),
@@ -48,9 +62,7 @@ export function useWorkspaceSocket(
       stop();
     };
   }, [org, workspace]);
-  return (
-    state?.org === org &&
-    state?.workspace === workspace &&
-    !!state?.reconnecting
-  );
+  return state?.org === org && state?.workspace === workspace && state
+    ? state
+    : { reconnecting: false, interruptedAt: 0 };
 }

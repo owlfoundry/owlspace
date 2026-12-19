@@ -445,13 +445,11 @@ test("rendered rail under /app has only the current scope's authorized pages and
       assert.doesNotMatch(main, /Demo Studio|settings-back|settings-identity/);
       assert.equal(
         (rail.match(/aria-haspopup="listbox"/g) ?? []).length,
-        Number(scope === "Workspace") + Number(multi && url !== "/account"),
+        Number(scope === "Workspace") + Number(multi),
         url,
       );
-      if (url === "/account")
-        assert.doesNotMatch(rail, /Demo Studio|Field Office/);
-      else if (scope !== "Workspace" || multi)
-        assert.match(rail, /Demo Studio/);
+      if (multi || scope === "Organization") assert.match(rail, /Demo Studio/);
+      else assert.doesNotMatch(rail, /Demo Studio|Field Office/);
     }
     for (const [organizations, path, label] of [
       [[], "/workspaces", "Back to workspaces"],
@@ -462,7 +460,10 @@ test("rendered rail under /app has only the current scope's authorized pages and
       ],
     ]) {
       const html = renderShell("/account", tenancy, organizations);
-      assert.doesNotMatch(html, /aria-haspopup="listbox"/);
+      assert.equal(
+        (html.match(/aria-haspopup="listbox"/g) ?? []).length,
+        Number(multi && organizations.length > 0),
+      );
       assert.ok(hrefs(html).includes(`/app${path}`));
       assert.ok(html.includes(`aria-label="${label}"`));
     }

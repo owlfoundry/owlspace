@@ -10,6 +10,7 @@ export function Composer({
   label,
   textarea,
   tools,
+  formatting,
   attachments,
   children,
   submit,
@@ -21,6 +22,7 @@ export function Composer({
   label: string;
   textarea: ComponentPropsWithRef<"textarea">;
   tools?: ReactNode;
+  formatting?: ReactNode;
   attachments?: ReactNode;
   children?: ReactNode;
   submit: string;
@@ -37,23 +39,52 @@ export function Composer({
       }}
     >
       <div className={`composer composer--${variant}`}>
-        <Textarea aria-label={label} rows={3} {...textarea} />
-        {attachments && (
-          <div className="composer-attachments">{attachments}</div>
+        {variant === "chat" ? (
+          <>
+            {formatting}
+            <Textarea
+              className="composer-chat-input"
+              aria-label={label}
+              rows={1}
+              {...textarea}
+            />
+            {attachments && (
+              <div className="composer-attachments">{attachments}</div>
+            )}
+            <div className="composer-chat-bar">
+              {tools}
+              <Button
+                type="submit"
+                variant="primary"
+                className="discussion-editor-button composer-send"
+                icon={<Icon name="send" />}
+                aria-label={submit}
+                title={submit}
+                pending={busy ?? false}
+                disabled={submitDisabled ?? false}
+              />
+            </div>
+          </>
+        ) : (
+          <>
+            <Textarea aria-label={label} rows={3} {...textarea} />
+            {attachments && (
+              <div className="composer-attachments">{attachments}</div>
+            )}
+            <div className="composer-footer">
+              <div className="composer-tools">{tools}</div>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                pending={busy ?? false}
+                disabled={submitDisabled ?? false}
+              >
+                {submit}
+              </Button>
+            </div>
+          </>
         )}
-        <div className="composer-footer">
-          <div className="composer-tools">{tools}</div>
-          <Button
-            type="submit"
-            variant="primary"
-            size="sm"
-            icon={variant === "chat" ? <Icon name="send" /> : undefined}
-            pending={busy ?? false}
-            disabled={submitDisabled ?? false}
-          >
-            {submit}
-          </Button>
-        </div>
       </div>
       {children}
     </form>

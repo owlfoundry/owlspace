@@ -2,11 +2,12 @@ import { codeLabel } from "../../i18n/labels";
 import { historyEntries } from "../../api/channel-history";
 import { channelHistoryOptions } from "../../api/discussion-queries";
 import { WorkBar } from "../../shell/WorkBar";
+import { useWorkspaceProjection } from "../../shell/WorkspaceProjection";
 import { ActionMenu } from "../../components/ui/ActionMenu";
 import { discussionIdentity } from "../../api/discussion-identity";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
-import { RefreshCue, SurfaceSkeleton } from "../../components/ui/Loading";
+import { SurfaceSkeleton } from "../../components/ui/Loading";
 import { useInfiniteQuery } from "@tanstack/react-query";
 import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
@@ -47,8 +48,13 @@ import {
   Pill,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
+import {
+  useComposerFormattingDefault,
+  useDiscussionFormatting,
+} from "./Formatting";
 import { MessageRow } from "./Message";
 import { ChannelSettings } from "./Settings";
+import { isMessageEndVisible, useReadCursor } from "./useReadCursor";
 
 type Snapshot = Schema<"ChannelSnapshot">;
 type Mention = {
@@ -61,6 +67,7 @@ type Mention = {
 function Compose({
   path,
   channel,
+  title,
   account,
   people,
   canWrite,
@@ -70,6 +77,7 @@ function Compose({
 }: {
   path: DiscussionPath;
   channel: Snapshot;
+  title: string;
   account: string;
   people: People;
   canWrite: boolean;
@@ -82,7 +90,6 @@ function Compose({
   const [mentions, setMentions] = useState<Mention[]>([]);
   const [uncertain, setUncertain] = useState(false);
   const [file, setFile] = useState<File | null>(null);
-  const textarea = useRef<HTMLTextAreaElement>(null);
   const action = useAction();
   const attempt = useRef<Parameters<typeof sendMessage>[2] | undefined>(
     undefined,
@@ -166,21 +173,26 @@ function Compose({
     });
   }
   const locked = action.pending || uncertain;
+  const defaultFormatting = useComposerFormattingDefault();
+  const formatting = useDiscussionFormatting(
+    draft,
+    setDraft,
+    locked,
+    defaultFormatting,
+  );
   return (
     <Composer
       variant="chat"
       label={t("chat.message")}
       textarea={{
-        ref: textarea,
+        ...formatting.textarea,
         value: draft,
         maxLength: 16384,
-        rows: 1,
         onKeyDown: (event) => {
           if (
+            formatting.onKeyDown(event) ||
             event.key !== "Enter" ||
-            event.shiftKey ||
-            event.nativeEvent.isComposing ||
-            event.keyCode === 229
+            event.shiftKey
           )
             return;
           event.preventDefault();
@@ -188,7 +200,7 @@ function Compose({
             event.currentTarget.form?.requestSubmit();
         },
         disabled: locked,
-        placeholder: t("timeline.writeAMessage"),
+        placeholder: t("timeline.messageTo", { recipient: title }),
         onChange: ({ currentTarget }) => setDraft(currentTarget.value),
       }}
       onSubmit={send}
@@ -243,18 +255,17 @@ function Compose({
           </>
         )
       }
+      formatting={formatting.tools}
       tools={
         <>
-          {canWrite &&
-            (attachmentsEnabled ? (
-              <InlineFileTrigger
-                disabled={locked}
-                multiple={false}
-                onFiles={([next]) => setFile(next ?? null)}
-              />
-            ) : (
-              <small className="muted">{t("files.notConfigured")}</small>
-            ))}
+          {canWrite && attachmentsEnabled && (
+            <InlineFileTrigger
+              disabled={locked}
+              multiple={false}
+              onFiles={([next]) => setFile(next ?? null)}
+            />
+          )}
+          {formatting.toggle}
           <MentionPicker
             disabled={locked}
             options={options
@@ -285,12 +296,15 @@ function Compose({
                 (body) =>
                   `${body}${body && !/\s$/u.test(body) ? " " : ""}@${next.label} `,
               );
-              textarea.current?.focus();
+              formatting.textarea.ref.current?.focus();
             }}
           />
         </>
       }
     >
+      {canWrite && !attachmentsEnabled && (
+        <small className="muted">{t("files.notConfigured")}</small>
+      )}
       <ErrorState error={action.error} />
       {uncertain && (
         <p className="muted" role="status">
@@ -376,6 +390,13 @@ function AgentActivity({
   );
 }
 
+function showLatest(scroller: HTMLElement, messageId: string) {
+  scroller.scrollTop = scroller.scrollHeight;
+  const message = document.getElementById(messageId);
+  if (message && !isMessageEndVisible(scroller, message))
+    message.scrollIntoView({ block: "end" });
+}
+
 export function Timeline({
   path,
   org,
@@ -429,12 +450,20 @@ export function Timeline({
         (channel.posting_policy === "writers_only" && canWrite) ||
         (channel.posting_policy === "managers_only" && manager));
   const generation = useScopeGeneration(path);
-  const history = useInfiniteQuery(channelHistoryOptions(path, generation));
+  const history = useInfiniteQuery({
+    ...channelHistoryOptions(path, generation),
+    refetchOnMount: "always",
+  });
   const pages = readable(history)?.pages ?? [];
   const entries = historyEntries(pages);
   const first = entries[0];
-  const lastRead = entries.at(-1)?.seq;
+  const lastEntry = entries.at(-1)?.seq;
+  const lastReadable = entries.findLast(
+    (entry) => entry.entry_kind === "message" && !entry.deleted_at,
+  );
+  const lastMessageId = lastReadable ? `message-${lastReadable.id}` : "";
   const viewport = useRef<HTMLDivElement>(null);
+  const observedScrollTop = useRef(0);
   const stickToEnd = useRef(true);
   const tail = useRef<number | undefined>(undefined);
   const prependAnchor = useRef<{ id: string; top: number } | undefined>(
@@ -446,6 +475,11 @@ export function Timeline({
   const [seek, setSeek] = useState({ id: anchor, pages: 0 });
   const seekPages = seek.id === anchor ? seek.pages : 0;
   const hasNewer = pages.at(-1)?.has_more === true;
+  const tailSettled =
+    history.isFetchedAfterMount &&
+    !history.isFetching &&
+    !history.error &&
+    !hasNewer;
   const anchorMissing =
     !!anchor &&
     !anchorFound &&
@@ -453,6 +487,8 @@ export function Timeline({
     !history.isFetching &&
     (!history.hasPreviousPage || seekPages >= 10);
   const [jump, setJump] = useState(false);
+  const [browsingHistory, setBrowsingHistory] = useState(false);
+  const { interruptedAt } = useWorkspaceProjection();
   const [dmProject, setDmProject] = useState(false);
   const identity = discussionIdentity(channel, account, people, t);
   const day = (at: string) => formatDate(locale, at, { dateStyle: "full" });
@@ -483,26 +519,31 @@ export function Timeline({
     fetchPreviousPage,
   ]);
   function loadEarlier() {
+    setBrowsingHistory(true);
     const item = first && document.getElementById(`message-${first.id}`);
-    if (item)
+    if (item) {
+      stickToEnd.current = false;
       prependAnchor.current = {
         id: item.id,
         top: item.getBoundingClientRect().top,
       };
+    }
     void fetchPreviousPage({ cancelRefetch: false });
   }
   function jumpToLatest() {
     const scroller = viewport.current;
     if (!scroller) return;
-    scroller.scrollTop = scroller.scrollHeight;
+    showLatest(scroller, lastMessageId);
+    observedScrollTop.current = scroller.scrollTop;
     stickToEnd.current = true;
+    setBrowsingHistory(false);
     setJump(false);
   }
   useLayoutEffect(() => {
     const scroller = viewport.current;
     if (!scroller) return;
     const initial = tail.current === undefined;
-    const appended = lastRead !== undefined && lastRead > (tail.current ?? 0);
+    const appended = lastEntry !== undefined && lastEntry > (tail.current ?? 0);
     const prepend = prependAnchor.current;
     if (
       prepend &&
@@ -513,28 +554,58 @@ export function Timeline({
       if (item)
         scroller.scrollTop += item.getBoundingClientRect().top - prepend.top;
       prependAnchor.current = undefined;
-    } else if (anchorFound && followedAnchor.current !== anchor) {
-      document
-        .getElementById(`message-${anchor}`)
-        ?.scrollIntoView({ block: "center" });
+    } else if (
+      anchorFound &&
+      tailSettled &&
+      followedAnchor.current !== anchor
+    ) {
+      // A cached tail can become history when the first fresh page arrives.
+      const latest = anchor === lastReadable?.id;
+      if (latest) showLatest(scroller, lastMessageId);
+      else
+        document
+          .getElementById(`message-${anchor}`)
+          ?.scrollIntoView({ block: "center" });
       followedAnchor.current = anchor;
-      stickToEnd.current = false;
+      stickToEnd.current = latest;
+      setBrowsingHistory(!latest);
+      setJump(false);
     } else if (
       (!anchor || anchorMissing || followedAnchor.current === anchor) &&
       (initial || appended || anchorMissing)
     ) {
-      if (stickToEnd.current) scroller.scrollTop = scroller.scrollHeight;
+      if (stickToEnd.current) showLatest(scroller, lastMessageId);
       else if (appended) setJump(true);
     }
-    tail.current = lastRead;
+    // Scroll events arrive after layout. Remember the final browser position so
+    // clamped deep links and restored anchors do not count as scrolling back.
+    observedScrollTop.current = scroller.scrollTop;
+    tail.current = lastEntry;
   }, [
     anchor,
     anchorFound,
     anchorMissing,
     first?.id,
-    lastRead,
+    lastEntry,
+    lastMessageId,
+    lastReadable?.id,
+    tailSettled,
     history.isFetchingPreviousPage,
   ]);
+  const readCursor = useReadCursor({
+    path,
+    account,
+    viewport,
+    candidate: unread ? lastReadable : undefined,
+    requestedAt: pages.at(-1)?.requestedAt ?? 0,
+    interruptedAt,
+    followLatest:
+      !browsingHistory &&
+      tailSettled &&
+      (!anchor || anchorFound || anchorMissing),
+    refreshTime: history.dataUpdatedAt,
+    onError,
+  });
   const refresh = (fn: () => Promise<void>) =>
     action.run(async () => {
       try {
@@ -578,24 +649,15 @@ export function Timeline({
           </span>
         }
       >
-        {unread && lastRead !== undefined && (
+        {unread && lastReadable && (
           <Button
             size="sm"
             variant="quiet"
-            disabled={action.pending}
+            disabled={readCursor.pending}
             title={t("chat.markRead")}
             aria-label={t("chat.markRead")}
             icon={<Icon name="check" />}
-            onClick={() =>
-              void refresh(async () => {
-                required(
-                  await api.PUT(`${channelApi}/read-cursor`, {
-                    params: { path },
-                    body: { last_read_message_seq: lastRead },
-                  }),
-                );
-              })
-            }
+            onClick={readCursor.markRead}
           />
         )}
         {(manager || (channel.kind === "dm" && canSend)) && (
@@ -647,11 +709,23 @@ export function Timeline({
       <div
         className="discussion-history"
         ref={viewport}
+        tabIndex={0}
         onScroll={(event) => {
-          const node = event.currentTarget;
+          const scroller = event.currentTarget;
+          const top = scroller.scrollTop;
+          const previous = observedScrollTop.current;
+          if (top === previous) return;
+          observedScrollTop.current = top;
+          const remaining = scroller.scrollHeight - top - scroller.clientHeight;
+          const last = document.getElementById(lastMessageId);
+          const returned =
+            browsingHistory &&
+            top > previous &&
+            (remaining <= 1 || (last && isMessageEndVisible(scroller, last)));
+          if (returned) setBrowsingHistory(false);
           stickToEnd.current =
-            node.scrollHeight - node.scrollTop - node.clientHeight < 42;
-          if (stickToEnd.current) setJump(false);
+            (!browsingHistory || !!returned) && remaining < 42;
+          if (returned || stickToEnd.current) setJump(false);
         }}
       >
         <div className="discussion-history-inner">
@@ -670,18 +744,18 @@ export function Timeline({
               }}
             />
           )}
-          <ErrorState error={action.error ?? history.error} />
+          <ErrorState
+            error={action.error ?? history.error ?? readCursor.error}
+            {...(history.error
+              ? { again: () => void history.refetch() }
+              : readCursor.error
+                ? { again: readCursor.markRead }
+                : {})}
+          />
           {history.isPending && <SurfaceSkeleton kind="timeline" />}
           {history.isSuccess && !entries.length && (
             <EmptyState icon="chat" title={t("chat.noMessages")} />
           )}
-          <RefreshCue
-            active={
-              !!entries.length &&
-              history.isFetching &&
-              !history.isFetchingNextPage
-            }
-          />
           {anchorMissing && (
             <p className="muted" role="status">
               {t("chat.messageNotFound")}
@@ -769,7 +843,7 @@ export function Timeline({
         </div>
       </div>
       <div className="discussion-compose-area">
-        {jump && (
+        {(jump || browsingHistory) && (
           <Button
             variant="secondary"
             size="sm"
@@ -784,13 +858,14 @@ export function Timeline({
             <Compose
               path={path}
               channel={channel}
+              title={title}
               account={account}
               people={people}
               canWrite={canWrite}
               attachmentsEnabled={attachmentsEnabled}
               onSent={async () => {
                 jumpToLatest();
-                if (lastRead !== undefined && !history.isFetching)
+                if (lastEntry !== undefined && !history.isFetching)
                   await history.fetchNextPage({ cancelRefetch: false });
               }}
               onError={onError}

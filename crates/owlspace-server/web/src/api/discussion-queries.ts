@@ -38,13 +38,18 @@ export const channelHistoryOptions = (
     ),
     meta: privateDiscussionRead,
     initialPageParam: initialHistoryCursor as HistoryCursor,
-    queryFn: async ({ pageParam, signal }) =>
-      required(
-        await api.GET(channelMessagesApi, {
-          params: { path, query: { ...pageParam, limit: 50 } },
-          signal,
-        }),
-      ),
+    queryFn: async ({ pageParam, signal }) => {
+      const requestedAt = performance.now();
+      return {
+        ...required(
+          await api.GET(channelMessagesApi, {
+            params: { path, query: { ...pageParam, limit: 50 } },
+            signal,
+          }),
+        ),
+        requestedAt,
+      };
+    },
     structuralSharing: shareHistoryWindow,
     getPreviousPageParam: earlierHistoryCursor,
     getNextPageParam: laterHistoryCursor,
@@ -66,7 +71,9 @@ export async function applyChannelMessageEdit(
   await client.cancelQueries({ queryKey: key, exact: true });
   checkAuthority();
   const bodyBytes = utf8Size(message.body);
-  client.setQueryData<InfiniteData<Schema<"ChannelHistory">>>(
+  client.setQueryData<
+    InfiniteData<Schema<"ChannelHistory"> & { requestedAt: number }>
+  >(
     key,
     (history) =>
       history && {

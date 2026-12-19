@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import { useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import {
   Link,
   Navigate,
@@ -17,6 +17,7 @@ import {
   Button,
   EmptyState,
   ErrorState,
+  Icon,
   Pill,
   SegmentedControl,
   SettingsCard,
@@ -53,6 +54,60 @@ type Machine = {
   | { kind: "local"; registration: Registration }
   | { kind: "cloud"; connection: Connection }
 );
+
+function MachineSection({
+  kind,
+  empty,
+  action,
+  children,
+}: {
+  kind: "local" | "cloud";
+  empty: boolean;
+  action: ReactNode;
+  children: ReactNode;
+}) {
+  const { t } = useLocale();
+  const heading = useId();
+  const local = kind === "local";
+  return (
+    <section
+      className={`machine-section${empty ? " machine-section--setup" : ""}`}
+      aria-labelledby={heading}
+    >
+      <header className="machine-section-head">
+        <span className="machine-section-mark">
+          <Icon name={local ? "monitor" : "cloud"} />
+        </span>
+        <div className="machine-section-copy">
+          <h2 id={heading}>
+            {t(
+              empty && !action
+                ? local
+                  ? "runtime.noLocalMachines"
+                  : "runtime.noCloudConnections"
+                : local
+                  ? "runtime.localMachines"
+                  : "runtime.cloudConnections",
+            )}
+          </h2>
+          <p>
+            {t(
+              empty && action
+                ? local
+                  ? "runtime.enrollFirstMachine"
+                  : "runtime.connectFirstService"
+                : local
+                  ? "runtime.localMachinesDetail"
+                  : "runtime.cloudConnectionsDetail",
+            )}
+          </p>
+        </div>
+        {action}
+      </header>
+      {children}
+    </section>
+  );
+}
 
 function machinePath(props: OrganizationFleetProps, params: URLSearchParams) {
   const path = organizationSettingsPath(props.tenancy, props.org, "machines");
@@ -590,7 +645,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
                   ? t("runtime.unassignedMachine")
                   : ""}
             </span>
-            <div className="row operation-wrap">
+            <div className="row machine-row-status">
               <MachineStatus item={row} />
               {row.kind === "cloud" &&
                 row.connection.workspace_scope === "all_workspaces" && (
@@ -603,38 +658,43 @@ export function MachinesPage(props: OrganizationFleetProps) {
     </ul>
   );
   const canReturn = !item || item.own ? targetWrite : undefined;
+  const localsEmpty = registrations.isSuccess && locals.length === 0;
+  const cloudEmpty = cloud?.isSuccess && connections.length === 0;
+  const setupGrid = localsEmpty && (!cloud || cloudEmpty);
   return (
     <div className="operations-page runtime-page machines-page">
-      <div className="row operation-wrap">
-        {selected && (
-          <Link to={machinePath(props, context)} state={where.state}>
-            ← {t("settings.machines")}
-          </Link>
-        )}
-        {returnToAgents && target && (
+      <WorkspaceHeading title={item?.name ?? t("settings.machines")}>
+        {!selected && returnToAgents && target && (
           <Link
+            className="button button--quiet button--sm"
             to={buildPath({ ...props, workspace: target }, "agents")}
             state={where.state}
           >
-            {t("runtime.goAgents")} →
+            <Icon name="bot" />
+            {t("runtime.returnToWorkspaceAgents")}
           </Link>
         )}
-      </div>
-      <WorkspaceHeading title={item?.name ?? t("settings.machines")}>
-        {!selected && canEnroll && (
-          <Button variant="primary" onClick={() => setOpening("local")}>
-            {t("runtime.enrollMachineTitle")}
-          </Button>
-        )}
       </WorkspaceHeading>
-      <ErrorState
-        error={
-          registrations.error ??
-          cloud?.error ??
-          projections.find((result) => result.isError)?.error
-        }
-        again={() => void refresh()}
-      />
+      {selected && (
+        <>
+          <Link
+            className="button button--quiet button--sm machine-detail-back"
+            to={machinePath(props, context)}
+            state={where.state}
+          >
+            <Icon name="back" />
+            {t("settings.machines")}
+          </Link>
+          <ErrorState
+            error={
+              registrations.error ??
+              cloud?.error ??
+              projections.find((result) => result.isError)?.error
+            }
+            again={() => void refresh()}
+          />
+        </>
+      )}
       {selected ? (
         item ? (
           <MachineDetails
@@ -662,48 +722,61 @@ export function MachinesPage(props: OrganizationFleetProps) {
           )
         )
       ) : (
-        <>
-          <SettingsCard kind="collection" title={t("runtime.localMachines")}>
+        <div
+          className={`machine-directory${setupGrid ? " machine-directory--setup" : ""}`}
+        >
+          <MachineSection
+            kind="local"
+            empty={localsEmpty}
+            action={
+              canEnroll && (
+                <Button
+                  variant="primary"
+                  icon={<Icon name="plus" />}
+                  onClick={() => setOpening("local")}
+                >
+                  {t("runtime.enrollMachineTitle")}
+                </Button>
+              )
+            }
+          >
+            <ErrorState
+              error={registrations.error}
+              again={() => void registrations.refetch()}
+            />
             {registrations.isPending ? (
-              <Skeleton />
+              <Skeleton label={t("runtime.loadingMachines")} />
             ) : locals.length ? (
               list(locals)
-            ) : (
-              !registrations.error && (
-                <EmptyState
-                  variant="section"
-                  title={t("runtime.noLocalMachines")}
-                />
-              )
-            )}
-          </SettingsCard>
+            ) : null}
+          </MachineSection>
           {cloud && (
-            <SettingsCard
-              kind="collection"
-              title={t("runtime.cloudConnections")}
-              actions={
+            <MachineSection
+              kind="cloud"
+              empty={!!cloudEmpty}
+              action={
                 canConnect && (
-                  <Button onClick={() => setOpening("cloud")}>
+                  <Button
+                    icon={<Icon name="plus" />}
+                    onClick={() => setOpening("cloud")}
+                  >
                     {t("runtime.connectService")}
                   </Button>
                 )
               }
             >
+              <ErrorState
+                error={cloud.error}
+                again={() => void cloud.refetch()}
+              />
               {cloud.isPending ? (
-                <Skeleton />
+                <Skeleton label={t("runtime.loadingMachines")} />
               ) : connections.length ? (
                 list(connections)
-              ) : (
-                !cloud.error && (
-                  <EmptyState
-                    variant="section"
-                    title={t("runtime.noCloudConnections")}
-                  />
-                )
-              )}
-            </SettingsCard>
+              ) : null}
+            </MachineSection>
           )}
-        </>
+        </div>
       )}
       {setup && (
         <AddMachine

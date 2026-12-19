@@ -67,7 +67,7 @@ function formatUsedWithReserved(
     : base;
 }
 
-export function PersonalStorageCard({ org }: { org: Org }) {
+export function PersonalStoragePreference({ org }: { org: Org }) {
   const { locale, t } = useLocale();
   const query = useQuery({
     ...personalFileUsageOptions(org.organization_id),
@@ -79,22 +79,22 @@ export function PersonalStorageCard({ org }: { org: Org }) {
   const overQuota = limit != null && limit > 0 && (usage?.used ?? 0) > limit;
   const poolTotal = usage ? usage.used + usage.reserved : 0;
   return (
-    <SettingsCard title={t("storage.personalTitle")}>
-      {query.isPending && <Skeleton label={t("storage.loading")} />}
-      <ErrorState error={query.error} again={() => void query.refetch()} />
-      {usage && (
-        <SettingRow
-          label={t("storage.personalDrive")}
-          hint={
-            limit === 0
-              ? t("storage.personalDisabledHint")
-              : limit == null
-                ? t("storage.personalUnlimitedHint")
-                : t("storage.personalLimitHint", {
-                    limit: formatBytes(limit, locale),
-                  })
-          }
-        >
+    <>
+      <SettingRow
+        label={t("storage.personalTitle")}
+        hint={
+          usage &&
+          (limit === 0
+            ? t("storage.personalDisabledHint")
+            : limit == null
+              ? t("storage.personalUnlimitedHint")
+              : t("storage.personalLimitHint", {
+                  limit: formatBytes(limit, locale),
+                }))
+        }
+      >
+        {query.isPending && <Skeleton label={t("storage.loading")} />}
+        {usage && (
           <div className="storage-metric-cell">
             <span className="mono storage-metric-value">
               {limit != null && limit > 0
@@ -117,9 +117,10 @@ export function PersonalStorageCard({ org }: { org: Org }) {
               />
             )}
           </div>
-        </SettingRow>
-      )}
-    </SettingsCard>
+        )}
+      </SettingRow>
+      <ErrorState error={query.error} again={() => void query.refetch()} />
+    </>
   );
 }
 

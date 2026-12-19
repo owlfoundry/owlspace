@@ -89,24 +89,72 @@
 .settings-rows > :is(.error, .product-conflict) {
   margin: 0 16px 12px;
 }
+.account-page {
+  --account-inset: 14px;
+
+  max-inline-size: 800px;
+  margin-inline: auto;
+}
+.account-page .settings-card--form {
+  max-inline-size: none;
+}
+.account-page .settings-card-head {
+  margin-block-end: 6px;
+  padding-inline: var(--account-inset);
+}
+.account-page .setting-row {
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px 12px;
+  padding: 7px var(--account-inset);
+}
+.account-page .setting-row-control {
+  justify-self: end;
+}
+.account-page .setting-row:has(> .setting-row-control:empty) {
+  min-block-size: 48px;
+}
+.account-page .settings-group > :is(.error, .notice) {
+  margin: 0 var(--account-inset) 8px;
+}
 .account-identity {
-  display: flex;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
-  gap: 14px;
-  padding: 12px 16px;
-  max-inline-size: 680px;
+  gap: 12px;
+  margin-block-end: 24px;
+  padding: 11px var(--account-inset);
   border-radius: 8px;
   background: var(--owl-surface-subtle);
 }
 .account-identity-body {
-  flex: 1;
   min-inline-size: 0;
   display: grid;
-  gap: 4px;
+  gap: 2px;
   overflow-wrap: anywhere;
 }
 .account-identity-body > strong {
-  font-size: 16px;
+  font-size: 17px;
+}
+.account-identity-actions {
+  justify-content: end;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.account-identity > .error {
+  grid-column: 1 / -1;
+}
+@media (width < 600px) {
+  .account-page {
+    --account-inset: 10px;
+    --owl-control-md: min(15rem, 40vi);
+  }
+  .account-identity:has(.account-identity-actions) {
+    grid-template-columns: auto minmax(0, 1fr);
+    row-gap: 6px;
+  }
+  .account-identity-actions {
+    grid-column: 2;
+  }
 }
 .password-form .form-actions {
   justify-content: end;
@@ -142,16 +190,6 @@
 }
 .webhook-inheritance > .error {
   margin: 12px 16px;
-}
-
-.install-instructions {
-  padding: 10px 14px;
-  color: var(--owl-muted);
-}
-.install-instructions summary {
-  display: list-item;
-  align-content: center;
-  cursor: pointer;
 }
 
 .quota-input-group {

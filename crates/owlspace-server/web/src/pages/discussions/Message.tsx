@@ -40,6 +40,7 @@ import {
 import { boardApi, readable } from "../../api/workspace";
 import { refreshWorkspace } from "../../api/ws";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
+import { useDiscussionFormatting } from "./Formatting";
 import {
   Button,
   Dialog,
@@ -325,6 +326,7 @@ function OwnMessageDialog({
   const { t } = useLocale();
   const [draft, setDraft] = useState(message.body);
   const action = useAction();
+  const formatting = useDiscussionFormatting(draft, setDraft, action.pending);
   const deleting = kind === "delete";
   const title = t(deleting ? "message.delete" : "message.edit");
   return (
@@ -391,16 +393,24 @@ function OwnMessageDialog({
         {deleting ? (
           <p>{t("message.deleteDetail")}</p>
         ) : (
-          <Field label={t("chat.message")}>
-            <Textarea
-              autoFocus
-              rows={5}
-              maxLength={16384}
-              readOnly={action.pending}
-              value={draft}
-              onChange={(event) => setDraft(event.currentTarget.value)}
-            />
-          </Field>
+          <div className="discussion-edit">
+            <Field label={t("chat.message")}>
+              <Textarea
+                {...formatting.textarea}
+                autoFocus
+                rows={5}
+                maxLength={16384}
+                readOnly={action.pending}
+                value={draft}
+                onKeyDown={formatting.onKeyDown}
+                onChange={(event) => setDraft(event.currentTarget.value)}
+              />
+            </Field>
+            <div className="discussion-edit-format">
+              {formatting.toggle}
+              {formatting.tools}
+            </div>
+          </div>
         )}
         <ErrorState error={action.error} />
         {stale && <small role="status">{t("message.changed")}</small>}
@@ -567,6 +577,7 @@ export function MessageRow({
     <li
       className="discussion-message"
       data-continued={continued || undefined}
+      data-message-body-complete={body.complete ? "true" : undefined}
       aria-current={selected ? "true" : undefined}
       id={`message-${entry.id}`}
     >

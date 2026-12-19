@@ -1,6 +1,13 @@
 import { queryOptions } from "@tanstack/react-query";
 import { checksum, uploadAttachmentBytes } from "./attachments";
-import { ApiError, api, required, sessionProof, type Schema } from "./session";
+import {
+  ApiError,
+  api,
+  queryClient,
+  required,
+  sessionProof,
+  type Schema,
+} from "./session";
 import { workspaceApi, workspaceKey, type Scope } from "./workspace";
 import { refreshWorkspace } from "./ws";
 
@@ -31,6 +38,29 @@ export const channelPolicyOptions = (scope: Scope) =>
   });
 export const refreshDiscussions = (scope: Scope) =>
   refreshWorkspace(scope, "channels");
+export async function advanceChannelReadCursor(
+  path: DiscussionPath,
+  account: string,
+  sequence: number,
+) {
+  const proof = sessionProof(account, path);
+  const cursor = required(
+    await api.PUT(`${channelApi}/read-cursor`, {
+      params: { path },
+      headers: proof(),
+      body: { last_read_message_seq: sequence },
+    }),
+  );
+  proof();
+  // A list read started before the write may still report the old unread state.
+  // Refetch just the sidebar projection; do not reload the discussion window.
+  const list = { queryKey: channelsOptions(path).queryKey, exact: true };
+  await queryClient.cancelQueries(list);
+  proof();
+  void queryClient.invalidateQueries(list);
+  return cursor.last_read_message_seq;
+}
+
 export const isDm = (kind: Schema<"ChannelKind">) =>
   kind === "dm" || kind === "human_dm";
 

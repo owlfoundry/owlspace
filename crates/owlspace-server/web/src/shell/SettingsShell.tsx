@@ -123,7 +123,7 @@ export function SettingsShell({
     account,
     where.state,
   );
-  const reconnecting = useWorkspaceSocket(
+  const { reconnecting } = useWorkspaceSocket(
     org?.organization_id,
     workspace?.workspace_id,
   );
@@ -192,7 +192,9 @@ export function SettingsShell({
   }
   const scopeLabel = t(scopeLabels[target.scope]);
   const identityOrg =
-    target.scope === "personal" && target.page === "profile" ? undefined : org;
+    target.scope === "personal" && tenancy === "single_organization"
+      ? undefined
+      : org;
   const switchers = (
     <div className="settings-identity">
       <span className="settings-scope">{scopeLabel}</span>
