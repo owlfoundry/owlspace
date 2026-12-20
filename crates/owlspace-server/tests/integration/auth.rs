@@ -76,7 +76,22 @@ async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
         ..ServerConfig::default()
     };
     let (app, _) = build(config.clone()).await;
-    let (_, account) = login(&app, "admin@example.test", PASSWORD).await;
+    let signed_in = call(
+        &app,
+        Method::POST,
+        &format!("{BROWSER}/auth/login"),
+        json!({"email":"admin@example.test", "password":PASSWORD}),
+        None,
+    )
+    .await;
+    assert!(
+        signed_in.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .split("; ")
+            .any(|part| part == "Max-Age=604800")
+    );
+    let (_, account) = session(signed_in).await;
     let actual: (String, String, String) = sqlx::query_as("SELECT c.email, m.role, w.role FROM organization_members m JOIN local_credentials c ON c.account_id=m.account_id JOIN members w ON w.account_id=c.account_id AND w.organization_id=m.organization_id")
         .fetch_one(&pool).await.unwrap();
     assert_eq!(
