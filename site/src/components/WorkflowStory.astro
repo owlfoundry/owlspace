@@ -1,7 +1,12 @@
 ---
 import type { SiteCopy } from "../i18n";
 import { DemoAgent } from "./DemoAgent";
-import { DemoCardMeta, DemoIcon, DemoPerson } from "./DemoVisuals";
+import {
+  DemoCardMeta,
+  DemoIcon,
+  DemoPerson,
+  DemoPriority,
+} from "./DemoVisuals";
 import { SavedViewsPreview } from "./SavedViewsPreview";
 import { StoryInboxPreview } from "./StoryInboxPreview";
 import { StatusIcon } from "./ui/StatusIcon";
@@ -50,7 +55,11 @@ const inboxProps = { demo };
         <h3 class="display-title">{story.channels.title}</h3>
         <p>{story.channels.text}</p>
       </div>
-      <div class="story-window story-thread">
+      <div
+        class="story-window story-thread"
+        id="story-release-channel"
+        tabindex="-1"
+      >
         <div class="story-window-header">
           <DemoIcon name="hash" />
           <bdi dir="ltr">release</bdi>
@@ -66,13 +75,21 @@ const inboxProps = { demo };
           <DemoAgent demo={demo} agent="space" state="running" />
           <p>{demo.channelView.messages[1]}</p>
           <a class="story-card-link" href="#story-campaign-card">
-            <StatusIcon kind="blocked" />
-            <bdi dir="ltr" class="ui-id">
-              {demoCards.onboarding.id}
-            </bdi>
-            <span>{demo.gate.label}</span>
-            <bdi dir="ltr">Builder</bdi>
-            <DemoCardMeta demo={demo} card="onboarding" />
+            <span class="story-card-link-title">
+              <StatusIcon kind="blocked" />
+              <bdi dir="ltr" class="ui-id">
+                {demoCards.onboarding.id}
+              </bdi>
+              <strong>{demo.cards.onboarding.title}</strong>
+            </span>
+            <span class="story-card-link-meta">
+              <span class="swatch-pill" data-swatch="amber">
+                {demo.gate.label}
+              </span>
+              <DemoPriority demo={demo} card="onboarding" />
+              <DemoCardMeta demo={demo} card="onboarding" />
+              <DemoAgent demo={demo} agent="builder" state="ready" />
+            </span>
           </a>
         </div>
       </div>

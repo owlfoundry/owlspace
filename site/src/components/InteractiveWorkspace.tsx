@@ -7,7 +7,12 @@ import {
 } from "react";
 import type { DemoCardKey, DemoColumn, SiteCopy } from "../i18n/schema";
 import { DemoAgent } from "./DemoAgent";
-import { DemoCardMeta, DemoIcon, DemoPerson } from "./DemoVisuals";
+import {
+  DemoCardMeta,
+  DemoIcon,
+  DemoPerson,
+  DemoPriority,
+} from "./DemoVisuals";
 import { RotateIcon } from "./Icons";
 import { RuntimeDock } from "./RuntimeDock";
 import {
@@ -676,6 +681,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                         <Card
                           identifier={items[key].id}
                           title={demo.cards[key].title}
+                          priority={<DemoPriority demo={demo} card={key} />}
                           metadata={<DemoCardMeta demo={demo} card={key} />}
                           selected={key === selected}
                           gated={column === "blocked"}
@@ -771,7 +777,9 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                     ? copy.feedbackHandoff
                     : feedbackDone && selected === "release"
                       ? copy.releaseUnlocked
-                      : demo.cards[selected].text}
+                      : selected === "onboarding" && step === 0
+                        ? copy.start
+                        : demo.cards[selected].text}
                 </p>
               )}
               <dl className="detail-fields">

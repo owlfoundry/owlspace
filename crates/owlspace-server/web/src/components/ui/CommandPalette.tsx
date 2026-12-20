@@ -1,18 +1,29 @@
-import { isComposingKey } from "./ime";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { useLocale } from "../../i18n/provider";
-import { useEffect, useState } from "react";
 import { Dialog, Input, Kbd } from "./index";
+import { Icon, type IconName } from "./Icon";
+import { isComposingKey } from "./ime";
 
-export type Command = { label: string; scope: string; run: () => void };
+export type Command = {
+  label: string;
+  scope: string;
+  icon?: IconName;
+  detail?: string | undefined;
+  run: (_query: string) => void;
+};
 
 export function CommandPalette({
   open,
   close,
   commands,
+  initialQuery = "",
+  status,
 }: {
   open: boolean;
   close: () => void;
   commands: Command[];
+  initialQuery?: string;
+  status?: ReactNode;
 }) {
   const { t } = useLocale();
   return (
@@ -22,7 +33,14 @@ export function CommandPalette({
       title={t("nav.search")}
       kind="command-palette"
     >
-      {open && <CommandSearch commands={commands} close={close} />}
+      {open && (
+        <CommandSearch
+          commands={commands}
+          close={close}
+          initialQuery={initialQuery}
+          status={status}
+        />
+      )}
     </Dialog>
   );
 }
@@ -30,79 +48,143 @@ export function CommandPalette({
 function CommandSearch({
   commands,
   close,
+  initialQuery,
+  status,
 }: {
   commands: Command[];
   close: () => void;
+  initialQuery: string;
+  status?: ReactNode;
 }) {
   const { t } = useLocale();
-  const [query, setQuery] = useState("");
+  const [query, setQuery] = useState(initialQuery);
   const [picked, setPicked] = useState(0);
-  const matches = commands.filter(({ label, scope }) =>
-    `${scope} ${label}`.toLowerCase().includes(query.trim().toLowerCase()),
-  );
-  const index = Math.min(picked, Math.max(matches.length - 1, 0));
+  const listId = useId();
+  const list = useRef<HTMLDivElement>(null);
+  const terms = query.trim().toLowerCase().split(/\s+/).filter(Boolean);
+  const groups = new Map<string, { command: Command; index: number }[]>();
+  const matches = commands.filter(({ label, scope, detail }) => {
+    const text = `${label} ${scope} ${detail ?? ""}`.toLowerCase();
+    return terms.every((term) => text.includes(term));
+  });
+  const indexed: Command[] = [];
+  for (const command of matches) {
+    const entries = groups.get(command.scope) ?? [];
+    entries.push({ command, index: 0 });
+    groups.set(command.scope, entries);
+  }
+  for (const entries of groups.values()) {
+    for (const entry of entries) {
+      entry.index = indexed.length;
+      indexed.push(entry.command);
+    }
+  }
+  const index = Math.min(picked, Math.max(indexed.length - 1, 0));
+  const optionId = `${listId}-${index}`;
   useEffect(() => {
-    document
-      .getElementById(`command-${index}`)
-      ?.scrollIntoView({ block: "nearest" });
-  }, [index]);
+    const parent = list.current;
+    const option = document.getElementById(optionId);
+    if (!option || !parent) return;
+    if (index === 0) {
+      parent.scrollTop = 0;
+      return;
+    }
+    const area = parent.getBoundingClientRect();
+    const row = option.getBoundingClientRect();
+    if (row.top < area.top) parent.scrollTop -= area.top - row.top;
+    else if (row.bottom > area.bottom)
+      parent.scrollTop += row.bottom - area.bottom;
+  }, [index, optionId]);
   const run = (command: Command) => {
     close();
-    command.run();
+    command.run(query);
   };
   return (
     <>
       <Input
         autoFocus
+        className="command-input"
         aria-label={t("commandPalette.searchNavigation")}
         placeholder={t("commandPalette.searchPagesAndWorkspaces")}
         value={query}
         onChange={(event) => {
           setQuery(event.target.value);
           setPicked(0);
+          if (list.current) list.current.scrollTop = 0;
         }}
         role="combobox"
         aria-expanded="true"
-        aria-controls="command-results"
+        aria-controls={listId}
         aria-autocomplete="list"
-        aria-activedescendant={matches.length ? `command-${index}` : undefined}
+        aria-activedescendant={indexed.length ? optionId : undefined}
         onKeyDown={(event) => {
-          if (isComposingKey(event) || !matches.length) return;
+          if (isComposingKey(event) || !indexed.length) return;
           if (event.key === "ArrowDown" || event.key === "ArrowUp") {
             event.preventDefault();
             const delta = event.key === "ArrowDown" ? 1 : -1;
-            setPicked((index + delta + matches.length) % matches.length);
+            setPicked((index + delta + indexed.length) % indexed.length);
           } else if (event.key === "Enter") {
             event.preventDefault();
-            const command = matches[index];
+            const command = indexed[index];
             if (command) run(command);
           }
         }}
       />
-      <ul
-        className="command-list"
-        id="command-results"
-        role="listbox"
-        aria-label={t("commandPalette.navigationResults")}
-      >
-        {matches.map((command, i) => (
-          <li
-            key={`${command.scope}:${command.label}:${i}`}
-            role="option"
-            id={`command-${i}`}
-            aria-selected={i === index}
-            onPointerMove={() => setPicked(i)}
-            onClick={() => run(command)}
-          >
-            <strong>{command.label}</strong>
-            <small>{command.scope}</small>
-          </li>
-        ))}
-      </ul>
-      {!matches.length && (
-        <p className="muted">{t("commandPalette.noMatchingDestinations")}</p>
-      )}
-      <footer className="row muted">
+      <div className="command-list" ref={list}>
+        {status}
+        <div
+          id={listId}
+          role="listbox"
+          aria-label={t("commandPalette.navigationResults")}
+        >
+          {[...groups].map(([group, entries], groupIndex) => (
+            <div
+              className="command-group"
+              role="group"
+              key={group}
+              aria-labelledby={`${listId}-group-${groupIndex}`}
+            >
+              <div
+                className="command-group-title"
+                id={`${listId}-group-${groupIndex}`}
+              >
+                {group}
+              </div>
+              {entries.map(({ command, index: i }) => (
+                <div
+                  key={`${command.scope}:${command.label}:${i}`}
+                  role="option"
+                  className="command-option"
+                  id={`${listId}-${i}`}
+                  aria-selected={i === index}
+                  onPointerMove={(event) => {
+                    if (event.pointerType === "mouse") setPicked(i);
+                  }}
+                  onClick={() => run(command)}
+                >
+                  <Icon name={command.icon ?? "chevron"} />
+                  <div className="command-option-copy">
+                    <strong>
+                      <bdi>{command.label}</bdi>
+                    </strong>
+                    {command.detail && (
+                      <small>
+                        <bdi>{command.detail}</bdi>
+                      </small>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          ))}
+        </div>
+        {!indexed.length && !status && (
+          <p className="muted command-empty">
+            {t("commandPalette.noMatchingDestinations")}
+          </p>
+        )}
+      </div>
+      <footer className="row muted command-keys">
         <Kbd>↑</Kbd>
         <Kbd>↓</Kbd> {t("commandPalette.navigate")}{" "}
         <Kbd>{t("commandPalette.enter")}</Kbd> {t("commandPalette.open")}

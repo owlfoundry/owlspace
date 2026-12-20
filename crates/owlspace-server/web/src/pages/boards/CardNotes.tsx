@@ -94,6 +94,10 @@ import {
 } from "../../components/ui";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
 import { useAction } from "../../components/ui/action";
+import {
+  useNavigationDraft,
+  useNavigationLock,
+} from "../../components/ui/navigation-lock";
 
 export { SafeMarkdown } from "../../components/SafeMarkdown";
 
@@ -142,6 +146,13 @@ export function RevisionEditor({
     mentions: MentionRef[];
   } | null>(null);
   const action = useAction();
+  useNavigationLock(action.pending);
+  useNavigationDraft(
+    !!draft &&
+      (draft.text !== value ||
+        draft.mentions.map(mentionKey).join() !==
+          (mentionEditor?.initial ?? []).map(mentionKey).join()),
+  );
   const conflict =
     action.error instanceof RevisionConflict ? action.error : null;
   const invalid =
@@ -512,6 +523,8 @@ export function CommentComposer({
   const [base, setBase] = useState(card.revision);
   const action = useAction();
   const pending = action.pending || uploads.busy;
+  useNavigationLock(pending);
+  useNavigationDraft(!!body.trim() || files.length > 0);
   const field = useRef<HTMLTextAreaElement>(null);
   function post(expected: number) {
     if (!canPost || pending) return;
@@ -767,7 +780,16 @@ function CommentItem({
   );
   const header = (edit?: () => void, editing = false) => (
     <header>
-      <strong>{author}</strong>
+      {identity?.kind === "agent" ? (
+        <span aria-hidden="true">
+          <AgentBadge name={author} status="unknown" />
+        </span>
+      ) : (
+        <Avatar name={author} />
+      )}
+      <strong>
+        <bdi>{author}</bdi>
+      </strong>
       <time dateTime={comment.created_at}>
         {formatDate(locale, comment.created_at)}
       </time>
@@ -1187,10 +1209,14 @@ export function CardDiscussion({
     retry: retryAnchor,
   } = useCommentAnchor(path, anchor, comments);
   useLayoutEffect(() => {
-    if (anchored)
-      document
-        .getElementById(`comment-${anchor}`)
-        ?.scrollIntoView({ block: "center" });
+    if (!anchored) return;
+    // With cached comments this mounts before the parent dialog opens.
+    const frame = requestAnimationFrame(() => {
+      const target = document.getElementById(`comment-${anchor}`);
+      target?.scrollIntoView({ block: "center" });
+      target?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
   }, [anchor, anchored]);
   const [showActivity, setShowActivity] = useState(false);
   const activity = useQuery({
@@ -1278,6 +1304,7 @@ export function CardDiscussion({
               key={`${comment}:${entry.id}`}
               id={comment ? `comment-${entry.id}` : undefined}
               aria-current={comment && entry.id === anchor ? "true" : undefined}
+              tabIndex={comment && entry.id === anchor ? -1 : undefined}
             >
               {comment ? (
                 <CommentItem

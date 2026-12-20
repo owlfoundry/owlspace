@@ -12,6 +12,7 @@ import {
   type WorkspaceProps,
 } from "./Workspace";
 import { type ReturnContext } from "./boards/cardNavigation";
+import { useWorkEntry } from "../shell/WorkHistory";
 import { WorkspaceCards } from "./boards/WorkspaceCardsList";
 import { BoardList } from "./boards/BoardList";
 import { BoardSurface } from "./boards/BoardColumns";
@@ -32,6 +33,7 @@ export function Boards({
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const navigate = useNavigate();
   const where = useLocation();
+  const history = useWorkEntry();
   const root = workspacePath(tenancy, org, workspace);
   const writable =
     !isReadOnly(org, workspace) && workspace.effective_role !== "viewer";
@@ -47,8 +49,8 @@ export function Boards({
   });
   const card = section === "cards" ? readable(cardQuery) : undefined;
   const context =
-    section === "cards" && where.state && typeof where.state === "object"
-      ? (where.state as { boardReturn?: ReturnContext }).boardReturn
+    section === "cards"
+      ? (where.state as { boardReturn?: ReturnContext } | null)?.boardReturn
       : undefined;
   const boardId =
     section === "boards"
@@ -56,6 +58,7 @@ export function Boards({
       : (card?.board_id ??
         (accessLost(cardQuery.error) ? undefined : context?.board));
   const back = () => {
+    if (section === "cards" && history?.back()) return;
     if (context?.workspaceList) {
       navigate(`${root}/boards${context.search}${context.hash ?? ""}`, {
         replace: true,

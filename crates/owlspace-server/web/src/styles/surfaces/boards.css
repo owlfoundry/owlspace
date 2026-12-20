@@ -141,8 +141,9 @@
   font-weight: 620;
 }
 .column-count {
-  font-size: 12px;
-  margin-inline-start: auto;
+  color: var(--owl-subtle);
+  font: 500 11px/1.4 var(--font-mono);
+  flex: none;
 }
 .column-cards {
   overflow-y: auto;
@@ -337,16 +338,21 @@
 .workspace-card-title:hover strong {
   text-decoration: underline;
 }
-.workspace-card-origin a,
-.workspace-card-origin-mobile {
+.workspace-card-origin a {
   color: var(--owl-muted);
   font-size: 12px;
 }
-.workspace-card-origin-mobile {
+.workspace-card-meta-mobile {
   display: none;
 }
 .workspace-card-status {
-  display: flex;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.workspace-card-title .card-number {
+  flex: none;
+  white-space: nowrap;
 }
 @media (width < 920px) {
   .workspace-card-rows .workspace-card-labels {
@@ -354,11 +360,28 @@
   }
 }
 @media (width < 720px) {
-  .workspace-card-rows :is(.workspace-card-origin, .workspace-card-owners) {
+  .workspace-card-rows thead,
+  .workspace-card-rows td:not(.workspace-card-core) {
     display: none;
   }
-  .workspace-card-origin-mobile {
-    display: block;
+  .workspace-card-rows .workspace-card-core {
+    padding-block: 8px;
+  }
+  .workspace-card-title {
+    padding-block: 3px;
+  }
+  .workspace-card-meta-mobile {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 3px 8px;
+    color: var(--owl-muted);
+    font-size: 12px;
+    overflow-wrap: anywhere;
+  }
+  .workspace-card-meta-mobile .ui-icon {
+    inline-size: 12px;
+    block-size: 12px;
   }
 }
 .board-search {
@@ -393,10 +416,20 @@
 }
 .board-card-people {
   display: flex;
-  margin-inline-start: auto;
-  gap: 3px;
+  align-items: center;
+  gap: 5px;
+  margin-block-start: 2px;
+  color: var(--owl-muted);
+  font-size: 11px;
+}
+.board-card-people bdi {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .board-card-people .avatar {
+  flex-basis: 19px;
   inline-size: 19px;
   block-size: 19px;
   font-size: 10px;

@@ -143,8 +143,8 @@
   display: flex;
   flex-wrap: wrap;
   gap: 4px 8px;
-  align-items: baseline;
-  font-size: 12px;
+  align-items: center;
+  font-size: 13px;
 }
 .card-comment-actions {
   margin-inline-start: auto;
@@ -259,6 +259,14 @@
   margin-block: 12px;
   overflow-wrap: anywhere;
 }
+.inspector-description .safe-markdown {
+  font-size: inherit;
+}
+.inspector-description .safe-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin-block: 14px 4px;
+  font-size: 1.07em;
+  font-weight: 620;
+}
 .inspector-edit-description {
   position: relative;
   border-radius: 6px;
@@ -322,6 +330,11 @@
   margin: 0;
   padding: 0;
   list-style: none;
+}
+.inspector-timeline > li[aria-current="true"] {
+  border-inline-start: 2px solid var(--owl-accent);
+  padding-inline-start: 10px;
+  background: var(--owl-surface-subtle);
 }
 .card-activity-entry {
   display: grid;
@@ -540,6 +553,12 @@
   }
   .inspector-scroll {
     padding: 16px;
+  }
+  .inspector-top {
+    gap: 3px;
+  }
+  .inspector-description {
+    margin-block: 4px 12px;
   }
   .inspector-comment-anchor {
     padding-inline: 16px;

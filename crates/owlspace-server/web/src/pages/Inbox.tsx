@@ -13,8 +13,20 @@ import { SurfaceSkeleton } from "../components/ui/Loading";
 import { noticeIds, visibleNotices } from "../api/inbox-selection";
 import { SegmentedControl, SettingsCard, SettingRow } from "../components/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useCallback, useLayoutEffect, useMemo, useState } from "react";
-import { Link, useNavigate } from "react-router";
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import { Link, useLocation, useNavigate, useSearchParams } from "react-router";
+import {
+  useWorkEntry,
+  workScroll,
+  type InboxSource,
+} from "../shell/WorkHistory";
 import {
   api,
   ensureOk,
@@ -178,10 +190,12 @@ function Preferences({
 
 function NoticeRows({
   notices,
+  summary,
   cardLink,
   open,
 }: {
   notices: Notice[];
+  summary: string;
   cardLink: (_notice: Notice) => string | null;
   open: (_notice: Notice) => void;
 }) {
@@ -190,7 +204,9 @@ function NoticeRows({
     <ul className="notice-list collection-list">
       {notices.map((notice) => {
         const link = cardLink(notice);
-        const title = noticeTitle(notice, t);
+        const title = inboxNoticeAnchor(notice).startsWith("#comment-")
+          ? t("inbox.viewComment")
+          : noticeTitle(notice, t);
         return (
           <li key={notice.id}>
             <span
@@ -204,6 +220,7 @@ function NoticeRows({
               {link ? (
                 <Link
                   className="notice-title"
+                  id={`inbox-notice-${notice.id}`}
                   to={link}
                   onClick={(event) => {
                     if (
@@ -222,13 +239,14 @@ function NoticeRows({
               ) : (
                 <button
                   className="text-button notice-title"
+                  id={`inbox-notice-${notice.id}`}
                   type="button"
                   onClick={() => open(notice)}
                 >
                   {title}
                 </button>
               )}
-              {notice.body && <p>{notice.body}</p>}
+              {notice.body && notice.body !== summary && <p>{notice.body}</p>}
             </div>
             <time dateTime={notice.created_at}>
               {formatDate(locale, notice.created_at, {
@@ -236,6 +254,7 @@ function NoticeRows({
                 day: "numeric",
                 hour: "numeric",
                 minute: "2-digit",
+                second: "2-digit",
               })}
             </time>
           </li>
@@ -255,6 +274,10 @@ function AnchorGroup({
   pending,
   register,
   tab,
+  expanded,
+  toggle,
+  restore,
+  restoreFocus,
 }: {
   group: Group;
   channelName: string | undefined;
@@ -262,12 +285,15 @@ function AnchorGroup({
   tab: Tab;
   scope: Scope;
   cardLink: (_notice: Notice) => string | null;
-  open: (_notice: Notice) => void;
+  open: (_notice: Notice, _noticePage: number) => void;
+  restore: InboxSource | undefined;
+  restoreFocus: (_target: HTMLElement | null) => void;
   change: (_action: Action, _notices: Notice[]) => void;
   pending: boolean;
+  expanded: boolean;
+  toggle: () => void;
 }) {
   const { t, locale } = useLocale();
-  const [expanded, setExpanded] = useState(false);
   const anchorQuery = useQuery({
     ...cardOptions(scope, group.anchor_id),
     enabled: group.anchor_kind === "card",
@@ -323,6 +349,50 @@ function AnchorGroup({
     return () => register(id, null);
   }, [id, rows, register]);
   const latest = rows[0];
+  const hasTarget = rows.some(({ id }) => id === restore?.noticeId);
+  const shouldRecoverPage = Boolean(
+    restore &&
+    !hasTarget &&
+    notices.hasNextPage &&
+    pages &&
+    pages.length <= restore.noticePage,
+  );
+  const { fetchNextPage, isFetching } = notices;
+  useEffect(() => {
+    if (shouldRecoverPage && !isFetching && !notices.error)
+      void fetchNextPage({ cancelRefetch: false });
+  }, [shouldRecoverPage, isFetching, fetchNextPage, notices.error, pages]);
+  useLayoutEffect(() => {
+    if (
+      !restore ||
+      (expanded && (isFetching || (shouldRecoverPage && !notices.error)))
+    )
+      return;
+    restoreFocus(
+      document.getElementById(
+        `inbox-notice-${hasTarget ? restore.noticeId : latest?.id}`,
+      ),
+    );
+  }, [
+    restore,
+    restoreFocus,
+    hasTarget,
+    latest,
+    expanded,
+    isFetching,
+    shouldRecoverPage,
+    notices.error,
+  ]);
+  const openNotice = (notice: Notice) =>
+    open(
+      notice,
+      Math.max(
+        0,
+        pages?.findIndex((page) =>
+          page.notices.some(({ id }) => id === notice.id),
+        ) ?? 0,
+      ),
+    );
   if (!latest) return null;
   const subject =
     group.anchor_kind === "channel"
@@ -353,6 +423,7 @@ function AnchorGroup({
         {link ? (
           <Link
             className="inbox-headline"
+            id={`inbox-notice-${latest.id}`}
             to={link}
             onClick={(event) => {
               if (
@@ -363,7 +434,7 @@ function AnchorGroup({
               )
                 return;
               event.preventDefault();
-              open(latest);
+              openNotice(latest);
             }}
           >
             {headline}
@@ -371,8 +442,9 @@ function AnchorGroup({
         ) : (
           <button
             className="inbox-headline"
+            id={`inbox-notice-${latest.id}`}
             type="button"
-            onClick={() => open(latest)}
+            onClick={() => openNotice(latest)}
           >
             {headline}
           </button>
@@ -416,14 +488,19 @@ function AnchorGroup({
               title={t(expanded ? "inbox.collapse" : "inbox.expand")}
               aria-expanded={expanded}
               icon={<Icon name={expanded ? "up" : "chevron"} />}
-              onClick={() => setExpanded(!expanded)}
+              onClick={toggle}
             />
           )}
         </div>
       </div>
       {expanded && (
         <div className="inbox-expanded">
-          <NoticeRows notices={rows.slice(1)} cardLink={cardLink} open={open} />
+          <NoticeRows
+            notices={rows.slice(1)}
+            summary={latest.body || noticeTitle(latest, t)}
+            cardLink={cardLink}
+            open={openNotice}
+          />
           {notices.hasNextPage && (
             <Button
               variant="quiet"
@@ -434,7 +511,10 @@ function AnchorGroup({
               {t("inbox.loadNotices")}
             </Button>
           )}
-          <ErrorState error={notices.error} />
+          <ErrorState
+            error={notices.error}
+            again={() => void notices.refetch()}
+          />
         </div>
       )}
     </article>
@@ -449,8 +529,25 @@ export function Inbox({
   vapid,
 }: WorkspaceProps & { account: string; vapid: string | null | undefined }) {
   const { t } = useLocale();
-  const [tab, setTab] = useState<Tab>("needs_action");
+  const [params, setParams] = useSearchParams();
+  const tab =
+    tabs.find((candidate) => candidate === params.get("tab")) ?? "needs_action";
+  const expandedGroups = params.getAll("expanded");
+  const where = useLocation();
+  const history = useWorkEntry();
+  const restored = useRef<string>(undefined);
+  const locationKey = useRef<string>(undefined);
+  useLayoutEffect(() => {
+    locationKey.current = where.key;
+    return () => {
+      locationKey.current = undefined;
+    };
+  }, [where.key]);
   const [selected, setSelected] = useState<Notice | null>(null);
+  const [failedOpen, setFailedOpen] = useState<{
+    notice: Notice;
+    source: InboxSource;
+  } | null>(null);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const action = useAction();
   const navigate = useNavigate();
@@ -473,7 +570,25 @@ export function Inbox({
       ),
     getNextPageParam: (last) => last.next_cursor ?? undefined,
   });
-  const groups = readable(query)?.pages.flatMap((page) => page.groups);
+  const groupPages = readable(query)?.pages;
+  const groups = groupPages?.flatMap((page) => page.groups);
+  const restore =
+    history?.restore?.kind === "inbox" ? history.restore : undefined;
+  const hasGroup = groups?.some(
+    (group) => groupKey(group, tab) === restore?.group,
+  );
+  const shouldRecoverGroup = Boolean(
+    restore &&
+    !hasGroup &&
+    query.hasNextPage &&
+    groupPages &&
+    groupPages.length <= restore.groupPage,
+  );
+  const { fetchNextPage, isFetching } = query;
+  useEffect(() => {
+    if (shouldRecoverGroup && !isFetching && !query.error)
+      void fetchNextPage({ cancelRefetch: false });
+  }, [shouldRecoverGroup, isFetching, fetchNextPage, query.error, groupPages]);
   const channels = useQuery(channelsOptions(scope));
   const people = usePeople(scope);
   const channelIndex = new Map(
@@ -522,12 +637,21 @@ export function Inbox({
       queryKey: workspaceKey(scope, "inbox"),
     });
   }
-  function open(notice: Notice) {
+  function open(notice: Notice, source: InboxSource) {
+    setFailedOpen(null);
     void action.run(async () => {
-      if (!notice.read_at) await mutate("read", [notice]);
+      try {
+        if (!notice.read_at) await mutate("read", [notice]);
+      } catch (error) {
+        setFailedOpen({ notice, source });
+        throw error;
+      }
+      if (locationKey.current !== where.key) return;
       const link = cardLink(notice);
-      if (link) navigate(link);
-      else setSelected(notice);
+      if (link) {
+        if (history) history.open(link, source);
+        else void navigate(link);
+      } else setSelected(notice);
     });
   }
   const [visibleGroups, setVisibleGroups] = useState<
@@ -541,6 +665,22 @@ export function Inbox({
       return next;
     });
   }, []);
+  const restoreFocus = useCallback(
+    (target: HTMLElement | null) => {
+      if (!restore || restored.current === where.key) return;
+      const scroll = workScroll();
+      if (!scroll) return;
+      restored.current = where.key;
+      scroll.scrollTop = restore.scrollTop;
+      target?.focus({ preventScroll: true });
+      target?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    },
+    [restore, where.key],
+  );
+  useLayoutEffect(() => {
+    if (!hasGroup && !isFetching && (!shouldRecoverGroup || query.error))
+      restoreFocus(null);
+  }, [hasGroup, isFetching, shouldRecoverGroup, query.error, restoreFocus]);
   const shown = visibleNotices(
     groups?.map((group) => groupKey(group, tab)) ?? [],
     visibleGroups,
@@ -588,8 +728,11 @@ export function Inbox({
           label: t(`notice.${value}`),
         }))}
         onChange={(entry) => {
-          setTab(entry);
+          setParams(entry === "needs_action" ? {} : { tab: entry }, {
+            replace: true,
+          });
           setSelected(null);
+          setFailedOpen(null);
         }}
       />
       {preferencesOpen && (
@@ -601,7 +744,11 @@ export function Inbox({
       )}
       <ErrorState
         error={query.error ?? action.error}
-        {...(query.error ? { again: () => void query.refetch() } : {})}
+        {...(query.error
+          ? { again: () => void query.refetch() }
+          : failedOpen
+            ? { again: () => open(failedOpen.notice, failedOpen.source) }
+            : {})}
       />
       {query.isPending && <SurfaceSkeleton kind="list" />}
       {groups?.length === 0 && (
@@ -638,11 +785,37 @@ export function Inbox({
             group={group}
             channelName={channelName(group)}
             cardLink={cardLink}
-            open={open}
-            pending={action.pending}
-            change={(kind, notices) =>
-              void action.run(() => mutate(kind, notices))
+            restore={
+              restore?.group === groupKey(group, tab) ? restore : undefined
             }
+            restoreFocus={restoreFocus}
+            open={(notice, noticePage) =>
+              open(notice, {
+                kind: "inbox",
+                noticeId: notice.id,
+                group: groupKey(group, tab),
+                groupPage: Math.max(
+                  0,
+                  groupPages?.findIndex((page) =>
+                    page.groups.includes(group),
+                  ) ?? 0,
+                ),
+                noticePage,
+              })
+            }
+            pending={action.pending}
+            expanded={expandedGroups.includes(groupKey(group, tab))}
+            toggle={() => {
+              const key = groupKey(group, tab);
+              const next = new URLSearchParams(params);
+              if (expandedGroups.includes(key)) next.delete("expanded", key);
+              else next.append("expanded", key);
+              setParams(next, { replace: true });
+            }}
+            change={(kind, notices) => {
+              setFailedOpen(null);
+              void action.run(() => mutate(kind, notices));
+            }}
           />
         ))}
       </div>

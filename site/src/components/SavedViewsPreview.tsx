@@ -1,7 +1,12 @@
 import { useEffect, useRef, useState } from "react";
 import type { SiteCopy } from "../i18n/schema";
 import { DemoAgent } from "./DemoAgent";
-import { DemoCardMeta, DemoIcon, DemoPerson } from "./DemoVisuals";
+import {
+  DemoCardMeta,
+  DemoIcon,
+  DemoPerson,
+  DemoPriority,
+} from "./DemoVisuals";
 import { savedViewContent, savedViews, type SavedView } from "./landing-demos";
 import { StatusIcon } from "./ui/StatusIcon";
 import { demoCards, releaseVersion } from "./workspace-demo";
@@ -145,15 +150,21 @@ export function SavedViewsPreview({ demo, copy }: SavedViewsProps) {
               id={onboarding ? "story-campaign-card" : undefined}
               tabIndex={onboarding ? -1 : undefined}
             >
-              <div className="saved-card-row">
+              <div className="saved-card-title">
                 <StatusIcon kind={onboarding ? "blocked" : "ready"} />
+                <span className="sr-only">
+                  {onboarding ? demo.columns.blocked : demo.columns.ready}:{" "}
+                </span>
                 <bdi dir="ltr" className="ui-id">
                   {demoCards[key].id}
                 </bdi>
                 <strong>{demo.cards[key].title}</strong>
               </div>
               <div className="saved-card-meta">
+                <DemoPriority demo={demo} card={key} />
                 <DemoCardMeta demo={demo} card={key} />
+              </div>
+              <div className="saved-card-owner">
                 {onboarding ? (
                   <DemoAgent demo={demo} agent="builder" state="ready" />
                 ) : (

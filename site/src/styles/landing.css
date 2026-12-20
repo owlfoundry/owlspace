@@ -152,7 +152,8 @@
   text-wrap: balance;
 }
 :root:is(:lang(zh), :lang(ja), :lang(ko)) .hero-lede {
-  max-inline-size: 36em;
+  max-inline-size: 48em;
+  text-wrap: pretty;
 }
 .hero-status {
   inline-size: 7px;
@@ -1158,7 +1159,7 @@
     block-size: 44px;
   }
   .workspace-content {
-    block-size: 372px;
+    block-size: 386px;
   }
   .workspace-columns {
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -1258,10 +1259,22 @@
     padding-inline: 5px;
   }
   .hero-intro {
-    padding-block: 26px 22px;
+    padding-block: 22px 19px;
+  }
+  .hero-intro h1 {
+    margin-block-start: 12px;
   }
   .hero-intro .hero-actions {
-    margin-block-start: 15px;
+    margin-block-start: 12px;
+    gap: 4px 10px;
+  }
+  .hero-actions .hero-github {
+    border-color: transparent;
+    background: transparent;
+    padding-inline: 4px;
+  }
+  .hero-actions .hero-github:hover {
+    background: var(--owl-surface-hover);
   }
   .workspace-demo .ui-card {
     min-block-size: 68px;
