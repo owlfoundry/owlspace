@@ -237,9 +237,11 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
 
         let root = tempfile::tempdir().unwrap();
-        let blocked = root.path().join("blocked");
+        // The native process reports a physical path, including under macOS's /var alias.
+        let cwd = root.path().canonicalize().unwrap();
+        let blocked = cwd.join("blocked");
         std::fs::create_dir(&blocked).unwrap();
-        let program = root.path().join("opencode");
+        let program = cwd.join("opencode");
         std::fs::write(&program, r#"#!/bin/sh
 case "$PWD" in */blocked) exec sleep 60 ;; esac
 if [ "$1" = auth ]; then
@@ -254,7 +256,7 @@ fi
                 Duration::from_millis(200),
                 read_identity(&program, &blocked, &blocked)
             ),
-            identity(&program, root.path(), root.path()),
+            identity(&program, &cwd, &cwd),
         );
         assert_eq!(slow.unwrap_err().kind(), io::ErrorKind::TimedOut);
         assert_eq!(healthy.unwrap(), hex::encode(Sha256::digest(b"fixture")));
