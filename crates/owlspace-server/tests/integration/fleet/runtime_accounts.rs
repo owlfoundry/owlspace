@@ -83,7 +83,7 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
     tx.commit().await.unwrap();
     let first = Uuid::new_v4();
     let second = Uuid::new_v4();
-    sqlx::query("INSERT INTO machine_runtime_slots SELECT $1, $2, unnest($3::uuid[]), 'codex'")
+    sqlx::query("INSERT INTO machine_runtime_slots (organization_id, machine_id, slot_id, provider) SELECT $1, $2, unnest($3::uuid[]), 'codex'")
         .bind(scope.organization_id)
         .bind(machine)
         .bind(&[first, second][..])
@@ -100,16 +100,19 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
         scope.organization_id
     );
     let link = |agent_id, slot_id| json!({"workspace_id":scope.workspace_id,"agent_id":agent_id,"slot_id":slot_id});
+    let native = Uuid::new_v4();
+    let mut native_observation = account(native);
+    native_observation["selectable"] = json!(false);
     let body = |sequence, version, slot| {
         json!({"sequence":sequence,"binding_version":version,"device_login_providers":["codex"],"enabled":true,
-        "accounts":[account(first),account(second)],"links":[link(agent,slot),link(other_agent,first)]})
+        "accounts":[account(first),account(second),native_observation],"links":[link(agent,slot),link(other_agent,native)]})
     };
     expect(transport(&f.app, Method::PUT, &format!("{M}/runtime-state"), json!({"harnesses":[],"agents":[{"workspace_id":scope.workspace_id,"agent_id":agent,"effective":{"harness":"codex"},"config_source":"auto_detected"}]}), Some(&token)).await, S::NO_CONTENT).await;
-    let mut invalid = body(1, version, first);
+    let mut invalid = body(1, version, native);
     invalid["accounts"][0]["email"] = json!("never@example.test");
     report(&f, &token, invalid, S::BAD_REQUEST).await;
-    report(&f, &agent_token, body(1, version, first), S::UNAUTHORIZED).await;
-    report(&f, &token, body(1, version, first), S::OK).await;
+    report(&f, &agent_token, body(1, version, native), S::UNAUTHORIZED).await;
+    report(&f, &token, body(1, version, native), S::OK).await;
     let read = async |route: &str, user: &Browser| {
         expect(
             call(&f.app, Method::GET, route, Value::Null, Some(user)).await,
@@ -126,11 +129,14 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
     assert_eq!(windows[0]["bucket"], "codex_spark");
     assert_eq!(windows[0]["duration_minutes"], 10080);
     let owner_accounts = read(&machine_accounts, &f.owner).await;
-    assert_eq!(
-        owner_accounts["accounts"][0]["usage"]["windows"],
-        json!(windows)
-    );
-    assert_eq!(owner_accounts["accounts"][0]["selectable"], true);
+    let owner_native = owner_accounts["accounts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["slot_id"] == json!(native))
+        .unwrap();
+    assert_eq!(owner_native["usage"]["windows"], json!(windows));
+    assert_eq!(owner_native["selectable"], false);
     assert_eq!(observed["share_runtime_usage"], Value::Null);
     assert!(!observed.to_string().contains(&first.to_string()));
     expect(
@@ -185,7 +191,7 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
             &f.app,
             Method::PUT,
             &selection,
-            json!({"slot_id":second}),
+            json!({"expected_revision":0,"choice":{"mode":"managed","provider":"codex","ordered_slot_ids":[first,second],"selected_slot_id":second}}),
             Some(&f.owner),
         )
         .await,
@@ -193,7 +199,7 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
     )
     .await;
     assert_eq!(read(&usage, &f.owner).await["account"], Value::Null);
-    report(&f, &token, body(2, version, first), S::CONFLICT).await;
+    report(&f, &token, body(2, version, native), S::CONFLICT).await;
     let binding = snapshot(&f, &token).await;
     let new_version = binding["binding_version"].as_i64().unwrap();
     let mut invalid = body(2, new_version, second);
@@ -210,6 +216,182 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
     assert_eq!(stale["account"]["usage"]["status"], "expired");
     assert_eq!(stale["account"]["usage"]["windows"], json!([]));
     assert_eq!(stale["account"]["usage"]["balance"], Value::Null);
+    // A policy change clears the execution observation immediately; a native
+    // policy cannot reuse a managed observation, even from a current daemon.
+    let observed = read(&usage, &f.owner).await;
+    assert_eq!(observed["applied_slot_id"], json!(second));
+    let save = async |expected_revision, choice: Value| {
+        expect(
+            call(
+                &f.app,
+                Method::PUT,
+                &selection,
+                json!({"expected_revision":expected_revision,"choice":choice}),
+                Some(&f.owner),
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+    };
+    save(1, json!({"mode":"native_default"})).await;
+    assert!(read(&usage, &f.owner).await["applied_slot_id"].is_null());
+    assert!(read(&usage, &viewer.owner).await["account"].is_null());
+    let version = snapshot(&f, &token).await["binding_version"]
+        .as_i64()
+        .unwrap();
+    report(&f, &token, body(3, version, second), S::CONFLICT).await;
+    save(2, json!({"mode":"managed","provider":"codex","ordered_slot_ids":[second],"selected_slot_id":second})).await;
+    assert!(read(&usage, &f.owner).await["applied_slot_id"].is_null());
+    save(
+        3,
+        json!({"mode":"managed","provider":"codex","ordered_slot_ids":[],"selected_slot_id":null}),
+    )
+    .await;
+    let projection = snapshot(&f, &token).await;
+    let blocked = projection["bindings"][0]["agents"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["agent_id"] == json!(agent))
+        .unwrap();
+    assert_eq!(blocked["runtime_account_eligible"], false);
+    let mut mixed = body(3, projection["binding_version"].as_i64().unwrap(), native);
+    report(&f, &token, mixed.clone(), S::CONFLICT).await;
+    mixed["links"] = json!([link(other_agent, native)]);
+    let local = uuid::Builder::from_custom_bytes(*Uuid::new_v4().as_bytes()).into_uuid();
+    mixed["local_registrations"] = json!([{"slot_id":local,"provider":"codex"}]);
+    mixed["unconfirmed_slots"] = json!([local]);
+    let receipt = report(&f, &token, mixed, S::OK).await;
+    assert_eq!(receipt["confirmed_slots"], json!([local]));
+    assert!(read(&usage, &f.owner).await["account"].is_null());
+    assert_eq!(
+        read(&other, &f.owner).await["account"]["usage"]["status"],
+        "available"
+    );
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn local_runtime_registration_and_agent_policy_outlive_usage_reports() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let scope = f.scope;
+    let (machine, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
+    let (agent, _) = register_agent(&f, scope, machine).await;
+    let (other, _) = register_agent(&f, scope, machine).await;
+    let base = format!("{}/agents/{agent}", binding(scope, machine));
+    let directory = format!(
+        "{BROWSER}/organizations/{}/machines/{machine}/runtime-accounts",
+        scope.organization_id
+    );
+    let read = async |route: &str| {
+        expect(
+            call(&f.app, Method::GET, route, Value::Null, Some(&f.owner)).await,
+            S::OK,
+        )
+        .await
+    };
+    let save = async |revision, choice: Value, status| {
+        expect(
+            call(
+                &f.app,
+                Method::PUT,
+                &format!("{base}/runtime-account"),
+                json!({"expected_revision":revision,"choice":choice}),
+                Some(&f.owner),
+            )
+            .await,
+            status,
+        )
+        .await;
+    };
+    let snapshot_agent = async |id| {
+        snapshot(&f, &token).await["bindings"][0]["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|entry| entry["agent_id"] == json!(id))
+            .unwrap()
+            .clone()
+    };
+    let first = Uuid::parse_str("ffffffff-ffff-8fff-bfff-ffffffffffff").unwrap();
+    let second = Uuid::parse_str("00000000-0000-8000-8000-000000000001").unwrap();
+    let added = Uuid::parse_str("00000000-0000-8000-8000-000000000002").unwrap();
+    let local = |slot_id| json!({"slot_id":slot_id,"provider":"claude"});
+    let registered = |sequence, version: Value, ids: Vec<Uuid>, retired: Vec<Uuid>| {
+        json!({"sequence":sequence,"binding_version":version,"enabled":true,"device_login_providers":[],"accounts":[],"links":[],
+            "local_registrations":ids.iter().copied().map(local).collect::<Vec<_>>(),"unconfirmed_slots":ids,"unregistered_slots":retired})
+    };
+    let managed = |ids: Vec<Uuid>, selected: Option<Uuid>| json!({"mode":"managed","provider":"claude","ordered_slot_ids":ids,"selected_slot_id":selected});
+    let current_version = async || snapshot(&f, &token).await["binding_version"].clone();
+    let receipt = report(
+        &f,
+        &token,
+        registered(1, current_version().await, vec![first, second], vec![]),
+        S::OK,
+    )
+    .await;
+    assert_eq!(receipt["confirmed_slots"], json!([first, second]));
+    let found = read(&directory).await;
+    assert_eq!(found["accounts"], json!([]));
+    assert_eq!(
+        found["registered_slots"],
+        json!([local(first), local(second)])
+    );
+    let usage = format!("{base}/runtime-usage");
+    assert_eq!(
+        read(&usage).await["policy"]["choice"]["mode"],
+        "native_default"
+    );
+    save(0, managed(vec![first], Some(second)), S::CONFLICT).await;
+    save(0, managed(vec![first, second], Some(first)), S::NO_CONTENT).await;
+    save(0, managed(vec![], None), S::CONFLICT).await;
+    let generation = snapshot_agent(agent).await["runtime_account_generation"].clone();
+    assert_eq!(generation, 1);
+    save(1, managed(vec![second, first], Some(first)), S::NO_CONTENT).await;
+    assert_eq!(
+        snapshot_agent(agent).await["runtime_account_generation"],
+        generation
+    );
+    assert_eq!(snapshot_agent(other).await["runtime_account_generation"], 0);
+    assert!(snapshot_agent(other).await["runtime_account_policy_revision"].is_null());
+    report(
+        &f,
+        &token,
+        registered(2, current_version().await, vec![added], vec![first]),
+        S::OK,
+    )
+    .await;
+    let found = read(&directory).await;
+    assert_eq!(
+        found["registered_slots"],
+        json!([local(second), local(added)])
+    );
+    assert_eq!(
+        read(&usage).await["policy"]["choice"],
+        managed(vec![second, first], Some(first))
+    );
+    save(2, managed(vec![second, first], Some(first)), S::CONFLICT).await;
+    let receipt = report(
+        &f,
+        &token,
+        registered(3, current_version().await, vec![first], vec![]),
+        S::OK,
+    )
+    .await;
+    assert_eq!(receipt["rejected_slots"], json!([first]));
+    save(2, managed(vec![], None), S::NO_CONTENT).await;
+    let blocked = snapshot_agent(agent).await;
+    assert_eq!(blocked["runtime_account_generation"], 2);
+    assert_eq!(blocked["runtime_account_policy_revision"], 3);
+    assert!(blocked["desired_runtime_account"].is_null());
+    assert_eq!(
+        read(&usage).await["policy"]["choice"],
+        managed(vec![], None)
+    );
 }
 
 #[tokio::test]
@@ -750,4 +932,73 @@ async fn pending_native_finish_cannot_resurrect_a_login_across_the_deadline() {
     .await
     .unwrap();
     assert!(!activated);
+}
+
+#[tokio::test]
+async fn web_confirmation_does_not_overbook_machine_registry_with_local_registration() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let (machine, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
+    let version = snapshot(&f, &token).await["binding_version"].clone();
+    let body = |sequence| json!({"sequence":sequence,"binding_version":version,"device_login_providers":["codex"],"enabled":true,"accounts":[],"links":[]});
+    report(&f, &token, body(1), S::OK).await;
+    let existing: Vec<_> = (0..31).map(|_| Uuid::new_v4()).collect();
+    sqlx::query("INSERT INTO machine_runtime_slots (organization_id,machine_id,slot_id,provider) SELECT $1,$2,unnest($3::uuid[]),'codex'")
+        .bind(f.scope.organization_id).bind(machine).bind(&existing).execute(&pool).await.unwrap();
+    let web = operation_id();
+    let path = format!("{}/runtime-logins/{web}", binding(f.scope, machine));
+    let status = async |method, body| {
+        expect(
+            call(&f.app, method, &path, body, Some(&f.owner)).await,
+            S::OK,
+        )
+        .await["status"]
+            .clone()
+    };
+    assert_eq!(
+        status(Method::POST, json!({"provider":"codex"})).await,
+        "pending"
+    );
+    let claim = expect(
+        transport(
+            &f.app,
+            Method::POST,
+            &format!("{M}/runtime-logins/claim"),
+            Value::Null,
+            Some(&token),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let update_route = format!("{M}/runtime-logins/{web}");
+    let update = |body| transport(&f.app, Method::PUT, &update_route, body, Some(&token));
+    expect(update(json!({"action":"challenge","claim_id":claim["claim_id"],"challenge":{"page":"codex","user_code":"LIMIT-32"}})).await, S::NO_CONTENT).await;
+    expect(
+        transport(
+            &f.app,
+            Method::PUT,
+            &format!("{M}/runtime-logins/{web}"),
+            json!({"action":"prepared","claim_id":claim["claim_id"]}),
+            Some(&token),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let local = uuid::Builder::from_custom_bytes(*Uuid::new_v4().as_bytes()).into_uuid();
+    let mut mixed = body(2);
+    mixed["binding_version"] = snapshot(&f, &token).await["binding_version"].clone();
+    mixed["accounts"] = json!([account(web)]);
+    mixed["unconfirmed_slots"] = json!([local, web]);
+    mixed["local_registrations"] = json!([{"slot_id":local,"provider":"codex"}]);
+    let receipt = report(&f, &token, mixed, S::OK).await;
+    assert_eq!(receipt["confirmed_slots"], json!([local]));
+    assert_eq!(receipt["rejected_slots"], json!([web]));
+    assert_eq!(status(Method::PUT, Value::Null).await, "failed");
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM machine_runtime_slots WHERE machine_id = $1 AND unregistered_at IS NULL")
+        .bind(machine).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 32);
 }

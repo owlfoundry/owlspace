@@ -277,6 +277,19 @@ impl AuthService {
             transition(tx, machine, &operation, "cancelled").await?;
             return Ok(false);
         }
+        // Local assertions and Web confirmations share this Machine's report transaction and lock.
+        let active: i64 = sqlx::query_scalar(
+            "SELECT count(*) FROM machine_runtime_slots
+             WHERE (organization_id, machine_id) = ($1, $2) AND unregistered_at IS NULL",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if active >= 32 {
+            transition(tx, machine, &operation, "failed").await?;
+            return Ok(false);
+        }
         if !transition(tx, machine, &operation, "succeeded").await? {
             return Ok(false);
         }

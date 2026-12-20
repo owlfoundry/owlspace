@@ -786,7 +786,7 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         .await;
     assert_eq!(
         recovery,
-        json!({"status":"held_by_caller","claim_generation":claim["claim_generation"],"lease_until":claim["lease_until"],"run_fence":claim["run_fence"]})
+        json!({"status":"held_by_caller","claim_generation":claim["claim_generation"],"lease_until":claim["lease_until"],"run_fence":claim["run_fence"],"runtime_account":{"slot_id":null,"generation":0}})
     );
     assert_eq!(api.input(&recovery, None, S::OK).await, *input);
     assert_eq!(input["source"]["kind"], "card_dispatch");

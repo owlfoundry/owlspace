@@ -358,62 +358,111 @@ dialog[data-dialog-kind="agent-inspector"][open] {
   }
 }
 
-.runtime-account-overview,
-.runtime-account-slot,
-.runtime-account-login {
+.runtime-account-section {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
+  min-inline-size: 0;
   padding: 12px 16px;
+  overflow-wrap: anywhere;
+  border-block-start: 1px solid var(--owl-border);
+}
+
+.settings-card-content > .runtime-account-section:first-child,
+.settings-card-content > .runtime-account-list:first-child > :first-child {
+  border-block-start: 0;
+}
+
+.runtime-account-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+
+.runtime-account-heading {
+  align-items: start;
+}
+
+.runtime-account-balances {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 24px;
+  margin: 0;
+}
+
+.runtime-account-balances dt {
+  color: var(--owl-muted);
+  font-size: 12px;
+}
+
+.runtime-account-balances dd {
+  margin: 2px 0 0;
+  font-weight: 560;
+}
+
+.runtime-account-identity {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
   min-inline-size: 0;
 }
 
-.runtime-account-note {
-  padding: 12px 16px;
+.runtime-account-identity code {
+  font-size: 11px;
 }
 
-.runtime-account-slot,
-.runtime-account-login,
-.runtime-account-help {
-  border-block-start: 1px solid var(--owl-border);
+.runtime-account-directory > li {
+  padding-inline: 0;
 }
 
-.runtime-account-help {
-  padding: 12px 16px;
+.runtime-account-check {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.runtime-account-check input {
+  flex: none;
+  inline-size: 16px;
+  block-size: 16px;
+  accent-color: var(--owl-accent);
+}
+
+.runtime-account-warning {
+  color: var(--owl-warning);
 }
 
 .runtime-account-help > summary {
-  color: var(--owl-muted);
   cursor: pointer;
-  font-weight: 550;
+  font-weight: 560;
 }
 
-.runtime-account-instruction {
-  display: grid;
-  gap: 4px;
+.runtime-account-help .stack {
+  min-inline-size: 0;
   margin-block-start: 12px;
+  gap: 8px;
 }
 
-.runtime-account-instruction code {
-  overflow-wrap: anywhere;
+.runtime-account-help ol {
+  margin-block: 0;
+  padding-inline-start: 20px;
+  min-inline-size: 0;
 }
 
-.runtime-account-overview + .setting-row {
+.runtime-account-help li + li {
+  margin-block-start: 6px;
+}
+
+.runtime-account-section + .setting-row {
   border-block-start: 1px solid var(--owl-border);
 }
 
-.runtime-account-use {
-  display: grid;
-  gap: 8px;
-  margin-block-start: 4px;
-}
-
-.runtime-account-use .setting-row {
-  padding: 6px 0;
-}
-
+.runtime-account-use,
 .runtime-account-window {
   display: grid;
-  gap: 5px;
+  gap: 6px;
   min-inline-size: 0;
 }
 
@@ -421,11 +470,10 @@ dialog[data-dialog-kind="agent-inspector"][open] {
   appearance: none;
   display: block;
   inline-size: 100%;
-  block-size: 6px;
+  block-size: 5px;
   overflow: hidden;
   border: 0;
   border-radius: 3px;
-  color: var(--owl-accent);
   background: var(--owl-border);
 }
 
@@ -435,16 +483,15 @@ dialog[data-dialog-kind="agent-inspector"][open] {
 
 .runtime-account-window progress::-webkit-progress-value {
   background: var(--owl-accent);
-  border-radius: 3px;
 }
 
 .runtime-account-window progress::-moz-progress-bar {
   background: var(--owl-accent);
-  border-radius: 3px;
 }
 
 .runtime-device-challenge {
   border: 1px solid var(--owl-border);
+  background: var(--owl-surface);
   border-radius: 8px;
   padding: 12px;
   justify-items: start;

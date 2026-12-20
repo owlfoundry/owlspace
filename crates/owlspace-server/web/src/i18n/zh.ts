@@ -1383,16 +1383,44 @@ export const zh = {
   "groups.loadingGroups": "正在加载组",
   "groups.machine": "机器",
   "groups.explicit": "直接授权",
+  "runtimeAccounts.manageAccounts": "管理账号",
+  "runtimeAccounts.viewAccounts": "查看账号",
+  "runtimeAccounts.hideAccounts": "收起账号设置",
+  "runtimeAccounts.verifiedSelection": "当前使用 · 已验证",
+  "runtimeAccounts.draftSelection": "草稿选择",
+  "runtimeAccounts.machineDirectory": "账号目录（{count}）",
+  "runtimeAccounts.localProvider": "运行时",
+  "runtimeAccounts.localRegion": "登录区域",
+  "runtimeAccounts.localAddQwen":
+    "在 Qwen Code 中运行 /auth，选择 Qwen OAuth，然后退出。",
+  "runtimeAccounts.localAddOpenCode":
+    "使用 OpenCode OAuth 登录。新工作使用 OpenCode Go 模型。",
+  "runtimeAccounts.agentPolicyTitle": "运行时账号与用量",
+  "runtimeAccounts.machineHint":
+    "在这里注册账号，再到各 Agent 的详情选择它能使用的账号。",
+  "runtimeAccounts.savedSelection": "已保存的选择",
+  "runtimeAccounts.lastVerified": "上次验证的账号",
+  "runtimeAccounts.candidates": "候选账号",
+  "runtimeAccounts.registered": "已注册账号",
+  "runtimeAccounts.selectionRemoved":
+    "当前选择的账号已取消登记。请移除它并另选一个账号，再运行新工作。",
+  "runtimeAccounts.selectionUnverified":
+    "机器尚未验证当前选择的账号。开始新工作前，请检查原生登录。",
+  "runtimeAccounts.removed": "已取消登记",
+  "runtimeAccounts.removeRetired": "保存前，请从允许列表移除已取消登记的账号。",
+  "runtimeAccounts.unregisterHint":
+    "如果原生登录已无法验证，请取消旧槽位的登记，再准备并注册新槽位。原凭据不会被删除，Agent 权限不会转移。",
+  "runtimeAccounts.leaveLogin":
+    "离开会关闭这个登录界面。机器上的待完成登录可能短时间内仍然有效。",
   "runtimeAccounts.agentTitle": "运行时账号用量",
   "runtimeAccounts.machineTitle": "运行时账号与用量",
   "runtimeAccounts.nativeHelp": "可在此机器运行的命令",
-  "runtimeAccounts.aliases": "账号别名",
+  "runtimeAccounts.aliases": "命名或取消登记",
   "runtimeAccounts.loading": "正在加载运行时账号",
   "runtimeAccounts.sharedPool":
     "这些额度属于共享的供应商账号，不是此 Agent 单独的用量。",
   "runtimeAccounts.noLink": "此 Agent 暂无可查看的实际关联账号用量。",
-  "runtimeAccounts.unobserved":
-    "守护进程还未验证该 Agent 当前有效运行时的账号。",
+  "runtimeAccounts.unobserved": "暂无近期账号验证。",
   "runtimeAccounts.signed_out": "未找到已登录的原生订阅账号。",
   "runtimeAccounts.reporting.unreported":
     "此配置尚未上报账号管理设置，请先在本机启用。",
@@ -1406,7 +1434,7 @@ export const zh = {
   "runtimeAccounts.login.publishing": "已验证登录，等待机器发布账号…",
   "runtimeAccounts.login.verifying": "正在核对此次登录请求…",
   "runtimeAccounts.labelHint": "可用槽位末尾显示的字符在本机设置账号别名。",
-  "runtimeAccounts.noSlots": "机器尚未上报账号。",
+  "runtimeAccounts.noSlots": "尚无账号报告",
   "runtimeAccounts.unavailable": "此运行时账号未提供可用的用量数据。",
   "runtimeAccounts.expired": "本次观测已过期，等待机器重新上报。",
   "runtimeAccounts.bucketWindow": "{bucket} · {window}",
@@ -1454,10 +1482,41 @@ export const zh = {
   "runtimeAccounts.shareHint":
     "可以查看此 Agent 的人可以查看它关联的共享用量。其他 Agent 仍可分享同一账号池。",
   "runtimeAccounts.selection": "运行时账号",
-  "runtimeAccounts.selectionHint":
-    "仅对新工作生效。切换账号会建立新的原生会话。",
-  "runtimeAccounts.defaultSlot": "机器的运行时默认账号",
-  "runtimeAccounts.unavailableSlot": "不可用账号 · {slot}",
+  "runtimeAccounts.defaultSlot": "原生默认账号",
+  "runtimeAccounts.managed": "托管账号",
+  "runtimeAccounts.nativeHint":
+    "新工作使用运行时原生默认账号。进行中的工作继续使用原账号。",
+  "runtimeAccounts.managedHint":
+    "设置允许的账号，并选一个用于新工作。更换选中账号会建立新的原生会话；账号只能手动轮换。",
+  "runtimeAccounts.current": "已选中",
+  "runtimeAccounts.selected": "新工作选用：{account}",
+  "runtimeAccounts.applied": "daemon 上次验证：{account}",
+  "runtimeAccounts.none": "无",
+  "runtimeAccounts.notVerified": "尚未验证",
+  "runtimeAccounts.executionBlocked": "选择一个允许的账号后，新工作才能开始。",
+  "runtimeAccounts.policyWriteRequired":
+    "只有拥有工作区写权限的机器所有者才能修改。",
+  "runtimeAccounts.allow": "允许 {account}",
+  "runtimeAccounts.choose": "为新工作选择 {account}",
+  "runtimeAccounts.chooseShort": "选用于新工作",
+  "runtimeAccounts.moveUp": "上移 {account}",
+  "runtimeAccounts.moveDown": "下移 {account}",
+  "runtimeAccounts.up": "上移",
+  "runtimeAccounts.down": "下移",
+  "runtimeAccounts.savePolicy": "保存账号策略",
+  "runtimeAccounts.discard": "放弃修改",
+  "runtimeAccounts.loadSaved": "加载已保存的策略",
+  "runtimeAccounts.useNext": "使用下一个",
+  "runtimeAccounts.policyConflict":
+    "已保存的策略或已注册账号发生变化。草稿仍然保留，请查看已保存的策略后再试。",
+  "runtimeAccounts.webAdd": "从浏览器登录",
+  "runtimeAccounts.localAdd": "在机器本地注册账号",
+  "runtimeAccounts.localAddHint":
+    "在这台机器上运行这些命令。使用 prepare 返回的槽位 ID，先完成运行时原生登录，再注册。",
+  "runtimeAccounts.localAddMiniMax":
+    "选择 MiniMax Cloud 的登录区域。若刷新导致槽位失效，请取消登记，再登录新槽位。",
+  "runtimeAccounts.localAddKimi":
+    "Kimi Code 请在原生控制台里运行 /login，然后退出。",
   "runtimeAccounts.writeRequired":
     "设备登录需要对一个已关联的工作区拥有写权限。",
   "runtimeAccounts.optIn":

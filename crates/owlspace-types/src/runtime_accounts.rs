@@ -21,6 +21,53 @@ pub enum RuntimeAccountProvider {
     Trae,
     #[serde(rename = "opencode")]
     OpenCode,
+    MiniMaxCode,
+}
+
+impl RuntimeAccountProvider {
+    #[must_use]
+    pub const fn key(self) -> &'static str {
+        match self {
+            Self::Codex => "codex",
+            Self::Claude => "claude",
+            Self::Antigravity => "antigravity",
+            Self::KimiCode => "kimi_code",
+            Self::GrokBuild => "grok_build",
+            Self::Copilot => "copilot",
+            Self::Qoder => "qoder",
+            Self::Kiro => "kiro",
+            Self::QwenCode => "qwen_code",
+            Self::Trae => "trae",
+            Self::OpenCode => "opencode",
+            Self::MiniMaxCode => "mini_max_code",
+        }
+    }
+
+    pub const LOCAL_REGISTRATION: [Self; 7] = [
+        Self::Codex,
+        Self::KimiCode,
+        Self::Claude,
+        Self::MiniMaxCode,
+        Self::GrokBuild,
+        Self::QwenCode,
+        Self::OpenCode,
+    ];
+
+    #[must_use]
+    pub fn supports_local_registration(self) -> bool {
+        Self::LOCAL_REGISTRATION.contains(&self)
+    }
+
+    #[must_use]
+    pub const fn harness(self) -> &'static str {
+        match self {
+            Self::KimiCode => "kimi-code",
+            Self::GrokBuild => "grok-build",
+            Self::QwenCode => "qwen-code",
+            Self::MiniMaxCode => "minimax-code",
+            _ => self.key(),
+        }
+    }
 }
 
 /// Providers with an isolated native device login and identity readback.
@@ -191,6 +238,11 @@ pub struct RuntimeAccountLink {
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReportRuntimeAccounts {
+    /// Explicit local registrations, in the order verified on this Machine.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub local_registrations: Vec<RuntimeAccountRegistration>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unregistered_slots: Vec<Uuid>,
     pub binding_version: i64,
     pub sequence: i64,
     pub device_login_providers: Vec<RuntimeLoginProvider>,
@@ -203,11 +255,20 @@ pub struct ReportRuntimeAccounts {
     pub unconfirmed_slots: Vec<Uuid>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeAccountRegistration {
+    pub slot_id: Uuid,
+    pub provider: RuntimeAccountProvider,
+}
+
 /// Durable decisions for the requested unconfirmed slot IDs. Omitted IDs are still pending.
 #[derive(Debug, Default, Deserialize, Serialize, ToSchema)]
 pub struct RuntimeAccountReportReceipt {
     pub confirmed_slots: Vec<Uuid>,
     pub rejected_slots: Vec<Uuid>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unregistered_slots: Vec<Uuid>,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
@@ -223,6 +284,11 @@ pub struct AgentRuntimeUsage {
     /// Returned only to the owner.
     pub share_runtime_usage: Option<bool>,
     pub desired_slot_id: Option<Uuid>,
+    /// Only the Machine owner sees the policy and effective slot identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<RuntimeAccountPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub applied_slot_id: Option<Uuid>,
     pub account: Option<RuntimeAccountSummary>,
 }
 
@@ -232,14 +298,36 @@ pub struct SetRuntimeUsageSharing {
     pub share_runtime_usage: bool,
 }
 
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum RuntimeAccountChoice {
+    NativeDefault,
+    Managed {
+        /// Absent only for a migrated selection whose registration was already missing.
+        provider: Option<RuntimeAccountProvider>,
+        ordered_slot_ids: Vec<Uuid>,
+        selected_slot_id: Option<Uuid>,
+    },
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct RuntimeAccountPolicy {
+    pub revision: i64,
+    pub choice: RuntimeAccountChoice,
+}
+
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct SelectRuntimeAccount {
-    pub slot_id: Option<Uuid>,
+pub struct SetRuntimeAccountPolicy {
+    pub expected_revision: i64,
+    pub choice: RuntimeAccountChoice,
 }
 
 #[derive(Debug, Deserialize, Serialize, ToSchema)]
 pub struct MachineRuntimeAccounts {
+    /// Durable registrations, in Machine registration order, independent of observations.
+    #[serde(default)]
+    pub registered_slots: Vec<RuntimeAccountRegistration>,
     pub device_login_providers: Vec<RuntimeLoginProvider>,
     pub reporting: RuntimeAccountReporting,
     pub accounts: Vec<RuntimeAccountObservation>,

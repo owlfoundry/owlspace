@@ -8,6 +8,8 @@ Resolve portable Agent runtime settings from explicit local overrides, the desir
 
 Use the [Machine runtime-state report](../09-http-ws-cli-and-mcp-contracts.md#fleet-runtime-configuration) to publish bounded harness identifiers, available channels, optional versions, and each supplied Agent's effective settings and source. Report the selection actually in use, including a local override when it wins over the synced value.
 
+For a managed runtime account, launch the native adapter with its private slot, verify the selected native identity and provider route before sending user input, and keep the existing local approval policy. The [provider matrix](harness-playbooks.md#runtime-account-support) lists the routes that establish this binding. An unverified or incompatible slot blocks work instead of invoking the default account.
+
 ## Protocol tiers and evidence
 
 `discover` reports detected installations, entry points, versions, and capabilities without launching a session or editing configuration. It probes the first available executable for each harness in a disposable working directory and home. `connect` checks live Machine bindings for an [Agent already registered in the PWA](../09-http-ws-cli-and-mcp-contracts.md#machine-enrollment-and-agent-registration) and previews the profile, Workspace, Machine, Agent, selected channel, project support, and managed file changes. It verifies the submitted Agent credential against that registration before storing it. `--dry-run` stops at the preview without reading an Agent secret or changing local state. [Harness playbooks](harness-playbooks.md) specify native channels. Harnesses provide their own dependencies; OwlSpace itself does not require Node.js.

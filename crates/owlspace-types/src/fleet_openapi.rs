@@ -174,7 +174,7 @@ json_endpoint!(bearer_agent_instructions, get "/api/machine/organizations/{org}/
 
 use crate::runtime_accounts::{
     AgentRuntimeUsage, MachineRuntimeAccounts, ReportRuntimeAccounts, RuntimeAccountReportReceipt,
-    RuntimeLogin, RuntimeLoginClaim, RuntimeLoginUpdate, SelectRuntimeAccount,
+    RuntimeLogin, RuntimeLoginClaim, RuntimeLoginUpdate, SetRuntimeAccountPolicy,
     SetRuntimeUsageSharing, StartRuntimeLogin,
 };
 
@@ -188,8 +188,8 @@ endpoint!(set_runtime_usage_sharing, put "/api/browser/organizations/{org}/works
     request_body(content = SetRuntimeUsageSharing),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
-endpoint!(select_runtime_account, put "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-account", 204 "Desired Agent runtime account updated",
-    request_body(content = SelectRuntimeAccount),
+endpoint!(set_runtime_account_policy, put "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-account", 204 "Agent runtime account policy updated",
+    request_body(content = SetRuntimeAccountPolicy),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(start_runtime_login, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/runtime-logins/{operation}", 200 "Device login started or already recorded" => RuntimeLogin,

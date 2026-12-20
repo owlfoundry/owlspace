@@ -657,7 +657,7 @@ mod openapi_paths {
         fleet_openapi::runtime_accounts,
         fleet_openapi::agent_runtime_usage,
         fleet_openapi::set_runtime_usage_sharing,
-        fleet_openapi::select_runtime_account,
+        fleet_openapi::set_runtime_account_policy,
         fleet_openapi::start_runtime_login,
         fleet_openapi::renew_runtime_login,
         fleet_openapi::cancel_runtime_login,

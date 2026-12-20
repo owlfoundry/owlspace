@@ -28,6 +28,7 @@ use uuid::Uuid;
 use crate::state::{ProfileAlias, StateError, StateHome};
 use ipc::{Request, Response};
 use profile::{Prepared, Running, load_failure};
+pub use runtime::accounts::{login_local_account, prepare_local_account, register_local_account};
 use runtime::qualification::{Inventory, InventoryState};
 pub use runtime::qualification::{discover as discover_harnesses, qualify as qualify_harness};
 

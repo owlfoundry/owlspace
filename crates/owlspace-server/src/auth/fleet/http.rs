@@ -12,8 +12,8 @@ use owlspace_types::fleet::{
     WorkspaceProjectName,
 };
 use owlspace_types::runtime_accounts::{
-    ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginUpdate, SelectRuntimeAccount,
-    SetRuntimeUsageSharing, StartRuntimeLogin,
+    ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginUpdate,
+    SetRuntimeAccountPolicy, SetRuntimeUsageSharing, StartRuntimeLogin,
 };
 use serde::Deserialize;
 use time::OffsetDateTime;
@@ -151,7 +151,7 @@ impl AuthService {
             )
             .route(
                 "/agents/{agent}/runtime-account",
-                put(select_runtime_account),
+                put(set_runtime_account_policy),
             )
             .route(
                 "/runtime-logins/{operation}",
@@ -911,19 +911,19 @@ async fn set_usage_sharing(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn select_runtime_account(
+async fn set_runtime_account_policy(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(path): Path<AgentPath>,
-    Json(input): Json<SelectRuntimeAccount>,
+    Json(input): Json<SetRuntimeAccountPolicy>,
 ) -> Result<Response> {
     let wake = service
-        .select_runtime_account(
+        .set_runtime_account_policy(
             &session,
             path.binding.scope(),
             path.binding.machine(),
             path.agent,
-            input.slot_id,
+            input,
         )
         .await?;
     Ok(response(StatusCode::NO_CONTENT, wake))

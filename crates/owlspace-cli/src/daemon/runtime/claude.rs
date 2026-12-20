@@ -9,7 +9,7 @@ use uuid::Uuid;
 use super::{
     ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
     SteerResult, TurnOutcome,
-    accounts::claude::Reader,
+    accounts::claude::{self, Reader},
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid},
     stdio::Stdio,
 };
@@ -30,6 +30,17 @@ impl RuntimeAdapter for Claude {
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
         let mut command = self.0.command(&turn)?;
+        let managed_program = if let Some(account) = &turn.account {
+            if account.provider != RuntimeAccountProvider::Claude
+                || self.0.channel.protocol != crate::harnesses::Protocol::ClaudeStream
+            {
+                return Err(invalid());
+            }
+            claude::isolate(&mut command, &account.home);
+            Some(PathBuf::from(command.as_std().get_program()))
+        } else {
+            None
+        };
         // Interactive Claude prompts to trust additional directories. Keep the
         // PTY unattended; it can use the scoped CLI fallback instead.
         if self.0.channel.protocol == crate::harnesses::Protocol::ClaudeStream {
@@ -51,7 +62,7 @@ impl RuntimeAdapter for Claude {
         }
         let io = Stdio::spawn(command)?;
         let (active, driver) = Driver::open(&turn);
-        tokio::spawn(own(io, turn, session, driver));
+        tokio::spawn(own(io, turn, session, driver, managed_program));
         Ok(active)
     }
 
@@ -128,8 +139,33 @@ fn decline(frame: &Value) -> Option<Value> {
     Some(json!({"type":"control_response","response":response}))
 }
 
-async fn own(mut io: Stdio, mut turn: PinnedTurn, session: Uuid, mut driver: Driver) {
-    let mut reader = if let Some(sink) = turn.observed_usage.take() {
+async fn own(
+    mut io: Stdio,
+    mut turn: PinnedTurn,
+    session: Uuid,
+    mut driver: Driver,
+    managed_program: Option<PathBuf>,
+) {
+    if let (Some(program), Some(account)) = (managed_program, &turn.account) {
+        let proof = time::timeout(std::time::Duration::from_secs(18), async {
+            claude::status(&program, &account.home, &turn.cwd).await?;
+            claude::verify(&mut io).await
+        });
+        let failure = tokio::select! {
+            () = driver.stop() => Some(TurnOutcome::Interrupted),
+            result = proof => match result {
+                Ok(Ok(identity)) if identity == account.fingerprint => None,
+                _ => Some(intervention("claude_runtime_account_unverified")),
+            },
+        };
+        if let Some(outcome) = failure {
+            driver.finish(outcome, io.finish().await).await;
+            return;
+        }
+    }
+    let mut reader = if turn.account.is_none()
+        && let Some(sink) = turn.observed_usage.take()
+    {
         tokio::select! {
             () = driver.stop() => {
                 driver.finish(TurnOutcome::Interrupted, io.finish().await).await;

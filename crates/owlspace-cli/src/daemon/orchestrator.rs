@@ -187,6 +187,9 @@ impl Context {
     }
 
     fn account_ready(&self, account: AccountSelection, harness: &str) -> bool {
+        if account.managed && account.slot_id.is_none() {
+            return false;
+        }
         account.slot_id.is_none_or(|slot| {
             self.state
                 .runtime_account(slot)

@@ -111,6 +111,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                     agent_id: agent,
                     name: "Test Agent".into(),
                     desired_runtime_account: None,
+                    runtime_account_policy_revision: None,
                     runtime_account_generation: 0,
                     runtime_account_eligible: true,
                     desired_runtime_config: None,
@@ -228,6 +229,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
         )
         .await;
         let mut claim = serde_json::to_value(DeliveryLease {
+            runtime_account: None,
             claim_generation: Uuid::new_v4(),
             lease_until: valid_until,
             run_fence: Some(Uuid::new_v4()),

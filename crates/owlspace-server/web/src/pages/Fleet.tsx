@@ -55,7 +55,7 @@ import {
 } from "./fleet/Agents";
 import { DispatchGroups } from "./fleet/Groups";
 import { AgentIdentity, MachineMark } from "./fleet/Runtime";
-import { AgentRuntimeAccounts } from "./fleet/RuntimeAccounts";
+import { AgentRuntimeAccounts } from "./fleet/AgentRuntimeAccounts";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 
 export type FleetProps = WorkspaceProps & { account: string };
@@ -837,10 +837,6 @@ function AgentInspectorDetails({
   const path = { ...scope, machine: machine.machine_id };
   return (
     <>
-      <SchedulingInstructions
-        path={path}
-        edit={machine.owned_by_me && authority.workspaceWrite}
-      />
       {machine.kind === "local_daemon" && (
         <AgentRuntimeAccounts
           path={{ ...path, agent: agent.agent_id }}
@@ -857,6 +853,10 @@ function AgentInspectorDetails({
           }
         />
       )}
+      <SchedulingInstructions
+        path={path}
+        edit={machine.owned_by_me && authority.workspaceWrite}
+      />
       {machine.kind === "local_daemon" ? (
         <LocalAgentDetails
           path={{ ...path, agent: agent.agent_id }}

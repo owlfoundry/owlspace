@@ -34,6 +34,7 @@ use uuid::Uuid;
 use common::postgres_empty;
 
 const RUNTIME_ACCOUNTS_VERSION: i64 = 20_261_219_000_001;
+const RUNTIME_ACCOUNT_POLICY_VERSION: i64 = 20_261_220_000_001;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
@@ -480,6 +481,7 @@ async fn assert_full_history(pool: &PgPool) {
             VIEWER_POSTING_VERSION,
             SCOPED_FILES_VERSION,
             RUNTIME_ACCOUNTS_VERSION,
+            RUNTIME_ACCOUNT_POLICY_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();

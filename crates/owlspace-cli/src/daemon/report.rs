@@ -1,3 +1,4 @@
+use owlspace_types::runtime_accounts::{RuntimeAccountProvider, RuntimeLoginProvider};
 use std::time::Duration;
 
 use owlspace_client::MachineClient;
@@ -32,6 +33,7 @@ pub(super) struct Settings {
 pub(super) struct Report {
     pub runtime: Vec<ReportRuntimeState>,
     pub binding_version: i64,
+    pub login_candidates: std::collections::BTreeMap<RuntimeLoginProvider, Vec<std::path::PathBuf>>,
     pub codex_targets: Vec<AccountTarget>,
     pub shared_targets: std::collections::BTreeMap<
         owlspace_types::runtime_accounts::RuntimeAccountProvider,
@@ -188,6 +190,7 @@ impl Settings {
             return Report {
                 runtime: Vec::new(),
                 binding_version: snapshot.binding_version,
+                login_candidates: std::collections::BTreeMap::new(),
                 codex_targets: Vec::new(),
                 shared_targets: std::collections::BTreeMap::new(),
                 directories: self.directories.clone(),
@@ -196,6 +199,7 @@ impl Settings {
         };
         let mut agents = Vec::new();
         let mut unavailable = 0;
+        let mut login_candidates = std::collections::BTreeMap::<_, Vec<_>>::new();
         let mut codex_targets = Vec::new();
         let mut shared_targets = std::collections::BTreeMap::<_, Vec<_>>::new();
         for binding in &snapshot.bindings {
@@ -208,28 +212,39 @@ impl Settings {
                     self.select(key, agent.desired_runtime_config.as_ref(), manifest(key));
                 unavailable += usize::from(selected.is_none());
                 if let Some((_, adapter)) = &selected
-                    && agent.runtime_account_eligible
                     && connected(key)
                 {
-                    let target = adapter
-                        .codex_account_program()
-                        .map(|program| (&mut codex_targets, program))
-                        .or_else(|| {
-                            adapter.shared_account_program().map(|(provider, program)| {
-                                (shared_targets.entry(provider).or_default(), program)
-                            })
-                        });
-                    if let Some((targets, program)) = target
+                    let codex = adapter.codex_account_program();
+                    let target = codex
+                        .map(|program| (RuntimeAccountProvider::Codex, program))
+                        .or_else(|| adapter.shared_account_program());
+                    if let Some((provider, program)) = target
                         && let Some(runtime_identity) = adapter.probe()
                     {
-                        targets.push(AccountTarget {
-                            workspace_id: binding.workspace_id,
-                            agent_id: agent.agent_id,
-                            slot_id: agent.desired_runtime_account,
-                            model: effective.config.model.clone(),
-                            program,
-                            runtime_identity,
-                        });
+                        if let Some(login) = RuntimeLoginProvider::for_account(provider) {
+                            login_candidates
+                                .entry(login)
+                                .or_default()
+                                .push(program.clone());
+                        }
+                        if agent.runtime_account_eligible
+                            && (agent.runtime_account_policy_revision.is_none()
+                                || agent.desired_runtime_account.is_some())
+                        {
+                            let targets = if provider == RuntimeAccountProvider::Codex {
+                                &mut codex_targets
+                            } else {
+                                shared_targets.entry(provider).or_default()
+                            };
+                            targets.push(AccountTarget {
+                                workspace_id: binding.workspace_id,
+                                agent_id: agent.agent_id,
+                                slot_id: agent.desired_runtime_account,
+                                model: effective.config.model.clone(),
+                                program,
+                                runtime_identity,
+                            });
+                        }
                     }
                 }
                 agents.push(ReportAgentRuntimeState {
@@ -256,6 +271,7 @@ impl Settings {
         Report {
             runtime,
             binding_version: snapshot.binding_version,
+            login_candidates,
             codex_targets,
             shared_targets,
             directories: self.directories.clone(),
@@ -393,6 +409,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
                     agent_id: Uuid::from_u128(id),
                     name: "Test Agent".into(),
                     desired_runtime_account: None,
+                    runtime_account_policy_revision: None,
                     runtime_account_generation: 0,
                     runtime_account_eligible: true,
                     desired_runtime_config: Some(if id == 2049 {

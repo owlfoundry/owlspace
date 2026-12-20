@@ -462,7 +462,7 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
     h.browser(
         Method::PUT,
         &format!("{codex}/runtime-account"),
-        json!({"slot_id":id}),
+        json!({"expected_revision":0,"choice":{"mode":"managed","provider":"codex","ordered_slot_ids":[id],"selected_slot_id":id}}),
         StatusCode::NO_CONTENT,
     )
     .await;
@@ -576,7 +576,7 @@ async fn pg17_cli_daemon_runtime_account_rename_failure_cannot_publish_even_afte
     h.browser(
         Method::PUT,
         &format!("/machines/{machine}/agents/{}/runtime-account", h.agent),
-        json!({"slot_id":id}),
+        json!({"expected_revision":0,"choice":{"mode":"managed","provider":"codex","ordered_slot_ids":[id],"selected_slot_id":id}}),
         StatusCode::CONFLICT,
     )
     .await;
@@ -665,7 +665,7 @@ async fn pg17_cli_daemon_retires_a_cancelled_renamed_slot_after_a_lost_receipt_a
     h.browser(
         Method::PUT,
         &format!("/machines/{machine}/agents/{}/runtime-account", h.agent),
-        json!({"slot_id":id}),
+        json!({"expected_revision":0,"choice":{"mode":"managed","provider":"codex","ordered_slot_ids":[id],"selected_slot_id":id}}),
         StatusCode::CONFLICT,
     )
     .await;
@@ -816,7 +816,7 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
     h.browser(
         Method::PUT,
         &format!("{route}/runtime-account"),
-        json!({"slot_id":id}),
+        json!({"expected_revision":0,"choice":{"mode":"managed","provider":"kimi_code","ordered_slot_ids":[id],"selected_slot_id":id}}),
         StatusCode::NO_CONTENT,
     )
     .await;

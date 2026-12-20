@@ -36,6 +36,8 @@ impl AgentConfigs {
 pub(crate) struct AccountSelection {
     pub slot_id: Option<Uuid>,
     pub generation: i64,
+    #[serde(default)]
+    pub managed: bool,
 }
 
 /// A daemon-owned binding projection and its version fence.
@@ -187,7 +189,9 @@ impl ProfileState {
             );
             let agents = configs.workspaces.entry(binding.workspace_id).or_default();
             for agent in &binding.agents {
-                if agent.runtime_account_generation != 0 || agent.desired_runtime_account.is_some()
+                if agent.runtime_account_generation != 0
+                    || agent.desired_runtime_account.is_some()
+                    || agent.runtime_account_policy_revision.is_some()
                 {
                     accounts
                         .entry(binding.workspace_id)
@@ -197,6 +201,7 @@ impl ProfileState {
                             AccountSelection {
                                 slot_id: agent.desired_runtime_account,
                                 generation: agent.runtime_account_generation,
+                                managed: agent.runtime_account_policy_revision.is_some(),
                             },
                         );
                 }

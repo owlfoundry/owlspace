@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use owlspace_types::runtime_accounts::{
-    AgentRuntimeUsage, MachineRuntimeAccounts, ReportRuntimeAccounts, RuntimeAccountLink,
-    RuntimeAccountObservation, RuntimeAccountProvider, RuntimeAccountReportReceipt,
-    RuntimeAccountReporting, RuntimeAccountSummary, RuntimeLoginProvider, RuntimeQuotaBucket,
-    RuntimeUsageStatus, valid_runtime_account_alias,
+    AgentRuntimeUsage, MachineRuntimeAccounts, ReportRuntimeAccounts, RuntimeAccountChoice,
+    RuntimeAccountLink, RuntimeAccountObservation, RuntimeAccountPolicy, RuntimeAccountProvider,
+    RuntimeAccountRegistration, RuntimeAccountReportReceipt, RuntimeAccountReporting,
+    RuntimeAccountSummary, RuntimeLoginProvider, RuntimeQuotaBucket, RuntimeUsageStatus,
+    SetRuntimeAccountPolicy, valid_runtime_account_alias,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::{Duration, OffsetDateTime};
@@ -18,6 +19,17 @@ use crate::{
 };
 
 pub(super) const ACCOUNT_TTL: Duration = Duration::minutes(5);
+
+type UsagePolicyRow = (
+    Uuid,
+    bool,
+    Option<Uuid>,
+    Option<Vec<Uuid>>,
+    Option<Json<RuntimeAccountProvider>>,
+    i64,
+    Option<Uuid>,
+    Uuid,
+);
 
 impl AuthService {
     pub(super) async fn lock_runtime_account_owner(
@@ -72,16 +84,30 @@ impl AuthService {
         }
         let mut output = MachineRuntimeAccounts {
             device_login_providers: Vec::new(),
+            registered_slots: Vec::new(),
             reporting: RuntimeAccountReporting::Unreported,
             accounts: Vec::new(),
         };
+        output.registered_slots = sqlx::query_as::<_, (Uuid, Json<RuntimeAccountProvider>)>(
+            "SELECT slot_id,to_jsonb(provider) FROM machine_runtime_slots
+             WHERE (organization_id,machine_id)=($1,$2) AND unregistered_at IS NULL ORDER BY registration_order",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .fetch_all(&mut *tx)
+        .await?
+        .into_iter()
+        .map(|(slot_id, Json(provider))| RuntimeAccountRegistration { slot_id, provider })
+        .collect();
         if row.credential_active
             && let Some((remote, enabled, reported_at)) =
                 observation(&mut tx, machine, row.credential_version).await?
         {
             let accounts: Vec<Json<RuntimeAccountObservation>> = sqlx::query_scalar(
-                "SELECT observation FROM machine_runtime_accounts
-                 WHERE (organization_id, machine_id) = ($1, $2) ORDER BY slot_id",
+                "SELECT a.observation FROM machine_runtime_accounts a
+                 LEFT JOIN machine_runtime_slots s USING (organization_id, machine_id, slot_id)
+                 WHERE (a.organization_id, a.machine_id) = ($1, $2)
+                 ORDER BY s.registration_order NULLS LAST, a.slot_id",
             )
             .bind(machine.organization_id)
             .bind(machine.id)
@@ -120,18 +146,34 @@ impl AuthService {
     ) -> Result<AgentRuntimeUsage> {
         let mut tx = self.begin_read().await?;
         let actor = self.fleet_read(&mut tx, session, scope, machine.id).await?;
-        let (owner, share, desired): (Uuid, bool, Option<Uuid>) = sqlx::query_as(
-            "SELECT owner_account_id, share_runtime_usage, desired_runtime_account FROM agents
-             WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4) AND removed_at IS NULL",
+        let (owner, share, desired, allowed, provider, revision, applied, machine_owner): UsagePolicyRow = sqlx::query_as(
+            "SELECT a.owner_account_id, a.share_runtime_usage, a.desired_runtime_account, a.allowed_runtime_accounts,
+                    to_jsonb(a.runtime_account_provider), a.runtime_account_policy_revision, a.observed_runtime_account,
+                    m.owner_account_id
+             FROM agents a JOIN machines m ON (m.organization_id, m.id) = (a.organization_id, a.machine_id)
+             WHERE (a.organization_id, a.workspace_id, a.machine_id, a.id) = ($1, $2, $3, $4) AND a.removed_at IS NULL",
         ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent)
          .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
         let caller_is_owner = owner == actor.account_id;
+        let manages = machine_owner == actor.account_id;
         let mut output = AgentRuntimeUsage {
-            share_runtime_usage: caller_is_owner.then_some(share),
-            desired_slot_id: if caller_is_owner { desired } else { None },
+            share_runtime_usage: (caller_is_owner || manages).then_some(share),
+            desired_slot_id: if manages { desired } else { None },
+            policy: manages.then(|| RuntimeAccountPolicy {
+                revision,
+                choice: match allowed {
+                    Some(ordered_slot_ids) => RuntimeAccountChoice::Managed {
+                        provider: provider.map(|Json(value)| value),
+                        ordered_slot_ids,
+                        selected_slot_id: desired,
+                    },
+                    None => RuntimeAccountChoice::NativeDefault,
+                },
+            }),
+            applied_slot_id: if manages { applied } else { None },
             account: None,
         };
-        if caller_is_owner || share {
+        if caller_is_owner || manages || share {
             let row: Option<(Json<RuntimeAccountObservation>, OffsetDateTime)> = sqlx::query_as(
                 "SELECT ra.observation, ro.reported_at FROM agents a
                  JOIN machine_runtime_accounts ra ON (ra.organization_id, ra.machine_id, ra.slot_id)
@@ -144,9 +186,12 @@ impl AuthService {
                  JOIN agent_credentials ac ON (ac.organization_id, ac.workspace_id, ac.agent_id, ac.credential_version)
                     = (a.organization_id, a.workspace_id, a.id, a.credential_version) AND ac.revoked_at IS NULL
                  WHERE (a.organization_id, a.workspace_id, a.machine_id, a.id) = ($1, $2, $3, $4)
-                    AND (a.desired_runtime_account IS NULL OR a.desired_runtime_account = ra.slot_id)
+                    AND ((a.allowed_runtime_accounts IS NULL AND NOT (ra.observation->>'selectable')::boolean)
+                      OR (a.allowed_runtime_accounts IS NOT NULL AND a.desired_runtime_account = ra.slot_id
+                          AND (ra.observation->>'selectable')::boolean))
                     AND (a.observed_runtime_state IS NULL OR a.observed_runtime_state #>> '{effective,harness}'
-                        = replace(ra.observation->>'provider', '_', '-'))",
+                        = CASE ra.observation->>'provider' WHEN 'mini_max_code' THEN 'minimax-code'
+                          ELSE replace(ra.observation->>'provider', '_', '-') END)",
             ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent)
              .fetch_optional(&mut *tx).await?;
             if let Some((Json(mut account), reported_at)) = row {
@@ -187,61 +232,71 @@ impl AuthService {
         Ok(())
     }
 
-    pub(super) async fn select_runtime_account(
+    pub(super) async fn set_runtime_account_policy(
         &self,
         session: &VerifiedSession,
         scope: WorkspaceScope,
         machine: Machine,
         agent: Uuid,
-        slot: Option<Uuid>,
+        input: SetRuntimeAccountPolicy,
     ) -> Result<Option<OffsetDateTime>> {
         let mut tx = self.begin().await?;
-        let row = self
-            .lock_runtime_account_owner(&mut tx, session, scope, machine)
+        self.lock_runtime_account_owner(&mut tx, session, scope, machine)
             .await?;
-        let (previous, harness): (Option<Uuid>, Option<String>) = sqlx::query_as(
-            "SELECT desired_runtime_account, observed_runtime_state #>> '{effective,harness}' FROM agents
-             WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4) AND removed_at IS NULL",
+        let (previous, prior_order, prior_provider, revision): (Option<Uuid>, Option<Vec<Uuid>>, Option<String>, i64) = sqlx::query_as(
+            "SELECT desired_runtime_account, allowed_runtime_accounts, runtime_account_provider, runtime_account_policy_revision
+             FROM agents WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4) AND removed_at IS NULL FOR UPDATE",
         ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent)
          .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
-        if previous == slot {
+        if revision != input.expected_revision {
+            return Err(AuthError::Conflict);
+        }
+        let (slot, order, provider) = match input.choice {
+            RuntimeAccountChoice::NativeDefault => (None, None, None),
+            RuntimeAccountChoice::Managed {
+                provider,
+                ordered_slot_ids,
+                selected_slot_id,
+            } => {
+                let provider = provider.ok_or(AuthError::InvalidInput)?;
+                let unique = ordered_slot_ids.iter().collect::<HashSet<_>>();
+                if !provider.supports_local_registration()
+                    || unique.len() != ordered_slot_ids.len()
+                    || unique.len() > 32
+                    || selected_slot_id.is_some_and(|slot| !unique.contains(&slot))
+                {
+                    return Err(AuthError::Conflict);
+                }
+                let recognized: i64 = sqlx::query_scalar(
+                    "SELECT count(*) FROM machine_runtime_slots WHERE (organization_id, machine_id, provider) = ($1, $2, $3)
+                     AND slot_id = ANY($4) AND unregistered_at IS NULL",
+                ).bind(machine.organization_id).bind(machine.id).bind(provider.key()).bind(&ordered_slot_ids)
+                 .fetch_one(&mut *tx).await?;
+                if usize::try_from(recognized).ok() != Some(unique.len()) {
+                    return Err(AuthError::Conflict);
+                }
+                (
+                    selected_slot_id,
+                    Some(ordered_slot_ids),
+                    Some(provider.key()),
+                )
+            }
+        };
+        if previous == slot && prior_order == order && prior_provider.as_deref() == provider {
             tx.commit().await?;
             return Ok(None);
         }
-        if let Some(slot) = slot {
-            if !row.credential_active {
-                return Err(AuthError::Conflict);
-            }
-            let value: Option<Json<RuntimeAccountObservation>> = sqlx::query_scalar(
-                "SELECT observation FROM machine_runtime_accounts WHERE (organization_id, machine_id, slot_id) = ($1, $2, $3)",
-            ).bind(machine.organization_id).bind(machine.id).bind(slot).fetch_optional(&mut *tx).await?;
-            let now = database_now(&mut tx).await?;
-            let provider = value
-                .and_then(|Json(mut value)| {
-                    expire(&mut value, now, now);
-                    value
-                        .selectable
-                        .then(|| RuntimeLoginProvider::for_account(value.provider))
-                        .flatten()
-                })
-                .filter(|provider| harness.as_deref() == Some(provider.harness()))
-                .ok_or(AuthError::Conflict)?;
-            if !remote_login_enabled(&mut tx, machine, row.credential_version, provider).await? {
-                return Err(AuthError::Conflict);
-            }
-        }
+        let execution_changed = previous != slot
+            || prior_order.is_some() != order.is_some()
+            || prior_provider.as_deref() != provider;
         sqlx::query(
-            "UPDATE agents SET desired_runtime_account = $5, observed_runtime_account = NULL,
-                runtime_account_generation = runtime_account_generation + 1
+            "UPDATE agents SET desired_runtime_account = $5, allowed_runtime_accounts = $6,
+                runtime_account_provider = $7, runtime_account_policy_revision = runtime_account_policy_revision + 1,
+                runtime_account_generation = runtime_account_generation + CASE WHEN $8 THEN 1 ELSE 0 END,
+                observed_runtime_account = CASE WHEN $8 THEN NULL ELSE observed_runtime_account END
              WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4)",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .bind(machine.id)
-        .bind(agent)
-        .bind(slot)
-        .execute(&mut *tx)
-        .await?;
+        ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent)
+         .bind(slot).bind(order).bind(provider).bind(execution_changed).execute(&mut *tx).await?;
         let wake = bump_bindings(&mut tx, machine).await?;
         let mut changes = Changes::default();
         changes.include(scope);
@@ -314,6 +369,23 @@ impl AuthService {
         report: &mut ReportRuntimeAccounts,
         now: OffsetDateTime,
     ) -> Result<RuntimeAccountReportReceipt> {
+        // Keep a tombstone under the original slot ID; the old Agent allow-list never grants a replacement.
+        if !report.unregistered_slots.is_empty() {
+            sqlx::query("UPDATE machine_runtime_slots SET unregistered_at = $4
+                WHERE (organization_id,machine_id)=($1,$2) AND slot_id = ANY($3) AND unregistered_at IS NULL")
+                .bind(machine.organization_id).bind(machine.id).bind(&report.unregistered_slots).bind(now)
+                .execute(&mut **tx).await?;
+        }
+        // Only the enrolled Machine may assert local verification. Keep that gate
+        // separate from the remote device-login receipt and from quota observations.
+        for registration in &report.local_registrations {
+            sqlx::query("INSERT INTO machine_runtime_slots (organization_id,machine_id,slot_id,provider)
+                SELECT $1,$2,$3,$4 WHERE (SELECT count(*) FROM machine_runtime_slots WHERE (organization_id,machine_id)=($1,$2) AND unregistered_at IS NULL) < 32
+                AND NOT EXISTS (SELECT 1 FROM runtime_device_logins WHERE (organization_id,machine_id,id)=($1,$2,$3))
+                ON CONFLICT (organization_id,machine_id,slot_id) DO NOTHING")
+                .bind(machine.organization_id).bind(machine.id).bind(registration.slot_id).bind(registration.provider.key())
+                .execute(&mut **tx).await?;
+        }
         let candidates: Vec<_> = report
             .accounts
             .iter()
@@ -321,13 +393,16 @@ impl AuthService {
             .map(|account| account.slot_id)
             .chain(report.unconfirmed_slots.iter().copied())
             .collect();
-        let mut receipt = RuntimeAccountReportReceipt::default();
+        let mut receipt = RuntimeAccountReportReceipt {
+            unregistered_slots: report.unregistered_slots.clone(),
+            ..Default::default()
+        };
         if candidates.is_empty() {
             return Ok(receipt);
         }
-        let known: Vec<(Uuid, Json<RuntimeLoginProvider>)> = sqlx::query_as(
+        let known: Vec<(Uuid, Json<RuntimeAccountProvider>)> = sqlx::query_as(
             "SELECT slot_id, to_jsonb(provider) FROM machine_runtime_slots
-             WHERE (organization_id, machine_id) = ($1, $2) AND slot_id = ANY($3)",
+             WHERE (organization_id, machine_id) = ($1, $2) AND slot_id = ANY($3) AND unregistered_at IS NULL",
         )
         .bind(machine.organization_id)
         .bind(machine.id)
@@ -362,7 +437,7 @@ impl AuthService {
                 .confirm_published_slot(tx, machine, row.owner_account_id, slot, provider)
                 .await?
             {
-                known.insert(slot, provider);
+                known.insert(slot, provider.account());
                 pending = None;
             } else {
                 // A failed confirmation can itself mark the operation cancelled or expired.
@@ -382,7 +457,7 @@ impl AuthService {
             !account.selectable
                 || known
                     .get(&account.slot_id)
-                    .is_some_and(|provider| provider.account() == account.provider)
+                    .is_some_and(|provider| *provider == account.provider)
         });
         for &slot in &report.unconfirmed_slots {
             if known.contains_key(&slot) {
@@ -423,10 +498,13 @@ async fn update_runtime_links(
             (c.organization_id, c.workspace_id, c.agent_id, c.credential_version)
               = (a.organization_id, a.workspace_id, a.id, a.credential_version)) AS credential_active
         FROM incoming i JOIN agents a ON (a.organization_id, a.workspace_id, a.machine_id, a.id) = ($1, i.workspace_id, $2, i.agent_id)
+        JOIN machine_runtime_accounts ra ON (ra.organization_id, ra.machine_id, ra.slot_id) = ($1, $2, i.slot_id)
         JOIN workspace_machines b ON (b.organization_id, b.workspace_id, b.machine_id) = (a.organization_id, a.workspace_id, a.machine_id)
         JOIN workspaces w ON (w.organization_id, w.id) = (b.organization_id, b.workspace_id)
         WHERE a.removed_at IS NULL AND b.detached_at IS NULL AND w.status <> 'deleted'
-            AND (a.desired_runtime_account IS NULL OR a.desired_runtime_account = i.slot_id)
+            AND ((a.allowed_runtime_accounts IS NULL AND NOT (ra.observation->>'selectable')::boolean)
+              OR (a.allowed_runtime_accounts IS NOT NULL AND a.desired_runtime_account = i.slot_id
+                  AND (ra.observation->>'selectable')::boolean))
     ), desired AS (
         SELECT a.workspace_id, a.id, m.slot_id
         FROM agents a LEFT JOIN matched m ON (m.workspace_id, m.agent_id) = (a.workspace_id, a.id) AND m.credential_active
@@ -519,6 +597,24 @@ fn validate(report: &ReportRuntimeAccounts) -> Result<()> {
         || report.sequence <= 0
         || report.accounts.len() > 32
         || report.links.len() > 256
+        || report.local_registrations.len() > 32
+        || report.unregistered_slots.len() > 32
+        || report
+            .unregistered_slots
+            .iter()
+            .any(|id| id.is_nil() || report.unconfirmed_slots.contains(id))
+        || report.local_registrations.iter().any(|r| {
+            r.slot_id.get_version_num() != 8
+                || !r.provider.supports_local_registration()
+                || !report.unconfirmed_slots.contains(&r.slot_id)
+        })
+        || report
+            .local_registrations
+            .iter()
+            .map(|r| r.slot_id)
+            .collect::<HashSet<_>>()
+            .len()
+            != report.local_registrations.len()
         || report.unconfirmed_slots.len() > 32
         || report.unconfirmed_slots.iter().any(Uuid::is_nil)
         || report
@@ -536,7 +632,8 @@ fn validate(report: &ReportRuntimeAccounts) -> Result<()> {
         || (!report.enabled
             && (!report.device_login_providers.is_empty()
                 || !report.accounts.is_empty()
-                || !report.links.is_empty()))
+                || !report.links.is_empty()
+                || !report.local_registrations.is_empty()))
     {
         return Err(AuthError::InvalidInput);
     }
@@ -546,9 +643,6 @@ fn validate(report: &ReportRuntimeAccounts) -> Result<()> {
         if account.slot_id.is_nil()
             || account.observed_at <= 0
             || accounts.insert(account.slot_id, account).is_some()
-            || (account.selectable
-                && RuntimeLoginProvider::for_account(account.provider)
-                    .is_none_or(|provider| !report.device_login_providers.contains(&provider)))
             || account
                 .alias
                 .as_deref()

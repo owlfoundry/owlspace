@@ -1,7 +1,7 @@
 //! Read `OpenCode` Go allowance through the native CLI in the ACP session's directory.
 
 use std::{
-    io,
+    env, io,
     path::{Path, PathBuf},
     time::Duration,
 };
@@ -40,13 +40,107 @@ pub(in crate::daemon::runtime) fn observe(
     });
 }
 
-fn is_go_model(model: &str) -> bool {
+pub(in crate::daemon::runtime) fn isolate(command: &mut Command, home: &Path) {
+    for (key, _) in env::vars_os() {
+        if key.to_str().is_some_and(|key| key.starts_with("OPENCODE_")) {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("HOME", home)
+        .env("USERPROFILE", home)
+        .env("XDG_CONFIG_HOME", home.join("config"))
+        .env("XDG_DATA_HOME", home.join("data"))
+        .env("XDG_STATE_HOME", home.join("state"))
+        .env("XDG_CACHE_HOME", home.join("cache"))
+        .env("OPENCODE_DB", home.join("opencode.db"))
+        .env("OPENCODE_DISABLE_PROJECT_CONFIG", "1")
+        .env("OPENCODE_PURE", "1");
+}
+
+fn account(value: &Value) -> io::Result<&str> {
+    let mut matching = value
+        .as_array()
+        .ok_or_else(invalid)?
+        .iter()
+        .filter(|entry| entry["id"] == "opencode");
+    let connections = matching.next().ok_or_else(invalid)?["connections"]
+        .as_array()
+        .ok_or_else(invalid)?;
+    // A slot holds exactly one first-party Go OAuth connection. Without an
+    // effective account marker, multiple stored or environment entries are ambiguous.
+    let [entry] = connections.as_slice() else {
+        return Err(invalid());
+    };
+    if matching.next().is_some()
+        || entry["type"] != "credential"
+        || entry["method"] != "oauth"
+        || !entry["status"].is_null()
+    {
+        return Err(invalid());
+    }
+    entry["id"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+        .ok_or_else(invalid)
+}
+
+pub(in crate::daemon::runtime) async fn identity(
+    program: &Path,
+    home: &Path,
+    cwd: &Path,
+) -> io::Result<String> {
+    bounded(PROBE_TIMEOUT, read_identity(program, home, cwd)).await
+}
+
+async fn bounded<T>(limit: Duration, probe: impl Future<Output = io::Result<T>>) -> io::Result<T> {
+    time::timeout(limit, probe).await.map_err(io::Error::from)?
+}
+
+async fn read_identity(program: &Path, home: &Path, cwd: &Path) -> io::Result<String> {
+    let mut command = Command::new(program);
+    command
+        .current_dir(cwd)
+        .args(["auth", "list", "--format", "json", "--standalone"]);
+    scrub(&mut command);
+    isolate(&mut command, home);
+    let response = native_json(command).await?;
+    let id = account(&response)?;
+    go_provider(program, cwd, Some(home)).await?;
+    Ok(hex::encode(Sha256::digest(id.as_bytes())))
+}
+
+pub(super) async fn inspect(
+    program: &Path,
+    home: &Path,
+    usage: bool,
+) -> io::Result<(String, RuntimeUsage)> {
+    bounded(PROBE_TIMEOUT, async {
+        let before = read_identity(program, home, home).await?;
+        let usage = if usage {
+            let usage = read(program, home, "/api/experimental/usage/limits", Some(home))
+                .await
+                .ok()
+                .and_then(|response| normalize(&response["data"]).map(|(_, usage)| usage));
+            if read_identity(program, home, home).await? != before {
+                return Err(invalid());
+            }
+            usage.unwrap_or_else(super::unavailable)
+        } else {
+            super::unavailable()
+        };
+        Ok((before, usage))
+    })
+    .await
+}
+
+pub(in crate::daemon::runtime) fn is_go_model(model: &str) -> bool {
     model.split_once('/').is_some_and(|(provider, model)| {
         provider == PROVIDER && !model.is_empty() && !model.contains('/')
     })
 }
 
-async fn read(program: &Path, cwd: &Path, route: &str) -> io::Result<Value> {
+async fn read(program: &Path, cwd: &Path, route: &str, home: Option<&Path>) -> io::Result<Value> {
     let directory = cwd.to_str().ok_or_else(invalid)?;
     let mut location = Url::parse("http://localhost/").map_err(|_| invalid())?;
     location
@@ -58,6 +152,9 @@ async fn read(program: &Path, cwd: &Path, route: &str) -> io::Result<Value> {
         .current_dir(cwd)
         .args(["api", "get", &route, "--standalone"]);
     scrub(&mut command);
+    if let Some(home) = home {
+        isolate(&mut command, home);
+    }
     let response = native_json(command).await?;
     if response["location"]["directory"].as_str().map(Path::new) != Some(cwd) {
         return Err(invalid());
@@ -65,8 +162,8 @@ async fn read(program: &Path, cwd: &Path, route: &str) -> io::Result<Value> {
     Ok(response)
 }
 
-async fn usage(program: &Path, cwd: &Path) -> io::Result<([u8; 32], RuntimeUsage)> {
-    let provider = read(program, cwd, "/api/provider/opencode-go").await?;
+async fn go_provider(program: &Path, cwd: &Path, home: Option<&Path>) -> io::Result<()> {
+    let provider = read(program, cwd, "/api/provider/opencode-go", home).await?;
     let provider = &provider["data"];
     if provider["id"] != PROVIDER
         || provider["integrationID"] != "opencode"
@@ -74,7 +171,12 @@ async fn usage(program: &Path, cwd: &Path) -> io::Result<([u8; 32], RuntimeUsage
     {
         return Err(invalid());
     }
-    let response = read(program, cwd, "/api/experimental/usage/limits").await?;
+    Ok(())
+}
+
+async fn usage(program: &Path, cwd: &Path) -> io::Result<([u8; 32], RuntimeUsage)> {
+    go_provider(program, cwd, None).await?;
+    let response = read(program, cwd, "/api/experimental/usage/limits", None).await?;
     normalize(&response["data"]).ok_or_else(invalid)
 }
 
@@ -128,6 +230,50 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn blocked_native_probe_times_out_without_stalling_a_healthy_slot() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = tempfile::tempdir().unwrap();
+        let blocked = root.path().join("blocked");
+        std::fs::create_dir(&blocked).unwrap();
+        let program = root.path().join("opencode");
+        std::fs::write(&program, r#"#!/bin/sh
+case "$PWD" in */blocked) exec sleep 60 ;; esac
+if [ "$1" = auth ]; then
+  printf '%s\n' '[{"id":"opencode","connections":[{"type":"credential","id":"fixture","method":"oauth"}]}]'
+else
+  printf '{"data":{"id":"opencode-go","integrationID":"opencode"},"location":{"directory":"%s"}}\n' "$PWD"
+fi
+"#).unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let (slow, healthy) = tokio::join!(
+            bounded(
+                Duration::from_millis(200),
+                read_identity(&program, &blocked, &blocked)
+            ),
+            identity(&program, root.path(), root.path()),
+        );
+        assert_eq!(slow.unwrap_err().kind(), io::ErrorKind::TimedOut);
+        assert_eq!(healthy.unwrap(), hex::encode(Sha256::digest(b"fixture")));
+    }
+
+    #[test]
+    fn slot_proof_requires_one_unambiguous_oauth_credential() {
+        let valid = json!([{"id":"opencode","connections":[{"type":"credential","id":"synthetic-slot","method":"oauth"}]}]);
+        assert_eq!(account(&valid).unwrap(), "synthetic-slot");
+        let mut ambiguous = valid.clone();
+        ambiguous[0]["connections"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!({"type":"environment","name":"OPENCODE_API_KEY"}));
+        assert!(account(&ambiguous).is_err());
+        let mut expired = valid;
+        expired[0]["connections"][0]["status"] = json!({"status":"needs_auth"});
+        assert!(account(&expired).is_err());
+    }
 
     #[test]
     fn console_allowance_excludes_spend_limits_and_unverified_hosts() {

@@ -168,6 +168,8 @@ async fn claude_reads_usage_from_the_actual_turn_without_relaying_identity() {
     adopted(&mut active, false).await;
     settled(&mut active, DeliveryOutcome::Succeeded).await;
     let mut report = ReportRuntimeAccounts {
+        local_registrations: Vec::new(),
+        unregistered_slots: Vec::new(),
         binding_version: 3,
         sequence: 1,
         device_login_providers: Vec::new(),
@@ -232,6 +234,8 @@ async fn opencode_reads_console_limits_in_the_effective_acp_directory() {
     adopted(&mut active, false).await;
     settled(&mut active, DeliveryOutcome::Succeeded).await;
     let mut report = ReportRuntimeAccounts {
+        local_registrations: Vec::new(),
+        unregistered_slots: Vec::new(),
         binding_version: 5,
         sequence: 1,
         device_login_providers: Vec::new(),
@@ -301,6 +305,8 @@ async fn qwen_reports_only_the_bound_subscription_prompt_error() {
         let mut active = adapter.start(pinned).unwrap();
         assert!(matches!(event(&mut active).await, Event::Finished { .. }));
         let mut report = ReportRuntimeAccounts {
+            local_registrations: Vec::new(),
+            unregistered_slots: Vec::new(),
             binding_version: 5,
             sequence: 1,
             device_login_providers: Vec::new(),
@@ -337,7 +343,7 @@ async fn codex_rejects_changed_slot_identity_before_resuming_a_thread() {
     let adapter = Codex(launch("codex", "app-server"));
     let mut pinned = turn(&adapter, root.path(), Some("previous-slot-thread".into()));
     pinned.account = Some(crate::state::NativeAccount {
-        provider: owlspace_types::runtime_accounts::RuntimeLoginProvider::Codex,
+        provider: owlspace_types::runtime_accounts::RuntimeAccountProvider::Codex,
         home: home.path().to_path_buf(),
         alias: None,
         fingerprint: "other-account".into(),

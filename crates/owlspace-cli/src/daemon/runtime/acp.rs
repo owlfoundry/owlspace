@@ -24,8 +24,10 @@ pub(super) struct Acp(pub Launch);
 
 enum UsageEvidence {
     Kimi(PathBuf),
+    MiniMax(PathBuf),
+    Grok(tempfile::TempDir),
     OpenCode(PathBuf),
-    Qwen,
+    Qwen(Option<PathBuf>),
     Trae(PathBuf),
 }
 
@@ -42,6 +44,7 @@ impl RuntimeAdapter for Acp {
             "copilot" => RuntimeAccountProvider::Copilot,
             "qoder" => RuntimeAccountProvider::Qoder,
             "kiro" => RuntimeAccountProvider::Kiro,
+            "minimax-code" => RuntimeAccountProvider::MiniMaxCode,
             "qwen-code" => RuntimeAccountProvider::QwenCode,
             "trae" => RuntimeAccountProvider::Trae,
             "opencode" if !self.0.channel.has_acp_launch_override() => {
@@ -54,20 +57,44 @@ impl RuntimeAdapter for Acp {
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
         let mut command = self.0.command(&turn)?;
+        let mut grok_socket = None;
         if let Some(account) = &turn.account {
-            if self.0.harness != "kimi-code" || account.provider.harness() != self.0.harness {
+            if account.provider.harness() != self.0.harness {
                 return Err(invalid());
             }
-            kimi::isolate(&mut command, &account.home);
+            match account.provider {
+                RuntimeAccountProvider::KimiCode => kimi::isolate(&mut command, &account.home),
+                RuntimeAccountProvider::GrokBuild => {
+                    super::accounts::grok::isolate(&mut command, &account.home);
+                    grok_socket = Some(super::accounts::grok::isolated_socket(&mut command)?);
+                }
+                RuntimeAccountProvider::QwenCode => qwen::isolate(&mut command, &account.home),
+                RuntimeAccountProvider::OpenCode if !self.0.channel.has_acp_launch_override() => {
+                    opencode::isolate(&mut command, &account.home);
+                }
+                RuntimeAccountProvider::MiniMaxCode => {
+                    let (region, _) = super::accounts::minimax::region(&account.fingerprint)?;
+                    super::accounts::minimax::acp(&mut command, &account.home, region);
+                }
+                _ => return Err(invalid()),
+            }
         }
         let usage_evidence = match self.0.harness {
+            "grok-build" => grok_socket.map(UsageEvidence::Grok),
             "kimi-code" if turn.account.is_some() => Some(UsageEvidence::Kimi(PathBuf::from(
                 command.as_std().get_program(),
             ))),
+            "minimax-code" if turn.account.is_some() => Some(UsageEvidence::MiniMax(
+                PathBuf::from(command.as_std().get_program()),
+            )),
             "opencode" if !self.0.channel.has_acp_launch_override() => Some(
                 UsageEvidence::OpenCode(PathBuf::from(command.as_std().get_program())),
             ),
-            "qwen-code" => Some(UsageEvidence::Qwen),
+            "qwen-code" => Some(UsageEvidence::Qwen(
+                turn.account
+                    .as_ref()
+                    .map(|_| PathBuf::from(command.as_std().get_program())),
+            )),
             "trae" => Some(UsageEvidence::Trae(PathBuf::from(
                 command.as_std().get_program(),
             ))),
@@ -121,6 +148,13 @@ fn session_method(initialized: &Value, resume: bool) -> io::Result<&'static str>
     }
 }
 
+fn select_option<'a>(session: &'a Value, category: &str) -> Option<&'a Value> {
+    session["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|option| option["category"] == category && option["type"] == "select")
+}
+
 async fn setup(
     rpc: &mut Rpc,
     turn: &PinnedTurn,
@@ -129,6 +163,23 @@ async fn setup(
     effort: Option<String>,
 ) -> io::Result<(String, Option<String>)> {
     let initialized = call(rpc, "initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")}})).await?;
+    let minimax = turn
+        .account
+        .as_ref()
+        .is_some_and(|account| account.provider == RuntimeAccountProvider::MiniMaxCode);
+    if minimax && !super::accounts::minimax::initialized(&initialized) {
+        return Err(invalid());
+    }
+    let grok_model = if let Some(account) = &turn.account
+        && account.provider == RuntimeAccountProvider::GrokBuild
+    {
+        Some(super::accounts::grok::model(
+            &initialized,
+            model.as_deref(),
+        )?)
+    } else {
+        None
+    };
     let method = session_method(&initialized, turn.input.resume_thread.is_some())?;
     let mut params = json!({"cwd":turn.cwd.to_str().ok_or_else(invalid)?,"mcpServers":[]});
     if channel.allow_remote_http_mcp
@@ -142,6 +193,14 @@ async fn setup(
         params["sessionId"] = json!(id);
     }
     let mut session = call(rpc, method, params).await?;
+    let minimax_model = if minimax {
+        Some(super::accounts::minimax::effective_model(
+            &session,
+            model.as_deref(),
+        )?)
+    } else {
+        None
+    };
     let id = match &turn.input.resume_thread {
         Some(id)
             if session.is_object()
@@ -156,14 +215,7 @@ async fn setup(
     };
     for (category, requested) in [("model", model), ("thought_level", effort)] {
         if let Some(requested) = requested {
-            let option = session["configOptions"]
-                .as_array()
-                .and_then(|options| {
-                    options
-                        .iter()
-                        .find(|option| option["category"] == category && option["type"] == "select")
-                })
-                .ok_or(io::ErrorKind::Unsupported)?;
+            let option = select_option(&session, category).ok_or(io::ErrorKind::Unsupported)?;
             if option["currentValue"].as_str() != Some(&requested) {
                 let option_id = required_str(&option["id"])?;
                 let changed = call(
@@ -183,16 +235,25 @@ async fn setup(
             }
         }
     }
-    let effective_model = session["configOptions"]
-        .as_array()
-        .and_then(|options| {
-            options
-                .iter()
-                .find(|option| option["category"] == "model" && option["type"] == "select")
-        })
+    let effective_model = select_option(&session, "model")
         .and_then(|option| option["currentValue"].as_str())
         .map(ToOwned::to_owned);
-    Ok((id, effective_model))
+    if let Some(expected) = grok_model.as_ref()
+        && effective_model
+            .as_ref()
+            .is_some_and(|actual| actual != expected)
+    {
+        return Err(invalid());
+    }
+    if let Some(expected) = minimax_model.as_deref() {
+        let effective = effective_model
+            .as_deref()
+            .or_else(|| session["models"]["currentModelId"].as_str());
+        if effective != Some(expected) {
+            return Err(invalid());
+        }
+    }
+    Ok((id, effective_model.or(grok_model).or(minimax_model)))
 }
 
 async fn own(
@@ -204,7 +265,7 @@ async fn own(
     effort: Option<String>,
     usage_evidence: Option<UsageEvidence>,
 ) {
-    let qwen_sample = matches!(usage_evidence, Some(UsageEvidence::Qwen))
+    let qwen_sample = matches!(usage_evidence, Some(UsageEvidence::Qwen(None)))
         && turn
             .observed_usage
             .as_ref()
@@ -223,6 +284,37 @@ async fn own(
             None
         };
         let result = setup(&mut rpc, &turn, channel, model, effort).await?;
+        if let (Some(UsageEvidence::MiniMax(program)), Some(account)) =
+            (&usage_evidence, &turn.account)
+        {
+            let (region, public) = super::accounts::minimax::region(&account.fingerprint)?;
+            if super::accounts::minimax::seat(program, &account.home, region, public).await?
+                != account.fingerprint
+            {
+                return Err(invalid());
+            }
+        }
+        if let Some(UsageEvidence::Grok(_socket)) = &usage_evidence
+            && let Some(account) = &turn.account
+            && super::accounts::grok::verify(&mut rpc).await?.0 != account.fingerprint
+        {
+            return Err(invalid());
+        }
+        if let (Some(UsageEvidence::Qwen(Some(program))), Some(account)) =
+            (&usage_evidence, &turn.account)
+            && (!qwen::subscription_model(result.1.as_deref())
+                || qwen::identity(program, &account.home).await? != account.fingerprint)
+        {
+            return Err(invalid());
+        }
+        if let (Some(UsageEvidence::OpenCode(program)), Some(account)) =
+            (&usage_evidence, &turn.account)
+            && (!result.1.as_deref().is_some_and(opencode::is_go_model)
+                || opencode::identity(program, &account.home, &turn.cwd).await?
+                    != account.fingerprint)
+        {
+            return Err(invalid());
+        }
         if verified
             .as_ref()
             .is_some_and(|verified| result.1.as_ref() != Some(verified))
@@ -237,16 +329,16 @@ async fn own(
     };
     let outcome = match setup {
         Some(Ok(Ok((session, model)))) => {
-            let quota_sink = match (usage_evidence, turn.observed_usage.take()) {
-                (Some(UsageEvidence::OpenCode(program)), Some(sink)) => {
-                    opencode::observe(program, turn.cwd.clone(), model.as_deref(), sink);
+            let quota_sink = match (usage_evidence.as_ref(), turn.observed_usage.take()) {
+                (Some(UsageEvidence::OpenCode(program)), Some(sink)) if turn.account.is_none() => {
+                    opencode::observe(program.clone(), turn.cwd.clone(), model.as_deref(), sink);
                     None
                 }
                 (Some(UsageEvidence::Trae(program)), Some(sink)) => {
-                    trae::observe(program, turn.cwd.clone(), sink);
+                    trae::observe(program.clone(), turn.cwd.clone(), sink);
                     None
                 }
-                (Some(UsageEvidence::Qwen), Some(sink)) => {
+                (Some(UsageEvidence::Qwen(None)), Some(sink)) => {
                     (qwen_sample && qwen::subscription_model(model.as_deref())).then_some(sink)
                 }
                 _ => None,

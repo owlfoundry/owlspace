@@ -124,6 +124,9 @@ pub struct ClaimDelivery {
     pub applied_binding_version: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_account_slot: Option<Uuid>,
+    /// When present, confirms the executor enforces managed account selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_account_generation: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -187,8 +190,16 @@ pub struct DeliveryCompletion {
     pub gate_id: Option<Uuid>,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+pub struct DeliveryAccountPin {
+    pub slot_id: Option<Uuid>,
+    pub generation: i64,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct DeliveryLease {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_account: Option<DeliveryAccountPin>,
     pub claim_generation: Uuid,
     #[serde(with = "time::serde::rfc3339")]
     pub lease_until: OffsetDateTime,

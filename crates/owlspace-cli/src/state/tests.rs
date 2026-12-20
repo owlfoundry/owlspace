@@ -61,15 +61,17 @@ fn rejected_native_home_releases_capacity_without_removing_credentials() {
     let abandoned = state.runtime_account(rejected).unwrap().home;
     assert!(state.create_account_staging().is_err());
     state
-        .apply_runtime_account_receipt(&slots, RuntimeAccountReportReceipt::default())
+        .apply_runtime_account_receipt(&slots, &[], RuntimeAccountReportReceipt::default())
         .unwrap();
     assert!(state.create_account_staging().is_err());
     state
         .apply_runtime_account_receipt(
             &slots,
+            &[],
             RuntimeAccountReportReceipt {
                 confirmed_slots: vec![confirmed],
                 rejected_slots: vec![rejected],
+                unregistered_slots: Vec::new(),
             },
         )
         .unwrap();
@@ -508,6 +510,7 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
                 agent_id: AGENT,
                 name: "Test Agent".into(),
                 desired_runtime_account: None,
+                runtime_account_policy_revision: None,
                 runtime_account_generation: 0,
                 runtime_account_eligible: true,
                 desired_runtime_config: Some(AgentRuntimeConfig {
@@ -1565,4 +1568,45 @@ async fn purge_serializes_with_enrollment_reservation_and_in_flight_redemption()
         if blocked == alias && matches!(*source, StateError::PendingEnrollment { .. }))
     );
     assert!(journal.exists());
+}
+
+#[test]
+fn short_account_references_cover_setup_and_registered_slots_without_allowing_relogin() {
+    use owlspace_types::runtime_accounts::RuntimeAccountProvider;
+
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    state.set_runtime_accounts(true).unwrap();
+    let provider = RuntimeAccountProvider::OpenCode;
+    let (slot, dir) = state.prepare_local_account(provider).unwrap();
+    let suffix = &slot.to_string()[28..];
+    assert_eq!(
+        state
+            .resolve_runtime_account_slot(&suffix.to_ascii_uppercase())
+            .unwrap(),
+        slot
+    );
+    let (_, _, login_guard) = state.local_account_operation(slot, true).unwrap();
+    assert!(matches!(
+        state.local_account_operation(slot, false),
+        Err(StateError::Locked)
+    ));
+    drop(login_guard);
+    let proof = || state.confirm_local_account(slot, provider, &dir, "fixture identity".into());
+    proof().unwrap();
+    assert_eq!(state.resolve_runtime_account_slot(suffix).unwrap(), slot);
+    assert!(state.local_account_operation(slot, true).is_err());
+    proof().unwrap();
+    let collision = Uuid::from_u128(slot.as_u128() ^ (1_u128 << 124));
+    fs::create_dir(dir.parent().unwrap().join(collision.to_string())).unwrap();
+    assert!(state.resolve_runtime_account_slot(suffix).is_err());
+    assert_eq!(
+        state
+            .resolve_runtime_account_slot(&slot.to_string())
+            .unwrap(),
+        slot
+    );
+    state.unregister_runtime_account(slot).unwrap();
+    assert!(state.local_account_operation(slot, true).is_err());
+    assert!(proof().is_err());
 }

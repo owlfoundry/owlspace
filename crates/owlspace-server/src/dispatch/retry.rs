@@ -19,6 +19,26 @@ use super::{
     store::{self, Delivery, Key},
 };
 
+fn retry_account(
+    parent: &Delivery,
+    range: Option<(i64, i64)>,
+) -> Option<owlspace_types::dispatch::DeliveryAccountPin> {
+    parent
+        .local()
+        .then(|| {
+            super::lifecycle::delivery_account(parent).or_else(|| {
+                // Pre-pin local claims can replay only under the untouched native default.
+                (parent.claim_generation.is_some() || range.is_some()).then_some(
+                    owlspace_types::dispatch::DeliveryAccountPin {
+                        slot_id: None,
+                        generation: 0,
+                    },
+                )
+            })
+        })
+        .flatten()
+}
+
 impl Dispatch {
     pub(crate) async fn retry_channel_delivery(
         &self,
@@ -193,6 +213,7 @@ impl DispatchObserver {
             Some(RetryReservation {
                 parent: key.id,
                 range,
+                account: retry_account(parent, range),
             }),
         )
         .await

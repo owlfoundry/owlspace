@@ -1,13 +1,126 @@
 //! Read the Claude Code SDK /usage projection from the process running the turn.
 
+use std::{io, path::Path};
+
 use owlspace_types::runtime_accounts::{
     RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::{process::Command, time};
 use uuid::Uuid;
 
-use super::{Stdio, observed::Sink, reset_timestamp};
+use super::{PROBE, Stdio, invalid, observed::Sink, reset_timestamp, scrub, unavailable};
+
+pub(in crate::daemon::runtime) fn isolate(command: &mut Command, home: &Path) {
+    const OVERRIDES: &[&str] = &[
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_BASE_URL",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+        "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_FOUNDRY",
+        "CLAUDE_CODE_USE_GATEWAY",
+        "CLAUDE_CODE_REMOTE",
+        "CLAUDE_CODE_REMOTE_SESSION_ID",
+    ];
+    for key in OVERRIDES {
+        command.env_remove(key);
+    }
+    command.env("CLAUDE_CONFIG_DIR", home);
+}
+
+pub(in crate::daemon::runtime) async fn status(
+    program: &Path,
+    home: &Path,
+    cwd: &Path,
+) -> io::Result<()> {
+    let mut command = Command::new(program);
+    command.current_dir(cwd).args(["auth", "status"]);
+    scrub(&mut command);
+    isolate(&mut command, home);
+    let frame = super::json_command(command).await?;
+    if frame["loggedIn"] != true
+        || frame["authMethod"] != "claude.ai"
+        || frame["configDirectory"].as_str().map(Path::new) != Some(home)
+    {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+pub(in crate::daemon::runtime) async fn verify(io: &mut Stdio) -> io::Result<String> {
+    let value = control(io, "initialize").await?;
+    let account = &value["account"];
+    let source = &account["apiKeySource"];
+    if !(source.is_null() || *source == "none") {
+        return Err(invalid());
+    }
+    identity(account).map(hex::encode).ok_or_else(invalid)
+}
+
+async fn control(io: &mut Stdio, subtype: &str) -> io::Result<Value> {
+    let id = Uuid::new_v4().to_string();
+    io.send(&json!({"type":"control_request","request_id":id,"request":{"subtype":subtype}}))
+        .await?;
+    while let Some(mut frame) = io.next::<Value>().await? {
+        if frame["type"] == "control_request" || frame["type"] == "result" {
+            return Err(invalid());
+        }
+        if frame["type"] == "control_response" && frame["response"]["request_id"] == id {
+            let reply = &mut frame["response"];
+            return if reply["subtype"] == "success" {
+                Ok(reply["response"].take())
+            } else {
+                Err(invalid())
+            };
+        }
+    }
+    Err(invalid())
+}
+
+pub(super) async fn inspect(
+    program: &Path,
+    home: &Path,
+    usage: bool,
+) -> io::Result<(String, RuntimeUsage)> {
+    status(program, home, home).await?;
+    let mut command = Command::new(program);
+    command.current_dir(home).args([
+        "-p",
+        "--input-format",
+        "stream-json",
+        "--output-format",
+        "stream-json",
+        "--verbose",
+        "--permission-mode=dontAsk",
+        "--strict-mcp-config",
+        "--mcp-config={\"mcpServers\":{}}",
+    ]);
+    scrub(&mut command);
+    isolate(&mut command, home);
+    let mut io = Stdio::spawn(command)?;
+    let id = time::timeout(PROBE, verify(&mut io)).await??;
+    let value = if usage {
+        time::timeout(
+            std::time::Duration::from_secs(3),
+            control(&mut io, "get_usage"),
+        )
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .and_then(|value| normalize(&value))
+        .unwrap_or_else(unavailable)
+    } else {
+        unavailable()
+    };
+    io.finish().await;
+    Ok((id, value))
+}
 
 pub(in crate::daemon::runtime) struct Reader {
     init: Uuid,

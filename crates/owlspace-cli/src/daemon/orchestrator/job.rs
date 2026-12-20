@@ -566,13 +566,30 @@ impl Job {
             attempt_generation: self.key.attempt_generation,
             applied_binding_version: version,
             runtime_account_slot: self.plan.account.slot_id,
+            runtime_account_generation: self
+                .plan
+                .account
+                .managed
+                .then_some(self.plan.account.generation),
         };
         let claim = tokio::select! {
             _ = stop.changed() => return None,
             result = request(self.client.claim_delivery(self.key.delivery_id, &claim)) => result,
         };
         match claim {
-            Ok(DeliveryClaim::Held { lease, input }) => Some((lease, input)),
+            Ok(DeliveryClaim::Held { lease, input }) => {
+                let expected = owlspace_types::dispatch::DeliveryAccountPin {
+                    slot_id: self.plan.account.slot_id,
+                    generation: self.plan.account.generation,
+                };
+                if lease
+                    .runtime_account
+                    .map_or(self.plan.account.managed, |pin| pin != expected)
+                {
+                    return None;
+                }
+                Some((lease, input))
+            }
             Ok(DeliveryClaim::Redundant) => {
                 settle(&self.context, self.key);
                 None
@@ -1757,6 +1774,7 @@ mod tests {
                         agent_id: agent,
                         name: "Test Agent".into(),
                         desired_runtime_account: None,
+                        runtime_account_policy_revision: None,
                         runtime_account_generation: 0,
                         runtime_account_eligible: true,
                         desired_runtime_config: None,
@@ -1899,6 +1917,7 @@ mod tests {
                         json!(claim)
                     );
                     serde_json::to_string(&DeliveryLease {
+                        runtime_account: None,
                         claim_generation: claim,
                         lease_until: valid_until,
                         run_fence: Some(run_fence),

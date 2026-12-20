@@ -2652,7 +2652,7 @@ export interface paths {
             cookie?: never;
         };
         get?: never;
-        put: operations["select_runtime_account"];
+        put: operations["set_runtime_account_policy"];
         post?: never;
         delete?: never;
         options?: never;
@@ -3584,7 +3584,10 @@ export interface components {
         AgentRuntimeUsage: {
             account?: components["schemas"]["RuntimeAccountSummary"] | null;
             /** Format: uuid */
+            applied_slot_id?: string | null;
+            /** Format: uuid */
             desired_slot_id?: string | null;
+            policy?: components["schemas"]["RuntimeAccountPolicy"] | null;
             /** @description Returned only to the owner. */
             share_runtime_usage?: boolean | null;
         };
@@ -4977,6 +4980,8 @@ export interface components {
         MachineRuntimeAccounts: {
             accounts: components["schemas"]["RuntimeAccountObservation"][];
             device_login_providers: components["schemas"]["RuntimeLoginProvider"][];
+            /** @description Durable registrations, in Machine registration order, independent of observations. */
+            registered_slots?: components["schemas"]["RuntimeAccountRegistration"][];
             reporting: components["schemas"]["RuntimeAccountReporting"];
         };
         MemoryFile: components["schemas"]["MemoryFileSummary"] & {
@@ -5510,6 +5515,17 @@ export interface components {
         };
         /** @enum {string} */
         RouteResolution: "greenfield_fallback";
+        RuntimeAccountChoice: {
+            /** @enum {string} */
+            mode: "native_default";
+        } | {
+            /** @enum {string} */
+            mode: "managed";
+            ordered_slot_ids: string[];
+            provider?: components["schemas"]["RuntimeAccountProvider"] | null;
+            /** Format: uuid */
+            selected_slot_id?: string | null;
+        };
         RuntimeAccountObservation: {
             /** @description Machine-owner alias, entered locally and excluded from the shared Agent view. */
             alias?: string | null;
@@ -5525,8 +5541,18 @@ export interface components {
             slot_id: string;
             usage: components["schemas"]["RuntimeUsage"];
         };
+        RuntimeAccountPolicy: {
+            choice: components["schemas"]["RuntimeAccountChoice"];
+            /** Format: int64 */
+            revision: number;
+        };
         /** @enum {string} */
-        RuntimeAccountProvider: "codex" | "claude" | "antigravity" | "kimi_code" | "grok_build" | "copilot" | "qoder" | "kiro" | "qwen_code" | "trae" | "opencode";
+        RuntimeAccountProvider: "codex" | "claude" | "antigravity" | "kimi_code" | "grok_build" | "copilot" | "qoder" | "kiro" | "qwen_code" | "trae" | "opencode" | "mini_max_code";
+        RuntimeAccountRegistration: {
+            provider: components["schemas"]["RuntimeAccountProvider"];
+            /** Format: uuid */
+            slot_id: string;
+        };
         /** @enum {string} */
         RuntimeAccountReporting: "unreported" | "disabled" | "enabled" | "stale";
         RuntimeAccountSummary: {
@@ -5759,10 +5785,6 @@ export interface components {
             /** @enum {string} */
             kind: "cron";
         };
-        SelectRuntimeAccount: {
-            /** Format: uuid */
-            slot_id?: string | null;
-        };
         SessionContext: {
             /** Format: uuid */
             account_id: string;
@@ -5810,6 +5832,11 @@ export interface components {
              * @description Null inherits the enclosing policy. Zero prevents positive growth.
              */
             quota_bytes: number | null;
+        };
+        SetRuntimeAccountPolicy: {
+            choice: components["schemas"]["RuntimeAccountChoice"];
+            /** Format: int64 */
+            expected_revision: number;
         };
         SetRuntimeUsageSharing: {
             share_runtime_usage: boolean;
@@ -15731,7 +15758,7 @@ export interface operations {
             };
         };
     };
-    select_runtime_account: {
+    set_runtime_account_policy: {
         parameters: {
             query?: never;
             header?: never;
@@ -15745,11 +15772,11 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["SelectRuntimeAccount"];
+                "application/json": components["schemas"]["SetRuntimeAccountPolicy"];
             };
         };
         responses: {
-            /** @description Desired Agent runtime account updated */
+            /** @description Agent runtime account policy updated */
             204: {
                 headers: {
                     /** @description no-store */

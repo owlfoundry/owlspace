@@ -41,7 +41,7 @@ import { updateCloudConnection } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import { AddMachine } from "./fleet/AddMachine";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
-import { MachineRuntimeAccounts } from "./fleet/RuntimeAccounts";
+import { MachineRuntimeAccounts } from "./fleet/MachineRuntimeAccounts";
 import { isOrgAdmin, WorkspaceHeading } from "./Workspace";
 
 type Registration = Schema<"MachineRegistration">;
@@ -305,11 +305,6 @@ function MachineDetails({
               path={{ org: org.organization_id, machine: item.id }}
               account={props.account}
               connected={connected}
-              runtimes={
-                item.registration.observed_runtime_capabilities?.harnesses.map(
-                  (entry) => entry.harness,
-                ) ?? []
-              }
               {...(loginWorkspace
                 ? {
                     loginScope: {

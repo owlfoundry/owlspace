@@ -1,5 +1,7 @@
 export type DraftWarning =
-  "runtime.tokenCloseWarning" | "cloud.closeSetupWarning";
+  | "runtime.tokenCloseWarning"
+  | "cloud.closeSetupWarning"
+  | "runtimeAccounts.leaveLogin";
 import { createContext, useContext, useLayoutEffect } from "react";
 
 /** A shell can fence Router navigation while a modal is committed to a pending operation. */

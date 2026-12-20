@@ -1465,17 +1465,46 @@ export const en = {
   "groups.loadingGroups": "Loading Groups",
   "groups.machine": "Machine",
   "groups.explicit": "explicit",
+  "runtimeAccounts.manageAccounts": "Manage accounts",
+  "runtimeAccounts.viewAccounts": "View accounts",
+  "runtimeAccounts.hideAccounts": "Hide account settings",
+  "runtimeAccounts.verifiedSelection": "Current · verified",
+  "runtimeAccounts.draftSelection": "New selection",
+  "runtimeAccounts.machineDirectory": "Account directory ({count})",
+  "runtimeAccounts.localProvider": "Runtime",
+  "runtimeAccounts.localRegion": "Sign-in region",
+  "runtimeAccounts.localAddQwen":
+    "Inside Qwen Code, run /auth, choose Qwen OAuth, then exit.",
+  "runtimeAccounts.localAddOpenCode":
+    "Sign in with OpenCode OAuth. New work uses an OpenCode Go model.",
+  "runtimeAccounts.agentPolicyTitle": "Runtime account and usage",
+  "runtimeAccounts.machineHint":
+    "Register accounts here. Choose the accounts each Agent can use in its details.",
+  "runtimeAccounts.savedSelection": "Saved selection",
+  "runtimeAccounts.lastVerified": "Last verified",
+  "runtimeAccounts.candidates": "Candidate accounts",
+  "runtimeAccounts.registered": "Registered accounts",
+  "runtimeAccounts.selectionRemoved":
+    "The selected account was unregistered. Remove it and choose another account before running new work.",
+  "runtimeAccounts.selectionUnverified":
+    "The Machine has not verified the selected account. Check the native sign-in before running new work.",
+  "runtimeAccounts.removed": "Unregistered",
+  "runtimeAccounts.removeRetired":
+    "Remove unregistered accounts from the allowed list before saving.",
+  "runtimeAccounts.unregisterHint":
+    "If the native sign-in can no longer be verified, unregister the old slot, then prepare and register a new one. Existing credentials and Agent permissions are not transferred or deleted.",
+  "runtimeAccounts.leaveLogin":
+    "Leaving closes this sign-in view. A pending login can stay active briefly on the Machine.",
   "runtimeAccounts.agentTitle": "Runtime account usage",
   "runtimeAccounts.machineTitle": "Runtime accounts and usage",
   "runtimeAccounts.nativeHelp": "Commands to run on this Machine",
-  "runtimeAccounts.aliases": "Account aliases",
+  "runtimeAccounts.aliases": "Name or unregister a slot",
   "runtimeAccounts.loading": "Loading runtime accounts",
   "runtimeAccounts.sharedPool":
     "These limits apply to the shared provider account, not just this Agent.",
   "runtimeAccounts.noLink":
     "No effective runtime account usage is available for this Agent.",
-  "runtimeAccounts.unobserved":
-    "The daemon has not verified an account for this Agent’s effective runtime.",
+  "runtimeAccounts.unobserved": "No recent account verification.",
   "runtimeAccounts.signed_out": "No native subscription sign-in was found.",
   "runtimeAccounts.reporting.unreported":
     "This profile has not reported its account-management setting. Enable it locally to get started.",
@@ -1496,7 +1525,7 @@ export const en = {
   "runtimeAccounts.login.verifying": "Checking the existing sign-in request…",
   "runtimeAccounts.labelHint":
     "Set an account label locally using the slot’s displayed suffix.",
-  "runtimeAccounts.noSlots": "No reported accounts.",
+  "runtimeAccounts.noSlots": "No accounts reported",
   "runtimeAccounts.unavailable":
     "Usage is not available from this runtime account.",
   "runtimeAccounts.expired":
@@ -1546,10 +1575,42 @@ export const en = {
   "runtimeAccounts.shareHint":
     "People who can view this Agent can see its pool usage. Other Agents can still share the same pool.",
   "runtimeAccounts.selection": "Runtime account",
-  "runtimeAccounts.selectionHint":
-    "Applies to new work. Switching accounts starts a new native session.",
-  "runtimeAccounts.defaultSlot": "Machine runtime default",
-  "runtimeAccounts.unavailableSlot": "Unavailable account · {slot}",
+  "runtimeAccounts.defaultSlot": "Native default",
+  "runtimeAccounts.managed": "Managed accounts",
+  "runtimeAccounts.nativeHint":
+    "New work uses the runtime’s native default account. In-flight work keeps its original account.",
+  "runtimeAccounts.managedHint":
+    "Choose the allowed accounts and select one for new work. Changing the selection starts a new native session; rotation is manual.",
+  "runtimeAccounts.current": "Selected",
+  "runtimeAccounts.selected": "Selected for new work: {account}",
+  "runtimeAccounts.applied": "Last verified by daemon: {account}",
+  "runtimeAccounts.none": "None",
+  "runtimeAccounts.notVerified": "Not yet verified",
+  "runtimeAccounts.executionBlocked":
+    "New work is blocked until an allowed account is selected.",
+  "runtimeAccounts.policyWriteRequired":
+    "Editing requires the Machine owner and Workspace write access.",
+  "runtimeAccounts.allow": "Allow {account}",
+  "runtimeAccounts.choose": "Select {account} for new work",
+  "runtimeAccounts.chooseShort": "Select for new work",
+  "runtimeAccounts.moveUp": "Move {account} up",
+  "runtimeAccounts.moveDown": "Move {account} down",
+  "runtimeAccounts.up": "Up",
+  "runtimeAccounts.down": "Down",
+  "runtimeAccounts.savePolicy": "Save account policy",
+  "runtimeAccounts.discard": "Discard changes",
+  "runtimeAccounts.loadSaved": "Load saved policy",
+  "runtimeAccounts.useNext": "Use next",
+  "runtimeAccounts.policyConflict":
+    "The saved policy or registered accounts changed. Your draft is still here. Review the saved policy before trying again.",
+  "runtimeAccounts.webAdd": "Sign in from the browser",
+  "runtimeAccounts.localAdd": "Register an account on the Machine",
+  "runtimeAccounts.localAddHint":
+    "Run these commands on this Machine. Use the slot ID from prepare, then complete the runtime’s native sign-in before registering.",
+  "runtimeAccounts.localAddMiniMax":
+    "Select your MiniMax Cloud region. If a refresh invalidates the slot, unregister it and sign in to a new slot.",
+  "runtimeAccounts.localAddKimi":
+    "For Kimi Code, run /login inside the native console, then exit.",
   "runtimeAccounts.writeRequired":
     "Device sign-in requires write access to an attached Workspace.",
   "runtimeAccounts.optIn":

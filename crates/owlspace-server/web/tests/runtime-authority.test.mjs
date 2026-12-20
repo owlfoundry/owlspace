@@ -1458,3 +1458,61 @@ test("opening an Agent DM retries the same bodyless PUT and returns the server c
     ]),
   );
 });
+
+test("runtime selection verification needs a fresh isolated observation, not a quota number", async (t) => {
+  const vite = await applicationModules(t);
+  const { RuntimeAccountPolicy } = await vite.ssrLoadModule(
+    "/src/pages/fleet/RuntimeAccountPolicy.tsx",
+  );
+  const slot = { slot_id: "managed-87654321", provider: "codex" };
+  const observation = {
+    ...slot,
+    selectable: true,
+    alias: "Daily subscription",
+    usage: { status: "unavailable" },
+  };
+  const directory = {
+    reporting: "enabled",
+    registered_slots: [slot],
+    accounts: [observation],
+  };
+  const choice = {
+    mode: "managed",
+    provider: "codex",
+    ordered_slot_ids: [slot.slot_id],
+    selected_slot_id: slot.slot_id,
+  };
+  const render = (overrides) =>
+    renderToStaticMarkup(
+      createElement(RuntimeAccountPolicy, {
+        policy: { revision: 2, choice },
+        provider: "codex",
+        directory,
+        applied: slot.slot_id,
+        edit: true,
+        ...overrides,
+      }),
+    );
+  assert.match(render({}), /Current · verified/);
+  for (const unverified of [
+    undefined,
+    { ...directory, reporting: "stale" },
+    { ...directory, reporting: "disabled" },
+    { ...directory, accounts: [] },
+    { ...directory, accounts: [{ ...observation, selectable: false }] },
+    {
+      ...directory,
+      accounts: [{ ...observation, usage: { status: "expired" } }],
+    },
+  ]) {
+    const html = render({ directory: unverified });
+    assert.doesNotMatch(html, /Current · verified/);
+    assert.match(html, /Saved selection/);
+  }
+  const native = render({
+    policy: { revision: 3, choice: { mode: "native_default" } },
+    applied: "native-12345678",
+  });
+  assert.match(native, /Native default/);
+  assert.doesNotMatch(native, /12345678/);
+});

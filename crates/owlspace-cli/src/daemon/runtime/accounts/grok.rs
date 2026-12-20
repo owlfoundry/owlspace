@@ -6,9 +6,120 @@ use owlspace_types::runtime_accounts::{
     RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
 };
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tokio::{process::Command, time};
 
 use super::{AccountTarget, Rpc, Stdio, invalid, reset_timestamp, scrub, unavailable};
+
+pub(in crate::daemon::runtime) fn isolate(command: &mut Command, home: &Path) {
+    for (key, _) in env::vars_os() {
+        if let Some(key) = key.to_str()
+            && (key.starts_with("GROK_") || key.starts_with("XAI_"))
+        {
+            command.env_remove(key);
+        }
+    }
+    command
+        .env("GROK_HOME", home)
+        .env("HOME", home)
+        .env("USERPROFILE", home);
+}
+
+pub(in crate::daemon::runtime) fn isolated_socket(
+    command: &mut Command,
+) -> io::Result<tempfile::TempDir> {
+    if !cfg!(unix) {
+        return Err(invalid());
+    }
+    let directory = tempfile::tempdir()?;
+    command
+        .arg("--leader-socket")
+        .arg(directory.path().join("agent.sock"));
+    Ok(directory)
+}
+
+pub(in crate::daemon::runtime) fn model(
+    init: &Value,
+    requested: Option<&str>,
+) -> io::Result<String> {
+    let state = &init["_meta"]["modelState"];
+    let current = state["currentModelId"].as_str().ok_or_else(invalid)?;
+    if requested.is_some_and(|chosen| chosen != current)
+        || !state["availableModels"].as_array().is_some_and(|models| {
+            models.iter().any(|entry| {
+                entry["modelId"] == current && entry["_meta"]["agentType"] == "grok-build-plan"
+            })
+        })
+    {
+        return Err(invalid());
+    }
+    Ok(current.to_owned())
+}
+
+fn identity(auth: &Value) -> io::Result<String> {
+    let principal = auth["principalId"]
+        .as_str()
+        .filter(|id| !id.is_empty() && id.len() <= 256)
+        .ok_or_else(invalid)?;
+    if auth["methodId"] != "grok.com"
+        || !auth["userBlockedReason"].is_null()
+        || auth["teamBlockedReasons"]
+            .as_array()
+            .is_none_or(|reasons| !reasons.is_empty())
+    {
+        return Err(invalid());
+    }
+    let mut digest = Sha256::new();
+    for value in [
+        Some(principal),
+        auth["teamId"].as_str(),
+        auth["organizationId"].as_str(),
+    ] {
+        let value = value.unwrap_or_default();
+        digest.update(value.len().to_le_bytes());
+        digest.update(value.as_bytes());
+    }
+    Ok(hex::encode(digest.finalize()))
+}
+
+pub(in crate::daemon::runtime) async fn verify(
+    rpc: &mut Rpc,
+) -> io::Result<(String, RuntimeUsage)> {
+    let id = rpc.request("_x.ai/auth/info", json!({})).await?;
+    let before = identity(&rpc.reply(id, |_| None).await?)?;
+    // auth/info includes expired logins; billing is an independently authenticated native read.
+    let id = rpc.request("_x.ai/billing", json!({})).await?;
+    let bill = rpc.reply(id, |_| None).await?;
+    if !bill.is_object() {
+        return Err(invalid());
+    }
+    let id = rpc.request("_x.ai/auth/info", json!({})).await?;
+    if before != identity(&rpc.reply(id, |_| None).await?)? {
+        return Err(invalid());
+    }
+    Ok((before, normalize(&bill)))
+}
+
+pub(super) async fn inspect(
+    program: &Path,
+    home: &Path,
+) -> io::Result<(String, RuntimeUsage, String)> {
+    let mut command = Command::new(program);
+    command.current_dir(home).args(["agent", "stdio"]);
+    scrub(&mut command);
+    isolate(&mut command, home);
+    let _socket = isolated_socket(&mut command)?;
+    time::timeout(Duration::from_secs(12), async {
+        let mut rpc = Rpc::new(Stdio::spawn(command)?, true);
+        let id = rpc.request("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")}})).await?;
+        let response = rpc.reply(id, |_| None).await?;
+        if response["protocolVersion"] != 1 { return Err(invalid()); }
+        let model = model(&response, None)?;
+        let (identity, usage) = verify(&mut rpc).await?;
+        rpc.finish().await;
+        Ok((identity, usage, model))
+    }).await?
+}
 
 pub(super) async fn usage<'a>(
     program: &Path,

@@ -357,6 +357,7 @@ async fn reservation_route(
 struct RetryReservation {
     parent: Uuid,
     range: Option<(i64, i64)>,
+    account: Option<owlspace_types::dispatch::DeliveryAccountPin>,
 }
 
 async fn insert_reservation(
@@ -376,20 +377,22 @@ async fn insert_reservation(
     let (kind, actor_account, actor_principal) = input.actor.fields();
     let id = Uuid::new_v4();
     let parent = retry.as_ref().map(|retry| retry.parent);
-    let (from, to) = retry.and_then(|retry| retry.range).unzip();
+    let (from, to) = retry.as_ref().and_then(|retry| retry.range).unzip();
+    let pin = retry.and_then(|retry| retry.account);
     sqlx::query("INSERT INTO deliveries (organization_id, workspace_id, id, machine_id, target_agent_id, purpose,
             input_kind, source_kind, source_id, source_revision, latest_input_id, latest_input_seq, actor_kind, actor_account_id,
             actor_principal_id, authorizer_account_id, authorizer_principal_id, correlation_id, causation_id,
             card_id, board_id, eligibility_generation, channel_id, thread_epoch, route_mode, project_id, state, retry_at, reserved_at, updated_at, pending_since,
-            retry_of_delivery_id,replay_from_seq,replay_to_seq,status_dirty_generation,status_dirty_at)
+            retry_of_delivery_id,replay_from_seq,replay_to_seq,runtime_account_slot,runtime_account_generation,status_dirty_generation,status_dirty_at)
             VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending',$27,$27,$27,$27,
-                $28,$29,$30,1,clock_timestamp())")
+                $28,$29,$30,$31,$32,1,clock_timestamp())")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(target.machine_id).bind(input.target)
             .bind(input.input.purpose()).bind(input.input.name()).bind(input.source_kind).bind(input.source_id).bind(input.source_revision)
             .bind(input.latest_id).bind(input.latest_seq).bind(kind).bind(actor_account).bind(actor_principal)
             .bind(input.authorizer.account).bind(input.authorizer.principal).bind(input.correlation).bind(input.causation)
             .bind(card).bind(board).bind(generation).bind(channel).bind(epoch).bind(route).bind(project).bind(now)
             .bind(parent).bind(from).bind(to)
+            .bind(pin.as_ref().and_then(|pin| pin.slot_id)).bind(pin.map(|pin| pin.generation))
             .execute(&mut **tx).await?;
     Ok(id)
 }

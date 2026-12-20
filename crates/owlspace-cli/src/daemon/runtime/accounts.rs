@@ -5,6 +5,7 @@ use std::{
     future::Future,
     io,
     path::{Path, PathBuf},
+    process::Stdio as ProcessStdio,
     time::Duration,
 };
 
@@ -25,13 +26,17 @@ use super::{
     rpc::Rpc,
     stdio::Stdio,
 };
-use crate::{daemon::report::Report, state::ProfileState};
+use crate::{
+    daemon::report::Report,
+    state::{ProfileState, StateError, StateResult},
+};
 
 pub(super) mod claude;
 mod copilot;
-mod grok;
+pub(super) mod grok;
 pub(super) mod kimi;
 mod kiro;
+pub(super) mod minimax;
 pub(in crate::daemon) mod observed;
 pub(super) mod opencode;
 mod qoder;
@@ -51,6 +56,25 @@ const CODEX_OVERRIDES: &[&str] = &[
     "CODEX_CHATGPT_BASE_URL",
     "CODEX_OPENAI_BASE_URL",
 ];
+
+async fn json_command(mut command: Command) -> io::Result<Value> {
+    time::timeout(PROBE, async {
+        command.stdin(ProcessStdio::null());
+        let mut tree = Tree::spawn(command, true)?;
+        let (stdin, stdout, mut stderr) = tree.pipes();
+        drop(stdin);
+        let drain =
+            tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
+        let mut bytes = Vec::new();
+        stdout.take(65_537).read_to_end(&mut bytes).await?;
+        if bytes.len() > 65_536 || !tree.wait_success().await? {
+            return Err(invalid());
+        }
+        let _ = drain.await;
+        serde_json::from_slice(&bytes).map_err(|_| invalid())
+    })
+    .await?
+}
 
 fn observed_at() -> i64 {
     ::time::OffsetDateTime::now_utc().unix_timestamp()
@@ -543,7 +567,8 @@ async fn report_shared(
             | RuntimeAccountProvider::Claude
             | RuntimeAccountProvider::OpenCode
             | RuntimeAccountProvider::QwenCode
-            | RuntimeAccountProvider::Trae => continue,
+            | RuntimeAccountProvider::Trae
+            | RuntimeAccountProvider::MiniMaxCode => continue,
         };
         let (usage, linked) = probe.unwrap_or_else(|_| (unavailable(), Vec::new()));
         let available = usage.status == RuntimeUsageStatus::Available;
@@ -583,42 +608,52 @@ fn login_programs(report: &Report) -> BTreeMap<RuntimeLoginProvider, &Path> {
                     .is_some_and(|version| version >= semver::Version::new(2, 9, 1))
         })
     });
-    for (provider, targets) in [
-        (RuntimeLoginProvider::Codex, report.codex_targets.as_slice()),
-        (
-            RuntimeLoginProvider::KimiCode,
-            report
-                .shared_targets
-                .get(&RuntimeAccountProvider::KimiCode)
-                .map_or(&[][..], Vec::as_slice),
-        ),
-    ] {
+    for (&provider, candidates) in &report.login_candidates {
         if (provider != RuntimeLoginProvider::KimiCode || kimi_web)
-            && let Some(first) = targets.first()
-            && targets.iter().all(|target| target.program == first.program)
+            && let Some(first) = candidates.first()
+            && candidates.iter().all(|program| program == first)
         {
-            programs.insert(provider, first.program.as_path());
+            programs.insert(provider, first.as_path());
         }
     }
     programs
 }
 
+fn account_targets(
+    report: &Report,
+) -> impl Iterator<Item = (RuntimeAccountProvider, &[AccountTarget])> {
+    std::iter::once((
+        RuntimeAccountProvider::Codex,
+        report.codex_targets.as_slice(),
+    ))
+    .chain(
+        report
+            .shared_targets
+            .iter()
+            .map(|(&provider, targets)| (provider, targets.as_slice())),
+    )
+    .filter(|(provider, _)| provider.supports_local_registration())
+}
+
 fn isolated_targets(
     report: &Report,
-) -> impl Iterator<Item = (RuntimeLoginProvider, Uuid, &AccountTarget)> {
-    report
-        .codex_targets
+) -> impl Iterator<Item = (RuntimeAccountProvider, Uuid, &AccountTarget)> {
+    account_targets(report).flat_map(|(provider, targets)| {
+        targets
+            .iter()
+            .filter_map(move |target| target.slot_id.map(|slot| (provider, slot, target)))
+    })
+}
+
+fn pending_publication_slots(slots: &[(Uuid, bool)], enabled: bool) -> Vec<Uuid> {
+    slots
         .iter()
-        .map(|target| (RuntimeLoginProvider::Codex, target))
-        .chain(
-            report
-                .shared_targets
-                .get(&RuntimeAccountProvider::KimiCode)
-                .into_iter()
-                .flatten()
-                .map(|target| (RuntimeLoginProvider::KimiCode, target)),
-        )
-        .filter_map(|(provider, target)| target.slot_id.map(|slot| (provider, slot, target)))
+        .filter_map(|&(slot, pending)| {
+            // Disabled reports only reconcile Web operations. A local v8 assertion
+            // must wait until its proof can be sent in the same report.
+            (pending && (enabled || slot.get_version_num() != 8)).then_some(slot)
+        })
+        .collect()
 }
 
 async fn report_accounts(
@@ -630,27 +665,52 @@ async fn report_accounts(
 ) -> ReportRuntimeAccounts {
     let enabled = state.runtime_accounts_enabled().unwrap_or(false);
     let mut publication = ReportRuntimeAccounts {
+        local_registrations: Vec::new(),
+        unregistered_slots: state.unregistering_runtime_accounts().unwrap_or_default(),
         binding_version: report.binding_version,
         sequence: 0,
         device_login_providers: programs.keys().copied().collect(),
         enabled,
         accounts: Vec::new(),
         links: Vec::new(),
-        unconfirmed_slots: local_slots
-            .iter()
-            .filter_map(|(slot, pending)| pending.then_some(*slot))
-            .collect(),
+        unconfirmed_slots: pending_publication_slots(&local_slots, enabled),
     };
+    publication
+        .unconfirmed_slots
+        .retain(|slot| !publication.unregistered_slots.contains(slot));
     if !enabled {
         return publication;
     }
+    publication.local_registrations =
+        state.pending_local_registrations(&publication.unconfirmed_slots);
+    let mut local_programs: BTreeMap<_, _> = account_targets(report)
+        .filter_map(|(provider, targets)| {
+            let program = match targets.first() {
+                Some(first) if targets.iter().all(|target| target.program == first.program) => {
+                    first.program.clone()
+                }
+                Some(_) => return None,
+                None => local_program(provider).ok()?,
+            };
+            Some((provider, program))
+        })
+        .collect();
     let selected: HashSet<_> = isolated_targets(report)
         .map(|(provider, slot, _)| (provider, slot))
         .collect();
     let mut slots: Vec<_> = local_slots
         .into_iter()
         .filter_map(|(id, _)| state.runtime_account(id).ok().map(|account| (id, account)))
-        .filter(|(_, account)| programs.contains_key(&account.provider))
+        .filter(|(_, account)| {
+            if !report.shared_targets.contains_key(&account.provider)
+                && let std::collections::btree_map::Entry::Vacant(entry) =
+                    local_programs.entry(account.provider)
+                && let Ok(program) = local_program(account.provider)
+            {
+                entry.insert(program);
+            }
+            local_programs.contains_key(&account.provider)
+        })
         .collect();
     // All enrolled local slots fit the same directory limit. Reserve their
     // selections first, including when comparison rows were enrolled later.
@@ -660,16 +720,20 @@ async fn report_accounts(
             std::cmp::Reverse(*slot),
         )
     });
-    let proof = report_isolated_slots(slots, programs, &mut publication.accounts).await;
+    let proof = report_isolated_slots(slots, &local_programs, &mut publication.accounts).await;
     link_accounts(
         &mut publication,
-        isolated_targets(report).filter_map(|(provider, slot, target)| {
-            let allowed = match (provider, proof.get(&slot)?) {
-                (RuntimeLoginProvider::Codex, None) => true,
-                (RuntimeLoginProvider::KimiCode, Some(models)) => {
-                    models.allows(target.model.as_deref())
+        isolated_targets(report).filter_map(|(_, slot, target)| {
+            let allowed = match proof.get(&slot)? {
+                IsolatedModels::Native => true,
+                IsolatedModels::Current(model) => target
+                    .model
+                    .as_ref()
+                    .is_none_or(|requested| model == requested),
+                IsolatedModels::Kimi(models) => models.allows(target.model.as_deref()),
+                IsolatedModels::OpenCode => {
+                    target.model.as_deref().is_some_and(opencode::is_go_model)
                 }
-                _ => false,
             };
             allowed.then_some((slot, target))
         }),
@@ -747,34 +811,157 @@ fn link_accounts<'a>(
     );
 }
 
-type IsolatedProbe = (RuntimeAccountObservation, Option<kimi::ManagedModels>);
+enum IsolatedModels {
+    Native,
+    Current(String),
+    Kimi(kimi::ManagedModels),
+    OpenCode,
+}
+
+type IsolatedProbe = (RuntimeAccountObservation, IsolatedModels);
+
+async fn inspect_local(
+    provider: RuntimeAccountProvider,
+    program: &Path,
+    home: &Path,
+    usage: bool,
+) -> io::Result<(String, RuntimeUsage, IsolatedModels)> {
+    let (identity, usage) = match provider {
+        RuntimeAccountProvider::Codex => inspect(program, home, usage).await?,
+        RuntimeAccountProvider::Claude => claude::inspect(program, home, usage).await?,
+        RuntimeAccountProvider::GrokBuild => {
+            let (identity, usage, model) = grok::inspect(program, home).await?;
+            return Ok((identity, usage, IsolatedModels::Current(model)));
+        }
+        RuntimeAccountProvider::MiniMaxCode => {
+            let (identity, model) = minimax::inspect(program, home).await?;
+            return Ok((identity, unavailable(), IsolatedModels::Current(model)));
+        }
+        RuntimeAccountProvider::QwenCode => {
+            let (identity, model) = qwen::inspect(program, home).await?;
+            return Ok((identity, unavailable(), IsolatedModels::Current(model)));
+        }
+        RuntimeAccountProvider::OpenCode => {
+            let (identity, usage) = opencode::inspect(program, home, usage).await?;
+            return Ok((identity, usage, IsolatedModels::OpenCode));
+        }
+        RuntimeAccountProvider::KimiCode if !usage => {
+            let (identity, _) = kimi::inspect(program, home, None, None).await?;
+            (identity, unavailable())
+        }
+        RuntimeAccountProvider::KimiCode => {
+            let (identity, usage, models) = kimi::observe_isolated(program, home).await?;
+            return Ok((identity, usage, IsolatedModels::Kimi(models)));
+        }
+        _ => return Err(invalid()),
+    };
+    Ok((identity, usage, IsolatedModels::Native))
+}
+
+fn local_program(provider: RuntimeAccountProvider) -> StateResult<PathBuf> {
+    let harness = crate::harnesses::find(provider.harness())
+        .filter(|_| provider.supports_local_registration())
+        .ok_or(StateError::InvalidState)?;
+    super::native::resolve_candidates(harness.candidates).ok_or(StateError::InvalidState)
+}
+
+/// Allocate a private, stable directory for the selected native runtime.
+/// # Errors
+/// Returns an error for an unsupported or uninstalled provider or invalid local state.
+pub async fn prepare_local_account(
+    state: &ProfileState,
+    provider: RuntimeAccountProvider,
+) -> StateResult<(Uuid, PathBuf)> {
+    local_program(provider)?;
+    state.prepare_local_account(provider)
+}
+
+/// Open the runtime's own interactive login in the reserved local directory.
+/// # Errors
+/// Returns an error if the slot, optional region, or native login is invalid.
+pub async fn login_local_account(
+    state: &ProfileState,
+    slot: Uuid,
+    region: Option<&str>,
+) -> StateResult<()> {
+    let (provider, home, _slot_lock) = state.local_account_operation(slot, true)?;
+    let mut command = Command::new(local_program(provider)?);
+    command.current_dir(&home);
+    scrub(&mut command);
+    if provider != RuntimeAccountProvider::MiniMaxCode && region.is_some() {
+        return Err(StateError::InvalidState);
+    }
+    match provider {
+        RuntimeAccountProvider::Codex => {
+            isolated(&mut command, &home);
+            command.arg("login");
+        }
+        RuntimeAccountProvider::Claude => {
+            claude::isolate(&mut command, &home);
+            command.args(["auth", "login"]);
+        }
+        RuntimeAccountProvider::KimiCode => {
+            kimi::isolate(&mut command, &home);
+        } // Operator runs /login in the native console.
+        RuntimeAccountProvider::GrokBuild => {
+            grok::isolate(&mut command, &home);
+            command.arg("login");
+        }
+        RuntimeAccountProvider::MiniMaxCode => {
+            minimax::login(&mut command, &home, region.ok_or(StateError::InvalidState)?)?;
+        }
+        RuntimeAccountProvider::QwenCode => qwen::isolate(&mut command, &home), // Native /auth.
+        RuntimeAccountProvider::OpenCode => {
+            opencode::isolate(&mut command, &home);
+            command.args(["auth", "login", "opencode", "--standalone"]);
+        }
+        _ => return Err(StateError::InvalidState),
+    }
+    if !command.kill_on_drop(true).status().await?.success() {
+        return Err(StateError::InvalidState);
+    }
+    Ok(())
+}
+
+/// Verify and register the account without requiring account usage.
+/// # Errors
+/// Returns an error when native identity, route or private state cannot be verified.
+pub async fn register_local_account(
+    state: &ProfileState,
+    slot: Uuid,
+) -> StateResult<RuntimeAccountProvider> {
+    let (provider, home, _slot_lock) = state.local_account_operation(slot, false)?;
+    let program = local_program(provider)?;
+    let signature = crate::state::qualifications::BinaryFingerprint::read(&program, String::new())
+        .ok_or(StateError::InvalidState)?;
+    let (fingerprint, _, _) = inspect_local(provider, &program, &home, false)
+        .await
+        .map_err(|_| StateError::InvalidState)?;
+    if !signature.matches_file(&program) || local_program(provider)? != program {
+        return Err(StateError::InvalidState);
+    }
+    state.confirm_local_account(slot, provider, &home, fingerprint)?;
+    Ok(provider)
+}
 
 async fn report_isolated_slots(
     slots: Vec<(Uuid, crate::state::NativeAccount)>,
-    programs: &BTreeMap<RuntimeLoginProvider, &Path>,
+    programs: &BTreeMap<RuntimeAccountProvider, PathBuf>,
     accounts: &mut Vec<RuntimeAccountObservation>,
-) -> HashMap<Uuid, Option<kimi::ManagedModels>> {
+) -> HashMap<Uuid, IsolatedModels> {
     let mut probes = tokio::task::JoinSet::new();
     let mut proof = HashMap::new();
     for (slot, account) in slots.into_iter().take(32) {
         let provider = account.provider;
-        let program = programs[&provider].to_path_buf();
+        let program = programs[&provider].clone();
         probes.spawn(async move {
-            let (identity, usage, models) = match provider {
-                RuntimeLoginProvider::Codex => {
-                    let (identity, usage) = inspect(&program, &account.home, true).await.ok()?;
-                    (identity, usage, None)
-                }
-                RuntimeLoginProvider::KimiCode => {
-                    let (identity, usage, models) =
-                        kimi::observe_isolated(&program, &account.home).await.ok()?;
-                    (identity, usage, Some(models))
-                }
-            };
+            let (identity, usage, models) = inspect_local(provider, &program, &account.home, true)
+                .await
+                .ok()?;
             (identity == account.fingerprint).then_some((
                 RuntimeAccountObservation {
                     slot_id: slot,
-                    provider: provider.account(),
+                    provider,
                     selectable: true,
                     alias: account.alias,
                     observed_at: observed_at(),
@@ -876,7 +1063,7 @@ async fn native_json(command: Command) -> io::Result<Value> {
 async fn collect_probe(
     probes: &mut tokio::task::JoinSet<Option<IsolatedProbe>>,
     accounts: &mut Vec<RuntimeAccountObservation>,
-    proof: &mut HashMap<Uuid, Option<kimi::ManagedModels>>,
+    proof: &mut HashMap<Uuid, IsolatedModels>,
 ) {
     if let Some(Ok(Some((account, models)))) = probes.join_next().await {
         proof.insert(account.slot_id, models);
@@ -909,6 +1096,9 @@ pub(in crate::daemon) async fn publish(
             if enabled
                 || cleared != Some(report.binding_version)
                 || slots.iter().any(|(_, pending)| *pending)
+                || state
+                    .unregistering_runtime_accounts()
+                    .is_ok_and(|slots| !slots.is_empty())
             {
                 if logins.is_empty()
                     && !programs.is_empty()
@@ -927,7 +1117,11 @@ pub(in crate::daemon) async fn publish(
                     input.sequence = sequence;
                     if let Ok(receipt) = request(machine.put_runtime_accounts(&input)).await
                         && state
-                            .apply_runtime_account_receipt(&input.unconfirmed_slots, receipt)
+                            .apply_runtime_account_receipt(
+                                &input.unconfirmed_slots,
+                                &input.unregistered_slots,
+                                receipt,
+                            )
                             .is_ok()
                     {
                         cleared = (!enabled).then_some(report.binding_version);
@@ -946,6 +1140,16 @@ pub(in crate::daemon) async fn publish(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn disabled_reporting_leaves_pending_local_assertions_for_reenable() {
+        let local = uuid::Builder::from_custom_bytes(*Uuid::new_v4().as_bytes()).into_uuid();
+        let web = Uuid::parse_str("12345678-1234-7000-8000-123456789abc").unwrap();
+        let active = Uuid::new_v4();
+        let slots = [(local, true), (web, true), (active, false)];
+        assert_eq!(pending_publication_slots(&slots, false), [web]);
+        assert_eq!(pending_publication_slots(&slots, true), [local, web]);
+    }
 
     #[tokio::test]
     async fn codex_native_readback_uses_isolated_home_and_only_reports_usage() {

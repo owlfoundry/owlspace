@@ -340,6 +340,8 @@ pub struct MachineBindingAgent {
     pub desired_runtime_config: Option<AgentRuntimeConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desired_runtime_account: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_account_policy_revision: Option<i64>,
     #[serde(default)]
     pub runtime_account_generation: i64,
     #[serde(default)]
