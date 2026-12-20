@@ -71,10 +71,7 @@ function MachineSection({
   const heading = useId();
   const local = kind === "local";
   return (
-    <section
-      className={`machine-section${empty ? " machine-section--setup" : ""}`}
-      aria-labelledby={heading}
-    >
+    <section className="machine-section" aria-labelledby={heading}>
       <header className="machine-section-head">
         <span className="machine-section-mark">
           <Icon name={local ? "monitor" : "cloud"} />
@@ -319,6 +316,7 @@ function MachineDetails({
           {item.kind === "local" ? (
             <SettingsCard title={t("runtime.detectedRuntimes")}>
               <ObservedHarnesses
+                embedded
                 observed={item.registration.observed_runtime_capabilities}
               />
             </SettingsCard>
@@ -687,7 +685,9 @@ export function MachinesPage(props: OrganizationFleetProps) {
   const cloudEmpty = cloud?.isSuccess && connections.length === 0;
   const setupGrid = localsEmpty && (!cloud || cloudEmpty);
   return (
-    <div className="operations-page runtime-page machines-page">
+    <div
+      className={`operations-page runtime-page machines-page${selected ? " machine-detail" : ""}`}
+    >
       <WorkspaceHeading title={item?.name ?? t("settings.machines")}>
         {!selected && returnToAgents && target && (
           <Link

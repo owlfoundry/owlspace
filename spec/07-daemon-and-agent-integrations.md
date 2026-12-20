@@ -74,7 +74,7 @@ An [explicit human retry](05-event-bus-wakeup-and-loop-guard.md#human-retry) cre
 
 An Agent's desired runtime configuration stores portable adapter settings in Core. The Machine receives the settings with the [versioned binding snapshot](09-http-ws-cli-and-mcp-contracts.md#fleet-runtime-configuration). The executor resolves settings in order: explicit local override, synced desired value, then auto-detection. Clearing the desired settings leaves local selection and auto-detection in control.
 
-A Machine reports its detected runtime capabilities and the effective configuration and source for its attached Agents. Desired and observed values are independent: a successful write records intent; an observation reports what the executor selected. Executables, arguments, paths, and credentials stay local.
+A Machine reports its detected runtime capabilities and the effective configuration and source for its attached Agents. Desired and observed values are independent: a successful write records intent; an observation reports the selected adapter and channel, resolved model and effort overrides, and the Agent's admission threshold for concurrent turns in the shared daemon profile. The threshold counts other Agents' turns and reserves no capacity for the Agent. A native turn supplies separate evidence that a runtime accepted a model or effort override. Executables, arguments, paths, and credentials stay local.
 
 ### Runtime accounts and usage
 
@@ -85,6 +85,8 @@ Several Agents can share a provider subscription or wallet. An Agent receives qu
 The Machine owner can follow the Machine's current login or restrict an Agent to registered isolated slots in an explicit order. Following the Machine preserves the runtime's native launch behavior; the native login can change outside OwlSpace. Selecting the first isolated account grants that slot alone. Additional slots require explicit grants. If the runtime changes provider or the saved restriction has no provider, an explicit selection for the current provider replaces the restriction in one save. Saving the choice to follow the Machine clears the restriction and order. The native source cannot be granted as an isolated slot or used as a fallback. An empty set or missing selection blocks new work. Removing the selected slot does not select another, and quota never rotates accounts.
 
 For an isolated account the daemon uses one native slot for login, read-back, usage, and execution. An unverifiable selection blocks new work. Core and the daemon pin an admitted execution to its recorded account choice and generation. A switch affects new work only; it does not migrate, resume, steer, hand off, or retry earlier work under the new choice. An order-only edit preserves the generation and native session. Runtimes without verified isolation follow the Machine.
+
+A provider key identifies the account integration. The daemon maps it to the canonical harness ID and verifies the selected channel's account support before execution. An opaque slot ID identifies a registration on one Machine; a label is only for display.
 
 An operator can register a locally signed-in slot without a web flow or a quota sample. The daemon verifies the native account binding in a private location, and Core durably registers the opaque slot in order. Unregistering immediately disables local use, preserves native files, and removes the slot from the active directory when Core accepts the report. A replacement receives a new ID and needs an explicit Agent grant.
 

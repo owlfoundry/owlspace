@@ -191,9 +191,12 @@ function GroupControls({
           </p>
         )}
         {group.principal_ids.map((id) => (
-          <div className="row spread operation-wrap" key={id}>
+          <div className="group-member" key={id}>
             <span className="group-principal">
-              {members.get(id)} <code>{id}</code>
+              {members.get(id)}{" "}
+              <code dir="ltr" className="muted">
+                {id}
+              </code>
             </span>
             {editable && (
               <Button

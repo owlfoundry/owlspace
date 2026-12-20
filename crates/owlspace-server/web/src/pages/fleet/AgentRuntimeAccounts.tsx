@@ -47,7 +47,7 @@ export function AgentRuntimeAccounts({
   offline: boolean;
 }) {
   const { t } = useLocale();
-  const provider = harness ? managedProviders[harness] : undefined;
+  const provider = harness ? managedProviders.get(harness) : undefined;
   const action = useAction();
   const usage = useQuery({
     queryKey: workspaceKey(

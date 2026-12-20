@@ -1524,6 +1524,26 @@ test("runtime selection verification needs a fresh isolated observation, not a q
   assert.doesNotMatch(native, /12345678|Signed in/);
 });
 
+test("machine registration and agent selection round-trip the same provider IDs", async (t) => {
+  const vite = await applicationModules(t);
+  const { managedProviders, providerHarness } = await vite.ssrLoadModule(
+    "/src/pages/fleet/runtime-account-data.ts",
+  );
+  for (const [harness, provider] of [
+    ["codex", "codex"],
+    ["claude", "claude"],
+    ["kimi-code", "kimi_code"],
+    ["grok-build", "grok_build"],
+    ["minimax-code", "mini_max_code"],
+    ["opencode", "opencode"],
+    ["qwen-code", "qwen_code"],
+  ]) {
+    assert.equal(managedProviders.get(harness), provider);
+    assert.equal(providerHarness(provider), harness);
+  }
+  assert.equal(managedProviders.get("antigravity"), undefined);
+});
+
 test("a tentative choice grants one slot; a saved restriction only switches among explicitly allowed slots", async (t) => {
   const vite = await applicationModules(t);
   const { selectSlot, selectableSlots, slotNames } = await vite.ssrLoadModule(

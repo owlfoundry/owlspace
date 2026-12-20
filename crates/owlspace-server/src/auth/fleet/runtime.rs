@@ -1,6 +1,6 @@
 use owlspace_types::fleet::{
     AgentRuntimeConfig, ObservedAgentRuntimeState, ObservedMachineRuntimeCapabilities,
-    ReportRuntimeState, SetAgentRuntimeConfig,
+    ReportRuntimeState, SetAgentRuntimeConfig, normalize_runtime_model_id,
 };
 use sqlx::types::Json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -205,12 +205,18 @@ fn normalize_config(config: &mut AgentRuntimeConfig) -> Result<()> {
     for (value, max, extra) in [
         (&mut config.harness, 64, &b""[..]),
         (&mut config.channel, 64, &b""[..]),
-        (&mut config.model, 128, &b".+"[..]),
         (&mut config.reasoning_effort, 32, &b""[..]),
     ] {
         if let Some(value) = value {
             normalize_identifier(value, max, extra)?;
         }
+    }
+    if config
+        .model
+        .as_mut()
+        .is_some_and(|model| !normalize_runtime_model_id(model))
+    {
+        return Err(AuthError::Invalid);
     }
     if config
         .max_concurrent_turns

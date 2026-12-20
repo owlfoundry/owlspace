@@ -835,6 +835,9 @@ function AgentInspectorDetails({
 }) {
   const { authority, scope, refresh } = runtime;
   const path = { ...scope, machine: machine.machine_id };
+  const editSettings =
+    (machine.owned_by_me || authority.organizationAdmin) &&
+    authority.workspaceWrite;
   return (
     <>
       {machine.kind === "local_daemon" && (
@@ -854,10 +857,7 @@ function AgentInspectorDetails({
           }
         />
       )}
-      <SchedulingInstructions
-        path={path}
-        edit={machine.owned_by_me && authority.workspaceWrite}
-      />
+      <SchedulingInstructions path={path} edit={editSettings} />
       {machine.kind === "local_daemon" ? (
         <LocalAgentDetails
           path={{ ...path, agent: agent.agent_id }}
@@ -869,10 +869,7 @@ function AgentInspectorDetails({
             authority.organizationMember &&
             authority.workspaceWrite
           }
-          edit={
-            (machine.owned_by_me || authority.organizationAdmin) &&
-            authority.workspaceWrite
-          }
+          edit={editSettings}
           cleanup={
             (machine.owned_by_me || authority.organizationAdmin) &&
             (authority.workspaceMember || authority.organizationAdmin)

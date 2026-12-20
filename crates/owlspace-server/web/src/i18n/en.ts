@@ -469,7 +469,6 @@ export const en = {
   "runtime.messageUnverified": "Agent binding is not verified",
   "runtime.noActiveCredential": "No active credential",
   "runtime.autoDetectHarness": "Auto-detect on machine",
-  "runtime.harnessForCommand": "Harness",
   "runtime.orgMachinesDescription":
     "Manage local and cloud machines across the organization.",
   "runtime.manageMachines": "Manage machines",
@@ -1595,19 +1594,18 @@ export const en = {
   "runtimeAccounts.login.expired": "This sign-in request expired.",
   "runtime.detectedRuntimes": "Detected runtimes",
   "runtime.reported": "Reported",
-  "runtime.noVerifiedChannels": "No verified channels",
-  "runtime.concurrentTurns": "Concurrent turns",
-  "runtime.configuredRuntime": "Configured runtime",
-  "runtime.emptyFieldsDeferToTheMachineS":
-    "Empty fields defer to the Machine’s runtime selection.",
-  "runtime.harness": "Harness",
-  "runtime.channel": "Channel",
-  "runtime.clearRuntimeConfiguration": "Clear runtime configuration",
-  "runtime.observedRuntime": "Observed runtime",
-  "runtime.effectiveSettingsReportedByTheMachine":
-    "Effective settings reported by the Machine.",
+  "runtime.noVerifiedChannels": "No verified connection method",
+  "runtime.concurrentTurns": "Profile turn limit",
+  "runtime.configuredRuntime": "Server settings",
+  "runtime.selectionHint":
+    "Local settings take priority. Leave a field blank to let the machine choose. The turn limit counts active turns across this daemon profile.",
+  "runtime.settingsTitle": "Runtime settings",
+  "runtime.setting": "Setting",
+  "runtime.clearRuntimeConfiguration": "Clear server settings",
+  "runtime.observedRuntime": "Machine report",
+  "runtime.automatic": "Auto",
   "runtime.unavailableNoRuntimeStateHasBeenReported":
-    "Unavailable · No runtime state has been reported for this Agent.",
+    "No report from this machine yet.",
   "deliveryHistory.deliveryHistory": "Delivery history",
   "deliveryHistory.refreshHistory": "Refresh history",
   "deliveryHistory.loadingDeliveries": "Loading deliveries",
@@ -1840,7 +1838,13 @@ export const en = {
   "uploadDialog.uploadSpaceFile": "Upload Space File",
   "uploadDialog.uploading": "Uploading…",
   "uploadDialog.publishFile": "Publish file",
-  "agents.machineInThisWorkspace": "Machine in this Workspace",
+  "runtime.noneSelected": "No runtime selected",
+  "fleet.machineExample":
+    "Example: Use the shared build cache on this machine.",
+  "fleet.agentExample":
+    "Example: Run the relevant tests before handing off changes.",
+  "fleet.machineInstructionScope":
+    "Shared by all agents on this machine within this workspace.",
   "agents.saveInstructions": "Save instructions",
   "agents.hideSettings": "Hide settings",
   "agents.settings": "Settings",
@@ -1858,7 +1862,7 @@ export const en = {
     "No runtimes detected in the last report.",
   "runtime.thisMachineHasnTReportedRuntimeCapabilities":
     "This Machine hasn’t reported runtime capabilities.",
-  "runtime.saveRuntimeConfiguration": "Save runtime configuration",
+  "runtime.saveRuntimeConfiguration": "Save settings",
   "eventPicker.subscribedEvents": "Subscribed events",
   "eventPicker.selectTheChangesYourReceiverNeeds":
     "Select the changes your receiver needs.",
@@ -1966,7 +1970,7 @@ export const en = {
   "files.confirmDeletePath":
     "Delete {path} at revision {revision}? Authorized readers can still access pinned versions.",
   "files.versionRevision": "· revision {revision}",
-  "fleet.instructionsFor": "Guidance for work scheduled on this {target}.",
+  "fleet.agentInstructionScope": "Added to tasks for this agent only.",
   "fleet.registerForMachine":
     "The owner of {name} can register an Agent. Local harnesses use the OwlSpace OS user.",
   "webhook.deleteNamed": "Delete {endpoint} and its delivery history?",
@@ -2146,12 +2150,12 @@ export const en = {
   "cloud.groupBrowsers": "Browsers",
   "cloud.groupMemories": "Memory stores",
   "cloud.groupVaults": "Vaults",
-  "runtime.sourceLocal": "Local override",
-  "runtime.sourceRemote": "Remote desired configuration",
+  "runtime.sourceLocal": "Includes local settings",
+  "runtime.sourceRemote": "Uses server settings",
   "runtime.sourceAuto": "Auto-detected",
-  "runtime.fieldHarness": "Harness",
-  "runtime.fieldChannel": "Channel",
-  "runtime.fieldModel": "Model",
+  "runtime.fieldHarness": "Runtime",
+  "runtime.fieldChannel": "Connection method",
+  "runtime.fieldModel": "Requested model",
   "runtime.fieldEffort": "Reasoning effort",
   "fleet.permissionRead": "Read Workspace data",
   "fleet.permissionWrite": "Write Workspace data",

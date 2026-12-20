@@ -4,7 +4,7 @@ use std::time::Duration;
 use owlspace_client::MachineClient;
 use owlspace_types::fleet::{
     AgentRuntimeConfig, MachineBindingSnapshot, ProjectDirectories, ProjectDirectory,
-    ReportAgentRuntimeState, ReportRuntimeState,
+    ReportAgentRuntimeState, ReportRuntimeState, normalize_runtime_model_id,
 };
 use tokio::{sync::watch, time};
 
@@ -18,6 +18,7 @@ use crate::{
 
 use super::{
     carrier::unauthorized,
+    orchestrator::runtime_execution_limit,
     runtime::{self, RuntimeAdapter, accounts::AccountTarget, qualification::InventoryState},
 };
 
@@ -44,7 +45,7 @@ pub(super) struct Report {
     pub unavailable: usize,
 }
 
-fn valid_field(value: &mut Option<String>, max: usize, extra: &[u8]) -> bool {
+fn valid_field(value: &mut Option<String>, max: usize) -> bool {
     let Some(value) = value else {
         return true;
     };
@@ -57,7 +58,7 @@ fn valid_field(value: &mut Option<String>, max: usize, extra: &[u8]) -> bool {
             .is_some_and(u8::is_ascii_alphanumeric)
         || !trimmed
             .bytes()
-            .all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || extra.contains(&c))
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'-'))
     {
         *value = String::new();
         return false;
@@ -70,16 +71,23 @@ fn valid_field(value: &mut Option<String>, max: usize, extra: &[u8]) -> bool {
 
 pub(super) fn sanitize(config: &mut AgentRuntimeConfig) -> bool {
     let mut valid = true;
-    for (value, max, extra) in [
-        (&mut config.harness, 64, &b""[..]),
-        (&mut config.channel, 64, &b""[..]),
-        (&mut config.model, 128, &b".+"[..]),
-        (&mut config.reasoning_effort, 32, &b""[..]),
+    for (value, max) in [
+        (&mut config.harness, 64),
+        (&mut config.channel, 64),
+        (&mut config.reasoning_effort, 32),
     ] {
-        if !valid_field(value, max, extra) {
+        if !valid_field(value, max) {
             *value = None;
             valid = false;
         }
+    }
+    if config
+        .model
+        .as_mut()
+        .is_some_and(|model| !normalize_runtime_model_id(model))
+    {
+        config.model = None;
+        valid = false;
     }
     if config
         .max_concurrent_turns
@@ -115,7 +123,11 @@ impl Settings {
         let mut desired =
             merge_runtime_config(Some(&local), remote, &AgentRuntimeConfig::default());
         let selection = self.adapter(&mut desired.config, manifest);
-        if selection.is_none() {
+        if selection.is_some() {
+            let limit = runtime_execution_limit(desired.config.max_concurrent_turns);
+            desired.config.max_concurrent_turns =
+                Some(u32::try_from(limit).expect("bounded runtime limit"));
+        } else {
             // The wire contract has no availability flag; unset effective runtime fields
             // rather than claiming the desired (but unusable) selection is executing.
             desired.config = AgentRuntimeConfig::default();
@@ -358,6 +370,66 @@ fn runtime_config_accepts_concurrency_up_to_256() {
         assert_eq!(sanitize(&mut config), valid);
         assert_eq!(config.max_concurrent_turns, valid.then_some(limit));
     }
+}
+
+#[test]
+fn selected_adapter_resolves_namespaced_model_and_admission_limit() {
+    use crate::state::integrations::IntegrationExec;
+    use owlspace_types::fleet::RuntimeConfigSource;
+    use uuid::Uuid;
+
+    let key = AgentKey {
+        workspace_id: Uuid::nil(),
+        agent_id: Uuid::nil(),
+    };
+    let manifest = IntegrationSelection {
+        harness: "exec".into(),
+        channel: "exec".into(),
+        exec: Some(IntegrationExec {
+            executable: std::env::current_exe().unwrap().to_str().unwrap().into(),
+            args: vec![],
+        }),
+    };
+    let mut settings = Settings {
+        overrides: AgentConfigs::default(),
+        inventory: InventoryState::Probed(super::runtime::qualification::Inventory::default()),
+        directories: vec![],
+    };
+    let (effective, adapter) = settings.select(key, None, Some(manifest.clone()));
+    assert!(adapter.is_some());
+    assert_eq!(effective.config.max_concurrent_turns, Some(4));
+
+    let synced = AgentRuntimeConfig {
+        model: Some("kimi-code/fixture".into()),
+        max_concurrent_turns: Some(2),
+        ..Default::default()
+    };
+    let (effective, adapter) = settings.select(key, Some(&synced), Some(manifest.clone()));
+    assert!(adapter.is_some());
+    assert_eq!(effective.config.model, synced.model);
+    assert_eq!(effective.config.max_concurrent_turns, Some(2));
+
+    let local = settings
+        .overrides
+        .workspaces
+        .entry(key.workspace_id)
+        .or_default();
+    local.insert(
+        key.agent_id,
+        AgentRuntimeConfig {
+            model: Some(" opencode-go/fixture ".into()),
+            max_concurrent_turns: Some(256),
+            ..Default::default()
+        },
+    );
+    let (effective, adapter) = settings.select(key, Some(&synced), Some(manifest));
+    assert!(adapter.is_some());
+    assert_eq!(
+        effective.config.model.as_deref(),
+        Some("opencode-go/fixture")
+    );
+    assert_eq!(effective.config.max_concurrent_turns, Some(8));
+    assert_eq!(effective.source, RuntimeConfigSource::LocalOverride);
 }
 
 #[test]

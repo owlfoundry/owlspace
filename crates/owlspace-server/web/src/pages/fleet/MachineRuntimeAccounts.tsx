@@ -7,7 +7,7 @@ import {
   EmptyState,
   ErrorState,
   Select,
-  SettingRow,
+  Field,
   SettingsCard,
   Skeleton,
 } from "../../components/ui";
@@ -20,6 +20,7 @@ import {
   accountProviderName,
   accountQuery,
   managedProviders,
+  providerHarness,
   slotNames,
 } from "./runtime-account-data";
 
@@ -172,7 +173,7 @@ export function MachineRuntimeAccounts({
   );
 }
 
-const localProviders = Object.keys(managedProviders).map((value) => ({
+const localProviders = Array.from(managedProviders.keys(), (value) => ({
   value,
   label: runtimeName(value),
 }));
@@ -192,9 +193,7 @@ function AddAccount({
   const [provider, setProvider] = useState("codex");
   const [region, setRegion] = useState("global");
   const [active, setActive] = useState(false);
-  const web = webProviders.find(
-    (entry) => entry.replaceAll("_", "-") === provider,
-  );
+  const web = webProviders.find((entry) => providerHarness(entry) === provider);
   const hint =
     provider === "minimax-code"
       ? "runtimeAccounts.localAddMiniMax"
@@ -209,14 +208,14 @@ function AddAccount({
     <details className="runtime-account-section runtime-account-help">
       <summary>{t("runtimeAccounts.add")}</summary>
       <div className="stack">
-        <SettingRow label={t("runtimeAccounts.localProvider")}>
+        <Field label={t("runtimeAccounts.localProvider")}>
           <Select
             value={provider}
             disabled={active}
             onValueChange={setProvider}
             options={localProviders}
           />
-        </SettingRow>
+        </Field>
         {loginScope && (
           <RuntimeDeviceLogin
             binding={loginScope}
@@ -234,7 +233,7 @@ function AddAccount({
           <div className="stack">
             <p className="muted">{t("runtimeAccounts.localAddHint")}</p>
             {provider === "minimax-code" && (
-              <SettingRow label={t("runtimeAccounts.localRegion")}>
+              <Field label={t("runtimeAccounts.localRegion")}>
                 <Select
                   value={region}
                   onValueChange={setRegion}
@@ -243,7 +242,7 @@ function AddAccount({
                     { value: "cn", label: "cn" },
                   ]}
                 />
-              </SettingRow>
+              </Field>
             )}
             {hint && <p className="muted">{t(hint)}</p>}
             <ol>

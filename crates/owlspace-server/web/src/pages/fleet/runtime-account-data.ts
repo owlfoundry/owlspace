@@ -29,17 +29,19 @@ export function accountProviderName(
   return runtimeName(providerHarness(provider));
 }
 
-export const managedProviders: Partial<
-  Record<string, Schema<"RuntimeAccountProvider">>
-> = {
-  codex: "codex",
-  "kimi-code": "kimi_code",
-  claude: "claude",
-  "grok-build": "grok_build",
-  "minimax-code": "mini_max_code",
-  "qwen-code": "qwen_code",
-  opencode: "opencode",
-};
+const localProviders = [
+  "codex",
+  "kimi_code",
+  "claude",
+  "grok_build",
+  "mini_max_code",
+  "qwen_code",
+  "opencode",
+] as const satisfies readonly Schema<"RuntimeAccountProvider">[];
+
+export const managedProviders = new Map(
+  localProviders.map((provider) => [providerHarness(provider), provider]),
+);
 
 export type Slot = Schema<"RuntimeAccountRegistration">;
 export type Observation = Schema<"RuntimeAccountObservation">;

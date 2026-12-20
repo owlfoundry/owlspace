@@ -463,7 +463,7 @@ Browser `GET /organizations/{org}/machines` (relative to `/api/browser`) lists t
 
 Workspace `GET /projects` returns `projects` and `default_project_id`. `GET /machines/{machine}/project-directories` returns the reported directories and `mappings` (`project_id`, `path`) for the attached Machine, under the per-Machine Fleet read authority. Both Browser reads supply a same-snapshot `X-OwlSpace-Replay-Cursor` for `resource_kind=project`.
 
-Under the Machine Workspace prefix, `GET /machines/{machine}/instructions` and `GET /machines/{machine}/agents/{agent}/instructions` return `{ instructions }`. A human `all` Scoped PAT needs Workspace Read and Fleet read authority. An Agent with Read may read only its own instructions or its parent Machine’s instructions. The Machine transport credential cannot read instructions.
+Under the Machine Workspace prefix, `GET /machines/{machine}/instructions` and `GET /machines/{machine}/agents/{agent}/instructions` return `{ instructions }`. A human `all` Scoped PAT needs Workspace Read and Fleet read authority. An Agent with Read may read only its own instructions or its parent Machine’s instructions. The Machine transport credential cannot read instructions. Browser `PUT` to either instructions route requires current Workspace Write and either Machine ownership or Organization Admin authority.
 
 ### Fleet runtime configuration
 
@@ -471,7 +471,7 @@ Browser `PUT /api/browser/organizations/{org}/workspaces/{workspace}/machines/{m
 
 `PUT /api/machine/runtime-state` requires the Machine Credential. A report atomically replaces the Machine's detected harness list and updates each supplied Agent's effective settings and source (`local_override`, `remote_desired`, or `auto_detected`). Omitted Agents keep their last observation. Core stamps the report time and accepts Agents only from the reporting Machine's live Workspace bindings. The route returns `204`; suspended Organizations receive `403 organization_suspended`, and invalid settings or report bounds return `400`.
 
-Both operations accept bounded, path-free adapter metadata and emit a content-free Workspace `BrowserWsHint` after commit. Existing Fleet reads expose `observed_runtime_capabilities` on Machine registrations and `desired_runtime_config` and `observed_runtime_state` on Agent registrations, subject to their existing read authority.
+Both operations accept bounded, path-free adapter metadata and emit a content-free Workspace `BrowserWsHint` after commit. A model ID is `model` or `provider/model` and has at most 128 bytes after trimming. Each segment starts with an ASCII letter or digit and may also contain `-`, `_`, `.`, and `+`. Both operations and local daemon configuration use the same model ID rule. Existing Fleet reads expose `observed_runtime_capabilities` on Machine registrations and `desired_runtime_config` and `observed_runtime_state` on Agent registrations, subject to their existing read authority.
 
 ### Fleet runtime accounts
 

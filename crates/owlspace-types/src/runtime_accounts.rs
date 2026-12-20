@@ -70,6 +70,36 @@ impl RuntimeAccountProvider {
     }
 }
 
+#[test]
+fn account_provider_keys_match_wire_names_and_canonical_harnesses() {
+    use RuntimeAccountProvider as Provider;
+
+    for (provider, key, harness) in [
+        (Provider::Codex, "codex", "codex"),
+        (Provider::Claude, "claude", "claude"),
+        (Provider::Antigravity, "antigravity", "antigravity"),
+        (Provider::KimiCode, "kimi_code", "kimi-code"),
+        (Provider::GrokBuild, "grok_build", "grok-build"),
+        (Provider::Copilot, "copilot", "copilot"),
+        (Provider::Qoder, "qoder", "qoder"),
+        (Provider::Kiro, "kiro", "kiro"),
+        (Provider::QwenCode, "qwen_code", "qwen-code"),
+        (Provider::Trae, "trae", "trae"),
+        (Provider::OpenCode, "opencode", "opencode"),
+        (Provider::MiniMaxCode, "mini_max_code", "minimax-code"),
+    ] {
+        assert_eq!(provider.key(), key);
+        assert_eq!(provider.harness(), harness);
+        assert_eq!(serde_json::to_value(provider).unwrap(), key);
+        if let Some(login) = RuntimeLoginProvider::for_account(provider) {
+            assert_eq!(login.account(), provider);
+            assert_eq!(login.key(), key);
+            assert_eq!(login.harness(), harness);
+            assert_eq!(serde_json::to_value(login).unwrap(), key);
+        }
+    }
+}
+
 /// Providers with an isolated native device login and identity readback.
 #[derive(
     Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, ToSchema,

@@ -52,6 +52,13 @@ static GLOBAL_RECEIPTS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Sem
 static GLOBAL_CONTROLS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(16)));
 static GLOBAL_EXECUTIONS: LazyLock<Arc<Semaphore>> = LazyLock::new(|| Arc::new(Semaphore::new(16)));
 
+pub(super) fn runtime_execution_limit(requested: Option<u32>) -> usize {
+    requested
+        .and_then(|value| usize::try_from(value).ok())
+        .unwrap_or(RUNTIME_EXECUTIONS)
+        .clamp(1, PROFILE_EXECUTIONS)
+}
+
 pub(super) struct Context {
     pub profile: Profile,
     pub state: ProfileState,
@@ -168,11 +175,7 @@ impl Context {
             .overrides
             .get(key)
             .and_then(|config| config.max_concurrent_turns);
-        let limit = local_limit
-            .or(remote.max_concurrent_turns)
-            .and_then(|value| usize::try_from(value).ok())
-            .unwrap_or(RUNTIME_EXECUTIONS)
-            .clamp(1, PROFILE_EXECUTIONS);
+        let limit = runtime_execution_limit(local_limit.or(remote.max_concurrent_turns));
         let mapping = if let WakeupRoute::Project { project_id, .. } = &offer.route {
             snapshot
                 .workspace_routes

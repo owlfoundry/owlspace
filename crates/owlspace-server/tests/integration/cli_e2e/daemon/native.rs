@@ -880,6 +880,13 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
     assert_eq!(row["usage"]["status"], "unavailable");
     assert!(!directory.to_string().contains("private-kimi"));
     fs::remove_file(quota_outage).unwrap();
+    h.browser(
+        Method::PUT,
+        &format!("{route}/runtime-config"),
+        json!({"model":"kimi-code/fixture","max_concurrent_turns":256}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
     h.cli
         .run(
             &[
@@ -914,6 +921,28 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
         json!({"expected_revision":0,"choice":{"mode":"managed","provider":"kimi_code","ordered_slot_ids":[id],"selected_slot_id":id}}),
         StatusCode::NO_CONTENT,
     )
+    .await;
+    eventually(async || {
+        h.run_jobs().await;
+        let agent = h
+            .browser(Method::GET, &route, Value::Null, StatusCode::OK)
+            .await;
+        let effective = &agent["observed_runtime_state"]["effective"];
+        let usage = h
+            .browser(
+                Method::GET,
+                &format!("{route}/runtime-usage"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await;
+        (agent["desired_runtime_config"]["max_concurrent_turns"] == 256
+            && effective["model"] == "kimi-code/fixture"
+            && effective["max_concurrent_turns"] == 8
+            && usage["applied_slot_id"] == json!(id)
+            && usage["account"]["usage"]["windows"][0]["used_percent"] == 37.5)
+            .then_some(())
+    })
     .await;
     let project = h.project_fallback().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();

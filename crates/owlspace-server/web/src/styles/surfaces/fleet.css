@@ -152,29 +152,80 @@ label.scope-choice {
   border-block-start: 1px solid var(--owl-border);
   padding-block: 12px;
 }
-.agent-management {
-  padding-block-start: 12px;
+.agent-management,
+.agent-inspector {
+  gap: 24px;
+}
+.agent-inspector > .settings-card--form,
+.machine-detail > .settings-card--form {
+  max-inline-size: none;
+}
+.machines-page.machine-detail {
+  max-inline-size: 800px;
+}
+.runtime-inventory {
+  padding: 12px 16px;
+}
+.runtime-inventory .muted,
+.runtime-summary .muted {
+  font-size: 12px;
 }
 .agent-access-actions {
   border-block-start: 1px solid var(--owl-border);
-  margin-block-start: 8px;
   padding-block-start: 16px;
 }
-.runtime-comparison,
-.runtime-fields {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
-  gap: 12px;
-  align-items: start;
+.scheduling-instructions > p,
+.runtime-comparison > p {
+  margin-block-start: 4px;
+  font-size: 13px;
+}
+.scheduling-instructions form,
+.runtime-comparison form,
+.runtime-summary {
+  margin-block-start: 12px;
 }
 .runtime-fields {
-  grid-template-columns: repeat(2, minmax(0, 1fr));
+  inline-size: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  font-size: 13px;
+  text-align: start;
 }
-.runtime-comparison .pill {
-  align-self: start;
+.runtime-fields :is(th, td) {
+  padding: 6px 12px;
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.runtime-fields th {
+  font-weight: 560;
+}
+.runtime-fields thead {
+  background: var(--owl-surface-subtle);
+  color: var(--owl-muted);
+}
+.runtime-fields tr + tr {
+  border-block-start: 1px solid var(--owl-border);
+}
+.runtime-fields th:first-child {
+  inline-size: 26%;
+}
+@media (width < 600px) {
+  .runtime-fields :is(th, td) {
+    padding: 6px 4px;
+  }
+  .runtime-fields th {
+    overflow-wrap: normal;
+  }
+  .runtime-fields thead th:first-child {
+    inline-size: 27%;
+  }
+  .runtime-fields thead th:nth-child(2) {
+    inline-size: 42%;
+  }
 }
 .instructions-read {
   white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 .group-control-form {
   display: grid;
@@ -300,6 +351,16 @@ ul.runtime-section > li + li {
   margin: 0;
 }
 
+.group-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.group-principal code {
+  display: block;
+  font-size: 11px;
+}
 .machine-workspace-summary,
 .group-principal {
   overflow-wrap: anywhere;
@@ -330,9 +391,6 @@ ul.runtime-section > li + li {
 }
 dialog[data-dialog-kind="agent-inspector"][open] {
   inline-size: min(960px, calc(100% - 32px));
-}
-.agent-inspector {
-  gap: 24px;
 }
 @media (width < 960px) {
   dialog[data-dialog-kind="agent-inspector"][open] {
@@ -493,6 +551,24 @@ dialog[data-dialog-kind="agent-inspector"][open] {
 .runtime-account-order li {
   min-block-size: 36px;
 }
+.runtime-account-order > .row {
+  flex-wrap: nowrap;
+}
+.runtime-account-order > .row > .row {
+  flex: none;
+}
+.runtime-account-check {
+  min-block-size: 36px;
+  cursor: pointer;
+}
+@media (pointer: coarse) {
+  .runtime-account-choice,
+  .runtime-account-check,
+  .runtime-account-help > summary {
+    min-block-size: 44px;
+    padding-block: 12px;
+  }
+}
 
 .runtime-account-login {
   display: grid;
@@ -608,10 +684,6 @@ dialog[data-dialog-kind="agent-inspector"][open] {
   border-radius: 12px;
   block-size: 100%;
 }
-.machine-section--setup .machine-section-copy {
-  flex-grow: 0;
-  flex-basis: auto;
-}
 .machine-directory--setup .machine-section-head > .button {
   grid-column: 2;
   align-self: end;
@@ -641,8 +713,8 @@ dialog[data-dialog-kind="agent-inspector"][open] {
   color: var(--owl-muted);
   font-size: 13px;
 }
-.machine-detail-back {
-  margin-block-end: 16px;
+.machine-detail-tools {
+  margin-block: 8px 16px;
 }
 [dir="rtl"] .machine-detail-back svg {
   scale: -1 1;
