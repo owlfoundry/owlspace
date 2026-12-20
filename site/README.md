@@ -31,27 +31,45 @@ Runtime logos in `public/runtimes/` are locally served. All runtime marks except
 
 ## Brand assets
 
-Canonical OwlSpace Dual-Wing Owl icons, avatars, and standalone marks live in [`public/brand/`](public/brand/) (served publicly at `https://owlspace.app/brand/`). The embedded PWA (`crates/owlspace-server/web/public/`) and site root favicons are derived from this kit.
+Canonical OwlSpace Dual-Wing Owl icons, avatars, and standalone marks live in [`public/brand/`](public/brand/) (served publicly at `https://owlspace.app/brand/`). The canonical rounded SVG uses the Linen & Clay palette: `#efe5d1`, `#39322f`, and `#ae6043`. The embedded PWA (`crates/owlspace-server/web/public/`) and site root favicons are derived from this kit.
 
-| Asset                          | Format / Size          | Intended use                                                                                          |
-| ------------------------------ | ---------------------- | ----------------------------------------------------------------------------------------------------- |
-| `owlspace-icon.svg`            | SVG (`64×64`)          | Primary rounded-square icon (`favicon.svg`, web header)                                               |
-| `owlspace-icon-flat.svg`       | SVG (`64×64`)          | Flat `#0f766e` rounded-square variant                                                                 |
-| `owlspace-mark-dark.svg`       | SVG (`64×64`)          | Transparent dark ink + teal mark for light surfaces                                                   |
-| `owlspace-mark-light.svg`      | SVG (`64×64`)          | Transparent white + mint-teal mark for dark surfaces                                                  |
-| `owlspace-mark-mono.svg`       | SVG (`64×64`)          | Monochrome `currentColor` mark for single-color contexts                                              |
-| `owlspace-icon-1024.png`       | PNG (`1024×1024` RGBA) | Rounded-square master (macOS, App Store, marketing)                                                   |
-| `owlspace-icon-512.png`        | PNG (`512×512` RGBA)   | PWA icon, desktop app icon, store listings                                                            |
-| `owlspace-icon-192.png`        | PNG (`192×192` RGBA)   | Android, Google Search, standard PNG favicon                                                          |
-| `owlspace-avatar-1024.png`     | PNG (`1024×1024` RGB)  | Full-bleed square avatar with circular-crop safe margin (Google Account, GitHub, X, Discord, YouTube) |
-| `owlspace-avatar-512.png`      | PNG (`512×512` RGB)    | Full-bleed square avatar (GitHub App, Slack, Discord, Linear, Notion)                                 |
-| `owlspace-avatar-dark-512.png` | PNG (`512×512` RGB)    | Full-bleed deep-ink (`#13201c`) avatar variant                                                        |
-| `owlspace-oauth-120.png`       | PNG (`120×120` RGB)    | Google Cloud OAuth consent screen exact `120×120` logo                                                |
-| `owlspace-maskable-512.png`    | PNG (`512×512` RGB)    | W3C PWA maskable icon (mark inside 80% safe zone)                                                     |
-| `owlspace-apple-touch-180.png` | PNG (`180×180` RGB)    | iOS Home Screen full-bleed touch icon                                                                 |
-| `owlspace-mark-dark-512.png`   | PNG (`512×512` RGBA)   | Standalone transparent dark mark for light decks/docs                                                 |
-| `owlspace-mark-light-512.png`  | PNG (`512×512` RGBA)   | Standalone transparent light mark for dark decks/docs                                                 |
-| `favicon.ico`                  | ICO (`16`, `32`, `48`) | Legacy browser and crawler multi-resolution fallback                                                  |
+| Asset                          | Format / Size           | Intended use                                                                                          |
+| ------------------------------ | ----------------------- | ----------------------------------------------------------------------------------------------------- |
+| `owlspace-icon.svg`            | SVG (`100×100` viewBox) | Primary rounded-square icon (`favicon.svg`, web header)                                               |
+| `owlspace-icon-flat.svg`       | SVG (`100×100` viewBox) | Compatibility URL for the now-solid primary icon                                                      |
+| `owlspace-mark-dark.svg`       | SVG (`100×100` viewBox) | Transparent cocoa and clay mark for light surfaces                                                    |
+| `owlspace-mark-light.svg`      | SVG (`100×100` viewBox) | Transparent linen and apricot mark for dark surfaces                                                  |
+| `owlspace-mark-mono.svg`       | SVG (`100×100` viewBox) | Monochrome `currentColor` mark for single-color contexts                                              |
+| `owlspace-icon-1024.png`       | PNG (`1024×1024` RGBA)  | Rounded-square master (macOS, App Store, marketing)                                                   |
+| `owlspace-icon-512.png`        | PNG (`512×512` RGBA)    | PWA icon, desktop app icon, store listings                                                            |
+| `owlspace-icon-192.png`        | PNG (`192×192` RGBA)    | Android, Google Search, standard PNG favicon                                                          |
+| `owlspace-avatar-1024.png`     | PNG (`1024×1024` RGB)   | Full-bleed square avatar with circular-crop safe margin (Google Account, GitHub, X, Discord, YouTube) |
+| `owlspace-avatar-512.png`      | PNG (`512×512` RGB)     | Full-bleed square avatar (GitHub App, Slack, Discord, Linear, Notion)                                 |
+| `owlspace-avatar-dark-512.png` | PNG (`512×512` RGB)     | Full-bleed cocoa (`#39322f`) avatar variant                                                           |
+| `owlspace-oauth-120.png`       | PNG (`120×120` RGB)     | Google Cloud OAuth consent screen exact `120×120` logo                                                |
+| `owlspace-maskable-512.png`    | PNG (`512×512` RGB)     | W3C PWA maskable icon (mark inside 80% safe zone)                                                     |
+| `owlspace-apple-touch-180.png` | PNG (`180×180` RGB)     | iOS Home Screen full-bleed touch icon                                                                 |
+| `owlspace-mark-dark-512.png`   | PNG (`512×512` RGBA)    | Standalone transparent dark mark for light decks/docs                                                 |
+| `owlspace-mark-light-512.png`  | PNG (`512×512` RGBA)    | Standalone transparent light mark for dark decks/docs                                                 |
+| `favicon.ico`                  | ICO (`16`, `32`, `48`)  | Legacy browser and crawler multi-resolution fallback                                                  |
+
+Regenerate all icon derivatives from `public/brand/owlspace-icon.svg` with Python, Pillow, and the librsvg GObject bindings (`python3-pil`, `python3-gi`, and `gir1.2-rsvg-2.0` on Debian):
+
+```sh
+python3 site/scripts/generate-brand-assets.py
+python3 site/scripts/generate-brand-assets.py --check
+```
+
+Capture the English and Simplified Chinese sharing cards from a built site with `agent-browser` and Chromium:
+
+```sh
+make site-build
+python3 -m http.server 48787 --bind 127.0.0.1 --directory site/dist
+# In a second terminal:
+node site/scripts/capture-social.mjs http://127.0.0.1:48787
+```
+
+The capture uses the interactive Board's decision beat and writes both 1200 × 630 PNGs to `site/public/`. Rebuild to include them in `dist`.
 
 ## Locales and SEO
 

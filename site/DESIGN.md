@@ -4,12 +4,12 @@ The public site and `/app/` should feel like the same OwlSpace. Share the [produ
 
 ## Color and surfaces
 
-[`src/styles/tokens.css`](src/styles/tokens.css) pairs the app's neutral surfaces with site-specific layout tokens. Keep the main canvas at `#f9f9fb` in light mode and `#0e0e11` in dark mode. Use `--owl-accent` for primary CTAs and small live cues (`#0f766e` light, `#5bc9b9` dark), `--owl-surface` with `--owl-control-border` for secondary buttons, and amber for a decision that needs human attention. Headings and body copy stay neutral. Use a white CTA on the dark closing banner.
+[`src/styles/tokens.css`](src/styles/tokens.css) pairs the app’s Linen & Clay palette with site-specific layout tokens. Keep the main canvas paper white (`#fbf9f5`) or warm charcoal (`#1c1918`). Use `--owl-accent` for primary CTAs and small live cues (`#964b33` light, `#e4a98b` dark), `--owl-surface` with `--owl-control-border` for secondary buttons, and amber for a human decision. Use linen for the primary CTA on the dark closing banner. Browser chrome follows the selected theme.
 
 - **Buttons:** `8–10px` radius; `44px` minimum height, `48px` for large actions. Reserve full pills for availability, compact switches, and metadata.
-- **Hero frame:** use a crisp border, subtle elevation, and a teal/amber ambient wash behind the workspace. Inside, keep the app's flat Card borders, status icons, and quiet dependency cues.
+- **Hero frame:** use a crisp border, subtle elevation, and a restrained clay and apricot ambient wash behind the workspace. Inside, keep the app's flat Card borders, status icons, and quiet dependency cues.
 - **Semantic metadata:** use the app's ten `data-swatch` tones: `slate`, `teal`, `blue`, `indigo`, `violet`, `pink`, `crimson`, `orange`, `amber`, and `emerald`. Match the local surface with explicit light and dark values, including `.dark-stage` under a light page theme. Human avatars are colored circles (`data-avatar-tone="0..6"`); Agents use rounded squares. Keep status and priority readable without color.
-- **Mechanism theater:** use the native dark surface family in both page themes, with a restrained teal glow and a persistent stage for the four scenes.
+- **Mechanism theater:** use the native dark surface family in both page themes, with a restrained clay glow and a persistent stage for the four scenes.
 
 ## Typography
 

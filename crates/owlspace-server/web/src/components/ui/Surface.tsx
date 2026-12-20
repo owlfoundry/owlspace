@@ -24,7 +24,6 @@ const pillSwatches = {
   warning: "amber",
   danger: "crimson",
   info: "blue",
-  accent: "teal",
 } satisfies Record<string, LabelSwatch>;
 
 export function Pill({
@@ -32,12 +31,14 @@ export function Pill({
   tone = "neutral",
 }: {
   children: ReactNode;
-  tone?: "neutral" | keyof typeof pillSwatches;
+  tone?: "neutral" | "accent" | keyof typeof pillSwatches;
 }) {
   return (
     <span
       className={`pill pill--${tone}`}
-      data-swatch={tone === "neutral" ? undefined : pillSwatches[tone]}
+      data-swatch={
+        tone === "neutral" || tone === "accent" ? undefined : pillSwatches[tone]
+      }
     >
       {children}
     </span>

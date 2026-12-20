@@ -7,38 +7,40 @@ OwlSpace gives people and their agents a shared place to work. This system gover
 1. **The work is the visual.** Show a real Board, a decision, or a handoff. Product previews use app components; decorative dashboards, generic illustrations, grid backgrounds, and glow do not substitute for them.
 2. **Type and space set the hierarchy.** Give each view one title and each section one idea. Use borders to separate panes or define a control, rather than drawing boxes around paragraphs or nesting panels for emphasis.
 3. **Identity and attention have distinct shapes.** A circle identifies a person; a rounded square identifies an Agent. Amber marks a decision that needs a person. A dependency wait is quiet, even when it stops a Card from starting.
-4. **Light is the reference.** Design and capture public previews in light first. Dark uses the same hierarchy and geometry with neutral surfaces; it is not a separate brand palette.
+4. **Light is the reference.** Design and capture public previews in light first. Dark uses the same hierarchy and geometry with warm charcoal surfaces and apricot accents.
 5. **State tells the truth.** Show who can act, what is happening, and what changed. A dispatch is not a claim, and a failed or conflicting save keeps the user's draft visible.
 
 ## Foundations
 
 ### Color
 
-Use semantic tokens rather than raw color values in components. The embedded app implements these roles in `crates/owlspace-server/web/src/styles/tokens.css`; site previews use the same semantic roles.
+Linen & Clay pairs paper-white work surfaces and a light linen rail with cocoa text, clay actions, and a pale apricot selection. The [Dual-Wing Owl mark](site/README.md#brand-assets) uses linen `#efe5d1`, cocoa `#39322f`, and clay `#ae6043`. Use semantic tokens in components. The [embedded app tokens](crates/owlspace-server/web/src/styles/tokens.css) own the product roles; site previews use the same palette.
 
-| Token                  | Light     | Dark      | Role                                   |
-| ---------------------- | --------- | --------- | -------------------------------------- |
-| `--owl-canvas`         | `#f9f9fb` | `#0e0e11` | Standalone pages, including AuthFrame  |
-| `--owl-shell`          | `#f4f4f6` | `#0d0d0f` | Work and Settings outer shell and rail |
-| `--owl-surface`        | `#ffffff` | `#141417` | Inset sheet, cards, drawers, menus     |
-| `--owl-surface-subtle` | `#f7f7f9` | `#1b1b1f` | Grouped forms and preferences          |
-| `--owl-sidebar`        | `#f4f4f7` | `#121216` | Existing neutral insets and marks      |
-| `--owl-surface-hover`  | `#eeeef1` | `#252529` | Hover and selected navigation          |
-| `--owl-border`         | `#e4e4e8` | `#27272e` | Decorative hairlines                   |
-| `--owl-border-strong`  | `#85858e` | `#767680` | Input outlines and selected Cards      |
-| `--owl-ink`            | `#18181c` | `#f1f1f3` | Titles and main text                   |
-| `--owl-muted`          | `#50505b` | `#b3b3bd` | Secondary text                         |
-| `--owl-subtle`         | `#646470` | `#9a9aa6` | Labels, counts, timestamps             |
-| `--owl-accent`         | `#0f766e` | `#5bc9b9` | Brand, primary CTA, focus, running dot |
-| `--owl-accent-hover`   | `#0b625b` | `#7bdbcd` | Primary CTA hover                      |
-| `--owl-accent-ink`     | `#ffffff` | `#121414` | Text on primary CTA                    |
-| `--owl-warning`        | `#86500d` | `#f0be74` | Blocking Gate ink and glyph            |
-| `--owl-warning-soft`   | `#fff5e4` | `#302416` | Blocking Gate wash                     |
-| `--owl-warning-border` | `#e2c38d` | `#6b5031` | Decorative Gate separation             |
-| `--owl-info`           | `#365d93` | `#9cbbec` | Review icon                            |
-| `--owl-danger`         | `#a52530` | `#ff9ca5` | Error and destructive actions          |
+| Token                    | Light     | Dark      | Role                                   |
+| ------------------------ | --------- | --------- | -------------------------------------- |
+| `--owl-canvas`           | `#fbf9f5` | `#1c1918` | Standalone pages and Board canvas      |
+| `--owl-shell`            | `#f4eee4` | `#191716` | Work and Settings outer shell and rail |
+| `--owl-surface`          | `#fffdf9` | `#231f1d` | Inset sheet, drawers, and menus        |
+| `--owl-card`             | `#ffffff` | `#2d2825` | Raised paper face for Board Cards      |
+| `--owl-surface-subtle`   | `#f8f3ec` | `#2b2623` | Grouped forms and preferences          |
+| `--owl-sidebar`          | `#f3ece1` | `#211d1b` | Neutral insets and marks               |
+| `--owl-surface-hover`    | `#f1e9df` | `#322b27` | Quiet hover feedback                   |
+| `--owl-surface-selected` | `#f1dfd2` | `#412f27` | Selected navigation and controls       |
+| `--owl-border`           | `#e5dbd0` | `#3b322d` | Decorative hairlines                   |
+| `--owl-border-strong`    | `#8f7e71` | `#917e71` | Input outlines and selected Cards      |
+| `--owl-ink`              | `#39322f` | `#f3eae2` | Titles and main text                   |
+| `--owl-muted`            | `#5d514a` | `#c6b7ab` | Secondary text                         |
+| `--owl-subtle`           | `#6b5d52` | `#b8a89b` | Labels, counts, timestamps             |
+| `--owl-accent`           | `#964b33` | `#e4a98b` | Primary action, focus, and live cues   |
+| `--owl-accent-hover`     | `#7f3c27` | `#efbda3` | Primary CTA hover                      |
+| `--owl-accent-ink`       | `#fffdf9` | `#251b16` | Text on primary CTA                    |
+| `--owl-warning`          | `#86500d` | `#f0be74` | Blocking Gate ink and glyph            |
+| `--owl-warning-soft`     | `#fff5e4` | `#302416` | Blocking Gate wash                     |
+| `--owl-warning-border`   | `#e2c38d` | `#6b5031` | Decorative Gate separation             |
+| `--owl-info`             | `#365d93` | `#9cbbec` | Review icon                            |
+| `--owl-danger`           | `#a52530` | `#ff9ca5` | Error and destructive actions          |
 
-Keep headings, labels, checkmarks, navigation, and ordinary links neutral. In the app, use one teal primary action per view; on the public site, calls to action use an ink pill so teal stays reserved for brand, focus, and live state. Use neutral outlined or quiet controls for secondary actions. Encode status with shape and text as well as color. The site opens in light and remembers an explicit choice. The embedded app starts with the system theme and offers `System`, `Light`, and `Dark`.
+Keep headings, labels, checkmarks, navigation, and ordinary links neutral. Use one clay or apricot primary action per view. The light CTA uses deeper clay than the artwork to keep its label readable. Reserve amber for decisions, green for success, and crimson for danger. Keep user label and avatar swatches independent of brand treatment. Use neutral outlined or quiet controls for secondary actions. Encode status with shape and text as well as color. The site opens in light and remembers an explicit choice. The embedded app starts with the system theme and offers `System`, `Light`, and `Dark`.
 
 ### Type
 
@@ -57,7 +59,7 @@ Display headings and editorial typography for the marketing site are defined in 
 ### Geometry and motion
 
 - Use a `4px` rhythm (`4, 8, 12, 16, 24, 32, 48, 64, 96`). Use `6px` radius for small controls and Agent marks, `8px` for Cards and menus, and `12–16px` for frames and dialogs. Only human avatars, dots, and true pills are circular.
-- Keep Cards flat with `1px` separation. Elevate the workspace preview in light with `0 12px 32px rgba(24,24,28,.07), 0 2px 6px rgba(24,24,28,.04)`; in dark use a hairline and `0 12px 32px rgba(0,0,0,.2)`. Reserve further shadows for floating UI, not every nested surface.
+- Keep Cards flat with `1px` separation. Elevate the workspace preview in light with `0 12px 32px rgba(57,50,47,.07), 0 2px 6px rgba(57,50,47,.04)`; in dark use a hairline and `0 12px 32px rgba(0,0,0,.2)`. Reserve further shadows for floating UI, not every nested surface.
 - Hover/focus color changes take `120ms`; layout transitions, when useful, take up to `180ms` (`cubic-bezier(.2,0,0,1)`). In the app, a running Agent dot pulses every `2s` for three cycles, then stays solid. Remove motion under reduced-motion preferences.
 - Draw icons on a `16px` or `20px` viewBox, generally at `14–16px` with `1.5px` strokes. Pair icons with a label, or supply an accessible name for icon-only controls.
 
@@ -75,20 +77,20 @@ Display headings and editorial typography for the marketing site are defined in 
 
 The React primitives in [`site/src/components/ui/`](site/src/components/ui/) take labels, state, content slots, and callbacks as props. The tokens and component CSS travel with them; page composition, fixture data, and copy stay outside the library. Site previews use the same `Card`, `Column`, `AppShell`, `Sidebar`, `TopBar`, `Avatar`, `AgentBadge`, `Pill`, `StatusIcon`, `BlockingGate`, `Kbd`, `Button`, and `CodeBlock` primitives as the app patterns below.
 
-| Component       | Sizing and treatment                                                                                                                                                                                                                                                                                                                  |
-| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Button          | `36px` app / `44px` marketing minimum height, `12–16px` inline padding, and `6–8px` radius. Primary is teal, secondary outlined, quiet borderless, and decision outlined in amber inside a Gate. Use a verb and an optional icon. Disabled controls remain readable; pending controls preserve their width and label what is pending. |
-| Input           | `36px` minimum height, `8px` inline padding, `6px` radius, strong outline and visible label. Associate inline help and errors with the field; keep the entered value.                                                                                                                                                                 |
-| Badge / pill    | `20–24px` minimum height, `6px` inline padding, neutral fill by default. Use text for meaning. Identifiers normally need no container.                                                                                                                                                                                                |
-| Person / Agent  | `20px` identity mark in compact rows; `28–32px` in pickers. Circle with initials or photo for a person; `6px` square with initials or a runtime glyph for an Agent. Place its `6px` state dot on the lower-right corner; ready is a quiet solid dot, offline is hollow, running is teal. Put the name beside the shape.               |
-| Card            | Surface, `1px` hairline, `8px` radius, `10–12px` padding. Order: identifier, title, optional decision or dependency, then assignee. Let titles wrap; preserve full names in detail. Selected Cards use a strong neutral border.                                                                                                       |
-| Column          | `256–304px` app track, `12px` gap; public previews can compress to `160–200px`. A `32px` header holds status, name, and count. Use a vertically stacked list on the common Board surface; do not frame every Column.                                                                                                                  |
-| App shell       | One rail and one inset sheet for Work and Settings. The rail owns scope and navigation; the shared `48px` header owns the view title and its actions. Site previews may compress the rail to `168px`.                                                                                                                                 |
-| Code block      | Toolbar with label and optional action over a same-origin mono code surface. Command lines stay LTR, include an unselectable prompt, and can scroll independently.                                                                                                                                                                    |
-| Key hint        | `20px` height, mono text and `4px` radius. Use one capsule per shortcut and preserve key order in RTL.                                                                                                                                                                                                                                |
-| Menu            | `8px` outer radius, `4px` inset, rows at least `32px` high. Use arrow and Escape handling for action menus; disclosure lists of links follow normal Tab order. Restore trigger focus on dismissal.                                                                                                                                    |
-| Command palette | `min(560px, viewport minus 32px)` dialog. Place search above results, group actions by scope, show shortcuts beside labels. `Cmd/Ctrl+K` opens it; arrows select, Enter activates, Escape restores focus.                                                                                                                             |
-| Toast           | `320px` target width, `12px` padding, one sentence and optional recovery action. Announce routine confirmation politely; keep actionable failures available inline after the toast disappears.                                                                                                                                        |
+| Component       | Sizing and treatment                                                                                                                                                                                                                                                                                                                                   |
+| --------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Button          | `36px` app / `44px` marketing minimum height, `12–16px` inline padding, and `6–8px` radius. Primary follows the theme accent, secondary outlined, quiet borderless, and decision outlined in amber inside a Gate. Use a verb and an optional icon. Disabled controls remain readable; pending controls preserve their width and label what is pending. |
+| Input           | `36px` minimum height, `8px` inline padding, `6px` radius, strong outline and visible label. Associate inline help and errors with the field; keep the entered value.                                                                                                                                                                                  |
+| Badge / pill    | `20–24px` minimum height, `6px` inline padding, neutral fill by default. Use text for meaning. Identifiers normally need no container.                                                                                                                                                                                                                 |
+| Person / Agent  | `20px` identity mark in compact rows; `28–32px` in pickers. Circle with initials or photo for a person; `6px` square with initials or a runtime glyph for an Agent. Place its `6px` state dot on the lower-right corner; ready is a quiet solid dot, offline is hollow, running uses the theme accent. Put the name beside the shape.                  |
+| Card            | Surface, `1px` hairline, `8px` radius, `10–12px` padding. Order: identifier, title, optional decision or dependency, then assignee. Let titles wrap; preserve full names in detail. Selected Cards use a strong neutral border. Use a slightly brighter Card face than the Board canvas in both themes.                                                |
+| Column          | `256–304px` app track, `12px` gap; public previews can compress to `160–200px`. A `32px` header holds status, name, and count. Use a vertically stacked list on the common Board surface; do not frame every Column.                                                                                                                                   |
+| App shell       | One rail and one inset sheet for Work and Settings. The rail owns scope and navigation; the shared `48px` header owns the view title and its actions. Site previews may compress the rail to `168px`.                                                                                                                                                  |
+| Code block      | Toolbar with label and optional action over a same-origin mono code surface. Command lines stay LTR, include an unselectable prompt, and can scroll independently.                                                                                                                                                                                     |
+| Key hint        | `20px` height, mono text and `4px` radius. Use one capsule per shortcut and preserve key order in RTL.                                                                                                                                                                                                                                                 |
+| Menu            | `8px` outer radius, `4px` inset, rows at least `32px` high. Use arrow and Escape handling for action menus; disclosure lists of links follow normal Tab order. Restore trigger focus on dismissal.                                                                                                                                                     |
+| Command palette | `min(560px, viewport minus 32px)` dialog. Place search above results, group actions by scope, show shortcuts beside labels. `Cmd/Ctrl+K` opens it; arrows select, Enter activates, Escape restores focus.                                                                                                                                              |
+| Toast           | `320px` target width, `12px` padding, one sentence and optional recovery action. Announce routine confirmation politely; keep actionable failures available inline after the toast disappears.                                                                                                                                                         |
 
 An open **Blocking Gate** has a `2px` amber leading rule, warning surface, named decision owner, a question, and explicit resolution. Put the question and action in Card detail and the inbox; show a short amber cue on the Board. Keep a waiting dependency neutral and name the prerequisite. The [handoff contract](spec/04-kanban-state-machine-and-handoffs.md#notifications-and-blocking-gates) owns legal destinations and the authority to resolve.
 

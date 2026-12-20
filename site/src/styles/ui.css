@@ -170,7 +170,7 @@
   color: var(--owl-ink);
   border: 1px solid var(--owl-border);
   border-radius: var(--radius-md);
-  background: var(--owl-surface);
+  background: var(--owl-card);
 }
 button.ui-card {
   cursor: pointer;
@@ -182,14 +182,14 @@ button.ui-card:hover,
 }
 .ui-card[aria-pressed="true"] {
   border-color: color-mix(in srgb, var(--owl-accent) 52%, var(--owl-border));
-  background: color-mix(in srgb, var(--owl-accent) 6%, var(--owl-surface));
+  background: var(--owl-surface-selected);
 }
-.ui-card--gate {
+.ui-card--gate,
+.ui-card--gate[aria-pressed="true"] {
   border-inline-start: 2px solid var(--owl-warning);
   background: var(--owl-warning-soft);
 }
-button.ui-card--gate:hover,
-.ui-card--gate[aria-pressed="true"] {
+button.ui-card--gate:hover {
   border-inline-start-color: var(--owl-warning);
 }
 .ui-card--gate .ui-card-context {

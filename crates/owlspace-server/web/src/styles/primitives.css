@@ -158,6 +158,10 @@
   background: var(--owl-sidebar);
   border-color: var(--owl-border);
 }
+.pill--accent {
+  color: var(--owl-accent);
+  background: var(--owl-surface-selected);
+}
 .priority-badge,
 .label-tag {
   gap: 4px;
@@ -319,7 +323,7 @@ dialog[open] {
   overflow: hidden;
 }
 dialog::backdrop {
-  background: rgb(16 16 18 / 0.55);
+  background: rgb(25 23 22 / 0.55);
 }
 .dialog-header {
   flex: none;

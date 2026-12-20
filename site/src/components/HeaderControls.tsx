@@ -50,6 +50,9 @@ export function HeaderControls({
     const next = document.documentElement.dataset.theme !== "dark";
     const value = next ? "dark" : "light";
     document.documentElement.dataset.theme = value;
+    const chrome = document.querySelector('meta[name="theme-color"]');
+    const color = chrome?.getAttribute(`data-${value}`);
+    if (color) chrome?.setAttribute("content", color);
     setDark(next);
     try {
       localStorage.setItem("owlspace-theme", value);

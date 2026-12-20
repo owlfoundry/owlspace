@@ -125,7 +125,7 @@ async fn core_routes_verified_pwa_under_both_bases_without_shadowing_non_pwa_rou
             serde_json::json!(["window-controls-overlay"])
         );
         for field in ["background_color", "theme_color"] {
-            assert_eq!(manifest[field], "#f4f4f6");
+            assert_eq!(manifest[field], "#f4eee4");
         }
         assert_eq!(manifest["icons"][2]["purpose"], "maskable");
         for icon in manifest["icons"].as_array().unwrap() {
