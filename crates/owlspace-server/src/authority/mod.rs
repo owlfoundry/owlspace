@@ -240,12 +240,13 @@ impl Default for AutomationLimits {
 }
 
 /// Deployment policy evaluated on Core's active transaction connection.
-/// Implementations only read state with this connection and perform no external I/O.
+/// Policy methods read state on this connection and perform no external I/O.
+/// [`Self::check_organization_owner`] can also record a new Owner grant.
 ///
-/// Writers of effective quota or suspension state must lock the owning Organization
-/// with `SELECT id FROM organizations WHERE id = $1 FOR UPDATE` in the same transaction,
-/// before changing that state. Preserve the account → Organization → Workspace lock
-/// order so policy updates serialize with Core admission under READ COMMITTED.
+/// Writers of effective quota or suspension state take an exclusive lock on the
+/// owning Organization in the same transaction before changing that state.
+/// Preserve the account → Organization → Workspace lock order so policy updates
+/// serialize with Core admission under READ COMMITTED.
 pub trait QuotaPolicy: Send + Sync + 'static {
     /// Check admission with the active creator's account locked.
     fn check_organization_creation<'a>(
@@ -256,7 +257,12 @@ pub trait QuotaPolicy: Send + Sync + 'static {
         Box::pin(std::future::ready(Ok(())))
     }
 
-    /// Check an existing Organization's new Owner with the account and Organization locked.
+    /// Check a new Owner grant in an existing Organization with the target account
+    /// and Organization already locked. An unchanged Owner role skips this check.
+    /// A policy may record deployment-owned state needed for the grant on `db`,
+    /// without acquiring earlier authority locks. Core commits or rolls back those
+    /// writes together with the role change.
+    ///
     /// Core clears `current` and `manage_url` from `AccountQuotaExceeded` when the
     /// caller is promoting another account; a self-directed change retains both fields.
     fn check_organization_owner<'a>(
@@ -620,6 +626,29 @@ impl Authority {
     #[must_use]
     pub const fn authorizer(&self) -> Authorizer {
         Authorizer::new(self.tenancy)
+    }
+
+    /// Fence an Organization-wide extension write in the caller's transaction.
+    /// Takes account locks in ascending UUID order, then the exclusive Organization
+    /// lock for this deployment's tenancy. Supply every account the operation needs
+    /// to lock (including the session actor, affected accounts, and relevant owners)
+    /// before acquiring any authority locks. Do not add account locks afterward.
+    /// Reacquiring a supplied account lock in the same transaction is safe.
+    ///
+    /// The fence does not authorize the operation or validate account state. Check
+    /// session, scope, and effective authority on this same transaction after locking.
+    ///
+    /// # Errors
+    /// Returns an error on database failure or if the Organization does not exist in
+    /// this tenancy. Roll back the transaction on error.
+    pub async fn fence_organization_write(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        org: Uuid,
+        accounts: &[Uuid],
+    ) -> Result<()> {
+        lock_accounts(tx, accounts).await?;
+        self.lock_org_exclusive(tx, org).await
     }
 
     /// Fence organization-wide mutations and quota counters. Never upgrade a shared fence.
