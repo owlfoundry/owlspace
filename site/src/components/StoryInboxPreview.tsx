@@ -41,6 +41,7 @@ export function StoryInboxPreview({ demo }: StoryInboxProps) {
           <span
             className="ui-pill story-inbox-count"
             data-zero={remaining === 0}
+            role="status"
           >
             <bdi dir="ltr">{remaining}</bdi>
           </span>
@@ -66,14 +67,14 @@ export function StoryInboxPreview({ demo }: StoryInboxProps) {
             type="button"
             className="story-inbox-check"
             aria-pressed={done.includes("decision")}
-            aria-label={demo.inboxView.markDone}
+            aria-label={`${demo.inboxView.markDone}: ${demo.cards.onboarding.title}`}
             onClick={() => toggle("decision")}
           >
             <CheckIcon className="ui-icon" />
           </button>
         </li>
         <li className={done.includes("mention") ? "is-done" : undefined}>
-          <div className="story-inbox-row">
+          <a className="story-inbox-row" href="#story-release-channel">
             <span className="story-row-icon" aria-hidden="true">
               @
             </span>
@@ -83,12 +84,12 @@ export function StoryInboxPreview({ demo }: StoryInboxProps) {
               </strong>
               <small>{demo.inboxView.items.channelMention}</small>
             </span>
-          </div>
+          </a>
           <button
             type="button"
             className="story-inbox-check"
             aria-pressed={done.includes("mention")}
-            aria-label={demo.inboxView.markDone}
+            aria-label={`${demo.inboxView.markDone}: #release`}
             onClick={() => toggle("mention")}
           >
             <CheckIcon className="ui-icon" />
@@ -111,7 +112,7 @@ export function StoryInboxPreview({ demo }: StoryInboxProps) {
             type="button"
             className="story-inbox-check"
             aria-pressed={done.includes("update")}
-            aria-label={demo.inboxView.markDone}
+            aria-label={`${demo.inboxView.markDone}: ${demo.cards.release.title}`}
             onClick={() => toggle("update")}
           >
             <CheckIcon className="ui-icon" />

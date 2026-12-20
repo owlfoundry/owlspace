@@ -12,11 +12,18 @@ import {
   settingScopes,
   visibleSettings,
 } from "./settings";
-import { useQuery } from "@tanstack/react-query";
+import { useQueries, useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useLocation, useNavigate } from "react-router";
 import { type Schema } from "../api/session";
-import { boardsOptions, cardsOptions, usePeople } from "../api/boards";
+import {
+  boardsOptions,
+  cardsOptions,
+  columnsOptions,
+  usePeople,
+} from "../api/boards";
+import { codeLabel } from "../i18n/labels";
+import { WorkHistory, useWorkHistory, workScroll } from "./WorkHistory";
 import { channelsOptions, channelPolicyOptions } from "../api/discussions";
 import { readable } from "../api/workspace";
 import { useWorkspaceSocket } from "../api/ws";
@@ -49,6 +56,7 @@ import { commandPaletteShortcut } from "./keyboard";
 import { TopBar, sectionLabels } from "./TopBar";
 import { navigation } from "./navigation";
 import { Icon } from "../components/ui";
+import type { IconName } from "../components/ui/Icon";
 import {
   ConnectionStatus,
   SkipLink,
@@ -156,6 +164,7 @@ export function settingsCommands(
     return visibleSettings(scope, { org, workspace }).map(([page, label]) => ({
       label: t(label),
       scope: t(scopeLabels[scope]),
+      icon: "settings",
       run: () =>
         open(
           settingsTargetPath(tenancy, {
@@ -219,6 +228,24 @@ export function AppShell({
     );
   }
   const [palette, setPalette] = useState(false);
+  const [paletteInitialQuery, setPaletteInitialQuery] = useState("");
+  const history = useWorkHistory(
+    session.account_id,
+    org.organization_id,
+    workspace.workspace_id,
+  );
+  const restore = history.restore;
+  useEffect(() => {
+    if (restore?.kind === "search") {
+      const content = workScroll();
+      if (content) content.scrollTop = restore.scrollTop;
+      setPaletteInitialQuery(restore.query);
+      setPalette(true);
+    } else {
+      setPaletteInitialQuery("");
+      setPalette(false);
+    }
+  }, [restore, where.key, session.account_id]);
   const [create, setCreate] = useState(false);
   const [createOrg, setCreateOrg] = useState(false);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
@@ -247,6 +274,21 @@ export function AppShell({
       policy?.public === "members_and_admins" ||
       policy?.private === "members_and_admins");
   const quickCards = useQuery({ ...cardsOptions(scope), enabled: palette });
+  const searchableCards = readable(quickCards) ?? [];
+  const quickColumns = useQueries({
+    queries: [...new Set(searchableCards.map(({ board_id }) => board_id))].map(
+      (id) => ({
+        ...columnsOptions(scope, id),
+        enabled: palette,
+      }),
+    ),
+  });
+  const columnNames = new Map(
+    quickColumns.flatMap((query) =>
+      (readable(query) ?? []).map(({ id, name }) => [id, name] as const),
+    ),
+  );
+  const boardNames = new Map(boards.map(({ id, name }) => [id, name]));
   const logout = useAction();
   const guard = useShellGuard(logout.pending);
   const allowCreate = authority.organizationWrite;
@@ -273,6 +315,7 @@ export function AppShell({
       ) {
         event.preventDefault();
         setDrawer(false);
+        setPaletteInitialQuery("");
         setPalette((value) => !value);
       }
     };
@@ -284,32 +327,55 @@ export function AppShell({
       ? runtimeReader({ org, workspace })
       : ["boards", "inbox", "channels", "dms", "files"].includes(section),
   );
+  const navigationIcon: Partial<Record<Section, IconName>> = {
+    boards: "boards",
+    inbox: "inbox",
+    channels: "chat",
+    dms: "chat",
+    files: "folder",
+    agents: "bot",
+  };
   const commands: Command[] = [
     ...availableNavigation.map(({ section }) => ({
       label: t(sectionLabels[section]),
       scope: t("workspace"),
+      icon: navigationIcon[section] ?? "sidebar",
       run: () => open(workspacePath(tenancy, org, workspace, section)),
+    })),
+    ...boards.map((board) => ({
+      label: board.name,
+      scope: t("nav.boards"),
+      icon: "boards" as const,
+      run: () =>
+        open(`${workspacePath(tenancy, org, workspace, "boards")}/${board.id}`),
+    })),
+    ...searchableCards.map((card) => ({
+      label: `#${card.card_number} ${card.title}`,
+      scope: t("boardSettings.cards"),
+      icon: "cards" as const,
+      detail: [
+        boardNames.get(card.board_id),
+        columnNames.get(card.column_id) ?? codeLabel(t, card.category),
+      ]
+        .filter(Boolean)
+        .join(" / "),
+      run: (query: string) => {
+        if (guard.locked) return;
+        history.open(
+          `${workspacePath(tenancy, org, workspace, "cards")}/${card.id}`,
+          { kind: "search", query },
+        );
+      },
     })),
     ...settingsCommands(t, tenancy, org, workspace, (path) =>
       open(path, settingsEntry),
     ),
-    ...boards.map((board) => ({
-      label: board.name,
-      scope: t("nav.boards"),
-      run: () =>
-        open(`${workspacePath(tenancy, org, workspace, "boards")}/${board.id}`),
-    })),
-    ...(readable(quickCards) ?? []).map((card) => ({
-      label: `#${card.card_number} ${card.title}`,
-      scope: t("boardSettings.cards"),
-      run: () =>
-        open(`${workspacePath(tenancy, org, workspace, "cards")}/${card.id}`),
-    })),
     ...org.workspaces
       .filter((ws) => ws.workspace_id !== workspace.workspace_id)
       .map((ws) => ({
         label: ws.name,
         scope: org.name,
+        icon: "building" as const,
         run: () => open(workspacePath(tenancy, org, ws)),
       })),
     ...surfaceLinks.map(({ label, href, scope }) => ({
@@ -343,6 +409,7 @@ export function AppShell({
         : undefined;
   const search = () => {
     setDrawer(false);
+    setPaletteInitialQuery("");
     setPalette(true);
   };
   const accountMenu = {
@@ -428,9 +495,11 @@ export function AppShell({
       <div className="shell-page">
         <WorkBarSlots.Provider value={{ title: barTitle, actions: barActions }}>
           <WorkspaceProjection value={{ people, channels, interruptedAt }}>
-            <WorkNavigationGuard section={section} guard={guard}>
-              {children}
-            </WorkNavigationGuard>
+            <WorkHistory value={history}>
+              <WorkNavigationGuard section={section} guard={guard}>
+                {children}
+              </WorkNavigationGuard>
+            </WorkHistory>
           </WorkspaceProjection>
         </WorkBarSlots.Provider>
       </div>
@@ -514,6 +583,19 @@ export function AppShell({
         open={palette && !guard.locked && !guard.confirming}
         close={() => setPalette(false)}
         commands={commands}
+        initialQuery={paletteInitialQuery}
+        status={
+          quickCards.isError ? (
+            <ErrorState
+              error={quickCards.error}
+              again={() => void quickCards.refetch()}
+            />
+          ) : quickCards.isPending ? (
+            <p className="muted command-empty" role="status">
+              {t("common.loading")}
+            </p>
+          ) : undefined
+        }
       />
       {tenancy === "multi_organization" && (
         <CreateOrganization

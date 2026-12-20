@@ -2,6 +2,7 @@ import { ListPage } from "../../components/layout/PageLayout";
 import { WorkBar } from "../../shell/WorkBar";
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
 import { codeLabel } from "../../i18n/labels";
+import { translator } from "../../i18n/translate";
 import { useLocale } from "../../i18n/provider";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -29,6 +30,8 @@ import { CardNumber } from "./CardPresentation";
 import { SavedViewManager } from "./SavedViews";
 import { type ReturnContext } from "./cardNavigation";
 import { useCardView, CardViewToolbar } from "./BoardToolbar";
+
+const english = translator("en");
 
 export function WorkspaceCards({
   props,
@@ -121,8 +124,17 @@ export function WorkspaceCards({
           cardsQuery.error ??
           boardList.error ??
           model.views.effective.error ??
-          model.views.views.error
+          model.views.views.error ??
+          allCards.error
         }
+        again={() => {
+          if (cardsQuery.isError) void cardsQuery.refetch();
+          if (boardList.isError) void boardList.refetch();
+          if (model.views.effective.isError)
+            void model.views.effective.refetch();
+          if (model.views.views.isError) void model.views.views.refetch();
+          if (allCards.isError) void allCards.refetch();
+        }}
       />
       {((!cards &&
         !cardsQuery.error &&
@@ -132,7 +144,7 @@ export function WorkspaceCards({
         <Skeleton label={t("workspaceCardsList.loadingWorkspaceCards")} />
       )}
       {cards?.length === 0 &&
-        !allCards.isPending &&
+        allCards.isSuccess &&
         ((readable(allCards)?.length ?? 0) > 0 ||
         search.trim() ||
         local ||
@@ -199,15 +211,27 @@ export function WorkspaceCards({
                   !label.archived_at && entry.label_ids.includes(label.id),
               );
               const origin = [board?.name, column].filter(Boolean).join(" / ");
+              const category = codeLabel(t, entry.category);
+              const normalizedColumn = column?.trim().toLowerCase();
+              const repeatsCategory = [
+                category,
+                codeLabel(english, entry.category),
+              ].some((label) => label.toLowerCase() === normalizedColumn);
+              const mobileOrigin = [
+                board?.name,
+                repeatsCategory ? undefined : column,
+              ]
+                .filter(Boolean)
+                .join(" / ");
+              const assigneeNames = assignees
+                .map(({ display_name }) => display_name)
+                .join(", ");
               return (
                 <tr key={entry.id}>
-                  <td>
-                    <span
-                      className="workspace-card-status"
-                      title={codeLabel(t, entry.category)}
-                      aria-label={codeLabel(t, entry.category)}
-                    >
+                  <td className="workspace-card-status-cell">
+                    <span className="workspace-card-status" title={category}>
                       <StatusIcon kind={entry.category} />
+                      <span className="sr-only">{category}</span>
                     </span>
                   </td>
                   <td className="workspace-card-priority">
@@ -241,11 +265,16 @@ export function WorkspaceCards({
                       <CardNumber card={entry} />
                       <strong>{entry.title}</strong>
                     </Link>
-                    {origin && (
-                      <small className="workspace-card-origin-mobile">
-                        {origin}
-                      </small>
-                    )}
+                    <div className="workspace-card-meta-mobile">
+                      <span className="workspace-card-status">
+                        <StatusIcon kind={entry.category} />
+                        {category}
+                      </span>
+                      {entry.priority !== "none" && (
+                        <PriorityBadge priority={entry.priority} compact />
+                      )}
+                      {mobileOrigin && <bdi>{mobileOrigin}</bdi>}
+                    </div>
                   </td>
                   <td className="workspace-card-origin">
                     {origin && (
@@ -253,12 +282,19 @@ export function WorkspaceCards({
                     )}
                   </td>
                   <td className="workspace-card-owners">
-                    <div
-                      className="row"
-                      title={assignees
-                        .map(({ display_name }) => display_name)
-                        .join(", ")}
-                    >
+                    <div className="row" title={assigneeNames || undefined}>
+                      {!ids ? (
+                        <span
+                          className="muted"
+                          title={
+                            detail?.isPending ? t("common.loading") : undefined
+                          }
+                        >
+                          …
+                        </span>
+                      ) : !assignees.length ? (
+                        <span className="muted">—</span>
+                      ) : null}
                       {assignees
                         .slice(0, 2)
                         .map(({ principal_id, display_name }) => (

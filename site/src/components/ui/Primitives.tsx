@@ -83,6 +83,7 @@ export function AgentBadge({
 export function Card({
   identifier,
   title,
+  priority,
   context,
   metadata,
   children,
@@ -94,6 +95,7 @@ export function Card({
 }: {
   identifier: string;
   title: string;
+  priority: ReactNode;
   context?: ReactNode;
   metadata?: ReactNode;
   children: ReactNode;
@@ -108,13 +110,18 @@ export function Card({
   }`;
   const content = (
     <>
-      <bdi dir="ltr" className="ui-id">
-        {identifier}
-      </bdi>
+      <span className="ui-card-kicker">
+        <bdi dir="ltr" className="ui-id">
+          {identifier}
+        </bdi>
+        {priority}
+      </span>
       <span className="ui-card-title">{title}</span>
       {context && <span className="ui-card-context">{context}</span>}
-      {metadata && <span className="ui-card-meta">{metadata}</span>}
-      <span className="ui-card-owner">{children}</span>
+      <span className="ui-card-footer">
+        {metadata && <span className="ui-card-meta">{metadata}</span>}
+        <span className="ui-card-owner">{children}</span>
+      </span>
     </>
   );
   return onSelect ? (

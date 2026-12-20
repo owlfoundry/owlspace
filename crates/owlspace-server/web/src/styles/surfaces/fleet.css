@@ -155,6 +155,11 @@ label.scope-choice {
 .agent-management {
   padding-block-start: 12px;
 }
+.agent-access-actions {
+  border-block-start: 1px solid var(--owl-border);
+  margin-block-start: 8px;
+  padding-block-start: 16px;
+}
 .runtime-comparison,
 .runtime-fields {
   display: grid;

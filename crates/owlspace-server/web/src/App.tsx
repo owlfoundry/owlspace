@@ -171,6 +171,7 @@ function AvailableWorkspaces({
         capabilities={capabilities}
       >
         <div
+          id="workspace-scroll"
           key={`${scope.org.organization_id}:${scope.workspace.workspace_id}:${scope.section === "cards" ? "boards" : scope.section}`}
         >
           <Suspense

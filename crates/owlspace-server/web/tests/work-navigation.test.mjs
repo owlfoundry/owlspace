@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { act, createElement } from "react";
+import { act, createElement, useEffect, useState } from "react";
 import {
   createMemoryRouter,
   RouterProvider,
@@ -224,6 +224,164 @@ test("a verified Cloud binding draft guards same-machine switches and close, but
     await act(async () => guard.run(close));
     assert.equal(closed, true);
     assert.equal(guard.confirming, false);
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose();
+  }
+});
+
+async function withWorkHistory(t, initialEntries, run) {
+  const { vite, root } = await lifecycleHarness(t);
+  const { useWorkHistory } = await vite.ssrLoadModule(
+    "/src/shell/WorkHistory.tsx",
+  );
+  const scroller = { scrollTop: 0 };
+  globalThis.document.getElementById = (id) =>
+    id === "workspace-scroll" ? scroller : null;
+  let history;
+  let setScope;
+  function Work() {
+    const [scope, set] = useState(["owner", "org", "workspace"]);
+    setScope = set;
+    history = useWorkHistory(...scope);
+    return null;
+  }
+  const router = createMemoryRouter(
+    [{ path: "*", element: createElement(Work) }],
+    { initialEntries },
+  );
+  try {
+    await act(async () =>
+      root.render(createElement(RouterProvider, { router })),
+    );
+    await run({
+      router,
+      scroller,
+      history: () => history,
+      setScope: (scope) => act(async () => setScope(scope)),
+    });
+  } finally {
+    await act(async () => root.unmount());
+    router.dispose();
+  }
+}
+
+test("closing a card from a deep Inbox row and native Back restore the original entry, without a duplicate", async (t) => {
+  await withWorkHistory(
+    t,
+    ["/files", "/inbox?tab=mention&expanded=older-group"],
+    async ({ router, scroller, history }) => {
+      const source = router.state.location;
+      scroller.scrollTop = 617;
+      await act(async () =>
+        history().open("/cards/card#comment-older", {
+          kind: "inbox",
+          noticeId: "older-notice",
+          group: "older-group",
+          groupPage: 1,
+          noticePage: 2,
+        }),
+      );
+      assert.equal(router.state.location.hash, "#comment-older");
+      const card = router.state.location;
+      await act(async () => assert.equal(history().back(), true));
+      assert.equal(router.state.historyAction, "POP");
+      assert.deepEqual(router.state.location, source);
+      assert.deepEqual(history().restore, {
+        kind: "inbox",
+        noticeId: "older-notice",
+        group: "older-group",
+        groupPage: 1,
+        noticePage: 2,
+        scrollTop: 617,
+      });
+      await act(async () => router.navigate(-1));
+      assert.equal(router.state.location.pathname, "/files");
+      assert.equal(history().restore, undefined);
+      await act(async () => router.navigate(1));
+      assert.deepEqual(router.state.location, source);
+      await act(async () => router.navigate(1));
+      assert.deepEqual(router.state.location, card);
+      await act(async () => router.navigate(-1));
+      assert.deepEqual(router.state.location, source);
+      assert.equal(history().restore.noticeId, "older-notice");
+    },
+  );
+});
+
+test("quick switch keeps Board directory state and clears private return context when identity or workspace changes", async (t) => {
+  await withWorkHistory(
+    t,
+    [{ pathname: "/boards", state: { boardDirectory: true } }],
+    async ({ router, history, setScope }) => {
+      const directory = router.state.location;
+      const query = "owner's private search";
+      const open = () =>
+        act(async () =>
+          history().open("/cards/target", { kind: "search", query }),
+        );
+      assert.equal(history().back(), false);
+      await open();
+      assert.deepEqual(router.state.location.state, {
+        workSource: directory.key,
+      });
+      await act(async () => assert.equal(history().back(), true));
+      assert.deepEqual(router.state.location, directory);
+      assert.deepEqual(history().restore, {
+        kind: "search",
+        query,
+        scrollTop: 0,
+      });
+      await open();
+      await setScope(["other", "org", "workspace"]);
+      assert.equal(history().back(), false);
+      await act(async () => router.navigate(-1));
+      assert.deepEqual(router.state.location, directory);
+      assert.equal(history().restore, undefined);
+
+      await open();
+      await setScope(["other", "org", "another-workspace"]);
+      assert.equal(history().back(), false);
+      await act(async () => router.navigate(-1));
+      assert.equal(history().restore, undefined);
+    },
+  );
+});
+
+test("the shared Board stays mounted when opening a card and returning with Back", async (t) => {
+  const { vite, root } = await lifecycleHarness(t);
+  const { WorkNavigationGuard, useShellGuard } = await vite.ssrLoadModule(
+    "/src/shell/NavigationGuard.tsx",
+  );
+  let mounts = 0;
+  function Board() {
+    useEffect(() => {
+      mounts++;
+    }, []);
+    return null;
+  }
+  function Shell() {
+    const { pathname } = useLocation();
+    const section = pathname.startsWith("/cards/") ? "cards" : "boards";
+    const guard = useShellGuard(false);
+    return createElement(
+      WorkNavigationGuard,
+      { section, guard },
+      createElement(Board),
+    );
+  }
+  const router = createMemoryRouter(
+    [{ path: "*", element: createElement(Shell) }],
+    { initialEntries: ["/boards/board"] },
+  );
+  try {
+    await act(async () =>
+      root.render(createElement(RouterProvider, { router })),
+    );
+    await act(async () => router.navigate("/cards/card"));
+    await act(async () => router.navigate(-1));
+    assert.equal(router.state.location.pathname, "/boards/board");
+    assert.equal(mounts, 1);
   } finally {
     await act(async () => root.unmount());
     router.dispose();

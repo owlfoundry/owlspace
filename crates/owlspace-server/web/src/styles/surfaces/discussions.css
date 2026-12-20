@@ -308,11 +308,6 @@
 .discussion-message .safe-markdown :is(p, li) {
   white-space: pre-line;
 }
-.discussion-message .safe-markdown pre {
-  direction: ltr;
-  text-align: start;
-  white-space: pre;
-}
 .discussion-message .safe-markdown blockquote {
   border-inline-start: 2px solid var(--owl-control-border);
   padding-block: 3px;
@@ -322,17 +317,8 @@
 .discussion-message .safe-markdown blockquote > p {
   margin-block: 0;
 }
-.discussion-message .safe-markdown :is(blockquote > p + p, li + li) {
+.discussion-message .safe-markdown blockquote > p + p {
   margin-block-start: 3px;
-}
-.discussion-message .safe-markdown :is(ul, ol) {
-  padding-inline-start: 22px;
-}
-.discussion-message .safe-markdown ul {
-  list-style-type: disc;
-}
-.discussion-message .safe-markdown ol {
-  list-style-type: decimal;
 }
 .discussion-message .safe-markdown :not(pre) > code {
   padding: 1px 4px;

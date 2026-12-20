@@ -33,6 +33,7 @@ import {
   type PromoteOrg,
 } from "../../api/space-files-model";
 import { type Attachment, refreshFiles } from "./model";
+import { FileMark } from "./FileMark";
 import { Promotion } from "./PromoteDialog";
 
 export function ChatFilesTab({
@@ -221,9 +222,7 @@ export function AttachmentRow({
   const content = visible ? (
     <>
       <div className="attachment-row">
-        <span className="file-mark">
-          <Icon name="file" />
-        </span>
+        <FileMark name={file.filename} contentType={file.content_type} />
         <div className="collab-name">
           <strong>{file.filename}</strong>
           <span className="meta">

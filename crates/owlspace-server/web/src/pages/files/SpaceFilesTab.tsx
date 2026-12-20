@@ -28,6 +28,7 @@ import { RevisionDelete } from "../../components/ui/RevisionDialogs";
 import { useLocale } from "../../i18n/provider";
 import type { Org, Workspace } from "../../routes";
 import { refreshSpaceDrive } from "./model";
+import { FileMark } from "./FileMark";
 import { Promotion, type PromoteSource } from "./PromoteDialog";
 import { Upload } from "./UploadDialog";
 
@@ -249,9 +250,7 @@ function SpaceItem({
         aria-haspopup="dialog"
         onClick={() => setExpanded(true)}
       >
-        <span className="file-mark">
-          <Icon name="file" />
-        </span>
+        <FileMark name={name} />
         <span className="file-name">
           <strong>
             <bdi dir="ltr">{name}</bdi>

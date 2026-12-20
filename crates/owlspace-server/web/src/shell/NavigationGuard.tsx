@@ -106,7 +106,10 @@ export function WorkNavigationGuard({
   guard: Guard;
   children: ReactNode;
 }) {
-  return section === "agents" || section === "for-agents" ? (
+  return section === "agents" ||
+    section === "for-agents" ||
+    section === "boards" ||
+    section === "cards" ? (
     <NavigationGuard guard={guard}>{children}</NavigationGuard>
   ) : (
     children
