@@ -586,9 +586,10 @@ fn codex(mode: &str) {
         return;
     }
     let mut default_auth = false;
-    let home = std::path::PathBuf::from(env::var_os("HOME").unwrap());
+    let home = env::var_os("HOME").map(std::path::PathBuf::from);
+    let native_marker = |name: &str| home.as_ref().is_some_and(|dir| dir.join(name).is_file());
     if establish.contains("config/read") {
-        if home.join("fixture-codex-custom-route").is_file() {
+        if native_marker("fixture-codex-custom-route") {
             reply(&establish, r#"{"config":{"model_provider":"fixture-custom"}}"#);
             assert!(read().is_empty());
             return;
@@ -602,7 +603,7 @@ fn codex(mode: &str) {
         let alternate = fs::read_to_string("fixture-auth").is_ok_and(|value| value == "alternate");
         if establish.contains("account/read") {
             expect(&establish, &[r#""refreshToken":false"#]);
-            if default_auth && home.join("fixture-codex-signed-out").is_file() {
+            if default_auth && native_marker("fixture-codex-signed-out") {
                 reply(&establish, r#"{"account":null,"requiresOpenaiAuth":true}"#);
                 assert!(read().is_empty());
                 return;
@@ -610,7 +611,7 @@ fn codex(mode: &str) {
             let email = if default_auth { "fixture-default@example.test" } else if alternate { "fixture-alternate@example.test" } else { "fixture-account@example.test" };
             reply(&establish, &format!(r#"{{"account":{{"type":"chatgpt","email":"{email}"}}}}"#));
         } else if default_auth {
-            if home.join("fixture-codex-no-quota").is_file() {
+            if native_marker("fixture-codex-no-quota") {
                 send(format!(r#"{{"id":{},"error":{{"code":-32000,"message":"fixture quota unavailable"}}}}"#, field(&establish, "id")));
             } else {
                 reply(&establish, r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":61,"windowDurationMins":300}}}"#);
