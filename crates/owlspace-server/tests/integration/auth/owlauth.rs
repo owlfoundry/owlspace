@@ -53,6 +53,7 @@ struct Provider {
     app_id: Uuid,
     subject: Uuid,
     sid: Uuid,
+    session_lifetime: Duration,
     key: Ed25519KeyPair,
     pending: Mutex<Option<(String, String)>>,
     active: AtomicBool,
@@ -90,7 +91,7 @@ impl Provider {
         );
         let signed = format!("{jwt_header}.{claims}");
         json!({"access_token":format!("{signed}.{}", B64.encode(self.key.sign(signed.as_bytes()))),
-            "refresh_token":refresh, "token_type":"Bearer", "expires_in":60, "session_expires_at":(now+Duration::DAY).format(&Rfc3339).unwrap()})
+            "refresh_token":refresh, "token_type":"Bearer", "expires_in":60, "session_expires_at":(now+self.session_lifetime).format(&Rfc3339).unwrap()})
     }
 
     fn server_key(headers: &HeaderMap) {
@@ -179,6 +180,12 @@ async fn runtime_logout(State(provider): State<Arc<Provider>>, headers: HeaderMa
 }
 
 async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
+    mock_with_session_lifetime(Duration::DAY).await
+}
+
+async fn mock_with_session_lifetime(
+    session_lifetime: Duration,
+) -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let state = Arc::new(Provider {
         origin: format!("http://{}", listener.local_addr().unwrap()),
@@ -186,6 +193,7 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
         app_id: Uuid::new_v4(),
         subject: Uuid::new_v4(),
         sid: Uuid::new_v4(),
+        session_lifetime,
         key: Ed25519KeyPair::from_seed_unchecked(&[8; 32]).unwrap(),
         pending: Mutex::new(None),
         active: AtomicBool::new(true),
@@ -241,7 +249,7 @@ async fn mock() -> (Arc<Provider>, tokio::task::JoinHandle<()>) {
             assert!(headers[header::AUTHORIZATION].to_str().unwrap().starts_with("Bearer ey"));
             Json(json!({"project_id":PROJECT,"application_id":APP,"user_id":p.subject,
                 "authenticated_at":OffsetDateTime::now_utc().format(&Rfc3339).unwrap(),
-                "session_expires_at":(OffsetDateTime::now_utc() + Duration::DAY).format(&Rfc3339).unwrap(),
+                "session_expires_at":(OffsetDateTime::now_utc() + p.session_lifetime).format(&Rfc3339).unwrap(),
                 "projection":{"user_id":p.subject,"revision":p.revision.load(SeqCst),"display_name":"Initial","picture_url":null,"locale":null,"verified_email":"login@example.test"}}))
         }))
         .route(&format!("/projects/{PROJECT}/.well-known/jwks.json"),get(|State(p):State<Arc<Provider>>| async move {
@@ -659,6 +667,48 @@ async fn pinned_login_uses_the_hosted_locale_and_logout_revokes_the_application_
     )
     .await;
     server.abort();
+}
+
+#[tokio::test]
+async fn owlauth_cookie_age_follows_persisted_expiry_and_seven_day_cap() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    for upstream in [Duration::DAY, Duration::days(10)] {
+        let (provider, server) = mock_with_session_lifetime(upstream).await;
+        let (app, _) = build(config(&provider, secret(&url))).await;
+        let before_callback = OffsetDateTime::now_utc();
+        let callback = hosted(&app, &provider, false).await;
+        let after_callback = OffsetDateTime::now_utc();
+        let age: i64 = callback
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|header| header.to_str().ok())
+            .find(|header| header.starts_with("__Host-owlspace-session="))
+            .and_then(|header| {
+                header
+                    .split("; ")
+                    .find_map(|part| part.strip_prefix("Max-Age="))
+            })
+            .expect("session Max-Age")
+            .parse()
+            .unwrap();
+        expect(callback, S::SEE_OTHER).await;
+        let (session_expiry, access_expiry): (OffsetDateTime, OffsetDateTime) = sqlx::query_as(
+            "SELECT expires_at, provider_access_expires_at FROM bff_sessions WHERE provider_session_id=$1",
+        ).bind(provider.sid).fetch_one(&pool).await.unwrap();
+        let cap = upstream.min(Duration::days(7));
+        assert!((before_callback + cap..=after_callback + cap).contains(&session_expiry));
+        assert!(
+            ((session_expiry - after_callback).whole_seconds()
+                ..=(session_expiry - before_callback).whole_seconds())
+                .contains(&age)
+        );
+        assert!(age <= cap.whole_seconds());
+        assert!(age > (access_expiry - before_callback).whole_seconds());
+        server.abort();
+    }
 }
 
 #[tokio::test]

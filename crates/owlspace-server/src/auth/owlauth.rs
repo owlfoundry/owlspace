@@ -27,7 +27,7 @@ use super::{
     local::normalize_email,
     parse_origin, random,
     session::{
-        DisableSource, NewSession, PriorSession, SessionLive, VerifiedSession, clear_replaced_push,
+        DisableSource, PriorSession, SessionLive, VerifiedSession, clear_replaced_push,
         disable_account, revoke_sessions,
     },
 };
@@ -634,7 +634,7 @@ impl AuthService {
         pending: &str,
         query: &str,
         prior: Option<PriorSession>,
-    ) -> Result<(NewSession, String)> {
+    ) -> Result<(Secret, OffsetDateTime, String)> {
         let provider = self.provider()?;
         let (checked, profile, return_to) = provider
             .finish(&format!("{}{CALLBACK}", self.origin), pending, query)
@@ -704,22 +704,20 @@ impl AuthService {
         record_projection(&mut tx, provider, subject, profile.revision, false).await?;
         let secret = Secret::mint()?;
         let envelope = provider.seal(secret.id.as_bytes(), &checked.tokens)?;
-        sqlx::query("INSERT INTO bff_sessions (id, account_id, verifier, owlauth_project_id, owlauth_subject, owlauth_app_id, provider_session_id,
-            provider_tokens, provider_access_expires_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, LEAST($10, clock_timestamp() + interval '7 days'))")
+        let expires_at = sqlx::query_scalar("INSERT INTO bff_sessions (id, account_id, verifier, owlauth_project_id, owlauth_subject, owlauth_app_id, provider_session_id,
+            provider_tokens, provider_access_expires_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, LEAST($10, clock_timestamp() + interval '7 days'))
+            RETURNING expires_at")
             .bind(secret.id).bind(account).bind(secret.verifier().as_slice()).bind(&provider.project_public_id).bind(subject)
             .bind(&provider.app_id).bind(checked.claims.sid).bind(envelope).bind(checked.access_expires).bind(checked.session_expires)
-            .execute(&mut *tx).await?;
+            .fetch_one(&mut *tx).await?;
         clear_replaced_push(&mut tx, prior).await?;
         tx.commit().await?;
         if let Some(org) = created_org {
             self.publish_organization_created(org).await;
         }
         Ok((
-            NewSession {
-                secret,
-                account_id: account,
-                must_change_password: false,
-            },
+            secret,
+            expires_at,
             return_to
                 .and_then(|path| self.owlauth_return_to(&path))
                 .unwrap_or_else(|| self.base_path.to_string()),

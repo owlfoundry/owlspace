@@ -23,6 +23,7 @@ use super::{
 };
 
 const OWLAUTH_PENDING: &str = "__Host-owlspace-owlauth-pending";
+const SESSION_COOKIE_MAX_AGE: u32 = 7 * 24 * 60 * 60;
 
 /// Exact configured public Origin proof for a Browser request or upgrade.
 /// This is independent of the HTTP Host and forwarded headers.
@@ -258,7 +259,12 @@ async fn setup(
 fn establish(session: NewSession) -> Result<impl IntoResponse> {
     let (secret, body) = session.into_session();
     let mut headers = HeaderMap::new();
-    set_cookie(&mut headers, COOKIE, &secret.encode(""), 7 * 24 * 60 * 60)?;
+    set_cookie(
+        &mut headers,
+        COOKIE,
+        &secret.encode(""),
+        SESSION_COOKIE_MAX_AGE,
+    )?;
     Ok((headers, Json(body)))
 }
 
@@ -478,20 +484,18 @@ async fn owlauth_callback(
         service.limiter.check("owlauth-callback", source.0, 60)?;
         let pending = cookie(&headers, OWLAUTH_PENDING).ok_or(AuthError::Unauthorized)?;
         let prior = service.replaced_session(&headers).await?;
-        let (new, return_to) = service
+        let (secret, expires_at, return_to) = service
             .finish_owlauth(
                 pending,
                 query.as_deref().ok_or(AuthError::Unauthorized)?,
                 prior,
             )
             .await?;
+        let remaining = (expires_at - time::OffsetDateTime::now_utc()).whole_seconds();
+        let max_age = u32::try_from(remaining.clamp(0, i64::from(SESSION_COOKIE_MAX_AGE)))
+            .expect("cookie age is bounded by SESSION_COOKIE_MAX_AGE");
         let mut headers = HeaderMap::new();
-        set_cookie(
-            &mut headers,
-            COOKIE,
-            &new.secret.encode(""),
-            7 * 24 * 60 * 60,
-        )?;
+        set_cookie(&mut headers, COOKIE, &secret.encode(""), max_age)?;
         Ok::<_, AuthError>((headers, Redirect::to(&return_to)).into_response())
     }
     .await;
