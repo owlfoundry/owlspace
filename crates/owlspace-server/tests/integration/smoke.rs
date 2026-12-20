@@ -33,6 +33,8 @@ use uuid::Uuid;
 
 use common::postgres_empty;
 
+const RUNTIME_ACCOUNTS_VERSION: i64 = 20_261_219_000_001;
+const RUNTIME_ACCOUNT_POLICY_VERSION: i64 = 20_261_220_000_001;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
@@ -478,6 +480,8 @@ async fn assert_full_history(pool: &PgPool) {
             CONNECTORS_VERSION,
             VIEWER_POSTING_VERSION,
             SCOPED_FILES_VERSION,
+            RUNTIME_ACCOUNTS_VERSION,
+            RUNTIME_ACCOUNT_POLICY_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -512,6 +516,10 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "agents",
         "agent_connect_codes",
         "machine_project_directories",
+        "machine_runtime_observations",
+        "machine_runtime_slots",
+        "machine_runtime_accounts",
+        "runtime_device_logins",
         "ws_connections",
         "boards",
         "columns",

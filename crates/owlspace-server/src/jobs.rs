@@ -1,6 +1,7 @@
 //! Shared Core job execution for in-process and externally triggered sweeps.
 
 mod carriers;
+mod device_logins;
 mod maintenance;
 mod pass;
 mod routes;
@@ -343,7 +344,7 @@ impl JobRunner {
             .await
             .ok();
         let core_deferred = core_result.is_none();
-        let (carriers, core, notifications, hooks, files) = tokio::join!(
+        let (carriers, core, notifications, hooks, files, device_logins) = tokio::join!(
             async {
                 match carrier_result {
                     Some(result) => result,
@@ -359,12 +360,14 @@ impl JobRunner {
             self.drain_notifications(batch, deadline - TICK_CLAIM_BUDGET),
             self.run_due_hooks(batch),
             self.run_file_jobs(batch),
+            device_logins::expire(&self.pool, batch),
         );
         let mut outcome = carriers?;
         outcome.merge(core?);
         outcome.merge(notifications?);
         outcome.merge(hooks);
         outcome.merge(files);
+        outcome.merge(device_logins?);
         // A late producer may have committed after a downstream consumer read
         // its deadline. Revisit those queues instead of returning a stale idle wake.
         if core_deferred {

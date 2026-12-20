@@ -1,5 +1,6 @@
 mod connect_codes;
 pub(super) mod gateway;
+mod runtime_accounts;
 
 use crate::common::{self, auth as browser};
 use axum::{
@@ -43,7 +44,15 @@ async fn fixture(url: String, pool: &PgPool) -> Fixture {
 }
 
 async fn fleet_fixture(url: String, pool: &PgPool, gateway_url: String) -> Fixture {
-    fixture_from_builder(
+    fleet_fixture_with_jobs(url, pool, gateway_url).await.0
+}
+
+async fn fleet_fixture_with_jobs(
+    url: String,
+    pool: &PgPool,
+    gateway_url: String,
+) -> (Fixture, owlspace_server::jobs::JobRunner) {
+    fixture_with_jobs(
         owlspace_server::ServerBuilder::single_organization(ServerConfig {
             mode: ServerMode::Core,
             gateway_url: Some(gateway_url),
@@ -2030,6 +2039,47 @@ async fn org_admin_can_use_agent_authority_in_a_private_workspace_without_local_
     .await;
     assert_eq!(fleet["agents"][0]["agent_id"], json!(agent));
     assert_eq!(fleet["agents"][0]["presence"], "offline");
+
+    // Fleet settings allow administrators to act on a Machine owned by another member.
+    // Runtime account management stays with the Machine owner.
+    let (owner_machine, _) = self::machine(&f, "local_daemon", &[scope.workspace_id]).await;
+    let (owner_agent, _) = register_agent(&f, scope, owner_machine).await;
+    let owner_path = binding(scope, owner_machine);
+    for (suffix, body, status) in [
+        (
+            "instructions".to_owned(),
+            json!({"instructions":"Machine guidance"}),
+            S::NO_CONTENT,
+        ),
+        (
+            format!("agents/{owner_agent}/instructions"),
+            json!({"instructions":"Agent guidance"}),
+            S::NO_CONTENT,
+        ),
+        (
+            format!("agents/{owner_agent}/runtime-config"),
+            json!({"model":"opencode-go/fixture"}),
+            S::NO_CONTENT,
+        ),
+        (
+            format!("agents/{owner_agent}/runtime-account"),
+            json!({"expected_revision":0,"choice":{"mode":"native_default"}}),
+            S::FORBIDDEN,
+        ),
+    ] {
+        expect(
+            call(
+                &f.app,
+                Method::PUT,
+                &format!("{owner_path}/{suffix}"),
+                body,
+                Some(&admin.owner),
+            )
+            .await,
+            status,
+        )
+        .await;
+    }
     expect(
         transport(
             &f.app,
@@ -3127,7 +3177,7 @@ async fn browser_agent_runtime_config_validates_and_clears_fresh_session_up() {
     let path = format!("{}/agents/{agent}", binding(f.scope, machine));
     let config_path = format!("{path}/runtime-config");
     let (ordinary_session, _) = login(&f.app, "owner@example.test", PASSWORD).await;
-    let input = json!({"harness":" codex ","channel":"app_server","model":"gpt-6.2","max_concurrent_turns":256});
+    let input = json!({"harness":" opencode ","channel":"acp","model":" opencode-go/fixture ","max_concurrent_turns":256});
     let baseline = snapshot(&f, &token).await["binding_version"]
         .as_i64()
         .unwrap();
@@ -3156,6 +3206,9 @@ async fn browser_agent_runtime_config_validates_and_clears_fresh_session_up() {
         json!({"harness":"x".repeat(65)}),
         json!({"channel":"/bin/sh"}),
         json!({"model":"C:\\local"}),
+        json!({"model":"opencode-go/../fixture"}),
+        json!({"model":"/opencode-go"}),
+        json!({"harness":"opencode/acp"}),
         json!({"reasoning_effort":"high\n"}),
         json!({"max_concurrent_turns":0}),
         json!({"max_concurrent_turns":257}),
@@ -3196,8 +3249,8 @@ async fn browser_agent_runtime_config_validates_and_clears_fresh_session_up() {
         );
         let desired = &view["bindings"][0]["agents"][0]["desired_runtime_config"];
         assert_eq!(view["bindings"][0]["agents"][0]["agent_id"], json!(agent));
-        assert_eq!(desired["harness"], "codex");
-        assert_eq!(desired["model"], "gpt-6.2");
+        assert_eq!(desired["harness"], "opencode");
+        assert_eq!(desired["model"], "opencode-go/fixture");
         assert_eq!(desired["max_concurrent_turns"], 256);
         let detail = expect(
             call(
@@ -3319,11 +3372,11 @@ async fn machine_runtime_state_reports_atomically_under_existing_fleet_authority
     let report_path = format!("{M}/runtime-state");
     let entry = |workspace_id: Uuid, agent_id: Uuid| {
         json!({
-            "workspace_id":workspace_id,"agent_id":agent_id,"effective":{"harness":"codex","channel":"app_server"},
+            "workspace_id":workspace_id,"agent_id":agent_id,"effective":{"harness":"kimi-code","channel":"acp","model":" kimi-code/fixture ","max_concurrent_turns":8},
             "config_source":"local_override"
         })
     };
-    let observed = json!({"harnesses":[{"harness":"codex","available_channels":["app_server"],"version":"1.2.3+local"}],
+    let observed = json!({"harnesses":[{"harness":"kimi-code","available_channels":["acp"],"version":"1.2.3+local"}],
         "agents":[entry(scope.workspace_id, agent)]});
     let report = |data, credential| transport(&f.app, Method::PUT, &report_path, data, credential);
     expect(
@@ -3388,7 +3441,12 @@ async fn machine_runtime_state_reports_atomically_under_existing_fleet_authority
     .await;
     let state = &view["observed_runtime_state"];
     assert_eq!(state["config_source"], "local_override");
-    assert_eq!(state["effective"]["channel"], "app_server");
+    assert_eq!(state["effective"]["channel"], "acp");
+    assert_eq!(state["effective"]["model"], "kimi-code/fixture");
+    assert_eq!(state["effective"]["max_concurrent_turns"], 8);
+    let mut invalid = observed.clone();
+    invalid["agents"][0]["effective"]["model"] = json!("kimi-code/fixture/extra");
+    expect(report(invalid, Some(&token)).await, S::BAD_REQUEST).await;
     assert_eq!(state["reported_at"], capabilities["reported_at"]);
     assert_eq!(view["desired_runtime_config"], Value::Null);
     for (workspace, agent_id) in [

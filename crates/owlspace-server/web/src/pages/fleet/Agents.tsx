@@ -134,25 +134,21 @@ function InstructionsEditor({
   useNavigationDraft(dirty, "machine");
   useNavigationLock(save.pending);
   return (
-    <section className="stack">
-      <div>
-        <h3 id={heading}>
-          {t(
-            "agent" in path
-              ? "settings.agentInstructions"
-              : "fleet.machineInstructions",
-          )}
-        </h3>
-        <p className="muted">
-          {t("fleet.instructionsFor", {
-            target: t(
-              "agent" in path
-                ? "discussions.agent"
-                : "agents.machineInThisWorkspace",
-            ),
-          })}
-        </p>
-      </div>
+    <section className="scheduling-instructions">
+      <h2 id={heading}>
+        {t(
+          "agent" in path
+            ? "settings.agentInstructions"
+            : "fleet.machineInstructions",
+        )}
+      </h2>
+      <p id={`${heading}-hint`} className="muted">
+        {t(
+          "agent" in path
+            ? "fleet.agentInstructionScope"
+            : "fleet.machineInstructionScope",
+        )}
+      </p>
       {instruction.isPending && (
         <Skeleton label={t("agents.loadingInstructions")} />
       )}
@@ -180,8 +176,12 @@ function InstructionsEditor({
           >
             <Textarea
               aria-labelledby={heading}
+              aria-describedby={`${heading}-hint`}
               name="instructions"
-              rows={4}
+              rows={3}
+              placeholder={t(
+                "agent" in path ? "fleet.agentExample" : "fleet.machineExample",
+              )}
               maxLength={16000}
               disabled={save.pending}
               value={draft ?? data.instructions}
@@ -226,7 +226,7 @@ function HarnessField({
   const { t } = useLocale();
   const [selection, setSelection] = useState("");
   return (
-    <Field label={t("runtime.harnessForCommand")}>
+    <Field label={t("runtime.fieldHarness")}>
       <Select
         name="harness"
         controlSize="full"
@@ -741,6 +741,7 @@ export function LocalAgentDetails({
             {t("runtime.connectAgent")}
           </Button>
         )}
+        <SchedulingInstructions path={path} edit={edit} />
         <AgentRuntime
           key={JSON.stringify(agent.desired_runtime_config ?? null)}
           path={path}
@@ -749,9 +750,8 @@ export function LocalAgentDetails({
           edit={edit}
           refresh={refresh}
         />
-        <SchedulingInstructions path={path} edit={edit} />
         <section className="stack agent-access-actions">
-          <h3>{t("agents.agentAccess")}</h3>
+          <h2>{t("agents.agentAccess")}</h2>
           <p className="muted">
             {t("agents.agentId")} <code dir="ltr">{agent.agent_id}</code>
           </p>

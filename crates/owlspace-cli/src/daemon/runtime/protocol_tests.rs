@@ -84,6 +84,8 @@ pub(super) fn turn(
         carrier_epoch: 2,
     };
     PinnedTurn {
+        account: None,
+        observed_usage: None,
         cwd: cwd.canonicalize().unwrap(),
         state_root: None,
         invocation: InvocationRef { id: Uuid::new_v4() },
@@ -134,6 +136,227 @@ async fn settled(active: &mut ActiveInvocation, expected: DeliveryOutcome) {
         matches!(end, Event::Finished { outcome: TurnOutcome::ExplicitResult { outcome, .. }, stop: StopEvidence::Quiescent } if outcome == expected),
         "unexpected terminal event: {end:?}"
     );
+}
+
+#[tokio::test]
+async fn claude_reads_usage_from_the_actual_turn_without_relaying_identity() {
+    use super::accounts::{AccountTarget, observed::Observed};
+    use owlspace_types::runtime_accounts::{ReportRuntimeAccounts, RuntimeAccountProvider};
+
+    let root = tempfile::tempdir().unwrap();
+    let adapter = Claude(launch("claude-account", "headless-stream"));
+    let mut pinned = turn(&adapter, root.path(), None);
+    let target = AccountTarget {
+        workspace_id: pinned.fetched.workspace_id,
+        agent_id: pinned.fetched.agent_id,
+        model: None,
+        slot_id: None,
+        program: fixture_bin().to_path_buf(),
+        runtime_identity: pinned.runtime_identity.clone(),
+    };
+    let observation = Observed::default();
+    pinned.observed_usage = Some(observation.sink(
+        RuntimeAccountProvider::Claude,
+        crate::state::AgentKey {
+            workspace_id: target.workspace_id,
+            agent_id: target.agent_id,
+        },
+        2,
+        pinned.runtime_identity.clone(),
+    ));
+    let mut active = adapter.start(pinned).unwrap();
+    adopted(&mut active, false).await;
+    settled(&mut active, DeliveryOutcome::Succeeded).await;
+    let mut report = ReportRuntimeAccounts {
+        local_registrations: Vec::new(),
+        unregistered_slots: Vec::new(),
+        binding_version: 3,
+        sequence: 1,
+        device_login_providers: Vec::new(),
+        enabled: true,
+        accounts: Vec::new(),
+        links: Vec::new(),
+        unconfirmed_slots: Vec::new(),
+    };
+    let targets = [target];
+    observation.report(RuntimeAccountProvider::Claude, &targets, &mut report);
+    assert_eq!(report.accounts.len(), 0);
+    report.binding_version = 2;
+    observation.report(RuntimeAccountProvider::Claude, &targets, &mut report);
+    assert_eq!(report.accounts[0].usage.windows[0].used_percent, Some(56.0));
+    assert_eq!(report.links[0].agent_id, targets[0].agent_id);
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("fixture-account")
+    );
+    let [mut target] = targets;
+    target.runtime_identity.push_str("-changed-model");
+    report.accounts.clear();
+    report.links.clear();
+    observation.report(RuntimeAccountProvider::Claude, &[target], &mut report);
+    assert!(report.accounts.is_empty() && report.links.is_empty());
+}
+
+#[tokio::test]
+async fn opencode_reads_console_limits_in_the_effective_acp_directory() {
+    use super::accounts::{AccountTarget, observed::Observed};
+    use owlspace_types::runtime_accounts::{
+        ReportRuntimeAccounts, RuntimeAccountProvider, RuntimeQuotaBucket,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let project = root.path().join("Project with spaces");
+    fs::create_dir(&project).unwrap();
+    let project = project.canonicalize().unwrap();
+    let mut adapter = acp("opencode", "acp-opencode-account");
+    adapter.0.harness = "opencode";
+    let mut pinned = turn(&adapter, &project, None);
+    let target = AccountTarget {
+        workspace_id: pinned.fetched.workspace_id,
+        agent_id: pinned.fetched.agent_id,
+        model: None,
+        slot_id: None,
+        program: fixture_bin().to_path_buf(),
+        runtime_identity: pinned.runtime_identity.clone(),
+    };
+    let observation = Observed::default();
+    pinned.observed_usage = Some(observation.sink(
+        RuntimeAccountProvider::OpenCode,
+        crate::state::AgentKey {
+            workspace_id: target.workspace_id,
+            agent_id: target.agent_id,
+        },
+        5,
+        pinned.runtime_identity.clone(),
+    ));
+    let mut active = adapter.start(pinned).unwrap();
+    adopted(&mut active, false).await;
+    settled(&mut active, DeliveryOutcome::Succeeded).await;
+    let mut report = ReportRuntimeAccounts {
+        local_registrations: Vec::new(),
+        unregistered_slots: Vec::new(),
+        binding_version: 5,
+        sequence: 1,
+        device_login_providers: Vec::new(),
+        enabled: true,
+        accounts: Vec::new(),
+        links: Vec::new(),
+        unconfirmed_slots: Vec::new(),
+    };
+    let targets = [target];
+    time::timeout(Duration::from_secs(5), async {
+        loop {
+            observation.report(RuntimeAccountProvider::OpenCode, &targets, &mut report);
+            if !report.accounts.is_empty() {
+                break;
+            }
+            time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    let window = &report.accounts[0].usage.windows[0];
+    assert_eq!(window.used_percent, Some(61.0));
+    assert_eq!(window.bucket, Some(RuntimeQuotaBucket::OpenCodeWeekly));
+    assert_eq!(report.links[0].agent_id, targets[0].agent_id);
+    assert!(
+        !serde_json::to_string(&report)
+            .unwrap()
+            .contains("fake-opencode-workspace")
+    );
+}
+
+#[tokio::test]
+async fn qwen_reports_only_the_bound_subscription_prompt_error() {
+    use super::accounts::{AccountTarget, observed::Observed};
+    use owlspace_types::runtime_accounts::{
+        ReportRuntimeAccounts, RuntimeAccountProvider, RuntimeQuotaBucket,
+    };
+
+    let root = tempfile::tempdir().unwrap();
+    let observed = Observed::default();
+    for (mode, expected) in [
+        ("acp-qwen-exhausted", true),
+        ("acp-qwen-byok", false),
+        ("acp-qwen-stale", false),
+    ] {
+        let mut adapter = acp("qwen-code", mode);
+        adapter.0.harness = "qwen-code";
+        let mut pinned = turn(&adapter, root.path(), None);
+        let target = AccountTarget {
+            workspace_id: pinned.fetched.workspace_id,
+            agent_id: pinned.fetched.agent_id,
+            model: None,
+            slot_id: None,
+            program: fixture_bin().to_path_buf(),
+            runtime_identity: pinned.runtime_identity.clone(),
+        };
+        let provider = RuntimeAccountProvider::QwenCode;
+        pinned.observed_usage = Some(observed.sink(
+            provider,
+            crate::state::AgentKey {
+                workspace_id: target.workspace_id,
+                agent_id: target.agent_id,
+            },
+            5,
+            pinned.runtime_identity.clone(),
+        ));
+        let mut active = adapter.start(pinned).unwrap();
+        assert!(matches!(event(&mut active).await, Event::Finished { .. }));
+        let mut report = ReportRuntimeAccounts {
+            local_registrations: Vec::new(),
+            unregistered_slots: Vec::new(),
+            binding_version: 5,
+            sequence: 1,
+            device_login_providers: Vec::new(),
+            enabled: true,
+            accounts: Vec::new(),
+            links: Vec::new(),
+            unconfirmed_slots: Vec::new(),
+        };
+        let targets = [target];
+        observed.report(provider, &targets, &mut report);
+        if expected {
+            assert_eq!(report.accounts.len(), 1);
+            let account = &report.accounts[0];
+            assert!(!account.selectable);
+            let window = &account.usage.windows[0];
+            assert_eq!(window.bucket, Some(RuntimeQuotaBucket::QwenPlan));
+            assert_eq!(window.used_percent, None);
+            assert_eq!(report.links[0].agent_id, targets[0].agent_id);
+            assert!(
+                !serde_json::to_string(&report)
+                    .unwrap()
+                    .contains("private-qwen-request")
+            );
+        } else {
+            assert!(report.accounts.is_empty() && report.links.is_empty());
+        }
+    }
+}
+
+#[tokio::test]
+async fn codex_rejects_changed_slot_identity_before_resuming_a_thread() {
+    let root = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let adapter = Codex(launch("codex", "app-server"));
+    let mut pinned = turn(&adapter, root.path(), Some("previous-slot-thread".into()));
+    pinned.account = Some(crate::state::NativeAccount {
+        provider: owlspace_types::runtime_accounts::RuntimeAccountProvider::Codex,
+        home: home.path().to_path_buf(),
+        alias: None,
+        fingerprint: "other-account".into(),
+    });
+    let mut active = adapter.start(pinned).unwrap();
+    assert!(matches!(
+        event(&mut active).await,
+        Event::Finished {
+            outcome: TurnOutcome::Intervention { .. },
+            ..
+        }
+    ));
+    assert!(!home.path().join("account-thread-request").exists());
 }
 
 #[tokio::test]

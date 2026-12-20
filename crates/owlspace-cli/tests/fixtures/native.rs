@@ -84,6 +84,135 @@ fn reply(request: &str, result: &str) {
     ));
 }
 
+fn trae_account(args: &[String]) {
+    assert_eq!(&args[1..], &["app-server", "--listen", "stdio://", "--session-source", "acp"]);
+    let init = read();
+    expect(&init, &[r#""method":"initialize""#]);
+    reply(&init, r#"{"userAgent":"traecli-fixture"}"#);
+    expect(&read(), &[r#""method":"initialized""#]);
+    let config = read();
+    expect(&config, &[r#""method":"config/read""#, &format!(r#""cwd":{}"#, cwd())]);
+    reply(&config, r#"{"config":{"model_provider":null}}"#);
+    let account = r#"{"requiresAuth":true,"account":{"type":"trae","accountKind":"personal","userId":"private-trae","displayName":"private-trae"}}"#;
+    let who = read();
+    expect(&who, &[r#""method":"account/read""#, r#""refreshToken":false"#]);
+    reply(&who, account);
+    let limits = read();
+    expect(&limits, &[r#""method":"account/rateLimits/read""#]);
+    reply(&limits, r#"{"personalPlan":{"type":"active","remainingPercent":82,"endsAt":1900000000},"rateLimits":{"credits":{"hasCredits":true,"unlimited":false,"balance":"100"}}}"#);
+    let who = read();
+    expect(&who, &[r#""method":"account/read""#, r#""refreshToken":false"#]);
+    reply(&who, account);
+}
+
+fn grok_account(args: &[String]) {
+    assert_eq!(&args[1..3], &["agent", "stdio"]);
+    let socket = argument(args, "--leader-socket").unwrap();
+    assert_eq!(Path::new(socket).parent().unwrap().canonicalize().unwrap(), env::current_dir().unwrap().canonicalize().unwrap());
+    let initialize = read();
+    expect(&initialize, &["\"method\":\"initialize\"", "\"protocolVersion\":1"]);
+    reply(&initialize, r#"{"protocolVersion":1,"_meta":{"modelState":{"currentModelId":"grok-fixture","availableModels":[{"modelId":"grok-fixture","_meta":{"agentType":"grok-build-plan"}}]}}}"#);
+    let auth = read();
+    expect(&auth, &["\"method\":\"_x.ai/auth/info\""]);
+    reply(&auth, r#"{"methodId":"grok.com","email":"fake@example.test"}"#);
+    let bill = read();
+    expect(&bill, &["\"method\":\"_x.ai/billing\""]);
+    reply(&bill, r#"{"config":{"creditUsagePercent":40.5}}"#);
+}
+
+fn kiro_account(args: &[String]) {
+    assert_eq!(&args[1..], &["acp", "--agent-engine", "v3", "--auth-method", "cli", "--workspace-trust", "untrusted"]);
+    let request = read();
+    expect(&request, &[r#""method":"initialize""#, r#""protocolVersion":1"#]);
+    reply(&request, r#"{"protocolVersion":1,"agentInfo":{"name":"Kiro CLI Agent","version":"3.13.0"}}"#);
+    let request = read();
+    expect(&request, &[r#""method":"_kiro/account/getUsage""#]);
+    reply(&request, r#"{"success":true,"data":{"planName":"fixture-plan","isEnterprise":false,"billingCycleReset":"2027-01-02","usageBreakdowns":[{"resourceType":"CREDIT","used":28.75,"limit":100,"hasLimit":true,"overageCharges":926,"currency":"USD"}],"addOnCredits":[{"used":2,"total":8,"isActive":true}]}}"#);
+}
+
+fn kimi_web(args: &[String]) {
+    use std::{io::Read, net::TcpListener};
+
+    assert_eq!(&args[1..], &["web", "--host", "127.0.0.1", "--port", "0", "--json", "--no-open"]);
+    let home = std::path::PathBuf::from(env::var_os("KIMI_CODE_HOME").expect("fixture home"));
+    let exe = env::current_exe().unwrap();
+    let sandbox = exe.parent().unwrap().parent().unwrap();
+    assert!(home.starts_with(sandbox), "fixture must use its scratch directory: {home:?}");
+    let auth = home.join("fixture-kimi-auth");
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    send(format!(r#"{{"origin":"http://{}","token":"native_fixture_token_only","kimi_agent_protocol_version":"0.5.0"}}"#, listener.local_addr().unwrap()));
+    let flow = |status: &str, page: &str| format!(r#"{{"flow_id":"fixture-kimi-flow","provider":"managed:kimi-code","status":"{status}","verification_uri":"{page}","verification_uri_complete":"{page}?user_code=KIMI-0365","user_code":"KIMI-0365","expires_in":1800,"interval":2,"expires_at":"2027-01-01T06:00:00Z"}}"#);
+    let page = "https://www.kimi.ai/code/authorize_device";
+    let mut started = false;
+    for stream in listener.incoming() {
+        let mut stream = stream.unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(4))).unwrap();
+        let mut input = io::BufReader::new(&mut stream);
+        let mut request = String::new();
+        input.read_line(&mut request).unwrap();
+        let mut length = 0;
+        let mut authorised = false;
+        loop {
+            let mut header = String::new();
+            if input.read_line(&mut header).unwrap() == 0 || header == "\r\n" { break; }
+            let (name, value) = header.split_once(':').unwrap();
+            if name.eq_ignore_ascii_case("content-length") { length = value.trim().parse().unwrap(); }
+            if name.eq_ignore_ascii_case("authorization") { authorised = value.trim() == "Bearer native_fixture_token_only"; }
+        }
+        assert!(authorised);
+        let mut body = vec![0; length];
+        input.read_exact(&mut body).unwrap();
+        let route = request.trim_end().strip_suffix(" HTTP/1.1").unwrap();
+        let data = match route {
+            "GET /api/v1/config" if auth.is_file() => r#"{"default_model":"kimi-code/fixture","providers":{"managed:kimi-code":{"type":"kimi","base_url":"https://api.kimi.ai/coding/v1","has_api_key":true}},"models":{"kimi-code/fixture":{"provider":"managed:kimi-code","model":"fixture","has_api_key":false}}}"#.into(),
+            "GET /api/v1/config" => r#"{"providers":{},"models":{}}"#.into(),
+            "GET /api/v1/auth" if auth.is_file() => r#"{"models_ready":true,"managed_provider":{"name":"managed:kimi-code","status":"authenticated","email":"private-kimi@example.test"}}"#.into(),
+            "GET /api/v1/auth" => r#"{"models_ready":false,"managed_provider":{"name":"managed:kimi-code","status":"unauthenticated"}}"#.into(),
+            "GET /api/v1/oauth/userinfo?provider=managed%3Akimi-code" if auth.is_file() => r#"{"kind":"ok","userInfo":{"userId":"private-kimi-fixture-id","nickname":"fixture-private","status":"active","region":"global","userLevel":1,"userLevelName":"fixture","domain":0,"domainName":"personal","email":"private-kimi@example.test"}}"#.into(),
+            "GET /api/v1/oauth/userinfo?provider=managed%3Akimi-code" => r#"{"kind":"error","status":401,"message":"No token for \"kimi-code\". Run /login to authenticate."}"#.into(),
+            "GET /api/v1/oauth/usage?provider=managed%3Akimi-code" => {
+                assert!(auth.is_file());
+                if sandbox.join("fixture-kimi-quota-unavailable").is_file() {
+                    continue; // Drop only this HTTP response; native identity still works.
+                }
+                r#"{"kind":"ok","quota":{"usages":{"limit5h":{"usedRatio":0.375,"resetAt":"2027-01-01T06:00:00Z"}}}}"#.into()
+            }
+            "POST /api/v1/oauth/login" => {
+                assert!(!started && !auth.is_file());
+                assert_eq!(body, br#"{"provider":"managed:kimi-code"}"#);
+                started = true;
+                let page = if sandbox.join("fixture-kimi-invalid-device-page").exists() {
+                    "https://evil.example.test/code/authorize_device"
+                } else { page };
+                flow("pending", page)
+            }
+            "GET /api/v1/oauth/login?provider=managed%3Akimi-code" => {
+                assert!(started);
+                if !sandbox.join("fixture-kimi-approve").is_file() { flow("pending", page) } else {
+                    fs::write(home.join("config.toml"), r#"default_model = "kimi-code/fixture"
+[providers."managed:kimi-code"]
+type = "kimi"
+base_url = "https://api.kimi.ai/coding/v1"
+api_key = ""
+[providers."managed:kimi-code".oauth]
+storage = "file"
+key = "kimi-code"
+oauth_host = "https://auth.kimi.ai"
+[models."kimi-code/fixture"]
+provider = "managed:kimi-code"
+model = "fixture"
+"#).unwrap();
+                    fs::write(&auth, "fixture account only").unwrap();
+                    flow("authenticated", page)
+                }
+            }
+            _ => panic!("unexpected native Kimi route: {route}"),
+        };
+        let response = format!(r#"{{"code":0,"data":{data},"request_id":"fixture"}}"#);
+        write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{response}", response.len()).unwrap();
+    }
+}
+
 fn argument<'a>(args: &'a [String], flag: &str) -> Option<&'a str> {
     args.windows(2)
         .find(|pair| pair[0] == flag)
@@ -155,11 +284,21 @@ fn claude(mode: &str, args: &[String]) {
     } else {
         assert!(Path::new(id).is_file());
     }
+    if mode == "claude-account" {
+        let init = read();
+        expect(&init, &[r#""subtype":"initialize""#]);
+        send(format!(r#"{{"type":"control_response","response":{{"subtype":"success","request_id":{},"response":{{"account":{{"apiProvider":"firstParty","email":"fixture-account@example.test"}}}}}}}}"#, field(&init, "request_id")));
+    }
     let line = read();
     expect(
         &line,
         &[r#""type":"user""#, &format!(r#""session_id":"{id}""#)],
     );
+    if mode == "claude-account" {
+        let usage = read();
+        expect(&usage, &[r#""subtype":"get_usage""#, r#""skip_behaviors":true"#]);
+        send(format!(r#"{{"type":"control_response","response":{{"subtype":"success","request_id":{},"response":{{"subscription_type":"max","rate_limits_available":true,"rate_limits":{{"five_hour":{{"utilization":56}}}}}}}}}}"#, field(&usage, "request_id")));
+    }
     let input = field(&line, "uuid");
     send(format!(
         r#"{{"type":"user","session_id":"{id}","uuid":{input},"isReplay":true}}"#
@@ -232,7 +371,7 @@ fn acp(mode: &str) {
         return;
     }
     let a13n = mode.starts_with("acp-a13n");
-    let resume = a13n || mode == "acp-scoped";
+    let resume = a13n || matches!(mode, "acp-scoped" | "acp-kimi-account");
     let http = resume || matches!(mode, "acp-http" | "acp-http-rejected");
     reply(
         &init,
@@ -270,6 +409,14 @@ fn acp(mode: &str) {
             acp_update(&id, "replayed");
         }
         reply(&establish, "{}");
+    } else if mode == "acp-opencode-account" {
+        reply(&establish, &format!(r#"{{"sessionId":"{id}","configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"opencode-go/fixture"}}]}}"#));
+    } else if mode == "acp-kimi-account" {
+        fs::write("account-kimi-session", &establish).unwrap();
+        reply(&establish, &format!(r#"{{"sessionId":"{id}","configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"kimi-code/fixture"}}]}}"#));
+    } else if mode.starts_with("acp-qwen-") {
+        let auth_type = if mode == "acp-qwen-byok" { "openai" } else { "qwen-subscription" };
+        reply(&establish, &format!(r#"{{"sessionId":"{id}","configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"fixture({auth_type})"}}]}}"#));
     } else {
         reply(&establish, &format!(r#"{{"sessionId":"{id}"}}"#));
     }
@@ -315,6 +462,15 @@ fn acp(mode: &str) {
         reply(&prompt, r#"{"stopReason":"cancelled"}"#);
     } else if mode == "acp-immediate-end" {
         reply(&prompt, r#"{"stopReason":"end_turn"}"#);
+    } else if mode.starts_with("acp-qwen-") {
+        let quota = r#"{"code":-32603,"message":"fixture quota","data":{"subscriptionQuota":{"type":"subscription_quota","memberType":"plus","resetAt":1900000000,"requestId":"private-qwen-request"}}}"#;
+        send(format!(r#"{{"jsonrpc":"2.0","id":97,"error":{quota}}}"#));
+        let id = field(&prompt, "id");
+        if mode == "acp-qwen-stale" {
+            reply(&prompt, r#"{"stopReason":"refusal"}"#);
+        } else {
+            send(format!(r#"{{"jsonrpc":"2.0","id":{id},"error":{quota}}}"#));
+        }
     } else if mode == "acp-load-replay" {
         assert!(resumed);
         fs::write(".fixture-prompted", "ready").unwrap();
@@ -417,7 +573,69 @@ fn codex(mode: &str) {
     expect(&init, &[r#""method":"initialize""#]);
     reply(&init, r#"{"userAgent":"fixture"}"#);
     expect(&read(), &[r#""method":"initialized""#]);
-    let establish = read();
+    let mut establish = read();
+    if establish.contains("account/login/start") {
+        expect(&establish, &[r#""type":"chatgptDeviceCode""#]);
+        let home = env::var_os("CODEX_HOME").unwrap();
+        assert_eq!(Path::new(&home), env::current_dir().unwrap());
+        reply(&establish, r#"{"type":"chatgptDeviceCode","loginId":"fdea6f0e-e7cb-4d8e-8eca-fad2c97a35d4","verificationUrl":"https://auth.openai.com/codex/device","userCode":"FKE1-ME43"}"#);
+        let fixture = Path::new(&env::var_os("HOME").unwrap()).join("approve-codex");
+        wait_for(fixture.to_str().unwrap());
+        fs::write(Path::new(&home).join("fixture-auth"), fs::read(&fixture).unwrap()).unwrap();
+        send(r#"{"method":"account/login/completed","params":{"loginId":"fdea6f0e-e7cb-4d8e-8eca-fad2c97a35d4","success":true}}"#);
+        return;
+    }
+    let mut default_auth = false;
+    let home = env::var_os("HOME").map(std::path::PathBuf::from);
+    let native_marker = |name: &str| home.as_ref().is_some_and(|dir| dir.join(name).is_file());
+    if establish.contains("config/read") {
+        if native_marker("fixture-codex-custom-route") {
+            reply(&establish, r#"{"config":{"model_provider":"fixture-custom"}}"#);
+            assert!(read().is_empty());
+            return;
+        }
+        reply(&establish, r#"{"config":{"model_provider":"openai"},"origins":{},"layers":null}"#);
+        establish = read();
+        default_auth = true;
+    }
+    while establish.contains("account/read") || establish.contains("account/rateLimits/read") {
+        assert!(env::var_os("OPENAI_API_KEY").is_none());
+        let alternate = fs::read_to_string("fixture-auth").is_ok_and(|value| value == "alternate");
+        if establish.contains("account/read") {
+            expect(&establish, &[r#""refreshToken":false"#]);
+            if default_auth && native_marker("fixture-codex-signed-out") {
+                reply(&establish, r#"{"account":null,"requiresOpenaiAuth":true}"#);
+                assert!(read().is_empty());
+                return;
+            }
+            let email = if default_auth { "fixture-default@example.test" } else if alternate { "fixture-alternate@example.test" } else { "fixture-account@example.test" };
+            reply(&establish, &format!(r#"{{"account":{{"type":"chatgpt","email":"{email}"}}}}"#));
+        } else if default_auth {
+            if native_marker("fixture-codex-no-quota") {
+                send(format!(r#"{{"id":{},"error":{{"code":-32000,"message":"fixture quota unavailable"}}}}"#, field(&establish, "id")));
+            } else {
+                reply(&establish, r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":61,"windowDurationMins":300}}}"#);
+            }
+        } else if alternate {
+            reply(&establish, r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":82,"windowDurationMins":300},"secondary":{"usedPercent":52,"windowDurationMins":10080}}}"#);
+        } else {
+            reply(&establish, r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":23.5,"windowDurationMins":300}}}"#);
+        }
+        establish = read();
+        if establish.is_empty() {
+            return;
+        }
+        if establish.contains("thread/") {
+            let home = env::var_os("CODEX_HOME").unwrap();
+            assert_eq!(Path::new(&home), env::current_dir().unwrap());
+            assert!(Path::new(&home).join("fixture-auth").is_file());
+            // app-server is launched from the account home, but thread/start
+            // supplies the work directory used by the new conversation.
+            let project = Path::new(&env::var_os("HOME").unwrap()).join("fixture-project");
+            env::set_current_dir(&project).unwrap();
+            fs::write("account-thread-request", &establish).unwrap();
+        }
+    }
     let resume = establish.contains("thread/resume");
     expect(
         &establish,
@@ -675,6 +893,33 @@ fn main() {
     }));
     let args = env::args().collect::<Vec<_>>();
     let program = Path::new(&args[0]).file_stem().unwrap().to_str().unwrap();
+    if program == "kimi" && args.get(1).is_some_and(|arg| arg == "web") {
+        kimi_web(&args);
+        return;
+    }
+    if program == "claude" && args[1..] == ["auth", "status"] {
+        let home = std::path::PathBuf::from(env::var_os("HOME").unwrap());
+        if let Some(override_home) = env::var_os("CLAUDE_CONFIG_DIR") {
+            assert!(Path::new(&override_home).starts_with(home.parent().unwrap()));
+            send(format!(r#"{{"loggedIn":true,"authMethod":"claude.ai","configDirectory":{}}}"#, q(override_home.to_str().unwrap())));
+        } else if home.join("fixture-claude-signed-in").is_file() {
+            assert_eq!(env::var("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC").unwrap(), "1");
+            send(format!(r#"{{"loggedIn":true,"authMethod":"claude.ai","configDirectory":{},"email":"private-claude@example.test"}}"#, q(home.to_str().unwrap())));
+        } else {
+            send(r#"{"loggedIn":false,"authMethod":"none"}"#);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if program == "codex" && args[1..] == ["login", "status"] {
+        let home = Path::new(&args[0]).parent().unwrap().parent().unwrap();
+        if home.join("fixture-codex-signed-out").is_file() {
+            eprintln!("Not logged in");
+            std::process::exit(1);
+        }
+        eprintln!("Logged in using ChatGPT");
+        return;
+    }
     let scoped_acp = !args.get(1).is_some_and(|arg| arg == "writer-child")
         && acp_installation(program, &args[1..]);
     if args.get(1).is_some_and(|arg| arg == "--version") {
@@ -715,6 +960,14 @@ fn main() {
         }
         return;
     }
+    if argument(&args, "--agent-engine") == Some("v3") {
+        kiro_account(&args);
+        return;
+    }
+    if argument(&args, "--session-source") == Some("acp") {
+        trae_account(&args);
+        return;
+    }
     let mode = match program {
         _ if args.get(1).is_some_and(|arg| arg == "writer-child") => "writer-child",
         "claude" if !args.iter().any(|arg| arg == "-p") => "claude-pty",
@@ -728,16 +981,38 @@ fn main() {
             assert_eq!(&args[1..], &["--no-update-check", "acp", "--unattended"]);
             "acp-a13n"
         }
+        "agy" if args.get(1).is_some_and(|arg| arg == "usage") => "agy-usage",
         "agy" | "opencode" | "gemini" | "cursor-agent" => "acp",
+        "kimi" if env::var_os("KIMI_CODE_HOME").is_some_and(|home| Path::new(&home).join("fixture-kimi-auth").is_file()) => "acp-kimi-account",
         _ if scoped_acp => "acp-scoped",
         _ => args.get(1).map_or("", String::as_str),
     };
     match mode {
         "claude" | "claude-error" | "claude-lost" | "claude-pty" | "claude-permission"
-        | "claude-writer" | "claude-skills" => claude(mode, &args),
+        | "claude-writer" | "claude-skills" | "claude-account" => claude(mode, &args),
         "codex" | "codex-steer" | "codex-permission" => codex(mode),
+        "agy-usage" => {
+            assert_eq!(&args[1..], &["usage", "--json"]);
+            send(r#"{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.25}]}]}}}"#);
+        }
         _ if mode == "acp" || mode.starts_with("acp-") => acp(mode),
         "pi" | "pi-steer" | "pi-end-on-stop" => pi(mode),
+        "agent" => grok_account(&args),
+        "api" => {
+            assert_eq!(args.len(), 5);
+            assert_eq!(args[2], "get");
+            assert_eq!(args[4], "--standalone");
+            let (route, query) = args[3].split_once('?').unwrap();
+            assert!(query.starts_with("location%5Bdirectory%5D="));
+            assert!(query.ends_with("Project+with+spaces"));
+            assert_eq!(env::current_dir().unwrap().file_name().unwrap(), "Project with spaces");
+            let response = match route {
+                "/api/provider/opencode-go" => r#"{"id":"opencode-go","integrationID":"opencode","activation":"enabled"}"#,
+                "/api/experimental/usage/limits" => r#"{"workspace":{"id":"fake-opencode-workspace","usageURL":"https://opencode.ai/fake-opencode-workspace/activity/overview"},"go":{"weekly":{"percent":61,"resetsAt":1797811200000}}}"#,
+                _ => panic!("unexpected native usage route"),
+            };
+            send(format!(r#"{{"location":{{"directory":{}}},"data":{response}}}"#, cwd()));
+        }
         "config" => send(format!(r#"{{"defaults":{{"workspace":{}}}}}"#, cwd())),
         "openclaw-one-shot" if args.get(1).is_some_and(|arg| arg == "config") => {
             send(format!(r#"{{"defaults":{{"workspace":{}}}}}"#, cwd()))

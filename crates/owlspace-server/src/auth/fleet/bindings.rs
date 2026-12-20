@@ -260,7 +260,12 @@ impl AuthService {
                       ON (mp.organization_id, mp.workspace_id, mp.id) = (mm.organization_id, mm.workspace_id, mm.project_id)
                     WHERE (mm.organization_id, mm.workspace_id, mm.machine_id) = (b.organization_id, b.workspace_id, b.machine_id)), '[]'::jsonb),
                 'agents', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-                    'agent_id', a.id, 'name', a.name, 'desired_runtime_config', a.desired_runtime_config) ORDER BY a.id)
+                    'agent_id', a.id, 'name', a.name, 'desired_runtime_config', a.desired_runtime_config,
+                    'desired_runtime_account', a.desired_runtime_account, 'runtime_account_generation', a.runtime_account_generation,
+                    'runtime_account_policy_revision', CASE WHEN a.allowed_runtime_accounts IS NOT NULL THEN a.runtime_account_policy_revision END,
+                    'runtime_account_eligible', EXISTS (SELECT 1 FROM agent_credentials c WHERE c.revoked_at IS NULL AND
+                        (c.organization_id, c.workspace_id, c.agent_id, c.credential_version)
+                          = (a.organization_id, a.workspace_id, a.id, a.credential_version))) ORDER BY a.id)
                     FROM agents a WHERE (a.organization_id, a.workspace_id, a.machine_id) =
                         (b.organization_id, b.workspace_id, b.machine_id) AND a.removed_at IS NULL), '[]'::jsonb)
                 ) ORDER BY b.workspace_id)

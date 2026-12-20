@@ -1,5 +1,6 @@
 //! Per-user, private, schema-versioned state. Writers hold a fixed lock across each transaction.
 
+mod accounts;
 mod credentials;
 mod enrollment;
 pub mod integrations;
@@ -28,6 +29,7 @@ use sha2::{Digest as _, Sha256};
 use thiserror::Error;
 use uuid::Uuid;
 
+pub(crate) use accounts::NativeAccount;
 pub use credentials::{
     CredentialBackend, CredentialIdentity, CredentialStore, CredentialStoreMode, Secret, StoredPat,
 };
@@ -39,6 +41,7 @@ pub(crate) use ledger::{
     AttemptPlan, CurrentThread, Evidence, InvocationRef, ScopeKey, ThreadScope,
 };
 pub use profiles::{LocalProject, MAX_PROJECT_DIRECTORIES, PreparedPurge};
+pub(crate) use runtime::AccountSelection;
 pub use runtime::{
     AgentConfigs, AgentKey, BindingConfig, EffectiveRuntimeConfig, WorkspaceRoute,
     merge_runtime_config,

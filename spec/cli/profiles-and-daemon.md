@@ -36,6 +36,14 @@ On Windows, private local state belongs to the current user or uses the elevated
 
 The CLI client reads up to 16 MiB per JSON control-plane response. File payloads use a separate streaming path.
 
+### Runtime account management
+
+Enable the enrolled profile with `owlspace daemon runtime-accounts --profile <alias> enable`. Profiles start disabled. An Agent can keep using the Machine's existing native login without enrolling a slot or signing in again; opt-in enables supported observations and account management. Run the same command with `disable` to stop web sign-in and withdraw observations; new work with an unverifiable managed slot is blocked. Provider credentials stay on the Machine.
+
+To add an independent account, use `prepare --provider <harness>` to allocate a private slot, `login --slot <id>` for the native sign-in, then `register --slot <id>` to verify the signed-in binding. Each subcommand follows `owlspace daemon runtime-accounts --profile <alias>`. Use `--region cn|global` for MiniMax Code login. In Kimi Code and Qwen Code, choose `/login` or `/auth` in the native console and exit before registration. The Machine report publishes the slot even without a usage sample; the owner grants it to an Agent separately. The daemon reconciles unconfirmed registrations after a lost response or restart. Disabling reporting defers pending local registrations until re-enabled. Native login opens a prepared, unregistered slot; use a new slot to change accounts.
+
+Use `label --slot <id> --name <label>` to set a short Machine-owner alias without an email address. Use `unregister --slot <id>` to stop using an old slot and free an active registration; the native files stay on disk. Prepare a new slot after an identity becomes invalid and update the Agent's grant explicitly. Slot arguments accept the full ID or its unique last eight characters. See [provider support](harness-playbooks.md#runtime-account-support) and [account selection](../07-daemon-and-agent-integrations.md#runtime-accounts-and-usage).
+
 ## Binding reconciliation
 
 Fetch the versioned Machine binding snapshot at startup, reload, reconnect, and after the first carrier becomes routable. The post-open read closes the gap before invalidations can arrive. Keep one outbound carrier per attached Workspace. Each daemon process uses a fresh `generation`; Core advances `connection_epoch` on admission. Discard older snapshots, apply current bindings and project mappings together, close removed carriers, and stop their admission. Publish the bounded project directory list when it changes; never send history contents.

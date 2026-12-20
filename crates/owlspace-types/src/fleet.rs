@@ -204,6 +204,72 @@ pub struct AgentRuntimeConfig {
     pub max_concurrent_turns: Option<u32>,
 }
 
+/// Trim a portable native model ID (`model` or `provider/model`) in place.
+/// Returns false without changing an invalid value.
+pub fn normalize_runtime_model_id(value: &mut String) -> bool {
+    let valid_segment = |segment: &str| {
+        segment
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+            && segment.bytes().all(|byte| {
+                byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+')
+            })
+    };
+    let trimmed = value.trim();
+    if value.chars().any(char::is_control)
+        || trimmed.len() > 128
+        || !trimmed.split_once('/').map_or_else(
+            || valid_segment(trimmed),
+            |(provider, model)| valid_segment(provider) && valid_segment(model),
+        )
+    {
+        return false;
+    }
+    if value.len() != trimmed.len() {
+        *value = trimmed.to_owned();
+    }
+    true
+}
+
+#[test]
+fn runtime_model_ids_are_bounded_and_path_free() {
+    let max = format!("p/{}", "m".repeat(126));
+    for (input, expected) in [
+        ("gpt-6.2+preview", "gpt-6.2+preview"),
+        (" opencode-go/fixture ", "opencode-go/fixture"),
+        ("kimi-code/kimi_k2.6", "kimi-code/kimi_k2.6"),
+        (&max, &max),
+    ] {
+        let mut value = input.to_owned();
+        assert!(normalize_runtime_model_id(&mut value), "{input:?}");
+        assert_eq!(value, expected);
+    }
+    let over = format!("{max}x");
+    for input in [
+        "",
+        "   ",
+        "/model",
+        "provider/",
+        "provider//model",
+        "provider/model/extra",
+        "../model",
+        "provider/..",
+        "./model",
+        "provider/.model",
+        "provider/_model",
+        "provider/ model",
+        "provider/模",
+        "C:\\model",
+        "mi\n",
+        &over,
+    ] {
+        let mut value = input.to_owned();
+        assert!(!normalize_runtime_model_id(&mut value), "{input:?}");
+        assert_eq!(value, input);
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct DetectedHarness {
@@ -338,6 +404,15 @@ pub struct MachineBindingAgent {
     pub agent_id: Uuid,
     pub name: String,
     pub desired_runtime_config: Option<AgentRuntimeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired_runtime_account: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_account_policy_revision: Option<i64>,
+    #[serde(default)]
+    pub runtime_account_generation: i64,
+    /// The Agent has an active credential. Its account policy separately fences usage links.
+    #[serde(default)]
+    pub runtime_account_eligible: bool,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

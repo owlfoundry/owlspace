@@ -29,6 +29,7 @@ mod kanban_openapi;
 pub mod mcp;
 pub mod memory;
 mod memory_openapi;
+pub mod runtime_accounts;
 pub mod skills;
 mod skills_openapi;
 pub mod webhooks;
@@ -653,6 +654,13 @@ mod openapi_paths {
         fleet_openapi::get_agent_instructions,
         fleet_openapi::set_agent_instructions,
         fleet_openapi::set_agent_runtime_config,
+        fleet_openapi::runtime_accounts,
+        fleet_openapi::agent_runtime_usage,
+        fleet_openapi::set_runtime_usage_sharing,
+        fleet_openapi::set_runtime_account_policy,
+        fleet_openapi::start_runtime_login,
+        fleet_openapi::renew_runtime_login,
+        fleet_openapi::cancel_runtime_login,
         fleet_openapi::get_machine_instructions,
         fleet_openapi::set_machine_instructions,
         fleet_openapi::grant_group_machine,
@@ -796,6 +804,9 @@ pub struct BrowserOpenApi;
         fleet_openapi::binding_snapshot,
         fleet_openapi::publish_directories,
         fleet_openapi::report_runtime_state,
+        fleet_openapi::report_runtime_accounts,
+        fleet_openapi::claim_runtime_login,
+        fleet_openapi::update_runtime_login,
         fleet_openapi::agent_workspace_instructions,
         fleet_openapi::bearer_machine_instructions,
         fleet_openapi::bearer_agent_instructions,

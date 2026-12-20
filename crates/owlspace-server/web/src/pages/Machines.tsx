@@ -41,6 +41,7 @@ import { updateCloudConnection } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import { AddMachine } from "./fleet/AddMachine";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
+import { MachineRuntimeAccounts } from "./fleet/MachineRuntimeAccounts";
 import { isOrgAdmin, WorkspaceHeading } from "./Workspace";
 
 type Registration = Schema<"MachineRegistration">;
@@ -70,10 +71,7 @@ function MachineSection({
   const heading = useId();
   const local = kind === "local";
   return (
-    <section
-      className={`machine-section${empty ? " machine-section--setup" : ""}`}
-      aria-labelledby={heading}
-    >
+    <section className="machine-section" aria-labelledby={heading}>
       <header className="machine-section-head">
         <span className="machine-section-mark">
           <Icon name={local ? "monitor" : "cloud"} />
@@ -234,6 +232,14 @@ function MachineDetails({
         ),
       ]
     : workspaces;
+  const loginWorkspace = spaces.find((space) => {
+    const access = workspaceCapabilities(org, space);
+    return (
+      attachments.get(space.workspace_id) === true &&
+      access.organizationMember &&
+      access.workspaceWrite
+    );
+  });
   async function change(space: Workspace, attach: boolean) {
     const params = {
       path: { org: path.org, workspace: space.workspace_id, machine: item.id },
@@ -291,9 +297,26 @@ function MachineDetails({
       )}
       {tab === "overview" && (
         <>
+          {item.kind === "local" && item.own && (
+            <MachineRuntimeAccounts
+              path={{ org: org.organization_id, machine: item.id }}
+              account={props.account}
+              connected={connected}
+              {...(loginWorkspace
+                ? {
+                    loginScope: {
+                      org: org.organization_id,
+                      workspace: loginWorkspace.workspace_id,
+                      machine: item.id,
+                    },
+                  }
+                : {})}
+            />
+          )}
           {item.kind === "local" ? (
             <SettingsCard title={t("runtime.detectedRuntimes")}>
               <ObservedHarnesses
+                embedded
                 observed={item.registration.observed_runtime_capabilities}
               />
             </SettingsCard>
@@ -662,7 +685,9 @@ export function MachinesPage(props: OrganizationFleetProps) {
   const cloudEmpty = cloud?.isSuccess && connections.length === 0;
   const setupGrid = localsEmpty && (!cloud || cloudEmpty);
   return (
-    <div className="operations-page runtime-page machines-page">
+    <div
+      className={`operations-page runtime-page machines-page${selected ? " machine-detail" : ""}`}
+    >
       <WorkspaceHeading title={item?.name ?? t("settings.machines")}>
         {!selected && returnToAgents && target && (
           <Link

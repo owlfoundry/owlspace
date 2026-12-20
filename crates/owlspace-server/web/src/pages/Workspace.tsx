@@ -470,7 +470,9 @@ export function OrganizationGeneral({
             </FormActions>
           </form>
         ) : (
-          <p>{org.name}</p>
+          <div className="setting-row">
+            <bdi>{org.name}</bdi>
+          </div>
         )}
       </SettingsCard>
     </div>

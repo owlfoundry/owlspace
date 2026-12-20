@@ -23,6 +23,8 @@ Start with `owlspace --help` for installed syntax or `owlspace doctor` to find t
 | `owlspace project add <directory>` / `owlspace project remove <directory>`                | Register or remove a manual entry as Machine Owner by path. Removal leaves local files in place.                                                                                                                                                                     |
 | `owlspace auth exchange [--profile <name>] --code <code>`                                 | Redeem a human-issued [Scoped PAT exchange code](../09-http-ws-cli-and-mcp-contracts.md#cli) from the argument, hidden prompt, or stdin.                                                                                                                             |
 
+For native account registration or removal on an enrolled Machine, use [`owlspace daemon runtime-accounts --profile <alias>`](profiles-and-daemon.md#runtime-account-management). Assign accounts to each Agent in its PWA details.
+
 For one-line Agent setup, run `owlspace integrate connect --machine <id> --workspace <id> --agent <id> --token <code>`. The Machine UUID selects its enrolled local profile before any network request. If more than one profile matches, pass `--profile` to select a matching alias. Without `--machine` or `--profile`, Agent and PAT setup can use the active or uniquely selected profile. Enrollment reports its chosen alias in `scope.profile`. One-time codes may also be read from stdin. Long-lived Agent Credentials use the protected input paths described in [runtime adapters](runtime-adapters.md).
 
 ## Daily collaboration

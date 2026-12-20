@@ -103,6 +103,14 @@ impl Tree {
         )
     }
 
+    pub(super) async fn wait(&mut self) -> io::Result<std::process::ExitStatus> {
+        self.child.wait().await
+    }
+
+    pub(super) async fn wait_success(&mut self) -> io::Result<bool> {
+        Ok(self.wait().await?.success())
+    }
+
     pub(super) async fn finish(&mut self) -> bool {
         #[cfg(unix)]
         {

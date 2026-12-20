@@ -155,6 +155,12 @@ Connector proxy tools require current Workspace `Write`. Human Scoped PAT and MC
 
 Core authorizes access to the Connector. Its upstream credential determines upstream access; the Connector has no separate per-tool ACL.
 
+### Runtime account authority
+
+A browser human with the existing Fleet read authority for a specific Agent may read its effective runtime account usage while `share_runtime_usage` is enabled. The switch defaults on; the Agent owner and Machine owner can still read with it off. Dispatch is independent. The summary carries no account ID, name, email, or external identifier and grants no Machine account directory access. Another Agent linked to the same pool can still share it.
+
+Only the Machine owner can read the Machine account directory, Agent account policy, and last verified slot ID. Changing sharing or account policy requires the Machine owner and current Browser write authority in the Agent’s attached Workspace. Web sign-in requires the same authority in an attached Workspace. Local registration and unregistration use the enrolled Machine Credential; they do not change any Agent grant. An administrator acting for someone else does not inherit this authority. The Machine Credential can publish only on its own current live bindings. See [runtime accounts and usage](07-daemon-and-agent-integrations.md#runtime-accounts-and-usage).
+
 ### Local Machine project authority
 
 The Machine publishes its current list of local directories found by the daemon or added by the Owner. Return directory names and paths under the current Workspace and fleet read authority for that attached Machine. Workspace, Board, Card, and Channel configuration follows the owning resource's write authority and explicit per-Machine mappings require dispatch authority. Paths establish routing only; both permission planes remain in force. See [project directory reporting and mapping](09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping).

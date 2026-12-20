@@ -1,4 +1,4 @@
-use owlspace_types::dispatch::RouteResolution;
+use owlspace_types::dispatch::{DeliveryAccountPin, RouteResolution};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -29,6 +29,8 @@ pub enum DeliveryError {
     RoutingStale,
     #[error("refresh the Machine binding snapshot to version {current}")]
     BindingStale { current: i64 },
+    #[error("the current runtime account policy does not admit this delivery")]
+    RuntimeAccountBlocked,
     #[error("terminal operation conflicts with the retained request")]
     TerminalConflict,
     #[error("invalid fixed-range cursor or limit")]
@@ -115,6 +117,7 @@ pub enum TransportDisposition {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct HeldClaim {
     pub claim_generation: Uuid,
+    pub runtime_account: Option<DeliveryAccountPin>,
     pub lease_until: OffsetDateTime,
     pub run_fence: Option<Uuid>,
 }
@@ -329,7 +332,7 @@ impl Dispatch {
         self.claim_as(
             Executor::Agent(bearer),
             attempt,
-            applied_binding_version,
+            applied_binding_version.map(|version| (version, None, None)),
             None,
         )
         .await
@@ -339,7 +342,7 @@ impl Dispatch {
         &self,
         bearer: &str,
         attempt: AttemptFence,
-        applied_binding_version: i64,
+        applied_binding_version: (i64, Option<Uuid>, Option<i64>),
         carrier_epoch: i64,
     ) -> Result<Claim> {
         self.claim_as(
@@ -355,7 +358,7 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
-        applied: Option<i64>,
+        applied: Option<(i64, Option<Uuid>, Option<i64>)>,
         expected_epoch: Option<i64>,
     ) -> Result<Claim> {
         match self
@@ -375,7 +378,7 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
-        applied: Option<i64>,
+        applied: Option<(i64, Option<Uuid>, Option<i64>)>,
         expected_epoch: Option<i64>,
         worker: Option<Uuid>,
     ) -> Result<Option<ClaimedDelivery>> {
@@ -427,7 +430,7 @@ impl Dispatch {
             return Err(DeliveryError::RoutingStale);
         }
         let carrier_epoch = transport_fence(&mut tx, k, &d, caller).await?;
-        check_binding(&mut tx, k, &d, applied).await?;
+        let runtime_account = check_binding(&mut tx, k, &d, applied).await?;
         if let Some(worker) = worker {
             if !crate::cloud_agents::fence_pending_claim(&mut tx, attempt, worker).await? {
                 return Err(DeliveryError::Stale);
@@ -483,6 +486,19 @@ impl Dispatch {
         }
         let until = now + RUN_LEASE;
         mark_claim(&mut tx, k, generation, now, until, range, carrier_epoch).await?;
+        if let Some(pin) = runtime_account {
+            sqlx::query(
+                "UPDATE deliveries SET runtime_account_slot=$4,runtime_account_generation=$5
+                WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+            )
+            .bind(k.scope.organization_id)
+            .bind(k.scope.workspace_id)
+            .bind(k.id)
+            .bind(pin.slot_id)
+            .bind(pin.generation)
+            .execute(&mut *tx)
+            .await?;
+        }
         super::automation::mark_running(&mut tx, k.scope, &d, now).await?;
         let (run_fence, effects) = if d.work() {
             let (fence, effects) = kanban::claim_delivery_work(
@@ -529,6 +545,7 @@ impl Dispatch {
         Ok(Some(ClaimedDelivery {
             lease: HeldClaim {
                 claim_generation: generation,
+                runtime_account,
                 lease_until: until,
                 run_fence,
             },
@@ -1089,25 +1106,50 @@ impl Dispatch {
     }
 }
 
+pub(super) fn delivery_account(d: &Delivery) -> Option<DeliveryAccountPin> {
+    d.runtime_account_generation
+        .map(|generation| DeliveryAccountPin {
+            slot_id: d.runtime_account_slot,
+            generation,
+        })
+}
+
 async fn check_binding(
     tx: &mut Transaction<'_, Postgres>,
     k: Key,
     d: &Delivery,
-    applied: Option<i64>,
-) -> Result<()> {
-    if d.local() {
-        let current: i64 = sqlx::query_scalar(
-            "SELECT binding_version FROM machines WHERE (organization_id,id)=($1,$2)",
-        )
-        .bind(k.scope.organization_id)
-        .bind(d.machine_id)
-        .fetch_one(&mut **tx)
-        .await?;
-        if applied != Some(current) {
-            return Err(DeliveryError::BindingStale { current });
-        }
+    applied: Option<(i64, Option<Uuid>, Option<i64>)>,
+) -> Result<Option<DeliveryAccountPin>> {
+    if !d.local() {
+        return Ok(None);
     }
-    Ok(())
+    let (current, desired, generation, managed, registered): (i64, Option<Uuid>, i64, bool, bool) = sqlx::query_as(
+        "SELECT m.binding_version, a.desired_runtime_account, a.runtime_account_generation,
+                a.allowed_runtime_accounts IS NOT NULL,
+                EXISTS (SELECT 1 FROM machine_runtime_slots s
+                    WHERE (s.organization_id,s.machine_id,s.slot_id,s.provider)
+                        = (a.organization_id,a.machine_id,a.desired_runtime_account,a.runtime_account_provider) AND s.unregistered_at IS NULL)
+         FROM machines m JOIN agents a ON (a.organization_id, a.machine_id) = (m.organization_id, m.id)
+         WHERE (m.organization_id, m.id, a.workspace_id, a.id) = ($1, $2, $3, $4)",
+    ).bind(k.scope.organization_id).bind(d.machine_id).bind(k.scope.workspace_id).bind(d.target_agent_id)
+      .fetch_one(&mut **tx).await?;
+    let Some((version, actual, applied_generation)) = applied else {
+        return Err(DeliveryError::BindingStale { current });
+    };
+    if (version, actual) != (current, desired) {
+        return Err(DeliveryError::BindingStale { current });
+    }
+    if managed && (!registered || applied_generation != Some(generation)) {
+        return Err(DeliveryError::RuntimeAccountBlocked);
+    }
+    let pin = DeliveryAccountPin {
+        slot_id: desired,
+        generation,
+    };
+    if delivery_account(d).is_some_and(|old| old != pin) {
+        return Err(DeliveryError::RuntimeAccountBlocked);
+    }
+    Ok(Some(pin))
 }
 
 async fn mark_claim(
@@ -1133,6 +1175,7 @@ async fn mark_claim(
 async fn held(tx: &mut Transaction<'_, Postgres>, k: Key, d: &Delivery) -> Result<HeldClaim> {
     Ok(HeldClaim {
         claim_generation: d.claim_generation.ok_or(DeliveryError::Stale)?,
+        runtime_account: delivery_account(d),
         lease_until: d.lease_until.ok_or(DeliveryError::Stale)?,
         run_fence: store::fence(tx, k.scope, d).await?,
     })

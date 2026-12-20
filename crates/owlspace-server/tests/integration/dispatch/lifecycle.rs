@@ -1969,3 +1969,138 @@ async fn dispatch_due_skips_busy_workspace_without_spending_attempts() {
     replica.run_due_jobs(Some(1)).await.unwrap();
     assert_eq!(from_offer(&f, a).await.attempt.attempt_generation, 1);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn managed_dm_retry_pins_first_claim_across_a_preclaim_timeout() {
+    use super::{
+        http::{DeliveryHttp, owner, root},
+        retry::retry,
+    };
+    use crate::{
+        channels::http::{Credential, uid},
+        common::auth::{BROWSER, expect},
+    };
+    use axum::http::StatusCode as S;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let owner = owner(&f).await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    let gateway = Gateway::start().await;
+    let (machine, _) = open_carrier(&f, target.agent_id, &gateway, true).await;
+    let built = core(url, std::convert::identity).await;
+    let jobs = built.jobs.unwrap();
+    let first = Uuid::new_v4();
+    let second = Uuid::new_v4();
+    sqlx::query("INSERT INTO machine_runtime_slots (organization_id,machine_id,slot_id,provider) SELECT $1,$2,unnest($3::uuid[]),'codex'")
+        .bind(f.scope.organization_id).bind(machine).bind(&[first,second][..]).execute(&f.pool).await.unwrap();
+    let select = async |slot| {
+        sqlx::query("UPDATE agents SET allowed_runtime_accounts=$2, runtime_account_provider='codex', desired_runtime_account=$3, runtime_account_generation=runtime_account_generation+1 WHERE id=$1")
+            .bind(target.agent_id).bind(&[first,second][..]).bind(slot).execute(&f.pool).await.unwrap();
+        sqlx::query_scalar::<_, i64>("UPDATE machines SET binding_version=binding_version+1 WHERE id=$1 RETURNING binding_version")
+            .bind(machine).fetch_one(&f.pool).await.unwrap()
+    };
+    let version = select(first).await;
+    let sent = Channels::new(&f.auth)
+        .send_dm(
+            f.scope,
+            channels::Caller::Human(account(&f)),
+            target.agent_id,
+            1,
+            message("First executable replay", None),
+        )
+        .await
+        .unwrap();
+    let parent = channel_delivery(&f, sent.message.unwrap().id).await;
+    let expire_pending = async |id| {
+        sqlx::query("UPDATE deliveries SET reserved_at=clock_timestamp()-interval '16 minutes',pending_since=clock_timestamp()-interval '16 minutes' WHERE id=$1")
+            .bind(id).execute(&f.pool).await.unwrap();
+        due(&f, id).await;
+        jobs.run_due_jobs(None).await.unwrap();
+    };
+    let read_pin = |id| {
+        sqlx::query_as::<_, (Option<Uuid>,Option<i64>,Option<i64>,Option<i64>)>(
+        "SELECT runtime_account_slot,runtime_account_generation,replay_from_seq,replay_to_seq FROM deliveries WHERE id=$1")
+        .bind(id).fetch_one(&f.pool)
+    };
+    let path = format!(
+        "{}/channels/{}",
+        root(&f, BROWSER),
+        sent.channel.unwrap().id
+    );
+    let retry_manually = async |id, key| {
+        uid(&expect(
+            retry(&f.app, Credential::Browser(&owner), &path, id, Some(key)).await,
+            S::ACCEPTED,
+        )
+        .await["delivery_id"])
+    };
+    let api = |id, carrier: CarrierFence| {
+        DeliveryHttp::new(
+            &f,
+            &built.router,
+            &target.credential,
+            id,
+            carrier.attempt.attempt_generation,
+            carrier.carrier_epoch,
+        )
+    };
+    let claim_body = |api: &DeliveryHttp<'_>, binding, slot, generation| {
+        json!({
+        "attempt_generation":api.attempt,"carrier_epoch":api.epoch,"applied_binding_version":binding,
+        "runtime_account_slot":slot,"runtime_account_generation":generation})
+    };
+
+    expire_pending(parent).await;
+    let child = retry_manually(parent, "first-after-offline-timeout").await;
+    assert_eq!(read_pin(child).await.unwrap(), (None, None, None, None));
+    jobs.run_due_jobs(None).await.unwrap();
+    let child_api = api(child, from_offer(&f, child).await);
+    let old_claim = claim_body(&child_api, version, first, None::<i64>);
+    assert_eq!(
+        child_api.post("claim", old_claim, S::CONFLICT).await["code"],
+        "runtime_account_blocked"
+    );
+    let claimed = child_api
+        .post(
+            "claim",
+            claim_body(&child_api, version, first, Some(1)),
+            S::OK,
+        )
+        .await;
+    let mut failed = child_api.fence(&claimed);
+    failed["terminal_operation_id"] = json!(Uuid::new_v4());
+    failed["outcome"] = json!("failed");
+    child_api.post("complete", failed, S::OK).await;
+
+    let grandchild = retry_manually(child, "after-claimed-failure").await;
+    let pin = read_pin(grandchild).await.unwrap();
+    assert_eq!((pin.0, pin.1), (Some(first), Some(1)));
+    assert!(pin.2.is_some() && pin.3.is_some());
+    sqlx::query(
+        "UPDATE deliveries SET reserved_at=clock_timestamp()-interval '17 minutes' WHERE id=$1",
+    )
+    .bind(child)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    expire_pending(grandchild).await;
+    let next = retry_manually(grandchild, "after-another-offline-timeout").await;
+    assert_eq!(read_pin(next).await.unwrap(), pin);
+    let changed = select(second).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let next_api = api(next, from_offer(&f, next).await);
+    assert_eq!(
+        next_api
+            .post(
+                "claim",
+                claim_body(&next_api, changed, second, Some(2)),
+                S::CONFLICT
+            )
+            .await["code"],
+        "runtime_account_blocked"
+    );
+}

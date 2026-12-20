@@ -10,7 +10,6 @@ import {
   AgentBadge,
   Button,
   ErrorState,
-  Field,
   Input,
   Pill,
 } from "../../components/ui";
@@ -119,12 +118,12 @@ export function AgentIdentity({
         <div className="row agent-status">
           {secondary}
           {harness ? (
-            <bdi>{harness}</bdi>
+            <bdi>{runtimeName(harness)}</bdi>
           ) : (
             agent.desired_runtime_config?.harness && (
               <bdi>
                 {t("runtime.desiredHarness", {
-                  harness: agent.desired_runtime_config.harness,
+                  harness: runtimeName(agent.desired_runtime_config.harness),
                 })}
               </bdi>
             )
@@ -137,14 +136,16 @@ export function AgentIdentity({
 
 export function ObservedHarnesses({
   observed,
+  embedded = false,
 }: {
+  embedded?: boolean;
   observed?: Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
 }) {
   const { t } = useLocale();
   return (
-    <div className="machine-observation">
+    <div className={embedded ? "runtime-inventory" : "machine-observation"}>
       <div className="row spread operation-wrap">
-        <h3>{t("runtime.detectedRuntimes")}</h3>
+        {!embedded && <h3>{t("runtime.detectedRuntimes")}</h3>}
         {observed && (
           <p className="muted">
             {t("runtime.reported")} <Time value={observed.reported_at} />
@@ -194,31 +195,8 @@ const runtimeFields = [
   { key: "channel", label: "runtime.fieldChannel", max: 64 },
   { key: "model", label: "runtime.fieldModel", max: 128 },
   { key: "reasoning_effort", label: "runtime.fieldEffort", max: 32 },
+  { key: "max_concurrent_turns", label: "runtime.concurrentTurns", max: 256 },
 ] as const;
-
-function RuntimeValues({
-  config,
-}: {
-  config?: Schema<"AgentRuntimeConfig"> | null | undefined;
-}) {
-  const { t } = useLocale();
-  return (
-    <dl className="operation-facts">
-      {runtimeFields.map(({ key, label }) => (
-        <div key={key}>
-          <dt>{t(label)}</dt>
-          <dd>
-            <code>{config?.[key] ?? "—"}</code>
-          </dd>
-        </div>
-      ))}
-      <div>
-        <dt>{t("runtime.concurrentTurns")}</dt>
-        <dd>{config?.max_concurrent_turns ?? "—"}</dd>
-      </div>
-    </dl>
-  );
-}
 
 export function AgentRuntime({
   path,
@@ -239,14 +217,19 @@ export function AgentRuntime({
   const [dirty, setDirty] = useState(false);
   useNavigationDraft(edit && dirty, "machine");
   useNavigationLock(action.pending);
-  const harnessId = useId();
-  const channelId = useId();
+  const heading = useId();
+  const lists = {
+    harness: `${heading}-runtimes`,
+    channel: `${heading}-methods`,
+  };
   const config = agent.desired_runtime_config;
   const observed = agent.observed_runtime_state;
   const [harness, setHarness] = useState(config?.harness ?? "");
   const verifiedChannels =
-    observedMachine?.harnesses.find((detected) => detected.harness === harness)
-      ?.available_channels ?? [];
+    observedMachine?.harnesses.find(
+      (detected) =>
+        detected.harness === (harness.trim() || observed?.effective.harness),
+    )?.available_channels ?? [];
   const save = (body: Schema<"SetAgentRuntimeConfig">) =>
     action.run(async () => {
       ensureOk(
@@ -261,136 +244,130 @@ export function AgentRuntime({
       await refresh();
     });
   return (
-    <div className="runtime-comparison">
-      <section className="operation-card stack">
-        <div>
-          <h3>{t("runtime.configuredRuntime")}</h3>
-          <p className="muted">{t("runtime.emptyFieldsDeferToTheMachineS")}</p>
-        </div>
-        {edit ? (
-          <form
-            className="stack"
-            onChange={(event) => {
-              const data = new FormData(event.currentTarget);
-              setDirty(
-                (
-                  [
-                    "harness",
-                    "channel",
-                    "model",
-                    "reasoning_effort",
-                    "max_concurrent_turns",
-                  ] as const
-                ).some(
-                  (key) =>
-                    field(data, key).trim() !== String(config?.[key] ?? ""),
-                ),
-              );
-            }}
-            onSubmit={(event) => {
-              event.preventDefault();
-              const data = new FormData(event.currentTarget);
-              const turns = field(data, "max_concurrent_turns");
-              void save({
-                harness: field(data, "harness").trim() || null,
-                channel: field(data, "channel").trim() || null,
-                model: field(data, "model").trim() || null,
-                reasoning_effort:
-                  field(data, "reasoning_effort").trim() || null,
-                max_concurrent_turns: turns ? Number(turns) : null,
-              });
-            }}
-          >
-            <div className="runtime-fields">
-              <Field label={t("runtime.harness")}>
-                <Input
-                  name="harness"
-                  value={harness}
-                  onChange={(event) => setHarness(event.target.value)}
-                  list={harnessId}
-                  maxLength={64}
-                />
-              </Field>
-              <datalist id={harnessId}>
-                {observedMachine?.harnesses.map((runtime) => (
-                  <option key={runtime.harness} value={runtime.harness}>
-                    {runtimeName(runtime.harness)}
-                  </option>
-                ))}
-              </datalist>
-              <Field label={t("runtime.channel")}>
-                <Input
-                  name="channel"
-                  defaultValue={config?.channel ?? ""}
-                  list={channelId}
-                  maxLength={64}
-                />
-              </Field>
-              <datalist id={channelId}>
-                {verifiedChannels.map((channel) => (
-                  <option key={channel} value={channel} />
-                ))}
-              </datalist>
-              {runtimeFields.slice(2).map(({ key, label, max }) => (
-                <Field label={t(label)} key={key}>
-                  <Input
-                    name={key}
-                    defaultValue={config?.[key] ?? ""}
-                    maxLength={max}
-                  />
-                </Field>
+    <section className="runtime-comparison" aria-labelledby={heading}>
+      <h2 id={heading}>{t("runtime.settingsTitle")}</h2>
+      <p className="muted">{t("runtime.selectionHint")}</p>
+      <form
+        onChange={(event) => {
+          const data = new FormData(event.currentTarget);
+          setHarness(field(data, "harness"));
+          setDirty(
+            runtimeFields.some(
+              ({ key }) =>
+                field(data, key).trim() !== String(config?.[key] ?? ""),
+            ),
+          );
+        }}
+        onSubmit={(event) => {
+          event.preventDefault();
+          if (!edit || !dirty || action.pending) return;
+          const data = new FormData(event.currentTarget);
+          const turns = field(data, "max_concurrent_turns");
+          void save({
+            harness: field(data, "harness").trim() || null,
+            channel: field(data, "channel").trim() || null,
+            model: field(data, "model").trim() || null,
+            reasoning_effort: field(data, "reasoning_effort").trim() || null,
+            max_concurrent_turns: turns ? Number(turns) : null,
+          });
+        }}
+      >
+        <table className="runtime-fields">
+          <thead>
+            <tr>
+              <th scope="col">{t("runtime.setting")}</th>
+              <th scope="col">{t("runtime.configuredRuntime")}</th>
+              <th scope="col">{t("runtime.observedRuntime")}</th>
+            </tr>
+          </thead>
+          <tbody>
+            {runtimeFields.map(({ key, label, max }) => (
+              <tr key={key}>
+                <th scope="row" id={`${heading}-${key}`}>
+                  {t(label)}
+                </th>
+                <td>
+                  {edit ? (
+                    <Input
+                      aria-labelledby={`${heading}-${key}`}
+                      name={key}
+                      disabled={action.pending}
+                      placeholder={t("runtime.automatic")}
+                      {...(key === "max_concurrent_turns"
+                        ? { type: "number", min: 1, max }
+                        : { maxLength: max })}
+                      defaultValue={config?.[key] ?? ""}
+                      list={
+                        key === "harness" || key === "channel"
+                          ? lists[key]
+                          : undefined
+                      }
+                    />
+                  ) : (
+                    <code>{config?.[key] ?? t("runtime.automatic")}</code>
+                  )}
+                </td>
+                <td>
+                  <code>{observed?.effective[key] ?? "—"}</code>
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+        {edit && (
+          <>
+            <datalist id={lists.harness}>
+              {observedMachine?.harnesses.map((runtime) => (
+                <option key={runtime.harness} value={runtime.harness}>
+                  {runtimeName(runtime.harness)}
+                </option>
               ))}
-              <Field label={t("runtime.concurrentTurns")}>
-                <Input
-                  name="max_concurrent_turns"
-                  defaultValue={config?.max_concurrent_turns ?? ""}
-                  type="number"
-                  min={1}
-                  max={256}
-                />
-              </Field>
-            </div>
-            <ErrorState error={action.error} />
+            </datalist>
+            <datalist id={lists.channel}>
+              {verifiedChannels.map((channel) => (
+                <option key={channel} value={channel} />
+              ))}
+            </datalist>
+          </>
+        )}
+        <ErrorState error={action.error} />
+        <div className="row spread operation-wrap runtime-summary">
+          {edit && (
             <div className="row operation-wrap">
-              <Button type="submit" disabled={action.pending}>
+              <Button type="submit" disabled={!dirty || action.pending}>
                 {action.pending
                   ? t("auth.saving")
                   : t("runtime.saveRuntimeConfiguration")}
               </Button>
-              <Button
-                variant="quiet"
-                disabled={action.pending || !config}
-                onClick={() => void save({})}
-              >
-                {t("runtime.clearRuntimeConfiguration")}
-              </Button>
+              {config && (
+                <Button
+                  variant="quiet"
+                  disabled={action.pending}
+                  onClick={() => void save({})}
+                >
+                  {t("runtime.clearRuntimeConfiguration")}
+                </Button>
+              )}
             </div>
-          </form>
-        ) : (
-          <RuntimeValues config={config} />
-        )}
-      </section>
-      <section className="operation-card stack">
-        <div>
-          <h3>{t("runtime.observedRuntime")}</h3>
-          <p className="muted">
-            {t("runtime.effectiveSettingsReportedByTheMachine")}
-          </p>
+          )}
+          <div className="row operation-wrap muted">
+            {observed ? (
+              <>
+                <Pill>
+                  {observed.effective.harness
+                    ? t(sourceName[observed.config_source])
+                    : t("runtime.noneSelected")}
+                </Pill>
+                <span>
+                  {t("runtime.reported")} <Time value={observed.reported_at} />
+                </span>
+              </>
+            ) : (
+              t("runtime.unavailableNoRuntimeStateHasBeenReported")
+            )}
+          </div>
         </div>
-        {observed ? (
-          <>
-            <Pill>{t(sourceName[observed.config_source])}</Pill>
-            <RuntimeValues config={observed.effective} />
-            <p className="muted">
-              {t("runtime.reported")} <Time value={observed.reported_at} />
-            </p>
-          </>
-        ) : (
-          <p className="muted">
-            {t("runtime.unavailableNoRuntimeStateHasBeenReported")}
-          </p>
-        )}
-      </section>
-    </div>
+      </form>
+    </section>
   );
 }

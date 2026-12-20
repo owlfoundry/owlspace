@@ -32,6 +32,14 @@ impl AgentConfigs {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub(crate) struct AccountSelection {
+    pub slot_id: Option<Uuid>,
+    pub generation: i64,
+    #[serde(default)]
+    pub managed: bool,
+}
+
 /// A daemon-owned binding projection and its version fence.
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 pub struct BindingConfig {
@@ -42,6 +50,18 @@ pub struct BindingConfig {
     pub workspace_routes: BTreeMap<Uuid, WorkspaceRoute>,
     #[serde(flatten)]
     pub configs: AgentConfigs,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    accounts: BTreeMap<Uuid, BTreeMap<Uuid, AccountSelection>>,
+}
+
+impl BindingConfig {
+    pub(crate) fn account(&self, key: AgentKey) -> AccountSelection {
+        self.accounts
+            .get(&key.workspace_id)
+            .and_then(|agents| agents.get(&key.agent_id))
+            .copied()
+            .unwrap_or_default()
+    }
 }
 
 /// Workspace defaults and explicit project assignments from the same binding read.
@@ -147,6 +167,7 @@ impl ProfileState {
             return Ok(false);
         }
         let mut configs = AgentConfigs::default();
+        let mut accounts = BTreeMap::new();
         let mut workspace_names = BTreeMap::new();
         let mut workspace_routes = BTreeMap::new();
         for binding in &snapshot.bindings {
@@ -168,6 +189,22 @@ impl ProfileState {
             );
             let agents = configs.workspaces.entry(binding.workspace_id).or_default();
             for agent in &binding.agents {
+                if agent.runtime_account_generation != 0
+                    || agent.desired_runtime_account.is_some()
+                    || agent.runtime_account_policy_revision.is_some()
+                {
+                    accounts
+                        .entry(binding.workspace_id)
+                        .or_insert_with(BTreeMap::new)
+                        .insert(
+                            agent.agent_id,
+                            AccountSelection {
+                                slot_id: agent.desired_runtime_account,
+                                generation: agent.runtime_account_generation,
+                                managed: agent.runtime_account_policy_revision.is_some(),
+                            },
+                        );
+                }
                 agents.insert(
                     agent.agent_id,
                     agent.desired_runtime_config.clone().unwrap_or_default(),
@@ -182,6 +219,7 @@ impl ProfileState {
                 workspace_names,
                 workspace_routes,
                 configs,
+                accounts,
             },
             true,
         )?;

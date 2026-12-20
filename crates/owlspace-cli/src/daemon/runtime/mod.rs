@@ -10,6 +10,7 @@ use crate::state::{InvocationRef, qualifications::Qualification, skills::Materia
 use tokio::sync::{mpsc, oneshot};
 use uuid::Uuid;
 
+pub(super) mod accounts;
 mod acp;
 mod claude;
 mod codex;
@@ -82,6 +83,8 @@ pub(super) struct PinnedTurn {
     pub invocation: InvocationRef,
     pub cwd: PathBuf,
     pub state_root: Option<PathBuf>,
+    pub account: Option<crate::state::NativeAccount>,
+    pub observed_usage: Option<accounts::observed::Sink>,
     pub runtime_identity: String,
     pub fetched: super::ipc::DeliveryInputFetched,
     pub remote_mcp: Option<RemoteMcp>,
@@ -158,6 +161,19 @@ pub(super) struct ActiveInvocation {
 pub(super) trait RuntimeAdapter: Send + Sync {
     /// Return the identity of the available, locally configured runtime.
     fn probe(&self) -> Option<String>;
+
+    fn shared_account_program(
+        &self,
+    ) -> Option<(
+        owlspace_types::runtime_accounts::RuntimeAccountProvider,
+        PathBuf,
+    )> {
+        None
+    }
+
+    fn codex_account_program(&self) -> Option<PathBuf> {
+        None
+    }
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation>;
     fn reconcile(&self, invocation: &InvocationRef, input_id: Uuid) -> SteerResult;
 
@@ -192,6 +208,19 @@ struct Qualified {
 impl RuntimeAdapter for Qualified {
     fn probe(&self) -> Option<String> {
         self.adapter.probe()
+    }
+
+    fn shared_account_program(
+        &self,
+    ) -> Option<(
+        owlspace_types::runtime_accounts::RuntimeAccountProvider,
+        PathBuf,
+    )> {
+        self.adapter.shared_account_program()
+    }
+
+    fn codex_account_program(&self) -> Option<PathBuf> {
+        self.adapter.codex_account_program()
     }
 
     fn turn_input_budget(&self) -> usize {

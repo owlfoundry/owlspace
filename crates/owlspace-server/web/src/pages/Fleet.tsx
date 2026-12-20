@@ -55,6 +55,7 @@ import {
 } from "./fleet/Agents";
 import { DispatchGroups } from "./fleet/Groups";
 import { AgentIdentity, MachineMark } from "./fleet/Runtime";
+import { AgentRuntimeAccounts } from "./fleet/AgentRuntimeAccounts";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 
 export type FleetProps = WorkspaceProps & { account: string };
@@ -834,12 +835,29 @@ function AgentInspectorDetails({
 }) {
   const { authority, scope, refresh } = runtime;
   const path = { ...scope, machine: machine.machine_id };
+  const editSettings =
+    (machine.owned_by_me || authority.organizationAdmin) &&
+    authority.workspaceWrite;
   return (
     <>
-      <SchedulingInstructions
-        path={path}
-        edit={machine.owned_by_me && authority.workspaceWrite}
-      />
+      {machine.kind === "local_daemon" && (
+        <AgentRuntimeAccounts
+          path={{ ...path, agent: agent.agent_id }}
+          account={props.account}
+          owner={machine.owned_by_me}
+          offline={agent.presence === "offline"}
+          edit={
+            machine.owned_by_me &&
+            authority.organizationMember &&
+            authority.workspaceWrite
+          }
+          harness={
+            agent.observed_runtime_state?.effective.harness ??
+            agent.desired_runtime_config?.harness
+          }
+        />
+      )}
+      <SchedulingInstructions path={path} edit={editSettings} />
       {machine.kind === "local_daemon" ? (
         <LocalAgentDetails
           path={{ ...path, agent: agent.agent_id }}
@@ -851,10 +869,7 @@ function AgentInspectorDetails({
             authority.organizationMember &&
             authority.workspaceWrite
           }
-          edit={
-            (machine.owned_by_me || authority.organizationAdmin) &&
-            authority.workspaceWrite
-          }
+          edit={editSettings}
           cleanup={
             (machine.owned_by_me || authority.organizationAdmin) &&
             (authority.workspaceMember || authority.organizationAdmin)

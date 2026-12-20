@@ -55,6 +55,8 @@ pub(super) struct Delivery {
     pub dispatch_due_at: Option<OffsetDateTime>,
     pub claim_by: Option<OffsetDateTime>,
     pub claim_generation: Option<Uuid>,
+    pub runtime_account_slot: Option<Uuid>,
+    pub runtime_account_generation: Option<i64>,
     pub lease_until: Option<OffsetDateTime>,
     pub task_carrier_epoch: Option<i64>,
     pub work_claim_id: Option<Uuid>,

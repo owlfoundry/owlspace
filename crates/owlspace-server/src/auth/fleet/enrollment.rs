@@ -547,6 +547,7 @@ impl AuthService {
         .bind(machine.id)
         .execute(&mut **tx)
         .await?;
+        super::device_login::cancel_live(tx, machine).await?;
         crate::carriers::kick_machine(tx, machine.organization_id, machine.id, None, None).await?;
         audit(
             tx,

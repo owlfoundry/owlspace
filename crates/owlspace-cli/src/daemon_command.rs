@@ -20,6 +20,7 @@ use owlspace_cli::{
         verify_regular_file,
     },
 };
+use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -62,8 +63,53 @@ enum DaemonCommand {
     },
     /// Validate and reload profiles in the running daemon.
     Reload,
+    /// Configure account management and label native slots for an enrolled local profile.
+    RuntimeAccounts {
+        #[arg(long)]
+        profile: ProfileAlias,
+        #[arg(value_enum)]
+        mode: RuntimeAccountsMode,
+        /// Slot UUID or eight-character suffix shown in Machine details.
+        #[arg(long, required_if_eq_any([("mode", "label"), ("mode", "login"), ("mode", "register"), ("mode", "unregister")]))]
+        slot: Option<String>,
+        /// Local alias shown only to the Machine owner (letters, digits, spaces, - and _).
+        #[arg(long, required_if_eq("mode", "label"), requires("slot"))]
+        name: Option<String>,
+        /// Native harness to install into a new, private slot.
+        #[arg(long, required_if_eq("mode", "prepare"), value_parser = parse_local_provider)]
+        provider: Option<RuntimeAccountProvider>,
+        /// `MiniMax` Code login region (`cn` or `global`).
+        #[arg(long, value_parser = ["cn", "global"])]
+        region: Option<String>,
+    },
 }
 
+#[derive(Clone, Copy, clap::ValueEnum)]
+enum RuntimeAccountsMode {
+    Enable,
+    Disable,
+    Label,
+    Prepare,
+    Login,
+    Register,
+    Unregister,
+}
+
+fn parse_local_provider(value: &str) -> std::result::Result<RuntimeAccountProvider, String> {
+    RuntimeAccountProvider::LOCAL_REGISTRATION
+        .into_iter()
+        .find(|provider| provider.harness() == value)
+        .ok_or_else(|| {
+            format!(
+                "Supported local providers: {}",
+                RuntimeAccountProvider::LOCAL_REGISTRATION
+                    .map(RuntimeAccountProvider::harness)
+                    .join(", ")
+            )
+        })
+}
+
+#[allow(clippy::too_many_lines)]
 pub(super) async fn run(args: Daemon) -> Result {
     let Some(command) = args.command else {
         let managed = args.service_root.is_some();
@@ -83,6 +129,25 @@ pub(super) async fn run(args: Daemon) -> Result {
         _ => StateHome::discover_read_only()?,
     };
     match command {
+        DaemonCommand::RuntimeAccounts {
+            profile,
+            mode,
+            slot,
+            name,
+            provider,
+            region,
+        } => {
+            runtime_accounts(
+                &home,
+                &profile,
+                mode,
+                slot.as_deref(),
+                name.as_deref(),
+                provider,
+                region.as_deref(),
+            )
+            .await
+        }
         DaemonCommand::Status => status(&home).await,
         DaemonCommand::Logs { lines } => {
             Ok(json!({"events": daemon::recent_logs(&home, usize::from(lines))?}))
@@ -146,6 +211,57 @@ pub(super) async fn run(args: Daemon) -> Result {
             }
         }
     }
+}
+
+async fn runtime_accounts(
+    home: &StateHome,
+    profile: &ProfileAlias,
+    mode: RuntimeAccountsMode,
+    slot: Option<&str>,
+    name: Option<&str>,
+    provider: Option<RuntimeAccountProvider>,
+    region: Option<&str>,
+) -> Result {
+    let state = home.profile(profile)?;
+    let parse_slot = || state.resolve_runtime_account_slot(slot.ok_or(StateError::InvalidState)?);
+    let mut result = match mode {
+        RuntimeAccountsMode::Prepare => {
+            let provider = provider.ok_or(StateError::InvalidState)?;
+            let (id, home) = daemon::prepare_local_account(&state, provider).await?;
+            return Ok(
+                json!({"profile":profile,"slot_id":id,"provider":provider,"native_home":home}),
+            );
+        }
+        RuntimeAccountsMode::Login => {
+            let slot = parse_slot()?;
+            daemon::login_local_account(&state, slot, region).await?;
+            return Ok(json!({"profile":profile,"slot_id":slot,"state":"login_exited"}));
+        }
+        RuntimeAccountsMode::Unregister => {
+            let slot = parse_slot()?;
+            state.unregister_runtime_account(slot)?;
+            json!({"profile":profile,"slot_id":slot,"state":"unregistered_locally"})
+        }
+        RuntimeAccountsMode::Register => {
+            let slot = parse_slot()?;
+            let provider = daemon::register_local_account(&state, slot).await?;
+            json!({"profile":profile,"slot_id":slot,"provider":provider,"state":"registered_locally"})
+        }
+        RuntimeAccountsMode::Label => {
+            let (Some(slot), Some(name)) = (slot, name) else {
+                return Err(StateError::InvalidState.into());
+            };
+            let id = state.set_runtime_account_alias(slot, name)?;
+            json!({"profile": profile, "slot_id": id, "alias": name})
+        }
+        RuntimeAccountsMode::Enable | RuntimeAccountsMode::Disable => {
+            let enabled = matches!(mode, RuntimeAccountsMode::Enable);
+            state.set_runtime_accounts(enabled)?;
+            json!({"profile": profile, "runtime_accounts_enabled": enabled})
+        }
+    };
+    result["daemon_reload"] = json!(request_reload(home, profile).await);
+    Ok(result)
 }
 
 pub(super) async fn check_linger(data: &mut Value) {
@@ -666,4 +782,35 @@ fn only_known_standalone_binary_is_deletable() {
         installation(Path::new("/download/bin/owlspace"), &standalone),
         Installation::Unknown
     );
+}
+
+#[cfg(test)]
+#[test]
+fn prepare_accepts_each_supported_provider_harness_name() {
+    use clap::Parser;
+
+    for (argument, expected) in [
+        ("codex", RuntimeAccountProvider::Codex),
+        ("kimi-code", RuntimeAccountProvider::KimiCode),
+        ("claude", RuntimeAccountProvider::Claude),
+        ("minimax-code", RuntimeAccountProvider::MiniMaxCode),
+        ("grok-build", RuntimeAccountProvider::GrokBuild),
+        ("qwen-code", RuntimeAccountProvider::QwenCode),
+        ("opencode", RuntimeAccountProvider::OpenCode),
+    ] {
+        let parsed = crate::Cli::try_parse_from([
+            "owlspace",
+            "daemon",
+            "runtime-accounts",
+            "--profile",
+            "fixture",
+            "prepare",
+            "--provider",
+            argument,
+        ])
+        .unwrap();
+        assert!(matches!(parsed.command,
+            crate::Command::Daemon(Daemon { command: Some(DaemonCommand::RuntimeAccounts { provider: Some(value), .. }), .. }) if value == expected
+        ));
+    }
 }

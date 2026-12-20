@@ -134,7 +134,11 @@ pub(super) async fn claim(
         .claim_from_carrier(
             &ctx.bearer,
             ctx.attempt(body.attempt_generation),
-            body.applied_binding_version,
+            (
+                body.applied_binding_version,
+                body.runtime_account_slot,
+                body.runtime_account_generation,
+            ),
             body.carrier_epoch,
         )
         .await?;
@@ -239,6 +243,7 @@ const fn lease_dto(lease: HeldClaim) -> dto::DeliveryLease {
         claim_generation: lease.claim_generation,
         lease_until: lease.lease_until,
         run_fence: lease.run_fence,
+        runtime_account: lease.runtime_account,
     }
 }
 
@@ -331,6 +336,9 @@ impl IntoResponse for DeliveryError {
                 "context_observation_limit",
                 None,
             ),
+            Self::RuntimeAccountBlocked => {
+                error(StatusCode::CONFLICT, "runtime_account_blocked", None)
+            }
             Self::BindingStale { current } => (
                 StatusCode::CONFLICT,
                 Json(dto::ClaimDeliveryConflict {

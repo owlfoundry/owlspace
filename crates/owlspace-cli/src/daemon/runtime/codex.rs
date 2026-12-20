@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::{
     ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
-    STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome,
+    STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome, accounts,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
     rpc::{Rpc, result, server_request},
     setup_timeout,
@@ -23,8 +23,20 @@ impl RuntimeAdapter for Codex {
         self.0.identity()
     }
 
+    fn codex_account_program(&self) -> Option<std::path::PathBuf> {
+        self.0.program()
+    }
+
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
-        let io = Stdio::spawn(self.0.command(&turn)?)?;
+        let mut command = self.0.command(&turn)?;
+        if let Some(account) = &turn.account {
+            if account.provider.harness() != "codex" {
+                return Err(invalid());
+            }
+            command.current_dir(&account.home);
+            accounts::isolated(&mut command, &account.home);
+        }
+        let io = Stdio::spawn(command)?;
         let (active, driver) = Driver::open(&turn);
         let (model, effort) = (self.0.model.clone(), self.0.effort.clone());
         tokio::spawn(own(Rpc::new(io, false), turn, driver, model, effort));
@@ -50,10 +62,12 @@ fn decline(method: &str) -> Option<Value> {
 }
 
 async fn setup(rpc: &mut Rpc, turn: &PinnedTurn) -> io::Result<String> {
-    let id = rpc.request("initialize", json!({"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await?;
-    let initialized = rpc.reply(id, decline).await?;
-    required_str(&initialized["userAgent"])?;
-    rpc.notify("initialized", None).await?;
+    accounts::initialize(rpc).await?;
+    if let Some(account) = &turn.account
+        && accounts::fingerprint(rpc).await? != account.fingerprint
+    {
+        return Err(invalid());
+    }
     let mut params = json!({"cwd":turn.cwd.to_str().ok_or_else(invalid)?});
     let method = if let Some(thread) = &turn.input.resume_thread {
         params["threadId"] = json!(thread);

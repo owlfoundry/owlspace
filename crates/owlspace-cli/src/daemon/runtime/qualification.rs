@@ -436,6 +436,8 @@ fn start(
     let invocation = InvocationRef { id: Uuid::new_v4() };
     let active = driver
         .start(PinnedTurn {
+            account: None,
+            observed_usage: None,
             cwd: cwd.to_owned(),
             state_root: None,
             invocation,
@@ -714,6 +716,8 @@ async fn trial_pty(driver: &dyn RuntimeAdapter) -> Qualification {
         Err(reason) => return unsupported(reason),
     };
     let Ok(mut active) = driver.start(PinnedTurn {
+        account: None,
+        observed_usage: None,
         cwd: trial.cwd.clone(),
         state_root: Some(trial.state_root.clone()),
         invocation: InvocationRef { id: Uuid::new_v4() },

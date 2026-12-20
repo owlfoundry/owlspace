@@ -169,6 +169,16 @@ Persist the selected Agent (or `skipped_no_available_target`) as part of the fir
 
 `cloud_service_connections.workspace_scope` distinguishes shared and selected attachments. Scope changes and Workspace creation serialize on the Organization row. These writes materialize inherited `workspace_machines` and default automatic Group grants transactionally, using the same binding version and retry fence as explicit attachments.
 
+## Runtime account storage
+
+`machine_runtime_slots` is the Machine's durable account registry. It orders active registrations independently of the replaceable observation directory. An unregistered ID remains reserved; replacing the native login creates a new slot. The active registry is bounded to 32 slots. An Agent stores `share_runtime_usage`, an optional managed-mode provider and ordered allow-list, and an independent selected slot. A missing list means native default; an empty list means managed with no accounts. Existing verified selections migrate to singleton lists, and selections missing their proof migrate to blocked managed policies.
+
+Policy writes compare the reviewed revision in the Workspace transaction. Selection, provider, or mode changes advance the execution generation; allow-list reordering alone only advances the policy revision. Core persists the local `(slot, generation)` pin at the successful claim boundary and compares it for another attempt or retry. The fence does not change for a live execution when a policy changes.
+
+Core stores observations by `(organization_id, machine_id, slot_id)` and the last verified link per live Workspace/Machine/Agent. Reports match the current Machine Credential and binding version and advance the sequence. Actor-scoped registration decisions, directory replacement, and changed links commit together. A reader sees effective usage only if the link matches the current policy and runtime; stale observations expose age without amounts. Only the Machine owner sees local aliases. Native identifiers, fingerprints, and credentials stay on the Machine.
+
+A device operation records its provider, initiating Browser session, deadline, leases, and single claim. One active operation per Machine owns pending authorization or publication. Challenge data is temporary and is erased together on any exit from authorization. Current lease and authority checks fence transitions against expiration and cancellation. Successful publication commits a provider-specific slot proof and its first fresh account observation alongside the terminal operation. An interrupted claim is never reissued.
+
 ## Execution observation storage
 
 Derive Agent presence from current transport or managed executor availability and authorized current work. Keep a single latest advisory Agent task observation per Card-bound delivery, scoped to its live execution generation and, on an enrolled Machine, the current carrier epoch. Keep committed results and workflow history separately. Accept observations under the current execution fence; they never change Card revision or decide workflow transitions. Expiry and supersession affect projection reads without a dedicated timer.

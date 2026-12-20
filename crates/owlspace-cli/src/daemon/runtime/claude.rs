@@ -1,4 +1,6 @@
-use std::io;
+use std::{io, path::PathBuf};
+
+use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 
 use serde_json::{Value, json};
 use tokio::time;
@@ -7,6 +9,7 @@ use uuid::Uuid;
 use super::{
     ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
     SteerResult, TurnOutcome,
+    accounts::claude::{self, Reader},
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid},
     stdio::Stdio,
 };
@@ -18,8 +21,26 @@ impl RuntimeAdapter for Claude {
         self.0.identity()
     }
 
+    fn shared_account_program(&self) -> Option<(RuntimeAccountProvider, PathBuf)> {
+        (self.0.channel.protocol == crate::harnesses::Protocol::ClaudeStream)
+            .then(|| self.0.program())
+            .flatten()
+            .map(|program| (RuntimeAccountProvider::Claude, program))
+    }
+
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
         let mut command = self.0.command(&turn)?;
+        let managed_program = if let Some(account) = &turn.account {
+            if account.provider != RuntimeAccountProvider::Claude
+                || self.0.channel.protocol != crate::harnesses::Protocol::ClaudeStream
+            {
+                return Err(invalid());
+            }
+            claude::isolate(&mut command, &account.home);
+            Some(PathBuf::from(command.as_std().get_program()))
+        } else {
+            None
+        };
         // Interactive Claude prompts to trust additional directories. Keep the
         // PTY unattended; it can use the scoped CLI fallback instead.
         if self.0.channel.protocol == crate::harnesses::Protocol::ClaudeStream {
@@ -41,7 +62,7 @@ impl RuntimeAdapter for Claude {
         }
         let io = Stdio::spawn(command)?;
         let (active, driver) = Driver::open(&turn);
-        tokio::spawn(own(io, turn, session, driver));
+        tokio::spawn(own(io, turn, session, driver, managed_program));
         Ok(active)
     }
 
@@ -118,8 +139,44 @@ fn decline(frame: &Value) -> Option<Value> {
     Some(json!({"type":"control_response","response":response}))
 }
 
-async fn own(mut io: Stdio, turn: PinnedTurn, session: Uuid, mut driver: Driver) {
-    let outcome = run(&mut io, &turn, session, &mut driver)
+async fn own(
+    mut io: Stdio,
+    mut turn: PinnedTurn,
+    session: Uuid,
+    mut driver: Driver,
+    managed_program: Option<PathBuf>,
+) {
+    if let (Some(program), Some(account)) = (managed_program, &turn.account) {
+        let proof = time::timeout(std::time::Duration::from_secs(18), async {
+            claude::status(&program, &account.home, &turn.cwd).await?;
+            claude::verify(&mut io).await
+        });
+        let failure = tokio::select! {
+            () = driver.stop() => Some(TurnOutcome::Interrupted),
+            result = proof => match result {
+                Ok(Ok(identity)) if identity == account.fingerprint => None,
+                _ => Some(intervention("claude_runtime_account_unverified")),
+            },
+        };
+        if let Some(outcome) = failure {
+            driver.finish(outcome, io.finish().await).await;
+            return;
+        }
+    }
+    let mut reader = if turn.account.is_none()
+        && let Some(sink) = turn.observed_usage.take()
+    {
+        tokio::select! {
+            () = driver.stop() => {
+                driver.finish(TurnOutcome::Interrupted, io.finish().await).await;
+                return;
+            }
+            reader = Reader::start(&mut io, sink) => reader,
+        }
+    } else {
+        None
+    };
+    let outcome = run(&mut io, &turn, session, &mut driver, reader.as_mut())
         .await
         .unwrap_or(TurnOutcome::Uncertain);
     driver.finish(outcome, io.finish().await).await;
@@ -130,6 +187,7 @@ async fn run(
     turn: &PinnedTurn,
     session: Uuid,
     driver: &mut Driver,
+    mut reader: Option<&mut Reader>,
 ) -> io::Result<TurnOutcome> {
     io.send(
         &json!({"type":"user","uuid":turn.input.input_id,"session_id":session,
@@ -155,6 +213,9 @@ async fn run(
         if let Some(reply) = decline(&frame) {
             io.send(&reply).await?;
             return Ok(intervention("claude_interactive_request_declined"));
+        }
+        if let Some(reader) = reader.as_deref_mut() {
+            reader.observe(io, &frame).await;
         }
         if !running
             && frame["type"] == "result"

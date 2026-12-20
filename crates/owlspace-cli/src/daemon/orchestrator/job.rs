@@ -565,13 +565,31 @@ impl Job {
             carrier_epoch: epoch,
             attempt_generation: self.key.attempt_generation,
             applied_binding_version: version,
+            runtime_account_slot: self.plan.account.slot_id,
+            runtime_account_generation: self
+                .plan
+                .account
+                .managed
+                .then_some(self.plan.account.generation),
         };
         let claim = tokio::select! {
             _ = stop.changed() => return None,
             result = request(self.client.claim_delivery(self.key.delivery_id, &claim)) => result,
         };
         match claim {
-            Ok(DeliveryClaim::Held { lease, input }) => Some((lease, input)),
+            Ok(DeliveryClaim::Held { lease, input }) => {
+                let expected = owlspace_types::dispatch::DeliveryAccountPin {
+                    slot_id: self.plan.account.slot_id,
+                    generation: self.plan.account.generation,
+                };
+                if lease
+                    .runtime_account
+                    .map_or(self.plan.account.managed, |pin| pin != expected)
+                {
+                    return None;
+                }
+                Some((lease, input))
+            }
             Ok(DeliveryClaim::Redundant) => {
                 settle(&self.context, self.key);
                 None
@@ -711,6 +729,51 @@ impl Job {
                         })
                         .ok()?;
                 }
+                let account =
+                    match self.plan.account.slot_id {
+                        Some(slot) => {
+                            Some(self.context.state.runtime_account(slot).ok().filter(
+                                |account| account.provider.harness() == self.plan.adapter,
+                            )?)
+                        }
+                        None => None,
+                    };
+                let observed_provider =
+                    match (self.plan.adapter.as_str(), self.plan.channel.as_str()) {
+                        ("claude", "headless-stream") => {
+                            Some(owlspace_types::runtime_accounts::RuntimeAccountProvider::Claude)
+                        }
+                        ("opencode", "acp") => {
+                            Some(owlspace_types::runtime_accounts::RuntimeAccountProvider::OpenCode)
+                        }
+                        ("qwen-code", "acp") => {
+                            Some(owlspace_types::runtime_accounts::RuntimeAccountProvider::QwenCode)
+                        }
+                        ("trae", "acp") => {
+                            Some(owlspace_types::runtime_accounts::RuntimeAccountProvider::Trae)
+                        }
+                        _ => None,
+                    };
+                let observed_usage = if let Some(provider) = observed_provider
+                    && self
+                        .context
+                        .state
+                        .runtime_accounts_enabled()
+                        .unwrap_or(false)
+                    && let Some(version) = self.context.applied.borrow().version
+                {
+                    Some(self.context.observed_usage.sink(
+                        provider,
+                        crate::state::AgentKey {
+                            workspace_id: self.key.workspace_id,
+                            agent_id: self.plan.offer.target_agent_id,
+                        },
+                        version,
+                        self.plan.runtime_identity.clone(),
+                    ))
+                } else {
+                    None
+                };
                 let invocation = InvocationRef { id: Uuid::new_v4() };
                 self.context
                     .update_ledger(|ledger| {
@@ -728,6 +791,8 @@ impl Job {
                             .map(std::path::Path::to_path_buf),
                         runtime_identity: self.plan.runtime_identity.clone(),
                         invocation,
+                        account,
+                        observed_usage,
                         fetched: self.fetch_fence(&turn),
                         remote_mcp: (self.plan.channel == "acp").then(|| RemoteMcp {
                             origin: self.context.profile.origin().to_owned(),
@@ -888,7 +953,7 @@ impl Job {
         {
             return ControlOutcome::Uncertain;
         }
-        let Some((_, _, limit)) = self.context.binding(&self.plan.offer) else {
+        let Some((_, _, limit, _)) = self.context.binding(&self.plan.offer) else {
             return ControlOutcome::Uncertain;
         };
         let limits = self.limits.clone();
@@ -1301,6 +1366,7 @@ impl Job {
                             adapter: self.plan.adapter.clone(),
                             channel: self.plan.channel.clone(),
                             runtime_identity: self.plan.runtime_identity.clone(),
+                            account: self.plan.account,
                             project_dir: self.plan.cwd.clone(),
                             native_thread_id,
                         });
@@ -1707,6 +1773,10 @@ mod tests {
                     agents: vec![MachineBindingAgent {
                         agent_id: agent,
                         name: "Test Agent".into(),
+                        desired_runtime_account: None,
+                        runtime_account_policy_revision: None,
+                        runtime_account_generation: 0,
+                        runtime_account_eligible: true,
                         desired_runtime_config: None,
                     }],
                 }],
@@ -1750,6 +1820,7 @@ mod tests {
             epochs,
             draining: Arc::default(),
             stop,
+            observed_usage: crate::daemon::runtime::accounts::observed::Observed::default(),
         });
         let key = AttemptKey {
             workspace_id,
@@ -1782,6 +1853,7 @@ mod tests {
             adapter: selection.harness,
             channel: selection.channel,
             runtime_identity: adapter.probe().unwrap(),
+            account: crate::state::AccountSelection::default(),
         };
         let client = context.client(workspace_id, agent).unwrap();
         let mut work = Authority {
@@ -1845,6 +1917,7 @@ mod tests {
                         json!(claim)
                     );
                     serde_json::to_string(&DeliveryLease {
+                        runtime_account: None,
                         claim_generation: claim,
                         lease_until: valid_until,
                         run_fence: Some(run_fence),
