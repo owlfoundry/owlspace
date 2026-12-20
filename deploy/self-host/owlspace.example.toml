@@ -40,3 +40,5 @@ migration_mode = "apply"
 auth_local_password_enabled = true
 auth_owlauth_enabled = false
 auth_local_signup_enabled = false
+# Opt in to a rolling seven-day idle window for built-in password sessions.
+auth_local_session_renewal_enabled = false

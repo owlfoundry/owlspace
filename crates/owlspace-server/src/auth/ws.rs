@@ -516,7 +516,7 @@ impl AuthService {
                      SELECT 1 FROM channels c WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND {visible}))"
         )))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(channel)
-        .bind(self.authority.authorizer().single_organization()).bind(self.local_enabled)
+        .bind(self.authority.authorizer().single_organization()).bind(self.local_password.enabled())
         .bind(provider.map(|(project, _)| project)).bind(provider.map(|(_, app)| app))
         .bind(inbox).fetch_all(&self.pool).await?;
         Ok(carriers)

@@ -178,9 +178,13 @@ where
     F: FnOnce(JobRunner) -> Fut,
     Fut: std::future::Future<Output = ()> + Send + 'static,
 {
-    if let Ok(jobs) = REQUEST_JOBS.try_with(Clone::clone) {
+    if let Some(jobs) = request_jobs() {
         tokio::spawn(work(jobs));
     }
+}
+
+pub(crate) fn request_jobs() -> Option<JobRunner> {
+    REQUEST_JOBS.try_with(Clone::clone).ok()
 }
 
 tokio::task_local! {

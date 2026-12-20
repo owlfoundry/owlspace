@@ -23,18 +23,19 @@ use url::Url;
 use uuid::Uuid;
 
 use super::{
-    AuthError, AuthService, B64, BOOTSTRAP_LOCK, Result, Secret, advisory, hash,
+    AuthError, AuthService, B64, BOOTSTRAP_LOCK, ISOLATION, Result, Secret, advisory, hash,
     local::normalize_email,
     parse_origin, random,
     session::{
-        DisableSource, PriorSession, SessionLive, VerifiedSession, clear_replaced_push,
-        disable_account, revoke_sessions,
+        DisableSource, IdleRenewal, PriorSession, SessionLive, VerifiedSession,
+        clear_replaced_push, disable_account, revoke_sessions,
     },
 };
 use crate::{
     authority::{Authority, AuthorityError, HumanCaller, OrgRole, lock_accounts, put_org_member},
     config::{ConfigError, SecretSource, SecretValue, ServerConfig},
-    jobs::record_committed_wake,
+    jobs::{collect_committed_wake, record_committed_wake},
+    presence::{request_jobs, with_request_jobs},
 };
 
 pub(super) const CALLBACK: &str = "/api/browser/auth/owlauth/callback";
@@ -101,6 +102,25 @@ struct CheckedTokens {
     claims: AccessClaims,
     access_expires: OffsetDateTime,
     session_expires: OffsetDateTime,
+    idle_renewal_available: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RotationMode {
+    Refresh,
+    Renew,
+}
+
+enum RotationOutcome {
+    Access(ProviderTokens),
+    Activity(IdleRenewal),
+}
+
+struct RotationClaim {
+    id: Uuid,
+    deadline: OffsetDateTime,
+    tokens: ProviderTokens,
+    tx: Transaction<'static, Postgres>,
 }
 
 struct CurrentProjection {
@@ -335,10 +355,12 @@ impl OwlAuth {
             .map_err(|_| AuthError::Unauthorized)?;
         let reply = self
             .runtime
-            .exchange_handoff(&validated.handoff_code, &pending.pkce_verifier)
+            .exchange_handoff_grant(&validated.handoff_code, &pending.pkce_verifier)
             .await
             .map_err(|error| runtime_error(&error))?;
-        let checked = self.verify_tokens(reply).await?;
+        let checked = self
+            .verify_tokens(reply.tokens, reply.idle_renewal_available)
+            .await?;
         let user = self
             .runtime
             .current_user(&checked.tokens.access)
@@ -366,7 +388,11 @@ impl OwlAuth {
         Ok((checked, profile, state.return_to))
     }
 
-    async fn verify_tokens(&self, reply: SessionTokens) -> Result<CheckedTokens> {
+    async fn verify_tokens(
+        &self,
+        reply: SessionTokens,
+        idle_renewal_available: bool,
+    ) -> Result<CheckedTokens> {
         if reply.token_type != "Bearer"
             || reply.access_token.len() > 4096
             || !(1..=4096).contains(&reply.refresh_token.len())
@@ -429,6 +455,7 @@ impl OwlAuth {
             claims,
             access_expires,
             session_expires,
+            idle_renewal_available,
         })
     }
 
@@ -460,13 +487,27 @@ impl OwlAuth {
         serde_json::from_slice(plaintext).map_err(|_| AuthError::Internal)
     }
 
-    async fn refresh(&self, tokens: &ProviderTokens) -> Result<CheckedTokens> {
-        let reply = self
-            .runtime
-            .refresh(&tokens.refresh)
+    async fn rotate(
+        &self,
+        tokens: &ProviderTokens,
+        mode: RotationMode,
+    ) -> Result<Option<CheckedTokens>> {
+        let reply = match mode {
+            RotationMode::Refresh => self.runtime.refresh_grant(&tokens.refresh).await,
+            RotationMode::Renew => self.runtime.renew(&tokens.refresh).await,
+        };
+        let reply = match reply {
+            Ok(reply) => reply,
+            // A trusted ingress can explicitly attest that this request never reached
+            // Runtime. No other error proves that the refresh generation is untouched.
+            Err(error) if error.status == Some(429) && error.code == "request_not_forwarded" => {
+                return Ok(None);
+            }
+            Err(error) => return Err(runtime_error(&error)),
+        };
+        self.verify_tokens(reply.tokens, reply.idle_renewal_available)
             .await
-            .map_err(|error| runtime_error(&error))?;
-        self.verify_tokens(reply).await
+            .map(Some)
     }
 
     async fn introspect_access(
@@ -666,7 +707,7 @@ impl AuthService {
                 // The account created below is private to this transaction.
                 lock_accounts(&mut tx, &[prior_account]).await?;
             }
-            if self.local_enabled {
+            if self.local_password.enabled() {
                 advisory(&mut tx, BOOTSTRAP_LOCK).await?;
             }
             let (email, name) = attributes(&profile.fields);
@@ -704,12 +745,20 @@ impl AuthService {
         record_projection(&mut tx, provider, subject, profile.revision, false).await?;
         let secret = Secret::mint()?;
         let envelope = provider.seal(secret.id.as_bytes(), &checked.tokens)?;
-        let expires_at = sqlx::query_scalar("INSERT INTO bff_sessions (id, account_id, verifier, owlauth_project_id, owlauth_subject, owlauth_app_id, provider_session_id,
-            provider_tokens, provider_access_expires_at, expires_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9, LEAST($10, clock_timestamp() + interval '7 days'))
-            RETURNING expires_at")
-            .bind(secret.id).bind(account).bind(secret.verifier().as_slice()).bind(&provider.project_public_id).bind(subject)
-            .bind(&provider.app_id).bind(checked.claims.sid).bind(envelope).bind(checked.access_expires).bind(checked.session_expires)
-            .fetch_one(&mut *tx).await?;
+        let expires_at = sqlx::query_scalar(
+            "WITH issued AS MATERIALIZED (SELECT clock_timestamp() AS at),
+             bounds AS (SELECT at, LEAST($10, at + interval '168 hours') AS expiry FROM issued)
+             INSERT INTO bff_sessions (id, account_id, verifier, owlauth_project_id, owlauth_subject,
+                 owlauth_app_id, provider_session_id, provider_tokens, provider_access_expires_at,
+                 expires_at, provider_renew_after)
+             SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,expiry,
+                 CASE WHEN $11 THEN at + LEAST(interval '2 minutes', (expiry - at) / 4) END
+             FROM bounds WHERE expiry > at RETURNING expires_at",
+        )
+        .bind(secret.id).bind(account).bind(secret.verifier().as_slice()).bind(&provider.project_public_id).bind(subject)
+        .bind(&provider.app_id).bind(checked.claims.sid).bind(envelope).bind(checked.access_expires).bind(checked.session_expires)
+        .bind(checked.idle_renewal_available)
+        .fetch_optional(&mut *tx).await?.ok_or(AuthError::Unauthorized)?;
         clear_replaced_push(&mut tx, prior).await?;
         tx.commit().await?;
         if let Some(org) = created_org {
@@ -741,94 +790,246 @@ impl AuthService {
                 row.provider_tokens.ok_or(AuthError::Internal)?,
             )?
         } else {
-            self.refresh_session(session, provider, subject, sid)
+            match self
+                .rotate_owlauth_session(session, RotationMode::Refresh)
                 .await?
+            {
+                RotationOutcome::Access(tokens) => tokens,
+                RotationOutcome::Activity(_) => return Err(AuthError::Internal),
+            }
         };
         provider
             .introspect_access(&tokens.access, subject, sid)
             .await
     }
 
-    async fn refresh_session(
+    pub(super) async fn renew_owlauth_session(
         &self,
         session: &VerifiedSession,
-        provider: &OwlAuth,
-        subject: Uuid,
-        sid: Uuid,
-    ) -> Result<ProviderTokens> {
-        let mut tx = self.begin().await?;
+    ) -> Result<IdleRenewal> {
+        match self
+            .rotate_owlauth_session(session, RotationMode::Renew)
+            .await?
+        {
+            RotationOutcome::Activity(renewal) => Ok(renewal),
+            RotationOutcome::Access(_) => Err(AuthError::Internal),
+        }
+    }
+
+    async fn rotate_owlauth_session(
+        &self,
+        session: &VerifiedSession,
+        mode: RotationMode,
+    ) -> Result<RotationOutcome> {
+        let provider = self.provider()?;
+        let mut tx = crate::migrations::begin_measured(&self.pool, ISOLATION).await?;
         lock_accounts(&mut tx, &[session.account_id()]).await?;
         let row = self.check_session(&mut tx, session, false).await?;
+        if mode == RotationMode::Renew {
+            let Some(after) = row.provider_renew_after else {
+                return Ok(RotationOutcome::Activity(IdleRenewal::default()));
+            };
+            let after = after.max(row.provider_rotation_backoff_until.unwrap_or(after));
+            if row.refresh_claim.is_some() || after > row.observed_at {
+                let wait = if row.refresh_claim.is_some() {
+                    1000
+                } else {
+                    renewal_wait_ms(after, row.observed_at)
+                };
+                return Ok(defer_renewal(wait));
+            }
+        }
         let old = provider.open(
             session.id.as_bytes(),
             row.provider_tokens.ok_or(AuthError::Internal)?,
         )?;
-        if row
-            .provider_access_expires_at
-            .is_some_and(|expiry| expiry > OffsetDateTime::now_utc())
-        {
-            return Ok(old);
-        }
-        if row.refresh_claim.is_some() {
-            return Err(AuthError::ProviderUnavailable);
+        if mode == RotationMode::Refresh {
+            if row
+                .provider_access_expires_at
+                .is_some_and(|expiry| expiry > row.observed_at)
+            {
+                return Ok(RotationOutcome::Access(old));
+            }
+            if row.refresh_claim.is_some()
+                || row
+                    .provider_rotation_backoff_until
+                    .is_some_and(|until| until > row.observed_at)
+            {
+                return Err(AuthError::ProviderUnavailable);
+            }
         }
         let claim = Uuid::new_v4();
         let refresh_deadline: OffsetDateTime = sqlx::query_scalar(
             "UPDATE bff_sessions
-            SET refresh_claim = $3, refresh_deadline = clock_timestamp() + interval '30 seconds'
-            WHERE id = $1 AND account_id = $2 RETURNING refresh_deadline",
+             SET refresh_claim = $3, refresh_deadline = clock_timestamp() + interval '30 seconds'
+             WHERE (account_id, id) = ($1, $2) AND revoked_at IS NULL
+               AND expires_at > clock_timestamp() AND refresh_claim IS NULL
+             RETURNING refresh_deadline",
         )
-        .bind(session.id)
         .bind(session.account_id())
+        .bind(session.id)
         .bind(claim)
-        .fetch_one(&mut *tx)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AuthError::Unauthorized)?;
+        // Cap only carriers governed by the BFF lifetime, so settling this claim cannot
+        // erase a shorter independent deadline. All carriers also check the live claim.
+        sqlx::query(
+            "UPDATE ws_connections SET authority_expires_at = $4
+            WHERE (account_id, bff_session_id) = ($1, $2) AND authority_expires_at = $3
+              AND authority_expires_at > $4 AND kick_requested_at IS NULL",
+        )
+        .bind(session.account_id())
+        .bind(session.id)
+        .bind(row.expires_at)
+        .bind(refresh_deadline)
+        .execute(&mut *tx)
         .await?;
-        let capped = sqlx::query("UPDATE ws_connections SET authority_expires_at = LEAST(authority_expires_at, $3)
-            WHERE account_id = $1 AND bff_session_id = $2 AND authority_expires_at > $3 AND kick_requested_at IS NULL")
-            .bind(session.account_id()).bind(session.id).bind(refresh_deadline).execute(&mut *tx).await?.rows_affected();
-        tx.commit().await?;
-        if capped != 0 {
-            record_committed_wake(refresh_deadline);
+        let claim = RotationClaim {
+            id: claim,
+            deadline: refresh_deadline.min(row.expires_at),
+            tokens: old,
+            tx,
+        };
+        if mode == RotationMode::Refresh {
+            return self.run_provider_rotation(session, mode, claim).await;
         }
-        // A lost response can consume the upstream refresh token; never retry that generation.
-        let result = provider.refresh(&old).await;
+
+        // A foreground page can disappear after dispatch. Only the owner of an admitted
+        // renewal gets a bounded task. It owns commit too, so cancellation cannot strand
+        // a committed claim before the sole upstream attempt has even started.
+        let auth = self.clone();
+        let session = session.clone();
+        let jobs = request_jobs();
+        let (result, wake) = tokio::spawn(async move {
+            let run = Box::pin(auth.run_provider_rotation(&session, mode, claim));
+            let work = async {
+                if let Some(jobs) = jobs {
+                    with_request_jobs(jobs, run).await
+                } else {
+                    run.await
+                }
+            };
+            let (result, wake) =
+                collect_committed_wake(tokio::time::timeout(Duration::from_secs(30), work)).await;
+            if let (Some(scheduler), Some(deadline)) = (&auth.scheduler_wake, wake) {
+                scheduler.arm_earlier(deadline);
+            }
+            (result.unwrap_or(Err(AuthError::ProviderUnavailable)), wake)
+        })
+        .await
+        .map_err(|_| AuthError::ProviderUnavailable)?;
+        if let Some(deadline) = wake {
+            record_committed_wake(deadline);
+        }
+        result
+    }
+
+    async fn run_provider_rotation(
+        &self,
+        session: &VerifiedSession,
+        mode: RotationMode,
+        claim: RotationClaim,
+    ) -> Result<RotationOutcome> {
+        let provider = self.provider()?;
+        claim.tx.commit().await?;
+        record_committed_wake(claim.deadline);
+        if mode == RotationMode::Renew
+            && let Some(wake) = &self.scheduler_wake
+        {
+            wake.arm_earlier(claim.deadline);
+        }
+        if claim.deadline <= OffsetDateTime::now_utc() {
+            return Err(AuthError::Unauthorized);
+        }
+        let outcome = provider.rotate(&claim.tokens, mode).await;
+        self.finish_provider_rotation(session, provider, claim.id, mode, outcome)
+            .await
+    }
+
+    async fn finish_provider_rotation(
+        &self,
+        session: &VerifiedSession,
+        provider: &OwlAuth,
+        claim: Uuid,
+        mode: RotationMode,
+        outcome: Result<Option<CheckedTokens>>,
+    ) -> Result<RotationOutcome> {
         let mut tx = self.begin().await?;
         lock_accounts(&mut tx, &[session.account_id()]).await?;
         let row = self.check_session(&mut tx, session, false).await?;
-        if row.refresh_claim != Some(claim) {
-            return Err(AuthError::Unauthorized);
-        }
-        let rotated = match result {
-            Ok(tokens) if tokens.claims.sid == sid && tokens.claims.sub == subject => tokens,
+        let deadline = row
+            .refresh_deadline
+            .filter(|_| row.refresh_claim == Some(claim))
+            .ok_or(AuthError::Unauthorized)?;
+        let claim_expiry = deadline.min(row.expires_at);
+        let (expires, after, now, result) = match outcome {
+            Ok(Some(rotated))
+                if row.provider_session_id == Some(rotated.claims.sid)
+                    && row.owlauth_subject == Some(rotated.claims.sub) =>
+            {
+                let envelope = provider.seal(session.id.as_bytes(), &rotated.tokens)?;
+                let (expires, after, now) =
+                    store_provider_rotation(&mut tx, session, claim, mode, &rotated, envelope)
+                        .await?;
+                (expires, after, now, Some(rotated.tokens))
+            }
+            Ok(None) => {
+                let (expires, after, now) = sqlx::query_as(
+                    "WITH time AS MATERIALIZED (SELECT clock_timestamp() AS at)
+                     UPDATE bff_sessions SET refresh_claim = NULL, refresh_deadline = NULL,
+                         provider_rotation_backoff_until = time.at + interval '60 seconds'
+                     FROM time WHERE (account_id, id, refresh_claim) = ($1, $2, $3)
+                         AND revoked_at IS NULL AND expires_at > time.at AND refresh_deadline > time.at
+                     RETURNING expires_at, provider_rotation_backoff_until, time.at",
+                )
+                .bind(session.account_id()).bind(session.id).bind(claim)
+                .fetch_optional(&mut *tx).await?.ok_or(AuthError::Unauthorized)?;
+                (expires, after, now, None)
+            }
             error => {
                 let changes =
                     revoke_sessions(&mut tx, session.account_id(), Some(session.id)).await?;
                 changes.commit(tx).await?;
                 record_committed_wake(OffsetDateTime::now_utc());
-                return Err(error.err().unwrap_or(AuthError::Unauthorized));
+                return Err(match mode {
+                    RotationMode::Refresh => error.err().unwrap_or(AuthError::Unauthorized),
+                    RotationMode::Renew => AuthError::Unauthorized,
+                });
             }
         };
-        let envelope = provider.seal(session.id.as_bytes(), &rotated.tokens)?;
-        let expires_at: OffsetDateTime = sqlx::query_scalar(
-            "UPDATE bff_sessions SET provider_tokens = $3, provider_access_expires_at = $4,
-            expires_at = LEAST(expires_at, $5), refresh_claim = NULL, refresh_deadline = NULL
-            WHERE id = $1 AND account_id = $2 RETURNING expires_at",
+        // Restore carriers still governed by the claim. Preserve expired and kicked
+        // carriers, and only shorten unrelated deadlines when the session shrinks.
+        let updated = sqlx::query(
+            "UPDATE ws_connections SET authority_expires_at = CASE WHEN authority_expires_at = $3
+                 THEN $4 ELSE LEAST(authority_expires_at, $4) END
+             WHERE (account_id, bff_session_id) = ($1, $2) AND kick_requested_at IS NULL
+               AND authority_expires_at > clock_timestamp()
+               AND (state <> 'pending' OR pending_expires_at > clock_timestamp())
+               AND (authority_expires_at = $3 OR authority_expires_at > $4)",
         )
-        .bind(session.id)
         .bind(session.account_id())
-        .bind(envelope)
-        .bind(rotated.access_expires)
-        .bind(rotated.session_expires)
-        .fetch_one(&mut *tx)
-        .await?;
-        let changed = sqlx::query("UPDATE ws_connections SET authority_expires_at = $3
-            WHERE account_id = $1 AND bff_session_id = $2 AND authority_expires_at <> $3 AND kick_requested_at IS NULL")
-            .bind(session.account_id()).bind(session.id).bind(expires_at).execute(&mut *tx).await?.rows_affected();
+        .bind(session.id)
+        .bind(claim_expiry)
+        .bind(expires)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
         tx.commit().await?;
-        if changed != 0 {
-            record_committed_wake(expires_at);
+        if updated != 0 {
+            record_committed_wake(expires);
         }
-        Ok(rotated.tokens)
+        match (mode, result) {
+            (RotationMode::Refresh, Some(tokens)) => Ok(RotationOutcome::Access(tokens)),
+            (RotationMode::Refresh, None) => Err(AuthError::ProviderUnavailable),
+            (RotationMode::Renew, Some(_)) => Ok(RotationOutcome::Activity(IdleRenewal {
+                cookie_expires_at: Some(expires),
+                retry_after_ms: after.map(|after| renewal_wait_ms(after, now)),
+            })),
+            (RotationMode::Renew, None) => Ok(defer_renewal(
+                after.map_or(60_000, |after| renewal_wait_ms(after, now)),
+            )),
+        }
     }
 
     pub(super) async fn accept_webhook(&self, headers: &HeaderMap, raw: &[u8]) -> Result<()> {
@@ -1129,6 +1330,51 @@ fn header<'a>(headers: &'a HeaderMap, name: &'static str) -> Result<&'a str> {
 fn token_part<T: DeserializeOwned>(part: &str) -> Result<T> {
     let json = B64.decode(part).map_err(|_| AuthError::Unauthorized)?;
     serde_json::from_slice(&json).map_err(|_| AuthError::Unauthorized)
+}
+
+async fn store_provider_rotation(
+    db: &mut PgConnection,
+    session: &VerifiedSession,
+    claim: Uuid,
+    mode: RotationMode,
+    rotated: &CheckedTokens,
+    envelope: Vec<u8>,
+) -> Result<(OffsetDateTime, Option<OffsetDateTime>, OffsetDateTime)> {
+    sqlx::query_as(
+        "WITH time AS MATERIALIZED (SELECT clock_timestamp() AS at),
+         bounds AS (
+             SELECT id, time.at,
+                 CASE WHEN $8 THEN LEAST($6, time.at + interval '168 hours')
+                      ELSE LEAST($6, expires_at) END AS expiry
+             FROM bff_sessions CROSS JOIN time
+             WHERE (account_id, id, refresh_claim) = ($1, $2, $3) AND revoked_at IS NULL
+                 AND expires_at > time.at AND refresh_deadline > time.at
+         )
+         UPDATE bff_sessions s SET provider_tokens = $4, provider_access_expires_at = $5,
+             expires_at = bounds.expiry, refresh_claim = NULL, refresh_deadline = NULL,
+             provider_rotation_backoff_until = NULL,
+             provider_renew_after = CASE WHEN $7 THEN
+                 CASE WHEN $8 THEN bounds.at + LEAST(interval '2 minutes', (bounds.expiry - bounds.at) / 4)
+                      ELSE COALESCE(s.provider_renew_after, bounds.at) END END
+         FROM bounds WHERE s.id = bounds.id AND bounds.expiry > bounds.at
+         RETURNING s.expires_at, s.provider_renew_after, bounds.at",
+    )
+    .bind(session.account_id()).bind(session.id).bind(claim).bind(envelope)
+    .bind(rotated.access_expires).bind(rotated.session_expires).bind(rotated.idle_renewal_available)
+    .bind(mode == RotationMode::Renew)
+    .fetch_optional(db).await?.ok_or(AuthError::Unauthorized)
+}
+
+fn renewal_wait_ms(after: OffsetDateTime, now: OffsetDateTime) -> u32 {
+    u32::try_from((after - now).whole_milliseconds().clamp(0, 300_000))
+        .expect("the response pacing hint is at most five minutes")
+}
+
+fn defer_renewal(wait_ms: u32) -> RotationOutcome {
+    RotationOutcome::Activity(IdleRenewal {
+        retry_after_ms: Some(wait_ms),
+        ..IdleRenewal::default()
+    })
 }
 
 fn runtime_error(error: &OwlAuthError) -> AuthError {

@@ -114,6 +114,7 @@ pub(super) async fn read_session(
         account_id,
         csrf_token: session.csrf_token().to_owned(),
         must_change_password: session.must_change_password,
+        idle_renewal_available: session.idle_renewal_available(),
         email,
         display_name,
         organizations,
@@ -674,7 +675,8 @@ async fn preview_invite(
         .ok_or(AuthError::NotFound)?;
     tx.commit().await?;
     let auth_providers = [
-        auth.local_enabled
+        auth.local_password
+            .enabled()
             .then_some(dto::AuthProvider::LocalPassword),
         auth.owlauth.is_some().then_some(dto::AuthProvider::OwlAuth),
     ]

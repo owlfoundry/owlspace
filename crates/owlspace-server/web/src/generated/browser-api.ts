@@ -196,6 +196,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/auth/session/renew": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["renew_session"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/auth/signup": {
         parameters: {
             query?: never;
@@ -5794,6 +5810,8 @@ export interface components {
             csrf_token: string;
             display_name: string;
             email: string | null;
+            /** @description Foreground activity can renew this BFF session without signing in again. */
+            idle_renewal_available?: boolean;
             must_change_password: boolean;
             organizations: components["schemas"]["SessionOrganization"][];
         };
@@ -6785,6 +6803,37 @@ export interface operations {
                 headers: {
                     /** @description no-store */
                     "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    renew_session: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Activity handled; eligible sessions may renew */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    /** @description Optional minimum delay before a new foreground activity attempt */
+                    "X-OwlSpace-Renew-After-Ms"?: number;
                     [name: string]: unknown;
                 };
                 content?: never;

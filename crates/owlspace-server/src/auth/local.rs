@@ -38,7 +38,7 @@ struct Credential {
 
 impl AuthService {
     fn require_local(&self) -> Result<()> {
-        if self.local_enabled {
+        if self.local_password.enabled() {
             Ok(())
         } else {
             Err(AuthError::NotFound)
@@ -55,7 +55,7 @@ impl AuthService {
     }
 
     pub(crate) async fn bootstrap_env(&self, config: &ServerConfig) -> Result<()> {
-        if !self.local_enabled || !self.setup_pending().await? {
+        if !self.local_password.enabled() || !self.setup_pending().await? {
             return Ok(());
         }
         let (email, password) = match (&config.bootstrap_admin_email, &config.bootstrap_admin_password) {
@@ -517,7 +517,7 @@ async fn insert_session(
     let secret = Secret::mint()?;
     sqlx::query(
         "INSERT INTO bff_sessions (id, account_id, verifier, password_version, expires_at)
-        VALUES ($1, $2, $3, $4, clock_timestamp() + interval '7 days')",
+        VALUES ($1, $2, $3, $4, clock_timestamp() + interval '168 hours')",
     )
     .bind(secret.id)
     .bind(account)

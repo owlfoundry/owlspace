@@ -25,6 +25,7 @@ import {
   appUrl,
   clearIdentity,
   ensureOk,
+  logoutSession,
   markSetupComplete,
   reloadSession,
   required,
@@ -138,10 +139,8 @@ function registration(data: FormData): Schema<"LocalRegistration"> {
 }
 
 export async function signOut() {
-  const { response } = await api.DELETE("/api/browser/auth/session");
-  ensureOk(response);
+  await logoutSession();
   rememberReturn(null);
-  clearIdentity();
 }
 
 type SignInModes = Pick<
