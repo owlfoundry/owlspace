@@ -200,6 +200,23 @@ pub(crate) fn error_with_details(status: StatusCode, body: impl serde::Serialize
     response
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum LocalPasswordAuth {
+    Disabled,
+    Fixed,
+    Renewable,
+}
+
+impl LocalPasswordAuth {
+    fn enabled(self) -> bool {
+        self != Self::Disabled
+    }
+
+    fn renewable(self) -> bool {
+        self == Self::Renewable
+    }
+}
+
 /// Shared Core state for browser authentication and delegated credential admission.
 /// Downstream routers can use it as state or implement `FromRef` for it.
 #[derive(Clone)]
@@ -209,7 +226,7 @@ pub struct AuthService {
     tenancy: TenancyMode,
     pub(crate) origin: Arc<str>,
     pub(crate) base_path: Arc<str>,
-    local_enabled: bool,
+    local_password: LocalPasswordAuth,
     signup_enabled: bool,
     pub(crate) web_push_enabled: bool,
     pub(crate) webhook_key: Option<Arc<crate::notifications::webhooks::EncryptionKey>>,
@@ -224,6 +241,7 @@ pub struct AuthService {
     pub(crate) cloud_drivers: crate::cloud_agents::CloudDriverRegistry,
     pub(crate) cloud_key: Option<Arc<crate::cloud_agents::EncryptionKey>>,
     pub(crate) dispatch_wake: WakeCoordinator,
+    pub(crate) scheduler_wake: Option<WakeCoordinator>,
     pub(crate) viewer_posting_rate_limit: Option<crate::ViewerPostingRateLimit>,
     pub(crate) delivery_instructions: Option<Arc<dyn crate::DeliveryInstructionsProvider>>,
     pub(crate) carrier_gateway: Option<crate::jobs::GatewayClient>,
@@ -321,7 +339,13 @@ impl AuthService {
             tenancy,
             origin: origin.origin().ascii_serialization().into(),
             base_path: crate::config::normalize_pwa_base_path(&config.pwa_base_path)?.into(),
-            local_enabled: config.auth_local_password_enabled,
+            local_password: if !config.auth_local_password_enabled {
+                LocalPasswordAuth::Disabled
+            } else if config.auth_local_session_renewal_enabled {
+                LocalPasswordAuth::Renewable
+            } else {
+                LocalPasswordAuth::Fixed
+            },
             signup_enabled: config.auth_local_signup_enabled,
             web_push_enabled: false,
             webhook_key: None,
@@ -341,6 +365,7 @@ impl AuthService {
             carrier_gateway: None,
             viewer_posting_rate_limit: None,
             delivery_instructions: None,
+            scheduler_wake: None,
             dispatch_wake: match config.scheduler {
                 crate::SchedulerMode::Internal => WakeCoordinator::default(),
                 crate::SchedulerMode::External => WakeCoordinator::immediate_only(),

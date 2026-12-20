@@ -1,3 +1,5 @@
+mod provider_renewal;
+
 use std::{
     collections::HashMap,
     sync::{
@@ -63,8 +65,14 @@ struct Provider {
     recovery_mismatch: AtomicUsize,
     user_reads: AtomicUsize,
     exchanges: AtomicUsize,
+    exchange_gate: Mutex<Option<RequestGate>>,
     refreshes: AtomicUsize,
     refresh_gate: Mutex<Option<RequestGate>>,
+    renewals: AtomicUsize,
+    renewal_gate: Mutex<Option<RequestGate>>,
+    rotation_error: Mutex<Option<(S, &'static str)>>,
+    renewal_proof: Mutex<String>,
+    renewable: AtomicBool,
     kicked_epochs: Mutex<Vec<i64>>,
     introspections: AtomicUsize,
     config_reads: AtomicUsize,
@@ -79,19 +87,25 @@ struct Provider {
 impl Provider {
     fn response(&self, refresh: &str) -> Value {
         let now = OffsetDateTime::now_utc();
+        let expiry = now + self.session_lifetime;
+        let access_expiry = expiry.min(now + Duration::MINUTE);
         let jwt_header = B64.encode(br#"{"alg":"EdDSA","typ":"JWT","kid":"live"}"#);
         let claims = B64.encode(
             json!({
                 "iss":format!("{}/projects/{PROJECT}", self.origin), "aud":PROJECT,
                 "app_id":if self.wrong_jwt.load(SeqCst) { "other" } else { APP },
-                "sub":self.subject,"sid":self.sid,"exp":(now+Duration::MINUTE).unix_timestamp(),
+                "sub":self.subject,"sid":self.sid,"exp":access_expiry.unix_timestamp(),
                 "iat":now.unix_timestamp(),"nbf":now.unix_timestamp(),"typ":"access",
             })
             .to_string(),
         );
         let signed = format!("{jwt_header}.{claims}");
-        json!({"access_token":format!("{signed}.{}", B64.encode(self.key.sign(signed.as_bytes()))),
-            "refresh_token":refresh, "token_type":"Bearer", "expires_in":60, "session_expires_at":(now+self.session_lifetime).format(&Rfc3339).unwrap()})
+        let mut reply = json!({"access_token":format!("{signed}.{}", B64.encode(self.key.sign(signed.as_bytes()))),
+            "refresh_token":refresh, "token_type":"Bearer", "expires_in":(access_expiry-now).whole_seconds(), "session_expires_at":expiry.format(&Rfc3339).unwrap()});
+        if self.renewable.load(SeqCst) {
+            reply["idle_renewal_available"] = json!(true);
+        }
+        reply
     }
 
     fn server_key(headers: &HeaderMap) {
@@ -168,6 +182,65 @@ async fn runtime_login_start(
     )
 }
 
+async fn runtime_exchange(State(p): State<Arc<Provider>>, Json(input): Json<Value>) -> Json<Value> {
+    p.exchanges.fetch_add(1, SeqCst);
+    assert_eq!(input["application_id"], APP);
+    assert_eq!(input["handoff_code"], "opaque-handoff");
+    let (_, challenge) = p.pending.lock().unwrap().take().unwrap();
+    let verifier = input["pkce_verifier"].as_str().unwrap();
+    assert_eq!(B64.encode(Sha256::digest(verifier.as_bytes())), challenge);
+    let gate = p.exchange_gate.lock().unwrap().take();
+    if let Some((started, release)) = gate {
+        started.send(()).unwrap();
+        release.await.unwrap();
+    }
+    Json(p.response(REFRESH))
+}
+
+async fn runtime_refresh(
+    State(p): State<Arc<Provider>>,
+    Json(input): Json<Value>,
+) -> (S, Json<Value>) {
+    p.refreshes.fetch_add(1, SeqCst);
+    assert_eq!(input["application_id"], APP);
+    assert_eq!(input["refresh_token"], REFRESH);
+    let gate = p.refresh_gate.lock().unwrap().take();
+    if let Some((started, release)) = gate {
+        started.send(()).unwrap();
+        let _ = release.await;
+    }
+    if let Some(error) = rotation_error(&p) {
+        return error;
+    }
+    (S::OK, Json(p.response("test-only-provider-rotated-token")))
+}
+
+fn rotation_error(provider: &Provider) -> Option<(S, Json<Value>)> {
+    provider.rotation_error.lock().unwrap().take().map(|(status, code)| {
+        (status, Json(json!({"code": code, "message": "Fixture provider error", "request_id": "fixture"})))
+    })
+}
+
+async fn runtime_renew(
+    State(p): State<Arc<Provider>>,
+    Json(input): Json<Value>,
+) -> (S, Json<Value>) {
+    let call = p.renewals.fetch_add(1, SeqCst) + 1;
+    assert_eq!(input["application_id"], APP);
+    assert_eq!(input["refresh_token"], *p.renewal_proof.lock().unwrap());
+    let gate = p.renewal_gate.lock().unwrap().take();
+    if let Some((started, release)) = gate {
+        started.send(()).unwrap();
+        release.await.unwrap();
+    }
+    if let Some(error) = rotation_error(&p) {
+        return error;
+    }
+    let next = format!("test-only-renewal-{call}");
+    p.renewal_proof.lock().unwrap().clone_from(&next);
+    (S::OK, Json(p.response(&next)))
+}
+
 async fn runtime_logout(State(provider): State<Arc<Provider>>, headers: HeaderMap) -> S {
     let token = headers[header::AUTHORIZATION]
         .to_str()
@@ -203,8 +276,14 @@ async fn mock_with_session_lifetime(
         recovery_mismatch: AtomicUsize::new(0),
         user_reads: AtomicUsize::new(0),
         exchanges: AtomicUsize::new(0),
+        exchange_gate: Mutex::new(None),
         refreshes: AtomicUsize::new(0),
         refresh_gate: Mutex::new(None),
+        renewals: AtomicUsize::new(0),
+        renewal_gate: Mutex::new(None),
+        rotation_error: Mutex::new(None),
+        renewal_proof: Mutex::new(REFRESH.into()),
+        renewable: AtomicBool::new(false),
         kicked_epochs: Mutex::new(Vec::new()),
         introspections: AtomicUsize::new(0),
         config_reads: AtomicUsize::new(0),
@@ -219,26 +298,9 @@ async fn mock_with_session_lifetime(
     let app = Router::new()
         .route(&runtime("config"), get(runtime_config))
         .route(&runtime("login/start"), post(runtime_login_start))
-        .route(&runtime("handoff/exchange"), post(|State(p):State<Arc<Provider>>, Json(input):Json<Value>| async move {
-            p.exchanges.fetch_add(1,SeqCst);
-            assert_eq!(input["application_id"],APP);
-            assert_eq!(input["handoff_code"],"opaque-handoff");
-            let (_,challenge) = p.pending.lock().unwrap().take().unwrap();
-            let verifier = input["pkce_verifier"].as_str().unwrap();
-            assert_eq!(B64.encode(Sha256::digest(verifier.as_bytes())),challenge);
-            Json(p.response(REFRESH))
-        }))
-        .route(&runtime("sessions/refresh"), post(|State(p):State<Arc<Provider>>, Json(input):Json<Value>| async move {
-            p.refreshes.fetch_add(1,SeqCst);
-            assert_eq!(input["application_id"],APP);
-            assert_eq!(input["refresh_token"],REFRESH);
-            let gate = p.refresh_gate.lock().unwrap().take();
-            if let Some((started, release)) = gate {
-                started.send(()).unwrap();
-                let _ = release.await;
-            }
-            Json(p.response("test-only-provider-rotated-token"))
-        }))
+        .route(&runtime("handoff/exchange"), post(runtime_exchange))
+        .route(&runtime("sessions/refresh"), post(runtime_refresh))
+        .route(&runtime("sessions/renew"), post(runtime_renew))
         .route(&runtime("sessions/logout"), post(runtime_logout))
         .route("/internal/ws/kick", post(|State(p):State<Arc<Provider>>, headers: HeaderMap, Json(carrier):Json<Value>| async move {
             assert_eq!(headers[header::AUTHORIZATION], format!("Bearer {GATEWAY_SECRET}"));
@@ -338,7 +400,7 @@ async fn hosted_with_input(
 async fn hosted_session(app: &Router, p: &Provider) -> (Browser, Uuid) {
     let callback = hosted(app, p, false).await;
     assert_eq!(callback.headers()[header::LOCATION], "/");
-    let cookie = cookie(&callback, "__Host-owlspace-session=");
+    let cookie = browser::session_cookies(&callback);
     expect(callback, S::SEE_OTHER).await;
     let mut browser = Browser {
         cookie,
@@ -712,6 +774,155 @@ async fn owlauth_cookie_age_follows_persisted_expiry_and_seven_day_cap() {
 }
 
 #[tokio::test]
+async fn stable_owlauth_does_not_offer_idle_renewal_even_in_hybrid_mode() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock_with_session_lifetime(Duration::DAY).await;
+    let (app, _) = build(ServerConfig {
+        auth_local_password_enabled: true,
+        auth_local_session_renewal_enabled: true,
+        ..config(&provider, secret(url))
+    })
+    .await;
+    let (browser, _) = hosted_session(&app, &provider).await;
+    let context = expect(
+        call(
+            &app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&browser),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(context["idle_renewal_available"], false);
+    let expiry = || async {
+        sqlx::query_scalar::<_, OffsetDateTime>(
+            "SELECT expires_at FROM bff_sessions WHERE provider_session_id=$1",
+        )
+        .bind(provider.sid)
+        .fetch_one(&pool)
+        .await
+        .unwrap()
+    };
+    let before = expiry().await;
+    let response = call(
+        &app,
+        Method::POST,
+        &format!("{BROWSER}/auth/session/renew"),
+        Value::Null,
+        Some(&browser),
+    )
+    .await;
+    assert!(!response.headers().contains_key(header::SET_COOKIE));
+    expect(response, S::NO_CONTENT).await;
+    assert_eq!(expiry().await, before);
+    assert_eq!(provider.refreshes.load(SeqCst), 0);
+    assert_eq!(provider.introspections.load(SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn late_local_renewal_cannot_replace_a_hosted_login_sent_without_prior_cookies() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock_with_session_lifetime(Duration::MINUTE).await;
+    let email = "local@example.test";
+    let (app, _) = build(ServerConfig {
+        auth_local_password_enabled: true,
+        auth_local_session_renewal_enabled: true,
+        bootstrap_admin_email: Some(email.into()),
+        bootstrap_admin_password: Some(secret(browser::PASSWORD)),
+        mode: ServerMode::Core,
+        gateway_url: Some(provider.origin.clone()),
+        internal_shared_secret: Some(secret(GATEWAY_SECRET)),
+        ..config(&provider, secret(url))
+    })
+    .await;
+    let (local, local_info) = browser::login(&app, email, browser::PASSWORD).await;
+    let (_, binding_a) = local.cookie.split_once("; ").unwrap();
+    let (started, entered_exchange) = oneshot::channel();
+    let (finish, release) = oneshot::channel();
+    *provider.exchange_gate.lock().unwrap() = Some((started, release));
+    let callback = tokio::spawn({
+        let (app, provider) = (app.clone(), provider.clone());
+        async move { hosted(&app, &provider, false).await }
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(10), entered_exchange)
+        .await
+        .unwrap()
+        .unwrap();
+    let session_path = format!("{BROWSER}/auth/session");
+    let renewal = call(
+        &app,
+        Method::POST,
+        &format!("{session_path}/renew"),
+        Value::Null,
+        Some(&local),
+    )
+    .await;
+    let proof_a = cookie(&renewal, browser::SESSION_COOKIE);
+    assert_eq!(
+        renewal.headers().get_all(header::SET_COOKIE).iter().count(),
+        1
+    );
+    expect(renewal, S::NO_CONTENT).await;
+    finish.send(()).unwrap();
+    let callback = callback.await.unwrap();
+    let login_cookies = browser::session_cookies(&callback);
+    let (_, binding_b) = login_cookies.split_once("; ").unwrap();
+    let age = |name: &str| {
+        callback
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .filter_map(|value| value.to_str().ok())
+            .find(|value| value.starts_with(name))
+            .unwrap()
+            .split("; ")
+            .find_map(|part| part.strip_prefix("Max-Age="))
+            .unwrap()
+            .parse::<i64>()
+            .unwrap()
+    };
+    assert!((1..=60).contains(&age(browser::SESSION_COOKIE)));
+    assert!(age(browser::SESSION_BINDING_COOKIE) >= Duration::hours(168).whole_seconds());
+    assert_ne!(binding_a, binding_b);
+
+    // Apply the completed B login first, then deliver the old renewal response.
+    let delayed = Browser {
+        cookie: format!("{proof_a}; {binding_b}"),
+        csrf: local.csrf.clone(),
+    };
+    let hosted = Browser {
+        cookie: login_cookies,
+        csrf: String::new(),
+    };
+    expect(callback, S::SEE_OTHER).await;
+    let get = |browser| call(&app, Method::GET, &session_path, Value::Null, Some(browser));
+    let hosted_info = expect(get(&hosted).await, S::OK).await;
+    assert_ne!(hosted_info["account_id"], local_info["account_id"]);
+    expect(get(&delayed).await, S::UNAUTHORIZED).await;
+    let workspace = scope(&pool).await.workspace_id;
+    expect(
+        browser_carrier_response(&app, workspace, &delayed).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    // Another browser with its own matching cookies keeps A's session.
+    assert_eq!(
+        expect(get(&local).await, S::OK).await["account_id"],
+        local_info["account_id"]
+    );
+    reserve_browser_carrier(&app, workspace, &local).await;
+    server.abort();
+}
+
+#[tokio::test]
 async fn owlauth_callback_replaces_the_verified_cookie_subscription() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -973,22 +1184,30 @@ async fn first_multi_organization_login_creates_one_invitable_team() {
     server.abort();
 }
 
+async fn browser_carrier_response(
+    app: &Router,
+    workspace_id: Uuid,
+    browser: &Browser,
+) -> axum::response::Response {
+    app.clone()
+        .oneshot(
+            Request::post("/internal/ws/auth")
+                .header(header::AUTHORIZATION, format!("Bearer {GATEWAY_SECRET}"))
+                .header(header::ORIGIN, ORIGIN)
+                .header(header::COOKIE, &browser.cookie)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    json!({"kind": "browser", "workspace_id": workspace_id}).to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
 async fn reserve_browser_carrier(app: &Router, workspace_id: Uuid, browser: &Browser) -> Value {
     expect(
-        app.clone()
-            .oneshot(
-                Request::post("/internal/ws/auth")
-                    .header(header::AUTHORIZATION, format!("Bearer {GATEWAY_SECRET}"))
-                    .header(header::ORIGIN, ORIGIN)
-                    .header(header::COOKIE, &browser.cookie)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(
-                        json!({"kind": "browser", "workspace_id": workspace_id}).to_string(),
-                    ))
-                    .unwrap(),
-            )
-            .await
-            .unwrap(),
+        browser_carrier_response(app, workspace_id, browser).await,
         S::OK,
     )
     .await

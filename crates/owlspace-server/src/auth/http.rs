@@ -17,13 +17,16 @@ use owlspace_types::auth::{
 use uuid::Uuid;
 
 use super::{
-    AuthError, AuthService, Result,
+    AuthError, AuthService, Result, Secret,
     owlauth::CALLBACK,
-    session::{COOKIE, NewSession, VerifiedSession, cookie},
+    session::{COOKIE, NewSession, SESSION_BINDING_COOKIE, VerifiedSession, cookie},
 };
 
 const OWLAUTH_PENDING: &str = "__Host-owlspace-owlauth-pending";
 const SESSION_COOKIE_MAX_AGE: u32 = 7 * 24 * 60 * 60;
+// A replacement outlives both the old session's remaining window and a renewal
+// admitted before that session expired. Its own credential may expire sooner.
+const SESSION_BINDING_MAX_AGE: u32 = 2 * SESSION_COOKIE_MAX_AGE;
 
 /// Exact configured public Origin proof for a Browser request or upgrade.
 /// This is independent of the HTTP Host and forwarded headers.
@@ -145,6 +148,7 @@ impl AuthService {
                 "/auth/session",
                 get(super::administration::read_session).delete(logout),
             )
+            .route("/auth/session/renew", post(renew_session))
             .merge(super::administration::routes(self.tenancy))
             .route("/auth/invite", post(accept_invite))
             .route(
@@ -188,7 +192,7 @@ impl AuthService {
         if let Some(files) = files {
             routes = routes.merge(file_http::local_downloads(files, download_signer));
         }
-        if self.local_enabled {
+        if self.local_password.enabled() {
             browser = browser
                 .route("/setup", get(setup_available).post(setup))
                 .route("/auth/login", post(login))
@@ -240,6 +244,25 @@ fn set_cookie(headers: &mut HeaderMap, name: &str, value: &str, age: u32) -> Res
     Ok(())
 }
 
+fn session_cookie_age(expires_at: time::OffsetDateTime) -> u32 {
+    let remaining = (expires_at - time::OffsetDateTime::now_utc()).whole_seconds();
+    u32::try_from(remaining.clamp(0, i64::from(SESSION_COOKIE_MAX_AGE)))
+        .expect("cookie age is bounded by SESSION_COOKIE_MAX_AGE")
+}
+
+fn set_login_cookies(headers: &mut HeaderMap, secret: &Secret, age: u32) -> Result<()> {
+    set_cookie(headers, COOKIE, &secret.encode(""), age)?;
+    set_cookie(
+        headers,
+        SESSION_BINDING_COOKIE,
+        secret
+            .id
+            .as_hyphenated()
+            .encode_lower(&mut Uuid::encode_buffer()),
+        SESSION_BINDING_MAX_AGE,
+    )
+}
+
 async fn setup_available(_: SetupPending) -> StatusCode {
     StatusCode::NO_CONTENT
 }
@@ -259,12 +282,7 @@ async fn setup(
 fn establish(session: NewSession) -> Result<impl IntoResponse> {
     let (secret, body) = session.into_session();
     let mut headers = HeaderMap::new();
-    set_cookie(
-        &mut headers,
-        COOKIE,
-        &secret.encode(""),
-        SESSION_COOKIE_MAX_AGE,
-    )?;
+    set_login_cookies(&mut headers, &secret, SESSION_COOKIE_MAX_AGE)?;
     Ok((headers, Json(body)))
 }
 
@@ -316,6 +334,23 @@ async fn accept_invite(
 ) -> Result<StatusCode> {
     service.accept_invite(&session, &input.token).await?;
     Ok(StatusCode::NO_CONTENT)
+}
+
+async fn renew_session(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    headers: HeaderMap,
+) -> Result<impl IntoResponse> {
+    let proof = cookie(&headers, COOKIE).ok_or(AuthError::Unauthorized)?;
+    let mut response = HeaderMap::new();
+    let renewal = service.renew_idle_session(&session).await?;
+    if let Some(expires_at) = renewal.cookie_expires_at {
+        set_cookie(&mut response, COOKIE, proof, session_cookie_age(expires_at))?;
+    }
+    if let Some(delay) = renewal.retry_after_ms {
+        response.insert("x-owlspace-renew-after-ms", HeaderValue::from(delay));
+    }
+    Ok((StatusCode::NO_CONTENT, response))
 }
 
 async fn logout(
@@ -491,11 +526,8 @@ async fn owlauth_callback(
                 prior,
             )
             .await?;
-        let remaining = (expires_at - time::OffsetDateTime::now_utc()).whole_seconds();
-        let max_age = u32::try_from(remaining.clamp(0, i64::from(SESSION_COOKIE_MAX_AGE)))
-            .expect("cookie age is bounded by SESSION_COOKIE_MAX_AGE");
         let mut headers = HeaderMap::new();
-        set_cookie(&mut headers, COOKIE, &secret.encode(""), max_age)?;
+        set_login_cookies(&mut headers, &secret, session_cookie_age(expires_at))?;
         Ok::<_, AuthError>((headers, Redirect::to(&return_to)).into_response())
     }
     .await;

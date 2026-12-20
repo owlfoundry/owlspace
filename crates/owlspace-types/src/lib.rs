@@ -614,7 +614,7 @@ mod openapi_paths {
         administration_openapi::preview_invite,
         auth_openapi::setup, auth_openapi::setup_available,
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
-        auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::logout,
+        auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::renew_session, auth_openapi::logout,
         auth_openapi::change_password, auth_openapi::complete_password_reset,
         auth_openapi::owner_create_account, auth_openapi::owner_issue_reset, auth_openapi::owner_disable_account,
         auth_openapi::owlauth_config, auth_openapi::owlauth_start, auth_openapi::owlauth_callback,

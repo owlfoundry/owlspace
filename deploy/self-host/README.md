@@ -75,20 +75,21 @@ The native binary and container use the same order, from lowest to highest prece
 
 [The example TOML](owlspace.example.toml) shows the supported file settings. Compose selects the mounted file with `--config`; `OWLSPACE_ALL_CONFIG`, `OWLSPACE_CORE_CONFIG`, and `OWLSPACE_GATEWAY_CONFIG` select host file paths. Pass container settings through `.env` or in a Compose override. `POSTGRES_*` initializes PostgreSQL and, in the example `.env`, supplies the two interpolated connection URLs. `RUST_LOG` controls log verbosity. The split manifest pins the roles, container binds, and serving migration mode with CLI flags.
 
-| `[server]` TOML field         | Environment variable                   | CLI option                      | Built-in default |
-| ----------------------------- | -------------------------------------- | ------------------------------- | ---------------- |
-| `mode`                        | `OWLSPACE_MODE`                        | `--mode`                        | `all`            |
-| `scheduler`                   | `OWLSPACE_SCHEDULER`                   | `--scheduler`                   | `internal`       |
-| `db_max_connections`          | `OWLSPACE_DB_MAX_CONNECTIONS`          | `--db-max-connections`          | `5` (1–32)       |
-| `maintenance_interval`        | `OWLSPACE_MAINTENANCE_INTERVAL`        | `--maintenance-interval`        | `6h`             |
-| `scheduler_max_wait`          | `OWLSPACE_SCHEDULER_MAX_WAIT`          | `--scheduler-max-wait`          | `60s`            |
-| `max_active_event_triggers`   | `OWLSPACE_MAX_ACTIVE_EVENT_TRIGGERS`   | `--max-active-event-triggers`   | unlimited        |
-| `audit_retention_days`        | `OWLSPACE_AUDIT_RETENTION_DAYS`        | `--audit-retention-days`        | indefinite       |
-| `bind`                        | `OWLSPACE_BIND`                        | `--bind`                        | `127.0.0.1:8080` |
-| `migration_mode`              | `OWLSPACE_MIGRATION_MODE`              | `--migration-mode`              | `verify`         |
-| `auth_local_password_enabled` | `OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED` | `--auth-local-password-enabled` | `true`           |
-| `auth_owlauth_enabled`        | `OWLSPACE_AUTH_OWLAUTH_ENABLED`        | `--auth-owlauth-enabled`        | `false`          |
-| `auth_local_signup_enabled`   | `OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED`   | `--auth-local-signup-enabled`   | `false`          |
+| `[server]` TOML field                | Environment variable                          | CLI option                             | Built-in default |
+| ------------------------------------ | --------------------------------------------- | -------------------------------------- | ---------------- |
+| `mode`                               | `OWLSPACE_MODE`                               | `--mode`                               | `all`            |
+| `scheduler`                          | `OWLSPACE_SCHEDULER`                          | `--scheduler`                          | `internal`       |
+| `db_max_connections`                 | `OWLSPACE_DB_MAX_CONNECTIONS`                 | `--db-max-connections`                 | `5` (1–32)       |
+| `maintenance_interval`               | `OWLSPACE_MAINTENANCE_INTERVAL`               | `--maintenance-interval`               | `6h`             |
+| `scheduler_max_wait`                 | `OWLSPACE_SCHEDULER_MAX_WAIT`                 | `--scheduler-max-wait`                 | `60s`            |
+| `max_active_event_triggers`          | `OWLSPACE_MAX_ACTIVE_EVENT_TRIGGERS`          | `--max-active-event-triggers`          | unlimited        |
+| `audit_retention_days`               | `OWLSPACE_AUDIT_RETENTION_DAYS`               | `--audit-retention-days`               | indefinite       |
+| `bind`                               | `OWLSPACE_BIND`                               | `--bind`                               | `127.0.0.1:8080` |
+| `migration_mode`                     | `OWLSPACE_MIGRATION_MODE`                     | `--migration-mode`                     | `verify`         |
+| `auth_local_password_enabled`        | `OWLSPACE_AUTH_LOCAL_PASSWORD_ENABLED`        | `--auth-local-password-enabled`        | `true`           |
+| `auth_local_session_renewal_enabled` | `OWLSPACE_AUTH_LOCAL_SESSION_RENEWAL_ENABLED` | `--auth-local-session-renewal-enabled` | `false`          |
+| `auth_owlauth_enabled`               | `OWLSPACE_AUTH_OWLAUTH_ENABLED`               | `--auth-owlauth-enabled`               | `false`          |
+| `auth_local_signup_enabled`          | `OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED`          | `--auth-local-signup-enabled`          | `false`          |
 
 | Top-level TOML field    | Environment variable             | Purpose                                                               |
 | ----------------------- | -------------------------------- | --------------------------------------------------------------------- |
@@ -100,7 +101,11 @@ The native binary and container use the same order, from lowest to highest prece
 
 Omit `audit_retention_days` to skip automatic audit deletion by default. If configured, set an integer from 1 to 36,500 days. The effective Organization authority policy can override the deployment default; the usage APIs report the effective policy. Use `off` for `maintenance_interval` to disable the in-process maintenance timer or for `scheduler_max_wait` to disable the internal scheduler's cross-replica wait cap.
 
-At least one provider must be configured. Local signup requires local password auth, and multi-organization wrappers require OwlAuth with local password auth disabled. The three auth environment flags accept `true`/`false` or `1`/`0`.
+At least one provider must be configured. Local signup and local session renewal require local password auth. Multi-organization wrappers require OwlAuth with local password auth disabled. The auth environment flags accept `true`/`false` or `1`/`0`.
+
+Local password sessions expire seven days after sign-in by default. To keep users signed in across regular foreground use, upgrade all Core replicas before setting `OWLSPACE_AUTH_LOCAL_SESSION_RENEWAL_ENABLED=true` on every replica. Activity then resets the local deadline to seven days; an unattended app does not keep the session alive. Turning the option off retains any committed deadline and stops further local renewal.
+
+Keep mixed Core versions brief during upgrades. Older replicas do not write the sign-in binding cookie. A sign-in through an old replica can leave a previous binding in the browser, requiring sign-in again through an upgraded replica.
 
 ### Secrets
 
@@ -184,6 +189,8 @@ Enable `OWLSPACE_AUTH_OWLAUTH_ENABLED` on Core. Leave `OWLSPACE_AUTH_LOCAL_PASSW
 | `OWLSPACE_OWLAUTH_PREVIOUS_WEBHOOK_SECRET` | Optional previous signing secret during overlap        |
 
 All five key and secret settings accept a `_FILE` source instead of the inline variable. Register the exact redirect URI `{public_origin}/api/browser/auth/owlauth/callback` and the webhook endpoint `{public_origin}/api/webhooks/owlauth` in OwlAuth. OwlSpace uses the OwlAuth Runtime handoff with S256 PKCE, then verifies the Runtime access token against the Project JWKS. It does not expose upstream tokens to the Browser.
+
+On an OwlAuth release that supports idle renewal, opt in on the Application's session policy. Users must sign in again to receive a renewable session; existing fixed sessions and sessions issued by older OwlAuth servers keep their original deadlines. Ordinary token refresh does not extend the session. Foreground renewal respects the Application's idle window and any absolute limit, and OwlSpace caps its own deadline at seven days after successful renewal. The local password renewal switch does not affect OwlAuth.
 
 The first OwlAuth login has no local Organization access. On the server host, run `owlspace-server admin grant-owner --sub <subject-uuid>` using the same Core settings. `--account-id` and `--email` are alternate selectors; use exactly one. An email must match exactly one account because OwlSpace does not merge accounts by email. For operator recovery in OwlAuth-only mode, restore the upstream account before running `grant-owner` again.
 

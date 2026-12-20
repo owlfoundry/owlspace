@@ -1,4 +1,5 @@
 mod administration;
+mod idle_session;
 mod owlauth;
 
 use crate::common::{self, auth as browser};

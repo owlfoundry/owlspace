@@ -2207,9 +2207,9 @@ checksum = "04744f49eae99ab78e0d5c0b603ab218f515ea8cfe5a456d7629ad883a3b6e7d"
 
 [[package]]
 name = "owlauth-client"
-version = "0.8.0"
+version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "1b71fd949d6fd3af8b00bbe190a32bf33fb415e4527d441014eb45bccf345081"
+checksum = "efdea7081bb7465feedb0a7b10a2182148f4f8fb1c872ec842ef84be2c88db2b"
 dependencies = [
  "async-trait",
  "base64 0.23.1",

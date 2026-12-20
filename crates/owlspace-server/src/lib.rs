@@ -413,6 +413,9 @@ impl ServerBuilder {
         auth.carrier_gateway = callbacks.clone();
         auth.bootstrap_env(&config).await?;
         let scheduler_wake = jobs::WakeCoordinator::default();
+        if config.scheduler == SchedulerMode::Internal {
+            auth.scheduler_wake = Some(scheduler_wake.clone());
+        }
         let mut due_hooks = self.due_hooks;
         let runtime = Arc::new(cloud_agents::CloudAgentRuntime::new(
             pool.clone(),

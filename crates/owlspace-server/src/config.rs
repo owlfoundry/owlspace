@@ -241,6 +241,10 @@ struct SettingsPatch {
     /// Enable public signup via built-in email and password.
     #[arg(long, action = ArgAction::Set)]
     auth_local_signup_enabled: Option<bool>,
+
+    /// Renew the seven-day local password session on foreground activity.
+    #[arg(long, action = ArgAction::Set)]
+    auth_local_session_renewal_enabled: Option<bool>,
 }
 
 impl SettingsPatch {
@@ -294,6 +298,10 @@ impl SettingsPatch {
             auth_local_signup_enabled: cli_or_env(self.auth_local_signup_enabled, || {
                 auth_env(env, "OWLSPACE_AUTH_LOCAL_SIGNUP_ENABLED")
             })?,
+            auth_local_session_renewal_enabled: cli_or_env(
+                self.auth_local_session_renewal_enabled,
+                || auth_env(env, "OWLSPACE_AUTH_LOCAL_SESSION_RENEWAL_ENABLED"),
+            )?,
         })
     }
 }
@@ -508,6 +516,8 @@ pub struct ServerConfig {
     pub auth_owlauth_enabled: bool,
     /// Enable public signup via local password authentication.
     pub auth_local_signup_enabled: bool,
+    /// Renew the local password session's seven-day idle window on foreground activity.
+    pub auth_local_session_renewal_enabled: bool,
     /// Canonical public origin, without a path. Forwarded request headers do not select it.
     pub public_origin: String,
     /// Mount path for first-run setup and human-facing links.
@@ -550,6 +560,7 @@ impl Default for ServerConfig {
             auth_local_password_enabled: true,
             auth_owlauth_enabled: false,
             auth_local_signup_enabled: false,
+            auth_local_session_renewal_enabled: false,
             public_origin: "http://localhost:8080".into(),
             pwa_base_path: "/".into(),
             storage: None,
@@ -952,6 +963,9 @@ impl ServerConfig {
         self.auth_local_signup_enabled = layer
             .auth_local_signup_enabled
             .unwrap_or(self.auth_local_signup_enabled);
+        self.auth_local_session_renewal_enabled = layer
+            .auth_local_session_renewal_enabled
+            .unwrap_or(self.auth_local_session_renewal_enabled);
     }
 
     pub(crate) fn validate_audit_retention(&self) -> Result<(), ConfigError> {
@@ -991,6 +1005,11 @@ impl ServerConfig {
         if self.auth_local_signup_enabled && !self.auth_local_password_enabled {
             return Err(ConfigError::Auth(
                 "local signup requires local password authentication",
+            ));
+        }
+        if self.auth_local_session_renewal_enabled && !self.auth_local_password_enabled {
+            return Err(ConfigError::Auth(
+                "local session renewal requires local password authentication",
             ));
         }
         Ok(())
@@ -1112,6 +1131,42 @@ mod tests {
         assert!(!config.auth_local_password_enabled);
         assert!(config.auth_owlauth_enabled);
         assert!(!config.auth_local_signup_enabled);
+    }
+
+    #[test]
+    fn local_session_renewal_is_an_explicit_layered_opt_in() {
+        const KEY: &str = "OWLSPACE_AUTH_LOCAL_SESSION_RENEWAL_ENABLED";
+        let temp = tempfile::tempdir().unwrap();
+        let file = temp.path().join("owlspace.toml");
+        fs::write(
+            &file,
+            "[server]\nauth_local_session_renewal_enabled = true\n",
+        )
+        .unwrap();
+        let path = file.to_str().unwrap();
+        assert!(!load(&[], &[]).unwrap().auth_local_session_renewal_enabled);
+        assert!(
+            load(&["--config", path], &[])
+                .unwrap()
+                .auth_local_session_renewal_enabled
+        );
+        assert!(
+            !load(&["--config", path], &[(KEY, "0")])
+                .unwrap()
+                .auth_local_session_renewal_enabled
+        );
+        assert!(
+            load(
+                &[
+                    "--config",
+                    path,
+                    "--auth-local-session-renewal-enabled=true"
+                ],
+                &[(KEY, "false")]
+            )
+            .unwrap()
+            .auth_local_session_renewal_enabled
+        );
     }
 
     #[test]
@@ -1448,6 +1503,9 @@ mod tests {
         config.auth_local_signup_enabled = true;
         assert!(config.validate_auth(single).is_err());
         config.auth_local_signup_enabled = false;
+        config.auth_local_session_renewal_enabled = true;
+        assert!(config.validate_auth(single).is_err());
+        config.auth_local_session_renewal_enabled = false;
         config.auth_owlauth_enabled = false;
         assert!(config.validate_auth(single).is_err());
     }

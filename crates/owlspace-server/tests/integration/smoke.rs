@@ -35,6 +35,7 @@ use common::postgres_empty;
 
 const RUNTIME_ACCOUNTS_VERSION: i64 = 20_261_219_000_001;
 const RUNTIME_ACCOUNT_POLICY_VERSION: i64 = 20_261_220_000_001;
+const PROVIDER_SESSION_RENEWAL_VERSION: i64 = 20_261_220_000_002;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
@@ -193,6 +194,69 @@ async fn connectors_migration_upgrades_the_agent_context_baseline() {
             .unwrap(),
         baseline
     );
+}
+
+#[tokio::test]
+async fn provider_renewal_migration_preserves_existing_sessions_without_opt_in() {
+    let Some((_db, url, admin)) = postgres_empty().await else {
+        return;
+    };
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|migration| migration.version < PROVIDER_SESSION_RENEWAL_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&admin).await.unwrap();
+    let (account, subject, local, provider) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    sqlx::query("INSERT INTO accounts (id, display_name) VALUES ($1, 'Member')")
+        .bind(account)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO identity_bindings VALUES ('project', $1, $2)")
+        .bind(subject)
+        .bind(account)
+        .execute(&admin)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO bff_sessions (id, account_id, verifier, password_version, expires_at,
+         owlauth_project_id, owlauth_subject, owlauth_app_id, provider_session_id, provider_tokens,
+         provider_access_expires_at) VALUES
+         ($1,$3,decode(repeat('00',32),'hex'),1,'2030-01-01',NULL,NULL,NULL,NULL,NULL,NULL),
+         ($2,$3,decode(repeat('00',32),'hex'),NULL,'2030-01-01','project',$4,'app',gen_random_uuid(),
+          decode('001122','hex'),'2029-01-01')",
+    )
+    .bind(local)
+    .bind(provider)
+    .bind(account)
+    .bind(subject)
+    .execute(&admin)
+    .await
+    .unwrap();
+    migrations::apply(&inline(&url)).await.unwrap();
+    migrations::verify(&admin).await.unwrap();
+    assert_full_history(&admin).await;
+    let preserved: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM bff_sessions WHERE provider_renew_after IS NULL
+         AND provider_rotation_backoff_until IS NULL AND revoked_at IS NULL
+         AND expires_at = '2030-01-01' AND ((id = $1 AND password_version = 1)
+           OR (id = $2 AND provider_tokens = decode('001122','hex')
+             AND provider_access_expires_at = '2029-01-01'))",
+    )
+    .bind(local)
+    .bind(provider)
+    .fetch_one(&admin)
+    .await
+    .unwrap();
+    assert_eq!(preserved, 2);
 }
 
 #[tokio::test]
@@ -506,6 +570,7 @@ async fn assert_full_history(pool: &PgPool) {
             SCOPED_FILES_VERSION,
             RUNTIME_ACCOUNTS_VERSION,
             RUNTIME_ACCOUNT_POLICY_VERSION,
+            PROVIDER_SESSION_RENEWAL_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();

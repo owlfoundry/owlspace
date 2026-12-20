@@ -17,6 +17,8 @@ use tower::ServiceExt;
 pub const ORIGIN: &str = "http://localhost:8080";
 pub const BROWSER: &str = "/api/browser";
 pub const PASSWORD: &str = "correct horse battery staple";
+pub const SESSION_COOKIE: &str = "__Host-owlspace-session=";
+pub const SESSION_BINDING_COOKIE: &str = "__Host-owlspace-session-binding=";
 
 pub fn secret(value: impl Into<String>) -> SecretSource {
     SecretSource::Inline(SecretValue::new(value.into()))
@@ -109,9 +111,25 @@ fn split_cookie(raw: &str) -> String {
     raw.split(';').next().unwrap().to_owned()
 }
 
+pub fn session_cookies(response: &Response) -> String {
+    let proof = cookie(response, SESSION_COOKIE);
+    assert_eq!(
+        split_cookie(response.headers()[header::SET_COOKIE].to_str().unwrap()),
+        proof
+    );
+    let binding = cookie(response, SESSION_BINDING_COOKIE);
+    let (id, _) = proof
+        .strip_prefix(SESSION_COOKIE)
+        .unwrap()
+        .split_once('.')
+        .unwrap();
+    assert_eq!(binding.strip_prefix(SESSION_BINDING_COOKIE).unwrap(), id);
+    format!("{proof}; {binding}")
+}
+
 pub async fn session(response: Response) -> (Browser, Value) {
     assert_eq!(response.status(), StatusCode::OK);
-    let cookie = cookie(&response, "__Host-owlspace-session=");
+    let cookie = session_cookies(&response);
     let body = expect(response, StatusCode::OK).await;
     (
         Browser {

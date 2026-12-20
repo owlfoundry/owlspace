@@ -77,6 +77,14 @@ json_endpoint!(register_with_invite, post "/api/browser/auth/invite-registration
 endpoint!(accept_invite, post "/api/browser/auth/invite", 204 "Invite accepted",
     request_body (content = InviteAcceptance), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(read_session, get "/api/browser/auth/session", 200 "Live session, account profile, and authorized scope discovery" => SessionContext, security(("browser_session" = [])));
+#[utoipa::path(post, path = "/api/browser/auth/session/renew", operation_id = "renew_session",
+    security(("browser_session" = [], "origin" = [], "csrf" = [])),
+    responses((status = 204, description = "Activity handled; eligible sessions may renew",
+        headers(("Cache-Control" = String, description = "no-store"),
+            ("X-OwlSpace-Renew-After-Ms" = u32, description = "Optional minimum delay before a new foreground activity attempt"))),
+        (status = "default", description = "Authentication or action failed", body = AuthFailure)))]
+#[allow(dead_code)]
+fn renew_session() {}
 endpoint!(logout, delete "/api/browser/auth/session", 204 "Session revoked",
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(change_password, post "/api/browser/auth/change-password", 204 "Password changed and previous sessions revoked",

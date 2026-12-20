@@ -44,6 +44,9 @@ pub struct SessionContext {
     pub account_id: Uuid,
     pub csrf_token: String,
     pub must_change_password: bool,
+    /// Foreground activity can renew this BFF session without signing in again.
+    #[serde(default)]
+    pub idle_renewal_available: bool,
     #[schema(required = true)]
     pub email: Option<String>,
     pub display_name: String,

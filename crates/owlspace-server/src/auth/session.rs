@@ -7,11 +7,28 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{AuthError, AuthService, B64, Result, Secret, hash, matches_digest};
-use crate::authority::{AuthorityError, HumanCaller, OrgAction, OrgRole, lock_accounts};
+use crate::{
+    authority::{AuthorityError, HumanCaller, OrgAction, OrgRole, lock_accounts},
+    jobs::record_committed_wake,
+};
 use base64::Engine as _;
 
 pub(super) const COOKIE: &str = "__Host-owlspace-session";
+pub(super) const SESSION_BINDING_COOKIE: &str = "__Host-owlspace-session-binding";
 pub(super) const CSRF_HEADER: &str = "x-owlspace-csrf";
+
+#[derive(Clone, Copy)]
+enum IdleRenewalSource {
+    Fixed,
+    Local,
+    OwlAuth,
+}
+
+#[derive(Default)]
+pub(super) struct IdleRenewal {
+    pub(super) cookie_expires_at: Option<OffsetDateTime>,
+    pub(super) retry_after_ms: Option<u32>,
+}
 
 /// An admitted BFF session. Mutations must recheck it on their write transaction.
 #[derive(Clone)]
@@ -23,6 +40,7 @@ pub struct VerifiedSession {
     pub(super) push_enrollment_generation: i64,
     csrf: String,
     pub(super) must_change_password: bool,
+    idle_renewal: IdleRenewalSource,
 }
 
 impl VerifiedSession {
@@ -33,6 +51,10 @@ impl VerifiedSession {
 
     pub(crate) const fn session_id(&self) -> Uuid {
         self.id
+    }
+
+    pub(super) fn idle_renewal_available(&self) -> bool {
+        !matches!(self.idle_renewal, IdleRenewalSource::Fixed)
     }
 
     pub(super) fn csrf_token(&self) -> &str {
@@ -58,8 +80,11 @@ pub(super) struct SessionLive {
     pub(super) provider_tokens: Option<Vec<u8>>,
     pub(super) provider_access_expires_at: Option<OffsetDateTime>,
     pub(super) refresh_claim: Option<Uuid>,
-    expires_at: OffsetDateTime,
-    refresh_deadline: Option<OffsetDateTime>,
+    pub(super) expires_at: OffsetDateTime,
+    pub(super) refresh_deadline: Option<OffsetDateTime>,
+    pub(super) provider_renew_after: Option<OffsetDateTime>,
+    pub(super) provider_rotation_backoff_until: Option<OffsetDateTime>,
+    pub(super) observed_at: OffsetDateTime,
 }
 
 pub(super) struct NewSession {
@@ -91,6 +116,15 @@ impl AuthService {
         headers: &HeaderMap,
     ) -> Result<VerifiedSession> {
         let secret = Secret::parse(cookie(headers, COOKIE).ok_or(AuthError::Unauthorized)?, "")?;
+        if let Some(binding) = unique_cookie(headers, SESSION_BINDING_COOKIE)?
+            && binding
+                != secret
+                    .id
+                    .as_hyphenated()
+                    .encode_lower(&mut Uuid::encode_buffer())
+        {
+            return Err(AuthError::Unauthorized);
+        }
         let row = self.session_row(db, secret.id).await?;
         let verifier = secret.verifier();
         if !matches_digest(&row.verifier, &verifier) {
@@ -104,6 +138,16 @@ impl AuthService {
             push_enrollment_generation: row.push_enrollment_generation,
             csrf: csrf_token(&secret.entropy),
             must_change_password: row.must_change_password,
+            idle_renewal: if row.provider_renew_after.is_some() {
+                IdleRenewalSource::OwlAuth
+            } else if self.local_password.renewable()
+                && row.password_version.is_some()
+                && !row.must_change_password
+            {
+                IdleRenewalSource::Local
+            } else {
+                IdleRenewalSource::Fixed
+            },
         })
     }
 
@@ -126,7 +170,8 @@ impl AuthService {
         let row: SessionLive = sqlx::query_as("SELECT s.account_id, s.verifier, s.password_version, s.push_enrollment_generation,
             coalesce(c.must_change_password AND s.password_version IS NOT NULL, false) AS must_change_password,
             s.owlauth_project_id, s.owlauth_app_id, s.owlauth_subject, s.provider_session_id, s.provider_tokens,
-            s.provider_access_expires_at, s.refresh_claim, s.expires_at, s.refresh_deadline
+            s.provider_access_expires_at, s.refresh_claim, s.expires_at, s.refresh_deadline,
+            s.provider_renew_after, s.provider_rotation_backoff_until, clock_timestamp() AS observed_at
             FROM bff_sessions s JOIN accounts a ON a.id = s.account_id AND a.status = 'active'
             LEFT JOIN local_credentials c ON c.account_id = s.account_id
             WHERE s.id = $1 AND s.revoked_at IS NULL AND s.expires_at > clock_timestamp()
@@ -134,7 +179,7 @@ impl AuthService {
             AND (s.password_version IS NULL OR s.password_version = c.password_version)")
             .bind(id).fetch_optional(db).await?.ok_or(AuthError::Unauthorized)?;
         if row.password_version.is_some() {
-            if !self.local_enabled {
+            if !self.local_password.enabled() {
                 return Err(AuthError::Unauthorized);
             }
         } else if !self
@@ -251,6 +296,61 @@ impl AuthService {
         }
     }
 
+    pub(super) async fn renew_idle_session(
+        &self,
+        session: &VerifiedSession,
+    ) -> Result<IdleRenewal> {
+        if matches!(session.idle_renewal, IdleRenewalSource::OwlAuth) {
+            return self.renew_owlauth_session(session).await;
+        }
+        let mut tx = self.begin().await?;
+        lock_accounts(&mut tx, &[session.account_id]).await?;
+        let row = self.check_session(&mut tx, session, false).await?;
+        let Some(version) = row
+            .password_version
+            .filter(|_| self.local_password.renewable())
+        else {
+            return Ok(IdleRenewal::default());
+        };
+        let expires_at = sqlx::query_scalar(
+            "UPDATE bff_sessions SET expires_at = clock_timestamp() + interval '168 hours'
+             WHERE (account_id, id, password_version) = ($1, $2, $3)
+               AND revoked_at IS NULL AND expires_at > clock_timestamp()
+               AND refresh_claim IS NULL AND refresh_deadline IS NULL
+             RETURNING expires_at",
+        )
+        .bind(session.account_id)
+        .bind(session.id)
+        .bind(version)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AuthError::Unauthorized)?;
+        // Extend only carriers still governed by the prior BFF deadline. Independent caps
+        // (including pending admission), elapsed deadlines and existing kicks stay in force.
+        let updated = sqlx::query(
+            "UPDATE ws_connections SET authority_expires_at = $4
+             WHERE (account_id, bff_session_id) = ($1, $2)
+               AND authority_expires_at = $3 AND authority_expires_at > clock_timestamp()
+               AND kick_requested_at IS NULL
+               AND (state <> 'pending' OR pending_expires_at > clock_timestamp())",
+        )
+        .bind(session.account_id)
+        .bind(session.id)
+        .bind(row.expires_at)
+        .bind(expires_at)
+        .execute(&mut *tx)
+        .await?
+        .rows_affected();
+        tx.commit().await?;
+        if updated != 0 {
+            record_committed_wake(expires_at);
+        }
+        Ok(IdleRenewal {
+            cookie_expires_at: Some(expires_at),
+            retry_after_ms: None,
+        })
+    }
+
     pub(super) async fn logout(&self, session: &VerifiedSession) -> Result<()> {
         let mut tx = self.begin().await?;
         lock_accounts(&mut tx, &[session.account_id]).await?;
@@ -290,10 +390,17 @@ pub(super) async fn revoke_sessions(
     session: Option<Uuid>,
 ) -> Result<crate::presence::Changes> {
     let changes = crate::carriers::kick_browser(db, account, session, None, None).await?;
-    sqlx::query("UPDATE bff_sessions SET revoked_at = clock_timestamp(), provider_tokens = NULL,
-        provider_access_expires_at = NULL, refresh_claim = NULL, refresh_deadline = NULL WHERE account_id = $1 AND revoked_at IS NULL
-        AND ($2::uuid IS NULL OR id = $2)")
-        .bind(account).bind(session).execute(&mut *db).await?;
+    sqlx::query(
+        "UPDATE bff_sessions SET revoked_at = clock_timestamp(), provider_tokens = NULL,
+        provider_access_expires_at = NULL, provider_renew_after = NULL,
+        provider_rotation_backoff_until = NULL, refresh_claim = NULL, refresh_deadline = NULL
+        WHERE account_id = $1 AND revoked_at IS NULL
+        AND ($2::uuid IS NULL OR id = $2)",
+    )
+    .bind(account)
+    .bind(session)
+    .execute(&mut *db)
+    .await?;
     crate::notifications::push::remove_session(db, account, session).await?;
     Ok(changes)
 }
@@ -330,20 +437,30 @@ pub(super) async fn disable_account(
 }
 
 pub(super) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    unique_cookie(headers, name).ok().flatten()
+}
+
+fn unique_cookie<'a>(headers: &'a HeaderMap, name: &str) -> Result<Option<&'a str>> {
     let mut found = None;
     for value in headers.get_all(axum::http::header::COOKIE) {
-        for (key, value) in value
+        for pair in value
             .to_str()
-            .ok()?
+            .map_err(|_| AuthError::Unauthorized)?
             .split(';')
-            .filter_map(|pair| pair.trim().split_once('='))
         {
-            if key == name && found.replace(value).is_some() {
-                return None;
+            let pair = pair.trim();
+            match pair.split_once('=') {
+                Some((key, value)) if key.trim() == name => {
+                    if key != name || found.replace(value).is_some() {
+                        return Err(AuthError::Unauthorized);
+                    }
+                }
+                None if pair == name => return Err(AuthError::Unauthorized),
+                _ => {}
             }
         }
     }
-    found
+    Ok(found)
 }
 
 pub(super) fn csrf_token(entropy: &[u8]) -> String {

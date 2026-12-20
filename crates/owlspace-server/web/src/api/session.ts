@@ -1,12 +1,13 @@
 import { ValidationError } from "../i18n/validation-error.ts";
 import { QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
 import type { Middleware } from "openapi-fetch";
-import { useSyncExternalStore } from "react";
+import { useEffect, useSyncExternalStore } from "react";
 
 import type { components } from "../generated/browser-api";
 
 import { completeSetup, setupQueryKey } from "./setup-cache";
 import { createBrowserClient } from "./client";
+import { renewalDelay, watchSessionActivity } from "./session-activity";
 import {
   clearDiscussionChildren,
   clearRuntimeAuthorityCache,
@@ -41,6 +42,8 @@ const epochs = createAuthorityEpochs();
 export const identityEpoch = epochs.identityEpoch;
 export const authorityGeneration = epochs.authorityGeneration;
 let active: Schema<"SessionContext"> | null = null;
+let abortIdleRenewal: (() => void) | undefined;
+let signingOut: number | undefined;
 let pending:
   | { task: Promise<Schema<"SessionContext"> | null>; abort: AbortController }
   | undefined;
@@ -268,6 +271,19 @@ export async function reloadSession() {
   await queryClient.invalidateQueries({ queryKey: ["session"] });
 }
 
+export async function logoutSession() {
+  const start = identityEpoch();
+  signingOut = start;
+  abortIdleRenewal?.();
+  try {
+    const { response } = await api.DELETE("/api/browser/auth/session");
+    ensureOk(response);
+    if (start === identityEpoch()) clearIdentity();
+  } finally {
+    if (signingOut === start) signingOut = undefined;
+  }
+}
+
 api.use({
   async onRequest({ request }) {
     const scope = requestAuthorityScope(new URL(request.url).pathname);
@@ -307,11 +323,39 @@ api.use({
 
 export function useSession() {
   const current = useIdentityEpoch();
-  return useQuery({
+  const query = useQuery({
     queryKey: ["session", current],
     queryFn: readSession,
     staleTime: 0,
   });
+  const account = query.data?.account_id;
+  const csrf = query.data?.csrf_token;
+  const renewable = query.data?.idle_renewal_available;
+  useEffect(() => {
+    if (!renewable || !account || !csrf || current !== identityEpoch()) return;
+    const proof = sessionProof(account);
+    const activity = watchSessionActivity(async (signal) => {
+      if (signingOut === current) return;
+      const { response } = await raw.POST("/api/browser/auth/session/renew", {
+        headers: proof(),
+        signal,
+      });
+      // Fetch can settle late while a logout or account change is in progress.
+      // Renewal carries no identity data. Re-read authority on a current 401 only.
+      if (signal.aborted || signingOut === current) return;
+      proof();
+      if (response.status === 401) await revalidateSession();
+      return renewalDelay(response);
+    });
+    abortIdleRenewal = activity.abort;
+    const unsubscribe = onIdentityCleared(activity.dispose);
+    return () => {
+      unsubscribe();
+      if (abortIdleRenewal === activity.abort) abortIdleRenewal = undefined;
+      activity.dispose();
+    };
+  }, [account, csrf, current, renewable]);
+  return query;
 }
 
 export function useCapabilities(authenticated: boolean) {
