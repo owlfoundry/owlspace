@@ -14,7 +14,8 @@ use thiserror::Error;
 use crate::config::{ConfigError, SecretSource};
 
 /// `SQLx` Core migrations compiled into the server. To apply them under the Core
-/// advisory lock, use [`apply`] or hold [`CORE_MIGRATION_LOCK_KEY`] on your own direct connection.
+/// advisory lock, use [`apply`], [`apply_and_return_connection`], or hold
+/// [`CORE_MIGRATION_LOCK_KEY`] on your own direct connection.
 pub static CORE_MIGRATOR: Migrator = sqlx::migrate!("./migrations");
 
 /// Core's session-level PostgreSQL advisory lock key (ASCII `OWLSCORE`).
@@ -54,8 +55,8 @@ pub enum MigrationError {
     /// PostgreSQL was unreachable or denied the connection.
     #[error("could not connect to PostgreSQL using {0}")]
     Connection(&'static str),
-    /// Core migration locking failed.
-    #[error("could not acquire the Core migration advisory lock")]
+    /// A Core migration advisory lock operation failed.
+    #[error("Core migration advisory lock operation failed")]
     Lock,
     /// `SQLx` could not apply Core migrations.
     #[error("could not apply Core migrations")]
@@ -144,6 +145,32 @@ pub(crate) async fn begin_measured(
 /// # Errors
 /// Returns a redacted error if the direct connection, lock, or migration fails.
 pub async fn apply(direct: &SecretSource) -> Result<(), MigrationError> {
+    apply_locked(direct).await.map(drop)
+}
+
+/// Apply Core migrations, then return the direct connection with the Core lock released.
+///
+/// An embedder can use this connection to run its own migrations under a distinct advisory
+/// lock, schema, and migration history. The connection is dropped on error or cancellation.
+///
+/// # Errors
+/// Returns a redacted error if connection, locking, migration, or lock release fails.
+pub async fn apply_and_return_connection(
+    direct: &SecretSource,
+) -> Result<PgConnection, MigrationError> {
+    let mut connection = apply_locked(direct).await?;
+    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
+        .bind(CORE_MIGRATION_LOCK_KEY)
+        .fetch_one(&mut connection)
+        .await
+        .map_err(|_| MigrationError::Lock)?;
+    if !released {
+        return Err(MigrationError::Lock);
+    }
+    Ok(connection)
+}
+
+async fn apply_locked(direct: &SecretSource) -> Result<PgConnection, MigrationError> {
     let options = database_options(Some(direct), DIRECT_URL)?;
     let mut connection: PgConnection = tokio::time::timeout(DATABASE_TIMEOUT, options.connect())
         .await
@@ -164,7 +191,8 @@ pub async fn apply(direct: &SecretSource) -> Result<(), MigrationError> {
             MigrateError::VersionMissing(version) => MigrationError::UnexpectedVersion(version),
             MigrateError::Dirty(version) => MigrationError::Dirty(version),
             _ => MigrationError::Apply,
-        })
+        })?;
+    Ok(connection)
 }
 
 /// Check Core migration history with a single read-only query through the runtime pool.
