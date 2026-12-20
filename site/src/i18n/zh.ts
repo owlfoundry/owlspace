@@ -20,7 +20,7 @@ export const zh: SiteCopy = {
   },
   hero: {
     title: "一张看板，人和 Agent 一起做事。",
-    text: "把团队、@Space 和你已经在用的 AI Agent 聚到同一个工作区。上下文、决策和交接都跟着任务走。",
+    text: "团队、@Space 和你已经在用的 AI Agent 在同一个工作区协作。上下文、决策和交接都跟着任务走。",
     github: "查看开源仓库",
     explore: "看懂运转机制",
     spec: "阅读设计规范",

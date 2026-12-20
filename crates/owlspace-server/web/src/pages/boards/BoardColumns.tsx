@@ -153,21 +153,22 @@ function CardFace({
         }}
       >
         <span className="board-card-top">
+          <CardNumber card={card} />
           {card.priority !== "none" && (
             <PriorityBadge compact priority={card.priority} />
           )}
-          <CardNumber card={card} />
-          {assignees.length > 0 && (
-            <span className="board-card-people">
-              {assignees.slice(0, 2).map((person) => (
-                <span key={person.account_id} title={person.display_name}>
-                  <Avatar name={person.display_name} />
-                </span>
-              ))}
-            </span>
-          )}
         </span>
         <strong>{card.title}</strong>
+        {assignees[0] && (
+          <span
+            className="board-card-people"
+            title={assignees.map(({ display_name }) => display_name).join(", ")}
+          >
+            <Avatar name={assignees[0].display_name} />
+            <bdi>{assignees[0].display_name}</bdi>
+            {assignees.length > 1 && <small>+{assignees.length - 1}</small>}
+          </span>
+        )}
       </Link>
       {snapshot?.blocking_gate ? (
         <div className="gate-cue">
@@ -531,9 +532,15 @@ export function BoardSurface({
       </WorkBar>
       <div className="board-layout" data-inspector={hasInspector || undefined}>
         <div className="board-work">
-          <RefreshCue
-            active={!!columns && (columnsQuery.isFetching || all.isFetching)}
-          />
+          <div className="sr-only">
+            <RefreshCue
+              active={
+                columnsQuery.isFetching ||
+                all.isFetching ||
+                cardsQuery.isFetching
+              }
+            />
+          </div>
           <CardViewToolbar
             model={model}
             changeParams={(params) =>
@@ -568,6 +575,7 @@ export function BoardSurface({
           ) : null}
           <div
             className="board-columns"
+            aria-busy={columnsQuery.isFetching || cardsQuery.isFetching}
             ref={scroll}
             data-dragging={drag ? true : undefined}
             onDragOver={(event) => {

@@ -86,9 +86,11 @@ export function MachineMark() {
 export function AgentIdentity({
   agent,
   secondary,
+  nameControl,
 }: {
   agent: Schema<"AgentRegistration">;
   secondary?: import("react").ReactNode;
+  nameControl?: import("react").ReactNode;
 }) {
   const { t } = useLocale();
   // A desired harness is not an observation of the running process.
@@ -113,7 +115,7 @@ export function AgentIdentity({
         {...(icon ? { image: icon } : {})}
       />
       <div>
-        <strong>{agent.name}</strong>
+        {nameControl ?? <strong>{agent.name}</strong>}
         <div className="row agent-status">
           {secondary}
           {harness ? (

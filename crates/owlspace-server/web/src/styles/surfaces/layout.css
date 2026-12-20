@@ -206,7 +206,22 @@
 .safe-markdown :is(p, ul, ol, blockquote, pre) {
   margin-block: 5px;
 }
+.safe-markdown :is(ul, ol) {
+  padding-inline-start: 22px;
+}
+.safe-markdown ul {
+  list-style-type: disc;
+}
+.safe-markdown ol {
+  list-style-type: decimal;
+}
+.safe-markdown li + li {
+  margin-block-start: 3px;
+}
 .safe-markdown pre {
+  direction: ltr;
+  text-align: start;
+  white-space: pre;
   overflow: auto;
   padding: 8px;
   background: var(--owl-sidebar);

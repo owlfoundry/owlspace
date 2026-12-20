@@ -60,22 +60,21 @@ const priorityPaths = {
 } as const;
 
 // Same glyph and semantic states as the app's CardPresentation.
-export function DemoCardMeta({
+export function DemoPriority({
   demo,
   card,
 }: {
   demo: SiteCopy["demo"];
   card: DemoCardKey;
 }) {
-  const { priority, swatch } = demoCards[card];
+  const { priority } = demoCards[card];
   return (
-    <>
+    <span className="demo-priority" data-priority={priority}>
       <svg
         viewBox="0 0 16 16"
         className="ui-icon priority-icon"
         data-priority={priority}
-        role="img"
-        aria-label={demo.priority[priority]}
+        aria-hidden="true"
         fill="none"
         stroke="currentColor"
         strokeWidth="1.6"
@@ -83,6 +82,21 @@ export function DemoCardMeta({
       >
         <path d={priorityPaths[priority]} />
       </svg>
+      {demo.priority[priority]}
+    </span>
+  );
+}
+
+export function DemoCardMeta({
+  demo,
+  card,
+}: {
+  demo: SiteCopy["demo"];
+  card: DemoCardKey;
+}) {
+  const { swatch } = demoCards[card];
+  return (
+    <>
       <span className="swatch-pill" data-swatch={swatch}>
         <span className="swatch-dot" aria-hidden="true" />
         {demo.labels[card]}

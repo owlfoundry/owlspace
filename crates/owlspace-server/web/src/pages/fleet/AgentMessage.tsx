@@ -17,6 +17,7 @@ export function AgentMessage({
   readOnly,
   unverified = false,
   nextStep = false,
+  credentialHintId,
   refresh,
 }: {
   scope: Scope;
@@ -26,6 +27,7 @@ export function AgentMessage({
   readOnly: boolean;
   unverified?: boolean;
   nextStep?: boolean;
+  credentialHintId?: string;
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
@@ -60,6 +62,8 @@ export function AgentMessage({
 
   const reason =
     unavailable ?? (!summaries ? "runtime.messageChecking" : undefined);
+  const sharedHint =
+    reason === "runtime.noActiveCredential" ? credentialHintId : undefined;
   const open = () => {
     if (reason || !epoch.current) return;
     const attempt = epoch.current;
@@ -86,12 +90,12 @@ export function AgentMessage({
         variant="quiet"
         size="sm"
         disabled={!!reason || action.pending}
-        aria-describedby={reason ? hint : undefined}
+        aria-describedby={reason ? (sharedHint ?? hint) : undefined}
         onClick={open}
       >
         {action.pending ? t("runtime.openingConversation") : message}
       </Button>
-      {reason && (
+      {reason && !sharedHint && (
         <small className="muted" id={hint}>
           {t(reason)}
         </small>

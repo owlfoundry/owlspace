@@ -14,7 +14,7 @@ import type { ReactNode } from "react";
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
 import { api, ensureOk, required, type Schema } from "../../api/session";
 import {
   authorizedData,
@@ -117,6 +117,7 @@ function InstructionsEditor({
   edit: boolean;
 }) {
   const { t } = useLocale();
+  const heading = useId();
   const instruction = useQuery(schedulingInstructionsOptions(path));
   const data = readable(instruction);
   const save = useAction();
@@ -135,7 +136,13 @@ function InstructionsEditor({
   return (
     <section className="stack">
       <div>
-        <h3>{t("agents.schedulingInstructions")}</h3>
+        <h3 id={heading}>
+          {t(
+            "agent" in path
+              ? "settings.agentInstructions"
+              : "fleet.machineInstructions",
+          )}
+        </h3>
         <p className="muted">
           {t("fleet.instructionsFor", {
             target: t(
@@ -171,22 +178,15 @@ function InstructionsEditor({
               });
             }}
           >
-            <Field
-              label={
-                "agent" in path
-                  ? t("settings.agentInstructions")
-                  : t("fleet.machineInstructions")
-              }
-            >
-              <Textarea
-                name="instructions"
-                rows={4}
-                maxLength={16000}
-                disabled={save.pending}
-                value={draft ?? data.instructions}
-                onChange={(event) => setDraft(event.currentTarget.value)}
-              />
-            </Field>
+            <Textarea
+              aria-labelledby={heading}
+              name="instructions"
+              rows={4}
+              maxLength={16000}
+              disabled={save.pending}
+              value={draft ?? data.instructions}
+              onChange={(event) => setDraft(event.currentTarget.value)}
+            />
             <ErrorState error={save.error} />
             <Button
               type="submit"
@@ -736,28 +736,11 @@ export function LocalAgentDetails({
   return (
     <>
       <div className="stack agent-management">
-        <div className="row spread operation-wrap">
-          <p className="muted">
-            {t("agents.agentId")} <code dir="ltr">{agent.agent_id}</code>
-          </p>
-          {reconnect && !agent.credential_active && (
-            <Button onClick={() => setConnecting(true)}>
-              {t("runtime.connectAgent")}
-            </Button>
-          )}
-          {cleanup && (
-            <div className="row operation-wrap">
-              {agent.credential_active && (
-                <Button variant="quiet" onClick={() => setConfirm("revoke")}>
-                  {t("agents.revokeAgentCredential")}
-                </Button>
-              )}
-              <Button variant="quiet" onClick={() => setConfirm("remove")}>
-                {t("agents.removeAgent")}
-              </Button>
-            </div>
-          )}
-        </div>
+        {reconnect && !agent.credential_active && (
+          <Button onClick={() => setConnecting(true)}>
+            {t("runtime.connectAgent")}
+          </Button>
+        )}
         <AgentRuntime
           key={JSON.stringify(agent.desired_runtime_config ?? null)}
           path={path}
@@ -767,6 +750,30 @@ export function LocalAgentDetails({
           refresh={refresh}
         />
         <SchedulingInstructions path={path} edit={edit} />
+        <section className="stack agent-access-actions">
+          <h3>{t("agents.agentAccess")}</h3>
+          <p className="muted">
+            {t("agents.agentId")} <code dir="ltr">{agent.agent_id}</code>
+          </p>
+          {cleanup && (
+            <div className="row operation-wrap">
+              {agent.credential_active && (
+                <Button
+                  variant="quiet-danger"
+                  onClick={() => setConfirm("revoke")}
+                >
+                  {t("agents.revokeAgentCredential")}
+                </Button>
+              )}
+              <Button
+                variant="quiet-danger"
+                onClick={() => setConfirm("remove")}
+              >
+                {t("agents.removeAgent")}
+              </Button>
+            </div>
+          )}
+        </section>
       </div>
       {connecting && reconnect && (
         <ConnectCodeDialog

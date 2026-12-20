@@ -395,24 +395,27 @@ export function CloudAgentSetup({
                   />
                 )}
               {agent && canCleanup && active && !issued && (
-                <div className="row cloud-row">
-                  {canUnbind && effective?.verified_at && (
+                <section className="stack agent-access-actions">
+                  <h3>{t("agents.agentAccess")}</h3>
+                  <div className="row cloud-row">
+                    {canUnbind && effective?.verified_at && (
+                      <Button
+                        variant="quiet-danger"
+                        disabled={transitioning}
+                        onClick={() => setRemoving(true)}
+                      >
+                        {t("cloud.unbind")}
+                      </Button>
+                    )}
                     <Button
                       variant="quiet-danger"
                       disabled={transitioning}
-                      onClick={() => setRemoving(true)}
+                      onClick={() => setReissue(true)}
                     >
-                      {t("cloud.unbind")}
+                      {t("cloud.revoke")}
                     </Button>
-                  )}
-                  <Button
-                    variant="quiet-danger"
-                    disabled={transitioning}
-                    onClick={() => setReissue(true)}
-                  >
-                    {t("cloud.revoke")}
-                  </Button>
-                </div>
+                  </div>
+                </section>
               )}
             </>
           )}

@@ -1,7 +1,7 @@
 import { useEffect, useReducer, useRef, useState } from "react";
 import type { SiteCopy } from "../i18n/schema";
 import { DemoAgent } from "./DemoAgent";
-import { DemoIcon, DemoPerson } from "./DemoVisuals";
+import { DemoIcon, DemoPerson, DemoPriority } from "./DemoVisuals";
 import {
   initialMechanism,
   mechanismInterval,
@@ -230,16 +230,19 @@ function MechanismScene({
         <>
           <div className="mechanism-pane">
             {boardTitle}
-            <div className="mechanism-node">
-              <span className="swatch-pill" data-swatch="teal">
-                <StatusIcon kind="ready" />
-                {demo.columns.ready}
-              </span>
+            <div className="mechanism-node mechanism-card-start">
+              <div className="mechanism-card-meta">
+                <span className="swatch-pill" data-swatch="teal">
+                  <StatusIcon kind="ready" />
+                  {demo.columns.ready}
+                </span>
+                <DemoPriority demo={demo} card="onboarding" />
+              </div>
               <p>
                 <bdi dir="ltr" className="ui-id">
                   {demoCards.onboarding.id}
                 </bdi>{" "}
-                {demo.cards.onboarding.title}
+                <strong>{demo.cards.onboarding.title}</strong>
               </p>
             </div>
             <div className="mechanism-node mechanism-comment">

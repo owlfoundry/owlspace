@@ -34,7 +34,6 @@ import {
   Pill,
   Skeleton,
   SegmentedControl,
-  Field,
   Select,
   Option,
 } from "../components/ui";
@@ -660,6 +659,7 @@ export function AgentsPage(props: FleetProps) {
         <ul className="operation-list collection-list agent-roster">
           {roster.map(({ machine, agent }) => {
             const capabilities = message(agent, machine);
+            const credentialHintId = `agent-credential-${agent.agent_id}`;
             return (
               <li className="runtime-row" key={agent.agent_id}>
                 <button
@@ -683,20 +683,22 @@ export function AgentsPage(props: FleetProps) {
                 </button>
                 <div className="row operation-wrap agent-readiness">
                   <Pill>{codeLabel(t, agent.presence)}</Pill>
-                  <Pill tone={agent.credential_active ? "neutral" : "warning"}>
-                    {t(
-                      agent.credential_active
-                        ? "runtime.credentialActive"
-                        : "runtime.noActiveCredential",
-                    )}
-                  </Pill>
-                  <small className="muted">
-                    {t(
-                      agentDmUnavailable(agent, capabilities)
-                        ? "runtime.attentionUnavailable"
-                        : "runtime.attentionReady",
-                    )}
-                  </small>
+                  <span id={credentialHintId}>
+                    <Pill
+                      tone={agent.credential_active ? "neutral" : "warning"}
+                    >
+                      {t(
+                        agent.credential_active
+                          ? "runtime.credentialActive"
+                          : "runtime.noActiveCredential",
+                      )}
+                    </Pill>
+                  </span>
+                  {!agentDmUnavailable(agent, capabilities) && (
+                    <small className="muted">
+                      {t("runtime.attentionReady")}
+                    </small>
+                  )}
                 </div>
                 <div className="row operation-wrap agent-row-actions">
                   <AgentMessage
@@ -706,6 +708,7 @@ export function AgentsPage(props: FleetProps) {
                     agent={agent}
                     destination={destination}
                     refresh={refresh}
+                    credentialHintId={credentialHintId}
                     {...capabilities}
                   />
                   <Button
@@ -728,24 +731,44 @@ export function AgentsPage(props: FleetProps) {
         <Dialog
           kind="agent-inspector"
           open
-          title={inspector.agent.name}
+          title={t("agents.agentDetails")}
           close={() => inspect()}
           dismissOnBackdrop
         >
           <div className="agent-inspector stack" key={inspector.agent.agent_id}>
-            <Field label={t("settings.agents")}>
-              <Select
-                value={inspector.agent.agent_id}
-                onValueChange={inspect}
-                disabled={guard?.locked}
-              >
-                {roster.map(({ agent }) => (
-                  <Option value={agent.agent_id} key={agent.agent_id}>
-                    {agent.name}
-                  </Option>
-                ))}
-              </Select>
-            </Field>
+            <div className="row spread operation-wrap">
+              <AgentIdentity
+                agent={inspector.agent}
+                secondary={<bdi>{inspector.machine.name}</bdi>}
+                nameControl={
+                  <Select
+                    aria-label={t("agents.selectAgent")}
+                    value={inspector.agent.agent_id}
+                    onValueChange={inspect}
+                    disabled={guard?.locked}
+                  >
+                    {roster.map(({ agent, machine }) => (
+                      <Option
+                        value={agent.agent_id}
+                        key={agent.agent_id}
+                        description={<bdi>{machine.name}</bdi>}
+                      >
+                        {agent.name}
+                      </Option>
+                    ))}
+                  </Select>
+                }
+              />
+              <AgentMessage
+                scope={scope}
+                account={props.account}
+                agent={inspector.agent}
+                destination={destination}
+                refresh={refresh}
+                nextStep
+                {...message(inspector.agent, inspector.machine)}
+              />
+            </div>
             <div className="row operation-wrap">
               {canManageMachines &&
                 (inspector.machine.owned_by_me ||
