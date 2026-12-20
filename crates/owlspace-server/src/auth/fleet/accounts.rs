@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
 use owlspace_types::runtime_accounts::{
-    AgentRuntimeUsage, MachineRuntimeAccounts, ReportRuntimeAccounts, RuntimeAccountChoice,
-    RuntimeAccountLink, RuntimeAccountObservation, RuntimeAccountPolicy, RuntimeAccountProvider,
-    RuntimeAccountRegistration, RuntimeAccountReportReceipt, RuntimeAccountReporting,
-    RuntimeAccountSummary, RuntimeLoginProvider, RuntimeQuotaBucket, RuntimeUsageStatus,
+    AgentRuntimeUsage, MAX_RUNTIME_ACCOUNT_OBSERVATIONS, MachineRuntimeAccounts,
+    ReportRuntimeAccounts, RuntimeAccountChoice, RuntimeAccountLink, RuntimeAccountObservation,
+    RuntimeAccountPolicy, RuntimeAccountProvider, RuntimeAccountRegistration,
+    RuntimeAccountReportReceipt, RuntimeAccountReporting, RuntimeAccountSummary,
+    RuntimeLoginProvider, RuntimeNativeLogin, RuntimeQuotaBucket, RuntimeUsageStatus,
     SetRuntimeAccountPolicy, valid_runtime_account_alias,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
@@ -115,12 +116,24 @@ impl AuthService {
             .await?;
             let now = database_now(&mut tx).await?;
             let fresh = now - reported_at < ACCOUNT_TTL;
-            if fresh && enabled {
-                output.device_login_providers = remote;
-            }
+            let online = enabled
+                && sqlx::query_scalar::<_, bool>(
+                    "SELECT EXISTS (SELECT 1 FROM ws_connections
+                     WHERE (organization_id,machine_id,credential_version)=($1,$2,$3)
+                     AND kind='machine' AND state='open' AND kick_requested_at IS NULL)",
+                )
+                .bind(machine.organization_id)
+                .bind(machine.id)
+                .bind(row.credential_version)
+                .fetch_one(&mut *tx)
+                .await?;
+            let live = fresh && online;
             output.reporting = if !enabled {
                 RuntimeAccountReporting::Disabled
-            } else if fresh {
+            } else if !online {
+                RuntimeAccountReporting::Offline
+            } else if live {
+                output.device_login_providers = remote;
                 RuntimeAccountReporting::Enabled
             } else {
                 RuntimeAccountReporting::Stale
@@ -129,6 +142,12 @@ impl AuthService {
                 .into_iter()
                 .map(|Json(mut account)| {
                     expire(&mut account, now, reported_at);
+                    if !live {
+                        account.native_login = None;
+                        if account.usage.status == RuntimeUsageStatus::SignedOut {
+                            account.usage.status = RuntimeUsageStatus::Unavailable;
+                        }
+                    }
                     account
                 })
                 .collect();
@@ -566,6 +585,7 @@ fn expire(
         || now.unix_timestamp() - account.observed_at >= ACCOUNT_TTL.whole_seconds()
     {
         account.selectable = false;
+        account.native_login = None;
         usage.status = RuntimeUsageStatus::Expired;
         usage.windows.clear();
         usage.balance = None;
@@ -595,7 +615,7 @@ fn valid_amount(value: &str) -> bool {
 fn validate(report: &ReportRuntimeAccounts) -> Result<()> {
     if report.binding_version < 0
         || report.sequence <= 0
-        || report.accounts.len() > 32
+        || report.accounts.len() > MAX_RUNTIME_ACCOUNT_OBSERVATIONS
         || report.links.len() > 256
         || report.local_registrations.len() > 32
         || report.unregistered_slots.len() > 32
@@ -643,6 +663,11 @@ fn validate(report: &ReportRuntimeAccounts) -> Result<()> {
         if account.slot_id.is_nil()
             || account.observed_at <= 0
             || accounts.insert(account.slot_id, account).is_some()
+            || account.native_login.is_some_and(|login| {
+                account.selectable
+                    || (login == RuntimeNativeLogin::SignedOut)
+                        != (usage.status == RuntimeUsageStatus::SignedOut)
+            })
             || account
                 .alias
                 .as_deref()

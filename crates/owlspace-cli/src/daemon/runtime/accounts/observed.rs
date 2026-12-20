@@ -7,8 +7,8 @@ use std::{
 };
 
 use owlspace_types::runtime_accounts::{
-    ReportRuntimeAccounts, RuntimeAccountLink, RuntimeAccountObservation, RuntimeAccountProvider,
-    RuntimeUsage,
+    MAX_RUNTIME_ACCOUNT_OBSERVATIONS, ReportRuntimeAccounts, RuntimeAccountLink,
+    RuntimeAccountObservation, RuntimeAccountProvider, RuntimeUsage,
 };
 use uuid::Uuid;
 
@@ -108,12 +108,13 @@ impl Observed {
         }
         for (slot_id, (sample, links)) in slots
             .into_iter()
-            .take(8.min(32 - publication.accounts.len()))
+            .take(8.min(MAX_RUNTIME_ACCOUNT_OBSERVATIONS - publication.accounts.len()))
         {
             publication.accounts.push(RuntimeAccountObservation {
                 slot_id,
                 provider,
                 selectable: false,
+                native_login: None,
                 alias: None,
                 observed_at: sample.observed_at,
                 usage: sample.usage.clone(),

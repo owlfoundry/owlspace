@@ -1,4 +1,4 @@
-use owlspace_types::runtime_accounts::{RuntimeAccountProvider, RuntimeLoginProvider};
+use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 use std::time::Duration;
 
 use owlspace_client::MachineClient;
@@ -33,7 +33,8 @@ pub(super) struct Settings {
 pub(super) struct Report {
     pub runtime: Vec<ReportRuntimeState>,
     pub binding_version: i64,
-    pub login_candidates: std::collections::BTreeMap<RuntimeLoginProvider, Vec<std::path::PathBuf>>,
+    pub native_candidates:
+        std::collections::BTreeMap<RuntimeAccountProvider, Vec<std::path::PathBuf>>,
     pub codex_targets: Vec<AccountTarget>,
     pub shared_targets: std::collections::BTreeMap<
         owlspace_types::runtime_accounts::RuntimeAccountProvider,
@@ -190,7 +191,7 @@ impl Settings {
             return Report {
                 runtime: Vec::new(),
                 binding_version: snapshot.binding_version,
-                login_candidates: std::collections::BTreeMap::new(),
+                native_candidates: std::collections::BTreeMap::new(),
                 codex_targets: Vec::new(),
                 shared_targets: std::collections::BTreeMap::new(),
                 directories: self.directories.clone(),
@@ -199,7 +200,7 @@ impl Settings {
         };
         let mut agents = Vec::new();
         let mut unavailable = 0;
-        let mut login_candidates = std::collections::BTreeMap::<_, Vec<_>>::new();
+        let mut native_candidates = std::collections::BTreeMap::<_, Vec<_>>::new();
         let mut codex_targets = Vec::new();
         let mut shared_targets = std::collections::BTreeMap::<_, Vec<_>>::new();
         for binding in &snapshot.bindings {
@@ -213,6 +214,7 @@ impl Settings {
                 unavailable += usize::from(selected.is_none());
                 if let Some((_, adapter)) = &selected
                     && connected(key)
+                    && agent.runtime_account_eligible
                 {
                     let codex = adapter.codex_account_program();
                     let target = codex
@@ -221,15 +223,12 @@ impl Settings {
                     if let Some((provider, program)) = target
                         && let Some(runtime_identity) = adapter.probe()
                     {
-                        if let Some(login) = RuntimeLoginProvider::for_account(provider) {
-                            login_candidates
-                                .entry(login)
-                                .or_default()
-                                .push(program.clone());
-                        }
-                        if agent.runtime_account_eligible
-                            && (agent.runtime_account_policy_revision.is_none()
-                                || agent.desired_runtime_account.is_some())
+                        native_candidates
+                            .entry(provider)
+                            .or_default()
+                            .push(program.clone());
+                        if agent.runtime_account_policy_revision.is_none()
+                            || agent.desired_runtime_account.is_some()
                         {
                             let targets = if provider == RuntimeAccountProvider::Codex {
                                 &mut codex_targets
@@ -271,7 +270,7 @@ impl Settings {
         Report {
             runtime,
             binding_version: snapshot.binding_version,
-            login_candidates,
+            native_candidates,
             codex_targets,
             shared_targets,
             directories: self.directories.clone(),

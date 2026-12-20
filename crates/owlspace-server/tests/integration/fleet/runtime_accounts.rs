@@ -44,6 +44,7 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
     let (machine, token) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
     let (agent, agent_token) = register_agent(&f, scope, machine).await;
     let (other_agent, _) = register_agent(&f, scope, machine).await;
+    let carrier = open_machine(&f.app, scope.workspace_id, &token).await;
     let admin = signup_without_workspace_membership(&f, "usage-admin@example.test").await;
     let viewer = signup_without_workspace_membership(&f, "usage-viewer@example.test").await;
     let mut tx = f.auth.begin().await.unwrap();
@@ -103,6 +104,7 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
     let native = Uuid::new_v4();
     let mut native_observation = account(native);
     native_observation["selectable"] = json!(false);
+    native_observation["native_login"] = json!("signed_in");
     let body = |sequence, version, slot| {
         json!({"sequence":sequence,"binding_version":version,"device_login_providers":["codex"],"enabled":true,
         "accounts":[account(first),account(second),native_observation],"links":[link(agent,slot),link(other_agent,native)]})
@@ -110,6 +112,9 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
     expect(transport(&f.app, Method::PUT, &format!("{M}/runtime-state"), json!({"harnesses":[],"agents":[{"workspace_id":scope.workspace_id,"agent_id":agent,"effective":{"harness":"codex"},"config_source":"auto_detected"}]}), Some(&token)).await, S::NO_CONTENT).await;
     let mut invalid = body(1, version, native);
     invalid["accounts"][0]["email"] = json!("never@example.test");
+    report(&f, &token, invalid, S::BAD_REQUEST).await;
+    let mut invalid = body(1, version, native);
+    invalid["accounts"][0]["native_login"] = json!("signed_in");
     report(&f, &token, invalid, S::BAD_REQUEST).await;
     report(&f, &agent_token, body(1, version, native), S::UNAUTHORIZED).await;
     report(&f, &token, body(1, version, native), S::OK).await;
@@ -137,6 +142,8 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
         .unwrap();
     assert_eq!(owner_native["usage"]["windows"], json!(windows));
     assert_eq!(owner_native["selectable"], false);
+    assert_eq!(owner_native["native_login"], "signed_in");
+    assert!(observed["account"].get("native_login").is_none());
     assert_eq!(observed["share_runtime_usage"], Value::Null);
     assert!(!observed.to_string().contains(&first.to_string()));
     expect(
@@ -255,7 +262,8 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
         .iter()
         .find(|row| row["agent_id"] == json!(agent))
         .unwrap();
-    assert_eq!(blocked["runtime_account_eligible"], false);
+    assert_eq!(blocked["runtime_account_eligible"], true);
+    assert!(blocked["desired_runtime_account"].is_null());
     let mut mixed = body(3, projection["binding_version"].as_i64().unwrap(), native);
     report(&f, &token, mixed.clone(), S::CONFLICT).await;
     mixed["links"] = json!([link(other_agent, native)]);
@@ -269,6 +277,38 @@ async fn runtime_account_usage_is_scoped_and_selection_fences_late_reports() {
         read(&other, &f.owner).await["account"]["usage"]["status"],
         "available"
     );
+    let mut signed_out = body(4, projection["binding_version"].as_i64().unwrap(), native);
+    signed_out["links"] = json!([]);
+    signed_out["accounts"][2]["native_login"] = json!("signed_out");
+    signed_out["accounts"][2]["usage"] = json!({"status":"signed_out","windows":[]});
+    report(&f, &token, signed_out, S::OK).await;
+    let online = read(&machine_accounts, &f.owner).await;
+    let native_row = |directory: Value| {
+        directory["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["slot_id"] == json!(native))
+            .cloned()
+            .unwrap()
+    };
+    assert_eq!(native_row(online)["native_login"], "signed_out");
+    expect(
+        carrier_event(&f.app, &carrier, json!({"type":"ws_closed"})).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let offline = read(&machine_accounts, &f.owner).await;
+    assert_eq!(offline["reporting"], "offline");
+    assert!(
+        offline["accounts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row.get("native_login").is_none())
+    );
+    assert_eq!(offline["device_login_providers"], json!([]));
+    assert_eq!(native_row(offline)["usage"]["status"], "unavailable");
 }
 
 #[tokio::test]

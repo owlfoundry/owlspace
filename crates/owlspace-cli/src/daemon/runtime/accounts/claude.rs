@@ -3,7 +3,7 @@
 use std::{io, path::Path};
 
 use owlspace_types::runtime_accounts::{
-    RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
+    RuntimeNativeLogin, RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -12,26 +12,74 @@ use uuid::Uuid;
 
 use super::{PROBE, Stdio, invalid, observed::Sink, reset_timestamp, scrub, unavailable};
 
+const OVERRIDES: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_BASE_URL",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
+    "CLAUDE_CODE_USE_BEDROCK",
+    "CLAUDE_CODE_USE_VERTEX",
+    "CLAUDE_CODE_USE_FOUNDRY",
+    "CLAUDE_CODE_USE_GATEWAY",
+    "CLAUDE_CODE_REMOTE",
+    "CLAUDE_CODE_REMOTE_SESSION_ID",
+];
+
 pub(in crate::daemon::runtime) fn isolate(command: &mut Command, home: &Path) {
-    const OVERRIDES: &[&str] = &[
-        "ANTHROPIC_API_KEY",
-        "ANTHROPIC_AUTH_TOKEN",
-        "ANTHROPIC_BASE_URL",
-        "ANTHROPIC_CUSTOM_HEADERS",
-        "CLAUDE_CODE_OAUTH_TOKEN",
-        "CLAUDE_CODE_OAUTH_TOKEN_FILE_DESCRIPTOR",
-        "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR",
-        "CLAUDE_CODE_USE_BEDROCK",
-        "CLAUDE_CODE_USE_VERTEX",
-        "CLAUDE_CODE_USE_FOUNDRY",
-        "CLAUDE_CODE_USE_GATEWAY",
-        "CLAUDE_CODE_REMOTE",
-        "CLAUDE_CODE_REMOTE_SESSION_ID",
-    ];
     for key in OVERRIDES {
         command.env_remove(key);
     }
     command.env("CLAUDE_CONFIG_DIR", home);
+}
+
+pub(super) async fn native_login(program: &Path) -> io::Result<Option<RuntimeNativeLogin>> {
+    if OVERRIDES.iter().any(|key| std::env::var_os(key).is_some()) {
+        return Ok(None);
+    }
+    let cwd = tempfile::tempdir()?;
+    let mut command = Command::new(program);
+    command
+        .current_dir(cwd.path())
+        .env("DISABLE_AUTOUPDATER", "1")
+        .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
+        .args(["auth", "status"]);
+    scrub(&mut command);
+    let (code, frame) = super::json_command_status(command).await?;
+    Ok(
+        match (
+            code,
+            frame["loggedIn"].as_bool(),
+            frame["authMethod"].as_str(),
+        ) {
+            (0, Some(true), Some("claude.ai"))
+                if frame["configDirectory"]
+                    .as_str()
+                    .is_some_and(|dir| Path::new(dir).is_absolute()) =>
+            {
+                if frame["loginExpiresAt"].is_null()
+                    || frame["loginExpiresAt"]
+                        .as_str()
+                        .and_then(|at| {
+                            ::time::OffsetDateTime::parse(
+                                at,
+                                &::time::format_description::well_known::Rfc3339,
+                            )
+                            .ok()
+                        })
+                        .is_some_and(|at| at > ::time::OffsetDateTime::now_utc())
+                {
+                    Some(RuntimeNativeLogin::SignedIn)
+                } else {
+                    None
+                }
+            }
+            (1, Some(false), Some("none")) => Some(RuntimeNativeLogin::SignedOut),
+            _ => None,
+        },
+    )
 }
 
 pub(in crate::daemon::runtime) async fn status(

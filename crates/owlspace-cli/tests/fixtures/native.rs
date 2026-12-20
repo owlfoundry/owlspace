@@ -166,6 +166,8 @@ fn kimi_web(args: &[String]) {
         let data = match route {
             "GET /api/v1/config" if auth.is_file() => r#"{"default_model":"kimi-code/fixture","providers":{"managed:kimi-code":{"type":"kimi","base_url":"https://api.kimi.ai/coding/v1","has_api_key":true}},"models":{"kimi-code/fixture":{"provider":"managed:kimi-code","model":"fixture","has_api_key":false}}}"#.into(),
             "GET /api/v1/config" => r#"{"providers":{},"models":{}}"#.into(),
+            "GET /api/v1/auth" if auth.is_file() => r#"{"models_ready":true,"managed_provider":{"name":"managed:kimi-code","status":"authenticated","email":"private-kimi@example.test"}}"#.into(),
+            "GET /api/v1/auth" => r#"{"models_ready":false,"managed_provider":{"name":"managed:kimi-code","status":"unauthenticated"}}"#.into(),
             "GET /api/v1/oauth/userinfo?provider=managed%3Akimi-code" if auth.is_file() => r#"{"kind":"ok","userInfo":{"userId":"private-kimi-fixture-id","nickname":"fixture-private","status":"active","region":"global","userLevel":1,"userLevelName":"fixture","domain":0,"domainName":"personal","email":"private-kimi@example.test"}}"#.into(),
             "GET /api/v1/oauth/userinfo?provider=managed%3Akimi-code" => r#"{"kind":"error","status":401,"message":"No token for \"kimi-code\". Run /login to authenticate."}"#.into(),
             "GET /api/v1/oauth/usage?provider=managed%3Akimi-code" => {
@@ -584,7 +586,13 @@ fn codex(mode: &str) {
         return;
     }
     let mut default_auth = false;
+    let home = std::path::PathBuf::from(env::var_os("HOME").unwrap());
     if establish.contains("config/read") {
+        if home.join("fixture-codex-custom-route").is_file() {
+            reply(&establish, r#"{"config":{"model_provider":"fixture-custom"}}"#);
+            assert!(read().is_empty());
+            return;
+        }
         reply(&establish, r#"{"config":{"model_provider":"openai"},"origins":{},"layers":null}"#);
         establish = read();
         default_auth = true;
@@ -593,10 +601,20 @@ fn codex(mode: &str) {
         assert!(env::var_os("OPENAI_API_KEY").is_none());
         let alternate = fs::read_to_string("fixture-auth").is_ok_and(|value| value == "alternate");
         if establish.contains("account/read") {
+            expect(&establish, &[r#""refreshToken":false"#]);
+            if default_auth && home.join("fixture-codex-signed-out").is_file() {
+                reply(&establish, r#"{"account":null,"requiresOpenaiAuth":true}"#);
+                assert!(read().is_empty());
+                return;
+            }
             let email = if default_auth { "fixture-default@example.test" } else if alternate { "fixture-alternate@example.test" } else { "fixture-account@example.test" };
             reply(&establish, &format!(r#"{{"account":{{"type":"chatgpt","email":"{email}"}}}}"#));
         } else if default_auth {
-            reply(&establish, r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":61,"windowDurationMins":300}}}"#);
+            if home.join("fixture-codex-no-quota").is_file() {
+                send(format!(r#"{{"id":{},"error":{{"code":-32000,"message":"fixture quota unavailable"}}}}"#, field(&establish, "id")));
+            } else {
+                reply(&establish, r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":61,"windowDurationMins":300}}}"#);
+            }
         } else if alternate {
             reply(&establish, r#"{"rateLimits":{"limitId":"codex","primary":{"usedPercent":82,"windowDurationMins":300},"secondary":{"usedPercent":52,"windowDurationMins":10080}}}"#);
         } else {
@@ -876,6 +894,29 @@ fn main() {
     let program = Path::new(&args[0]).file_stem().unwrap().to_str().unwrap();
     if program == "kimi" && args.get(1).is_some_and(|arg| arg == "web") {
         kimi_web(&args);
+        return;
+    }
+    if program == "claude" && args[1..] == ["auth", "status"] {
+        let home = std::path::PathBuf::from(env::var_os("HOME").unwrap());
+        if let Some(override_home) = env::var_os("CLAUDE_CONFIG_DIR") {
+            assert!(Path::new(&override_home).starts_with(home.parent().unwrap()));
+            send(format!(r#"{{"loggedIn":true,"authMethod":"claude.ai","configDirectory":{}}}"#, q(override_home.to_str().unwrap())));
+        } else if home.join("fixture-claude-signed-in").is_file() {
+            assert_eq!(env::var("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC").unwrap(), "1");
+            send(format!(r#"{{"loggedIn":true,"authMethod":"claude.ai","configDirectory":{},"email":"private-claude@example.test"}}"#, q(home.to_str().unwrap())));
+        } else {
+            send(r#"{"loggedIn":false,"authMethod":"none"}"#);
+            std::process::exit(1);
+        }
+        return;
+    }
+    if program == "codex" && args[1..] == ["login", "status"] {
+        let home = Path::new(&args[0]).parent().unwrap().parent().unwrap();
+        if home.join("fixture-codex-signed-out").is_file() {
+            eprintln!("Not logged in");
+            std::process::exit(1);
+        }
+        eprintln!("Logged in using ChatGPT");
         return;
     }
     let scoped_acp = !args.get(1).is_some_and(|arg| arg == "writer-child")

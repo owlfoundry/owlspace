@@ -321,6 +321,76 @@ fn local_publication(home: &Path) -> Option<String> {
 }
 
 #[tokio::test]
+async fn pg17_cli_daemon_discovers_native_sign_in_before_work_without_quota() {
+    let Some(h) = Harness::load_with(false, Some(CODEX)).await else {
+        return;
+    };
+    let machine = h.machine.get_bindings().await.unwrap().machine_id;
+    let (claude, secret) = register_agent(&h.f, &h.owner, machine).await;
+    CLAUDE.connect(&h.cli, claude, &secret).await;
+    let (kimi, secret) = register_agent(&h.f, &h.owner, machine).await;
+    KIMI.connect(&h.cli, kimi, &secret).await;
+    let kimi_home = h.sandbox.join("fixture-default-kimi");
+    fs::create_dir(&kimi_home).unwrap();
+    fs::write(kimi_home.join("fixture-kimi-auth"), "").unwrap();
+    for flag in ["fixture-claude-signed-in", "fixture-codex-no-quota"] {
+        fs::write(h.sandbox.join(flag), "").unwrap();
+    }
+    let configure = |command: &mut tokio::process::Command| {
+        command
+            .env("CODEX_HOME", h.sandbox.join("fixture-default-codex"))
+            .env("KIMI_CODE_HOME", &kimi_home)
+            .env_remove("CLAUDE_CONFIG_DIR");
+        for key in [
+            "OPENAI_API_KEY",
+            "CODEX_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "KIMI_API_KEY",
+        ] {
+            command.env_remove(key);
+        }
+    };
+    let (daemon, _) = h.start_with(0, configure).await;
+    assert_eq!(runtime_directory(&h, machine).await["accounts"], json!([]));
+    h.cli
+        .run(
+            &["daemon", "runtime-accounts", "--profile", ALIAS, "enable"],
+            None,
+            0,
+        )
+        .await;
+    eventually(async || {
+        h.run_jobs().await;
+        let report = runtime_directory(&h, machine).await;
+        let rows = report["accounts"].as_array()?;
+        if rows.len() != 3 {
+            return None;
+        }
+        for provider in ["codex", "claude", "kimi_code"] {
+            let row = rows.iter().find(|row| row["provider"] == provider)?;
+            if row["native_login"] != "signed_in" {
+                return None;
+            }
+            assert_eq!(row["selectable"], false);
+            assert_eq!(row["usage"]["status"], "unavailable");
+        }
+        assert!(!report.to_string().contains("example.test"));
+        assert!(!report.to_string().contains("fixture-default"));
+        Some(())
+    })
+    .await;
+    for agent in [h.agent, claude, kimi] {
+        let path = format!("/machines/{machine}/agents/{agent}/runtime-usage");
+        let summary = h
+            .browser(Method::GET, &path, Value::Null, StatusCode::OK)
+            .await;
+        assert!(summary["account"].is_null());
+        assert!(summary["native_login"].is_null());
+    }
+    h.stop(daemon).await;
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
     let Some(h) = Harness::load_with(false, Some(CODEX)).await else {
@@ -471,7 +541,15 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
         let observed = h
             .browser(Method::GET, &codex_usage, Value::Null, StatusCode::OK)
             .await;
-        (observed["account"]["usage"]["windows"][0]["used_percent"] == 23.5).then_some(())
+        let directory = get_directory().await;
+        let native = directory["accounts"]
+            .as_array()?
+            .iter()
+            .find(|row| row["provider"] == "codex" && row["selectable"] == false)?;
+        (observed["account"]["usage"]["windows"][0]["used_percent"] == 23.5
+            && native["native_login"] == "signed_in"
+            && native["usage"]["status"] == "unavailable")
+            .then_some(())
     })
     .await;
     let dm = h.dm().await;
@@ -485,6 +563,21 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
             .unwrap()
             .contains("thread/start")
     );
+    h.browser(
+        Method::PUT,
+        &format!("{codex}/runtime-account"),
+        json!({"expected_revision":1,"choice":{"mode":"native_default"}}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    eventually(async || {
+        h.run_jobs().await;
+        let observed = h
+            .browser(Method::GET, &codex_usage, Value::Null, StatusCode::OK)
+            .await;
+        (observed["account"]["usage"]["windows"][0]["used_percent"] == 61.0).then_some(())
+    })
+    .await;
     h.stop(daemon).await;
 }
 
@@ -711,7 +804,9 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
         let report = get_directory().await;
         (report["device_login_providers"] == json!(["kimi_code"])
             && report["accounts"].as_array()?.iter().any(|row| {
-                row["provider"] == "kimi_code" && row["usage"]["status"] == "signed_out"
+                row["provider"] == "kimi_code"
+                    && row["native_login"].is_null()
+                    && row["usage"]["status"] == "unavailable"
             }))
         .then_some(())
     })

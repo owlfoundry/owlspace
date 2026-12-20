@@ -198,6 +198,16 @@ pub struct RuntimeUsage {
     pub credits: Option<String>,
 }
 
+/// Upper bound for transient observations, including up to 32 isolated slots.
+pub const MAX_RUNTIME_ACCOUNT_OBSERVATIONS: usize = 48;
+
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum RuntimeNativeLogin {
+    SignedIn,
+    SignedOut,
+}
+
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct RuntimeAccountObservation {
@@ -205,6 +215,9 @@ pub struct RuntimeAccountObservation {
     pub provider: RuntimeAccountProvider,
     /// This slot is isolated and a fresh native process confirmed its login.
     pub selectable: bool,
+    /// Current native login evidence for the Machine owner; absent when unknown.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_login: Option<RuntimeNativeLogin>,
     /// Machine-owner alias, entered locally and excluded from the shared Agent view.
     #[serde(default)]
     pub alias: Option<String>,
@@ -339,6 +352,7 @@ pub enum RuntimeAccountReporting {
     Unreported,
     Disabled,
     Enabled,
+    Offline,
     Stale,
 }
 

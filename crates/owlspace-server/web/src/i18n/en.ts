@@ -1465,71 +1465,55 @@ export const en = {
   "groups.loadingGroups": "Loading Groups",
   "groups.machine": "Machine",
   "groups.explicit": "explicit",
-  "runtimeAccounts.manageAccounts": "Manage accounts",
-  "runtimeAccounts.viewAccounts": "View accounts",
-  "runtimeAccounts.hideAccounts": "Hide account settings",
-  "runtimeAccounts.verifiedSelection": "Current · verified",
-  "runtimeAccounts.draftSelection": "New selection",
-  "runtimeAccounts.machineDirectory": "Account directory ({count})",
+  "runtimeAccounts.machineOffline": "Machine is offline.",
+  "runtimeAccounts.enableOnMachine": "Enable on this machine",
+  "runtimeAccounts.thisMachine": "This machine",
+  "runtimeAccounts.native.signed_in": "Signed in",
+  "runtimeAccounts.native.signed_out": "Signed out",
+  "runtimeAccounts.localDetails": "Details",
+  "runtimeAccounts.usageDetails": "Usage",
+  "runtimeAccounts.usageFor": "Usage for {account}",
+  "runtimeAccounts.add": "Add account",
+  "runtimeAccounts.followMachine": "Follow this machine",
+  "runtimeAccounts.change": "Change account",
+  "runtimeAccounts.closePicker": "Close",
+  "runtimeAccounts.nextWork": "Account for new work",
+  "runtimeAccounts.allowedAndOrder": "Allowed accounts and order",
+  "runtimeAccounts.followWarning":
+    "Saving removes the saved account restriction and order for this agent.",
+  "runtimeAccounts.replaceWarning":
+    "Saving replaces the previous allowed accounts and order for this agent.",
+  "runtimeAccounts.accountRouteChanged":
+    "The selected account does not match this agent’s runtime.",
+  "runtimeAccounts.reporting.offline": "Machine is offline.",
+  "runtimeAccounts.remaining": "{amount} left",
+  "runtimeAccounts.lessRemaining": "Less than {amount} left",
   "runtimeAccounts.localProvider": "Runtime",
   "runtimeAccounts.localRegion": "Sign-in region",
   "runtimeAccounts.localAddQwen":
     "Inside Qwen Code, run /auth, choose Qwen OAuth, then exit.",
   "runtimeAccounts.localAddOpenCode":
     "Sign in with OpenCode OAuth. New work uses an OpenCode Go model.",
-  "runtimeAccounts.agentPolicyTitle": "Runtime account and usage",
-  "runtimeAccounts.machineHint":
-    "Register accounts here. Choose the accounts each Agent can use in its details.",
-  "runtimeAccounts.savedSelection": "Saved selection",
-  "runtimeAccounts.lastVerified": "Last verified",
-  "runtimeAccounts.candidates": "Candidate accounts",
-  "runtimeAccounts.registered": "Registered accounts",
   "runtimeAccounts.selectionRemoved":
     "The selected account was unregistered. Remove it and choose another account before running new work.",
-  "runtimeAccounts.selectionUnverified":
-    "The Machine has not verified the selected account. Check the native sign-in before running new work.",
   "runtimeAccounts.removed": "Unregistered",
   "runtimeAccounts.removeRetired":
     "Remove unregistered accounts from the allowed list before saving.",
-  "runtimeAccounts.unregisterHint":
-    "If the native sign-in can no longer be verified, unregister the old slot, then prepare and register a new one. Existing credentials and Agent permissions are not transferred or deleted.",
   "runtimeAccounts.leaveLogin":
     "Leaving closes this sign-in view. A pending login can stay active briefly on the Machine.",
-  "runtimeAccounts.agentTitle": "Runtime account usage",
-  "runtimeAccounts.machineTitle": "Runtime accounts and usage",
-  "runtimeAccounts.nativeHelp": "Commands to run on this Machine",
-  "runtimeAccounts.aliases": "Name or unregister a slot",
+  "runtimeAccounts.agentTitle": "Account",
+  "runtimeAccounts.machineTitle": "Runtime accounts",
   "runtimeAccounts.loading": "Loading runtime accounts",
-  "runtimeAccounts.sharedPool":
-    "These limits apply to the shared provider account, not just this Agent.",
-  "runtimeAccounts.noLink":
-    "No effective runtime account usage is available for this Agent.",
-  "runtimeAccounts.unobserved": "No recent account verification.",
-  "runtimeAccounts.signed_out": "No native subscription sign-in was found.",
-  "runtimeAccounts.reporting.unreported":
-    "This profile has not reported its account-management setting. Enable it locally to get started.",
-  "runtimeAccounts.reporting.disabled":
-    "Account reporting is disabled in the local profile.",
-  "runtimeAccounts.reporting.enabled":
-    "Account reporting is enabled on this Machine.",
-  "runtimeAccounts.reporting.stale":
-    "The Machine’s account report is out of date.",
-  "runtimeAccounts.support.turn":
-    "Usage appears after a supported Agent turn identifies the account.",
-  "runtimeAccounts.support.exhaustion":
-    "Choose the subscription in the native CLI. Only quota exhaustion and reset are reported.",
-  "runtimeAccounts.support.unsupported":
-    "OwlSpace does not read usage for this runtime.",
+  "runtimeAccounts.unobserved": "Awaiting local verification",
+  "runtimeAccounts.reporting.unreported": "Account reporting is not set up.",
+  "runtimeAccounts.reporting.disabled": "Account reporting is off.",
+  "runtimeAccounts.reporting.enabled": "Account reporting is on.",
+  "runtimeAccounts.reporting.stale": "Waiting for a fresh account report.",
   "runtimeAccounts.login.publishing":
     "Sign-in verified. Waiting for the Machine to publish the account…",
   "runtimeAccounts.login.verifying": "Checking the existing sign-in request…",
-  "runtimeAccounts.labelHint":
-    "Set an account label locally using the slot’s displayed suffix.",
-  "runtimeAccounts.noSlots": "No accounts reported",
-  "runtimeAccounts.unavailable":
-    "Usage is not available from this runtime account.",
-  "runtimeAccounts.expired":
-    "This observation expired. Wait for the Machine to report again.",
+  "runtimeAccounts.noSlots": "No accounts detected yet",
+  "runtimeAccounts.expired": "Usage is out of date.",
   "runtimeAccounts.bucketWindow": "{bucket} · {window}",
   "runtimeAccounts.bucket.codex": "Codex",
   "runtimeAccounts.bucket.codex_spark": "GPT-5.3-Codex-Spark",
@@ -1565,62 +1549,42 @@ export const en = {
   "runtimeAccounts.windowHours": "{count}-hour window",
   "runtimeAccounts.windowMinutes": "{count}-minute window",
   "runtimeAccounts.window": "Quota window",
-  "runtimeAccounts.usedPercent": "{used} used",
   "runtimeAccounts.limitReached": "Limit reached",
   "runtimeAccounts.resets": "Resets {time}",
-  "runtimeAccounts.observed": "Observed {time}",
+  "runtimeAccounts.observed": "Updated {time}",
   "runtimeAccounts.credits": "Provider credits",
   "runtimeAccounts.balance": "Monetary balance",
-  "runtimeAccounts.share": "Share runtime usage",
-  "runtimeAccounts.shareHint":
-    "People who can view this Agent can see its pool usage. Other Agents can still share the same pool.",
-  "runtimeAccounts.selection": "Runtime account",
-  "runtimeAccounts.defaultSlot": "Native default",
-  "runtimeAccounts.managed": "Managed accounts",
-  "runtimeAccounts.nativeHint":
-    "New work uses the runtime’s native default account. In-flight work keeps its original account.",
-  "runtimeAccounts.managedHint":
-    "Choose the allowed accounts and select one for new work. Changing the selection starts a new native session; rotation is manual.",
-  "runtimeAccounts.current": "Selected",
-  "runtimeAccounts.selected": "Selected for new work: {account}",
-  "runtimeAccounts.applied": "Last verified by daemon: {account}",
-  "runtimeAccounts.none": "None",
-  "runtimeAccounts.notVerified": "Not yet verified",
+  "runtimeAccounts.share": "Share usage with the workspace",
+  "runtimeAccounts.none": "No account selected",
+  "runtimeAccounts.notVerified":
+    "Saved · awaiting verification on this machine",
   "runtimeAccounts.executionBlocked":
-    "New work is blocked until an allowed account is selected.",
-  "runtimeAccounts.policyWriteRequired":
-    "Editing requires the Machine owner and Workspace write access.",
+    "Select an allowed account to start new work.",
   "runtimeAccounts.allow": "Allow {account}",
-  "runtimeAccounts.choose": "Select {account} for new work",
-  "runtimeAccounts.chooseShort": "Select for new work",
   "runtimeAccounts.moveUp": "Move {account} up",
   "runtimeAccounts.moveDown": "Move {account} down",
   "runtimeAccounts.up": "Up",
   "runtimeAccounts.down": "Down",
-  "runtimeAccounts.savePolicy": "Save account policy",
+  "runtimeAccounts.savePolicy": "Save",
   "runtimeAccounts.discard": "Discard changes",
-  "runtimeAccounts.loadSaved": "Load saved policy",
+  "runtimeAccounts.loadSaved": "Discard draft and use saved policy",
   "runtimeAccounts.useNext": "Use next",
   "runtimeAccounts.policyConflict":
     "The saved policy or registered accounts changed. Your draft is still here. Review the saved policy before trying again.",
-  "runtimeAccounts.webAdd": "Sign in from the browser",
-  "runtimeAccounts.localAdd": "Register an account on the Machine",
+  "runtimeAccounts.webAdd": "Sign in on the web",
+  "runtimeAccounts.localAdd": "Add from this machine’s terminal",
   "runtimeAccounts.localAddHint":
-    "Run these commands on this Machine. Use the slot ID from prepare, then complete the runtime’s native sign-in before registering.",
+    "Run these on this machine. Use the ID from the first command in the next two.",
   "runtimeAccounts.localAddMiniMax":
     "Select your MiniMax Cloud region. If a refresh invalidates the slot, unregister it and sign in to a new slot.",
   "runtimeAccounts.localAddKimi":
     "For Kimi Code, run /login inside the native console, then exit.",
   "runtimeAccounts.writeRequired":
     "Device sign-in requires write access to an attached Workspace.",
-  "runtimeAccounts.optIn":
-    "Enable remote account management for the enrolled local daemon profile. A connected Codex Agent is required for Codex device sign-in.",
-  "runtimeAccounts.addAccount": "Sign in to another {provider} account",
   "runtimeAccounts.deviceInstructions":
     "Open the official provider device page and confirm this one-time code. You can return here after you finish signing in.",
   "runtimeAccounts.openDevice": "Open official device page",
   "runtimeAccounts.cancel": "Cancel sign-in",
-  "runtimeAccounts.refresh": "Refresh accounts",
   "runtimeAccounts.login.pending": "Waiting for the Machine daemon…",
   "runtimeAccounts.login.running": "Waiting for device sign-in…",
   "runtimeAccounts.login.succeeded":

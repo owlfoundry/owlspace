@@ -1493,26 +1493,65 @@ test("runtime selection verification needs a fresh isolated observation, not a q
         ...overrides,
       }),
     );
-  assert.match(render({}), /Current · verified/);
+  const verified = render({});
+  assert.match(verified, /Daily subscription/);
+  assert.doesNotMatch(verified, /awaiting verification|87654321/);
   for (const unverified of [
     undefined,
     { ...directory, reporting: "stale" },
     { ...directory, reporting: "disabled" },
     { ...directory, accounts: [] },
     { ...directory, accounts: [{ ...observation, selectable: false }] },
-    {
+    { ...directory, reporting: "offline" },
+  ]) {
+    const html = render({ directory: unverified });
+    assert.match(html, /awaiting verification/);
+  }
+  const exhaustedWindows = render({
+    directory: {
       ...directory,
       accounts: [{ ...observation, usage: { status: "expired" } }],
     },
-  ]) {
-    const html = render({ directory: unverified });
-    assert.doesNotMatch(html, /Current · verified/);
-    assert.match(html, /Saved selection/);
-  }
+    account: { usage: { status: "expired" }, observed_at: 1890000000 },
+  });
+  assert.match(exhaustedWindows, /Usage is out of date/);
+  assert.doesNotMatch(exhaustedWindows, /awaiting verification/);
   const native = render({
     policy: { revision: 3, choice: { mode: "native_default" } },
     applied: "native-12345678",
   });
-  assert.match(native, /Native default/);
-  assert.doesNotMatch(native, /12345678/);
+  assert.match(native, /Follow this machine/);
+  assert.doesNotMatch(native, /12345678|Signed in/);
+});
+
+test("a tentative choice grants one slot; a saved restriction only switches among explicitly allowed slots", async (t) => {
+  const vite = await applicationModules(t);
+  const { selectSlot, selectableSlots, slotNames } = await vite.ssrLoadModule(
+    "/src/pages/fleet/runtime-account-data.ts",
+  );
+  const a = { provider: "codex", slot_id: "codex-11111111" };
+  const b = { provider: "codex", slot_id: "codex-22222222" };
+  const c = { provider: "codex", slot_id: "codex-33333333" };
+  const kimi = { provider: "kimi_code", slot_id: "kimi-44444444" };
+  assert.deepEqual(selectSlot(a, undefined).ordered_slot_ids, [a.slot_id]);
+  const single = selectSlot(b, undefined);
+  assert.deepEqual(single.ordered_slot_ids, [b.slot_id]);
+  assert.deepEqual(selectableSlots([a, b, c, kimi], single), [b]);
+  assert.equal(selectSlot(a, single), single);
+  assert.equal(selectSlot(kimi, single), single);
+  const edited = { ...single, ordered_slot_ids: [b.slot_id, a.slot_id] };
+  assert.deepEqual(selectableSlots([a, b, c], edited), [b, a]);
+  assert.deepEqual(selectSlot(a, edited), {
+    ...edited,
+    selected_slot_id: a.slot_id,
+  });
+  assert.deepEqual(selectableSlots([c], edited), []);
+  assert.deepEqual(
+    selectableSlots([a, b], { ...single, ordered_slot_ids: [] }),
+    [],
+  );
+  assert.deepEqual(
+    [...slotNames([a, b, kimi], new Map()).values()],
+    ["Codex · 11111111", "Codex · 22222222", "Kimi Code"],
+  );
 });

@@ -842,6 +842,7 @@ function AgentInspectorDetails({
           path={{ ...path, agent: agent.agent_id }}
           account={props.account}
           owner={machine.owned_by_me}
+          offline={agent.presence === "offline"}
           edit={
             machine.owned_by_me &&
             authority.organizationMember &&

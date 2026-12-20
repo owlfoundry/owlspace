@@ -8,8 +8,8 @@ use std::{
 };
 
 use owlspace_types::runtime_accounts::{
-    RuntimeBalance, RuntimeCurrency, RuntimeDeviceChallenge, RuntimeDevicePage, RuntimeQuotaBucket,
-    RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
+    RuntimeBalance, RuntimeCurrency, RuntimeDeviceChallenge, RuntimeDevicePage, RuntimeNativeLogin,
+    RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
 };
 use reqwest::Url;
 use serde_json::{Value, json};
@@ -21,7 +21,8 @@ use tokio::{
 };
 
 use super::{
-    AccountTarget, PROBE, REQUEST, invalid, reset_timestamp, scrub, unavailable, valid_user_code,
+    AccountTarget, NativeObservation, PROBE, REQUEST, invalid, reset_timestamp, scrub, unavailable,
+    valid_user_code,
 };
 use crate::daemon::runtime::process::Tree;
 
@@ -43,13 +44,43 @@ const OVERRIDES: &[&str] = &[
 pub(super) async fn usage<'a>(
     program: &Path,
     targets: &'a [AccountTarget],
-) -> io::Result<(RuntimeUsage, Vec<&'a AccountTarget>)> {
+) -> io::Result<(NativeObservation, Vec<&'a AccountTarget>)> {
     time::timeout(PROBE, async {
+        let unknown = || (NativeObservation::from_login(None), Vec::new());
         if OVERRIDES.iter().any(|key| env::var_os(key).is_some()) {
-            return Ok((unavailable(), Vec::new()));
+            return Ok(unknown());
         }
         let local = NativeWeb::start(program, None, None).await?;
         let cfg = local.api.get("config").await?;
+        let default_route = cfg["default_model"]
+            .as_str()
+            .is_some_and(|model| managed_model(&cfg, model, true));
+        // The native readiness snapshot checks its cached OAuth state. The
+        // user-info and usage endpoints can refresh it, so use those only on
+        // the existing, separately proven Agent usage route.
+        let login = if default_route {
+            local.api.get("auth").await.ok().and_then(|auth| {
+                let managed = &auth["managed_provider"];
+                if managed["name"] != PROVIDER {
+                    return None;
+                }
+                match managed["status"].as_str()? {
+                    "authenticated" if auth["models_ready"] == true => {
+                        Some(RuntimeNativeLogin::SignedIn)
+                    }
+                    "unauthenticated" => Some(RuntimeNativeLogin::SignedOut),
+                    _ => None,
+                }
+            })
+        } else {
+            None
+        };
+        if !targets
+            .iter()
+            .any(|target| target.slot_id.is_none() && target.model.is_some())
+        {
+            return Ok((NativeObservation::from_login(login), Vec::new()));
+        }
         let home = env::var_os("KIMI_CODE_HOME")
             .filter(|value| !value.is_empty())
             .map(PathBuf::from)
@@ -72,26 +103,28 @@ pub(super) async fn usage<'a>(
                         .is_some_and(|model| managed_model(&cfg, model, local_oauth))
             })
             .collect();
-        let Some(identity) = local.api.identity().await? else {
+        if eligible.is_empty() {
+            return Ok((NativeObservation::from_login(login), eligible));
+        }
+        let Ok(identity) = local.api.identity().await else {
+            return Ok((NativeObservation::from_login(login), Vec::new()));
+        };
+        let Some(identity) = identity else {
             return Ok((
-                RuntimeUsage {
-                    status: RuntimeUsageStatus::SignedOut,
-                    ..unavailable()
-                },
+                NativeObservation::from_login(
+                    default_route.then_some(RuntimeNativeLogin::SignedOut),
+                ),
                 Vec::new(),
             ));
         };
-        let has_managed_default = cfg["default_model"]
-            .as_str()
-            .is_some_and(|model| managed_model(&cfg, model, local_oauth));
-        if !has_managed_default && eligible.is_empty() {
-            return Ok((unavailable(), eligible));
+        let login = default_route.then_some(RuntimeNativeLogin::SignedIn);
+        let Ok(Ok(usage)) = time::timeout(Duration::from_secs(2), local.api.usage()).await else {
+            return Ok((NativeObservation::from_login(login), Vec::new()));
+        };
+        if !matches!(local.api.identity().await, Ok(Some(current)) if current == identity) {
+            return Ok((NativeObservation::from_login(None), Vec::new()));
         }
-        let usage = local.api.usage().await?;
-        if local.api.identity().await?.as_deref() != Some(&identity) {
-            return Err(invalid());
-        }
-        Ok((usage, eligible))
+        Ok((NativeObservation { login, usage }, eligible))
     })
     .await?
 }
@@ -313,6 +346,7 @@ impl NativeWeb {
         command
             .current_dir(work.unwrap_or_else(|| cwd.path()))
             .env("KIMI_DISABLE_TELEMETRY", "1")
+            .env("KIMI_CODE_NO_AUTO_UPDATE", "1")
             .args([
                 "web",
                 "--host",

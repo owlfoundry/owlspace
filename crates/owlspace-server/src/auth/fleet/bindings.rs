@@ -263,7 +263,7 @@ impl AuthService {
                     'agent_id', a.id, 'name', a.name, 'desired_runtime_config', a.desired_runtime_config,
                     'desired_runtime_account', a.desired_runtime_account, 'runtime_account_generation', a.runtime_account_generation,
                     'runtime_account_policy_revision', CASE WHEN a.allowed_runtime_accounts IS NOT NULL THEN a.runtime_account_policy_revision END,
-                    'runtime_account_eligible', (a.allowed_runtime_accounts IS NULL OR a.desired_runtime_account IS NOT NULL) AND EXISTS (SELECT 1 FROM agent_credentials c WHERE c.revoked_at IS NULL AND
+                    'runtime_account_eligible', EXISTS (SELECT 1 FROM agent_credentials c WHERE c.revoked_at IS NULL AND
                         (c.organization_id, c.workspace_id, c.agent_id, c.credential_version)
                           = (a.organization_id, a.workspace_id, a.id, a.credential_version))) ORDER BY a.id)
                     FROM agents a WHERE (a.organization_id, a.workspace_id, a.machine_id) =

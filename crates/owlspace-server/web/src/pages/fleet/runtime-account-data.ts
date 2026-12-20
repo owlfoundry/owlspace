@@ -44,5 +44,60 @@ export const managedProviders: Partial<
 export type Slot = Schema<"RuntimeAccountRegistration">;
 export type Observation = Schema<"RuntimeAccountObservation">;
 
-export const slotName = (slot: Slot, alias?: string | null) =>
-  `${alias || accountProviderName(slot.provider)} · ${slot.slot_id.slice(-8)}`;
+export function slotNames(
+  slots: Slot[],
+  observations: Map<string, Observation>,
+) {
+  const labels = slots.map(
+    (slot) =>
+      observations.get(slot.slot_id)?.alias ||
+      accountProviderName(slot.provider),
+  );
+  const counts = new Map<string, number>();
+  for (const name of labels) counts.set(name, (counts.get(name) ?? 0) + 1);
+  return new Map(
+    slots.map((slot, index) => {
+      const name = labels[index]!;
+      return [
+        slot.slot_id,
+        counts.get(name) === 1 ? name : `${name} · ${slot.slot_id.slice(-8)}`,
+      ];
+    }),
+  );
+}
+
+export type ManagedChoice = Extract<
+  Schema<"RuntimeAccountChoice">,
+  { mode: "managed" }
+>;
+
+export function selectableSlots(
+  slots: Slot[],
+  restriction: ManagedChoice | undefined,
+) {
+  if (!restriction) return slots;
+  const byId = new Map(
+    slots
+      .filter((slot) => slot.provider === restriction.provider)
+      .map((slot) => [slot.slot_id, slot]),
+  );
+  return restriction.ordered_slot_ids.flatMap((id) => byId.get(id) ?? []);
+}
+
+export function selectSlot(
+  slot: Slot,
+  restriction: ManagedChoice | undefined,
+): ManagedChoice {
+  if (
+    restriction &&
+    (restriction.provider !== slot.provider ||
+      !restriction.ordered_slot_ids.includes(slot.slot_id))
+  )
+    return restriction;
+  return {
+    mode: "managed",
+    provider: slot.provider,
+    ordered_slot_ids: restriction?.ordered_slot_ids ?? [slot.slot_id],
+    selected_slot_id: slot.slot_id,
+  };
+}

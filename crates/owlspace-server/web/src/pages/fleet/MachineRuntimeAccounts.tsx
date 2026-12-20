@@ -6,7 +6,6 @@ import {
   CodeBlock,
   EmptyState,
   ErrorState,
-  Pill,
   Select,
   SettingRow,
   SettingsCard,
@@ -16,11 +15,12 @@ import { useLocale } from "../../i18n/provider";
 import { AccountUsage, ObservedAt } from "./AccountUsage";
 import { runtimeName, type BindingPath } from "./Runtime";
 import { RuntimeDeviceLogin } from "./RuntimeDeviceLogin";
+import type { LoginProvider } from "./device-login";
 import {
   accountProviderName,
   accountQuery,
   managedProviders,
-  type Observation,
+  slotNames,
 } from "./runtime-account-data";
 
 const command = "owlspace daemon runtime-accounts --profile <alias>";
@@ -48,134 +48,127 @@ export function MachineRuntimeAccounts({
   const observations = new Map(
     data?.accounts.map((entry) => [entry.slot_id, entry]),
   );
-  const registeredIds = new Set(registrations.map((slot) => slot.slot_id));
-  const nativeDefaults =
-    data?.accounts.filter(
-      (entry) => !entry.selectable && !registeredIds.has(entry.slot_id),
-    ) ?? [];
-  const webProviders = data?.device_login_providers ?? [];
+  const labels = slotNames(registrations, observations);
+  const fresh = query.isSuccess && query.fetchStatus !== "paused";
+  const live = connected && fresh && data?.reporting === "enabled";
+  const native = live
+    ? (data?.accounts.filter(
+        (entry) =>
+          !entry.selectable &&
+          !labels.has(entry.slot_id) &&
+          (entry.native_login || entry.usage.status === "available"),
+      ) ?? [])
+    : [];
+  const setup =
+    connected &&
+    fresh &&
+    (data?.reporting === "unreported" || data?.reporting === "disabled");
   return (
-    <SettingsCard
-      title={t("runtimeAccounts.machineTitle")}
-      detail={t("runtimeAccounts.machineHint")}
-    >
+    <SettingsCard title={t("runtimeAccounts.machineTitle")}>
       {query.isPending && <Skeleton label={t("runtimeAccounts.loading")} />}
       <ErrorState error={query.error} again={refresh} />
-      {data && data.reporting !== "enabled" && (
+      {data && !live && (
         <div className="runtime-account-section" role="status">
           <p className="muted">
-            {t(`runtimeAccounts.reporting.${data.reporting}`)}
+            {!connected || (fresh && data.reporting === "offline")
+              ? t("runtimeAccounts.machineOffline")
+              : !fresh
+                ? t("runtimeAccounts.reporting.stale")
+                : t(`runtimeAccounts.reporting.${data.reporting}`)}
           </p>
-          {(data.reporting === "unreported" ||
-            data.reporting === "disabled") && (
-            <CodeBlock code={`${command} enable`} singleLine />
+          {setup && (
+            <details className="runtime-account-help">
+              <summary>{t("runtimeAccounts.enableOnMachine")}</summary>
+              <CodeBlock code={`${command} enable`} singleLine />
+            </details>
           )}
         </div>
       )}
-      {data && (
-        <>
-          {registrations.length + nativeDefaults.length > 0 && (
-            <details className="runtime-account-section runtime-account-help">
-              <summary>
-                {t("runtimeAccounts.machineDirectory", {
-                  count: registrations.length + nativeDefaults.length,
-                })}
-              </summary>
-              <ul className="runtime-account-list runtime-account-directory">
-                {registrations.map((registration, index) => {
-                  const observation = observations.get(registration.slot_id);
-                  return (
-                    <MachineAccount
-                      key={registration.slot_id}
-                      runtime={accountProviderName(registration.provider)}
-                      alias={observation?.alias}
-                      reference={registration.slot_id.slice(-8)}
-                      observation={observation}
-                      label={`#${index + 1}`}
+      {(registrations.length > 0 || native.length > 0) && (
+        <ul className="runtime-account-list">
+          {native.map((entry) => (
+            <li key={entry.slot_id} className="runtime-account-section">
+              <div className="row spread operation-wrap">
+                <div className="runtime-account-identity">
+                  <strong>{accountProviderName(entry.provider)}</strong>
+                  {entry.native_login && (
+                    <small className="muted">
+                      {t("runtimeAccounts.thisMachine")}
+                    </small>
+                  )}
+                </div>
+                {entry.usage.status !== "available" && entry.native_login && (
+                  <small className="muted">
+                    {t(`runtimeAccounts.native.${entry.native_login}`)}
+                  </small>
+                )}
+              </div>
+              <AccountUsage usage={entry.usage} />
+            </li>
+          ))}
+          {registrations.map((slot) => {
+            const observation = observations.get(slot.slot_id);
+            return (
+              <li key={slot.slot_id} className="runtime-account-section">
+                <div className="runtime-account-identity">
+                  <strong>
+                    <bdi>{labels.get(slot.slot_id)}</bdi>
+                  </strong>
+                  {observation?.alias && (
+                    <small className="muted">
+                      {accountProviderName(slot.provider)}
+                    </small>
+                  )}
+                </div>
+                {live && observation?.usage.status === "available" && (
+                  <AccountUsage usage={observation.usage} />
+                )}
+                {live && !observation?.selectable && (
+                  <small className="muted">
+                    {t(
+                      observation?.usage.status === "expired"
+                        ? "runtimeAccounts.expired"
+                        : "runtimeAccounts.unobserved",
+                    )}
+                  </small>
+                )}
+                <details className="runtime-account-help runtime-account-reference">
+                  <summary>{t("runtimeAccounts.localDetails")}</summary>
+                  <div className="stack">
+                    <p className="muted">
+                      <code dir="ltr">{slot.slot_id}</code>
+                    </p>
+                    {live && observation && (
+                      <ObservedAt at={observation.observed_at} />
+                    )}
+                    <CodeBlock
+                      code={`${command} label --slot ${slot.slot_id} --name <label>`}
+                      singleLine
                     />
-                  );
-                })}
-                {nativeDefaults.map((observation) => (
-                  <MachineAccount
-                    key={observation.slot_id}
-                    runtime={accountProviderName(observation.provider)}
-                    observation={observation}
-                    label={t("runtimeAccounts.defaultSlot")}
-                  />
-                ))}
-              </ul>
-            </details>
-          )}
-          {data.reporting === "enabled" &&
-            !registrations.length &&
-            !nativeDefaults.length && (
-              <EmptyState
-                variant="section"
-                title={t("runtimeAccounts.noSlots")}
-              />
-            )}
-        </>
+                    <CodeBlock
+                      code={`${command} unregister --slot ${slot.slot_id}`}
+                      singleLine
+                    />
+                  </div>
+                </details>
+              </li>
+            );
+          })}
+        </ul>
       )}
-      {loginScope && (
-        <RuntimeDeviceLogin
-          key={`${account}:${path.org}:${path.machine}:${loginScope.workspace}:${generation}`}
-          binding={loginScope}
+      {live && !registrations.length && !native.length && (
+        <EmptyState variant="section" title={t("runtimeAccounts.noSlots")} />
+      )}
+      {data && !setup && (
+        <AddAccount
+          key={`${account}:${path.org}:${path.machine}:${loginScope?.workspace ?? ""}:${generation}`}
           account={account}
-          providers={
-            connected && data?.reporting === "enabled" ? webProviders : []
-          }
+          loginScope={loginScope}
+          webProviders={live ? data.device_login_providers : []}
           refresh={refresh}
         />
       )}
-      {webProviders.length > 0 && !loginScope && (
-        <p className="runtime-account-section muted">
-          {t("runtimeAccounts.writeRequired")}
-        </p>
-      )}
-      {data && <LocalRegistration registered={registrations.length > 0} />}
     </SettingsCard>
-  );
-}
-
-function MachineAccount({
-  runtime,
-  alias,
-  reference,
-  observation,
-  label,
-}: {
-  runtime: string;
-  alias?: string | null | undefined;
-  reference?: string;
-  observation: Observation | undefined;
-  label: string;
-}) {
-  const { t } = useLocale();
-  return (
-    <li className="runtime-account-section">
-      <div className="row spread operation-wrap runtime-account-heading">
-        <div className="runtime-account-identity">
-          <strong>
-            <bdi>{alias || runtime}</bdi>
-          </strong>
-          {alias && <small className="muted">{runtime}</small>}
-          {reference && (
-            <code className="muted" dir="ltr">
-              {reference}
-            </code>
-          )}
-        </div>
-        <Pill>{label}</Pill>
-      </div>
-      {observation ? (
-        <>
-          <AccountUsage usage={observation.usage} />
-          <ObservedAt at={observation.observed_at} />
-        </>
-      ) : (
-        <p className="muted">{t("runtimeAccounts.unobserved")}</p>
-      )}
-    </li>
   );
 }
 
@@ -184,10 +177,24 @@ const localProviders = Object.keys(managedProviders).map((value) => ({
   label: runtimeName(value),
 }));
 
-function LocalRegistration({ registered }: { registered: boolean }) {
+function AddAccount({
+  account,
+  loginScope,
+  webProviders,
+  refresh,
+}: {
+  account: string;
+  loginScope: BindingPath | undefined;
+  webProviders: LoginProvider[];
+  refresh: () => void;
+}) {
   const { t } = useLocale();
   const [provider, setProvider] = useState("codex");
   const [region, setRegion] = useState("global");
+  const [active, setActive] = useState(false);
+  const web = webProviders.find(
+    (entry) => entry.replaceAll("_", "-") === provider,
+  );
   const hint =
     provider === "minimax-code"
       ? "runtimeAccounts.localAddMiniMax"
@@ -200,65 +207,67 @@ function LocalRegistration({ registered }: { registered: boolean }) {
             : undefined;
   return (
     <details className="runtime-account-section runtime-account-help">
-      <summary>{t("runtimeAccounts.localAdd")}</summary>
+      <summary>{t("runtimeAccounts.add")}</summary>
       <div className="stack">
-        <p className="muted">{t("runtimeAccounts.localAddHint")}</p>
         <SettingRow label={t("runtimeAccounts.localProvider")}>
           <Select
             value={provider}
+            disabled={active}
             onValueChange={setProvider}
             options={localProviders}
           />
         </SettingRow>
-        {provider === "minimax-code" && (
-          <SettingRow label={t("runtimeAccounts.localRegion")}>
-            <Select
-              value={region}
-              onValueChange={setRegion}
-              options={[
-                { value: "global", label: "global" },
-                { value: "cn", label: "cn" },
-              ]}
-            />
-          </SettingRow>
+        {loginScope && (
+          <RuntimeDeviceLogin
+            binding={loginScope}
+            account={account}
+            provider={web}
+            onActiveChange={setActive}
+            refresh={refresh}
+          />
         )}
-        {hint && <p className="muted">{t(hint)}</p>}
-        <ol>
-          <li>
-            <CodeBlock
-              key={provider}
-              code={`${command} prepare --provider ${provider}`}
-              singleLine
-            />
-          </li>
-          <li>
-            <CodeBlock
-              key={`${provider}:${region}`}
-              code={`${command} login --slot <id>${provider === "minimax-code" ? ` --region ${region}` : ""}`}
-              singleLine
-            />
-          </li>
-          <li>
-            <CodeBlock code={`${command} register --slot <id>`} singleLine />
-          </li>
-        </ol>
-        {registered && (
-          <details className="runtime-account-help">
-            <summary>{t("runtimeAccounts.aliases")}</summary>
-            <div className="stack">
-              <p className="muted">{t("runtimeAccounts.labelHint")}</p>
-              <CodeBlock
-                code={`${command} label --slot <id> --name <label>`}
-                singleLine
-              />
-              <p className="muted">{t("runtimeAccounts.unregisterHint")}</p>
-              <CodeBlock
-                code={`${command} unregister --slot <id>`}
-                singleLine
-              />
-            </div>
-          </details>
+        {web && !loginScope && (
+          <p className="muted">{t("runtimeAccounts.writeRequired")}</p>
         )}
+        <details className="runtime-account-help">
+          <summary>{t("runtimeAccounts.localAdd")}</summary>
+          <div className="stack">
+            <p className="muted">{t("runtimeAccounts.localAddHint")}</p>
+            {provider === "minimax-code" && (
+              <SettingRow label={t("runtimeAccounts.localRegion")}>
+                <Select
+                  value={region}
+                  onValueChange={setRegion}
+                  options={[
+                    { value: "global", label: "global" },
+                    { value: "cn", label: "cn" },
+                  ]}
+                />
+              </SettingRow>
+            )}
+            {hint && <p className="muted">{t(hint)}</p>}
+            <ol>
+              <li>
+                <CodeBlock
+                  code={`${command} prepare --provider ${provider}`}
+                  singleLine
+                />
+              </li>
+              <li>
+                <CodeBlock
+                  code={`${command} login --slot <id>${provider === "minimax-code" ? ` --region ${region}` : ""}`}
+                  singleLine
+                />
+              </li>
+              <li>
+                <CodeBlock
+                  code={`${command} register --slot <id>`}
+                  singleLine
+                />
+              </li>
+            </ol>
+          </div>
+        </details>
       </div>
     </details>
   );

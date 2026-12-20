@@ -344,6 +344,7 @@ pub struct MachineBindingAgent {
     pub runtime_account_policy_revision: Option<i64>,
     #[serde(default)]
     pub runtime_account_generation: i64,
+    /// The Agent has an active credential. Its account policy separately fences usage links.
     #[serde(default)]
     pub runtime_account_eligible: bool,
 }

@@ -10,7 +10,6 @@ import { Button, ErrorState } from "../../components/ui";
 import { useLocale } from "../../i18n/provider";
 import { useNavigationDraft } from "../../components/ui/navigation-lock";
 import type { BindingPath } from "./Runtime";
-import { accountProviderName } from "./runtime-account-data";
 import {
   DeviceLoginSession,
   loginActive,
@@ -51,12 +50,14 @@ function devicePage(challenge: Schema<"RuntimeDeviceChallenge">) {
 export function RuntimeDeviceLogin({
   binding,
   account,
-  providers,
+  provider,
+  onActiveChange,
   refresh,
 }: {
   binding: BindingPath;
   account: string;
-  providers: LoginProvider[];
+  provider: LoginProvider | undefined;
+  onActiveChange: (_active: boolean) => void;
   refresh: () => void;
 }) {
   const { t } = useLocale();
@@ -95,17 +96,19 @@ export function RuntimeDeviceLogin({
     };
   }, [account, org, workspace, machine, refresh]);
 
-  const { record, error, verifying, action } = state;
+  const { error, verifying, action } = state;
   const active = loginActive(state);
+  const record =
+    active || state.record?.provider === provider ? state.record : undefined;
   useNavigationDraft(active, "machine", "runtimeAccounts.leaveLogin");
+  useEffect(() => onActiveChange(active), [active, onActiveChange]);
   const link =
-    record?.challenge && active && !action && !verifying
+    provider && record?.provider === provider && active && !action && !verifying
       ? record.challenge
       : undefined;
-  if (!providers.length && !active && !record && !error) return null;
+  if (!provider && !active && !record && !error) return null;
   return (
-    <div className="runtime-account-section">
-      <strong>{t("runtimeAccounts.webAdd")}</strong>
+    <div className="runtime-account-login">
       {link && (
         <div className="runtime-device-challenge stack">
           <p>{t("runtimeAccounts.deviceInstructions")}</p>
@@ -140,19 +143,16 @@ export function RuntimeDeviceLogin({
             {t("runtimeAccounts.cancel")}
           </Button>
         ) : (
-          providers.map((provider) => (
+          provider && (
             <Button
-              key={provider}
               size="sm"
               onClick={() =>
                 void session.current?.start(deviceOperationId(), provider)
               }
             >
-              {t("runtimeAccounts.addAccount", {
-                provider: accountProviderName(provider),
-              })}
+              {t("runtimeAccounts.webAdd")}
             </Button>
-          ))
+          )
         )}
       </div>
     </div>

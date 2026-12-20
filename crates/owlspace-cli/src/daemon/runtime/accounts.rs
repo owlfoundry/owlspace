@@ -11,9 +11,10 @@ use std::{
 
 use owlspace_client::{ClientError, MachineClient};
 use owlspace_types::runtime_accounts::{
-    ReportRuntimeAccounts, RuntimeAccountLink, RuntimeAccountObservation, RuntimeAccountProvider,
-    RuntimeDeviceChallenge, RuntimeDevicePage, RuntimeLoginClaim, RuntimeLoginProvider,
-    RuntimeLoginUpdate, RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
+    MAX_RUNTIME_ACCOUNT_OBSERVATIONS, ReportRuntimeAccounts, RuntimeAccountLink,
+    RuntimeAccountObservation, RuntimeAccountProvider, RuntimeDeviceChallenge, RuntimeDevicePage,
+    RuntimeLoginClaim, RuntimeLoginProvider, RuntimeLoginUpdate, RuntimeNativeLogin,
+    RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
@@ -57,21 +58,43 @@ const CODEX_OVERRIDES: &[&str] = &[
     "CODEX_OPENAI_BASE_URL",
 ];
 
-async fn json_command(mut command: Command) -> io::Result<Value> {
+async fn json_command(command: Command) -> io::Result<Value> {
+    let (status, value) = json_command_status(command).await?;
+    if status != 0 {
+        return Err(invalid());
+    }
+    Ok(value)
+}
+
+async fn json_command_status(command: Command) -> io::Result<(i32, Value)> {
+    let (code, bytes) = account_status_output(command, false).await?;
+    Ok((code, serde_json::from_slice(&bytes).map_err(|_| invalid())?))
+}
+
+async fn account_status_output(
+    mut command: Command,
+    use_stderr: bool,
+) -> io::Result<(i32, Vec<u8>)> {
+    async fn capture(mut output: impl tokio::io::AsyncRead + Unpin) -> io::Result<Vec<u8>> {
+        let mut bytes = Vec::new();
+        (&mut output).take(65_537).read_to_end(&mut bytes).await?;
+        if bytes.len() > 65_536 {
+            return Err(invalid());
+        }
+        Ok(bytes)
+    }
     time::timeout(PROBE, async {
         command.stdin(ProcessStdio::null());
         let mut tree = Tree::spawn(command, true)?;
-        let (stdin, stdout, mut stderr) = tree.pipes();
+        let (stdin, mut stdout, mut stderr) = tree.pipes();
         drop(stdin);
-        let drain =
-            tokio::spawn(async move { tokio::io::copy(&mut stderr, &mut tokio::io::sink()).await });
-        let mut bytes = Vec::new();
-        stdout.take(65_537).read_to_end(&mut bytes).await?;
-        if bytes.len() > 65_536 || !tree.wait_success().await? {
-            return Err(invalid());
-        }
-        let _ = drain.await;
-        serde_json::from_slice(&bytes).map_err(|_| invalid())
+        let mut sink = tokio::io::sink();
+        let (bytes, _) = if use_stderr {
+            tokio::try_join!(capture(stderr), tokio::io::copy(&mut stdout, &mut sink))?
+        } else {
+            tokio::try_join!(capture(stdout), tokio::io::copy(&mut stderr, &mut sink))?
+        };
+        Ok((tree.wait().await?.code().ok_or_else(invalid)?, bytes))
     })
     .await?
 }
@@ -117,16 +140,18 @@ pub(super) async fn initialize(rpc: &mut Rpc) -> io::Result<()> {
     rpc.notify("initialized", None).await
 }
 
-async fn codex_account(rpc: &mut Rpc) -> io::Result<Value> {
+async fn codex_account(rpc: &mut Rpc) -> io::Result<(Value, bool)> {
     let id = rpc
         .request("account/read", json!({"refreshToken":false}))
         .await?;
     let mut reply = rpc.reply(id, |_| None).await?;
-    Ok(reply["account"].take())
+    let requires_auth = reply["requiresOpenaiAuth"] == true;
+    let account = reply.get_mut("account").ok_or_else(invalid)?.take();
+    Ok((account, requires_auth))
 }
 
 pub(super) async fn fingerprint(rpc: &mut Rpc) -> io::Result<String> {
-    codex_fingerprint(&codex_account(rpc).await?).ok_or_else(invalid)
+    codex_fingerprint(&codex_account(rpc).await?.0).ok_or_else(invalid)
 }
 
 fn codex_fingerprint(account: &Value) -> Option<String> {
@@ -288,53 +313,84 @@ async fn inspect(
     .await?
 }
 
-async fn inspect_default_codex(program: &Path) -> io::Result<RuntimeUsage> {
+async fn inspect_default_codex(program: &Path, with_usage: bool) -> io::Result<NativeObservation> {
     // Keep the native credential context intact. An ambient authentication or
     // endpoint override makes this source ambiguous, even if account/read says ChatGPT.
     if CODEX_OVERRIDES
         .iter()
         .any(|key| std::env::var_os(key).is_some())
     {
-        return Ok(unavailable());
+        return Ok(NativeObservation::from_login(None));
     }
     let work = tempfile::tempdir()?;
     let mut command = Command::new(program);
-    command
-        .current_dir(work.path())
-        .args(["app-server", "--listen", "stdio://"]);
+    command.current_dir(work.path());
     scrub(&mut command);
-    time::timeout(PROBE, async {
-        let mut rpc = Rpc::new(Stdio::spawn(command)?, false);
-        initialize(&mut rpc).await?;
+    if !with_usage {
+        // The native status command only loads the stored login. The app-server's
+        // backend usage and startup routing can refresh it, so keep that probe
+        // in the existing Agent usage lane.
+        command.args(["login", "status"]);
+        let (code, output) = account_status_output(command, true).await?;
+        let status = std::str::from_utf8(&output).map_err(|_| invalid())?.trim();
+        let login = match (code, status) {
+            (0, "Logged in using ChatGPT") => Some(RuntimeNativeLogin::SignedIn),
+            (1, "Not logged in") => Some(RuntimeNativeLogin::SignedOut),
+            _ => None,
+        };
+        return Ok(NativeObservation::from_login(login));
+    }
+    command.args(["app-server", "--listen", "stdio://"]);
+    let mut rpc = Rpc::new(Stdio::spawn(command)?, false);
+    let result = probe_default_codex(&mut rpc).await;
+    rpc.finish().await;
+    result
+}
+
+async fn probe_default_codex(rpc: &mut Rpc) -> io::Result<NativeObservation> {
+    let (account, requires_auth) = time::timeout(PROBE, async {
+        initialize(rpc).await?;
         let id = rpc
             .request("config/read", json!({"includeLayers":false}))
             .await?;
         let conf = rpc.reply(id, |_| None).await?;
-        let config = &conf["config"];
-        let usage = if default_codex_provider(config) {
-            let account = codex_account(&mut rpc).await?;
-            if account.is_null() {
-                RuntimeUsage {
-                    status: RuntimeUsageStatus::SignedOut,
-                    ..unavailable()
-                }
-            } else if let Some(identity) = codex_fingerprint(&account) {
-                let id = rpc.request("account/rateLimits/read", Value::Null).await?;
-                let reply = rpc.reply(id, |_| None).await?;
-                if fingerprint(&mut rpc).await? != identity {
-                    return Err(invalid());
-                }
-                rate_limits(&reply)
-            } else {
-                unavailable()
-            }
-        } else {
-            unavailable()
-        };
-        rpc.finish().await;
-        Ok(usage)
+        if !default_codex_provider(&conf["config"]) {
+            return Ok((Value::Null, false));
+        }
+        codex_account(rpc).await
     })
-    .await?
+    .await??;
+    let Some(identity) = codex_fingerprint(&account) else {
+        return Ok(NativeObservation::from_login(
+            (account.is_null() && requires_auth).then_some(RuntimeNativeLogin::SignedOut),
+        ));
+    };
+    let quota = time::timeout(Duration::from_secs(3), async {
+        let id = rpc.request("account/rateLimits/read", Value::Null).await?;
+        rpc.reply(id, |_| None).await
+    })
+    .await;
+    // The account read establishes the sign-in even without a quota sample.
+    // Attribute quota only after a second account read matches the first.
+    let signed_in = || NativeObservation::from_login(Some(RuntimeNativeLogin::SignedIn));
+    Ok(
+        match time::timeout(Duration::from_secs(2), codex_account(rpc)).await {
+            Ok(Ok((current, _))) if codex_fingerprint(&current).as_deref() == Some(&identity) => {
+                NativeObservation {
+                    usage: quota
+                        .ok()
+                        .and_then(Result::ok)
+                        .as_ref()
+                        .map_or_else(unavailable, rate_limits),
+                    ..signed_in()
+                }
+            }
+            Ok(Ok((current, requires_auth))) => NativeObservation::from_login(
+                (current.is_null() && requires_auth).then_some(RuntimeNativeLogin::SignedOut),
+            ),
+            _ => signed_in(),
+        },
+    )
 }
 
 fn default_codex_provider(config: &Value) -> bool {
@@ -530,75 +586,116 @@ async fn login(
     }
 }
 
-async fn report_shared(
+struct NativeObservation {
+    login: Option<RuntimeNativeLogin>,
+    usage: RuntimeUsage,
+}
+
+impl NativeObservation {
+    fn from_login(login: Option<RuntimeNativeLogin>) -> Self {
+        let mut usage = unavailable();
+        if login == Some(RuntimeNativeLogin::SignedOut) {
+            usage.status = RuntimeUsageStatus::SignedOut;
+        }
+        Self { login, usage }
+    }
+
+    fn from_usage(usage: RuntimeUsage) -> Self {
+        let login = match usage.status {
+            RuntimeUsageStatus::Available => Some(RuntimeNativeLogin::SignedIn),
+            RuntimeUsageStatus::SignedOut => Some(RuntimeNativeLogin::SignedOut),
+            RuntimeUsageStatus::Unavailable | RuntimeUsageStatus::Expired => None,
+        };
+        Self { login, usage }
+    }
+}
+
+async fn report_native(
     state: &ProfileState,
     report: &Report,
     publication: &mut ReportRuntimeAccounts,
 ) {
-    for (&provider, targets) in &report.shared_targets {
-        if publication.accounts.len() == 32 {
+    for (&provider, candidates) in &report.native_candidates {
+        if publication.accounts.len() == MAX_RUNTIME_ACCOUNT_OBSERVATIONS
+            || !state.runtime_accounts_enabled().unwrap_or(false)
+        {
             break;
         }
+        let Some(program) = unique_program(candidates) else {
+            continue;
+        };
+        let targets: &[AccountTarget] = if provider == RuntimeAccountProvider::Codex {
+            &report.codex_targets
+        } else {
+            report
+                .shared_targets
+                .get(&provider)
+                .map_or(&[], Vec::as_slice)
+        };
+        let defaults = || targets.iter().filter(|target| target.slot_id.is_none());
+        let from_usage = |usage| (NativeObservation::from_usage(usage), defaults().collect());
+        let probe = match provider {
+            RuntimeAccountProvider::Codex => {
+                inspect_default_codex(program, defaults().next().is_some())
+                    .await
+                    .map(|observation| (observation, defaults().collect()))
+            }
+            RuntimeAccountProvider::Claude => claude::native_login(program)
+                .await
+                .map(|login| (NativeObservation::from_login(login), Vec::new())),
+            RuntimeAccountProvider::KimiCode if kimi_web(report) => {
+                kimi::usage(program, targets).await
+            }
+            RuntimeAccountProvider::Antigravity => antigravity_usage(program).await.map(from_usage),
+            RuntimeAccountProvider::GrokBuild if defaults().next().is_some() => {
+                grok::usage(program, targets)
+                    .await
+                    .map(|(usage, targets)| (NativeObservation::from_usage(usage), targets))
+            }
+            RuntimeAccountProvider::Copilot => copilot::usage(program).await.map(from_usage),
+            RuntimeAccountProvider::Kiro => kiro::usage(program).await.map(from_usage),
+            RuntimeAccountProvider::Qoder => qoder::usage(program).await.map(from_usage),
+            _ => continue,
+        };
         let Some(slot_id) = state.shared_account_slot(provider) else {
             continue;
         };
-        let Some(first) = targets.first() else {
-            continue;
-        };
-        if targets.iter().any(|target| target.program != first.program) {
-            continue;
-        }
-        let probe = match provider {
-            RuntimeAccountProvider::Antigravity => antigravity_usage(&first.program)
-                .await
-                .map(|usage| (usage, targets.iter().collect())),
-            RuntimeAccountProvider::KimiCode => kimi::usage(&first.program, targets).await,
-            RuntimeAccountProvider::GrokBuild => grok::usage(&first.program, targets).await,
-            RuntimeAccountProvider::Copilot => copilot::usage(&first.program)
-                .await
-                .map(|usage| (usage, targets.iter().collect())),
-            RuntimeAccountProvider::Kiro => kiro::usage(&first.program)
-                .await
-                .map(|usage| (usage, targets.iter().collect())),
-            RuntimeAccountProvider::Qoder => qoder::usage(&first.program)
-                .await
-                .map(|usage| (usage, targets.iter().collect())),
-            RuntimeAccountProvider::Codex
-            | RuntimeAccountProvider::Claude
-            | RuntimeAccountProvider::OpenCode
-            | RuntimeAccountProvider::QwenCode
-            | RuntimeAccountProvider::Trae
-            | RuntimeAccountProvider::MiniMaxCode => continue,
-        };
-        let (usage, linked) = probe.unwrap_or_else(|_| (unavailable(), Vec::new()));
-        let available = usage.status == RuntimeUsageStatus::Available;
+        let (observation, linked) =
+            probe.unwrap_or_else(|_| (NativeObservation::from_login(None), Vec::new()));
+        let available = observation.usage.status == RuntimeUsageStatus::Available;
         publication.accounts.push(RuntimeAccountObservation {
             slot_id,
             provider,
             selectable: false,
+            native_login: observation.login,
             alias: None,
             observed_at: observed_at(),
-            usage,
+            usage: observation.usage,
         });
-        publication.links.extend(
-            linked
-                .into_iter()
-                .filter(|target| available && target.slot_id.is_none())
-                .take(256 - publication.links.len())
-                .map(|target| RuntimeAccountLink {
-                    workspace_id: target.workspace_id,
-                    agent_id: target.agent_id,
-                    slot_id,
-                }),
-        );
+        if available {
+            link_accounts(
+                publication,
+                linked
+                    .into_iter()
+                    .filter(|target| target.slot_id.is_none())
+                    .map(|target| (slot_id, target)),
+            );
+        }
     }
 }
 
-fn login_programs(report: &Report) -> BTreeMap<RuntimeLoginProvider, &Path> {
-    let mut programs = BTreeMap::new();
+fn unique_program(programs: &[PathBuf]) -> Option<&Path> {
+    let first = programs.first()?;
+    programs
+        .iter()
+        .all(|program| program == first)
+        .then_some(first.as_path())
+}
+
+fn kimi_web(report: &Report) -> bool {
     // ACP qualification proves the turn protocol. Kimi's separate native
     // Web device and account contracts were verified starting at 2.9.1.
-    let kimi_web = report.runtime.first().is_some_and(|report| {
+    report.runtime.first().is_some_and(|report| {
         report.harnesses.iter().any(|harness| {
             harness.harness == RuntimeLoginProvider::KimiCode.harness()
                 && harness
@@ -607,16 +704,21 @@ fn login_programs(report: &Report) -> BTreeMap<RuntimeLoginProvider, &Path> {
                     .and_then(|value| semver::Version::parse(value).ok())
                     .is_some_and(|version| version >= semver::Version::new(2, 9, 1))
         })
-    });
-    for (&provider, candidates) in &report.login_candidates {
-        if (provider != RuntimeLoginProvider::KimiCode || kimi_web)
-            && let Some(first) = candidates.first()
-            && candidates.iter().all(|program| program == first)
-        {
-            programs.insert(provider, first.as_path());
-        }
-    }
-    programs
+    })
+}
+
+fn login_programs(report: &Report) -> BTreeMap<RuntimeLoginProvider, &Path> {
+    report
+        .native_candidates
+        .iter()
+        .filter_map(|(&provider, candidates)| {
+            let login = RuntimeLoginProvider::for_account(provider)?;
+            if login == RuntimeLoginProvider::KimiCode && !kimi_web(report) {
+                return None;
+            }
+            Some((login, unique_program(candidates)?))
+        })
+        .collect()
 }
 
 fn account_targets(
@@ -738,10 +840,7 @@ async fn report_accounts(
             allowed.then_some((slot, target))
         }),
     );
-    if let Some(program) = programs.get(&RuntimeLoginProvider::Codex) {
-        report_default_codex(state, report, program, &mut publication).await;
-    }
-    report_shared(state, report, &mut publication).await;
+    report_native(state, report, &mut publication).await;
     for provider in [
         RuntimeAccountProvider::Claude,
         RuntimeAccountProvider::OpenCode,
@@ -753,41 +852,6 @@ async fn report_accounts(
         }
     }
     publication
-}
-
-async fn report_default_codex(
-    state: &ProfileState,
-    report: &Report,
-    program: &Path,
-    publication: &mut ReportRuntimeAccounts,
-) {
-    let defaults = || {
-        report
-            .codex_targets
-            .iter()
-            .filter(|target| target.slot_id.is_none())
-    };
-    if publication.accounts.len() == 32 || defaults().next().is_none() {
-        return;
-    }
-    let Some(slot_id) = state.shared_account_slot(RuntimeAccountProvider::Codex) else {
-        return;
-    };
-    let usage = inspect_default_codex(program)
-        .await
-        .unwrap_or_else(|_| unavailable());
-    let available = usage.status == RuntimeUsageStatus::Available;
-    publication.accounts.push(RuntimeAccountObservation {
-        slot_id,
-        provider: RuntimeAccountProvider::Codex,
-        selectable: false,
-        alias: None,
-        observed_at: observed_at(),
-        usage,
-    });
-    if available {
-        link_accounts(publication, defaults().map(|target| (slot_id, target)));
-    }
 }
 
 fn link_accounts<'a>(
@@ -963,6 +1027,7 @@ async fn report_isolated_slots(
                     slot_id: slot,
                     provider,
                     selectable: true,
+                    native_login: None,
                     alias: account.alias,
                     observed_at: observed_at(),
                     usage,

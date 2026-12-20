@@ -37,12 +37,14 @@ export function AgentRuntimeAccounts({
   owner,
   edit,
   harness,
+  offline,
 }: {
   path: AgentPath;
   account: string;
   owner: boolean;
   edit: boolean;
   harness: string | null | undefined;
+  offline: boolean;
 }) {
   const { t } = useLocale();
   const provider = harness ? managedProviders[harness] : undefined;
@@ -67,13 +69,16 @@ export function AgentRuntimeAccounts({
     enabled: owner,
   });
   const data = readable(usage);
-  const directory = owner && accounts.isSuccess ? accounts.data : undefined;
-  const showPolicy =
-    owner &&
-    !!data?.policy &&
-    (provider || data.policy.choice.mode === "managed");
-  const showUsage =
-    !showPolicy || data.policy?.choice.mode === "native_default";
+  const directory =
+    owner && accounts.isSuccess && accounts.fetchStatus !== "paused"
+      ? accounts.data
+      : undefined;
+  const policy = owner ? data?.policy : undefined;
+  const verifiedUsage =
+    !offline && usage.isSuccess && usage.fetchStatus !== "paused"
+      ? data
+      : undefined;
+  const linkedAccount = verifiedUsage?.account;
   const proof = sessionProof(account, {
     org: path.org,
     workspace: path.workspace,
@@ -90,17 +95,10 @@ export function AgentRuntimeAccounts({
       await usage.refetch();
     });
 
+  if (data && !policy && !data.account && !owner) return null;
   return (
-    <SettingsCard
-      title={t(
-        showPolicy
-          ? "runtimeAccounts.agentPolicyTitle"
-          : "runtimeAccounts.agentTitle",
-      )}
-    >
-      {(usage.isPending || (owner && accounts.isPending)) && (
-        <Skeleton label={t("runtimeAccounts.loading")} />
-      )}
+    <SettingsCard title={t("runtimeAccounts.agentTitle")}>
+      {usage.isPending && <Skeleton label={t("runtimeAccounts.loading")} />}
       <ErrorState
         error={usage.error ?? (owner ? accounts.error : null) ?? action.error}
         again={() => {
@@ -108,13 +106,15 @@ export function AgentRuntimeAccounts({
           if (owner) void accounts.refetch();
         }}
       />
-      {showPolicy && data.policy && (
+      {policy && (
         <RuntimeAccountPolicy
           key={`${account}:${path.org}:${path.workspace}:${path.machine}:${path.agent}`}
-          policy={data.policy}
+          policy={policy}
           provider={provider}
           directory={directory}
-          applied={usage.isSuccess ? data.applied_slot_id : undefined}
+          applied={verifiedUsage?.applied_slot_id}
+          account={linkedAccount}
+          offline={offline}
           edit={edit}
           save={async (body: Schema<"SetRuntimeAccountPolicy">) => {
             checkApiResult(
@@ -131,33 +131,24 @@ export function AgentRuntimeAccounts({
           }}
         />
       )}
-      {showPolicy && directory && directory.reporting !== "enabled" && (
-        <p className="runtime-account-section muted" role="status">
-          {t(`runtimeAccounts.reporting.${directory.reporting}`)}
-        </p>
-      )}
-      {showUsage && data?.account && (
+      {!policy && linkedAccount && (
         <div className="runtime-account-section">
-          <div className="row spread operation-wrap">
-            <strong>{accountProviderName(data.account.provider)}</strong>
-            <ObservedAt at={data.account.observed_at} />
-          </div>
-          <p className="muted">{t("runtimeAccounts.sharedPool")}</p>
-          <AccountUsage usage={data.account.usage} />
+          <strong>{accountProviderName(linkedAccount.provider)}</strong>
+          {linkedAccount.usage.status === "expired" ? (
+            <p className="muted">
+              {t("runtimeAccounts.expired")}{" "}
+              <ObservedAt at={linkedAccount.observed_at} />
+            </p>
+          ) : (
+            <AccountUsage usage={linkedAccount.usage} />
+          )}
         </div>
       )}
-      {showUsage && data && !data.account && (
-        <p className="runtime-account-section muted">
-          {t("runtimeAccounts.noLink")}
-        </p>
-      )}
       {owner && data?.share_runtime_usage != null && (
-        <SettingRow
-          label={t("runtimeAccounts.share")}
-          hint={t("runtimeAccounts.shareHint")}
-        >
+        <SettingRow label={t("runtimeAccounts.share")}>
           <ToggleSwitch
             checked={data.share_runtime_usage}
+            aria-label={t("runtimeAccounts.share")}
             disabled={!edit || action.pending}
             onChange={(event) => void share(event.currentTarget.checked)}
           />

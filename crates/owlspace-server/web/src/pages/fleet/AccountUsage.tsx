@@ -3,9 +3,11 @@ import { useLocale } from "../../i18n/provider";
 
 export function AccountUsage({ usage }: { usage: Schema<"RuntimeUsage"> }) {
   const { t, locale } = useLocale();
-  if (usage.status !== "available") {
-    return <p className="muted">{t(`runtimeAccounts.${usage.status}`)}</p>;
-  }
+  if (usage.status !== "available") return null;
+  const percent = new Intl.NumberFormat(locale, {
+    style: "percent",
+    maximumFractionDigits: 1,
+  });
   return (
     <div className="runtime-account-use">
       {usage.windows.map((window, index) => {
@@ -22,16 +24,20 @@ export function AccountUsage({ usage }: { usage: Schema<"RuntimeUsage"> }) {
                   count: window.duration_minutes,
                 })
           : t("runtimeAccounts.window");
-        const percent = window.used_percent;
+        const remaining =
+          window.used_percent == null
+            ? null
+            : (100 - window.used_percent) / 100;
         const reading =
-          percent == null
+          remaining == null
             ? t("runtimeAccounts.limitReached")
-            : t("runtimeAccounts.usedPercent", {
-                used: new Intl.NumberFormat(locale, {
-                  style: "percent",
-                  maximumFractionDigits: 1,
-                }).format(percent / 100),
-              });
+            : remaining > 0 && remaining < 0.001
+              ? t("runtimeAccounts.lessRemaining", {
+                  amount: percent.format(0.001),
+                })
+              : t("runtimeAccounts.remaining", {
+                  amount: percent.format(remaining),
+                });
         const description = window.bucket
           ? t("runtimeAccounts.bucketWindow", {
               bucket: t(`runtimeAccounts.bucket.${window.bucket}`),
@@ -47,8 +53,13 @@ export function AccountUsage({ usage }: { usage: Schema<"RuntimeUsage"> }) {
               <span>{description}</span>
               <strong>{reading}</strong>
             </div>
-            {percent != null && (
-              <progress aria-label={description} value={percent} max={100} />
+            {remaining != null && (
+              <progress
+                aria-label={description}
+                aria-valuetext={reading}
+                value={remaining}
+                max={1}
+              />
             )}
             {window.resets_at != null && (
               <small className="muted">

@@ -5529,6 +5529,7 @@ export interface components {
         RuntimeAccountObservation: {
             /** @description Machine-owner alias, entered locally and excluded from the shared Agent view. */
             alias?: string | null;
+            native_login?: components["schemas"]["RuntimeNativeLogin"] | null;
             /**
              * Format: int64
              * @description UTC Unix seconds when the daemon obtained the native result, not a retry time.
@@ -5554,7 +5555,7 @@ export interface components {
             slot_id: string;
         };
         /** @enum {string} */
-        RuntimeAccountReporting: "unreported" | "disabled" | "enabled" | "stale";
+        RuntimeAccountReporting: "unreported" | "disabled" | "enabled" | "offline" | "stale";
         RuntimeAccountSummary: {
             /**
              * Format: int64
@@ -5595,6 +5596,8 @@ export interface components {
         RuntimeLoginProvider: "codex" | "kimi_code";
         /** @enum {string} */
         RuntimeLoginStatus: "pending" | "running" | "publishing" | "succeeded" | "failed" | "cancelled" | "expired";
+        /** @enum {string} */
+        RuntimeNativeLogin: "signed_in" | "signed_out";
         /** @enum {string} */
         RuntimeQuotaBucket: "codex" | "codex_spark" | "codex_reserve" | "codex_other" | "codex_additional" | "claude_plan" | "claude_opus" | "claude_sonnet" | "claude_apps" | "open_code_rolling" | "open_code_weekly" | "open_code_monthly" | "kimi_plan" | "kimi_monthly" | "kimi_code" | "grok_plan" | "grok_monthly" | "copilot_premium" | "copilot_chat" | "copilot_completions" | "kiro_plan" | "kiro_add_on" | "qoder_plan" | "qoder_add_on" | "qwen_plan" | "trae_personal_plan" | "trae_employee_plan" | "gemini" | "claude_and_gpt" | "gemini_argon";
         RuntimeQuotaWindow: {

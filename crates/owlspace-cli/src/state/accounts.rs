@@ -115,6 +115,7 @@ impl ProfileState {
         if enabled {
             for provider in [
                 RuntimeAccountProvider::Codex,
+                RuntimeAccountProvider::Claude,
                 RuntimeAccountProvider::Antigravity,
                 RuntimeAccountProvider::KimiCode,
                 RuntimeAccountProvider::GrokBuild,
@@ -153,11 +154,24 @@ impl ProfileState {
     }
 
     pub(crate) fn shared_account_slot(&self, provider: RuntimeAccountProvider) -> Option<Uuid> {
-        storage::load::<AccountPolicy>(&self.dir.join(OPT_IN), Format::Toml)
-            .ok()
-            .flatten()
-            .filter(|policy| policy.enabled)
-            .and_then(|policy| policy.shared_slots.get(&provider).copied())
+        let path = self.dir.join(OPT_IN);
+        let enabled_policy = || {
+            storage::load::<AccountPolicy>(&path, Format::Toml)
+                .ok()
+                .flatten()
+                .filter(|policy| policy.enabled)
+        };
+        if let Some(slot) = enabled_policy()?.shared_slots.get(&provider) {
+            return Some(*slot);
+        }
+        let _lock = self.lock().ok()?;
+        let mut policy = enabled_policy()?;
+        let slot = *policy
+            .shared_slots
+            .entry(provider)
+            .or_insert_with(Uuid::new_v4);
+        storage::save(&path, Format::Toml, &policy, true).ok()?;
+        Some(slot)
     }
 
     pub(crate) fn create_account_staging(&self) -> StateResult<tempfile::TempDir> {
