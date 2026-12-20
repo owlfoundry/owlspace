@@ -48,7 +48,7 @@ use sqlx::PgPool;
 use tower_http::trace::TraceLayer;
 
 pub use channels::ViewerPostingRateLimit;
-pub use config::ServerConfig;
+pub use config::{ServerConfig, ServerConfigFile};
 pub use dispatch::DeliveryInstructionsProvider;
 pub use jobs::{NEXT_WAKE_AT_HEADER, record_next_wake_at};
 pub use mcp::catalog::{

@@ -130,6 +130,22 @@ pub struct ConfigArgs {
     pub command: Option<ServerCommand>,
 }
 
+impl ConfigArgs {
+    /// Select the configuration path from `--config`, then `OWLSPACE_CONFIG`.
+    ///
+    /// Returns `None` if neither is set. Does not read the file.
+    #[must_use]
+    pub fn config_path(&self) -> Option<PathBuf> {
+        self.config_path_from(&|name| env::var_os(name))
+    }
+
+    fn config_path_from(&self, env: &impl Fn(&str) -> Option<OsString>) -> Option<PathBuf> {
+        self.config
+            .clone()
+            .or_else(|| env("OWLSPACE_CONFIG").map(PathBuf::from))
+    }
+}
+
 /// Offline operator subcommands for the fixed Organization.
 #[derive(Subcommand)]
 pub enum ServerCommand {
@@ -561,9 +577,47 @@ pub struct OwlAuthConfig {
     pub previous_webhook_secret: Option<SecretSource>,
 }
 
+/// The file layer of [`ServerConfig`], before applying environment or CLI overrides.
+///
+/// Deserialization is strict: unknown fields are errors. Use [`Self::default`] when no
+/// file is selected. Embedders can remove their own sections before deserializing the
+/// remaining settings, then call [`ServerConfig::from_file`] or
+/// [`Self::migration_database_url`]. When reporting parser errors, replace them with
+/// [`ConfigError::InvalidToml`] because parser diagnostics can include input values.
+///
+/// # Example
+///
+/// Read one TOML document and separate an application-owned `[telemetry]` section:
+///
+/// ```
+/// use std::fs;
+/// use owlspace_server::{ServerConfig, ServerConfigFile, config::{ConfigArgs, ConfigError}};
+/// use serde::Deserialize;
+///
+/// #[derive(Deserialize)]
+/// #[serde(deny_unknown_fields)]
+/// struct Telemetry {
+///     enabled: bool,
+/// }
+///
+/// fn load(args: &ConfigArgs) -> Result<(ServerConfig, bool), ConfigError> {
+///     let mut table = if let Some(path) = args.config_path() {
+///         let text = fs::read_to_string(path).map_err(|err| ConfigError::ConfigFile(err.kind()))?;
+///         text.parse::<toml::Table>().map_err(|_| ConfigError::InvalidToml)?
+///     } else {
+///         toml::Table::new()
+///     };
+///     let telemetry = table.remove("telemetry")
+///         .map(toml::Value::try_into::<Telemetry>)
+///         .transpose()
+///         .map_err(|_| ConfigError::InvalidToml)?;
+///     let file: ServerConfigFile = table.try_into().map_err(|_| ConfigError::InvalidToml)?;
+///     Ok((ServerConfig::from_file(args, file)?, telemetry.is_some_and(|t| t.enabled)))
+/// }
+/// ```
 #[derive(Default, Deserialize)]
 #[serde(default, deny_unknown_fields)]
-struct FileConfig {
+pub struct ServerConfigFile {
     public_origin: Option<String>,
     core_url: Option<String>,
     gateway_url: Option<String>,
@@ -578,16 +632,12 @@ struct FileConfig {
     migration_database_url_file: Option<PathBuf>,
 }
 
-impl FileConfig {
+impl ServerConfigFile {
     fn load(
         args: &ConfigArgs,
         env: &impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, ConfigError> {
-        let Some(path) = args
-            .config
-            .clone()
-            .or_else(|| env("OWLSPACE_CONFIG").map(PathBuf::from))
-        else {
+        let Some(path) = args.config_path_from(env) else {
             return Ok(Self::default());
         };
         let text =
@@ -595,7 +645,19 @@ impl FileConfig {
         toml::from_str(&text).map_err(|_| ConfigError::InvalidToml)
     }
 
-    fn migration_database_url(
+    /// Select the direct PostgreSQL URL source for migration-only execution.
+    ///
+    /// Applies migration-specific environment overrides. Does not resolve any secret
+    /// files or apply serving configuration.
+    ///
+    /// # Errors
+    /// Returns a redacted error for a missing, invalid, or conflicting direct URL source.
+    pub fn migration_database_url(&self) -> Result<SecretSource, ConfigError> {
+        self.migration_database_url_from(&|name| env::var_os(name))?
+            .ok_or(ConfigError::Missing("OWLSPACE_MIGRATION_DATABASE_URL"))
+    }
+
+    fn migration_database_url_from(
         &self,
         env: &impl Fn(&str) -> Option<OsString>,
     ) -> Result<Option<SecretSource>, ConfigError> {
@@ -721,14 +783,34 @@ impl ServerConfig {
         args: &ConfigArgs,
         env: impl Fn(&str) -> Option<OsString>,
     ) -> Result<Self, ConfigError> {
-        let file = FileConfig::load(args, &env)?;
+        let file = ServerConfigFile::load(args, &env)?;
+        Self::from_file_with_env(args, file, env)
+    }
+
+    /// Load runtime settings from an already parsed file layer.
+    ///
+    /// Applies defaults, the supplied file layer, the process environment, then CLI
+    /// overrides, just like [`Self::load`]. Does not read the path selected by `args`
+    /// or resolve secret files.
+    ///
+    /// # Errors
+    /// Returns a redacted error for invalid settings or same-layer conflicts.
+    pub fn from_file(args: &ConfigArgs, file: ServerConfigFile) -> Result<Self, ConfigError> {
+        Self::from_file_with_env(args, file, |name| env::var_os(name))
+    }
+
+    fn from_file_with_env(
+        args: &ConfigArgs,
+        file: ServerConfigFile,
+        env: impl Fn(&str) -> Option<OsString>,
+    ) -> Result<Self, ConfigError> {
         let mut config = Self::default();
         config.overlay(&file.server);
         config.overlay(&args.overrides.with_env(&env)?);
         if !(1..=32).contains(&config.db_max_connections) {
             return Err(ConfigError::DatabasePoolSize);
         }
-        config.migration_database_url = file.migration_database_url(&env)?;
+        config.migration_database_url = file.migration_database_url_from(&env)?;
         config.internal_shared_secret = secret_env(
             &env,
             INTERNAL_SHARED_SECRET,
@@ -842,10 +924,7 @@ impl ServerConfig {
     /// # Errors
     /// Returns a redacted error for invalid TOML or a missing or conflicting direct URL.
     pub fn load_migration_database_url(args: &ConfigArgs) -> Result<SecretSource, ConfigError> {
-        let env = |name: &str| env::var_os(name);
-        FileConfig::load(args, &env)?
-            .migration_database_url(&env)?
-            .ok_or(ConfigError::Missing("OWLSPACE_MIGRATION_DATABASE_URL"))
+        ServerConfigFile::load(args, &|name| env::var_os(name))?.migration_database_url()
     }
 
     fn overlay(&mut self, layer: &SettingsPatch) {

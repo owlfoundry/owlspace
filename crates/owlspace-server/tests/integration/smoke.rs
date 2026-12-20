@@ -90,6 +90,30 @@ async fn core_migrations_serialize_and_verify_read_only_against_postgresql_17() 
     one.unwrap();
     two.unwrap();
     assert_full_history(&admin).await;
+
+    let mut returned = migrations::apply_and_return_connection(&inline(&url))
+        .await
+        .unwrap();
+    let unlocked: bool = sqlx::query_scalar(
+        "SELECT NOT EXISTS (SELECT FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid())",
+    )
+    .fetch_one(&mut returned)
+    .await
+    .unwrap();
+    assert!(unlocked, "the reusable session must hold no advisory locks");
+    let mut other = PgConnection::connect(&url).await.unwrap();
+    let acquired: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+        .bind(CORE_MIGRATION_LOCK_KEY)
+        .fetch_one(&mut other)
+        .await
+        .unwrap();
+    assert!(
+        acquired,
+        "another session can migrate while the returned connection is open"
+    );
+    other.close().await.unwrap();
+    returned.close().await.unwrap();
+
     assert_read_only_verify_policy(&admin, &reader, &role).await;
 }
 
