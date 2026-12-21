@@ -105,6 +105,7 @@
 }
 .board-columns {
   display: grid;
+  background: var(--owl-canvas);
   flex: 1;
   min-block-size: 0;
   grid-auto-flow: column;
@@ -167,7 +168,7 @@
   min-inline-size: 0;
   display: grid;
   gap: 6px;
-  background: var(--owl-surface);
+  background: var(--owl-card);
   border: 1px solid var(--owl-border);
   border-radius: 8px;
   padding: 10px 12px;

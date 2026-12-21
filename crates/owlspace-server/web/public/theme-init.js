@@ -13,8 +13,8 @@
         : "light";
   document.documentElement.dataset.theme = theme;
   const colors = {
-    light: { shell: "#f4f4f6", surface: "#ffffff" },
-    dark: { shell: "#0d0d0f", surface: "#141417" },
+    light: { shell: "#f4eee4", surface: "#fffdf9" },
+    dark: { shell: "#191716", surface: "#231f1d" },
   };
   const surface = matchMedia("(min-width: 960px)").matches
     ? "shell"

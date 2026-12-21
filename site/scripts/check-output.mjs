@@ -4,6 +4,7 @@ import process from "node:process";
 import console from "node:console";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { fileURLToPath, URL } from "node:url";
+import { runInNewContext } from "node:vm";
 import {
   GUIDE_LOCALES,
   GUIDE_SLUGS,
@@ -34,6 +35,36 @@ const sitePaths = [
 ];
 assert.equal(sitePaths.length, 42);
 const dist = new URL("../dist/", import.meta.url);
+for (const [publicPath, brandPath] of [
+  ["favicon.svg", "owlspace-icon.svg"],
+  ["favicon-192.png", "owlspace-icon-192.png"],
+  ["favicon.ico", "favicon.ico"],
+  ["apple-touch-icon.png", "owlspace-apple-touch-180.png"],
+]) {
+  assert.deepEqual(
+    readFileSync(new URL(publicPath, dist)),
+    readFileSync(new URL(`brand/${brandPath}`, dist)),
+    `${publicPath}: matches the canonical brand kit`,
+  );
+}
+for (const path of ["og-image.png", "og-image-zh.png"]) {
+  const png = readFileSync(new URL(path, dist));
+  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", path);
+  assert.deepEqual(
+    [png.readUInt32BE(16), png.readUInt32BE(20)],
+    [1200, 630],
+    path,
+  );
+}
+const themeInit = read("theme-init.js");
+const tokens = readFileSync(
+  new URL("../src/styles/tokens.css", import.meta.url),
+  "utf8",
+);
+const themeCanvas = (theme) =>
+  tokens
+    .split(`color-scheme: ${theme};`)[1]
+    .match(/--owl-canvas: (#[\da-f]{6});/)[1];
 const htmlFiles = [...sitePaths.map(pageFile), "404.html"];
 assert.deepEqual(
   readdirSync(dist, { recursive: true })
@@ -297,6 +328,24 @@ for (const code of LOCALES) {
   assert.equal(document?.lang, htmlLang, code);
   assert.equal(document.dir, dir, code);
   assert.equal(document["data-theme"], "light", code);
+  const chrome = inTag("meta").filter(({ name }) => name === "theme-color");
+  assert.equal(chrome.length, 1, code);
+  assert.equal(chrome[0].content, themeCanvas("light"), code);
+  for (const [stored, theme] of [
+    [null, "light"],
+    ["dark", "dark"],
+  ]) {
+    const root = { dataset: {} };
+    const meta = {
+      dataset: { light: chrome[0]["data-light"], dark: chrome[0]["data-dark"] },
+    };
+    runInNewContext(themeInit, {
+      localStorage: { getItem: () => stored },
+      document: { documentElement: root, querySelector: () => meta },
+    });
+    assert.equal(root.dataset.theme, theme, code);
+    assert.equal(meta.content, themeCanvas(theme), code);
+  }
   const links = inTag("link");
   assert.deepEqual(
     links.filter(({ rel }) => rel === "canonical").map(({ href }) => href),
@@ -318,6 +367,7 @@ for (const code of LOCALES) {
   );
   localAsset(image.pathname, code);
   for (const [rel, href] of [
+    ["icon", "/favicon.svg"],
     ["apple-touch-icon", "/apple-touch-icon.png"],
     ["icon", "/favicon-192.png"],
   ]) {

@@ -4,7 +4,7 @@ import { AgentBadge, type AgentState } from "./ui/Primitives";
 const agentMeta = {
   builder: { mark: "B", name: "Builder", swatch: "orange" },
   scout: { mark: "S", name: "Scout", swatch: "blue" },
-  space: { mark: "S", name: "@Space", swatch: "teal" },
+  space: { mark: "S", name: "@Space", swatch: "brand" },
 } as const;
 
 export function DemoAgent({

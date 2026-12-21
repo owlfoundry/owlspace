@@ -157,12 +157,13 @@ a.nav-label:hover {
   overflow: hidden;
   text-overflow: ellipsis;
 }
-.nav-link:hover,
-.nav-link:is([aria-current="page"], [data-current-section="true"]) {
+.nav-link:hover {
   color: var(--owl-ink);
   background: var(--owl-surface-hover);
 }
 .nav-link:is([aria-current="page"], [data-current-section="true"]) {
+  color: var(--owl-ink);
+  background: var(--owl-surface-selected);
   font-weight: 625;
 }
 .inbox-count,

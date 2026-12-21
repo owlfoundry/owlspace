@@ -274,12 +274,12 @@ test("PWA push defers to an Inbox refresh only when a focused client confirms it
   assert.deepEqual(worker.calls, []);
 });
 
-test("install metadata preserves relative asset order and serves the Apple icon", async () => {
+test("install metadata preserves relative asset order and serves the launcher icons", async () => {
   const index = await text(dist, "index.html");
   assert.match(index, /viewport-fit=cover, interactive-widget=resizes-content/);
   assert.match(
     index,
-    /<meta name="theme-color" content="#f4f4f6"[^>]*>\s*<script[^>]*src="\.\/theme-init\.js"/,
+    /<meta name="theme-color" content="#f4eee4"[^>]*>\s*<script[^>]*src="\.\/theme-init\.js"/,
   );
   assert.match(
     index.match(/<head>[\s\S]*?<\/head>/)[0].match(/<[^>]+="\.\/[^>]*>/)[0],
@@ -293,10 +293,22 @@ test("install metadata preserves relative asset order and serves the Apple icon"
     index,
     /<link rel="manifest" href="\.\/manifest\.webmanifest"\s*\/?\s*>/,
   );
-  const png = await readFile(new URL("apple-touch-icon.png", dist));
-  assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
-  assert.equal(png.subarray(12, 16).toString(), "IHDR");
-  assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [180, 180]);
+  for (const [name, size, colorType] of [
+    ["apple-touch-icon.png", 180, 2],
+    ["icon-192.png", 192, 6],
+    ["icon-512.png", 512, 6],
+    ["icon-maskable-512.png", 512, 2],
+  ]) {
+    const png = await readFile(new URL(name, dist));
+    assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a", name);
+    assert.equal(png.subarray(12, 16).toString(), "IHDR", name);
+    assert.deepEqual(
+      [png.readUInt32BE(16), png.readUInt32BE(20)],
+      [size, size],
+      name,
+    );
+    assert.equal(png[25], colorType, `${name}: PNG color type`);
+  }
 });
 
 test("pre-paint theme colors match the exact light and dark CSS tokens", async () => {

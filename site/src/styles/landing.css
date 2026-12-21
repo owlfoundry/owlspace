@@ -169,12 +169,12 @@
   background:
     radial-gradient(
       ellipse 68% 48% at 50% 34%,
-      color-mix(in srgb, var(--owl-accent) 14%, transparent),
+      color-mix(in srgb, var(--site-clay) 11%, transparent),
       transparent 68%
     ),
     radial-gradient(
       ellipse 42% 36% at 86% 24%,
-      rgb(229 173 78 / 0.1),
+      color-mix(in srgb, var(--site-apricot) 12%, transparent),
       transparent 58%
     );
 }
@@ -432,7 +432,7 @@
   background: var(--owl-surface-hover);
 }
 .scenario-steps button[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--owl-accent) 14%, var(--owl-surface));
+  background: var(--owl-surface-selected);
   color: var(--owl-accent);
 }
 .scenario-bar[data-beat="1"] {
@@ -869,28 +869,28 @@
   justify-items: center;
   padding: clamp(32px, 5vw, 74px) 18px;
   text-align: center;
-  border: 1px solid rgb(91 201 185 / 0.2);
+  border: 1px solid color-mix(in srgb, var(--site-apricot) 20%, transparent);
   border-radius: 24px;
   background:
     radial-gradient(
       ellipse 60% 54% at 50% 0%,
-      rgb(25 85 77 / 0.34),
+      color-mix(in srgb, var(--site-clay) 19%, transparent),
       transparent 72%
     ),
     var(--site-closing);
   box-shadow: inset 0 1px 0 rgb(255 255 255 / 0.06);
-  color: #f7f7f9;
+  color: var(--owl-ink);
 }
 .finale h2 {
   font-size: clamp(33px, 4.2vw, 56px);
 }
 .finale .site-button {
-  background: #fff;
-  color: #141619;
+  background: var(--site-linen);
+  color: var(--owl-accent-ink);
   border-radius: 10px;
 }
 .finale .site-button:hover {
-  background: #e5f5f1;
+  background: #faf1e4;
 }
 .finale .text-link {
   margin: 0;
@@ -916,9 +916,9 @@
   background: linear-gradient(
     90deg,
     transparent,
-    rgb(91 201 185 / 0.22) 22%,
-    rgb(91 201 185 / 0.5) 50%,
-    rgb(91 201 185 / 0.22) 78%,
+    color-mix(in srgb, var(--site-apricot) 22%, transparent) 22%,
+    color-mix(in srgb, var(--site-apricot) 50%, transparent) 50%,
+    color-mix(in srgb, var(--site-apricot) 22%, transparent) 78%,
     transparent
   );
 }
@@ -930,7 +930,7 @@
   background: linear-gradient(
     90deg,
     transparent,
-    rgb(91 201 185 / 0.95),
+    color-mix(in srgb, var(--site-apricot) 95%, transparent),
     transparent
   );
   opacity: 0;
@@ -984,7 +984,7 @@
   display: grid;
   place-items: center;
   flex: none;
-  background: #191b20;
+  background: var(--owl-sidebar);
   border: 1px solid rgb(255 255 255 / 0.12);
   box-shadow: 0 4px 12px rgb(0 0 0 / 0.28);
   transition:
@@ -1024,7 +1024,7 @@
 }
 .finale-agent:hover {
   opacity: 1;
-  border-color: rgb(91 201 185 / 0.48);
+  border-color: color-mix(in srgb, var(--site-apricot) 48%, transparent);
   transform: translateY(-2px);
 }
 .finale-emblem {
@@ -1036,10 +1036,10 @@
   inline-size: 56px;
   block-size: 56px;
   border-radius: 16px;
-  border: 1px solid rgb(91 201 185 / 0.36);
-  background: rgb(15 118 110 / 0.14);
+  border: 1px solid color-mix(in srgb, var(--site-apricot) 36%, transparent);
+  background: color-mix(in srgb, var(--site-clay) 14%, transparent);
   box-shadow:
-    0 0 36px rgb(15 118 110 / 0.32),
+    0 0 36px color-mix(in srgb, var(--site-clay) 32%, transparent),
     0 8px 20px rgb(0 0 0 / 0.38);
 }
 .finale-emblem img {
@@ -1051,7 +1051,11 @@
   inset: -24px;
   z-index: -1;
   content: "";
-  background: radial-gradient(circle, rgb(91 201 185 / 0.2), transparent 72%);
+  background: radial-gradient(
+    circle,
+    color-mix(in srgb, var(--site-apricot) 20%, transparent),
+    transparent 72%
+  );
 }
 @media (width <= 540px) {
   .finale-constellation {

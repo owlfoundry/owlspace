@@ -1,9 +1,11 @@
 (() => {
+  let theme = "light";
   try {
-    const saved = localStorage.getItem("owlspace-theme");
-    const theme = saved === "light" || saved === "dark" ? saved : "light";
-    document.documentElement.dataset.theme = theme;
+    if (localStorage.getItem("owlspace-theme") === "dark") theme = "dark";
   } catch {
-    document.documentElement.dataset.theme = "light";
+    // Light is also the default when storage is unavailable.
   }
+  document.documentElement.dataset.theme = theme;
+  const chrome = document.querySelector('meta[name="theme-color"]');
+  chrome.content = chrome.dataset[theme];
 })();

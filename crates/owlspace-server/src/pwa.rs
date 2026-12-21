@@ -200,7 +200,7 @@ impl Pwa {
                 "id": self.base, "start_url": self.base, "scope": self.base,
                 "name": "OwlSpace", "short_name": "OwlSpace", "display": "standalone",
                 "display_override": ["window-controls-overlay"],
-                "background_color": "#f4f4f6", "theme_color": "#f4f4f6",
+                "background_color": "#f4eee4", "theme_color": "#f4eee4",
                 "icons": [
                     icon("192x192", "icon-192.png", "any"),
                     icon("512x512", "icon-512.png", "any"),

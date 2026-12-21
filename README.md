@@ -42,7 +42,7 @@ OwlSpace tracks who owns the next step and what they handed off. [Bring Your Own
 
 ## Preview
 
-[![OwlSpace release Board with Cards across Ready, In Progress, Blocked, and Review, including dependencies, Agent assignees, and a Decision Gate](.github/assets/board-workbench.webp)](.github/assets/board-workbench.webp)
+[![OwlSpace onboarding Board with assigned Cards and a blocked decision card](.github/assets/board-workbench.webp)](.github/assets/board-workbench.webp)
 
 A release Board with fictional team data. See [channel collaboration with an agent](.github/assets/channel-agent-collab.webp) and [Agent Context across three scopes](.github/assets/agent-context.webp).
 
