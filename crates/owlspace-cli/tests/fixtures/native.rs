@@ -992,6 +992,11 @@ fn main() {
         "agy" | "opencode" | "gemini" | "cursor-agent" => "acp",
         "kimi" if env::var_os("KIMI_CODE_HOME").is_some_and(|home| Path::new(&home).join("fixture-kimi-auth").is_file()) => "acp-kimi-account",
         _ if scoped_acp => "acp-scoped",
+        _ if args.get(1..4).is_some_and(|args| args == ["app-server", "--listen", "stdio://"]) => {
+            let home = env::var_os("CODEX_HOME").unwrap();
+            assert_eq!(Path::new(&home).canonicalize().unwrap(), env::current_dir().unwrap().canonicalize().unwrap());
+            "codex"
+        }
         _ => args.get(1).map_or("", String::as_str),
     };
     match mode {

@@ -1220,18 +1220,14 @@ mod tests {
     async fn codex_native_readback_uses_isolated_home_and_only_reports_usage() {
         use crate::daemon::runtime::protocol_tests::fixture_bin;
 
-        let directory = tempfile::tempdir().unwrap();
         let home = tempfile::tempdir().unwrap();
-        let binary = directory
-            .path()
-            .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
-        std::fs::copy(fixture_bin(), &binary).unwrap();
-        let (identity, value) = inspect(&binary, home.path(), true).await.unwrap();
+        std::fs::write(home.path().join("fixture-auth"), "alternate").unwrap();
+        let (identity, value) = inspect(fixture_bin(), home.path(), true).await.unwrap();
         assert_eq!(
             identity,
-            hex::encode(Sha256::digest(b"fixture-account@example.test"))
+            hex::encode(Sha256::digest(b"fixture-alternate@example.test"))
         );
-        assert_eq!(value.windows[0].used_percent, Some(23.5));
+        assert_eq!(value.windows[0].used_percent, Some(82.0));
         assert!(
             !serde_json::to_string(&value)
                 .unwrap()
