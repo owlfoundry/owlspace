@@ -961,7 +961,7 @@ export const zh = {
   "chat.resetContext": "重置上下文",
   "chat.resetWarning": "仍可查看之前的消息。",
   "chat.noMessages": "暂无消息",
-  "chat.firstMessage": "在下方写下第一条消息。",
+  "chat.firstMessage": "发送第一条消息",
   "chat.moreMessages": "加载更多消息",
   "chat.agentActivity": "Agent 动态",
   "chat.readOnly": "当前账号只能查看此会话的历史消息。",
@@ -1190,8 +1190,6 @@ export const zh = {
   "timingPicker.runAtUtc": "运行时间（UTC）",
   "triggerDialog.runForAnyDestinationOrOneSpecific":
     "可匹配任意列，也可指定目标列。",
-  "boardColumns.clearTheFiltersToSeeAllActive":
-    "清除筛选条件即可查看此看板的所有进行中卡片。",
   "boardColumns.cardsWillAppearInTheirWorkflowColumns":
     "卡片将显示在工作流对应的列中。",
   "boardList.allWorkspaceCards": "工作区全部卡片",
@@ -1285,8 +1283,6 @@ export const zh = {
   "workspaceCardsList.goToBoard": "前往看板",
   "workspaceCardsList.goToBoard2": "前往看板…",
   "workspaceCardsList.loadingWorkspaceCards": "正在加载工作区卡片",
-  "workspaceCardsList.clearTheFiltersToSeeAllActive":
-    "清除筛选条件即可查看此工作区的所有进行中卡片。",
   "workspaceCardsList.noActiveCards": "暂无活跃卡片",
   "workspaceCardsList.cardsAcrossBoards":
     "这里汇总工作区内各个看板的活跃卡片。",
@@ -1647,8 +1643,7 @@ export const zh = {
   "inbox.reopenShown": "重新打开所显示的通知",
   "inbox.doneWithShown": "完成所显示的通知",
   "inbox.nothingMarkedDone": "暂无已完成通知",
-  "inbox.youReAllCaughtUp": "没有未处理的通知",
-  "inbox.noticesYouMarkDoneWillAppearHere": "标为完成的通知会在这里显示。",
+  "inbox.categoryCaughtUp": "此分类暂无待处理通知",
   "inbox.reopenShownNotices": "重新打开当前显示的通知",
   "inbox.doneWithShownNotices": "完成当前显示的通知",
   "members.organizationSuspended": "组织已暂停。仍可移除现有的工作区角色。",
@@ -1689,7 +1684,6 @@ export const zh = {
   "historyDialog.noAgentSelected": "未选择 Agent",
   "scheduleDialog.scheduleDetails": "计划详情",
   "scheduleDialog.triggerDetails": "触发器详情",
-  "boardList.createABoardToOrganizeWorkInto": "创建看板，用列和卡片组织工作。",
   "boardList.nameStep": "命名看板",
   "boardList.nameHint": "用团队熟悉的项目名。",
   "boardList.cardStep": "添加卡片",
@@ -1831,7 +1825,6 @@ export const zh = {
   "notice.automation": "自动化",
   "notice.unknown": "通知",
   "notice.decision": "待人工决策",
-  "notice.emptyHelp": "此类别的新通知会在这里显示。",
   "guard.effective": "当前生效：{value} · {source}",
   "guard.source.system": "系统默认",
   "guard.source.organization": "组织",

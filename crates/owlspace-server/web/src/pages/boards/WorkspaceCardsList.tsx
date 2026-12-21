@@ -154,11 +154,7 @@ export function WorkspaceCards({
         !error &&
         !loading &&
         (filtered || allCards.data?.length ? (
-          <EmptyState
-            variant="filtered"
-            title={t("board.noMatching")}
-            detail={t("workspaceCardsList.clearTheFiltersToSeeAllActive")}
-          >
+          <EmptyState variant="filtered" title={t("board.noMatching")}>
             <Button onClick={() => changeView("all")}>
               {t("common.clearFilters")}
             </Button>

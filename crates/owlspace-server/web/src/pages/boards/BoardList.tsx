@@ -60,27 +60,24 @@ export function BoardList({
       </WorkBar>
       <ErrorState error={boards.error} again={() => void boards.refetch()} />
       {boards.isPending && <SurfaceSkeleton kind="board" />}
-      {empty &&
-        (writable ? (
-          <div className="empty-guide">
-            <EmptyState
-              icon="boards"
-              title={t("board.noBoards")}
-              detail={t("boardList.createABoardToOrganizeWorkInto")}
-            >
-              <Button variant="primary" onClick={() => setCreate(true)}>
-                {t("board.create")}
-              </Button>
-            </EmptyState>
-            <BoardSteps />
-          </div>
-        ) : (
+      {empty && (
+        <div className={writable ? "empty-guide" : undefined}>
           <EmptyState
             icon="boards"
             title={t("board.noBoards")}
-            detail={t("boardList.boardsAppearHereWhenAColleagueCreates")}
-          />
-        ))}
+            {...(!writable && {
+              detail: t("boardList.boardsAppearHereWhenAColleagueCreates"),
+            })}
+          >
+            {writable && (
+              <Button variant="primary" onClick={() => setCreate(true)}>
+                {t("board.create")}
+              </Button>
+            )}
+          </EmptyState>
+          {writable && <BoardSteps />}
+        </div>
+      )}
       <ul className="board-index">
         {items?.map((board) => (
           <li key={board.id}>

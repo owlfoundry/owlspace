@@ -825,16 +825,11 @@ export function Inbox({
       {query.isSuccess && !action.error && groups?.length === 0 && (
         <EmptyState
           illustration={<InboxIllustration tab={tab} />}
-          title={
+          title={t(
             tab === "done"
-              ? t("inbox.nothingMarkedDone")
-              : t("inbox.youReAllCaughtUp")
-          }
-          detail={
-            tab === "done"
-              ? t("inbox.noticesYouMarkDoneWillAppearHere")
-              : t("notice.emptyHelp")
-          }
+              ? "inbox.nothingMarkedDone"
+              : "inbox.categoryCaughtUp",
+          )}
         />
       )}
       {selected && !accessLost(query.error) && (

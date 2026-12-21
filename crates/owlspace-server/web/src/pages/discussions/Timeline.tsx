@@ -764,8 +764,7 @@ export function Timeline({
             !entries.length && (
               <EmptyState
                 illustration={<MessageGuide />}
-                title={t("chat.noMessages")}
-                {...(canSend && { detail: t("chat.firstMessage") })}
+                title={t(canSend ? "chat.firstMessage" : "chat.noMessages")}
               />
             )}
           {anchorMissing && (

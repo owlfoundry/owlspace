@@ -52,10 +52,12 @@ test("Board and Card guidance follows write access, confirmed emptiness and the 
   const input = { props, scope, writable: true };
   assert.doesNotMatch(render(BoardList, input), /Create Board/);
   client.setQueryData(boardsOptions(scope).queryKey, []);
+  const writer = render(BoardList, input);
   assert.match(
-    render(BoardList, input),
-    /Create Board.*Name your Board.*Add a Card/,
+    writer,
+    /No Boards yet.*Create Board.*Name your Board.*Add a Card/,
   );
+  assert.doesNotMatch(writer, /colleague/);
   const reader = render(BoardList, { ...input, writable: false });
   assert.match(reader, /colleague/);
   assert.doesNotMatch(reader, /Create Board|Add a Card/);
@@ -72,7 +74,10 @@ test("Board and Card guidance follows write access, confirmed emptiness and the 
   const cards = render(WorkspaceCards, { ...input, writable: false });
   assert.match(cards, /Active Cards from every Board.*Browse Boards/);
   assert.doesNotMatch(cards, /Create a Card/);
-  assert.match(render(WorkspaceCards, input, "/?q=task"), /Clear filters/);
+  assert.match(
+    render(WorkspaceCards, input, "/?q=task"),
+    /No cards match current filter.*Clear filters/,
+  );
   client.setQueryData(defaults, { source: "personal", view_id: "mine" });
   assert.match(render(WorkspaceCards, input), /Clear filters/);
 });

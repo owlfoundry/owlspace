@@ -1022,7 +1022,7 @@ export const en = {
   "chat.resetContext": "Reset context",
   "chat.resetWarning": "Keeps earlier messages visible.",
   "chat.noMessages": "No messages yet",
-  "chat.firstMessage": "Write the first message below.",
+  "chat.firstMessage": "Start the conversation",
   "chat.moreMessages": "Load next messages",
   "chat.agentActivity": "Agent activity",
   "chat.readOnly":
@@ -1268,8 +1268,6 @@ export const en = {
   "timingPicker.runAtUtc": "Run at (UTC)",
   "triggerDialog.runForAnyDestinationOrOneSpecific":
     "Run for any destination or one specific column.",
-  "boardColumns.clearTheFiltersToSeeAllActive":
-    "Clear the filters to see all active Cards on this Board.",
   "boardColumns.cardsWillAppearInTheirWorkflowColumns":
     "Cards will appear in their workflow Columns.",
   "boardList.allWorkspaceCards": "All workspace cards",
@@ -1367,8 +1365,6 @@ export const en = {
   "workspaceCardsList.goToBoard": "Go to Board",
   "workspaceCardsList.goToBoard2": "Go to Board…",
   "workspaceCardsList.loadingWorkspaceCards": "Loading Workspace Cards",
-  "workspaceCardsList.clearTheFiltersToSeeAllActive":
-    "Clear the filters to see all active Cards in this Workspace.",
   "workspaceCardsList.noActiveCards": "No active Cards",
   "workspaceCardsList.cardsAcrossBoards":
     "Active Cards from every Board in this Workspace appear here.",
@@ -1745,9 +1741,7 @@ export const en = {
   "inbox.reopenShown": "Reopen shown",
   "inbox.doneWithShown": "Done with shown",
   "inbox.nothingMarkedDone": "Nothing marked done",
-  "inbox.youReAllCaughtUp": "You’re all caught up",
-  "inbox.noticesYouMarkDoneWillAppearHere":
-    "Notices you mark done will appear here.",
+  "inbox.categoryCaughtUp": "You’re caught up in this category",
   "inbox.reopenShownNotices": "Reopen shown notices",
   "inbox.doneWithShownNotices": "Done with shown notices",
   "members.organizationSuspended":
@@ -1793,8 +1787,6 @@ export const en = {
   "historyDialog.noAgentSelected": "No Agent selected",
   "scheduleDialog.scheduleDetails": "Schedule details",
   "scheduleDialog.triggerDetails": "Trigger details",
-  "boardList.createABoardToOrganizeWorkInto":
-    "Create a Board to organize work into Columns and Cards.",
   "boardList.nameStep": "Name your Board",
   "boardList.nameHint": "Pick a project name your team will recognize.",
   "boardList.cardStep": "Add a Card",
@@ -1944,7 +1936,6 @@ export const en = {
   "notice.automation": "Automation",
   "notice.unknown": "Notification",
   "notice.decision": "Decision requested",
-  "notice.emptyHelp": "New notices in this category will appear here.",
   "guard.effective": "Effective: {value} · {source}",
   "guard.source.system": "System default",
   "guard.source.organization": "Organization",
