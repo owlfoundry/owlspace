@@ -16,7 +16,6 @@ import {
   channelApi,
   isDm,
   refreshDiscussions,
-  sendMessage,
   type DiscussionPath,
 } from "../../api/discussions";
 import {
@@ -53,30 +52,24 @@ import {
   useDiscussionFormatting,
 } from "./Formatting";
 import { MessageGuide } from "./DiscussionGuides";
-import { MessageRow } from "./Message";
+import { MessageRow, ReplyPreview } from "./Message";
+import { useChannelComposer, type Mention } from "./useChannelComposer";
 import { ChannelSettings } from "./Settings";
 import { isMessageEndVisible, useReadCursor } from "./useReadCursor";
 
 type Snapshot = Schema<"ChannelSnapshot">;
-type Mention = {
-  id: string;
-  label: string;
-  kind: "agent" | "human";
-  presence?: Schema<"AgentPresence">;
-};
 
 function Compose({
-  path,
+  submission,
   channel,
   title,
   account,
   people,
   canWrite,
   attachmentsEnabled,
-  onError,
   onSent,
 }: {
-  path: DiscussionPath;
+  submission: ReturnType<typeof useChannelComposer>;
   channel: Snapshot;
   title: string;
   account: string;
@@ -84,16 +77,27 @@ function Compose({
   canWrite: boolean;
   attachmentsEnabled: boolean;
   onSent: () => Promise<unknown>;
-  onError: (_error: unknown) => void;
 }) {
   const { locale, t } = useLocale();
-  const [draft, setDraft] = useState("");
-  const [mentions, setMentions] = useState<Mention[]>([]);
-  const [uncertain, setUncertain] = useState(false);
-  const [file, setFile] = useState<File | null>(null);
-  const action = useAction();
-  const attempt = useRef<Parameters<typeof sendMessage>[2] | undefined>(
-    undefined,
+  const {
+    action,
+    draft,
+    setDraft,
+    mentions,
+    setMentions,
+    replyId,
+    setReplyId,
+    reply,
+    file,
+    setFile,
+    invalidReply,
+    blocked,
+    send,
+    uncertain,
+    locked,
+  } = submission;
+  const responder = people.agents.find(
+    (agent) => agent.agent_id === channel.default_response_agent_id,
   );
   const mentionsAllowed = channel.kind !== "human_dm";
   const options: Mention[] = mentionsAllowed
@@ -134,46 +138,6 @@ function Compose({
               }))),
       ]
     : [];
-  function send() {
-    if (!draft.trim() && !file) return;
-    const entry = attempt.current ?? {
-      key: crypto.randomUUID(),
-      file,
-      body: {
-        expected_thread_epoch: channel.thread_epoch,
-        body: draft,
-        mentioned_account_ids: mentions
-          .filter(({ kind }) => kind === "human")
-          .map(({ id }) => id),
-        mentioned_agent_ids: mentions
-          .filter(({ kind }) => kind === "agent")
-          .map(({ id }) => id),
-      },
-    };
-    attempt.current = entry;
-    void action.run(async () => {
-      try {
-        await sendMessage(path, account, entry);
-      } catch (error) {
-        if (error instanceof ApiError && error.status < 500) {
-          attempt.current = undefined;
-          setUncertain(false);
-        } else setUncertain(true);
-        onError(error);
-        if (error instanceof ApiError && error.status === 409)
-          await refreshDiscussions(path);
-        throw error;
-      }
-      attempt.current = undefined;
-      setUncertain(false);
-      setDraft("");
-      setMentions([]);
-      setFile(null);
-      await onSent();
-      await refreshDiscussions(path);
-    });
-  }
-  const locked = action.pending || uncertain;
   const defaultFormatting = useComposerFormattingDefault();
   const formatting = useDiscussionFormatting(
     draft,
@@ -181,6 +145,10 @@ function Compose({
     locked,
     defaultFormatting,
   );
+  const input = formatting.textarea.ref;
+  useEffect(() => {
+    if (replyId) input.current?.focus();
+  }, [replyId, input]);
   return (
     <Composer
       variant="chat"
@@ -204,7 +172,7 @@ function Compose({
         placeholder: t("timeline.messageTo", { recipient: title }),
         onChange: ({ currentTarget }) => setDraft(currentTarget.value),
       }}
-      onSubmit={send}
+      onSubmit={() => void send(onSent)}
       submit={
         action.pending
           ? t("chat.sending")
@@ -212,7 +180,7 @@ function Compose({
             ? t("chat.retrySend")
             : t("chat.send")
       }
-      submitDisabled={!file && !draft.trim()}
+      submitDisabled={blocked}
       busy={action.pending}
       attachments={
         (file || mentions.length > 0) && (
@@ -256,7 +224,38 @@ function Compose({
           </>
         )
       }
-      formatting={formatting.tools}
+      formatting={
+        <>
+          {replyId && (
+            <div className="message-reply composer-reply" role="status">
+              <Icon name="reply" />
+              {invalidReply ? (
+                <span className="reply-unavailable">
+                  {t(
+                    locked
+                      ? "message.replyOriginalUnavailable"
+                      : "message.replyUnavailable",
+                  )}
+                </span>
+              ) : (
+                <ReplyPreview parent={reply} people={people} />
+              )}
+              <Button
+                variant="quiet"
+                className="discussion-editor-button"
+                icon={<Icon name="close" />}
+                aria-label={t("message.cancelReply")}
+                disabled={locked}
+                onClick={() => {
+                  setReplyId(undefined);
+                  input.current?.focus();
+                }}
+              />
+            </div>
+          )}
+          {formatting.tools}
+        </>
+      }
       tools={
         <>
           {canWrite && attachmentsEnabled && (
@@ -303,6 +302,16 @@ function Compose({
         </>
       }
     >
+      {channel.default_response_agent_id &&
+        !replyId &&
+        !mentions.length &&
+        people.agentsReady && (
+          <small className="muted responder-hint">
+            {canWrite && responder?.response_eligible
+              ? t("chat.autoResponse", { name: responder.name })
+              : t("chat.noAutoResponse")}
+          </small>
+        )}
       {canWrite && !attachmentsEnabled && (
         <small className="muted">{t("files.notConfigured")}</small>
       )}
@@ -457,6 +466,15 @@ export function Timeline({
   });
   const pages = readable(history)?.pages ?? [];
   const entries = historyEntries(pages);
+  const messages = new Map(entries.map((entry) => [entry.id, entry]));
+  const submission = useChannelComposer(
+    path,
+    account,
+    canSend,
+    channel.thread_epoch,
+    messages,
+    onError,
+  );
   const first = entries[0];
   const lastEntry = entries.at(-1)?.seq;
   const lastReadable = entries.findLast(
@@ -820,6 +838,19 @@ export function Timeline({
                       path={path}
                       org={org}
                       entry={entry}
+                      parent={
+                        entry.reply_to_message_id
+                          ? messages.get(entry.reply_to_message_id)
+                          : undefined
+                      }
+                      reply={
+                        canSend &&
+                        !isDm(channel.kind) &&
+                        entry.thread_epoch === channel.thread_epoch &&
+                        !submission.locked
+                          ? () => submission.setReplyId(entry.id)
+                          : undefined
+                      }
                       continued={continued}
                       cardLink={cardLink}
                       people={people}
@@ -867,7 +898,7 @@ export function Timeline({
         <div className="discussion-compose-gutter">
           {canSend ? (
             <Compose
-              path={path}
+              submission={submission}
               channel={channel}
               title={title}
               account={account}
@@ -879,7 +910,6 @@ export function Timeline({
                 if (lastEntry !== undefined && !history.isFetching)
                   await history.fetchNextPage({ cancelRefetch: false });
               }}
-              onError={onError}
             />
           ) : (
             <aside className="notice">{t("chat.readOnly")}</aside>

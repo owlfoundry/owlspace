@@ -433,10 +433,37 @@ function OwnMessageDialog({
   );
 }
 
+export function ReplyPreview({
+  parent,
+  people,
+}: {
+  parent: Schema<"MessageSummary"> | undefined;
+  people: People;
+}) {
+  const { t } = useLocale();
+  if (!parent) return <span>{t("message.viewOriginal")}</span>;
+  if (parent.deleted_at) return <span>{t("message.messageRemoved")}</span>;
+  const name = parent.author_account_id
+    ? (people.roster.find(
+        (person) => person.account_id === parent.author_account_id,
+      )?.display_name ?? t("chat.authorMember"))
+    : (people.agents.find(
+        (agent) => agent.agent_id === parent.author_principal_id,
+      )?.name ?? t("discussions.agent"));
+  return (
+    <span>
+      <strong>{t("message.replyingTo", { name })}</strong> ·{" "}
+      {parent.body.trim() || t("message.attachmentOnly")}
+    </span>
+  );
+}
+
 export function MessageRow({
   path,
   org,
   entry: summary,
+  parent,
+  reply,
   continued,
   cardLink,
   people,
@@ -452,6 +479,8 @@ export function MessageRow({
   path: DiscussionPath;
   org: PromoteOrg;
   entry: Schema<"MessageSummary">;
+  parent: Schema<"MessageSummary"> | undefined;
+  reply: (() => void) | undefined;
   continued: boolean;
   cardLink: (_id: string) => string;
   people: People;
@@ -603,6 +632,15 @@ export function MessageRow({
           <DiscussionBodyActions state={body} bodyBytes={summary.body_bytes} />
         ) : (
           <>
+            {entry.reply_to_message_id && (
+              <Link
+                className="message-reply"
+                to={`?message=${entry.reply_to_message_id}`}
+              >
+                <Icon name="reply" />
+                <ReplyPreview parent={parent} people={people} />
+              </Link>
+            )}
             <SafeMarkdown
               body={entry.body}
               linked={entry.linked_cards}
@@ -667,6 +705,16 @@ export function MessageRow({
                 role="group"
                 aria-label={t("message.actions")}
               >
+                {reply && (
+                  <Button
+                    variant="quiet"
+                    className="message-action"
+                    icon={<Icon name="reply" />}
+                    aria-label={t("message.reply")}
+                    title={t("message.reply")}
+                    onClick={reply}
+                  />
+                )}
                 <Button
                   variant="quiet"
                   className="message-action"
@@ -704,6 +752,15 @@ export function MessageRow({
               </div>
               <div className="message-actions-mobile">
                 <ActionMenu label={t("common.moreActions")}>
+                  {reply && (
+                    <Button
+                      variant="quiet"
+                      icon={<Icon name="reply" />}
+                      onClick={reply}
+                    >
+                      {t("message.reply")}
+                    </Button>
+                  )}
                   {ownActions(false)}
                   <DiscussionCopyButton state={body} />
                   {canWrite && owns && canSend && (

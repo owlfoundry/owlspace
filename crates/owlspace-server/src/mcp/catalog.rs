@@ -1079,7 +1079,7 @@ mod tests {
             ),
             (
                 "skill://discuss-and-share/SKILL.md",
-                "sha256:f8938befb5e8a106fec7bfd94f8da609310c44ee1cea14c86ba94cfa1be28a59",
+                "sha256:dd40bf8a5982a6a5c4bf99c4b4376eb2db34a6f732e8a1ade3a43b778e19cc8b",
             ),
         ];
         let catalog = Catalog::new(None).unwrap();

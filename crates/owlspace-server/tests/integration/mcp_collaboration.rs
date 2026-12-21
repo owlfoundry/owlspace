@@ -826,3 +826,37 @@ async fn mcp_resume_and_edit_targets_require_retry_keys_before_invocation() {
         );
     }
 }
+
+#[tokio::test]
+async fn agent_first_contact_full_catalog_accepts_the_published_write_arguments() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture_with_config(url.clone(), pool, "/", config(&url)).await;
+    let workspace = f.scope.workspace_id;
+    let (_, token, machine, _) = credentials(&f).await;
+    sqlx::query("INSERT INTO group_machines (organization_id,workspace_id,group_id,machine_id)
+        SELECT organization_id,workspace_id,id,$1 FROM groups WHERE workspace_id=$2 AND name='default' ON CONFLICT DO NOTHING")
+        .bind(machine).bind(workspace).execute(&f.pool).await.unwrap();
+    let replica = serve(f.app.clone()).await;
+    let http = Client::new();
+    let name = "channels.send_dm_to_member";
+    let items = discover_targets(&http, &replica, &token, workspace, &[name]).await;
+    let schema = &items[0]["inputSchema"];
+    let mut args = json!({"account_id":f.actor.account_id,"body":"A private update", "idempotency_key":"first-contact"});
+    assert_eq!(schema["additionalProperties"], false, "{items}");
+    assert!(schema.get("allOf").is_none());
+    for field in args.as_object().unwrap().keys() {
+        assert_eq!(schema["properties"][field]["type"], "string", "{schema}");
+    }
+    assert!(
+        schema["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|key| args.get(key.as_str().unwrap()).is_some())
+    );
+    args["workspace_id"] = json!(workspace);
+    let posted = remote(&http, &replica, &token, ("call_write_tool", name), args).await;
+    assert_eq!(structured(&posted)["message"]["body"], "A private update");
+}

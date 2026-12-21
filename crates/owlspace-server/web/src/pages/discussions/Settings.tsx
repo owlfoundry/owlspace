@@ -127,6 +127,78 @@ export function ChannelCreationPolicy({
 }
 
 type Channel = Schema<"ChannelSnapshot">;
+export function ResponderField({
+  people,
+  privateRoom,
+  channel,
+  managersOnly = false,
+  value,
+  change,
+  disabled,
+}: {
+  people: People;
+  privateRoom: boolean;
+  channel?: Channel;
+  managersOnly?: boolean;
+  value: string;
+  change: (_id: string) => void;
+  disabled: boolean;
+}) {
+  const { t } = useLocale();
+  const Control = channel ? SettingRow : Field;
+  const candidates = people.agents.filter(
+    (agent) =>
+      agent.response_eligible &&
+      (!managersOnly ||
+        channel?.members.some(
+          (member) =>
+            member.agent_id === agent.agent_id && member.role === "manager",
+        )),
+  );
+  const missing =
+    value && !candidates.some((agent) => agent.agent_id === value);
+  const addsMember =
+    privateRoom &&
+    value &&
+    !channel?.members.some((member) => member.agent_id === value);
+  return (
+    <Control
+      label={t("chat.defaultResponder")}
+      hint={
+        addsMember
+          ? t("chat.responderJoins")
+          : managersOnly
+            ? t("chat.responderManager")
+            : t("chat.responderHint")
+      }
+    >
+      <Combobox value={value} onValueChange={change} disabled={disabled}>
+        <Option value="">{t("chat.noResponder")}</Option>
+        {missing && (
+          <Option disabled value={value}>
+            {people.agents.find((a) => a.agent_id === value)?.name ??
+              t("discussions.agent")}{" "}
+            · {t("chat.responderUnavailable")}
+          </Option>
+        )}
+        {candidates.map((agent) => (
+          <Option
+            key={agent.agent_id}
+            value={agent.agent_id}
+            description={
+              people.fleet.find(
+                ({ machine }) => machine.machine_id === agent.machine_id,
+              )?.machine.name
+            }
+          >
+            {agent.name}
+          </Option>
+        ))}
+      </Combobox>
+    </Control>
+  );
+}
+
 function Memberships({
   path,
   channel,
@@ -378,6 +450,7 @@ export function ChannelSettings({
               name: channel.name ?? "",
               topic: channel.topic ?? "",
               instructions: channel.instructions ?? "",
+              responder: channel.default_response_agent_id ?? "",
               posting_policy: channel.posting_policy ?? "writers_only",
               warning: guardDraftValue(channel.loop_guard_warning_override),
               hard_stop: guardDraftValue(channel.loop_guard_hard_stop_override),
@@ -394,6 +467,7 @@ export function ChannelSettings({
                 name: values.name,
                 topic: values.topic,
                 instructions: values.instructions,
+                default_response_agent_id: values.responder || null,
                 posting_policy:
                   postingOptions.find(
                     (value) => value === values.posting_policy,
@@ -452,6 +526,15 @@ export function ChannelSettings({
                       </Option>
                     </Select>
                   </SettingRow>
+                  <ResponderField
+                    people={people}
+                    privateRoom={channel.kind === "private"}
+                    channel={channel}
+                    managersOnly={values.posting_policy === "managers_only"}
+                    value={values.responder}
+                    change={(value) => set("responder", value)}
+                    disabled={locked}
+                  />
                 </SettingsCard>
                 <SettingsCard
                   title={t("limits.automatic")}

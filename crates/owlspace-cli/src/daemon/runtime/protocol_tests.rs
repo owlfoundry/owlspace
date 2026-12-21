@@ -1163,3 +1163,19 @@ fn native_and_pty_connector_hints_use_the_original_delivery_when_available() {
         assert!(prompt.contains(&format!("skills list --delivery {original}")));
     }
 }
+
+#[test]
+fn channel_prompts_include_a_scoped_visible_send_and_only_reply_to_real_triggers() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut input = turn(&acp("opencode", "acp-http"), directory.path(), None).input;
+    let channel = Uuid::new_v4();
+    let parent = Uuid::new_v4();
+    for render in [TurnInput::prompt, super::pty::launch_prompt] {
+        input.input = json!({"kind":"channel", "channel_id":channel, "thread_epoch":9});
+        let dm = render(&input);
+        assert!(dm.contains(&format!("--channel {channel} channel send --expected-thread-epoch 9 --idempotency-key reply:{} --body", input.delivery_id)));
+        assert!(!dm.contains("--reply-to-message-id"));
+        input.input["trigger_ref"] = json!({"id":parent});
+        assert!(render(&input).contains(&format!("--reply-to-message-id {parent} --body")));
+    }
+}

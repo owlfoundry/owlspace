@@ -272,9 +272,24 @@ impl TurnInput {
             return String::new();
         }
         let tool = self.tool.join(" ");
-        format!(
+        let mut hint = format!(
             "Read the full body of a message reference or an off-page trigger with `{tool} --non-interactive --json --channel <channel_id> channel message <message-id> --expected-revision <revision>`. Use the reference's ID and revision."
-        )
+        );
+        let uuid = |value: &Value| value.as_str()?.parse::<uuid::Uuid>().ok();
+        if let (Some(channel), Some(epoch)) = (
+            uuid(&self.input["channel_id"]),
+            self.input["thread_epoch"].as_i64(),
+        ) {
+            use std::fmt::Write as _;
+            let reply = uuid(&self.input["trigger_ref"]["id"])
+                .map_or_else(String::new, |id| format!(" --reply-to-message-id {id}"));
+            let _ = write!(
+                hint,
+                "\nRead the claimed range and address the request. Send your answer to this conversation with `{tool} --non-interactive --json --channel {channel} channel send --expected-thread-epoch {epoch} --idempotency-key reply:{}{reply} --body '<answer>'`. Replace the placeholder, quote the body safely, and verify the returned message. Your final runtime text alone is not visible there. Reuse this key only for a retry of the same answer; stop on stale context.",
+                self.delivery_id
+            );
+        }
+        hint
     }
 
     pub(super) fn context_access(&self) -> String {

@@ -385,6 +385,7 @@ async fn channel(f: &Fixture, target: Uuid) -> Channel {
             caller,
             Kind::Private,
             ChannelFields {
+                default_response_agent_id: None,
                 name: "Cloud channel".into(),
                 topic: String::new(),
                 instructions: String::new(),
@@ -997,7 +998,11 @@ async fn cloud_context_tool(
     args["workspace_id"] = json!(f.scope.workspace_id);
     args["scope"] = json!("workspace");
     args["delivery_id"] = json!(delivery);
-    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":crate::common::mcp::call_params(target, args)});
+    cloud_tool(f, token, crate::common::mcp::call_params(target, args)).await
+}
+
+async fn cloud_tool(f: &Fixture, token: &str, params: Value) -> Value {
+    let body = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":params});
     let response = f
         .app
         .clone()
@@ -1950,4 +1955,96 @@ async fn cloud_runtime_natural_mcp_completion_wins_over_provider_stop_settlement
         .await
         .unwrap();
     assert_eq!(reason, "workflow_completed");
+}
+
+#[tokio::test]
+async fn cloud_runtime_default_response_reaches_human_timeline_and_inbox_through_mcp() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, token) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let service = Channels::new(&f.auth);
+    let room = service
+        .create(
+            f.scope,
+            channel_caller(&f),
+            Kind::Private,
+            ChannelFields {
+                name: "Support".into(),
+                default_response_agent_id: Some(Some(agent)),
+                ..ChannelFields::default()
+            },
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let parent = service
+        .apply(
+            f.scope,
+            channel_caller(&f),
+            room.id,
+            Command::Append {
+                expected_thread_epoch: room.thread_epoch,
+                content: Content {
+                    body: "When is the demo?".into(),
+                    ..Content::default()
+                },
+            },
+        )
+        .await
+        .unwrap()
+        .message_id
+        .unwrap();
+    let delivery = delivery_for_message(&pool, parent).await;
+    to_state(&f, delivery, "running").await;
+    // Simulate the model filling in the supplied call. MCP and browser reads use real routes.
+    let reply = fake.remote.lock().unwrap().turns[0].2["mcp_reply"].clone();
+    let mut params = json!({"name":reply["tool"],"arguments":reply["arguments"]});
+    params["arguments"]["arguments"]["body"] = json!("Friday at noon.");
+    let sent = cloud_tool(&f, &token, params.clone()).await;
+    assert_eq!(sent["message"]["reply_to_message_id"], json!(parent));
+    assert_eq!(
+        cloud_tool(&f, &token, params).await["message"]["id"],
+        sent["message"]["id"]
+    );
+    let workspace_path = format!("{}/workspaces/{}", org(&f), f.scope.workspace_id);
+    let history = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{workspace_path}/channels/{}/messages", room.id),
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    let messages = history["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 2);
+    assert!(messages.iter().any(|m| m["id"] == sent["message"]["id"]
+        && m["body"] == "Friday at noon."
+        && m["reply_to_message_id"] == json!(parent)));
+    let inbox = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!(
+                "{workspace_path}/inbox/notices?anchor_kind=channel&anchor_id={}",
+                room.id
+            ),
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        StatusCode::OK,
+    )
+    .await;
+    assert_eq!(inbox["notices"].as_array().unwrap().len(), 1);
+    assert_eq!(inbox["notices"][0]["message_id"], sent["message"]["id"]);
+    fake.remote.lock().unwrap().observation = Observation::Done;
+    to_state(&f, delivery, "succeeded").await;
 }

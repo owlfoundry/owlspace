@@ -685,3 +685,88 @@ async fn retry_blocks_deleted_sources_reset_threads_and_saturated_targets() {
     .await;
     assert_eq!(counter(&f, saturated.id).await, Some((0, false, false)));
 }
+
+#[tokio::test]
+async fn channel_responder_projection_and_retry_use_the_same_latest_intent() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let owner = owner(&f).await;
+    let auth = Credential::Browser(&owner);
+    let a = agent(&f, DeliveryPurpose::Attention).await.agent_id;
+    let service = Channels::new(&f.auth);
+    let caller = channels::Caller::Human(account(&f));
+    let room = service
+        .create(
+            f.scope,
+            caller,
+            Kind::Public,
+            ChannelFields {
+                name: "Retry status".into(),
+                default_response_agent_id: Some(Some(a)),
+                ..ChannelFields::default()
+            },
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let path = format!("{}/channels/{}", root(&f, BROWSER), room.id);
+    send(&f, &service, caller, &room, "D1", None).await;
+    let first = latest(&f, room.id).await;
+    let second = send(&f, &service, caller, &room, "D2", None)
+        .await
+        .message_id
+        .unwrap();
+    let current = latest(&f, room.id).await;
+    expire_pending(&f, first).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
+    assert_eq!(
+        activities(&f.app, auth, &path).await[0]["status"],
+        "thinking"
+    );
+    service
+        .apply(
+            f.scope,
+            caller,
+            room.id,
+            channels::Command::Edit {
+                message_id: second,
+                expected_revision: 1,
+                content: Content {
+                    body: "Directed".into(),
+                    mentioned_account_ids: vec![f.owner],
+                    ..Content::default()
+                },
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(activities(&f.app, auth, &path).await, json!([]));
+    assert_eq!(
+        retry(&f.app, auth, &path, first, Some("obsolete"))
+            .await
+            .status(),
+        S::CONFLICT
+    );
+    assert_ne!(current, first);
+    send(&f, &service, caller, &room, "D3", None).await;
+    let third = latest(&f, room.id).await;
+    expire_pending(&f, third).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    assert_eq!(activities(&f.app, auth, &path).await[0]["retryable"], true);
+    sqlx::query("UPDATE agents SET permissions=array_remove(permissions,'write') WHERE id=$1")
+        .bind(a)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(activities(&f.app, auth, &path).await, json!([]));
+    assert_eq!(
+        retry(&f.app, auth, &path, third, Some("read-only"))
+            .await
+            .status(),
+        S::CONFLICT
+    );
+}

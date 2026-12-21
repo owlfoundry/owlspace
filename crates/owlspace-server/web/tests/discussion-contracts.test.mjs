@@ -1194,3 +1194,130 @@ test(
     }
   },
 );
+
+test("an uncertain reply survives a posting restriction and retries the exact original request", async (t) => {
+  const { vite, root } = await lifecycleHarness(t, {
+    fetch: async () =>
+      globalThis.Response.json({
+        account_id: "alex",
+        csrf_token: "test",
+        organizations: [],
+      }),
+  });
+  const { useChannelComposer } = await vite.ssrLoadModule(
+    "/src/pages/discussions/useChannelComposer.ts",
+  );
+  const { api, queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  const requests = [];
+  t.mock.method(api, "POST", async (_route, options) => {
+    requests.push(options);
+    if (requests.length === 1) throw new TypeError("response lost");
+    return {
+      response: globalThis.Response.json({ id: "posted" }),
+      data: { id: "posted" },
+    };
+  });
+  let editor;
+  const messages = new Map([["parent", { id: "parent", thread_epoch: 3 }]]);
+  function Probe({ canSend, epoch, channel }) {
+    editor = useChannelComposer(
+      { ...scope, channel },
+      "alex",
+      canSend,
+      epoch,
+      messages,
+      () => {},
+    );
+    return null;
+  }
+  const mount = (canSend, epoch = 3, channel = "thread") =>
+    act(async () =>
+      root.render(
+        createElement(Probe, { key: channel, canSend, epoch, channel }),
+      ),
+    );
+  const send = () =>
+    act(async () => {
+      await editor.send(async () => {});
+    });
+  try {
+    await mount(true);
+    await act(async () => {
+      editor.setDraft("Check this");
+      editor.setReplyId("parent");
+      editor.setMentions([{ kind: "agent", id: "robin", label: "Robin" }]);
+    });
+    await send();
+    assert.equal(editor.uncertain, true);
+    await mount(false);
+    await send();
+    assert.equal(requests.length, 1);
+    messages.clear();
+    await mount(true, 4);
+    assert.equal(editor.locked, true);
+    assert.equal(editor.invalidReply, true);
+    assert.equal(editor.blocked, false);
+    assert.equal(editor.draft, "Check this");
+    assert.equal(editor.replyId, "parent");
+    await send();
+    assert.equal(requests.length, 2);
+    assert.deepEqual(requests[0], requests[1]);
+    assert.ok(requests[1].params.header["Idempotency-Key"]);
+    assert.deepEqual(requests[1].body, {
+      expected_thread_epoch: 3,
+      reply_to_message_id: "parent",
+      body: "Check this",
+      mentioned_account_ids: [],
+      mentioned_agent_ids: ["robin"],
+    });
+    assert.equal(editor.uncertain, false);
+    assert.equal(editor.draft, "");
+    assert.equal(editor.replyId, undefined);
+    await act(async () => {
+      editor.setDraft("Not a new post");
+      editor.setReplyId("parent");
+    });
+    await send();
+    assert.equal(requests.length, 2);
+    await mount(true, 4, "other");
+    assert.equal(editor.draft, "");
+    assert.equal(editor.replyId, undefined);
+  } finally {
+    await act(async () => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("a private responder is identified as a new member until it joins, and managers-only checks its role", async (t) => {
+  const { vite, root } = await lifecycleHarness(t);
+  const { ResponderField } = await vite.ssrLoadModule(
+    "/src/pages/discussions/Settings.tsx",
+  );
+  const render = (members, managersOnly = false) =>
+    renderToStaticMarkup(
+      createElement(ResponderField, {
+        privateRoom: true,
+        people: {
+          fleet: [],
+          agents: [{ name: "Robin", agent_id: "r", response_eligible: true }],
+        },
+        value: "r",
+        channel: { members },
+        managersOnly,
+        change: () => {},
+        disabled: false,
+      }),
+    );
+  assert.match(render([]), /will join the private Channel/);
+  const member = { agent_id: "r", role: "member" };
+  assert.doesNotMatch(render([member]), /will join the private Channel/);
+  assert.match(render([member], true), /Unavailable/);
+  assert.doesNotMatch(
+    render([{ ...member, role: "manager" }], true),
+    /Unavailable/,
+  );
+  await act(async () => root.unmount());
+});

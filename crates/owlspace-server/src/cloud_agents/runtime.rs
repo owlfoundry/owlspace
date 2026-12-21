@@ -907,6 +907,19 @@ fn turn_input(run: &Run, lease: HeldClaim, input: &DeliveryInput) -> Option<Valu
         DeliveryInput::Channel(channel) => {
             payload["channel_id"] = json!(channel.channel_id);
             payload["expected_thread_epoch"] = json!(channel.thread_epoch);
+            let mut reply = json!({
+                "channel_id": channel.channel_id,
+                "expected_thread_epoch": channel.thread_epoch,
+                "idempotency_key": format!("reply:{}",run.delivery_id),
+            });
+            if let Some(trigger) = &channel.trigger_ref {
+                reply["reply_to_message_id"] = json!(trigger.id);
+            }
+            payload["mcp_reply"] = json!({
+                "tool": "call_write_tool",
+                "arguments": {"tool":"channels.post_channel_message", "workspace_id":run.workspace_id, "arguments":reply},
+                "note": "Read the claimed range. Add body to the inner arguments and call this tool to answer in the conversation. Verify the returned message; final runtime text alone is not visible there. Reuse this key only for a retry of the same answer; stop on stale context.",
+            });
             if let Some(cursor) = channel.omitted_after_seq {
                 payload["mcp_continuation"] = json!({
                     "tool": "call_read_tool",
