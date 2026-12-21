@@ -12,7 +12,7 @@ use owlspace_server::{
 };
 use owlspace_types::TenancyMode;
 use serde_json::{Value, json};
-use sqlx::{PgConnection, PgPool, Postgres, Transaction};
+use sqlx::{ConnectOptions, PgConnection, PgPool, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -1053,6 +1053,88 @@ async fn wait_for_blocked_transaction(blocker: &mut Transaction<'_, Postgres>, w
 }
 
 #[tokio::test]
+async fn extension_fence_orders_accounts_before_the_tenancy_scoped_organization() {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let multi = Authority::new(TenancyMode::MultiOrganization);
+    let single = Authority::new(TenancyMode::SingleOrganization);
+    let mut accounts = [account(&pool).await, account(&pool).await];
+    accounts.sort_unstable();
+    let [lower, higher] = accounts;
+    let team = team(&multi, &pool, lower).await.organization_id;
+    let fixed = bootstrap(&pool, &single, higher)
+        .await
+        .unwrap()
+        .organization_id;
+
+    let mut held = authority_transaction(&pool).await;
+    single
+        .fence_organization_write(&mut held, fixed, &[higher])
+        .await
+        .unwrap();
+    let (started, waiting) = tokio::sync::oneshot::channel();
+    let other = pool.clone();
+    let writer = multi.clone();
+    let reversed = tokio::spawn(async move {
+        let mut tx = authority_transaction(&other).await;
+        started.send(backend_pid(&mut tx).await).unwrap();
+        writer
+            .fence_organization_write(&mut tx, team, &[higher, lower, higher])
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+    });
+    wait_for_blocked_transaction(&mut held, waiting.await.unwrap()).await;
+
+    // Both test-pool connections are holding transactions. A separate observer
+    // can check locks while the writer waits for the higher account.
+    let mut observer = pool.connect_options().connect().await.unwrap();
+    sqlx::query("SELECT id FROM organizations WHERE id = $1 FOR UPDATE NOWAIT")
+        .bind(team)
+        .execute(&mut observer)
+        .await
+        .unwrap();
+    for (query, id) in [
+        (
+            "SELECT id FROM accounts WHERE id = $1 FOR NO KEY UPDATE NOWAIT",
+            lower,
+        ),
+        // A second shared lock would succeed if the fixed fence were only shared.
+        (
+            "SELECT id FROM organizations WHERE id = $1 FOR SHARE NOWAIT",
+            fixed,
+        ),
+    ] {
+        let error = sqlx::query(query)
+            .bind(id)
+            .execute(&mut observer)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.as_database_error().unwrap().code().as_deref(),
+            Some("55P03")
+        );
+    }
+    held.commit().await.unwrap();
+    tokio::time::timeout(std::time::Duration::from_secs(5), reversed)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut probe = authority_transaction(&pool).await;
+    for (wrong_tenancy, org) in [(&single, team), (&multi, fixed)] {
+        assert!(matches!(
+            wrong_tenancy
+                .fence_organization_write(&mut probe, org, &accounts)
+                .await,
+            Err(AuthorityError::Denied)
+        ));
+    }
+    probe.rollback().await.unwrap();
+}
+
+#[tokio::test]
 async fn extension_suspension_serializes_with_core_admission() {
     let Some((_db, _, pool)) = postgres_migrated().await else {
         return;
@@ -1680,6 +1762,112 @@ async fn assert_mint_retry(
         mint(svc, pool, owner, changed).await,
         Err(AuthorityError::IdempotencyConflict)
     ));
+}
+
+pub(crate) struct OwnerJournal {
+    pub(crate) reject: bool,
+}
+
+impl QuotaPolicy for OwnerJournal {
+    fn limits<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(std::future::ready(Ok(AuthorityLimits::default())))
+    }
+
+    fn check_organization_owner<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        org: Uuid,
+        account: Uuid,
+    ) -> AuthorityFuture<'a, ()> {
+        Box::pin(async move {
+            sqlx::query("INSERT INTO extension_owner_grants VALUES ($1, $2)")
+                .bind(org)
+                .bind(account)
+                .execute(db)
+                .await?;
+            if self.reject {
+                return Err(AuthorityError::Denied);
+            }
+            Ok(())
+        })
+    }
+}
+
+pub(crate) async fn install_owner_journal(pool: &PgPool) {
+    sqlx::query(
+        "CREATE TABLE extension_owner_grants (organization_id uuid, account_id uuid,
+            PRIMARY KEY (organization_id, account_id))",
+    )
+    .execute(pool)
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
+async fn owner_promotion_commits_or_rolls_back_extension_accounting_with_the_role() {
+    let Some((_db, _, pool)) = postgres_migrated().await else {
+        return;
+    };
+    install_owner_journal(&pool).await;
+    let service = Authority::new(TenancyMode::MultiOrganization)
+        .with_quota_policy(OwnerJournal { reject: false });
+    let owner = account(&pool).await;
+    let target = account(&pool).await;
+    let org = team(&service, &pool, owner).await.organization_id;
+    set_org(&service, &pool, owner, org, target, OrgRole::Member)
+        .await
+        .unwrap();
+    let grants = "SELECT count(*) FROM extension_owner_grants";
+    for commit in [false, true] {
+        let mut tx = authority_transaction(&pool).await;
+        service
+            .set_organization_member(&mut tx, caller(owner), org, target, Some(OrgRole::Owner))
+            .await
+            .unwrap();
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(grants)
+                .fetch_one(&mut *tx)
+                .await
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            sqlx::query_scalar::<_, i64>(grants)
+                .fetch_one(&pool)
+                .await
+                .unwrap(),
+            0
+        );
+        assert_eq!(organization_role(&pool, org, target).await, OrgRole::Member);
+        if commit {
+            tx.commit().await.unwrap();
+        } else {
+            tx.rollback().await.unwrap();
+            assert_eq!(
+                sqlx::query_scalar::<_, i64>(grants)
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap(),
+                0
+            );
+            assert_eq!(organization_role(&pool, org, target).await, OrgRole::Member);
+        }
+    }
+    // The journal uses a plain INSERT, so a repeated Owner grant would fail.
+    set_org(&service, &pool, owner, org, target, OrgRole::Owner)
+        .await
+        .unwrap();
+    assert_eq!(organization_role(&pool, org, target).await, OrgRole::Owner);
+    let recorded: (Uuid, Uuid) =
+        sqlx::query_as("SELECT organization_id, account_id FROM extension_owner_grants")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(recorded, (org, target));
 }
 
 pub(crate) struct OwnerAllowance;

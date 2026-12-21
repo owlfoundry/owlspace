@@ -210,8 +210,15 @@ impl AuthService {
     }
 
     /// Check that OwlAuth still accepts the upstream session before a sensitive BFF write.
-    /// Local sessions need only the transactional session fence.
-    pub(super) async fn verify_provider_session(
+    /// An extension mutation obtains `session` through [`super::BrowserMutation`] for
+    /// Origin and CSRF admission. Run this check before starting the write transaction:
+    /// it can refresh the access token and contact OwlAuth. Pass the returned session
+    /// to [`Self::fence_session`] in the write transaction to recheck local validity and
+    /// the short-lived provider proof. A local session needs only the transaction fence.
+    ///
+    /// # Errors
+    /// Rejects an invalid session or an inactive or unavailable provider session.
+    pub async fn verify_provider_session(
         &self,
         mut session: VerifiedSession,
     ) -> Result<VerifiedSession> {

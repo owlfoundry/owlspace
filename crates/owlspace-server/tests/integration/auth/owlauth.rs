@@ -1,3 +1,4 @@
+mod extension_authority;
 mod provider_renewal;
 
 use std::{
