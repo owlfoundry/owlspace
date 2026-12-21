@@ -1,13 +1,60 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { act, createElement, useEffect, useState } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryRouter,
+  MemoryRouter,
   RouterProvider,
   useLocation,
   useNavigate,
 } from "react-router";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
+
+test("Inbox keeps categories while loading and does not report an empty tab after a failed refresh", async (t) => {
+  const { vite } = await lifecycleHarness(t);
+  const { Inbox } = await vite.ssrLoadModule("/src/pages/Inbox.tsx");
+  const { queryClient, api } = await vite.ssrLoadModule("/src/api/session.ts");
+  t.after(() => queryClient.clear());
+  const render = () =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client: queryClient },
+        createElement(
+          MemoryRouter,
+          { initialEntries: ["/studio/inbox?tab=mention"] },
+          createElement(Inbox, {
+            org: { organization_id: "design" },
+            workspace: { workspace_id: "studio" },
+            tenancy: "single_organization",
+            account: "alex",
+          }),
+        ),
+      ),
+    );
+  const pending = render();
+  assert.match(pending, /Mentions/);
+  assert.match(pending, /aria-busy="true"/);
+  assert.doesNotMatch(pending, /caught up/);
+  const query = queryClient.getQueryCache().find({
+    queryKey: ["workspace", "design", "studio", "inbox", "groups", "mention"],
+  });
+  const get = t.mock.method(api, "GET", () => ({
+    data: { groups: [] },
+    response: new globalThis.Response(),
+  }));
+  await query.fetch();
+  assert.match(render(), /caught up/);
+  get.mock.mockImplementation(() => ({
+    response: new globalThis.Response(null, { status: 503 }),
+  }));
+  await assert.rejects(query.fetch());
+  const failed = render();
+  assert.match(failed, /Retry/);
+  assert.doesNotMatch(failed, /caught up/);
+});
 
 test("a delayed successful discussion submit can close and select the result while its dialog is still pending", async (t) => {
   const { vite, root } = await lifecycleHarness(t);

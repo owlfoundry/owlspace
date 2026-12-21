@@ -24,6 +24,7 @@ import { useWorkspaceProjection } from "../shell/WorkspaceProjection";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import { useSettingsEntry } from "../shell/SettingsNav";
 import { AgentMessage } from "./fleet/AgentMessage";
+import { LocalMachineSteps } from "./fleet/LocalMachineSteps";
 import { agentDmUnavailable } from "./fleet/agent-dm";
 import {
   Button,
@@ -507,7 +508,10 @@ export function AgentsPage(props: FleetProps) {
     agents.map((agent) => ({ machine, agent })),
   );
   const inspector = roster.find(({ agent }) => agent.agent_id === agentId);
-  const busy = people.fleetPending || visible.some(({ pending }) => pending);
+  const busy =
+    people.fleetPending ||
+    (!people.fleet.length && cloud?.isPending) ||
+    visible.some(({ pending }) => pending);
   const error =
     people.fleetError ??
     cloud?.error ??
@@ -610,30 +614,43 @@ export function AgentsPage(props: FleetProps) {
         </section>
       )}
       <ErrorState error={error} again={() => void refresh()} />
-      {busy && !roster.length && <Skeleton label={t("fleet.loadingAgents")} />}
+      {busy && !error && !roster.length && (
+        <div aria-busy="true">
+          <Skeleton label={t("fleet.loadingAgents")} />
+        </div>
+      )}
       {!busy &&
         !error &&
         !roster.length &&
         (!people.fleet.length ? (
-          <EmptyState
-            variant="page"
-            icon="monitor"
-            title={t(
-              authority.workspaceAdmin
-                ? "runtime.noMachinesAttached"
-                : "runtime.noMachinesAvailable",
-            )}
-          >
-            {canManageMachines && (
-              <Link
-                className="button button--primary"
-                to={attach}
-                state={entry}
-              >
-                {t("runtime.attachMachineTitle")}
-              </Link>
-            )}
-          </EmptyState>
+          <div className={eligible ? "agent-intro" : undefined}>
+            <EmptyState
+              icon={eligible ? "bot" : "monitor"}
+              title={t(
+                authority.workspaceAdmin
+                  ? "runtime.noMachinesAttached"
+                  : "runtime.noMachinesAvailable",
+              )}
+              {...(eligible ? { detail: t("runtime.localAgentIntro") } : {})}
+            >
+              {canManageMachines && (
+                <Link
+                  className={
+                    eligible
+                      ? "button button--primary"
+                      : "button button--secondary"
+                  }
+                  to={attach}
+                  state={entry}
+                >
+                  {t(
+                    eligible ? "runtime.chooseMachine" : "runtime.viewMachines",
+                  )}
+                </Link>
+              )}
+            </EmptyState>
+            {eligible && <LocalMachineSteps />}
+          </div>
         ) : selected ? (
           <EmptyState variant="filtered" title={t("runtime.noAgentsYet")}>
             <Button size="sm" onClick={() => select()}>
