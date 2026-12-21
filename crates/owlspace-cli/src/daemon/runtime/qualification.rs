@@ -77,8 +77,21 @@ impl Detected {
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const VERSION_KILL_WAIT: Duration = Duration::from_secs(3);
 
-async fn version(harness: &HarnessSpec, path: &Path, timeout: Duration) -> Option<String> {
-    const MAX_STDOUT: usize = 16 * 1024;
+async fn version(harness: &HarnessSpec, path: &Path) -> Option<String> {
+    let probe = start_version_probe(harness, path)?;
+    let bytes = collect_version_output(probe, VERSION_TIMEOUT)
+        .await
+        .ok()??;
+    let raw = String::from_utf8(bytes).ok()?;
+    let raw = raw.trim();
+    wire_version(raw)?;
+    Some(raw.to_owned())
+}
+
+fn start_version_probe(
+    harness: &HarnessSpec,
+    path: &Path,
+) -> Option<(tempfile::TempDir, process::Child)> {
     let temp = tempfile::tempdir().ok()?;
     let root = temp.path().canonicalize().ok()?;
     let mut command = process::Command::new(path);
@@ -111,7 +124,7 @@ async fn version(harness: &HarnessSpec, path: &Path, timeout: Duration) -> Optio
         .current_dir(&root)
         .env("DO_NOT_TRACK", "1")
         .envs(harness.version_env.iter().copied());
-    let mut child = command
+    let child = command
         .args(harness.version_args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
@@ -119,6 +132,14 @@ async fn version(harness: &HarnessSpec, path: &Path, timeout: Duration) -> Optio
         .kill_on_drop(true)
         .spawn()
         .ok()?;
+    Some((temp, child))
+}
+
+async fn collect_version_output(
+    (_home, mut child): (tempfile::TempDir, process::Child),
+    timeout: Duration,
+) -> Result<Option<Vec<u8>>, time::error::Elapsed> {
+    const MAX_STDOUT: usize = 16 * 1024;
     let measured = time::timeout(timeout, async {
         let mut bytes = Vec::new();
         child
@@ -134,16 +155,12 @@ async fn version(harness: &HarnessSpec, path: &Path, timeout: Duration) -> Optio
         Some(bytes)
     })
     .await;
-    let Ok(Some(bytes)) = measured else {
+    if !matches!(measured, Ok(Some(_))) {
         // Wait for exit before removing the working directory, which Windows can lock.
         let _ = child.start_kill();
         let _ = time::timeout(VERSION_KILL_WAIT, child.wait()).await;
-        return None;
-    };
-    let raw = String::from_utf8(bytes).ok()?;
-    let raw = raw.trim();
-    wire_version(raw)?;
-    Some(raw.to_owned())
+    }
+    measured
 }
 
 fn wire_version(raw: &str) -> Option<&str> {
@@ -168,7 +185,7 @@ async fn inspect(harness: &'static HarnessSpec) -> Detected {
     let mut fingerprint = None;
     if let Some(path) = &entry
         && let Some(before) = BinaryFingerprint::read(path, String::new())
-        && let Some(raw) = version(harness, path, VERSION_TIMEOUT).await
+        && let Some(raw) = version(harness, path).await
         && before.matches_file(path)
         && resolve_candidates(harness.candidates).as_ref() == Some(path)
     {
@@ -869,20 +886,31 @@ mod tests {
 
     #[tokio::test]
     async fn timed_out_version_probe_removes_its_disposable_home() {
-        let root = tempfile::tempdir().unwrap();
-        let codex = root
-            .path()
-            .join(format!("codex{}", std::env::consts::EXE_SUFFIX));
-        fs::copy(protocol_tests::fixture_bin(), &codex).unwrap();
-        fs::write(codex.with_extension("version"), "timeout").unwrap();
-        let harness = harnesses::find("codex").unwrap();
+        let harness = HarnessSpec {
+            version_args: &["--version", "--fixture-timeout"],
+            ..*harnesses::find("codex").unwrap()
+        };
+        let (home, mut child) = start_version_probe(&harness, protocol_tests::fixture_bin())
+            .expect("spawn the version probe fixture");
+        let mut ready = [0; b"ready\n".len()];
+        time::timeout(
+            VERSION_TIMEOUT,
+            child.stdout.as_mut().unwrap().read_exact(&mut ready),
+        )
+        .await
+        .expect("version probe fixture did not become ready")
+        .expect("version probe fixture closed stdout before readiness");
+        assert_eq!(&ready, b"ready\n");
+        let path = home.path().to_owned();
+        assert!(path.join("version-cache").is_file());
+
+        // The child has initialized its HOME and will not exit on its own.
         assert!(
-            version(harness, &codex, Duration::from_secs(1))
+            collect_version_output((home, child), Duration::ZERO)
                 .await
-                .is_none()
+                .is_err()
         );
-        let home = fs::read_to_string(codex.with_extension("probe-home")).unwrap();
-        assert!(!Path::new(&home).exists());
+        assert!(!path.try_exists().unwrap());
     }
 
     #[tokio::test]
