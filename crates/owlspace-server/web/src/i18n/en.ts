@@ -1432,8 +1432,8 @@ export const en = {
     "Control how many automatic Agent wakes this Channel allows.",
   "settings.channelProject": "Channel project",
   "settings.changeVisibility": "Change visibility",
-  "timeline.deliveryIsUnconfirmedRetryThisMessageWithout":
-    "Delivery is unconfirmed. Retry this message without creating a second submission.",
+  "timeline.deliveryUnconfirmed":
+    "Delivery is unconfirmed. Press Send again to retry without posting twice.",
   "timeline.theCurrentAccountNoLongerHasAccess":
     "The current account no longer has access to this discussion.",
   "timeline.agentDmProject": "Agent DM project",

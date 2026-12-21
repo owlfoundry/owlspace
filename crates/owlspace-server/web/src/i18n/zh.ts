@@ -1348,8 +1348,8 @@ export const zh = {
     "设置此频道允许的 Agent 自动唤醒次数。",
   "settings.channelProject": "频道项目",
   "settings.changeVisibility": "更改可见范围",
-  "timeline.deliveryIsUnconfirmedRetryThisMessageWithout":
-    "尚未确认投递。重试此消息不会重复提交。",
+  "timeline.deliveryUnconfirmed":
+    "尚未确认送达。再次点击发送即可重试，消息不会重复发送。",
   "timeline.theCurrentAccountNoLongerHasAccess": "当前账号已无法访问此讨论。",
   "timeline.agentDmProject": "Agent 私信项目",
   "chatFilesTab.visibleUsage": "可见用量",

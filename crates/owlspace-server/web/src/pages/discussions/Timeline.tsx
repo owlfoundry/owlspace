@@ -315,11 +315,12 @@ function Compose({
       {canWrite && !attachmentsEnabled && (
         <small className="muted">{t("files.notConfigured")}</small>
       )}
-      <ErrorState error={action.error} />
-      {uncertain && (
+      {uncertain ? (
         <p className="muted" role="status">
-          {t("timeline.deliveryIsUnconfirmedRetryThisMessageWithout")}
+          {t("timeline.deliveryUnconfirmed")}
         </p>
+      ) : (
+        <ErrorState error={action.error} />
       )}
     </Composer>
   );
