@@ -38,6 +38,7 @@ import {
 import { field } from "../components/ui/action";
 import type { Org } from "../routes";
 import { WorkspaceHeading } from "./Workspace";
+import { CredentialGuide } from "./SettingsGuides";
 
 type Kind = "oauth" | "pat" | "code";
 type IssueKind = "mcp" | "pat" | "code";
@@ -319,6 +320,7 @@ function CredentialList({ org, account }: { org: Org; account: string }) {
       {!pending && !error && !entries.length && (
         <EmptyState
           icon="lock"
+          illustration={canIssue && <CredentialGuide />}
           title={t("credentials.noCredentialsIssued")}
           detail={t(
             canIssue

@@ -29,6 +29,7 @@ import { useLocale } from "../../i18n/provider";
 import type { Org, Workspace } from "../../routes";
 import { refreshSpaceDrive } from "./model";
 import { FileMark } from "./FileMark";
+import { VersionsIllustration } from "./FileGuides";
 import { Promotion, type PromoteSource } from "./PromoteDialog";
 import { Upload } from "./UploadDialog";
 
@@ -91,10 +92,12 @@ export function SpaceFilesTab({
   const files = readable(query)?.pages.flatMap((page) => page.paths);
   const canPromote =
     writablePromoteTargets(org, workspace.workspace_id).scopes.length > 0;
-  const personalUploadsDisabled =
-    drive.scope === "personal" && personalUsage?.limit === 0;
-  const personalUploadsBlocked =
-    drive.scope === "personal" && (!personalUsage || personalUsage.limit === 0);
+  const waitingForUsage =
+    drive.scope === "personal" && !personalUsage && !personalUsageError;
+  const personalFull =
+    personalUsage?.limit != null &&
+    personalUsage.used + personalUsage.reserved >= personalUsage.limit;
+  const showVersions = writable && !personalFull;
   const personalOverQuota =
     personalUsage?.limit != null &&
     personalUsage.limit > 0 &&
@@ -115,11 +118,17 @@ export function SpaceFilesTab({
         )
       : drive.scope === "personal"
         ? t(
-            personalUploadsDisabled
+            personalUsage?.limit === 0
               ? "spaceFilesTab.personalEmptyDisabled"
-              : "spaceFilesTab.personalEmpty",
+              : showVersions
+                ? "spaceFilesTab.personalEmpty"
+                : "spaceFilesTab.personalEmptyReader",
           )
-        : t("spaceFilesTab.publishAFileToShareItWith");
+        : t(
+            writable
+              ? "spaceFilesTab.workspaceEmpty"
+              : "spaceFilesTab.workspaceEmptyReader",
+          );
 
   return (
     <>
@@ -158,7 +167,10 @@ export function SpaceFilesTab({
           {...(retryPersonalUsage ? { again: retryPersonalUsage } : {})}
         />
       )}
-      {query.isPending && <Skeleton label={t("files.loading")} />}
+      {(query.isPending ||
+        (query.isSuccess && !files?.length && waitingForUsage)) && (
+        <Skeleton label={t("files.loading")} />
+      )}
       <ErrorState
         error={query.error}
         again={() => void query.refetch({ cancelRefetch: false })}
@@ -175,14 +187,26 @@ export function SpaceFilesTab({
                 workspace={workspace}
                 entry={entry}
                 account={account}
-                writable={writable && !personalUploadsBlocked}
+                writable={writable}
                 canDelete={canDelete}
                 canPromote={canPromote}
               />
             ))}
           </ul>
         ) : (
-          <EmptyState icon="folder" title={emptyTitle} detail={emptyDetail} />
+          query.isSuccess &&
+          !query.hasNextPage &&
+          !waitingForUsage &&
+          !personalUsageError && (
+            <EmptyState
+              icon="folder"
+              illustration={
+                showVersions && <VersionsIllustration scope={drive.scope} />
+              }
+              title={emptyTitle}
+              detail={emptyDetail}
+            />
+          )
         ))}
       {query.hasNextPage && (
         <Button

@@ -26,6 +26,7 @@ import {
 import { StatusIcon } from "../../components/ui/StatusIcon";
 import { workspacePath } from "../../routes";
 import { type WorkspaceProps } from "../Workspace";
+import { CardsIllustration } from "./BoardGuides";
 import { CardNumber } from "./CardPresentation";
 import { SavedViewManager } from "./SavedViews";
 import { type ReturnContext } from "./cardNavigation";
@@ -57,7 +58,7 @@ export function WorkspaceCards({
   const boardList = useQuery(boardsOptions(scope));
   const boards = readable(boardList) ?? [];
   const model = useCardView(scope, null, where.search, null);
-  const { cards, cardsQuery, selected, search, local, view, views } = model;
+  const { cards, cardsQuery, selected, filtered, views } = model;
   const boardIds = [...new Set(cards?.map(({ board_id }) => board_id))];
   const columns = useQueries({
     queries: boardIds.map((id) => columnsOptions(scope, id)),
@@ -73,10 +74,26 @@ export function WorkspaceCards({
     queries: (cards ?? []).map(({ id }) => cardOptions(scope, id)),
   });
 
+  const empty = cards?.length === 0;
+  const checkActiveCards =
+    empty && !filtered && views.views.isSuccess && views.effective.isSuccess;
   const allCards = useQuery({
     ...cardsOptions(scope),
-    enabled: cards?.length === 0,
+    enabled: checkActiveCards,
   });
+  const error =
+    cardsQuery.error ??
+    boardList.error ??
+    views.effective.error ??
+    views.views.error ??
+    (checkActiveCards ? allCards.error : null);
+  const loading =
+    !cards ||
+    (empty &&
+      (boardList.isPending ||
+        views.effective.isPending ||
+        views.views.isPending ||
+        (checkActiveCards && allCards.isPending)));
   const focus =
     where.state && typeof where.state === "object"
       ? (where.state as { workspaceCardFocus?: string }).workspaceCardFocus
@@ -120,35 +137,23 @@ export function WorkspaceCards({
         }
       />
       <ErrorState
-        error={
-          cardsQuery.error ??
-          boardList.error ??
-          model.views.effective.error ??
-          model.views.views.error ??
-          allCards.error
-        }
+        error={error}
         again={() => {
           if (cardsQuery.isError) void cardsQuery.refetch();
           if (boardList.isError) void boardList.refetch();
           if (model.views.effective.isError)
             void model.views.effective.refetch();
           if (model.views.views.isError) void model.views.views.refetch();
-          if (allCards.isError) void allCards.refetch();
+          if (checkActiveCards && allCards.isError) void allCards.refetch();
         }}
       />
-      {((!cards &&
-        !cardsQuery.error &&
-        !views.views.error &&
-        !views.effective.error) ||
-        (cards?.length === 0 && allCards.isPending)) && (
+      {loading && !error && (
         <Skeleton label={t("workspaceCardsList.loadingWorkspaceCards")} />
       )}
-      {cards?.length === 0 &&
-        allCards.isSuccess &&
-        ((readable(allCards)?.length ?? 0) > 0 ||
-        search.trim() ||
-        local ||
-        view ? (
+      {empty &&
+        !error &&
+        !loading &&
+        (filtered || allCards.data?.length ? (
           <EmptyState
             variant="filtered"
             title={t("board.noMatching")}
@@ -160,9 +165,13 @@ export function WorkspaceCards({
           </EmptyState>
         ) : (
           <EmptyState
-            icon="cards"
-            title={t("workspaceCardsList.noCardsYet")}
-            detail={t("workspaceCardsList.createACardInAnyBoardTo")}
+            illustration={<CardsIllustration />}
+            title={t("workspaceCardsList.noActiveCards")}
+            detail={t(
+              writable
+                ? "workspaceCardsList.createACardInAnyBoardTo"
+                : "workspaceCardsList.cardsAcrossBoards",
+            )}
           >
             <Link className="button button--secondary" to={base}>
               {t("workspaceCardsList.browseBoards")}

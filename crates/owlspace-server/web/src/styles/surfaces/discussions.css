@@ -8,6 +8,44 @@
   overflow-y: auto;
   padding: 20px var(--page-gutter);
 }
+.discussion-list[hidden] + .empty--page {
+  grid-column: 1 / -1;
+}
+.discussion-history-inner .empty-illustration svg {
+  inline-size: 104px;
+}
+.discussion-topic,
+.discussion-contact {
+  stroke: var(--owl-muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .discussion-topic {
+    stroke-dasharray: 26;
+    animation: name-channel 240ms var(--owl-easing) 220ms backwards;
+  }
+  .discussion-contact {
+    animation: choose-contact 180ms var(--owl-easing) 220ms backwards;
+  }
+  .discussion-bubble {
+    animation: open-discussion 180ms var(--owl-easing) 540ms backwards;
+  }
+  @keyframes name-channel {
+    from {
+      stroke-dashoffset: 26;
+    }
+  }
+  @keyframes choose-contact {
+    from {
+      translate: 12px 0;
+    }
+  }
+  @keyframes open-discussion {
+    from {
+      translate: 0 6px;
+      opacity: 0;
+    }
+  }
+}
 :where(.discussion-list:not([hidden])) {
   display: grid;
   gap: 4px;
@@ -164,6 +202,11 @@
   flex: 1;
   min-block-size: 0;
   padding-block-end: clamp(28px, 18vh, 144px);
+}
+@media (height < 420px) {
+  .discussion-history-inner > .empty--page {
+    padding-block: 4px;
+  }
 }
 .discussion-history-inner > .button {
   align-self: center;

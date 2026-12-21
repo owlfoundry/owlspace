@@ -179,6 +179,26 @@ function ConnectorPicker({
   );
 }
 
+export function ConnectorSearchEmpty({
+  clear,
+}: {
+  clear: (() => void) | undefined;
+}) {
+  const { t } = useLocale();
+  return (
+    <EmptyState
+      variant={clear ? "filtered" : "section"}
+      title={t("connectors.noMatches")}
+    >
+      {clear && (
+        <Button size="sm" onClick={clear}>
+          {t("connectors.clearSearch")}
+        </Button>
+      )}
+    </EmptyState>
+  );
+}
+
 function Presets({ choose }: { choose: (_preset: Preset) => void }) {
   const { t } = useLocale();
   const [search, setSearch] = useState("");
@@ -227,9 +247,8 @@ function Presets({ choose }: { choose: (_preset: Preset) => void }) {
             ))}
           </ul>
         ) : (
-          <EmptyState
-            title={t("connectors.noMatches")}
-            detail={t("connectors.trySearch")}
+          <ConnectorSearchEmpty
+            clear={search.trim() ? () => setSearch("") : undefined}
           />
         ))}
     </>
@@ -310,9 +329,15 @@ function Toolkits({
             )}
           </ul>
         ) : (
-          <EmptyState
-            title={t("connectors.noMatches")}
-            detail={t("connectors.trySearch")}
+          <ConnectorSearchEmpty
+            clear={
+              search
+                ? () => {
+                    setDraft("");
+                    setSearch("");
+                  }
+                : undefined
+            }
           />
         ))}
       {items && catalog.hasNextPage && (

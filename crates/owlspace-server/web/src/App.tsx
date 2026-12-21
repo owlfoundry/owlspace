@@ -235,8 +235,13 @@ function AvailableWorkspaces({
       {empty ? (
         <>
           <EmptyState
+            variant="section"
             title={t("app.noOrganizationAccessYet")}
-            detail={t("app.askAnOrganizationOwnerForAnInvitation")}
+            detail={t(
+              tenancy === "single_organization"
+                ? "app.askAnOrganizationOwnerForAnInvitation"
+                : "app.askOrCreateOrganization",
+            )}
           />
           {tenancy === "single_organization" && (
             <code className="command-hint">

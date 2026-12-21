@@ -162,7 +162,7 @@ function SpaceDriveSurface({
         org={org}
         workspace={workspace}
         account={account}
-        writable={access.canWrite}
+        writable={canOpenUpload}
         canDelete={access.canDelete}
         personalUsage={drive.scope === "personal" ? personalUsage : undefined}
         personalUsageError={

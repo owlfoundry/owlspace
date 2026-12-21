@@ -81,7 +81,7 @@ export const zh = {
   "connectors.loadingConfig": "正在加载 Composio 设置",
   "connectors.loadingTools": "正在加载工具缓存",
   "connectors.empty": "没有连接器",
-  "connectors.emptyWrite": "添加预设、远程 MCP 端点或 Composio 工具包。",
+  "connectors.emptyWrite": "连接外部服务，查看它提供的工具。",
   "connectors.emptyRead": "此范围内没有可用的连接器。",
   "connectors.status.ready": "就绪",
   "connectors.status.needs_auth": "待授权",
@@ -104,7 +104,7 @@ export const zh = {
   "connectors.noTools": "没有缓存工具",
   "connectors.noToolsDetail": "目录刷新成功后会显示工具。",
   "connectors.noMatches": "没有匹配项",
-  "connectors.trySearch": "试试其他搜索词。",
+  "connectors.clearSearch": "清除搜索",
   "connectors.expires": "令牌到期时间",
   "connectors.configured": "已配置",
   "connectors.notConfigured": "未配置",
@@ -338,6 +338,7 @@ export const zh = {
   "runtime.addLocalAgentHint":
     "为 Agent 设置名称和权限，再到这台机器上运行连接命令。",
   "runtime.noAgentsYet": "尚无 Agent",
+  "runtime.agentSourceHint": "选择 Agent 的运行位置，再设置名称和权限。",
   "runtime.attachedMachines": "已挂载机器",
   "runtime.clearMachineFilter": "清除筛选",
   "runtime.noEligibleSources": "挂载你拥有的机器，或请机器所有者添加 Agent。",
@@ -960,6 +961,7 @@ export const zh = {
   "chat.resetContext": "重置上下文",
   "chat.resetWarning": "仍可查看之前的消息。",
   "chat.noMessages": "暂无消息",
+  "chat.firstMessage": "在下方写下第一条消息。",
   "chat.moreMessages": "加载更多消息",
   "chat.agentActivity": "Agent 动态",
   "chat.readOnly": "当前账号只能查看此会话的历史消息。",
@@ -997,6 +999,7 @@ export const zh = {
   "cloud.bindingInvalid": "请从最新目录中选择 Agent 和所需资源。",
   "app.yourPreferences": "个人偏好",
   "app.noOrganizationAccessYet": "尚未加入组织",
+  "app.askOrCreateOrganization": "请向组织所有者索取邀请，或创建自己的组织。",
   "app.askAnOrganizationOwnerForAnInvitation":
     "请向组织所有者索取邀请。如果你管理此实例，请在主机上运行以下命令。",
   "app.allAccessibleWorkspaces": "所有可访问的工作区",
@@ -1035,7 +1038,7 @@ export const zh = {
     "使用邮箱加入此 OwlSpace 实例。",
   "automation.automation": "自动化",
   "automation.automationType": "自动化类型",
-  "automation.needsAgent": "先为此工作区添加可运行自动化的 Agent。",
+  "automation.needsAgent": "此工作区需要可运行自动化的 Agent。",
   "automation.viewAgents": "查看 Agent",
   "credentials.accountSettings": "账号设置",
   "credentials.profileAmpTheme": "个人资料与主题",
@@ -1048,8 +1051,7 @@ export const zh = {
   "credentials.issuedCredentials": "已签发的凭据",
   "credentials.loadingCredentials": "正在加载凭据",
   "credentials.noCredentialsIssued": "尚未签发凭据",
-  "credentials.emptyCreateDetail":
-    "为 MCP 客户端或 CLI 创建凭据，并选择允许访问的工作区。",
+  "credentials.emptyCreateDetail": "选择允许 MCP 客户端或 CLI 访问的工作区。",
   "credentials.emptyReadDetail": "访问凭据用于向客户端开放指定工作区。",
   "credentials.surface": "权限",
   "credentials.created": "创建时间",
@@ -1100,7 +1102,8 @@ export const zh = {
   "webhooks.webhookScope": "Webhook 范围",
   "webhooks.loadingWebhookRegistrations": "正在加载 Webhook",
   "webhooks.noWebhooksRegistered": "尚未注册 Webhook",
-  "webhooks.chooseADestinationAndTheEventsIt": "选择接收地址及要发送的事件。",
+  "webhooks.chooseADestinationAndTheEventsIt":
+    "所选事件发生时，将通知发送到指定地址。",
   "workspace.createWorkspace": "创建工作区",
   "workspace.createOrganization": "创建组织",
   "workspace.organizationName": "组织名称",
@@ -1284,7 +1287,9 @@ export const zh = {
   "workspaceCardsList.loadingWorkspaceCards": "正在加载工作区卡片",
   "workspaceCardsList.clearTheFiltersToSeeAllActive":
     "清除筛选条件即可查看此工作区的所有进行中卡片。",
-  "workspaceCardsList.noCardsYet": "暂无卡片",
+  "workspaceCardsList.noActiveCards": "暂无活跃卡片",
+  "workspaceCardsList.cardsAcrossBoards":
+    "这里汇总工作区内各个看板的活跃卡片。",
   "workspaceCardsList.createACardInAnyBoardTo":
     "在任意看板中创建卡片后，卡片就会在这里显示。",
   "workspaceCardsList.browseBoards": "浏览看板",
@@ -1337,13 +1342,15 @@ export const zh = {
   "timeline.agentDmProject": "Agent 私信项目",
   "chatFilesTab.visibleUsage": "可见用量",
   "chatFilesTab.organizationPool": "· 组织共享额度",
-  "chatFilesTab.filesSharedInReadableDiscussionsAppearHere":
-    "这里显示可访问讨论中分享的文件。",
+  "chatFilesTab.attachmentSources":
+    "你能查看的消息和卡片评论中的附件会汇总到这里。",
   "promoteDialog.destinationWorkspace": "目标工作区：",
   "promoteDialog.destinationPath": "目标路径",
   "promoteDialog.destinationPath2": "目标路径：",
   "promoteDialog.editDestination": "编辑保存位置",
-  "spaceFilesTab.publishAFileToShareItWith": "发布文件以与此工作区共享。",
+  "spaceFilesTab.workspaceEmpty":
+    "上传文件与工作区共享，打开文件可添加新版本。",
+  "spaceFilesTab.workspaceEmptyReader": "工作区成员共享的文件会显示在这里。",
   "spaceFilesTab.loadingFile": "正在加载文件",
   "spaceFilesTab.downloadCurrentVersion": "下载当前版本",
   "spaceFilesTab.uploadNewVersion": "上传新版本",
@@ -1586,8 +1593,9 @@ export const zh = {
   "automation.noSchedules": "暂无计划",
   "automation.noEventTriggers": "暂无事件触发器",
   "automation.setATimeAndOrderedAgentTargets":
-    "设置运行时间及目标 Agent 的优先顺序。",
-  "automation.chooseACardEventAndTheAgents": "选择卡片事件及负责处理的 Agent。",
+    "设置任务运行时间，选择接收任务的 Agent。",
+  "automation.chooseACardEventAndTheAgents":
+    "卡片移入指定列时，通知选中的 Agent。",
   "credentials.cliSignInCode": "CLI 登录码",
   "credentials.redeemThisSingleUseCodeWithThe":
     "请在 10 分钟内用 OwlSpace CLI 兑换此一次性登录码。",
@@ -1611,8 +1619,10 @@ export const zh = {
   "discussions.channelList": "频道列表",
   "discussions.conversations": "会话列表",
   "discussions.workspaceChannels": "工作区频道",
-  "discussions.noDirectMessagesYet": "暂无私信。",
-  "discussions.noReadableChannels": "没有可访问的频道。",
+  "discussions.noDirectMessagesYet": "暂无私信",
+  "discussions.noReadableChannels": "暂无可见频道",
+  "discussions.nameTopic": "为项目或话题创建频道。",
+  "discussions.chooseContact": "选择联系人，开始一对一对话。",
   "discussions.private": "私密",
   "discussions.public": "公开",
   "discussions.chooseAConversation": "选择会话",
@@ -1680,6 +1690,10 @@ export const zh = {
   "scheduleDialog.scheduleDetails": "计划详情",
   "scheduleDialog.triggerDetails": "触发器详情",
   "boardList.createABoardToOrganizeWorkInto": "创建看板，用列和卡片组织工作。",
+  "boardList.nameStep": "命名看板",
+  "boardList.nameHint": "用团队熟悉的项目名。",
+  "boardList.cardStep": "添加卡片",
+  "boardList.cardHint": "选择「新建卡片」，写下第一件要做的事。",
   "boardList.boardsAppearHereWhenAColleagueCreates":
     "同事创建的看板会在这里显示。",
   "boardSettings.default": "· 默认",
@@ -2116,10 +2130,13 @@ export const zh = {
   "files.personalUsageLimited": "个人网盘 · 已用 {used} / 上限 {limit}",
   "spaceFilesTab.organizationReadOnly":
     "当前角色对组织网盘仅具只读权限。组织管理员可上传或删除文件。",
-  "spaceFilesTab.organizationEmptyAdmin": "发布文件以在整个组织内共享。",
+  "spaceFilesTab.organizationEmptyAdmin":
+    "上传文件与全组织共享，打开文件可添加新版本。",
   "spaceFilesTab.organizationEmptyReader":
     "在整个组织内共享的文件会显示在这里。",
-  "spaceFilesTab.personalEmpty": "上传文件到你的私有个人网盘。",
+  "spaceFilesTab.personalEmpty": "上传到个人网盘，打开文件可添加新版本。",
+  "spaceFilesTab.personalEmptyReader":
+    "这里存放你的个人文件，其他成员无法浏览。",
   "spaceFilesTab.personalEmptyDisabled": "组织策略当前已禁止个人网盘新增上传。",
   "uploadDialog.targetDrive": "目标网盘：",
   "uploadDialog.organizationRelativePath": "相对于组织网盘的路径",

@@ -233,6 +233,24 @@ test("Agents offers local setup only after the caller's sources resolve and the 
     );
   const member = { ...organization, role: "member" };
   const setup = /Choose or enroll a machine/;
+  const attached = (own = true) => ({
+    fleet: [
+      {
+        machine: {
+          kind: "local_daemon",
+          machine_id: "local",
+          name: "Studio",
+          owned_by_me: own,
+          credential_active: true,
+        },
+        agents: [],
+      },
+    ],
+  });
+  const sourceHint = /Choose where your Agent will run/;
+  const waiting = render(organization, space, attached());
+  assert.doesNotMatch(waiting, sourceHint);
+  assert.doesNotMatch(waiting, /Attach a machine you own/);
   const pending = render(organization, space);
   assert.match(pending, /Loading Agents/);
   assert.doesNotMatch(pending, setup);
@@ -241,6 +259,15 @@ test("Agents offers local setup only after the caller's sources resolve and the 
   assert.match(available, setup);
   assert.match(available, /machines\?workspace=studio&amp;return=agents/);
   client.setQueryData(cloudConnectionsOptions("design").queryKey, []);
+  assert.match(render(organization, space, attached()), sourceHint);
+  assert.match(
+    render(organization, space, attached(false)),
+    /Attach a machine you own/,
+  );
+  assert.doesNotMatch(
+    render(organization, { ...space, effective_role: "viewer" }, attached()),
+    sourceHint,
+  );
   assert.match(render(organization, space), /No machines attached/);
   assert.match(render(organization, space), setup);
   for (const readOnly of [

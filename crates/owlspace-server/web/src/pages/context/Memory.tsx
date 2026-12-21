@@ -32,6 +32,7 @@ import {
 } from "../../components/ui";
 import { ConfirmAction, Time } from "../../components/ui/Operations";
 import { useLocale } from "../../i18n/provider";
+import { ContextGuide } from "./ContextGuide";
 import {
   Badge,
   Conflict,
@@ -158,7 +159,7 @@ function MemoryWorkbench(props: ModuleProps) {
         <EmptyState
           variant="section"
           title={t("context.memoryEmpty")}
-          detail={t("context.memoryHint")}
+          {...(canWrite && { detail: t("context.memoryHint") })}
         >
           {canWrite && (
             <>
@@ -175,6 +176,7 @@ function MemoryWorkbench(props: ModuleProps) {
             </>
           )}
         </EmptyState>
+        {canWrite && !list.error && <ContextGuide tab="memory" />}
       </div>
     );
   return (

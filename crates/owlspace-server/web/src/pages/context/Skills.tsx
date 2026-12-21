@@ -43,6 +43,7 @@ import {
 import { InlineFileTrigger } from "../../components/ui/FilePicker";
 import { ConfirmAction } from "../../components/ui/Operations";
 import { useLocale } from "../../i18n/provider";
+import { ContextGuide } from "./ContextGuide";
 import { ValidationError } from "../../i18n/validation-error";
 import {
   Badge,
@@ -156,7 +157,7 @@ export function Skills(props: ModuleProps) {
           <EmptyState
             variant="section"
             title={t("context.skillsEmpty")}
-            detail={t("context.skillsHint")}
+            {...(canWrite && { detail: t("context.skillsHint") })}
           >
             {canWrite && (
               <>
@@ -171,6 +172,9 @@ export function Skills(props: ModuleProps) {
               </>
             )}
           </EmptyState>
+          {canWrite && !list.error && !action.error && (
+            <ContextGuide tab="skills" />
+          )}
         </div>
       )}
       {(local.length > 0 || selection) && (

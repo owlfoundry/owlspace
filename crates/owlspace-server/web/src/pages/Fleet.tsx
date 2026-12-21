@@ -24,7 +24,7 @@ import { useWorkspaceProjection } from "../shell/WorkspaceProjection";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import { useSettingsEntry } from "../shell/SettingsNav";
 import { AgentMessage } from "./fleet/AgentMessage";
-import { LocalMachineSteps } from "./fleet/LocalMachineSteps";
+import { AgentBadge, LocalMachineSteps } from "./fleet/LocalMachineSteps";
 import { agentDmUnavailable } from "./fleet/agent-dm";
 import {
   Button,
@@ -478,6 +478,25 @@ export function DispatchGroupsPage(props: FleetProps) {
   );
 }
 
+function AgentSourceIllustration() {
+  return (
+    <svg viewBox="0 0 144 92">
+      <rect x="14" y="11" width="94" height="64" rx="8" />
+      <path d="M15 27h92M24 19h1m5 0h1m5 0h1" />
+      <rect
+        className="guide-panel"
+        x="24"
+        y="36"
+        width="72"
+        height="28"
+        rx="5"
+      />
+      <path d="M33 46h12v8H33zm6 8v3m-4 0h8m9-10h25m-25 6h14" />
+      <AgentBadge />
+    </svg>
+  );
+}
+
 export function AgentsPage(props: FleetProps) {
   const { t } = useLocale();
   const runtime = useRuntime(props);
@@ -623,7 +642,7 @@ export function AgentsPage(props: FleetProps) {
         !error &&
         !roster.length &&
         (!people.fleet.length ? (
-          <div className={eligible ? "agent-intro" : undefined}>
+          <div className={eligible ? "empty-guide" : undefined}>
             <EmptyState
               icon={eligible ? "bot" : "monitor"}
               title={t(
@@ -659,12 +678,21 @@ export function AgentsPage(props: FleetProps) {
           </EmptyState>
         ) : (
           <EmptyState
-            variant="page"
             icon="bot"
             title={t("runtime.noAgentsYet")}
-            {...(eligible && !choices.length
-              ? { detail: t("runtime.noEligibleSources") }
-              : {})}
+            illustration={
+              eligible &&
+              sourcesReady &&
+              choices.length > 0 && <AgentSourceIllustration />
+            }
+            {...(eligible &&
+              sourcesReady && {
+                detail: t(
+                  choices.length
+                    ? "runtime.agentSourceHint"
+                    : "runtime.noEligibleSources",
+                ),
+              })}
           >
             {eligible && (
               <Button variant="primary" onClick={add} disabled={!sourcesReady}>

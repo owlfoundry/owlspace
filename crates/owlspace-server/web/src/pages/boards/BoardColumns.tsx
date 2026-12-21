@@ -396,9 +396,7 @@ export function BoardSurface({
     labels,
     milestones,
     people,
-    local,
-    search,
-    view,
+    filtered,
     cards,
     cardsQuery,
   } = model;
@@ -407,10 +405,14 @@ export function BoardSurface({
   const boardCards = allCards.filter(
     (entry) => entry.board_id === boardId && !entry.archived_at,
   );
-  const noMatches =
-    cards?.length === 0 &&
-    !all.isPending &&
-    (boardCards.length > 0 || local || search.trim().length > 0 || !!view);
+  const ready =
+    cardsQuery.isSuccess &&
+    columnsQuery.isSuccess &&
+    views.views.isSuccess &&
+    views.effective.isSuccess &&
+    (filtered || !all.isPending);
+  const empty = ready && cards?.length === 0;
+  const noMatches = empty && (filtered || boardCards.length > 0);
   const root = workspacePath(props.tenancy, props.org, props.workspace);
   const boardUrl = `${root}/boards/${boardId}`;
   const refresh = () => refreshWorkspace(scope, `board:${boardId}`);
@@ -568,9 +570,7 @@ export function BoardSurface({
                 {t("common.clearFilters")}
               </Button>
             </EmptyState>
-          ) : cards?.length === 0 &&
-            columnsQuery.isSuccess &&
-            !columns.length ? (
+          ) : empty && !columns.length ? (
             <EmptyState variant="section" title={t("board.empty")} />
           ) : null}
           <div
@@ -686,7 +686,7 @@ export function BoardSurface({
                         })}
                       </p>
                     )}
-                    {cards &&
+                    {ready &&
                       !noMatches &&
                       !entries.length &&
                       !(target && legal) && (

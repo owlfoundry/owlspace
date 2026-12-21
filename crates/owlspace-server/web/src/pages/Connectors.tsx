@@ -42,7 +42,11 @@ import { field, isRevisionConflict, useAction } from "../components/ui/action";
 import { formatDate } from "../i18n/locale";
 import { useLocale } from "../i18n/provider";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
-import { ConnectorEditor } from "./connectors/ConnectorEditor";
+import {
+  ConnectorEditor,
+  ConnectorSearchEmpty,
+} from "./connectors/ConnectorEditor";
+import { ConnectorGuide } from "./SettingsGuides";
 import { writeComposioKey } from "./connectors/composio-write";
 import { ConnectorIcon } from "./connectors/ConnectorIcon";
 import {
@@ -346,8 +350,9 @@ function ConnectorDirectory({
         !items.error && (
           <EmptyState
             icon="link"
+            illustration={add && <ConnectorGuide />}
             title={t("connectors.empty")}
-            {...(writable && { detail: t("connectors.emptyWrite") })}
+            {...(add && { detail: t("connectors.emptyWrite") })}
           >
             {add && (
               <Button
@@ -1059,18 +1064,13 @@ function ConnectorTools({
                   </li>
                 ))}
               </ul>
+            ) : data.tools.length ? (
+              <ConnectorSearchEmpty clear={() => setSearch("")} />
             ) : (
               <EmptyState
-                title={t(
-                  data.tools.length
-                    ? "connectors.noMatches"
-                    : "connectors.noTools",
-                )}
-                detail={t(
-                  data.tools.length
-                    ? "connectors.trySearch"
-                    : "connectors.noToolsDetail",
-                )}
+                variant="section"
+                title={t("connectors.noTools")}
+                detail={t("connectors.noToolsDetail")}
               />
             )}
           </>

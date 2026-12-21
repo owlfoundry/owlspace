@@ -113,7 +113,7 @@ The PWA imports domain styles from `src/styles/surfaces/`. Shared primitives own
 
 ### Empty, loading, and error states
 
-- **Empty:** Use `EmptyState` with one of three variants. `page` centers a meaningful title, optional semantic icon and detail, and a relevant action. `section` keeps a compact, icon-free message inside a card or panel. `filtered` shows a compact zero-match message and a clear-filters action. An empty Column needs only a quiet message.
+- **Empty:** Use `EmptyState` with one of three variants. `page` centers a meaningful title, optional detail, and a relevant action. A small illustration can replace the icon to show what belongs here. When setup takes two steps, pair a single action with two illustrated instructions, stacked on narrow screens. Keep the meaning in the text. Animate a teaching cue once and show its final frame under reduced motion. `section` keeps a compact, icon-free message inside a card or panel. `filtered` shows a compact zero-match message and a clear-filters action. An empty Column needs only a quiet message.
 - **Loading:** Preserve pane geometry with static neutral placeholders. Mark the loading region busy and keep stale results readable while refreshing; do not flash an empty state.
 - **Error / conflict:** Show the affected item, what was saved if known, and the next safe action. Keep drafts, provide retry or compare where applicable, and avoid rolling back unrelated UI. Announce a meaningful status change once.
 

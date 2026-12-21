@@ -207,22 +207,29 @@ export function EmptyState({
   detail,
   variant = "page",
   icon,
+  illustration,
   children,
 }: {
   title: string;
   detail?: string;
   variant?: "page" | "section" | "filtered";
   icon?: IconName;
+  illustration?: ReactNode;
   children?: ReactNode;
 }) {
   const Heading = variant === "section" ? "h3" : "h2";
   return (
     <section className={`empty empty--${variant}`}>
-      {variant === "page" && icon && (
-        <span className="empty-icon" aria-hidden="true">
-          <Icon name={icon} />
-        </span>
-      )}
+      {variant === "page" &&
+        (illustration ? (
+          <span className="empty-illustration" aria-hidden="true">
+            {illustration}
+          </span>
+        ) : icon ? (
+          <span className="empty-icon" aria-hidden="true">
+            <Icon name={icon} />
+          </span>
+        ) : null)}
       <Heading>{title}</Heading>
       {detail && <p>{detail}</p>}
       {children && <div className="empty-actions">{children}</div>}

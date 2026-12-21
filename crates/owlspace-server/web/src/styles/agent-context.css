@@ -42,9 +42,45 @@
   border-block-end: 1px solid var(--owl-border);
 }
 .context-empty {
+  container-type: inline-size;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
   padding: 12px 16px;
   border-radius: 8px;
   background: var(--owl-surface-subtle);
+}
+.context-guide {
+  flex: 0 0 112px;
+}
+.context-guide svg {
+  margin-block-end: 0;
+}
+@container (inline-size < 520px) {
+  .context-guide {
+    display: none;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .context-guide-ink {
+    transform-origin: 34px 62px;
+    animation: context-write 360ms var(--owl-easing) 280ms backwards;
+  }
+  .context-guide-file {
+    animation: context-file 180ms var(--owl-easing) 360ms backwards;
+  }
+  @keyframes context-write {
+    from {
+      scale: 0 1;
+    }
+  }
+  @keyframes context-file {
+    from {
+      opacity: 0;
+      translate: 0 -6px;
+    }
+  }
 }
 .context-empty .empty--section h3 {
   color: var(--owl-ink);
