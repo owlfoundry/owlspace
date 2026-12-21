@@ -334,6 +334,130 @@ ul.runtime-section > li + li {
   overflow-wrap: anywhere;
 }
 
+.agent-intro {
+  display: grid;
+  align-content: center;
+  gap: 48px;
+  max-inline-size: 640px;
+  min-block-size: min(76dvh, 720px);
+  margin-inline: auto;
+  padding-block: 32px;
+  text-align: center;
+  text-wrap: balance;
+}
+.agent-intro .empty {
+  min-block-size: 0;
+  padding: 0;
+  gap: 8px;
+}
+.agent-intro h2 {
+  font-size: 20px;
+}
+.agent-intro .empty-actions {
+  margin-block-start: 12px;
+}
+.machine-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 48px;
+  position: relative;
+}
+.machine-steps::before {
+  content: "";
+  position: absolute;
+  inset-inline: 38%;
+  inset-block-start: 46px;
+  border-block-start: 1px dashed var(--owl-border);
+}
+.machine-steps li {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+}
+.machine-steps p {
+  color: var(--owl-muted);
+  font-size: 13px;
+}
+.machine-steps svg {
+  inline-size: 144px;
+  margin-block-end: 8px;
+  fill: var(--owl-surface-subtle);
+  stroke: var(--owl-border-strong);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.machine-steps path {
+  fill: none;
+}
+.step-panel {
+  fill: var(--owl-card);
+}
+.step-switch {
+  fill: var(--owl-accent);
+  stroke: none;
+}
+.step-knob {
+  stroke: none;
+  fill: var(--owl-accent-ink);
+}
+.step-agent {
+  fill: var(--owl-surface-selected);
+  stroke: var(--owl-accent);
+}
+.step-command {
+  stroke: var(--owl-muted);
+}
+@media (prefers-reduced-motion: no-preference) {
+  .step-knob {
+    animation: attach-machine 180ms var(--owl-easing) 320ms backwards;
+  }
+  .step-command {
+    animation: connect-agent 180ms var(--owl-easing) 680ms backwards;
+  }
+  .step-agent {
+    animation: connect-agent 180ms var(--owl-easing) 880ms backwards;
+  }
+  @keyframes attach-machine {
+    from {
+      translate: -14px 0;
+    }
+  }
+  @keyframes connect-agent {
+    from {
+      opacity: 0;
+      translate: 0 4px;
+    }
+  }
+}
+@media (width < 640px) {
+  .agent-intro {
+    gap: 40px;
+    max-inline-size: 400px;
+  }
+  .machine-steps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+    text-align: start;
+    text-wrap: pretty;
+  }
+  .machine-steps::before {
+    display: none;
+  }
+  .machine-steps li {
+    grid-template-columns: 28% minmax(0, 1fr);
+    gap: 4px 16px;
+    justify-items: start;
+  }
+  .machine-steps svg {
+    grid-row: span 2;
+    align-self: center;
+    inline-size: 100%;
+    margin-block-end: 0;
+  }
+}
+
 .attached-machines {
   display: grid;
   grid-template-columns: minmax(0, 1fr);

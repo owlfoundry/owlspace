@@ -9,7 +9,6 @@ import { channelsOptions, isDm } from "../api/discussions";
 import { codeLabel } from "../i18n/labels";
 import { formatDate } from "../i18n/locale";
 import { useLocale, type Translate } from "../i18n/provider";
-import { SurfaceSkeleton } from "../components/ui/Loading";
 import { noticeIds, visibleNotices } from "../api/inbox-selection";
 import { SegmentedControl, SettingsCard, SettingRow } from "../components/ui";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
@@ -449,7 +448,7 @@ function AnchorGroup({
             {headline}
           </button>
         )}
-        <time dateTime={latest.created_at}>
+        <time className="inbox-time" dateTime={latest.created_at}>
           {formatDate(locale, latest.created_at, {
             month: "short",
             day: "numeric",
@@ -519,6 +518,32 @@ function AnchorGroup({
       )}
     </article>
   );
+}
+
+function PendingGroups() {
+  const [visible, setVisible] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setVisible(true), 150);
+    return () => window.clearTimeout(timer);
+  }, []);
+  if (!visible) return null;
+  return [0, 1, 2].map((index) => (
+    <div
+      className="inbox-group inbox-placeholder"
+      aria-hidden="true"
+      key={index}
+    >
+      <div className="inbox-summary collection-row">
+        <i className="notice-dot" />
+        <span className="inbox-headline">
+          <i />
+          <i className="inbox-reason" />
+        </span>
+        <i className="inbox-time" />
+        <span className="inbox-quick" />
+      </div>
+    </div>
+  ));
 }
 
 export function Inbox({
@@ -750,8 +775,12 @@ export function Inbox({
             ? { again: () => open(failedOpen.notice, failedOpen.source) }
             : {})}
       />
-      {query.isPending && <SurfaceSkeleton kind="list" />}
-      {groups?.length === 0 && (
+      {query.isPending && (
+        <span role="status" className="sr-only">
+          {t("common.loading")}
+        </span>
+      )}
+      {query.isSuccess && !action.error && groups?.length === 0 && (
         <EmptyState
           icon="inbox"
           title={
@@ -775,7 +804,8 @@ export function Inbox({
           </Button>
         </section>
       )}
-      <div className="inbox-groups">
+      <div className="inbox-groups" aria-busy={query.isPending}>
+        {query.isPending && <PendingGroups key={tab} />}
         {groups?.map((group) => (
           <AnchorGroup
             key={groupKey(group, tab)}

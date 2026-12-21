@@ -39,13 +39,11 @@ import {
 } from "./routes";
 import { AppShell } from "./shell/AppShell";
 import { SettingsExperience } from "./pages/SettingsExperience";
+import { Inbox } from "./pages/Inbox";
+import { ListPage } from "./components/layout/PageLayout";
 
 const Boards = lazy(() =>
   import("./pages/Boards").then(({ Boards }) => ({ default: Boards })),
-);
-
-const Inbox = lazy(() =>
-  import("./pages/Inbox").then(({ Inbox }) => ({ default: Inbox })),
 );
 
 const Discussions = lazy(() =>
@@ -176,13 +174,19 @@ function AvailableWorkspaces({
         >
           <Suspense
             fallback={
-              <Skeleton
-                label={
-                  scope.section === "cards"
-                    ? t("app.loadingCards")
-                    : t("app.loadingWorkspace")
-                }
-              />
+              scope.section === "agents" ? (
+                <ListPage aria-busy="true">
+                  <Skeleton label={t("fleet.loadingAgents")} />
+                </ListPage>
+              ) : (
+                <Skeleton
+                  label={
+                    scope.section === "cards"
+                      ? t("app.loadingCards")
+                      : t("app.loadingWorkspace")
+                  }
+                />
+              )
             }
           >
             {(scope.section === "boards" || scope.section === "cards") && (

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
 import {
   InfiniteQueryObserver,
   QueryClient,
@@ -196,6 +197,66 @@ test("authority change detection ignores display metadata and ordering, but trac
     canCleanup: true,
     canUnbind: true,
   });
+});
+
+test("Agents offers local setup only after the caller's sources resolve and the workspace is writable", async (t) => {
+  const vite = await applicationModules(t);
+  const { AgentsPage } = await vite.ssrLoadModule("/src/pages/Fleet.tsx");
+  const { WorkspaceProjection } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceProjection.ts",
+  );
+  const { cloudConnectionsOptions } = await vite.ssrLoadModule(
+    "/src/pages/cloud/Connections.tsx",
+  );
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const render = (org, workspace, people = { fleet: [] }) =>
+    renderToStaticMarkup(
+      createElement(
+        QueryClientProvider,
+        { client },
+        createElement(
+          MemoryRouter,
+          { initialEntries: ["/studio/agents"] },
+          createElement(
+            WorkspaceProjection,
+            { value: { people } },
+            createElement(AgentsPage, {
+              account: "alex",
+              tenancy: "single_organization",
+              org,
+              workspace,
+            }),
+          ),
+        ),
+      ),
+    );
+  const member = { ...organization, role: "member" };
+  const setup = /Choose or enroll a machine/;
+  const pending = render(organization, space);
+  assert.match(pending, /Loading Agents/);
+  assert.doesNotMatch(pending, setup);
+  const available = render(member, { ...space, effective_role: "member" });
+  assert.match(available, /No machines available/);
+  assert.match(available, setup);
+  assert.match(available, /machines\?workspace=studio&amp;return=agents/);
+  client.setQueryData(cloudConnectionsOptions("design").queryKey, []);
+  assert.match(render(organization, space), /No machines attached/);
+  assert.match(render(organization, space), setup);
+  for (const readOnly of [
+    render(organization, { ...space, effective_role: "viewer" }),
+    render(organization, { ...space, lifecycle: "archived" }),
+    render({ ...organization, suspended: true }, space),
+  ]) {
+    assert.match(readOnly, /View machines/);
+    assert.doesNotMatch(readOnly, /Choose or enroll|Attach a local machine/);
+  }
+  const failed = render(member, space, {
+    fleet: [],
+    fleetError: new Error("Unavailable"),
+  });
+  assert.match(failed, /Retry/);
+  assert.doesNotMatch(failed, setup);
 });
 
 test("Cloud Org query is never constructed or mounted after admin demotion", async () => {

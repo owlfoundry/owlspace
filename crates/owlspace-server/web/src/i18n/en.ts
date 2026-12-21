@@ -348,6 +348,15 @@ export const en = {
     "Attach an organization machine to register agents.",
   "runtime.noMachinesAttached": "No machines attached",
   "runtime.noMachinesAvailable": "No machines available",
+  "runtime.localAgentIntro":
+    "Run your Agent on your own machine and send it tasks from here.",
+  "runtime.chooseMachine": "Choose or enroll a machine",
+  "runtime.viewMachines": "View machines",
+  "runtime.attachLocalStep": "Attach a local machine",
+  "runtime.attachLocalHint":
+    "Turn on this workspace in the machine details, or select it when enrolling a new machine.",
+  "runtime.addLocalAgentHint":
+    "Set a name and permissions, then run the connection command on that machine.",
   "runtime.noAgentsYet": "No agents yet",
   "runtime.attachedMachines": "Attached machines",
   "runtime.clearMachineFilter": "Clear filter",

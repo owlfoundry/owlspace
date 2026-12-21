@@ -8,6 +8,28 @@
 .inbox-group + .inbox-group {
   border-block-start: 1px solid var(--owl-border);
 }
+.inbox-placeholder {
+  pointer-events: none;
+}
+.inbox-placeholder i {
+  background: var(--owl-surface-hover);
+}
+.inbox-placeholder .inbox-headline i,
+.inbox-placeholder .inbox-time {
+  block-size: 1lh;
+  border-radius: 6px;
+  transform: scaleY(0.55);
+  inline-size: min(56%, 20rem);
+}
+.inbox-placeholder .inbox-headline i:first-child {
+  inline-size: min(36%, 12rem);
+}
+.inbox-placeholder .inbox-time {
+  inline-size: 64px;
+}
+.inbox-placeholder .inbox-quick {
+  inline-size: 56px;
+}
 .inbox-expanded {
   margin-inline-start: 16px;
   padding-inline-start: 12px;
@@ -124,7 +146,7 @@
 .inbox-reason .ui-status-icon {
   flex: none;
 }
-.inbox-summary time {
+.inbox-time {
   color: var(--owl-muted);
   font-size: 11px;
 }
@@ -139,7 +161,7 @@
     grid-template-columns: auto minmax(0, 1fr) auto;
     gap: 2px 5px;
   }
-  .inbox-summary time {
+  .inbox-time {
     grid-column: 2;
     grid-row: 2;
   }

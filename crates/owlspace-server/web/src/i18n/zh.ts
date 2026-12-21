@@ -329,6 +329,14 @@ export const zh = {
   "runtime.attachBeforeRegistering": "先挂载组织机器，再在此工作区注册 Agent。",
   "runtime.noMachinesAttached": "尚未挂载机器",
   "runtime.noMachinesAvailable": "暂无可用机器",
+  "runtime.localAgentIntro": "让 Agent 在你的机器上运行，从这里接收任务。",
+  "runtime.chooseMachine": "选择或注册机器",
+  "runtime.viewMachines": "查看机器",
+  "runtime.attachLocalStep": "挂载本地机器",
+  "runtime.attachLocalHint":
+    "打开机器详情中的工作区开关。新机器可在注册时加入工作区。",
+  "runtime.addLocalAgentHint":
+    "为 Agent 设置名称和权限，再到这台机器上运行连接命令。",
   "runtime.noAgentsYet": "尚无 Agent",
   "runtime.attachedMachines": "已挂载机器",
   "runtime.clearMachineFilter": "清除筛选",
