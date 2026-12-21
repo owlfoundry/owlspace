@@ -83,8 +83,7 @@ export const en = {
   "connectors.loadingConfig": "Loading Composio settings",
   "connectors.loadingTools": "Loading cached tools",
   "connectors.empty": "No connectors",
-  "connectors.emptyWrite":
-    "Add a preset, a Remote MCP endpoint, or a Composio toolkit.",
+  "connectors.emptyWrite": "Connect a service to see the tools it offers.",
   "connectors.emptyRead": "No connectors are available in this scope.",
   "connectors.status.ready": "Ready",
   "connectors.status.needs_auth": "Needs auth",
@@ -111,7 +110,7 @@ export const en = {
   "connectors.noToolsDetail":
     "Tools appear after a successful catalog refresh.",
   "connectors.noMatches": "No matches",
-  "connectors.trySearch": "Try a different search.",
+  "connectors.clearSearch": "Clear search",
   "connectors.expires": "Token expires",
   "connectors.configured": "Configured",
   "connectors.notConfigured": "Not configured",
@@ -358,6 +357,8 @@ export const en = {
   "runtime.addLocalAgentHint":
     "Set a name and permissions, then run the connection command on that machine.",
   "runtime.noAgentsYet": "No agents yet",
+  "runtime.agentSourceHint":
+    "Choose where your Agent will run, then set its name and permissions.",
   "runtime.attachedMachines": "Attached machines",
   "runtime.clearMachineFilter": "Clear filter",
   "runtime.noEligibleSources":
@@ -1021,6 +1022,7 @@ export const en = {
   "chat.resetContext": "Reset context",
   "chat.resetWarning": "Keeps earlier messages visible.",
   "chat.noMessages": "No messages yet",
+  "chat.firstMessage": "Start the conversation",
   "chat.moreMessages": "Load next messages",
   "chat.agentActivity": "Agent activity",
   "chat.readOnly":
@@ -1062,6 +1064,8 @@ export const en = {
     "Choose an Agent and the required resources from the current catalog.",
   "app.yourPreferences": "Your preferences",
   "app.noOrganizationAccessYet": "No Organization access yet",
+  "app.askOrCreateOrganization":
+    "Ask an organization owner for an invitation or create your own organization.",
   "app.askAnOrganizationOwnerForAnInvitation":
     "Ask an Organization owner for an invitation. If you operate this instance, run the owner command on the host.",
   "app.allAccessibleWorkspaces": "All accessible Workspaces",
@@ -1105,7 +1109,7 @@ export const en = {
   "automation.automation": "Automation",
   "automation.automationType": "Automation type",
   "automation.needsAgent":
-    "Add an agent that can run automations in this workspace.",
+    "This workspace needs an Agent that can run automations.",
   "automation.viewAgents": "View agents",
   "credentials.accountSettings": "Account settings",
   "credentials.profileAmpTheme": "Profile & theme",
@@ -1119,7 +1123,7 @@ export const en = {
   "credentials.loadingCredentials": "Loading credentials",
   "credentials.noCredentialsIssued": "No credentials issued",
   "credentials.emptyCreateDetail":
-    "Connect an MCP client or CLI with a credential scoped to your workspaces.",
+    "Choose which workspaces an MCP client or the CLI can access.",
   "credentials.emptyReadDetail":
     "Credentials grant clients access to specific workspaces.",
   "credentials.surface": "Surface",
@@ -1174,7 +1178,7 @@ export const en = {
   "webhooks.loadingWebhookRegistrations": "Loading webhook registrations",
   "webhooks.noWebhooksRegistered": "No webhooks registered",
   "webhooks.chooseADestinationAndTheEventsIt":
-    "Choose a destination and the events it should receive.",
+    "Send selected events to your endpoint as they happen.",
   "workspace.createWorkspace": "Create Workspace",
   "workspace.createOrganization": "Create Organization",
   "workspace.organizationName": "Organization name",
@@ -1264,8 +1268,6 @@ export const en = {
   "timingPicker.runAtUtc": "Run at (UTC)",
   "triggerDialog.runForAnyDestinationOrOneSpecific":
     "Run for any destination or one specific column.",
-  "boardColumns.clearTheFiltersToSeeAllActive":
-    "Clear the filters to see all active Cards on this Board.",
   "boardColumns.cardsWillAppearInTheirWorkflowColumns":
     "Cards will appear in their workflow Columns.",
   "boardList.allWorkspaceCards": "All workspace cards",
@@ -1363,9 +1365,9 @@ export const en = {
   "workspaceCardsList.goToBoard": "Go to Board",
   "workspaceCardsList.goToBoard2": "Go to Board…",
   "workspaceCardsList.loadingWorkspaceCards": "Loading Workspace Cards",
-  "workspaceCardsList.clearTheFiltersToSeeAllActive":
-    "Clear the filters to see all active Cards in this Workspace.",
-  "workspaceCardsList.noCardsYet": "No Cards yet",
+  "workspaceCardsList.noActiveCards": "No active Cards",
+  "workspaceCardsList.cardsAcrossBoards":
+    "Active Cards from every Board in this Workspace appear here.",
   "workspaceCardsList.createACardInAnyBoardTo":
     "Create a Card in any Board to see it here.",
   "workspaceCardsList.browseBoards": "Browse Boards",
@@ -1419,14 +1421,16 @@ export const en = {
   "timeline.agentDmProject": "Agent DM project",
   "chatFilesTab.visibleUsage": "Visible usage",
   "chatFilesTab.organizationPool": "· Organization pool",
-  "chatFilesTab.filesSharedInReadableDiscussionsAppearHere":
-    "Files shared in readable discussions appear here.",
+  "chatFilesTab.attachmentSources":
+    "Attachments from messages and Card comments you can read appear here.",
   "promoteDialog.destinationWorkspace": "Destination Workspace:",
   "promoteDialog.destinationPath": "Destination path",
   "promoteDialog.destinationPath2": "Destination path:",
   "promoteDialog.editDestination": "Edit destination",
-  "spaceFilesTab.publishAFileToShareItWith":
-    "Publish a file to share it with this Workspace.",
+  "spaceFilesTab.workspaceEmpty":
+    "Upload a file to share it with this Workspace. Open the file to add a new version.",
+  "spaceFilesTab.workspaceEmptyReader":
+    "Files shared with this Workspace appear here.",
   "spaceFilesTab.loadingFile": "Loading file",
   "spaceFilesTab.downloadCurrentVersion": "Download current version",
   "spaceFilesTab.uploadNewVersion": "Upload new version",
@@ -1683,9 +1687,9 @@ export const en = {
   "automation.noSchedules": "No schedules",
   "automation.noEventTriggers": "No event triggers",
   "automation.setATimeAndOrderedAgentTargets":
-    "Set a time and ordered Agent targets to run work.",
+    "Choose when to run a task and which Agent to send it to.",
   "automation.chooseACardEventAndTheAgents":
-    "Choose a Card event and the Agents that should respond.",
+    "Notify an Agent when a Card moves to a chosen column.",
   "credentials.cliSignInCode": "CLI sign-in code",
   "credentials.redeemThisSingleUseCodeWithThe":
     "Redeem this single-use code with the OwlSpace CLI within 10 minutes.",
@@ -1709,8 +1713,10 @@ export const en = {
   "discussions.channelList": "Channel list",
   "discussions.conversations": "Conversations",
   "discussions.workspaceChannels": "Workspace channels",
-  "discussions.noDirectMessagesYet": "No direct messages yet.",
-  "discussions.noReadableChannels": "No readable Channels.",
+  "discussions.noDirectMessagesYet": "No direct messages yet",
+  "discussions.noReadableChannels": "No channels to show",
+  "discussions.nameTopic": "Create a channel for a project or topic.",
+  "discussions.chooseContact": "Choose someone for a one-on-one conversation.",
   "discussions.private": "Private",
   "discussions.public": "Public",
   "discussions.chooseAConversation": "Choose a conversation",
@@ -1735,9 +1741,7 @@ export const en = {
   "inbox.reopenShown": "Reopen shown",
   "inbox.doneWithShown": "Done with shown",
   "inbox.nothingMarkedDone": "Nothing marked done",
-  "inbox.youReAllCaughtUp": "You’re all caught up",
-  "inbox.noticesYouMarkDoneWillAppearHere":
-    "Notices you mark done will appear here.",
+  "inbox.categoryCaughtUp": "You’re caught up in this category",
   "inbox.reopenShownNotices": "Reopen shown notices",
   "inbox.doneWithShownNotices": "Done with shown notices",
   "members.organizationSuspended":
@@ -1783,8 +1787,10 @@ export const en = {
   "historyDialog.noAgentSelected": "No Agent selected",
   "scheduleDialog.scheduleDetails": "Schedule details",
   "scheduleDialog.triggerDetails": "Trigger details",
-  "boardList.createABoardToOrganizeWorkInto":
-    "Create a Board to organize work into Columns and Cards.",
+  "boardList.nameStep": "Name your Board",
+  "boardList.nameHint": "Pick a project name your team will recognize.",
+  "boardList.cardStep": "Add a Card",
+  "boardList.cardHint": "Select New Card and describe the first task.",
   "boardList.boardsAppearHereWhenAColleagueCreates":
     "Boards appear here when a colleague creates them.",
   "boardSettings.default": "· Default",
@@ -1930,7 +1936,6 @@ export const en = {
   "notice.automation": "Automation",
   "notice.unknown": "Notification",
   "notice.decision": "Decision requested",
-  "notice.emptyHelp": "New notices in this category will appear here.",
   "guard.effective": "Effective: {value} · {source}",
   "guard.source.system": "System default",
   "guard.source.organization": "Organization",
@@ -2245,10 +2250,13 @@ export const en = {
   "spaceFilesTab.organizationReadOnly":
     "Organization drive is read-only for your role. Organization admins can upload or delete files.",
   "spaceFilesTab.organizationEmptyAdmin":
-    "Publish a file to share it across this organization.",
+    "Upload a file to share it across this Organization. Open the file to add a new version.",
   "spaceFilesTab.organizationEmptyReader":
     "Files shared across this organization appear here.",
-  "spaceFilesTab.personalEmpty": "Upload files to your private personal drive.",
+  "spaceFilesTab.personalEmpty":
+    "Upload a file to your private drive. Open the file to add a new version.",
+  "spaceFilesTab.personalEmptyReader":
+    "Your personal files are private to you.",
   "spaceFilesTab.personalEmptyDisabled":
     "Personal drive uploads are currently disabled by organization policy.",
   "uploadDialog.targetDrive": "Target drive:",

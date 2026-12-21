@@ -34,6 +34,7 @@ import {
 } from "../../api/space-files-model";
 import { type Attachment, refreshFiles } from "./model";
 import { FileMark } from "./FileMark";
+import { AttachmentIllustration } from "./FileGuides";
 import { Promotion } from "./PromoteDialog";
 
 export function ChatFilesTab({
@@ -139,12 +140,16 @@ export function ChatFilesTab({
             ))}
           </ul>
         ) : (
-          visible && (
+          visible &&
+          !query.hasNextPage && (
             <EmptyState
               icon="chat"
+              illustration={transfers && <AttachmentIllustration />}
               title={t("files.noChat")}
               detail={t(
-                "chatFilesTab.filesSharedInReadableDiscussionsAppearHere",
+                transfers
+                  ? "chatFilesTab.attachmentSources"
+                  : "files.notConfigured",
               )}
             />
           )

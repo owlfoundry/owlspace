@@ -18,6 +18,7 @@ import {
 } from "./Workspace";
 import { hookKey, orgApi, wsApi, type WebhookScope } from "./webhooks/model";
 import { WorkspaceInheritance } from "./webhooks/WorkspaceInheritance";
+import { WebhookGuide } from "./SettingsGuides";
 import { Registration } from "./webhooks/Registration";
 import { RegistrationForm } from "./webhooks/WebhookDialog";
 
@@ -106,6 +107,7 @@ export function Webhooks({
               !hooks.error && (
                 <EmptyState
                   icon="link"
+                  illustration={writable && <WebhookGuide />}
                   title={t("webhooks.noWebhooksRegistered")}
                   {...(writable && {
                     detail: t("webhooks.chooseADestinationAndTheEventsIt"),

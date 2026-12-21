@@ -546,6 +546,48 @@ function PendingGroups() {
   ));
 }
 
+function InboxIllustration({ tab }: { tab: Tab }) {
+  return tab === "done" ? (
+    <svg viewBox="0 0 144 92">
+      <rect x="27" y="30" width="90" height="49" rx="7" />
+      <rect
+        className="guide-panel"
+        x="42"
+        y="10"
+        width="60"
+        height="48"
+        rx="6"
+      />
+      <path d="M53 22h21m-21 8h36" />
+      <rect x="22" y="39" width="100" height="14" rx="4" />
+      <rect
+        className="guide-accent"
+        x="57"
+        y="60"
+        width="30"
+        height="10"
+        rx="3"
+      />
+    </svg>
+  ) : (
+    <svg viewBox="0 0 144 92">
+      <path
+        className="guide-panel"
+        d="m20 53 16-32q2-4 7-4h58q5 0 7 4l16 32v18a7 7 0 0 1-7 7H27a7 7 0 0 1-7-7Z"
+      />
+      <path d="M20 53h30q4 0 5 4l1 3q1 4 5 4h22q4 0 5-4l1-3q1-4 5-4h30" />
+      <g
+        className={
+          tab === "needs_action" ? "guide-accent inbox-check" : "guide-accent"
+        }
+      >
+        <circle cx="72" cy="30" r="21" />
+        <path d="m63 30 6 6 12-13" strokeWidth="2" />
+      </g>
+    </svg>
+  );
+}
+
 export function Inbox({
   org,
   workspace,
@@ -782,17 +824,12 @@ export function Inbox({
       )}
       {query.isSuccess && !action.error && groups?.length === 0 && (
         <EmptyState
-          icon="inbox"
-          title={
+          illustration={<InboxIllustration tab={tab} />}
+          title={t(
             tab === "done"
-              ? t("inbox.nothingMarkedDone")
-              : t("inbox.youReAllCaughtUp")
-          }
-          detail={
-            tab === "done"
-              ? t("inbox.noticesYouMarkDoneWillAppearHere")
-              : t("notice.emptyHelp")
-          }
+              ? "inbox.nothingMarkedDone"
+              : "inbox.categoryCaughtUp",
+          )}
         />
       )}
       {selected && !accessLost(query.error) && (

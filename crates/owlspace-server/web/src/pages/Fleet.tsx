@@ -24,7 +24,7 @@ import { useWorkspaceProjection } from "../shell/WorkspaceProjection";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import { useSettingsEntry } from "../shell/SettingsNav";
 import { AgentMessage } from "./fleet/AgentMessage";
-import { LocalMachineSteps } from "./fleet/LocalMachineSteps";
+import { AgentBadge, LocalMachineSteps } from "./fleet/LocalMachineSteps";
 import { agentDmUnavailable } from "./fleet/agent-dm";
 import {
   Button,
@@ -478,6 +478,25 @@ export function DispatchGroupsPage(props: FleetProps) {
   );
 }
 
+function AgentSourceIllustration() {
+  return (
+    <svg viewBox="0 0 144 92">
+      <rect x="14" y="11" width="94" height="64" rx="8" />
+      <path d="M15 27h92M24 19h1m5 0h1m5 0h1" />
+      <rect
+        className="guide-panel"
+        x="24"
+        y="36"
+        width="72"
+        height="28"
+        rx="5"
+      />
+      <path d="M33 46h12v8H33zm6 8v3m-4 0h8m9-10h25m-25 6h14" />
+      <AgentBadge />
+    </svg>
+  );
+}
+
 export function AgentsPage(props: FleetProps) {
   const { t } = useLocale();
   const runtime = useRuntime(props);
@@ -528,7 +547,21 @@ export function AgentsPage(props: FleetProps) {
         item.connection.api_key_configured
       : item.machine.owned_by_me && item.machine.credential_active,
   );
+  const empty = !busy && !error && !roster.length;
+  const needsMachine =
+    empty && !selected && eligible && sourcesReady && !choices.length;
   const attach = buildPath(props, "machines", { return: "agents" });
+  const machineAction = canManageMachines && (
+    <Link
+      className={
+        eligible ? "button button--primary" : "button button--secondary"
+      }
+      to={attach}
+      state={entry}
+    >
+      {t(eligible ? "runtime.chooseMachine" : "runtime.viewMachines")}
+    </Link>
+  );
   const destination = workspacePath(
     props.tenancy,
     props.org,
@@ -550,9 +583,15 @@ export function AgentsPage(props: FleetProps) {
     if (params.has("add"))
       filters(agentsQuery(where.search, { includeAdd: false }), true);
   };
-  const add = () => {
-    if (sourcesReady) setAdding(true);
-  };
+  const addAction = eligible && (
+    <Button
+      variant="primary"
+      onClick={() => setAdding(true)}
+      disabled={!sourcesReady}
+    >
+      {t("runtime.addAgent")}
+    </Button>
+  );
   const inspect = (id?: string) => guard?.run(() => setAgentId(id));
   const cloudOf = (machine: Machine) => {
     const item = connections.find(({ id }) => id === machine.machine_id);
@@ -575,19 +614,15 @@ export function AgentsPage(props: FleetProps) {
   return (
     <div className="list-page operations-page runtime-page">
       <WorkspaceHeading title={t("settings.agents")}>
-        {eligible &&
-          people.fleet.length > 0 &&
-          (busy || roster.length > 0 || selected) && (
-            <Button variant="primary" onClick={add} disabled={!sourcesReady}>
-              {t("runtime.addAgent")}
-            </Button>
-          )}
+        {people.fleet.length > 0 &&
+          (busy || roster.length > 0 || selected) &&
+          addAction}
       </WorkspaceHeading>
       {people.fleet.length > 0 && (
         <section className="attached-machines">
           <div className="row spread attached-machines-heading">
             <h2>{t("runtime.attachedMachines")}</h2>
-            {canManageMachines && (
+            {canManageMachines && !needsMachine && (
               <Link to={attach} state={entry}>
                 {t("runtime.attachMachineTitle")}
               </Link>
@@ -619,11 +654,9 @@ export function AgentsPage(props: FleetProps) {
           <Skeleton label={t("fleet.loadingAgents")} />
         </div>
       )}
-      {!busy &&
-        !error &&
-        !roster.length &&
+      {empty &&
         (!people.fleet.length ? (
-          <div className={eligible ? "agent-intro" : undefined}>
+          <div className={eligible ? "empty-guide" : undefined}>
             <EmptyState
               icon={eligible ? "bot" : "monitor"}
               title={t(
@@ -633,21 +666,7 @@ export function AgentsPage(props: FleetProps) {
               )}
               {...(eligible ? { detail: t("runtime.localAgentIntro") } : {})}
             >
-              {canManageMachines && (
-                <Link
-                  className={
-                    eligible
-                      ? "button button--primary"
-                      : "button button--secondary"
-                  }
-                  to={attach}
-                  state={entry}
-                >
-                  {t(
-                    eligible ? "runtime.chooseMachine" : "runtime.viewMachines",
-                  )}
-                </Link>
-              )}
+              {machineAction}
             </EmptyState>
             {eligible && <LocalMachineSteps />}
           </div>
@@ -659,18 +678,23 @@ export function AgentsPage(props: FleetProps) {
           </EmptyState>
         ) : (
           <EmptyState
-            variant="page"
             icon="bot"
             title={t("runtime.noAgentsYet")}
-            {...(eligible && !choices.length
-              ? { detail: t("runtime.noEligibleSources") }
-              : {})}
+            illustration={
+              eligible &&
+              sourcesReady &&
+              choices.length > 0 && <AgentSourceIllustration />
+            }
+            {...(eligible &&
+              sourcesReady && {
+                detail: t(
+                  choices.length
+                    ? "runtime.agentSourceHint"
+                    : "runtime.noEligibleSources",
+                ),
+              })}
           >
-            {eligible && (
-              <Button variant="primary" onClick={add} disabled={!sourcesReady}>
-                {t("runtime.addAgent")}
-              </Button>
-            )}
+            {needsMachine ? machineAction : addAction}
           </EmptyState>
         ))}
       {roster.length > 0 && (

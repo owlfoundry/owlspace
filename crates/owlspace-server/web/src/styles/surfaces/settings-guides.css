@@ -1,0 +1,43 @@
+.settings-send {
+  stroke: var(--owl-muted);
+}
+.settings-ink {
+  stroke: var(--owl-accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .settings-clock {
+    transform-origin: 32px 46px;
+    animation: settings-tick 360ms var(--owl-easing) 200ms backwards;
+  }
+  .settings-card-move,
+  .settings-select-scope {
+    animation: settings-arrive 180ms var(--owl-easing) 240ms backwards;
+  }
+  .settings-plug {
+    animation: settings-connect 240ms var(--owl-easing) 240ms backwards;
+  }
+  .settings-send {
+    animation: settings-connect 180ms var(--owl-easing) 480ms backwards;
+  }
+  .settings-receive {
+    animation: settings-arrive 180ms var(--owl-easing) 680ms backwards;
+  }
+  @keyframes settings-tick {
+    from {
+      rotate: -60deg;
+    }
+  }
+  @keyframes settings-connect {
+    from {
+      opacity: 0;
+      translate: -10px 0;
+    }
+  }
+  @keyframes settings-arrive {
+    from {
+      opacity: 0;
+      translate: 0 5px;
+    }
+  }
+}

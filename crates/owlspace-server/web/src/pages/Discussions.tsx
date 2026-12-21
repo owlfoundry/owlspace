@@ -43,6 +43,7 @@ import {
   isReadOnly,
   type WorkspaceProps,
 } from "./Workspace";
+import { ChannelGuide, DirectGuide } from "./discussions/DiscussionGuides";
 import { Timeline } from "./discussions/Timeline";
 
 type Channel = Schema<"Channel">;
@@ -382,24 +383,23 @@ export function Discussions({
   const cardLink = (id: string) =>
     `${workspacePath(tenancy, org, workspace, "cards")}/${id}`;
   const select = (id: string) => navigate(`${base}/${id}`);
+  const empty = !selected && list.isSuccess && !items.length;
+  const canStart = direct ? !readOnly : kinds.length > 0;
+  const start = canStart && (
+    <Button variant="primary" onClick={() => setOpen(true)}>
+      {direct ? t("discussions.openDm") : t("chat.createChannel")}
+    </Button>
+  );
   return (
     <CanvasPage
       className="discussion-surface discussion-page"
       data-selected-thread={selected ? "true" : undefined}
     >
-      {!selected && (
-        <WorkBar>
-          {(direct ? !readOnly : kinds.length > 0) && (
-            <Button variant="primary" onClick={() => setOpen(true)}>
-              {direct ? t("discussions.openDm") : t("chat.createChannel")}
-            </Button>
-          )}
-        </WorkBar>
-      )}
+      {!selected && !empty && !list.isPending && <WorkBar>{start}</WorkBar>}
       <div className="discussion-layout">
         <nav
           className="discussion-list"
-          hidden={!!selected}
+          hidden={!!selected || empty}
           aria-label={
             direct
               ? t("discussions.directMessages")
@@ -413,13 +413,6 @@ export function Discussions({
           </h2>
           <ErrorState error={list.error} />
           {list.isPending && <SurfaceSkeleton kind="list" />}
-          {list.isSuccess && !items.length && (
-            <p className="muted">
-              {direct
-                ? t("discussions.noDirectMessagesYet")
-                : t("discussions.noReadableChannels")}
-            </p>
-          )}
           {items.map((channel) => (
             <Link
               key={channel.id}
@@ -474,7 +467,23 @@ export function Discussions({
             grants={{ workspaceWrite, workspaceAdmin, readOnly }}
             cardLink={cardLink}
           />
-        ) : list.isSuccess && items.length > 0 ? (
+        ) : empty ? (
+          <EmptyState
+            illustration={direct ? <DirectGuide /> : <ChannelGuide />}
+            title={t(
+              direct
+                ? "discussions.noDirectMessagesYet"
+                : "discussions.noReadableChannels",
+            )}
+            {...(canStart && {
+              detail: t(
+                direct ? "discussions.chooseContact" : "discussions.nameTopic",
+              ),
+            })}
+          >
+            {start}
+          </EmptyState>
+        ) : list.isSuccess ? (
           <EmptyState
             icon="chat"
             title={
@@ -486,7 +495,7 @@ export function Discussions({
         ) : null}
       </div>
       {open &&
-        (direct ? !readOnly : kinds.length > 0) &&
+        canStart &&
         (direct ? (
           <OpenDirect
             scope={scope}

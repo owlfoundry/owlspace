@@ -52,6 +52,7 @@ import {
   useComposerFormattingDefault,
   useDiscussionFormatting,
 } from "./Formatting";
+import { MessageGuide } from "./DiscussionGuides";
 import { MessageRow } from "./Message";
 import { ChannelSettings } from "./Settings";
 import { isMessageEndVisible, useReadCursor } from "./useReadCursor";
@@ -475,6 +476,9 @@ export function Timeline({
   const [seek, setSeek] = useState({ id: anchor, pages: 0 });
   const seekPages = seek.id === anchor ? seek.pages : 0;
   const hasNewer = pages.at(-1)?.has_more === true;
+  const waitingForHistory =
+    history.isPending ||
+    (!entries.length && !history.isFetchedAfterMount && history.isFetching);
   const tailSettled =
     history.isFetchedAfterMount &&
     !history.isFetching &&
@@ -752,10 +756,17 @@ export function Timeline({
                 ? { again: readCursor.markRead }
                 : {})}
           />
-          {history.isPending && <SurfaceSkeleton kind="timeline" />}
-          {history.isSuccess && !entries.length && (
-            <EmptyState icon="chat" title={t("chat.noMessages")} />
-          )}
+          {waitingForHistory && <SurfaceSkeleton kind="timeline" />}
+          {history.isSuccess &&
+            !waitingForHistory &&
+            !anchor &&
+            !hasNewer &&
+            !entries.length && (
+              <EmptyState
+                illustration={<MessageGuide />}
+                title={t(canSend ? "chat.firstMessage" : "chat.noMessages")}
+              />
+            )}
           {anchorMissing && (
             <p className="muted" role="status">
               {t("chat.messageNotFound")}

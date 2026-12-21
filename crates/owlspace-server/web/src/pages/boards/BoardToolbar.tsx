@@ -146,10 +146,14 @@ export function useCardView(
     milestone,
     assignee,
     search,
-    view,
     filters,
-    local,
     filterCount,
+    // Label, milestone and assignee options may still be loading.
+    filtered:
+      filterKeys.some((key) => params.get(key)) ||
+      !!search.trim() ||
+      !!view ||
+      (selected === "default" && !!views.effective.data?.view_id),
     selected,
     views,
     labels,

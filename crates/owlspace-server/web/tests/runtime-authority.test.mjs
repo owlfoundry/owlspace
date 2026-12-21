@@ -210,14 +210,14 @@ test("Agents offers local setup only after the caller's sources resolve and the 
   );
   const client = new QueryClient();
   t.after(() => client.clear());
-  const render = (org, workspace, people = { fleet: [] }) =>
+  const render = (org, workspace, people = { fleet: [] }, search = "") =>
     renderToStaticMarkup(
       createElement(
         QueryClientProvider,
         { client },
         createElement(
           MemoryRouter,
-          { initialEntries: ["/studio/agents"] },
+          { initialEntries: ["/studio/agents" + search] },
           createElement(
             WorkspaceProjection,
             { value: { people } },
@@ -233,6 +233,24 @@ test("Agents offers local setup only after the caller's sources resolve and the 
     );
   const member = { ...organization, role: "member" };
   const setup = /Choose or enroll a machine/;
+  const attached = (own = true, active = true) => ({
+    fleet: [
+      {
+        machine: {
+          kind: "local_daemon",
+          machine_id: "local",
+          name: "Studio",
+          owned_by_me: own,
+          credential_active: active,
+        },
+        agents: [],
+      },
+    ],
+  });
+  const sourceHint = /Choose where your Agent will run/;
+  const waiting = render(organization, space, attached());
+  assert.doesNotMatch(waiting, sourceHint);
+  assert.doesNotMatch(waiting, /Attach a machine you own|Choose or enroll/);
   const pending = render(organization, space);
   assert.match(pending, /Loading Agents/);
   assert.doesNotMatch(pending, setup);
@@ -241,6 +259,41 @@ test("Agents offers local setup only after the caller's sources resolve and the 
   assert.match(available, setup);
   assert.match(available, /machines\?workspace=studio&amp;return=agents/);
   client.setQueryData(cloudConnectionsOptions("design").queryKey, []);
+  const ready = render(organization, space, attached());
+  assert.match(ready, sourceHint);
+  assert.match(ready, /Add Agent/);
+  for (const people of [attached(false), attached(true, false)]) {
+    const unavailable = render(organization, space, people);
+    assert.match(unavailable, /Attach a machine you own/);
+    assert.match(unavailable, setup);
+    assert.equal(
+      unavailable.match(/machines\?workspace=studio&amp;return=agents/g)
+        ?.length,
+      1,
+    );
+    assert.doesNotMatch(unavailable, /Add Agent|Attach machine/);
+  }
+  const filtered = render(
+    organization,
+    space,
+    attached(false),
+    "?machine=local",
+  );
+  assert.match(filtered, /Attach machine.*Clear filter/);
+  assert.doesNotMatch(filtered, setup);
+  const viewer = render(
+    organization,
+    { ...space, effective_role: "viewer" },
+    attached(false),
+  );
+  assert.doesNotMatch(
+    viewer,
+    /Add Agent|Choose or enroll|Attach a machine you own/,
+  );
+  assert.doesNotMatch(
+    render(organization, { ...space, effective_role: "viewer" }, attached()),
+    sourceHint,
+  );
   assert.match(render(organization, space), /No machines attached/);
   assert.match(render(organization, space), setup);
   for (const readOnly of [

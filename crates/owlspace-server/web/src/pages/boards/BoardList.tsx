@@ -23,6 +23,7 @@ import {
 import { field, useAction } from "../../components/ui/action";
 import { workspacePath } from "../../routes";
 import { type WorkspaceProps } from "../Workspace";
+import { BoardSteps } from "./BoardGuides";
 
 export function BoardList({
   scope,
@@ -36,7 +37,7 @@ export function BoardList({
   const { t } = useLocale();
   const boards = useQuery(boardsOptions(scope));
   const items = readable(boards);
-  const empty = items?.length === 0;
+  const empty = boards.isSuccess && items?.length === 0;
   const [create, setCreate] = useState(false);
   const action = useAction();
   const navigate = useNavigate();
@@ -50,7 +51,7 @@ export function BoardList({
     <ListPage className="product-page board-directory">
       <WorkBar title={<strong>{t("nav.boards")}</strong>}>
         <div className="product-actions">
-          {writable && !empty && (
+          {writable && !!items?.length && (
             <Button variant="primary" onClick={() => setCreate(true)}>
               {t("board.new")}
             </Button>
@@ -60,21 +61,22 @@ export function BoardList({
       <ErrorState error={boards.error} again={() => void boards.refetch()} />
       {boards.isPending && <SurfaceSkeleton kind="board" />}
       {empty && (
-        <EmptyState
-          icon="boards"
-          title={t("board.noBoards")}
-          detail={
-            writable
-              ? t("boardList.createABoardToOrganizeWorkInto")
-              : t("boardList.boardsAppearHereWhenAColleagueCreates")
-          }
-        >
-          {writable && (
-            <Button variant="primary" onClick={() => setCreate(true)}>
-              {t("board.create")}
-            </Button>
-          )}
-        </EmptyState>
+        <div className={writable ? "empty-guide" : undefined}>
+          <EmptyState
+            icon="boards"
+            title={t("board.noBoards")}
+            {...(!writable && {
+              detail: t("boardList.boardsAppearHereWhenAColleagueCreates"),
+            })}
+          >
+            {writable && (
+              <Button variant="primary" onClick={() => setCreate(true)}>
+                {t("board.create")}
+              </Button>
+            )}
+          </EmptyState>
+          {writable && <BoardSteps />}
+        </div>
       )}
       <ul className="board-index">
         {items?.map((board) => (

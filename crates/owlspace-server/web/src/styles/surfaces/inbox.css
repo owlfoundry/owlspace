@@ -1,3 +1,13 @@
+@media (prefers-reduced-motion: no-preference) {
+  .inbox-check {
+    animation: inbox-settle 180ms var(--owl-easing) 100ms backwards;
+  }
+  @keyframes inbox-settle {
+    from {
+      translate: 0 -5px;
+    }
+  }
+}
 .inbox-groups {
   display: grid;
   margin-block: 12px;

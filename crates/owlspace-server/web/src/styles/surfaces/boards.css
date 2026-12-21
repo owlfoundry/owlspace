@@ -7,6 +7,38 @@
 .column-settings > .button {
   justify-self: start;
 }
+.board-guide-name {
+  stroke: var(--owl-accent);
+  stroke-width: 2;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .board-guide-name {
+    animation: board-name 320ms steps(8) 240ms backwards;
+  }
+  .board-guide-card {
+    animation: board-add 180ms var(--owl-easing) 760ms backwards;
+  }
+  .board-guide-row {
+    animation: board-add 180ms var(--owl-easing) 260ms backwards;
+  }
+  .board-guide-row + .board-guide-row {
+    animation-delay: 480ms;
+  }
+  @keyframes board-name {
+    from {
+      stroke-dasharray: 0 40;
+    }
+    to {
+      stroke-dasharray: 40 40;
+    }
+  }
+  @keyframes board-add {
+    from {
+      opacity: 0;
+      translate: 0 -8px;
+    }
+  }
+}
 .board-index {
   list-style: none;
   display: grid;

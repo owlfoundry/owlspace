@@ -383,6 +383,99 @@ dialog::backdrop {
   background: var(--owl-sidebar);
   color: var(--owl-muted);
 }
+.empty-guide {
+  display: grid;
+  align-content: center;
+  gap: 48px;
+  max-inline-size: 640px;
+  min-block-size: min(76dvh, 720px);
+  margin-inline: auto;
+  padding-block: 32px;
+  text-align: center;
+  text-wrap: balance;
+}
+.empty-guide .empty {
+  min-block-size: 0;
+  padding: 0;
+  gap: 8px;
+}
+.empty-guide h2 {
+  font-size: 20px;
+}
+.empty-guide .empty-actions {
+  margin-block-start: 12px;
+}
+.empty-steps {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 48px;
+  position: relative;
+}
+.empty-steps::before {
+  content: "";
+  position: absolute;
+  inset-inline: 38%;
+  inset-block-start: 46px;
+  border-block-start: 1px dashed var(--owl-border);
+}
+.empty-steps li {
+  display: grid;
+  justify-items: center;
+  align-content: start;
+  gap: 6px;
+}
+.empty-steps p {
+  color: var(--owl-muted);
+  font-size: 13px;
+}
+.empty-illustration svg,
+.empty-steps svg {
+  display: block;
+  inline-size: 144px;
+  max-inline-size: 100%;
+  margin-block-end: 8px;
+  fill: var(--owl-surface-subtle);
+  stroke: var(--owl-border-strong);
+  stroke-width: 1.5;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+:where(.empty-illustration, .empty-steps) path {
+  fill: none;
+}
+.guide-panel {
+  fill: var(--owl-card);
+}
+.guide-accent {
+  fill: var(--owl-surface-selected);
+  stroke: var(--owl-accent);
+}
+@media (width < 640px) {
+  .empty-guide {
+    gap: 40px;
+    max-inline-size: 400px;
+  }
+  .empty-steps {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+    text-align: start;
+    text-wrap: pretty;
+  }
+  .empty-steps::before {
+    display: none;
+  }
+  .empty-steps li {
+    grid-template-columns: 28% minmax(0, 1fr);
+    gap: 4px 16px;
+    justify-items: start;
+  }
+  .empty-steps svg {
+    grid-row: span 2;
+    align-self: center;
+    inline-size: 100%;
+    margin-block-end: 0;
+  }
+}
 .empty--section {
   justify-items: start;
   gap: 4px;

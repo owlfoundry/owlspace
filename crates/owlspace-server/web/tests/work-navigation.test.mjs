@@ -46,7 +46,7 @@ test("Inbox keeps categories while loading and does not report an empty tab afte
     response: new globalThis.Response(),
   }));
   await query.fetch();
-  assert.match(render(), /caught up/);
+  assert.match(render(), /caught up in this category/);
   get.mock.mockImplementation(() => ({
     response: new globalThis.Response(null, { status: 503 }),
   }));

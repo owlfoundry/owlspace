@@ -35,6 +35,7 @@ import {
 } from "../../components/ui";
 import { SafeMarkdown } from "../../components/SafeMarkdown";
 import { useLocale } from "../../i18n/provider";
+import { ContextGuide } from "./ContextGuide";
 import {
   Badge,
   MarkdownWorkbench,
@@ -545,7 +546,7 @@ function InstructionEditor({ target, canWrite, lock }: ModuleProps) {
           <EmptyState
             variant="section"
             title={t("context.instructionsEmpty")}
-            detail={t("context.instructionsHint")}
+            {...(canWrite && { detail: t("context.instructionsHint") })}
           >
             {canWrite && (
               <Button
@@ -558,6 +559,9 @@ function InstructionEditor({ target, canWrite, lock }: ModuleProps) {
               </Button>
             )}
           </EmptyState>
+          {canWrite && !full && !query.error && !action.error && (
+            <ContextGuide tab="instructions" />
+          )}
         </div>
       )}
       {guard.dialog}

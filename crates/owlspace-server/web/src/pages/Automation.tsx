@@ -16,6 +16,7 @@ import {
   schedules,
   triggers,
 } from "./automation/model";
+import { AutomationGuide } from "./SettingsGuides";
 import { Entry } from "./automation/AutomationEntry";
 import { EditAutomation } from "./automation/ScheduleDialog";
 
@@ -96,6 +97,9 @@ export function Automation({ org, workspace, tenancy }: WorkspaceProps) {
         !query.error && (
           <EmptyState
             icon={isSchedule ? "clock" : "sliders"}
+            illustration={
+              canCreate && <AutomationGuide key={kind} schedule={isSchedule} />
+            }
             title={t(
               isSchedule
                 ? "automation.noSchedules"
