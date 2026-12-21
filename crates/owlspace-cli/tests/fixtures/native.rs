@@ -922,6 +922,15 @@ fn main() {
     }
     let scoped_acp = !args.get(1).is_some_and(|arg| arg == "writer-child")
         && acp_installation(program, &args[1..]);
+    if args[1..] == ["--version", "--fixture-timeout"] {
+        let home = env::var_os("HOME").unwrap();
+        assert_eq!(Path::new(&home), env::current_dir().unwrap().canonicalize().unwrap());
+        fs::write(Path::new(&home).join("version-cache"), "initialized").unwrap();
+        send("ready");
+        loop {
+            thread::park();
+        }
+    }
     if args.get(1).is_some_and(|arg| arg == "--version") {
         let version = fs::read_to_string(Path::new(&args[0]).with_extension("version"))
             .unwrap_or_else(|_| "9.8.7".into());
@@ -947,12 +956,10 @@ fn main() {
                 let prefix = format!("{program} 9.8.7 ");
                 send(format!("{prefix}{}", "x".repeat(16 * 1024 - prefix.len() - 1)));
             }
-            "oversized" | "timeout" => {
+            "oversized" => {
                 let home = env::var("HOME").unwrap();
                 fs::write(Path::new(&args[0]).with_extension("probe-home"), home).unwrap();
-                if version == "oversized" {
-                    send(format!("{program} 9.8.7 {}", "x".repeat(16 * 1024)));
-                }
+                send(format!("{program} 9.8.7 {}", "x".repeat(16 * 1024)));
                 // Keep the working directory in use until the probe kills and reaps us.
                 thread::sleep(Duration::from_secs(10));
             }
@@ -985,6 +992,11 @@ fn main() {
         "agy" | "opencode" | "gemini" | "cursor-agent" => "acp",
         "kimi" if env::var_os("KIMI_CODE_HOME").is_some_and(|home| Path::new(&home).join("fixture-kimi-auth").is_file()) => "acp-kimi-account",
         _ if scoped_acp => "acp-scoped",
+        _ if args.get(1..4).is_some_and(|args| args == ["app-server", "--listen", "stdio://"]) => {
+            let home = env::var_os("CODEX_HOME").unwrap();
+            assert_eq!(Path::new(&home).canonicalize().unwrap(), env::current_dir().unwrap().canonicalize().unwrap());
+            "codex"
+        }
         _ => args.get(1).map_or("", String::as_str),
     };
     match mode {
