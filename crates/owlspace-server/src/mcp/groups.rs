@@ -166,6 +166,7 @@ registry! {
     "channels"."list_channels" => Read(Read, Read, Both, true, false, true, Local32);
     "channels"."get_channel_messages" => Read(Read, Read, Both, true, false, true, Local32);
     "channels"."get_channel_message" => Read(Read, Read, Both, true, false, true, Local32);
+    "channels"."send_dm_to_member" => Write(Write, Write, Agent, true, true, false, Local32);
     "channels"."post_channel_message" => Write(Write, Write, Both, true, true, false, Local32);
     "channels"."edit_channel_message" => Write(Write, Write, Both, true, false, false, Local32);
     "directory"."list_members" => Collaboration(Read, Read, Both, true, false, true, Local32, collaboration::Route::new("get", "/directory/members"));

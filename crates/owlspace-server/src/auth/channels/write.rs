@@ -3,6 +3,7 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use url::Url;
+use uuid::Uuid;
 
 use super::{
     AuthError, ChannelError, Command, Committed, Context, Result, dto,
@@ -187,6 +188,41 @@ pub(super) async fn reset(
     message_result(committed)
 }
 
+pub(super) async fn send_dm_to_member(
+    ctx: Context,
+    headers: HeaderMap,
+    ApiJson(body): ApiJson<dto::SendDmToMember>,
+) -> Result<(StatusCode, Json<dto::MessageMutation>)> {
+    let content = Content {
+        body: body.body,
+        mentioned_account_ids: body.mentioned_account_ids,
+        mentioned_agent_ids: body.mentioned_agent_ids,
+        ..Content::default()
+    };
+    let origin = Url::parse(&ctx.auth.origin).map_err(|_| AuthError::Internal)?;
+    let org = ctx.scope.organization_id.to_string();
+    let workspace = ctx.scope.workspace_id.to_string();
+    let committed = ctx
+        .service()
+        .with_link_scope(CardLinkScope {
+            origin: &origin,
+            base_path: ctx.auth.base_path.trim_end_matches('/'),
+            organization: (!ctx.auth.authority().authorizer().single_organization())
+                .then_some(&org),
+            workspace: &workspace,
+        })
+        .send_dm_to_member(
+            ctx.scope,
+            ctx.caller(),
+            required(ctx.path.account)?,
+            content,
+            idempotency_key(&headers)?,
+        )
+        .await?;
+    committed.hint(&ctx.feed.jobs, &ctx.auth).await;
+    Ok((StatusCode::CREATED, message_result(committed)?))
+}
+
 pub(super) async fn append(
     ctx: Context,
     files: Option<Extension<SpaceFiles>>,
@@ -198,7 +234,15 @@ pub(super) async fn append(
     };
     Ok((
         StatusCode::CREATED,
-        write_message(&ctx, files.as_deref(), &headers, target, body.fields).await?,
+        write_message(
+            &ctx,
+            files.as_deref(),
+            &headers,
+            target,
+            body.reply_to_message_id,
+            body.fields,
+        )
+        .await?,
     ))
 }
 
@@ -212,7 +256,7 @@ pub(super) async fn edit(
         message_id: required(ctx.path.message)?,
         expected_revision: body.expected_revision,
     };
-    write_message(&ctx, files.as_deref(), &headers, target, body.fields).await
+    write_message(&ctx, files.as_deref(), &headers, target, None, body.fields).await
 }
 
 pub(super) async fn remove(
@@ -233,6 +277,7 @@ async fn write_message(
     files: Option<&SpaceFiles>,
     headers: &HeaderMap,
     target: MessageTarget,
+    reply_to_message_id: Option<Uuid>,
     mut body: dto::MessageFields,
 ) -> Result<Json<dto::MessageMutation>> {
     let channel_id = ctx.channel()?;
@@ -253,6 +298,7 @@ async fn write_message(
         ));
     }
     let content = Content {
+        reply_to_message_id,
         body: body.body,
         mentioned_account_ids: body.mentioned_account_ids,
         mentioned_agent_ids: body.mentioned_agent_ids,
@@ -359,6 +405,7 @@ fn participant(ctx: &Context) -> Result<Participant> {
 
 fn fields(fields: dto::ChannelFields) -> ChannelFields {
     ChannelFields {
+        default_response_agent_id: fields.default_response_agent_id,
         name: fields.name,
         topic: fields.topic,
         instructions: fields.instructions,

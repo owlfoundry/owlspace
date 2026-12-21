@@ -108,6 +108,8 @@ pub struct Channel {
     pub instructions: String,
     pub project_id: Option<Uuid>,
     pub is_default: bool,
+    pub default_response_agent_id: Option<Uuid>,
+    pub default_response_revision: Option<i64>,
     pub posting_policy: Option<PostingPolicy>,
     pub thread_epoch: i64,
     pub revision: i64,
@@ -152,6 +154,8 @@ impl PgHasArrayType for EntryKind {
 
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct Message {
+    pub reply_to_message_id: Option<Uuid>,
+    pub default_response_revision: Option<i64>,
     pub id: Uuid,
     pub channel_id: Uuid,
     pub seq: i64,
@@ -208,6 +212,7 @@ pub struct Membership {
 
 #[derive(Default)]
 pub struct ChannelFields {
+    pub default_response_agent_id: Option<Option<Uuid>>,
     pub name: String,
     pub topic: String,
     pub instructions: String,
@@ -219,11 +224,19 @@ pub struct ChannelFields {
 
 #[derive(Clone, Default, serde::Serialize)]
 pub struct Content {
+    // Omission preserves fingerprints for writes made before replies were supported.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<Uuid>,
     pub body: String,
     pub mentioned_account_ids: Vec<Uuid>,
     pub mentioned_agent_ids: Vec<Uuid>,
     pub card_ids: Option<Vec<Uuid>>,
     pub card_numbers: Option<Vec<i64>>,
+}
+
+enum Destination {
+    Channel(Uuid),
+    Member(Uuid),
 }
 
 pub enum Command {
@@ -451,11 +464,26 @@ impl<'a> Channels<'a> {
                 scope,
                 caller,
                 WorkspaceAction::Write,
-                (&[], &[]),
+                (&[], fields.default_response_agent_id.flatten().as_slice()),
                 true,
             )
             .await?;
+        let responder = fields.default_response_agent_id.flatten();
+        if let Some(agent) = responder {
+            self.check_target(&mut tx, scope, caller, actor, agent)
+                .await?;
+        }
         let channel = management::create(&mut tx, scope, actor, kind, fields).await?;
+        if let Some(agent) = responder {
+            Operation {
+                scope,
+                auth: self,
+                caller,
+                actor,
+            }
+            .select_responder(&mut tx, &channel, agent)
+            .await?;
+        }
         self.commit(tx, scope, actor, Mutation::channel(channel), true)
             .await
     }
@@ -664,10 +692,6 @@ impl<'a> Channels<'a> {
             .await
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep authorization, replay, and mutation in transaction order"
-    )]
     pub(crate) async fn apply_command(
         &self,
         scope: WorkspaceScope,
@@ -676,10 +700,114 @@ impl<'a> Channels<'a> {
         command: Command,
         idempotency_key: Option<&str>,
     ) -> Result<Committed> {
-        let mut tx = self.auth.begin().await?;
+        self.apply_to(
+            scope,
+            caller,
+            Destination::Channel(channel_id),
+            command,
+            idempotency_key,
+        )
+        .await
+    }
+
+    /// Address a member as the authenticated Agent. Resolve the canonical Channel before
+    /// computing the fingerprint so replay works through either addressing form.
+    pub(crate) async fn send_dm_to_member(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        account: Uuid,
+        content: Content,
+        key: &str,
+    ) -> Result<Committed> {
+        self.apply_to(
+            scope,
+            caller,
+            Destination::Member(account),
+            Command::Append {
+                expected_thread_epoch: 1,
+                content,
+            },
+            Some(key),
+        )
+        .await
+    }
+
+    async fn lock_destination(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        destination: Destination,
+        command: &Command,
+    ) -> Result<(
+        Transaction<'_, Postgres>,
+        Uuid,
+        Reader,
+        std::result::Result<(), AuthorityError>,
+    )> {
+        match destination {
+            Destination::Channel(id) => loop {
+                let mut tx = self.auth.begin().await?;
+                if let Some((actor, quota)) = self
+                    .lock_command(&mut tx, scope, caller, id, command)
+                    .await?
+                {
+                    return Ok((tx, id, actor, quota));
+                }
+                tx.rollback().await?;
+            },
+            Destination::Member(account) => {
+                let mut transaction = self.auth.begin().await?;
+                let tx = &mut transaction;
+                let Caller::Agent(_) = caller else {
+                    return Err(AuthorityError::Denied.into());
+                };
+                let Command::Append { content, .. } = command else {
+                    unreachable!()
+                };
+                let mut accounts = content.mentioned_account_ids.clone();
+                accounts.push(account);
+                let actor = self
+                    .lock_actor(
+                        tx,
+                        scope,
+                        caller,
+                        WorkspaceAction::Write,
+                        (&accounts, &content.mentioned_agent_ids),
+                        true,
+                    )
+                    .await?;
+                let agent = actor.agent_id().ok_or(AuthorityError::Denied)?;
+                let channel =
+                    if let Some(channel) = management::find_dm(tx, scope, account, agent).await? {
+                        channel
+                    } else {
+                        if !self.rostered(tx, scope, account).await? {
+                            return Err(AuthorityError::Denied.into());
+                        }
+                        self.require_dm_exchange(tx, scope, account, agent).await?;
+                        management::create_dm(tx, scope, account, agent).await?
+                    };
+                Ok((transaction, channel.id, actor, Ok(())))
+            }
+        }
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep authorization, replay, and mutation in transaction order"
+    )]
+    async fn apply_to(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        destination: Destination,
+        command: Command,
+        idempotency_key: Option<&str>,
+    ) -> Result<Committed> {
         let delete = command.is_delete();
-        let (actor, quota) = self
-            .lock_command(&mut tx, scope, caller, channel_id, &command)
+        let (mut tx, channel_id, actor, quota) = self
+            .lock_destination(scope, caller, destination, &command)
             .await?;
         let (channel, can_read) = self
             .mutation_channel(

@@ -283,6 +283,51 @@
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
+.message-reply {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  inline-size: fit-content;
+  max-inline-size: 100%;
+  padding: 3px 8px;
+  margin-block-end: 4px;
+  border-inline-start: 2px solid var(--owl-control-border);
+  border-radius: 4px;
+  background: var(--owl-surface-subtle);
+  color: var(--owl-muted);
+  font-size: 12px;
+  line-height: 1.5;
+}
+.message-reply > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.message-reply > svg {
+  flex-shrink: 0;
+}
+a.message-reply:is(:hover, :focus-visible) {
+  color: var(--owl-ink);
+  text-decoration: underline;
+}
+.composer-reply {
+  inline-size: auto;
+  margin: 6px 6px 0;
+  padding: 0 2px 0 8px;
+}
+.composer-reply > .reply-unavailable {
+  white-space: normal;
+  padding-block: 4px;
+}
+.composer-reply > button {
+  margin-inline-start: auto;
+  flex-shrink: 0;
+}
+.responder-hint {
+  display: block;
+  margin-block-start: 4px;
+  overflow-wrap: anywhere;
+}
 .discussion-message-actions {
   position: absolute;
   inset-inline-end: 7px;

@@ -133,10 +133,21 @@ impl Channels<'_> {
         caller: Caller<'_>,
         channel_id: Uuid,
         command: &super::Command,
-    ) -> Result<(Reader, std::result::Result<(), AuthorityError>)> {
+    ) -> Result<Option<(Reader, std::result::Result<(), AuthorityError>)>> {
         use super::{Command, Participant};
+        let uses_default = match command {
+            Command::Settings { fields, .. } => fields.default_response_agent_id.is_none(),
+            Command::Append { content, .. } => content.undirected(),
+            _ => false,
+        };
         let (mut accounts, mut agents) = management::dm_participants(tx, scope, channel_id).await?;
         match command {
+            Command::Settings { fields, .. } => {
+                agents.extend(match fields.default_response_agent_id {
+                    Some(id) => id,
+                    None => management::responder(tx, scope, channel_id).await?,
+                });
+            }
             Command::SetMember {
                 participant: Participant::Human(id),
                 ..
@@ -148,6 +159,11 @@ impl Channels<'_> {
             Command::Append { content, .. } | Command::Edit { content, .. } => {
                 accounts.extend(&content.mentioned_account_ids);
                 agents.extend(&content.mentioned_agent_ids);
+                if matches!(command, Command::Append { .. }) {
+                    content
+                        .extend_reply_locks(tx, scope, channel_id, &mut accounts, &mut agents)
+                        .await?;
+                }
             }
             _ => {}
         }
@@ -173,17 +189,25 @@ impl Channels<'_> {
                 },
             )
             .await?;
+        // Selection may have changed while waiting for the Workspace. Never add
+        // an owner lock after the Organization fence; restart in account order.
+        if uses_default
+            && let Some(agent) = management::responder(tx, scope, channel_id).await?
+            && !agents.contains(&agent)
+        {
+            return Ok(None);
+        }
         if matches!(command, Command::DeleteAttachment { .. }) {
             quota?;
             self.resolve(tx, scope, caller, WorkspaceAction::Read)
                 .await?;
-            return Ok((actor, Ok(())));
+            return Ok(Some((actor, Ok(()))));
         }
         if discussion && !actor.is_viewer() {
             self.resolve(tx, scope, caller, WorkspaceAction::Write)
                 .await?;
         }
-        Ok((actor, quota))
+        Ok(Some((actor, quota)))
     }
 
     pub(super) async fn extend_target_accounts(
@@ -249,6 +273,23 @@ impl Channels<'_> {
             super::visibility::load(tx, scope, channel, actor).await?,
             true,
         ))
+    }
+
+    pub(super) async fn require_dm_exchange(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        account: Uuid,
+        agent: Uuid,
+    ) -> Result<()> {
+        let authorizer = self.auth.authority().authorizer();
+        let admission = authorizer
+            .workspace_admission(tx, human(account), scope)
+            .await?;
+        admission.authorize(account, WorkspaceAction::Write)?;
+        let owner = Reader::human(account, admission);
+        self.check_target(tx, scope, Caller::Human(human(account)), owner, agent)
+            .await
     }
 
     pub(super) async fn check_target(
@@ -321,14 +362,8 @@ impl Operation<'_, '_> {
         // The caller passed ChannelRead and live Workspace Write. For Agent replies that
         // includes the bound Agent's own write grant, not its owner's authority alone.
         // Both parties still depend on the bound human's current dispatch authority.
-        let authorizer = self.auth.auth.authority().authorizer();
-        let admission = authorizer
-            .workspace_admission(tx, human(account), self.scope)
-            .await?;
-        admission.authorize(account, WorkspaceAction::Write)?;
-        let owner = Reader::human(account, admission);
         self.auth
-            .check_target(tx, self.scope, Caller::Human(human(account)), owner, agent)
+            .require_dm_exchange(tx, self.scope, account, agent)
             .await
     }
 

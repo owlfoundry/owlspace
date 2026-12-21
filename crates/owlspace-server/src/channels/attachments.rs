@@ -382,6 +382,12 @@ impl ChatOwner for Owner<'_> {
             if let Some(edit) = self.edit {
                 accounts.extend(&edit.content.mentioned_account_ids);
                 agents.extend(&edit.content.mentioned_agent_ids);
+                if matches!(edit.target, MessageTarget::Append { .. }) {
+                    edit.content
+                        .extend_reply_locks(db, scope, channel, &mut accounts, &mut agents)
+                        .await
+                        .map_err(file_error)?;
+                }
             }
             self.channels
                 .extend_target_accounts(db, scope, &agents, &mut accounts)

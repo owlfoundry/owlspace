@@ -35,6 +35,7 @@ use common::postgres_empty;
 
 const RUNTIME_ACCOUNTS_VERSION: i64 = 20_261_219_000_001;
 const RUNTIME_ACCOUNT_POLICY_VERSION: i64 = 20_261_220_000_001;
+const AGENT_CONVERSATIONS_VERSION: i64 = 20_261_221_000_001;
 const PROVIDER_SESSION_RENEWAL_VERSION: i64 = 20_261_220_000_002;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
@@ -571,6 +572,7 @@ async fn assert_full_history(pool: &PgPool) {
             RUNTIME_ACCOUNTS_VERSION,
             RUNTIME_ACCOUNT_POLICY_VERSION,
             PROVIDER_SESSION_RENEWAL_VERSION,
+            AGENT_CONVERSATIONS_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -1014,4 +1016,39 @@ async fn scoped_files_upgrade_preserves_workspace_pins_and_rejects_cross_drive_f
         let error = sqlx::query(statement).execute(&pool).await.unwrap_err();
         assert!(error.as_database_error().unwrap().is_foreign_key_violation(), "{error}");
     }
+}
+
+#[tokio::test]
+async fn agent_conversations_upgrade_preserves_old_channels_and_messages() {
+    let Some((_db, url, pool)) = postgres_empty().await else {
+        return;
+    };
+    Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version < AGENT_CONVERSATIONS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("BEGIN;
+        INSERT INTO accounts (id,display_name) VALUES ('00000000-0000-0000-0000-000000000001','Owner');
+        INSERT INTO organizations (id,kind,name,default_workspace_id)
+            VALUES ('00000000-0000-0000-0000-000000000002','team','Upgrade','00000000-0000-0000-0000-000000000003');
+        INSERT INTO workspaces (organization_id,id,name) SELECT id,default_workspace_id,'Existing' FROM organizations;
+        INSERT INTO channels (organization_id,workspace_id,id,kind,name,posting_policy,thread_epoch,revision)
+            SELECT organization_id,id,id,'public','general','all_members',3,7 FROM workspaces;
+        INSERT INTO channel_messages (organization_id,workspace_id,channel_id,id,seq,entry_kind,thread_epoch,author_account_id,body)
+            SELECT organization_id,workspace_id,id,id,11,'message',thread_epoch,'00000000-0000-0000-0000-000000000001','Prior post' FROM channels;
+        COMMIT;").execute(&pool).await.unwrap();
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_full_history(&pool).await;
+    let count:i64 = sqlx::query_scalar("SELECT count(*) FROM channels c JOIN channel_messages m
+        ON (c.organization_id,c.workspace_id,c.id,c.thread_epoch)=(m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)
+        WHERE c.thread_epoch=3 AND c.revision=7 AND m.seq=11 AND m.body='Prior post'
+        AND c.default_response_agent_id IS NULL AND c.default_response_revision IS NULL
+        AND m.default_response_revision IS NULL AND m.reply_to_message_id IS NULL").fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 1);
 }

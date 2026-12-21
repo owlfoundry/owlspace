@@ -44,6 +44,7 @@ import {
   type WorkspaceProps,
 } from "./Workspace";
 import { ChannelGuide, DirectGuide } from "./discussions/DiscussionGuides";
+import { ResponderField } from "./discussions/Settings";
 import { Timeline } from "./discussions/Timeline";
 
 type Channel = Schema<"Channel">;
@@ -169,18 +170,24 @@ function OpenDirect({
 }
 
 function CreateChannel({
+  people,
   scope,
   kinds,
   select,
   close,
 }: {
   scope: Scope;
+  people: People;
   kinds: Schema<"ChannelVisibility">[];
   select: (_id: string) => void;
   close: () => void;
 }) {
   const { t } = useLocale();
   const action = useAction();
+  const [visibility, setVisibility] = useState<Schema<"ChannelVisibility">>(
+    kinds[0] ?? "public",
+  );
+  const [responder, setResponder] = useState("");
   return (
     <Dialog
       open
@@ -205,6 +212,7 @@ function CreateChannel({
                   kind,
                   name: field(data, "name"),
                   topic: field(data, "topic"),
+                  default_response_agent_id: responder || null,
                 },
               }),
             );
@@ -218,8 +226,10 @@ function CreateChannel({
           <Input name="name" autoFocus required />
         </Field>
         <Field label={t("chat.visibility")}>
-          <SegmentedControl
+          <SegmentedControl<Schema<"ChannelVisibility">>
             name="visibility"
+            value={visibility}
+            onChange={setVisibility}
             options={kinds.map((kind) => ({
               value: kind,
               label: t(
@@ -233,6 +243,13 @@ function CreateChannel({
         <Field label={t("chat.topic")}>
           <Input name="topic" />
         </Field>
+        <ResponderField
+          people={people}
+          privateRoom={visibility === "private"}
+          value={responder}
+          change={setResponder}
+          disabled={action.pending}
+        />
         <ErrorState error={action.error} />
         <Button type="submit" variant="primary" disabled={action.pending}>
           {t("chat.createChannel")}
@@ -450,7 +467,7 @@ export function Discussions({
         </nav>
         {selected ? (
           <Selected
-            key={selected}
+            key={`${account}:${scope.org}:${scope.workspace}:${selected}`}
             scope={scope}
             org={org}
             id={selected}
@@ -507,6 +524,7 @@ export function Discussions({
           />
         ) : (
           <CreateChannel
+            people={people}
             scope={scope}
             kinds={kinds}
             select={select}

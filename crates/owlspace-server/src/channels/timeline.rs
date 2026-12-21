@@ -10,7 +10,81 @@ use super::{
     Message, Mutation, Operation, Reader, Result, links, management, read_sql, visible_humans,
 };
 
+impl Content {
+    pub(super) fn undirected(&self) -> bool {
+        self.reply_to_message_id.is_none()
+            && self.mentioned_agent_ids.is_empty()
+            && self.mentioned_account_ids.is_empty()
+    }
+
+    // Like explicit mentions, potential recipients are included in the ordered account
+    // lock set before Workspace admission. This lookup confers no read or dispatch grant.
+    pub(super) async fn extend_reply_locks(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        channel: Uuid,
+        accounts: &mut Vec<Uuid>,
+        agents: &mut Vec<Uuid>,
+    ) -> Result<()> {
+        if let Some(id) = self.reply_to_message_id {
+            if let Some((account, agent)) = sqlx::query_as::<_, (Option<Uuid>, Option<Uuid>)>(
+                "SELECT author_account_id,author_principal_id FROM channel_messages WHERE
+                (organization_id,workspace_id,channel_id,id)=($1,$2,$3,$4)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(channel)
+            .bind(id)
+            .fetch_optional(db)
+            .await?
+            {
+                accounts.extend(account);
+                agents.extend(agent);
+            }
+        } else if self.undirected() {
+            agents.extend(management::responder(db, scope, channel).await?);
+        }
+        Ok(())
+    }
+}
+
 impl Operation<'_, '_> {
+    async fn reply_author(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: &Channel,
+        id: Uuid,
+    ) -> Result<(Option<Uuid>, Option<Uuid>)> {
+        if !matches!(channel.kind, Kind::Public | Kind::Private) {
+            return Err(ChannelError::Invalid(
+                "replies require a public or private Channel",
+            ));
+        }
+        // A write-only Agent must not use the parent lookup as a history oracle.
+        self.auth
+            .resolve(
+                tx,
+                self.scope,
+                self.caller,
+                crate::authority::WorkspaceAction::Read,
+            )
+            .await?;
+        sqlx::query_as(
+            "SELECT author_account_id,author_principal_id FROM channel_messages WHERE
+            (organization_id,workspace_id,channel_id,thread_epoch,id)=($1,$2,$3,$4,$5)
+            AND entry_kind='message' AND deleted_at IS NULL",
+        )
+        .bind(self.scope.organization_id)
+        .bind(self.scope.workspace_id)
+        .bind(channel.id)
+        .bind(channel.thread_epoch)
+        .bind(id)
+        .fetch_optional(&mut **tx)
+        .await?
+        .ok_or(ChannelError::NotFound)
+    }
+
     pub(super) async fn append(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -21,6 +95,11 @@ impl Operation<'_, '_> {
         self.require_post(tx, &channel).await?;
         check_epoch(expected_epoch, channel.thread_epoch)?;
         self.check_content(tx, &channel, &mut content).await?;
+        let (reply_account, reply_agent) = if let Some(id) = content.reply_to_message_id {
+            self.reply_author(tx, &channel, id).await?
+        } else {
+            (None, None)
+        };
         let message = self
             .insert(tx, &channel, EntryKind::Message, &content)
             .await?;
@@ -37,12 +116,36 @@ impl Operation<'_, '_> {
                 .filter(|id| Some(*id) != self.actor.account())
                 .collect()
         } else {
-            message.mentioned_account_ids.clone()
+            let mut recipients = message.mentioned_account_ids.clone();
+            if let Some(account) = reply_account
+                && Some(account) != self.actor.account()
+                && !recipients.contains(&account)
+            {
+                recipients.extend(
+                    visible_humans(
+                        tx,
+                        self.auth.auth.authority().authorizer(),
+                        self.scope,
+                        channel.id,
+                        &[account],
+                    )
+                    .await?,
+                );
+            }
+            recipients
         };
         let new_agent_mentions = if matches!(channel.kind, Kind::Dm | Kind::HumanDm) {
             Vec::new()
         } else {
-            self.new_agent_mentions(&message, &[])
+            let mut targets = self.new_agent_mentions(&message, &[]);
+            if self.actor.account().is_some()
+                && !self.actor.is_viewer()
+                && let Some(agent) = reply_agent.or_else(|| message.default_responder(&channel))
+                && !targets.contains(&agent)
+            {
+                targets.push(agent);
+            }
+            targets
         };
         Ok(Mutation {
             channel,
@@ -72,7 +175,24 @@ impl Operation<'_, '_> {
         }
         management::check_revision(expected_revision, prior.revision)?;
         self.check_content(tx, &channel, &mut content).await?;
+        let previous_implicit =
+            if prior.reply_to_message_id.is_some() && prior.author_account_id.is_some() {
+                sqlx::query_scalar::<_, Option<Uuid>>(
+                    "SELECT author_principal_id FROM channel_messages WHERE
+                (organization_id,workspace_id,channel_id,id)=($1,$2,$3,$4) AND deleted_at IS NULL",
+                )
+                .bind(self.scope.organization_id)
+                .bind(self.scope.workspace_id)
+                .bind(channel.id)
+                .bind(prior.reply_to_message_id)
+                .fetch_optional(&mut **tx)
+                .await?
+                .flatten()
+            } else {
+                prior.default_responder(&channel)
+            };
         let message = sqlx::query_as("UPDATE channel_messages SET body = $5, mentioned_account_ids = $6, mentioned_agent_ids = $7,
+            default_response_revision = CASE WHEN cardinality($6::uuid[]) + cardinality($7::uuid[]) = 0 THEN default_response_revision END,
             edited_by_account_id = $8, edited_by_principal_id = $9, edited_at = clock_timestamp(), revision = revision + 1
             WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4) RETURNING *")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).bind(id).bind(&content.body)
@@ -89,7 +209,9 @@ impl Operation<'_, '_> {
         {
             Vec::new()
         } else {
-            self.new_agent_mentions(&message, &prior.mentioned_agent_ids)
+            let mut added = self.new_agent_mentions(&message, &prior.mentioned_agent_ids);
+            added.retain(|id| Some(*id) != previous_implicit);
+            added
         };
         Ok(Mutation {
             channel,
@@ -293,13 +415,32 @@ impl Operation<'_, '_> {
         content: &Content,
     ) -> Result<Message> {
         // The Workspace lock also serializes sequence assignment, including context dividers.
+        let response_revision = if kind == EntryKind::Message
+            && content.undirected()
+            && self.actor.account().is_some()
+            && !self.actor.is_viewer()
+            && channel.default_response_agent_id.is_some()
+            && management::can_respond(db, self.scope, channel.id).await?
+        {
+            channel.default_response_revision
+        } else {
+            None
+        };
         Ok(sqlx::query_as("INSERT INTO channel_messages (organization_id, workspace_id, channel_id, id, seq,
-            entry_kind, thread_epoch, author_account_id, author_principal_id, body, mentioned_account_ids, mentioned_agent_ids)
-            SELECT $1, $2, $3, $4, COALESCE(MAX(seq), 0) + 1, $5, $6, $7, $8, $9, $10, $11
+            entry_kind, thread_epoch, author_account_id, author_principal_id, body, mentioned_account_ids, mentioned_agent_ids, reply_to_message_id, default_response_revision)
+            SELECT $1, $2, $3, $4, COALESCE(MAX(seq), 0) + 1, $5, $6, $7, $8, $9, $10, $11, $12, $13
             FROM channel_messages WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3) RETURNING *")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).bind(Uuid::new_v4())
             .bind(kind).bind(channel.thread_epoch).bind(self.actor.account()).bind(self.actor.agent_id()).bind(&content.body)
-            .bind(&content.mentioned_account_ids).bind(&content.mentioned_agent_ids).fetch_one(db).await?)
+            .bind(&content.mentioned_account_ids).bind(&content.mentioned_agent_ids).bind(content.reply_to_message_id).bind(response_revision).fetch_one(db).await?)
+    }
+}
+
+impl Message {
+    fn default_responder(&self, channel: &Channel) -> Option<Uuid> {
+        channel
+            .default_response_agent_id
+            .filter(|_| self.default_response_revision == channel.default_response_revision)
     }
 }
 
@@ -396,7 +537,7 @@ pub(super) async fn history(
             WHERE (organization_id,workspace_id,channel_id)=($1,$2,$3) AND seq {comparison} $4 ORDER BY seq {direction} LIMIT $5
         ), sized AS (
             SELECT *,SUM(mention_bytes) OVER (ORDER BY seq {direction}) AS mention_total FROM heads
-        ) SELECT m.id,channel_id,m.seq,entry_kind,thread_epoch,author_account_id,author_principal_id,
+        ) SELECT m.id,channel_id,m.seq,entry_kind,thread_epoch,author_account_id,author_principal_id,reply_to_message_id,default_response_revision,
             CASE WHEN p.mention_total <= $6 THEN mentioned_account_ids ELSE '{{}}'::uuid[] END AS mentioned_account_ids,
             CASE WHEN p.mention_total <= $6 THEN mentioned_agent_ids ELSE '{{}}'::uuid[] END AS mentioned_agent_ids,
             edited_by_account_id,edited_by_principal_id,revision,deleted_at,created_at,edited_at,

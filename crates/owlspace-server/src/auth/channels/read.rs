@@ -317,6 +317,7 @@ pub(crate) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
         instructions: channel.instructions,
         project_id: channel.project_id,
         is_default: channel.is_default,
+        default_response_agent_id: channel.default_response_agent_id,
         posting_policy: channel.posting_policy.map(|policy| match policy {
             channels::PostingPolicy::AllMembers => dto::PostingPolicy::AllMembers,
             channels::PostingPolicy::WritersOnly => dto::PostingPolicy::WritersOnly,
@@ -378,6 +379,7 @@ fn message_metadata(message: &mut Message) -> Result<dto::MessageMetadata> {
         mentioned_account_ids: std::mem::take(&mut message.mentioned_account_ids),
         mentioned_agent_ids: std::mem::take(&mut message.mentioned_agent_ids),
         mention_deliveries: Vec::new(),
+        reply_to_message_id: message.reply_to_message_id,
         edited_by_account_id: message.edited_by_account_id,
         edited_by_principal_id: message.edited_by_principal_id,
         revision: message.revision,

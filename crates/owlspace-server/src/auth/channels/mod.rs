@@ -75,6 +75,12 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
             get(read::policies).patch(write::policies),
         );
     }
+    if matches!(surface, Surface::Machine) {
+        routes = routes.route(
+            "/agent-dms/by-account/{account}/messages",
+            post(write::send_dm_to_member).layer(crate::auth::http::CONTENT_JSON_LIMIT),
+        );
+    }
     if let Some(files) = files {
         routes = routes
             .merge(attachments::routes(files))

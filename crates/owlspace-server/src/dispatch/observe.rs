@@ -275,6 +275,7 @@ impl DispatchObserver {
         let mut effects = ObserverEffects::default();
         let scope = delta.scope;
         let channel = delta.channel;
+        detach_prior_targets(tx, &delta).await?;
         if channel.kind == Kind::HumanDm || delta.viewer {
             return Ok(effects);
         }
@@ -507,6 +508,34 @@ async fn supersede_card(
     Ok(changed)
 }
 
+async fn detach_prior_targets(
+    tx: &mut Transaction<'_, Postgres>,
+    delta: &ChannelDelta<'_>,
+) -> Result<(), sqlx::Error> {
+    let scope = delta.scope;
+    let channel = delta.channel;
+    if delta.change == Change::Edited
+        && !delta.new_agent_mentions.is_empty()
+        && let Some(message) = delta.message
+    {
+        // These are additions, not continuous targets. Invalidate the earlier intent
+        // even if dispatch admission for the new intent is denied.
+        sqlx::query(
+            "UPDATE deliveries SET source_detached=true WHERE
+                (organization_id,workspace_id,channel_id,source_id)=($1,$2,$3,$4)
+                AND target_agent_id=ANY($5) AND NOT source_detached",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(channel.id)
+        .bind(message.id)
+        .bind(delta.new_agent_mentions)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
 async fn supersede_channel(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
@@ -518,9 +547,10 @@ async fn supersede_channel(
     if channel.kind == Kind::Private && channel.archived_at.is_none() {
         let candidates: Vec<(Uuid, Option<Uuid>, Option<Uuid>)> = sqlx::query_as(
             "SELECT d.id,d.authorizer_account_id,d.authorizer_principal_id FROM deliveries d
-             JOIN cloud_service_connections c USING (organization_id,machine_id)
              WHERE (d.organization_id,d.workspace_id,d.channel_id)=($1,$2,$3)
-             AND d.state IN ('pending','offered','receipted','claimed','parked')",
+             AND (d.state IN ('pending','offered','receipted','parked') OR
+                  (d.state='claimed' AND EXISTS (SELECT 1 FROM cloud_service_connections c
+                    WHERE (c.organization_id,c.machine_id)=(d.organization_id,d.machine_id))))",
         )
         .bind(scope.organization_id)
         .bind(scope.workspace_id)

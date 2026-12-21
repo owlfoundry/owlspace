@@ -3578,6 +3578,8 @@ export interface components {
             observed_runtime_state?: components["schemas"]["ObservedAgentRuntimeState"] | null;
             owner_can_write: boolean;
             presence: components["schemas"]["AgentPresence"];
+            /** @description Caller dispatch and Agent attention/read/write eligibility before Channel-specific checks. */
+            response_eligible: boolean;
         };
         AgentRegistrationRequest: {
             /**
@@ -3965,6 +3967,8 @@ export interface components {
             /** Format: date-time */
             created_at: string;
             /** Format: uuid */
+            default_response_agent_id?: string | null;
+            /** Format: uuid */
             dm_agent_id?: string | null;
             /** Format: uuid */
             dm_user_account_id?: string | null;
@@ -4012,6 +4016,11 @@ export interface components {
             public: components["schemas"]["CreationPolicy"];
         };
         ChannelFields: {
+            /**
+             * Format: uuid
+             * @description Omit to keep the responder, set null to clear it.
+             */
+            default_response_agent_id?: string | null;
             /** @description Up to 32,000 Unicode characters. */
             instructions?: string;
             /** Format: int32 */
@@ -4509,6 +4518,11 @@ export interface components {
         CreateMessage: components["schemas"]["MessageFields"] & {
             /** Format: int64 */
             expected_thread_epoch: number;
+            /**
+             * Format: uuid
+             * @description Live message in this Channel and thread epoch.
+             */
+            reply_to_message_id?: string | null;
         };
         CreateMessageUpload: components["schemas"]["MessageUploadTarget"] & {
             content_type: string;
@@ -5091,6 +5105,8 @@ export interface components {
             mention_deliveries?: components["schemas"]["MentionDelivery"][];
             mentioned_account_ids: string[];
             mentioned_agent_ids: string[];
+            /** Format: uuid */
+            reply_to_message_id?: string | null;
             /** Format: int64 */
             revision: number;
             /** Format: int64 */

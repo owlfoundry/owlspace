@@ -52,6 +52,7 @@ async fn channel(f: &Fixture, kind: Kind, name: &str) -> Channel {
             channels::Caller::Human(account(f)),
             kind,
             ChannelFields {
+                default_response_agent_id: None,
                 name: name.into(),
                 topic: String::new(),
                 instructions: String::new(),
@@ -632,6 +633,7 @@ async fn effective_thresholds_inherit_independently_across_all_four_tiers() {
             channels::Command::Settings {
                 expected_revision: ch.revision,
                 fields: ChannelFields {
+                    default_response_agent_id: None,
                     name: "Inheritance".into(),
                     topic: String::new(),
                     instructions: String::new(),
@@ -1294,4 +1296,73 @@ async fn maintenance_keeps_latest_terminal_and_live_references_while_pruning_clo
     let remaining: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM cloud_delivery_runs),(SELECT count(*) FROM cloud_context_bindings)")
         .fetch_one(&f.pool).await.unwrap();
     assert_eq!(remaining, (3, 2));
+}
+
+#[tokio::test]
+async fn channel_responder_switch_restarts_the_ordered_owner_fence() {
+    async fn wait(tx: &mut sqlx::PgConnection, pid: i32) {
+        tokio::time::timeout(Duration::from_secs(5),async {
+            loop {
+                let waiting: bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE $1=ANY(pg_blocking_pids(pid)))")
+                    .bind(pid).fetch_one(&mut *tx).await.unwrap();
+                if waiting { break; }
+                tokio::task::yield_now().await;
+            }
+        }).await.unwrap();
+    }
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let (owner, _) = f.person("admin", Some("admin")).await;
+    let a = agent(&f, DeliveryPurpose::Attention).await.agent_id;
+    let b = agent(&Fixture { owner, ..f.clone() }, DeliveryPurpose::Attention)
+        .await
+        .agent_id;
+    let service = Channels::new(&f.auth);
+    let caller = channels::Caller::Human(account(&f));
+    let room = service
+        .create(
+            f.scope,
+            caller,
+            Kind::Public,
+            ChannelFields {
+                name: "Fence".into(),
+                default_response_agent_id: Some(Some(a)),
+                ..ChannelFields::default()
+            },
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let mut writer = f.pool.begin().await.unwrap();
+    let mut other = f.pool.begin().await.unwrap();
+    let sql = "SELECT pg_backend_pid() FROM accounts WHERE id=$1 FOR UPDATE";
+    let first: i32 = sqlx::query_scalar(sql)
+        .bind(f.owner)
+        .fetch_one(&mut *writer)
+        .await
+        .unwrap();
+    let second: i32 = sqlx::query_scalar(sql)
+        .bind(owner)
+        .fetch_one(&mut *other)
+        .await
+        .unwrap();
+    let switch = async {
+        wait(&mut writer, first).await;
+        sqlx::query("UPDATE channels SET default_response_agent_id=$2,default_response_revision=revision+1,revision=revision+1 WHERE id=$1").bind(room.id).bind(b).execute(&mut *writer).await.unwrap();
+        writer.commit().await.unwrap();
+        wait(&mut other, second).await;
+        other.commit().await.unwrap();
+    };
+    let (post, ()) = tokio::join!(send(&f, &service, caller, &room, "Race", None), switch);
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>("SELECT target_agent_id FROM deliveries WHERE source_id=$1")
+            .bind(post.message_id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap(),
+        b
+    );
 }

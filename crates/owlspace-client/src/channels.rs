@@ -110,6 +110,26 @@ impl<C> WorkspaceClient<C> {
     }
 }
 
+impl WorkspaceClient<crate::AgentCredential> {
+    /// Send to a member without pre-opening a DM. The canonical pair owns the operation key.
+    /// # Errors
+    /// Returns an authorization, thread reset, or request error.
+    pub async fn send_dm_to_member(
+        &self,
+        account: Uuid,
+        key: &str,
+        body: &dto::SendDmToMember,
+    ) -> Result<dto::MessageMutation, ClientError> {
+        let request = self
+            .request(
+                Method::POST,
+                &format!("/agent-dms/by-account/{account}/messages"),
+            )
+            .json(body);
+        json(idempotency(request, Some(key)), Surface::General).await
+    }
+}
+
 impl WorkspaceClient<ScopedPat> {
     endpoint!(
         create_channel(request: &dto::CreateChannel) -> dto::Channel,

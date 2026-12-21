@@ -578,6 +578,23 @@ pub(super) async fn anchor(
         .bind(d.claim_generation.is_some()).fetch_optional(&mut **tx).await?)
 }
 
+/// Valid at reservation consumption and at retry. An edited message cannot acquire a
+/// default retroactively; matching the selection revision also fences A → B → A.
+pub(super) fn channel_source_live() -> String {
+    let can_reply = crate::channels::management::RESPONDER_CAN_POST;
+    format!("NOT d.source_detached AND EXISTS (
+    SELECT 1 FROM channel_messages m
+    JOIN channels c ON (c.organization_id,c.workspace_id,c.id,c.thread_epoch)=
+        (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)
+    LEFT JOIN channel_messages p ON (p.organization_id,p.workspace_id,p.channel_id,p.thread_epoch,p.id)=
+        (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch,m.reply_to_message_id) AND p.deleted_at IS NULL
+    WHERE (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch,m.id)=
+        (d.organization_id,d.workspace_id,d.channel_id,d.thread_epoch,d.source_id)
+    AND m.deleted_at IS NULL AND (d.target_agent_id=ANY(m.mentioned_agent_ids)
+        OR (m.author_account_id IS NOT NULL AND d.target_agent_id=p.author_principal_id)
+        OR (m.default_response_revision=c.default_response_revision AND d.target_agent_id=c.default_response_agent_id AND {can_reply})))")
+}
+
 pub(super) async fn source_live(
     tx: &mut Transaction<'_, Postgres>,
     key: Key,
@@ -595,13 +612,20 @@ pub(super) async fn source_live(
     if d.input_kind != "explicit_mention" {
         return Ok(true);
     }
-    let sql = if d.card_id.is_some() {
-        "SELECT EXISTS (SELECT 1 FROM card_comments WHERE (organization_id,workspace_id,id,card_id)=($1,$2,$3,$4)
-           AND deleted_at IS NULL AND $5=ANY(mentioned_agent_ids))"
-    } else {
-        "SELECT EXISTS (SELECT 1 FROM channel_messages WHERE (organization_id,workspace_id,id,channel_id)=($1,$2,$3,$4)
-           AND deleted_at IS NULL AND $5=ANY(mentioned_agent_ids))"
-    };
+    if d.channel_id.is_some() {
+        let live = channel_source_live();
+        return Ok(sqlx::query_scalar(AssertSqlSafe(format!(
+            "SELECT {live} FROM deliveries d
+            WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,$3)"
+        )))
+        .bind(s.organization_id)
+        .bind(s.workspace_id)
+        .bind(key.id)
+        .fetch_one(&mut **tx)
+        .await?);
+    }
+    let sql = "SELECT EXISTS (SELECT 1 FROM card_comments WHERE (organization_id,workspace_id,id,card_id)=($1,$2,$3,$4)
+           AND deleted_at IS NULL AND $5=ANY(mentioned_agent_ids))";
     Ok(sqlx::query_scalar(sql)
         .bind(s.organization_id)
         .bind(s.workspace_id)

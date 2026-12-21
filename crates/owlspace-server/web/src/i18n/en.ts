@@ -38,9 +38,9 @@ export const en = {
   "display.approval_required": "Approval required",
   "display.intervention_required": "Intervention required",
   "display.execution_lease_expired": "Execution lease expired",
-  "display.channel_mention": "Mentioned in channel",
+  "display.channel_mention": "Channel reply or mention",
   "display.human_dm_message": "Direct message",
-  "display.dm_reply": "Agent reply",
+  "display.dm_reply": "Agent message",
   "display.card_comment_mention": "Mentioned in comment",
   "display.agent_notify": "Agent update",
   "display.schedule_paused": "Schedule paused",
@@ -1383,6 +1383,24 @@ export const en = {
   "message.board": "Board",
   "message.selectABoard": "Select a Board",
   "message.backlogColumn": "Backlog column",
+  "message.reply": "Reply",
+  "message.replyingTo": "Reply to {name}",
+  "message.viewOriginal": "View original message",
+  "message.replyOriginalUnavailable": "Original message unavailable.",
+  "message.replyUnavailable":
+    "Original message unavailable. Cancel this reply to continue.",
+  "message.cancelReply": "Cancel reply",
+  "message.attachmentOnly": "Attachment",
+  "chat.defaultResponder": "Default responder",
+  "chat.noResponder": "None",
+  "chat.responderHint": "Responds to new posts without a reply or @mention.",
+  "chat.responderJoins":
+    "This Agent will join the private Channel and can read its history.",
+  "chat.responderManager":
+    "Only Channel managers can respond under this posting policy.",
+  "chat.responderUnavailable": "Unavailable",
+  "chat.autoResponse": "{name} can respond automatically.",
+  "chat.noAutoResponse": "Your posts won’t trigger an automatic reply.",
   "message.messageRemoved": "Message removed",
   "message.linkedCards": "Linked Cards",
   "message.messageFiles": "Message files",
@@ -1414,8 +1432,8 @@ export const en = {
     "Control how many automatic Agent wakes this Channel allows.",
   "settings.channelProject": "Channel project",
   "settings.changeVisibility": "Change visibility",
-  "timeline.deliveryIsUnconfirmedRetryThisMessageWithout":
-    "Delivery is unconfirmed. Retry this message without creating a second submission.",
+  "timeline.deliveryUnconfirmed":
+    "Delivery is unconfirmed. Press Send again to retry without posting twice.",
   "timeline.theCurrentAccountNoLongerHasAccess":
     "The current account no longer has access to this discussion.",
   "timeline.agentDmProject": "Agent DM project",

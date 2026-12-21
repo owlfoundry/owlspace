@@ -43,6 +43,7 @@ pub(super) enum Command {
         #[arg(long)]
         idempotency_key: Option<String>,
     },
+    /// Send to a Channel or --dm peer. Agents can start a DM with a member by name or account ID.
     #[command(name = "+send")]
     SendShortcut(SendShortcut),
     #[command(name = "+history")]
@@ -62,6 +63,8 @@ pub(super) enum Command {
         expected_revision: Option<i64>,
     },
     Send {
+        #[arg(long)]
+        reply_to_message_id: Option<Uuid>,
         #[arg(long)]
         expected_thread_epoch: i64,
         #[command(flatten)]
@@ -104,6 +107,8 @@ pub(super) enum Members {
 
 #[derive(Args)]
 pub(super) struct SendShortcut {
+    #[arg(long, conflicts_with = "dm")]
+    reply_to_message_id: Option<Uuid>,
     #[arg(long, conflicts_with = "channel")]
     dm: Option<String>,
     #[arg(long)]
@@ -302,6 +307,7 @@ async fn execute<C>(
                 .await?,
         ),
         Command::Send {
+            reply_to_message_id,
             expected_thread_epoch,
             fields,
         } => {
@@ -313,6 +319,7 @@ async fn execute<C>(
                         channel,
                         key.as_deref(),
                         &dto::CreateMessage {
+                            reply_to_message_id,
                             expected_thread_epoch,
                             fields,
                         },
@@ -350,6 +357,11 @@ async fn execute<C>(
     }
 }
 
+enum Destination {
+    Channel { id: Uuid, epoch: i64 },
+    Member(Uuid),
+}
+
 #[expect(
     clippy::too_many_lines,
     reason = "one exact Channel or DM resolution path"
@@ -359,7 +371,7 @@ async fn select_shortcut_channel(
     workspace: &Workspace,
     dm: Option<&str>,
     allow_open: bool,
-) -> Result<dto::Channel> {
+) -> Result<Destination> {
     let selected = context.options.channel.as_deref();
     if selected.is_some() == dm.is_some() {
         return Err(Failure::input(
@@ -425,6 +437,9 @@ async fn select_shortcut_channel(
                 .collect();
             if existing.is_empty() {
                 match (workspace, allow_open, peer) {
+                    (Workspace::Agent(_), true, Peer::Human(human)) => {
+                        return Ok(Destination::Member(human.account_id));
+                    }
                     (Workspace::Pat(client), true, Peer::Human(human)) => {
                         client.open_human_dm(human.account_id).await?.channel
                     }
@@ -434,7 +449,7 @@ async fn select_shortcut_channel(
                     _ => {
                         return Err(Failure::input(
                             "dm_missing",
-                            "No visible DM matches. A Human can open a DM with channel +send.",
+                            "No visible DM matches. Use channel +send --dm with a Workspace member to start one.",
                         ));
                     }
                 }
@@ -458,7 +473,10 @@ async fn select_shortcut_channel(
         }
     };
     context.scope.channel_id = Some(channel.id);
-    Ok(channel)
+    Ok(Destination::Channel {
+        id: channel.id,
+        epoch: channel.thread_epoch,
+    })
 }
 
 async fn send_shortcut(context: &mut Context<'_>, args: SendShortcut) -> Result {
@@ -466,9 +484,30 @@ async fn send_shortcut(context: &mut Context<'_>, args: SendShortcut) -> Result 
     // Resolve mentions before opening a DM so an ambiguous mention does not create one.
     let (mentioned_account_ids, mentioned_agent_ids) =
         with_workspace!(&workspace, client => shortcuts::mentions(client, &args.body).await?);
-    let channel = select_shortcut_channel(context, &workspace, args.dm.as_deref(), true).await?;
+    let key = shortcuts::operation_key(args.idempotency_key, "send");
+    let (id, epoch) =
+        match select_shortcut_channel(context, &workspace, args.dm.as_deref(), true).await? {
+            Destination::Channel { id, epoch } => (id, epoch),
+            Destination::Member(account) => {
+                let Workspace::Agent(client) = &workspace else {
+                    unreachable!()
+                };
+                let request = dto::SendDmToMember {
+                    body: args.body,
+                    mentioned_account_ids,
+                    mentioned_agent_ids,
+                };
+                let result = shortcuts::write_result(
+                    client.send_dm_to_member(account, &key, &request).await,
+                    Some(&key),
+                )?;
+                context.scope.channel_id = Some(result.channel_id);
+                return encode(result);
+            }
+        };
     let request = dto::CreateMessage {
-        expected_thread_epoch: channel.thread_epoch,
+        reply_to_message_id: args.reply_to_message_id,
+        expected_thread_epoch: epoch,
         fields: dto::MessageFields {
             body: args.body,
             mentioned_account_ids,
@@ -479,12 +518,11 @@ async fn send_shortcut(context: &mut Context<'_>, args: SendShortcut) -> Result 
             filenames: BTreeMap::new(),
         },
     };
-    let key = shortcuts::operation_key(args.idempotency_key, "send");
     with_workspace!(&workspace, client => {
-        match shortcuts::write_result(client.send_channel_message(channel.id, Some(&key), &request).await, Some(&key)) {
+        match shortcuts::write_result(client.send_channel_message(id, Some(&key), &request).await, Some(&key)) {
             Ok(result) => encode(result),
             Err(mut failure) => {
-                if failure.reason == "revision_conflict" && let Ok(current) = client.get_channel(channel.id).await {
+                if failure.reason == "revision_conflict" && let Ok(current) = client.get_channel(id).await {
                     shortcuts::add_state(&mut failure, serde_json::json!(current));
                 }
                 Err(failure)
@@ -495,9 +533,13 @@ async fn send_shortcut(context: &mut Context<'_>, args: SendShortcut) -> Result 
 
 async fn history_shortcut(context: &mut Context<'_>, args: HistoryShortcut) -> Result {
     let workspace = context.workspace(false, Authority::Workspace).await?;
-    let channel = select_shortcut_channel(context, &workspace, args.dm.as_deref(), false).await?;
+    let Destination::Channel { id, .. } =
+        select_shortcut_channel(context, &workspace, args.dm.as_deref(), false).await?
+    else {
+        unreachable!()
+    };
     with_workspace!(&workspace, client => {
-        let history = client.channel_history(channel.id, &ChannelHistoryQuery { after_seq: args.after_seq, before_seq: args.before_seq, limit: args.limit }).await?;
+        let history = client.channel_history(id, &ChannelHistoryQuery { after_seq: args.after_seq, before_seq: args.before_seq, limit: args.limit }).await?;
         let directory = Directory::load(client).await?;
         let names: BTreeMap<_, _> = directory.agents.iter().map(|agent| (agent.principal_id, agent.name.as_str()))
             .chain(directory.members.iter().filter_map(|human| human.principal_id.map(|id| (id, human.display_name.as_str())))).collect();

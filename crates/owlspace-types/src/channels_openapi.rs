@@ -184,8 +184,14 @@ pub(crate) mod machine {
             advance_channel_read_cursor,
             reset_channel_thread,
             open_agent_dm,
-            open_human_dm
+            open_human_dm,
+            send_dm_to_member
         ]
     );
+    endpoint!(send_dm_to_member, post "/agent-dms/by-account/{account}/messages", (("agent_bearer" = [])),
+        (("account" = Uuid, Path, description = "Recipient account from directory.list_members; no prior conversation required"),
+         ("Idempotency-Key" = String, Header)),
+        ((status = 201, body = dto::MessageMutation), (status = 409, body = MessageWriteConflict), (status = "default", body = AuthFailure)),
+        request_body (content = dto::SendDmToMember));
     human_routes!([("scoped_pat" = [])]);
 }

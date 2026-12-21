@@ -335,6 +335,7 @@ async fn pg17_cli_business_commands_and_gateway() {
         .unwrap();
     let (agent, agent_token) = register_agent(&fixture, &owner, machine_id).await;
     integrate_commands(&cli, agent, &agent_token, &machine_token, &pat_token).await;
+    first_contact(&cli, agent, fixture.owner).await;
     runtime_config_commands(&cli, agent).await;
     crate::connectors::create_simple(&fixture, &owner, "personal", "cli-personal").await;
     connector_commands(&cli, agent, &machine_token).await;
@@ -1764,6 +1765,28 @@ async fn connector_commands(cli: &Cli, agent: Uuid, machine: &str) {
         )
         .await;
     assert_eq!(rejected["reason_codes"][0], "authorization_failed");
+}
+
+async fn first_contact(cli: &Cli, agent: Uuid, member: Uuid) {
+    let args = [
+        "--agent",
+        &agent.to_string(),
+        "channel",
+        "+send",
+        "--dm",
+        &member.to_string(),
+        "--body",
+        "First contact",
+        "--idempotency-key",
+        "first-contact",
+    ];
+    let sent = cli.scoped(&args, None, 0).await;
+    let replay = cli.scoped(&args, None, 0).await;
+    assert!(sent["data"]["message"]["id"].is_string());
+    assert_eq!(
+        sent["data"]["message"]["id"],
+        replay["data"]["message"]["id"]
+    );
 }
 
 async fn integrate_commands(cli: &Cli, agent: Uuid, secret: &str, machine: &str, pat: &str) {

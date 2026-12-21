@@ -394,6 +394,7 @@ impl AuthService {
             "SELECT a.id, a.name, to_jsonb(a.delivery_purposes) AS delivery_purposes, EXISTS
                     (SELECT 1 FROM agent_credentials c WHERE (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) =
                      (a.organization_id, a.workspace_id, a.id, a.credential_version) AND c.revoked_at IS NULL) AS credential_active,
+                    a.permissions @> ARRAY['read','write'] AS can_respond,
                     a.desired_runtime_config, a.observed_runtime_state
              FROM agents a
              WHERE (a.organization_id, a.workspace_id, a.machine_id) = ($1, $2, $3) AND a.removed_at IS NULL AND ($4::uuid IS NULL OR a.id = $4) ORDER BY a.id")
@@ -437,21 +438,9 @@ impl AuthService {
             .await;
         let agents = rows
             .into_iter()
-            .map(|row| AgentRegistration {
-                agent_id: row.id,
-                name: row.name,
-                dispatch_eligible: can_dispatch
-                    && row.credential_active
-                    && row
-                        .delivery_purposes
-                        .0
-                        .contains(&DeliveryPurpose::Automation),
-                delivery_purposes: row.delivery_purposes.0,
-                presence: presence[&row.id],
-                credential_active: row.credential_active,
-                owner_can_write,
-                desired_runtime_config: row.desired_runtime_config.map(|value| value.0),
-                observed_runtime_state: row.observed_runtime_state.map(|value| value.0),
+            .map(|row| {
+                let state = presence[&row.id];
+                row.registration(can_dispatch, owner_can_write, state)
             })
             .collect();
         Ok(WorkspaceMachine {
@@ -665,8 +654,35 @@ struct AgentRegistrationRow {
     name: String,
     delivery_purposes: Json<Vec<DeliveryPurpose>>,
     credential_active: bool,
+    can_respond: bool,
     desired_runtime_config: Option<Json<AgentRuntimeConfig>>,
     observed_runtime_state: Option<Json<ObservedAgentRuntimeState>>,
+}
+
+impl AgentRegistrationRow {
+    fn registration(
+        self,
+        can_dispatch: bool,
+        owner_can_write: bool,
+        presence: owlspace_types::fleet::AgentPresence,
+    ) -> AgentRegistration {
+        let eligible = can_dispatch && self.credential_active;
+        let purposes = self.delivery_purposes.0;
+        AgentRegistration {
+            agent_id: self.id,
+            name: self.name,
+            response_eligible: eligible
+                && self.can_respond
+                && purposes.contains(&DeliveryPurpose::Attention),
+            dispatch_eligible: eligible && purposes.contains(&DeliveryPurpose::Automation),
+            delivery_purposes: purposes,
+            presence,
+            credential_active: self.credential_active,
+            owner_can_write,
+            desired_runtime_config: self.desired_runtime_config.map(|value| value.0),
+            observed_runtime_state: self.observed_runtime_state.map(|value| value.0),
+        }
+    }
 }
 
 #[derive(Clone, Copy)]

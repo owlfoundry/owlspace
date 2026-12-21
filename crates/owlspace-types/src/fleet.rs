@@ -146,6 +146,10 @@ pub struct AgentConnectExchange {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "independent credential, owner, automation and response facts"
+)]
 pub struct AgentRegistration {
     pub agent_id: Uuid,
     pub name: String,
@@ -156,6 +160,10 @@ pub struct AgentRegistration {
     #[serde(default)]
     #[schema(required = true)]
     pub dispatch_eligible: bool,
+    /// Caller dispatch and Agent attention/read/write eligibility before Channel-specific checks.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub response_eligible: bool,
     pub owner_can_write: bool,
     pub desired_runtime_config: Option<AgentRuntimeConfig>,
     pub observed_runtime_state: Option<ObservedAgentRuntimeState>,

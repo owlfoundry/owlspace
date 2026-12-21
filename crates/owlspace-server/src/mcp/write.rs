@@ -64,7 +64,8 @@ write_tools! {
     open_blocking_gate: "Open a Blocking Gate on a Card at its current revision.", Add, "card_id:c expected_revision:i reason:s";
     resolve_blocking_gate: "Resolve a specific Blocking Gate and select the next Card state.", Replace, "card_id:c gate_id:u expected_revision:i destination:d note:s?";
     add_card_comment: "Add a Card comment with optional mentions and explicit or Markdown Card links.", Retry, "card_id:c expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
-    post_channel_message: "Post to a visible Channel or Agent DM at its current thread epoch.", Retry, "channel_id:u expected_thread_epoch:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
+    send_dm_to_member: "Start a DM as this Agent with a Workspace member (epoch 1). For an existing conversation use post_channel_message with its current epoch.", Retry, "account_id:u body:s mentioned_account_ids:U? mentioned_agent_ids:U?";
+    post_channel_message: "Post a visible reply in the same Channel or Agent DM at its current thread epoch. Use reply_to_message_id only in public or private Channels.", Retry, "channel_id:u expected_thread_epoch:i reply_to_message_id:u? body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
     edit_channel_message: "Edit your message at its current revision in a visible Channel or Agent DM.", Replace, "channel_id:u message_id:u expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
     get_space_file_download_url: "Issue a short-lived download URL for a Space File version.", Read, "path_id:u version_id:u scope:D? delivery_id:u?";
     get_attachment_download_url: "Issue a short-lived download URL for a visible Chat File attachment.", Read, "attachment_id:u";
@@ -257,7 +258,14 @@ struct Resolve {
     body: dto::ResolveBlockingGate,
 }
 #[derive(Deserialize)]
+struct SendDm {
+    account_id: Uuid,
+    #[serde(flatten)]
+    body: Message,
+}
+#[derive(Deserialize)]
 struct Post {
+    reply_to_message_id: Option<Uuid>,
     channel_id: Uuid,
     expected_thread_epoch: i64,
     #[serde(flatten)]
@@ -669,6 +677,28 @@ impl Write<'_> {
         }
     }
 
+    async fn send_dm_to_member(
+        &self,
+        args: SendDm,
+    ) -> Result<owlspace_types::channels::MessageMutation, ErrorData> {
+        let origin = url::Url::parse(&self.server.auth.origin).expect("validated public origin");
+        let org = self.scope.organization_id.to_string();
+        let workspace = self.scope.workspace_id.to_string();
+        let result = Channels::new(&self.server.auth)
+            .with_link_scope(self.link_scope(&origin, &org, &workspace))
+            .send_dm_to_member(
+                self.scope,
+                workspace_caller(self.caller),
+                args.account_id,
+                args.body.into(),
+                self.key()?,
+            )
+            .await
+            .map_err(failure)?;
+        result.hint(&self.server.jobs, &self.server.auth).await;
+        message_mutation(result).map_err(failure)
+    }
+
     async fn post_channel_message(
         &self,
         args: Post,
@@ -677,7 +707,10 @@ impl Write<'_> {
             args.channel_id,
             channels::Command::Append {
                 expected_thread_epoch: args.expected_thread_epoch,
-                content: args.body.into(),
+                content: channels::Content {
+                    reply_to_message_id: args.reply_to_message_id,
+                    ..args.body.into()
+                },
             },
             Some(self.key()?),
         )
@@ -920,6 +953,7 @@ impl Write<'_> {
 impl From<Message> for channels::Content {
     fn from(body: Message) -> Self {
         Self {
+            reply_to_message_id: None,
             body: body.body,
             mentioned_account_ids: body.mentioned_account_ids,
             mentioned_agent_ids: body.mentioned_agent_ids,

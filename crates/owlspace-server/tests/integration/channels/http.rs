@@ -1592,3 +1592,189 @@ async fn machine_channel_management_is_human_only_even_for_agent_managers() {
     )
     .await;
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn agent_first_contact_uses_the_same_dm_fences_and_inbox_as_a_reply() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let (_, agent) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let auth = Credential::Bearer(&agent.credential);
+    let machine = f.root(MACHINE);
+    let route = |account| format!("{machine}/agent-dms/by-account/{account}/messages");
+    let body = json!({"body":"Release ready"});
+    let path = route(f.owner);
+    let send = || {
+        json_request(
+            &f.app,
+            auth,
+            Method::POST,
+            &path,
+            body.clone(),
+            Some("first-contact"),
+        )
+    };
+    let (one, two, opened) = tokio::join!(send(), send(), f.dm(&owner, agent.agent_id));
+    let first = expect(one, S::CREATED).await;
+    assert_eq!(first, expect(two, S::CREATED).await);
+    assert_eq!(opened["id"], first["channel_id"]);
+    let id = uid(&opened["id"]);
+    let replay = json_request(
+        &f.app,
+        auth,
+        Method::POST,
+        &format!("{machine}/channels/{id}/messages"),
+        json!({"expected_thread_epoch":1,"body":"Release ready"}),
+        Some("first-contact"),
+    )
+    .await;
+    assert_eq!(first, expect(replay, S::CREATED).await);
+    let root = f.root(BROWSER);
+    let history = f.get(&owner, &format!("/channels/{id}/messages")).await;
+    assert_eq!(history["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(history["messages"][0]["id"], first["id"]);
+    let notices = f
+        .get(
+            &owner,
+            &format!("/inbox/notices?anchor_kind=channel&anchor_id={id}"),
+        )
+        .await;
+    assert_eq!(notices["notices"].as_array().unwrap().len(), 1);
+    assert_eq!(notices["notices"][0]["message_id"], first["id"]);
+    let pat = f.mint_pat(&owner).await;
+    expect(
+        json_request(
+            &f.app,
+            Credential::Bearer(&pat),
+            Method::POST,
+            &path,
+            body.clone(),
+            Some("pat"),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    let (viewer, _) = f.person("readonly@example.test", "viewer").await;
+    expect(
+        json_request(
+            &f.app,
+            auth,
+            Method::POST,
+            &route(viewer),
+            body.clone(),
+            Some("viewer"),
+        )
+        .await,
+        S::FORBIDDEN,
+    )
+    .await;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM channels WHERE dm_agent_id=$1")
+            .bind(agent.agent_id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap(),
+        1
+    );
+    f.send(
+        Credential::Browser(&owner),
+        Method::POST,
+        &format!("{root}/channels/{id}/reset-thread"),
+        json!({"expected_thread_epoch":1}),
+        S::OK,
+    )
+    .await;
+    expect(
+        json_request(
+            &f.app,
+            auth,
+            Method::POST,
+            &path,
+            body.clone(),
+            Some("new-after-reset"),
+        )
+        .await,
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(expect(send().await, S::CREATED).await, first);
+}
+
+#[tokio::test]
+async fn channel_responder_legacy_settings_and_reply_replay_keep_their_intent() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let browser = f.owner_browser().await;
+    let owner = Credential::Browser(&browser);
+    let (_, agent) = f
+        .agent(vec![AgentPermission::Read, AgentPermission::Write])
+        .await;
+    let root = format!("{}/channels", f.root(BROWSER));
+    let created = f
+        .send(
+            owner,
+            Method::POST,
+            &root,
+            json!({"kind":"public","name":"Updates","default_response_agent_id":agent.agent_id}),
+            S::CREATED,
+        )
+        .await;
+    let path = format!("{root}/{}", uid(&created["id"]));
+    let kept = f
+        .send(
+            owner,
+            Method::PATCH,
+            &path,
+            json!({"action":"update","expected_revision":created["revision"],"name":"News"}),
+            S::OK,
+        )
+        .await;
+    assert_eq!(kept["default_response_agent_id"], json!(agent.agent_id));
+    let cleared=f.send(owner,Method::PATCH,&path,json!({"action":"update","expected_revision":kept["revision"],"name":"News","default_response_agent_id":null}),S::OK).await;
+    assert!(cleared["default_response_agent_id"].is_null());
+    let messages = format!("{path}/messages");
+    let parent = f
+        .send(
+            owner,
+            Method::POST,
+            &messages,
+            json!({"expected_thread_epoch":1,"body":"First"}),
+            S::CREATED,
+        )
+        .await;
+    let post = |id, key| {
+        json_request(
+            &f.app,
+            owner,
+            Method::POST,
+            &messages,
+            json!({"expected_thread_epoch":1,"body":"Reply","reply_to_message_id":id}),
+            Some(key),
+        )
+    };
+    let original = uid(&parent["id"]);
+    let result = expect(post(original, "reply").await, S::CREATED).await;
+    assert_eq!(result["message"]["reply_to_message_id"], json!(original));
+    expect(post(uid(&result["id"]), "reply").await, S::CONFLICT).await;
+    f.send(
+        owner,
+        Method::DELETE,
+        &format!("{messages}/{original}?expected_revision=1"),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(post(original, "deleted").await, S::NOT_FOUND).await;
+    assert_eq!(
+        expect(post(original, "reply").await, S::CREATED).await,
+        result
+    );
+}

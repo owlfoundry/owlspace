@@ -1095,6 +1095,7 @@ async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_
             manager,
             Kind::Private,
             ChannelFields {
+                default_response_agent_id: None,
                 name: "Cloud turn".into(),
                 topic: String::new(),
                 instructions: String::new(),

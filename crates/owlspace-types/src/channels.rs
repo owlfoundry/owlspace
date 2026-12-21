@@ -81,6 +81,7 @@ pub struct Channel {
     pub instructions: String,
     pub project_id: Option<Uuid>,
     pub is_default: bool,
+    pub default_response_agent_id: Option<Uuid>,
     pub posting_policy: Option<PostingPolicy>,
     pub thread_epoch: i64,
     pub revision: i64,
@@ -143,6 +144,14 @@ pub enum ChannelAgentActivityStatus {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ChannelFields {
+    /// Omit to keep the responder, set null to clear it.
+    #[serde(
+        default,
+        deserialize_with = "crate::kanban::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Uuid>)]
+    pub default_response_agent_id: Option<Option<Uuid>>,
     pub name: String,
     #[serde(default)]
     pub topic: String,
@@ -222,6 +231,7 @@ pub struct MessageSummary {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct MessageMetadata {
+    pub reply_to_message_id: Option<Uuid>,
     pub id: Uuid,
     pub channel_id: Uuid,
     pub seq: i64,
@@ -326,8 +336,23 @@ pub struct MessageFields {
     pub filenames: BTreeMap<Uuid, String>,
 }
 
+/// Start or reuse the authenticated Agent's DM at epoch 1. After a reset, read
+/// the existing conversation and use the normal epoch-fenced Channel endpoint.
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SendDmToMember {
+    pub body: String,
+    #[serde(default)]
+    pub mentioned_account_ids: Vec<Uuid>,
+    #[serde(default)]
+    pub mentioned_agent_ids: Vec<Uuid>,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateMessage {
+    /// Live message in this Channel and thread epoch.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reply_to_message_id: Option<Uuid>,
     pub expected_thread_epoch: i64,
     #[serde(flatten)]
     pub fields: MessageFields,

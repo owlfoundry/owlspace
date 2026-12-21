@@ -314,7 +314,7 @@ pub(crate) async fn mention_outcomes(
             ELSE false END,false) AS live,
         cr.last_error AS intervention FROM deliveries d {CLOUD_INTERVENTION_JOIN}
         WHERE (d.organization_id,d.workspace_id,d.{column})=($1,$2,$3) AND d.source_kind=$4
-            AND d.source_id=ANY($5) AND d.purpose='attention' AND d.input_kind='explicit_mention'
+            AND d.source_id=ANY($5) AND d.purpose='attention' AND d.input_kind='explicit_mention' AND NOT d.source_detached
         ORDER BY d.source_id,d.target_agent_id,d.reserved_at DESC,d.id DESC"
     )))
     .bind(scope.organization_id)
@@ -378,6 +378,7 @@ pub(crate) async fn channel_activities(
     channel: Uuid,
     epoch: i64,
 ) -> std::result::Result<Vec<ChannelActivity>, sqlx::Error> {
+    let channel_source_live = super::store::channel_source_live();
     sqlx::query_as(AssertSqlSafe(format!("WITH candidates AS (
         SELECT d.id,d.target_agent_id,d.state,d.reason,d.reserved_at,d.updated_at,d.failure_channel_seq,
             d.organization_id,d.workspace_id,d.attempt_generation,d.claim_generation,d.terminal_operation_id,
@@ -390,17 +391,19 @@ pub(crate) async fn channel_activities(
                 WHERE (b.organization_id,b.workspace_id,b.id,b.claim_generation)=
                     (d.organization_id,d.workspace_id,d.parked_blocker_delivery_id,d.parked_blocker_claim_generation)
                 AND b.state='claimed' AND b.lease_until>statement_timestamp())
-            ELSE false END,false) AS is_live
+            ELSE false END,false) AS timely,
+            CASE WHEN d.input_kind='explicit_mention' AND d.state IN ('pending','offered','receipted','parked','failed')
+                 THEN {channel_source_live} ELSE true END AS source_valid
         FROM deliveries d WHERE (d.organization_id,d.workspace_id,d.channel_id,d.thread_epoch)=($1,$2,$3,$4)
     ), selected AS (
-        SELECT DISTINCT ON(target_agent_id) * FROM candidates
+        SELECT DISTINCT ON(target_agent_id) *, timely AND source_valid AS is_live FROM candidates
         ORDER BY target_agent_id, is_live DESC, reserved_at DESC, id DESC
     )
     SELECT d.target_agent_id AS agent_id,d.id AS delivery_id,d.is_live AS live,
         CASE WHEN NOT d.is_live AND d.reason IN ('execution_lease_expired','claim_deadline_expired',
             'delivery_deadline_expired','executor_failed','executor_refused') THEN d.reason END AS reason,
         cr.last_error AS intervention,d.updated_at
-    FROM selected d {CLOUD_INTERVENTION_JOIN} WHERE d.is_live OR (d.state='failed' AND NOT EXISTS (
+    FROM selected d {CLOUD_INTERVENTION_JOIN} WHERE d.is_live OR (d.source_valid AND d.state='failed' AND NOT EXISTS (
         SELECT 1 FROM channel_messages m WHERE (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)=($1,$2,$3,$4)
             AND m.entry_kind='message' AND m.seq>d.failure_channel_seq
     )) ORDER BY d.target_agent_id")))

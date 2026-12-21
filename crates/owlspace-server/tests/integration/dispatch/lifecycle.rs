@@ -2104,3 +2104,464 @@ async fn managed_dm_retry_pins_first_claim_across_a_preclaim_timeout() {
         "runtime_account_blocked"
     );
 }
+
+#[tokio::test]
+async fn channel_responder_revision_fences_offers_and_private_removal() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let a = agent(&f, DeliveryPurpose::Attention).await;
+    let b = agent(&f, DeliveryPurpose::Attention).await;
+    open_carrier(&f, a.agent_id, &gateway, false).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let channels = Channels::new(&f.auth);
+    let human = channels::Caller::Human(account(&f));
+    let fields = |agent| ChannelFields {
+        name: "Team".into(),
+        default_response_agent_id: Some(Some(agent)),
+        ..ChannelFields::default()
+    };
+    let room = channels
+        .create(f.scope, human, Kind::Private, fields(a.agent_id))
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let one = send(&f, &channels, human, &room, "First", None).await;
+    send(&f, &channels, human, &room, "Second", None).await;
+    assert_eq!(count(&f, room.id).await, 2);
+    let id = channel_delivery(&f, one.message_id.unwrap()).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let transport = from_offer(&f, id).await;
+    let mut revision = room.revision;
+    for target in [b.agent_id, a.agent_id] {
+        revision = channels
+            .apply(
+                f.scope,
+                human,
+                room.id,
+                channels::Command::Settings {
+                    expected_revision: revision,
+                    fields: fields(target),
+                },
+            )
+            .await
+            .unwrap()
+            .revision;
+    }
+    assert_eq!(count(&f, room.id).await, 2);
+    assert!(matches!(
+        jobs.dispatch()
+            .claim(&a.credential, transport.attempt, None)
+            .await,
+        Err(DeliveryError::Stale)
+    ));
+    let posted = send(&f, &channels, human, &room, "For B", Some(b.agent_id)).await;
+    let targets: Vec<Uuid> =
+        sqlx::query_scalar("SELECT target_agent_id FROM deliveries WHERE source_id=$1")
+            .bind(posted.message_id)
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(targets, [b.agent_id]);
+    let result = channels
+        .apply(
+            f.scope,
+            human,
+            room.id,
+            channels::Command::RemoveMember(Participant::Agent(a.agent_id)),
+        )
+        .await
+        .unwrap();
+    assert_eq!(result.channel.unwrap().default_response_agent_id, None);
+    send(&f, &channels, human, &room, "No responder", None).await;
+    assert_eq!(count(&f, room.id).await, 3);
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn channel_reply_targets_are_distinct_and_require_a_live_same_epoch_parent() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let a = agent(&f, DeliveryPurpose::Attention).await;
+    let b = agent(&f, DeliveryPurpose::Attention).await;
+    let channels = Channels::new(&f.auth);
+    let human = channels::Caller::Human(account(&f));
+    let room = channels
+        .create(
+            f.scope,
+            human,
+            Kind::Public,
+            ChannelFields {
+                name: "Ask".into(),
+                default_response_agent_id: Some(Some(b.agent_id)),
+                ..ChannelFields::default()
+            },
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let parent = send(
+        &f,
+        &channels,
+        channels::Caller::Agent(&a.credential),
+        &room,
+        "Here",
+        None,
+    )
+    .await
+    .message_id
+    .unwrap();
+    let reply = |epoch, mentions| channels::Command::Append {
+        expected_thread_epoch: epoch,
+        content: Content {
+            body: "Why?".into(),
+            reply_to_message_id: Some(parent),
+            mentioned_agent_ids: mentions,
+            ..Content::default()
+        },
+    };
+    channels
+        .apply(
+            f.scope,
+            channels::Caller::Agent(&b.credential),
+            room.id,
+            reply(1, vec![]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(count(&f, room.id).await, 0);
+    let first = channels
+        .apply(f.scope, human, room.id, reply(1, vec![]))
+        .await
+        .unwrap();
+    let id = channel_delivery(&f, first.message_id.unwrap()).await;
+    assert_eq!(
+        sqlx::query_scalar::<_, Uuid>("SELECT target_agent_id FROM deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap(),
+        a.agent_id
+    );
+    channels
+        .apply(
+            f.scope,
+            human,
+            room.id,
+            reply(1, vec![a.agent_id, b.agent_id]),
+        )
+        .await
+        .unwrap();
+    assert_eq!(count(&f, room.id).await, 3);
+    channels
+        .apply(
+            f.scope,
+            human,
+            room.id,
+            channels::Command::Edit {
+                message_id: first.message_id.unwrap(),
+                expected_revision: 1,
+                content: message("also explicit", Some(a.agent_id)),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(count(&f, room.id).await, 3);
+    let other = channel(&f, Kind::Public, "Other").await;
+    assert!(
+        channels
+            .apply(f.scope, human, other.id, reply(1, vec![]))
+            .await
+            .is_err()
+    );
+    channels
+        .apply(
+            f.scope,
+            human,
+            room.id,
+            channels::Command::Reset {
+                expected_thread_epoch: 1,
+            },
+        )
+        .await
+        .unwrap();
+    assert!(
+        channels
+            .apply(f.scope, human, room.id, reply(2, vec![]))
+            .await
+            .is_err()
+    );
+}
+
+#[tokio::test]
+async fn channel_responder_readdress_after_switch_or_removal_never_revives_a_prior_offer() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let a = agent(&f, DeliveryPurpose::Attention).await;
+    let b = agent(&f, DeliveryPurpose::Attention).await;
+    open_carrier(&f, a.agent_id, &gateway, false).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let service = Channels::new(&f.auth);
+    let caller = channels::Caller::Human(account(&f));
+    let fields = |id| ChannelFields {
+        name: "Routing".into(),
+        default_response_agent_id: Some(Some(id)),
+        ..ChannelFields::default()
+    };
+    let room = service
+        .create(f.scope, caller, Kind::Public, fields(a.agent_id))
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let source = send(&f, &service, caller, &room, "Question", None)
+        .await
+        .message_id
+        .unwrap();
+    let id = channel_delivery(&f, source).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let original = from_offer(&f, id).await;
+    let edit = |expected_revision, target| channels::Command::Edit {
+        message_id: source,
+        expected_revision,
+        content: message("Adjusted", target),
+    };
+    service
+        .apply(f.scope, caller, room.id, edit(1, None))
+        .await
+        .unwrap();
+    assert_eq!(count(&f, room.id).await, 1);
+    service
+        .apply(
+            f.scope,
+            caller,
+            room.id,
+            channels::Command::Settings {
+                expected_revision: room.revision,
+                fields: fields(b.agent_id),
+            },
+        )
+        .await
+        .unwrap();
+    service
+        .apply(f.scope, caller, room.id, edit(2, Some(a.agent_id)))
+        .await
+        .unwrap();
+    assert!(matches!(
+        jobs.dispatch()
+            .claim(&a.credential, original.attempt, None)
+            .await,
+        Err(DeliveryError::Stale)
+    ));
+    jobs.run_due_jobs(None).await.unwrap();
+    let latest = || async {
+        sqlx::query_scalar::<_,Uuid>("SELECT id FROM deliveries WHERE source_id=$1 ORDER BY reserved_at DESC,id DESC LIMIT 1").bind(source).fetch_one(&f.pool).await.unwrap()
+    };
+    let directed = from_offer(&f, latest().await).await;
+    service
+        .apply(f.scope, caller, room.id, edit(3, None))
+        .await
+        .unwrap();
+    service
+        .apply(f.scope, caller, room.id, edit(4, Some(a.agent_id)))
+        .await
+        .unwrap();
+    service
+        .apply(f.scope, caller, room.id, edit(5, Some(a.agent_id)))
+        .await
+        .unwrap();
+    assert_eq!(count(&f, room.id).await, 3);
+    assert!(matches!(
+        jobs.dispatch()
+            .claim(&a.credential, directed.attempt, None)
+            .await,
+        Err(DeliveryError::Stale)
+    ));
+    jobs.run_due_jobs(None).await.unwrap();
+    let current = from_offer(&f, latest().await).await;
+    jobs.dispatch()
+        .claim(&a.credential, current.attempt, None)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn channel_responder_requires_current_write_and_manager_authority() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let a = agent(&f, DeliveryPurpose::Attention).await;
+    open_carrier(&f, a.agent_id, &gateway, false).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let service = Channels::new(&f.auth);
+    let caller = channels::Caller::Human(account(&f));
+    let fields = |id| ChannelFields {
+        name: "Policy".into(),
+        default_response_agent_id: Some(Some(id)),
+        ..ChannelFields::default()
+    };
+    assert!(matches!(
+        service
+            .create(f.scope, caller, Kind::Private, fields(Uuid::new_v4()))
+            .await,
+        Err(channels::ChannelError::Authority(_))
+    ));
+    let room = service
+        .create(f.scope, caller, Kind::Private, fields(a.agent_id))
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let settings = |fields| channels::Command::Settings {
+        expected_revision: room.revision,
+        fields,
+    };
+    assert!(matches!(
+        service
+            .apply(f.scope, caller, room.id, settings(fields(Uuid::new_v4())))
+            .await,
+        Err(channels::ChannelError::Authority(_))
+    ));
+    let role = |role| channels::Command::SetMember {
+        participant: Participant::Agent(a.agent_id),
+        role,
+    };
+    service
+        .apply(f.scope, caller, room.id, role(Role::Manager))
+        .await
+        .unwrap();
+    let changed = service
+        .apply(
+            f.scope,
+            caller,
+            room.id,
+            settings(ChannelFields {
+                name: "Policy".into(),
+                posting_policy: PostingPolicy::ManagersOnly,
+                ..ChannelFields::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let first = send(&f, &service, caller, &room, "Can you reply?", None)
+        .await
+        .message_id
+        .unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
+    let offer = from_offer(&f, channel_delivery(&f, first).await).await;
+    sqlx::query("UPDATE agents SET permissions=array_remove(permissions,'write') WHERE id=$1")
+        .bind(a.agent_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    send(&f, &service, caller, &room, "Ordinary post", None).await;
+    assert_eq!(count(&f, room.id).await, 1);
+    assert!(matches!(
+        jobs.dispatch()
+            .claim(&a.credential, offer.attempt, None)
+            .await,
+        Err(DeliveryError::Stale)
+    ));
+    send(&f, &service, caller, &room, "Explicit", Some(a.agent_id)).await;
+    assert_eq!(count(&f, room.id).await, 2);
+    sqlx::query("UPDATE agents SET permissions=array_append(permissions,'write') WHERE id=$1")
+        .bind(a.agent_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let demoted = service
+        .apply(f.scope, caller, room.id, role(Role::Member))
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    assert_eq!(demoted.default_response_agent_id, None);
+    assert_eq!(demoted.revision, changed.revision + 1);
+    send(&f, &service, caller, &room, "No default", None).await;
+    assert_eq!(count(&f, room.id).await, 2);
+}
+
+#[tokio::test]
+async fn channel_responder_loses_private_local_offer_on_author_removal() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let (member, principal) = f.person("member", Some("member")).await;
+    sqlx::query("INSERT INTO group_principals (organization_id,workspace_id,group_id,principal_id)
+        SELECT organization_id,workspace_id,id,$2 FROM groups WHERE workspace_id=$1 AND name='default'")
+        .bind(f.scope.workspace_id).bind(principal).execute(&f.pool).await.unwrap();
+    let gateway = Gateway::start().await;
+    let a = agent(&f, DeliveryPurpose::Attention).await;
+    open_carrier(&f, a.agent_id, &gateway, false).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let service = Channels::new(&f.auth);
+    let caller = channels::Caller::Human(account(&f));
+    let room = service
+        .create(
+            f.scope,
+            caller,
+            Kind::Private,
+            ChannelFields {
+                name: "Private".into(),
+                default_response_agent_id: Some(Some(a.agent_id)),
+                ..ChannelFields::default()
+            },
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    let add = || channels::Command::SetMember {
+        participant: Participant::Human(member),
+        role: Role::Member,
+    };
+    service
+        .apply(f.scope, caller, room.id, add())
+        .await
+        .unwrap();
+    let first = send(
+        &f,
+        &service,
+        channels::Caller::Human(HumanCaller { account_id: member }),
+        &room,
+        "Help",
+        None,
+    )
+    .await
+    .message_id
+    .unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
+    let offer = from_offer(&f, channel_delivery(&f, first).await).await;
+    service
+        .apply(
+            f.scope,
+            caller,
+            room.id,
+            channels::Command::RemoveMember(Participant::Human(member)),
+        )
+        .await
+        .unwrap();
+    service
+        .apply(f.scope, caller, room.id, add())
+        .await
+        .unwrap();
+    assert_eq!(row(&f, offer.attempt.delivery_id).await.0, "superseded");
+    assert!(matches!(
+        jobs.dispatch()
+            .claim(&a.credential, offer.attempt, None)
+            .await,
+        Err(DeliveryError::Stale)
+    ));
+}

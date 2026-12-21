@@ -3,6 +3,7 @@ import type { ReactNode } from "react";
 const shapes = {
   menu: <path d="M2.5 4h11m-11 4h11m-11 4h11" />,
   sidebar: <path d="M2.5 3h11v10h-11zM6.5 3v10" />,
+  reply: <path d="M6 3 2 7l4 4M2 7h6a5.5 5.5 0 0 1 5.5 5.5" />,
   back: <path d="M13.5 8h-11m4-4-4 4 4 4" />,
   people: (
     <>
