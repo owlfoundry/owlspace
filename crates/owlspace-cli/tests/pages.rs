@@ -58,7 +58,8 @@ impl Fixture {
                 .await
                 .unwrap();
         });
-        let root = tempfile::tempdir().unwrap();
+        // StateHome rejects symlink ancestors, including macOS's /var alias.
+        let root = tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap();
         let home = StateHome::open(root.path().join("state")).unwrap();
         let org = Uuid::new_v4();
         profiles::seed(&home, "test", &origin, org, Uuid::new_v4());
