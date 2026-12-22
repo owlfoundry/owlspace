@@ -179,6 +179,7 @@ const permissionDomains = new Set<unknown>([
   "channels",
   "channel-policy",
   "files",
+  "hosted-pages",
   "roster",
   "fleet",
   "webhooks",

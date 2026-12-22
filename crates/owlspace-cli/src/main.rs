@@ -11,6 +11,7 @@ mod delivery;
 mod files;
 mod integrate;
 mod local;
+mod pages;
 mod scope;
 mod shortcuts;
 mod skills;
@@ -146,6 +147,9 @@ enum Command {
     /// Transfer and inspect Space Files and Chat Files.
     #[command(subcommand)]
     Fs(files::Command),
+    /// Publish and manage Hosted Pages on deployments that support them.
+    #[command(subcommand)]
+    Page(pages::Command),
     /// Inspect the selected credential's live identity and authority.
     Whoami(collaboration::Identity),
     /// Inspect identity without selecting a Workspace.
@@ -250,6 +254,7 @@ impl From<ClientError> for Failure {
             E::NotFound => Self::new(1, "not_found", message),
             E::RateLimited => Self::new(3, "rate_limited", message),
             E::McpAdmissionRejected => Self::new(3, "mcp_admission_rejected", message),
+            E::HostedPagesUnavailable => Self::new(3, "capability_unavailable", message),
             E::McpRequestTooLarge => Self::input("mcp_request_too_large", message),
             E::Transport => Self::new(1, "transport_failed", message),
             E::FileIntegrity => Self::new(1, "file_integrity_failed", message),
@@ -336,19 +341,23 @@ fn display(scope: &Scope, json_output: bool, result: Result) -> ExitCode {
     ExitCode::from(exit)
 }
 
+fn read_secret_stdin() -> Result<String> {
+    let mut text = String::new();
+    io::stdin()
+        .take(8193)
+        .read_to_string(&mut text)
+        .map_err(|_| {
+            Failure::input(
+                "secret_input_failed",
+                "Could not read the secret from stdin.",
+            )
+        })?;
+    Ok(text)
+}
+
 fn read_secret(stdin: bool, interactive: bool, prompt: &str) -> Result<Secret> {
     let text = if stdin {
-        let mut text = String::new();
-        io::stdin()
-            .take(8193)
-            .read_to_string(&mut text)
-            .map_err(|_| {
-                Failure::input(
-                    "secret_input_failed",
-                    "Could not read the secret from stdin.",
-                )
-            })?;
-        text
+        read_secret_stdin()?
     } else if interactive {
         rpassword::prompt_password(prompt).map_err(|_| {
             Failure::input(
@@ -447,6 +456,7 @@ impl Command {
             Self::Connectors(args) => connectors::run(context, args).await,
             Self::Delivery(args) => delivery::run(context, args).await,
             Self::Fs(args) => files::run(context, args).await,
+            Self::Page(args) => pages::run(context, args).await,
             Self::Whoami(args) | Self::WhoamiShortcut(args) => {
                 collaboration::whoami(context, args).await
             }

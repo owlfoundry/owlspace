@@ -29,6 +29,7 @@ mod kanban_openapi;
 pub mod mcp;
 pub mod memory;
 mod memory_openapi;
+pub mod pages;
 pub mod runtime_accounts;
 pub mod skills;
 mod skills_openapi;
@@ -762,6 +763,14 @@ mod openapi_paths {
         ExtensionSurface,
         DeploymentNotice,
         CapabilitiesResponse,
+        pages::PagesListResponse,
+        pages::PagePublishRequest,
+        pages::PagePublishResumeRequest,
+        pages::PagePublishResponse,
+        pages::PageConfigureRequest,
+        pages::PageConfigureResponse,
+        pages::PageUnpublishRequest,
+        pages::PageUnpublishResponse,
         BrowserWsHint,
         WorkspaceEvent,
         WorkspaceEventsResponse,
@@ -822,6 +831,14 @@ pub struct BrowserOpenApi;
         ApiCapability,
         DeploymentCapabilities,
         MachineCapabilitiesResponse,
+        pages::PagesListResponse,
+        pages::PagePublishRequest,
+        pages::PagePublishResumeRequest,
+        pages::PagePublishResponse,
+        pages::PageConfigureRequest,
+        pages::PageConfigureResponse,
+        pages::PageUnpublishRequest,
+        pages::PageUnpublishResponse,
         skills::SkillFilter,
         kanban::AttachmentOwnerKind,
     ))

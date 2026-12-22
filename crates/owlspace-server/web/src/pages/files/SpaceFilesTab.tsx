@@ -7,6 +7,7 @@ import {
   listSpaceFiles,
 } from "../../api/files";
 import { formatBytes } from "../../api/format";
+import { publishableFolders } from "../../api/page-paths";
 import { type Schema } from "../../api/session";
 import {
   spaceDriveQueryKey,
@@ -21,6 +22,7 @@ import {
   ErrorState,
   Icon,
   Pill,
+  SegmentedControl,
   Skeleton,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
@@ -29,6 +31,8 @@ import { useLocale } from "../../i18n/provider";
 import type { Org, Workspace } from "../../routes";
 import { refreshSpaceDrive } from "./model";
 import { FileMark } from "./FileMark";
+import { HostedPages } from "./HostedPages";
+import { PublishPageDialog, type PublishSource } from "./PublishPageDialog";
 import { VersionsIllustration } from "./FileGuides";
 import { Promotion, type PromoteSource } from "./PromoteDialog";
 import { Upload } from "./UploadDialog";
@@ -65,6 +69,7 @@ export function SpaceFilesTab({
   account,
   writable,
   canDelete,
+  pagesPath,
   personalUsage,
   personalUsageError,
   retryPersonalUsage,
@@ -76,11 +81,23 @@ export function SpaceFilesTab({
   account: string;
   writable: boolean;
   canDelete: boolean;
+  pagesPath: string | undefined;
   personalUsage?: Schema<"StorageUsage"> | undefined;
   personalUsageError?: unknown;
   retryPersonalUsage?: (() => void) | undefined;
 }) {
   const { locale, t } = useLocale();
+  const [showPages, setShowPages] = useState(false);
+  const [publish, setPublish] = useState<PublishSource>();
+  const pageScope =
+    writable && drive.scope === "workspace" && pagesPath
+      ? {
+          org: drive.org,
+          workspace: drive.workspace,
+          account,
+          basePath: pagesPath,
+        }
+      : undefined;
   const query = useInfiniteQuery({
     queryKey: spaceDriveQueryKey(drive),
     meta: { clearOnAccessLoss: true },
@@ -130,8 +147,29 @@ export function SpaceFilesTab({
               : "spaceFilesTab.workspaceEmptyReader",
           );
 
+  const view = pageScope && (
+    <SegmentedControl
+      label={t("pages.view")}
+      value={showPages ? "pages" : "files"}
+      options={[
+        { value: "files", label: t("nav.files") },
+        { value: "pages", label: t("pages.title") },
+      ]}
+      onChange={(next) => setShowPages(next === "pages")}
+    />
+  );
+  if (pageScope && showPages) {
+    return (
+      <>
+        {view}
+        <HostedPages scope={pageScope} />
+      </>
+    );
+  }
+
   return (
     <>
+      {view}
       {drive.scope === "organization" && !writable && (
         <p className="meta">{t("spaceFilesTab.organizationReadOnly")}</p>
       )}
@@ -178,6 +216,28 @@ export function SpaceFilesTab({
       {files &&
         (files.length ? (
           <ul className="collab-list space-file-list collection-list">
+            {pageScope &&
+              publishableFolders(
+                files.map((entry) => entry.canonical_path),
+              ).map((path) => (
+                <li key={`folder:${path}`} className="pages-folder-row">
+                  <span className="file-mark">
+                    <Icon name="folder" />
+                  </span>
+                  <span className="file-name">
+                    <strong>
+                      <bdi dir="ltr">{path}/</bdi>
+                    </strong>
+                  </span>
+                  <Button
+                    variant="quiet"
+                    aria-haspopup="dialog"
+                    onClick={() => setPublish({ path, kind: "website" })}
+                  >
+                    {t("pages.publish")}
+                  </Button>
+                </li>
+              ))}
             {files.map((entry) => (
               <SpaceItem
                 key={entry.path_id}
@@ -190,6 +250,15 @@ export function SpaceFilesTab({
                 writable={writable}
                 canDelete={canDelete}
                 canPromote={canPromote}
+                publish={
+                  pageScope && /\.md$/i.test(entry.canonical_path)
+                    ? () =>
+                        setPublish({
+                          path: entry.canonical_path,
+                          kind: "markdown",
+                        })
+                    : undefined
+                }
               />
             ))}
           </ul>
@@ -208,6 +277,13 @@ export function SpaceFilesTab({
             />
           )
         ))}
+      {pageScope && publish && (
+        <PublishPageDialog
+          scope={pageScope}
+          source={publish}
+          close={() => setPublish(undefined)}
+        />
+      )}
       {query.hasNextPage && (
         <Button
           disabled={query.isFetchingNextPage}
@@ -230,6 +306,7 @@ function SpaceItem({
   canDelete,
   canPromote,
   account,
+  publish,
 }: {
   drive: SpaceDriveTarget;
   driveName: string;
@@ -240,6 +317,7 @@ function SpaceItem({
   canDelete: boolean;
   canPromote: boolean;
   account: string;
+  publish: (() => void) | undefined;
 }) {
   const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
@@ -268,28 +346,35 @@ function SpaceItem({
 
   return (
     <li className="space-file-item">
-      <button
-        type="button"
-        className="space-file-row"
-        aria-haspopup="dialog"
-        onClick={() => setExpanded(true)}
-      >
-        <FileMark name={name} />
-        <span className="file-name">
-          <strong>
-            <bdi dir="ltr">{name}</bdi>
-          </strong>
-          {directory && (
-            <code className="muted" dir="ltr">
-              {directory}
-            </code>
-          )}
-        </span>
-        <bdi className="space-file-version mono muted" dir="ltr">
-          r{entry.revision}
-        </bdi>
-        <Icon name="chevron" className="file-chevron" />
-      </button>
+      <div className="space-publishable-row">
+        <button
+          type="button"
+          className="space-file-row"
+          aria-haspopup="dialog"
+          onClick={() => setExpanded(true)}
+        >
+          <FileMark name={name} />
+          <span className="file-name">
+            <strong>
+              <bdi dir="ltr">{name}</bdi>
+            </strong>
+            {directory && (
+              <code className="muted" dir="ltr">
+                {directory}
+              </code>
+            )}
+          </span>
+          <bdi className="space-file-version mono muted" dir="ltr">
+            r{entry.revision}
+          </bdi>
+          <Icon name="chevron" className="file-chevron" />
+        </button>
+        {publish && (
+          <Button variant="quiet" aria-haspopup="dialog" onClick={publish}>
+            {t("pages.publish")}
+          </Button>
+        )}
+      </div>
       {expanded && (
         <Dialog
           open

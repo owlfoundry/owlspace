@@ -66,6 +66,8 @@ pub enum ClientError {
     Validation(StatusCode),
     #[error("OwlSpace rate limited the request")]
     RateLimited,
+    #[error("this OwlSpace deployment does not advertise Hosted Pages")]
+    HostedPagesUnavailable,
     #[error("OwlSpace transport failed")]
     Transport,
     #[error("OwlSpace rejected the request (HTTP {0})")]

@@ -52,8 +52,8 @@ pub use config::{ServerConfig, ServerConfigFile};
 pub use dispatch::DeliveryInstructionsProvider;
 pub use jobs::{NEXT_WAKE_AT_HEADER, record_next_wake_at};
 pub use mcp::catalog::{
-    McpExtensionContext, McpExtensionOutcome, McpExtensionProvider, McpExtensionTool,
-    McpStaticSkill,
+    McpExtensionContext, McpExtensionOutcome, McpExtensionProvider, McpExtensionRechecker,
+    McpExtensionTool, McpStaticSkill,
 };
 pub use mcp::{AgentContextQuery, AgentMcp, AgentMcpOutcome};
 pub use migrations::{CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, MigrationMode};
@@ -267,6 +267,13 @@ impl ServerBuilder {
     #[must_use]
     pub fn with_organization_created(mut self, hook: impl authority::OrganizationCreated) -> Self {
         self.authority = self.authority.with_organization_created(hook);
+        self
+    }
+
+    /// Retire extension-owned state in the Workspace deletion transaction.
+    #[must_use]
+    pub fn with_workspace_deleted(mut self, hook: impl authority::WorkspaceDeleted) -> Self {
+        self.authority = self.authority.with_workspace_deleted(hook);
         self
     }
 

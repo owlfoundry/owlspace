@@ -2,6 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { useSearchParams } from "react-router";
 import { personalFileUsageOptions } from "../api/files";
+import { hostedPagesPath } from "../api/pages";
 import { useCapabilities } from "../api/session";
 import {
   resolveSpaceScope,
@@ -31,7 +32,8 @@ export function Files({
 }: WorkspaceProps & { account: string }) {
   const { t } = useLocale();
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
-  const enabled = useCapabilities(true).data?.space_files_enabled === true;
+  const capabilities = useCapabilities(true).data;
+  const enabled = capabilities?.space_files_enabled === true;
   const [params, setParams] = useSearchParams();
   const chat = params.get("show") === "chat";
   const driveScope = resolveSpaceScope(params.get("scope"), org);
@@ -105,6 +107,9 @@ export function Files({
           key={driveKey}
           drive={drive}
           driveName={driveName}
+          pagesPath={
+            capabilities && hostedPagesPath(capabilities.api_capabilities)
+          }
           access={access}
           org={org}
           workspace={workspace}
@@ -120,6 +125,7 @@ export function Files({
 function SpaceDriveSurface({
   drive,
   driveName,
+  pagesPath,
   access,
   org,
   workspace,
@@ -127,6 +133,7 @@ function SpaceDriveSurface({
 }: {
   drive: SpaceDriveTarget;
   driveName: string;
+  pagesPath: string | undefined;
   access: SpaceDriveAccess;
   org: Org;
   workspace: Workspace;
@@ -162,6 +169,7 @@ function SpaceDriveSurface({
         org={org}
         workspace={workspace}
         account={account}
+        pagesPath={pagesPath}
         writable={canOpenUpload}
         canDelete={access.canDelete}
         personalUsage={drive.scope === "personal" ? personalUsage : undefined}

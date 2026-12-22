@@ -46,6 +46,8 @@ futures-util = "0.3.34"
 # and stalls headless Windows ConPTY consumers.
 portable-pty = "=0.8.1"
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
+mime_guess = "2.0.5"
+percent-encoding = "2.3.2"
 rpassword = "7.5.5"
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"
@@ -55,6 +57,7 @@ tempfile = "3.27.0"
 time = { version = "0.3.55", features = ["formatting"] }
 thiserror = "2.0.18"
 toml = "1.2.3"
+unicode-normalization = "0.1.26"
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
@@ -74,4 +77,5 @@ tar = { version = "0.4.46", default-features = false }
 rustix = { version = "1.1.6", features = ["fs", "process"] }
 
 [dev-dependencies]
+axum = "0.8.9"
 tokio = { version = "1.53.1", features = ["test-util"] }

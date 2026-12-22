@@ -141,3 +141,131 @@ dialog[data-dialog-kind="file-details"][open] {
 [dir="rtl"] .file-chevron {
   rotate: 90deg;
 }
+
+.space-publishable-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.space-publishable-row .space-file-row {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+.space-publishable-row > .button {
+  flex: none;
+  white-space: nowrap;
+}
+.pages-folder-row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+}
+.pages-quota {
+  padding: 12px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+}
+.pages-quota-grid,
+.pages-field-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.pages-quota-item {
+  display: grid;
+  gap: 6px;
+  font-size: 13px;
+}
+.pages-quota progress {
+  --page-quota-fill: var(--owl-accent);
+  appearance: none;
+  inline-size: 100%;
+  block-size: 8px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  overflow: hidden;
+  background: var(--owl-border);
+}
+.pages-quota progress::-webkit-progress-bar {
+  background: var(--owl-border);
+}
+.pages-quota progress::-webkit-progress-value {
+  background: var(--page-quota-fill);
+}
+.pages-quota progress::-moz-progress-bar {
+  background: var(--page-quota-fill);
+}
+.pages-quota .pages-quota-full {
+  --page-quota-fill: var(--owl-danger);
+}
+.pages-quota-note {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  margin-block-start: 10px;
+}
+.pages-quota-note:empty {
+  display: none;
+}
+.pages-quota-note a,
+.pages-fields > a {
+  color: var(--owl-accent);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.pages-selection {
+  gap: 8px;
+}
+.pages-list-row {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: center;
+}
+.pages-list-name {
+  grid-column: 2;
+  display: grid;
+  gap: 2px;
+  overflow-wrap: anywhere;
+}
+.pages-list-name a {
+  font-weight: 600;
+}
+.pages-list-actions {
+  justify-content: end;
+  gap: 2px;
+}
+.pages-source {
+  overflow-wrap: anywhere;
+}
+.pages-fields {
+  display: grid;
+  min-inline-size: 0;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.pages-fields > a {
+  justify-self: start;
+  font-size: 13px;
+}
+.pages-ttl-label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.pages-share {
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 8px;
+}
+@media (width < 580px) {
+  .pages-list-row {
+    grid-template-columns: 18px minmax(0, 1fr);
+  }
+  .pages-list-actions {
+    grid-column: 2;
+    justify-content: start;
+  }
+}

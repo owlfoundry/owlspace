@@ -1,7 +1,9 @@
 #![allow(clippy::missing_panics_doc)]
 
+mod extension_lifecycle;
 mod files_http;
 pub(super) mod versity;
+mod workspace_source;
 
 use crate::common::{self, auth as browser};
 use axum::http::{Method, StatusCode};

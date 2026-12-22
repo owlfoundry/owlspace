@@ -23,7 +23,7 @@ use super::{
     read, write,
 };
 use crate::{
-    auth::{AuthError, BearerSurface, McpCaller, McpPrincipal},
+    auth::{AuthError, AuthService, BearerSurface, McpCaller, McpPrincipal},
     authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
     jobs::record_committed_wake,
     skills::{Skills, frontmatter},
@@ -65,14 +65,65 @@ impl McpExtensionTool {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct ExtensionActor {
+    account: Uuid,
+    principal: Option<Uuid>,
+    agent: Option<Uuid>,
+}
+
+impl From<&McpPrincipal> for ExtensionActor {
+    fn from(actor: &McpPrincipal) -> Self {
+        match actor {
+            McpPrincipal::Human(actor) => Self {
+                account: actor.account_id,
+                principal: actor.principal_id,
+                agent: None,
+            },
+            McpPrincipal::Agent(actor) => Self {
+                account: actor.owner_account_id,
+                principal: Some(actor.principal_id),
+                agent: Some(actor.agent_id),
+            },
+        }
+    }
+}
+
+/// Owned authority proof for rechecking a write tool after external I/O.
+/// Carries no public credential, action, or Workspace accessors.
+pub struct McpExtensionRechecker {
+    caller: McpCaller,
+    scope: WorkspaceScope,
+    action: WorkspaceAction,
+    actor: ExtensionActor,
+}
+
+impl McpExtensionRechecker {
+    /// Reauthorize the original tool and actor on a fresh read-committed write transaction.
+    /// The caller must commit its scoped mutation on this same transaction.
+    ///
+    /// # Errors
+    /// Rejects revoked credentials, actor drift, lost authority, or a stopped Organization.
+    pub async fn recheck(
+        &self,
+        auth: &AuthService,
+        tx: &mut Transaction<'_, Postgres>,
+    ) -> Result<(), AuthError> {
+        let actor = extension_write(auth, tx, &self.caller, self.scope, self.action).await?;
+        if actor != self.actor {
+            return Err(AuthorityError::Denied.into());
+        }
+        Ok(())
+    }
+}
+
 /// Identity established by the Core authorizer for this transaction and Workspace.
 pub struct McpExtensionContext<'a> {
     scope: WorkspaceScope,
-    account_id: Uuid,
-    principal_id: Option<Uuid>,
-    agent_id: Option<Uuid>,
+    actor: ExtensionActor,
     connection: &'a mut PgConnection,
     wake: Option<&'a mut Option<OffsetDateTime>>,
+    write: Option<(&'a McpCaller, WorkspaceAction)>,
 }
 
 impl McpExtensionContext<'_> {
@@ -83,17 +134,28 @@ impl McpExtensionContext<'_> {
 
     #[must_use]
     pub const fn account_id(&self) -> Uuid {
-        self.account_id
+        self.actor.account
     }
 
     #[must_use]
     pub const fn principal_id(&self) -> Option<Uuid> {
-        self.principal_id
+        self.actor.principal
     }
 
     #[must_use]
     pub const fn agent_id(&self) -> Option<Uuid> {
-        self.agent_id
+        self.actor.agent
+    }
+
+    /// Capture the authority of a real mutating tool call for an after-commit phase.
+    #[must_use]
+    pub fn rechecker(&self) -> Option<McpExtensionRechecker> {
+        self.write.map(|(caller, action)| McpExtensionRechecker {
+            caller: caller.clone(),
+            scope: self.scope,
+            action,
+            actor: self.actor,
+        })
     }
 
     /// Use this connection for scoped extension operations. Core controls the transaction.
@@ -138,27 +200,43 @@ pub trait McpExtensionProvider: Send + Sync + 'static {
     ) -> BoxFuture<'a, Result<McpExtensionOutcome, ErrorData>>;
 }
 
-fn context<'a>(
+fn context(
     scope: WorkspaceScope,
-    principal: &McpPrincipal,
-    connection: &'a mut PgConnection,
-) -> McpExtensionContext<'a> {
-    let (account_id, principal_id, agent_id) = match principal {
-        McpPrincipal::Human(actor) => (actor.account_id, actor.principal_id, None),
-        McpPrincipal::Agent(actor) => (
-            actor.owner_account_id,
-            Some(actor.principal_id),
-            Some(actor.agent_id),
-        ),
-    };
+    actor: ExtensionActor,
+    connection: &mut PgConnection,
+) -> McpExtensionContext<'_> {
     McpExtensionContext {
         scope,
-        account_id,
-        principal_id,
-        agent_id,
+        actor,
         connection,
         wake: None,
+        write: None,
     }
+}
+
+async fn extension_write(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    caller: &McpCaller,
+    scope: WorkspaceScope,
+    action: WorkspaceAction,
+) -> Result<ExtensionActor, AuthError> {
+    let token = caller.token.expose();
+    let principal = if caller.is_agent {
+        auth.authorize_agent(tx, token, scope, action)
+            .await
+            .map(McpPrincipal::Agent)
+    } else {
+        auth.authorize_bearer(tx, token, BearerSurface::Mcp, scope, action)
+            .await
+            .map(McpPrincipal::Human)
+    }?;
+    let (_, reader) = caller.read_workspace(auth, tx, scope.workspace_id).await?;
+    let actor = ExtensionActor::from(&principal);
+    if ExtensionActor::from(&reader) != actor {
+        return Err(AuthorityError::Denied.into());
+    }
+    Ok(actor)
 }
 
 struct Embedded {
@@ -376,7 +454,7 @@ impl Server {
         if let Some(provider) = &self.catalog.provider {
             for (scope, principal) in scopes {
                 if provider
-                    .is_visible(context(*scope, principal, tx), &embedded.skill.uri)
+                    .is_visible(context(*scope, principal.into(), tx), &embedded.skill.uri)
                     .await?
                 {
                     return Ok(true);
@@ -600,7 +678,7 @@ impl Server {
                         .iter()
                         .any(|(read_scope, _)| read_scope == scope)
                         && provider
-                            .is_visible(context(*scope, principal, &mut tx), name)
+                            .is_visible(context(*scope, principal.into(), &mut tx), name)
                             .await?
                     {
                         tools.push(VisibleTool {
@@ -664,7 +742,7 @@ impl Server {
             self.auth.begin().await
         }
         .map_err(read::failure)?;
-        let (_, principal) = if item.read_only {
+        let actor = if item.read_only {
             let principal = caller
                 .workspace_in_snapshot(&self.auth, &mut tx, workspace_id, item.action)
                 .await
@@ -676,41 +754,26 @@ impl Server {
                     .await
                     .map_err(|error| write::failure(AuthError::from(error)))?;
             }
-            principal
+            caller
+                .read_workspace(&self.auth, &mut tx, workspace_id)
+                .await
+                .map_err(read::failure)?;
+            ExtensionActor::from(&principal.1)
         } else {
-            let principal = if caller.is_agent {
-                self.auth
-                    .authorize_agent(&mut tx, caller.token.expose(), scope, item.action)
-                    .await
-                    .map(McpPrincipal::Agent)
-            } else {
-                self.auth
-                    .authorize_bearer(
-                        &mut tx,
-                        caller.token.expose(),
-                        BearerSurface::Mcp,
-                        scope,
-                        item.action,
-                    )
-                    .await
-                    .map(McpPrincipal::Human)
-            }
-            .map_err(write::failure)?;
-            (scope, principal)
+            extension_write(&self.auth, &mut tx, caller, scope, item.action)
+                .await
+                .map_err(write::failure)?
         };
-        caller
-            .read_workspace(&self.auth, &mut tx, workspace_id)
-            .await
-            .map_err(read::failure)?;
         if !provider
-            .is_visible(context(scope, &principal, &mut tx), &request.name)
+            .is_visible(context(scope, actor, &mut tx), &request.name)
             .await?
         {
             return Err(missing());
         }
         let mut wake = None;
-        let mut invocation = context(scope, &principal, &mut tx);
+        let mut invocation = context(scope, actor, &mut tx);
         invocation.wake = Some(&mut wake);
+        invocation.write = (!item.read_only).then_some((caller, item.action));
         let result = provider.call_tool(invocation, request).await?;
         tx.commit().await.map_err(read::database)?;
         if let Some(deadline) = wake {

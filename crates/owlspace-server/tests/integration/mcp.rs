@@ -1,3 +1,6 @@
+#[path = "mcp_rechecker.rs"]
+mod mcp_rechecker;
+
 use std::{collections::HashMap, time::Duration};
 
 use axum::{

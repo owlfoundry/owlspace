@@ -10,6 +10,7 @@ mod error;
 mod files;
 mod fleet;
 mod kanban;
+mod pages;
 mod skills;
 mod transport;
 mod ws;
@@ -29,5 +30,6 @@ pub use files::{
     SpaceFileUpload, UploadIntent, UploadedAttachment,
 };
 pub use kanban::CardListQuery;
+pub use pages::HostedPagesClient;
 pub use transport::{MachineClient, OwlSpaceClient, WorkspaceClient, deployment_origin};
 pub use ws::{MachineWsClientMessage, MachineWsEvent, MachineWsServerMessage, MachineWsStream};
