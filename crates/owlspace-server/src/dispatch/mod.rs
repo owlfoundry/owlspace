@@ -10,13 +10,15 @@ mod lifecycle;
 mod managed;
 mod status;
 mod store;
+mod tool_caller;
 pub use drain::DrainWorker;
 pub(crate) use drain::run;
 pub(crate) use input::ChannelMessage;
 pub use input::{AutomationInput, CardInput, ChannelInput, DeliveryInput, SourceInput};
 pub use lifecycle::{
-    AttemptFence, AttentionBlocker, CarrierFence, Claim, ClaimFence, Completion, CompletionOutcome,
-    DeliveryError, Dispatch, HeldClaim, Reconciliation, Refusal, TransportDisposition,
+    AttemptFence, AttentionBlocker, BusinessSkipReason, CarrierFence, Claim, ClaimFence,
+    Completion, CompletionOutcome, DeliveryError, Dispatch, HeldClaim, Reconciliation, Refusal,
+    TransportDisposition,
 };
 pub(crate) use lifecycle::{RunAnchor, RunNotifier};
 pub use managed::*;
@@ -25,6 +27,8 @@ pub(crate) use status::{
     MentionAnchor, MentionOutcomes, binding_presence, busy_agents, card_tasks, channel_activities,
     intervention_reason, mention_deliveries, mention_outcomes, resolve_presence, retryable_reason,
 };
+pub use tool_caller::ManagedToolCaller;
+pub(crate) use tool_caller::ToolAccess;
 mod observe;
 mod policy;
 mod retry;
@@ -88,6 +92,10 @@ pub enum Initiator {
         principal: Option<Uuid>,
     },
     Agent(Uuid),
+    Managed {
+        agent: Uuid,
+        authorizer: (Option<Uuid>, Option<Uuid>),
+    },
     System,
 }
 
@@ -97,28 +105,36 @@ impl Initiator {
             Self::Human { account, principal } => {
                 ("member", principal.is_none().then_some(account), principal)
             }
-            Self::Agent(principal) => ("agent", None, Some(principal)),
+            Self::Agent(principal)
+            | Self::Managed {
+                agent: principal, ..
+            } => ("agent", None, Some(principal)),
             Self::System => ("system", None, None),
         }
     }
 
-    fn authority(self) -> Identity {
-        let (_, account, principal) = self.fields();
+    pub(crate) fn authority(self) -> Identity {
+        let (account, principal) = if let Self::Managed { authorizer, .. } = self {
+            authorizer
+        } else {
+            let (_, account, principal) = self.fields();
+            (account, principal)
+        };
         Identity { account, principal }
     }
 
     fn agent(self) -> Option<Uuid> {
         match self {
-            Self::Agent(id) => Some(id),
+            Self::Agent(id) | Self::Managed { agent: id, .. } => Some(id),
             _ => None,
         }
     }
 }
 
 #[derive(Clone, Copy)]
-struct Identity {
-    account: Option<Uuid>,
-    principal: Option<Uuid>,
+pub(crate) struct Identity {
+    pub(crate) account: Option<Uuid>,
+    pub(crate) principal: Option<Uuid>,
 }
 
 #[derive(Clone, Copy)]
@@ -172,7 +188,7 @@ impl Input {
 #[derive(sqlx::FromRow)]
 struct Agent {
     machine_id: Uuid,
-    owner_account_id: Uuid,
+    owner_account_id: Option<Uuid>,
     permissions: Vec<String>,
     delivery_purposes: Vec<String>,
     managed: bool,
@@ -192,10 +208,10 @@ impl Agent {
             m.kind='managed_service' AS managed FROM agents a
             JOIN workspace_machines b ON (b.organization_id,b.workspace_id,b.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
             JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
-            WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND b.detached_at IS NULL
-            AND EXISTS (SELECT 1 FROM agent_credentials c WHERE
+            WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND a.disabled_at IS NULL AND b.detached_at IS NULL
+            AND (a.ownership_mode='workspace_shared' OR EXISTS (SELECT 1 FROM agent_credentials c WHERE
                 (c.organization_id,c.workspace_id,c.agent_id,c.credential_version)=(a.organization_id,a.workspace_id,a.id,a.credential_version)
-                AND c.revoked_at IS NULL)")
+                AND c.revoked_at IS NULL))")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_optional(&mut **tx).await
     }
 }
@@ -224,6 +240,10 @@ pub enum ReservationResult {
 }
 
 impl DispatchObserver {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Admission, guard accounting, and reservation share one transaction"
+    )]
     async fn reserve(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -246,6 +266,37 @@ impl DispatchObserver {
             Err(AuthorityError::Denied) => return Ok(ReservationResult::Suppressed),
             Err(error) => return Err(error),
         };
+        if input.input.purpose() == "attention" {
+            let channel = input.anchor.ids().2;
+            if let Initiator::Managed { agent, .. } = input.actor
+                && !store::managed_attention_sender(
+                    tx,
+                    authz,
+                    scope,
+                    agent,
+                    (input.target, target.machine_id),
+                    input.authorizer,
+                    channel,
+                )
+                .await?
+            {
+                return Ok(ReservationResult::Suppressed);
+            }
+            if target.owner_account_id.is_none()
+                && store::attention_triggerer(
+                    tx,
+                    authz,
+                    scope,
+                    input.actor.authority(),
+                    channel,
+                    input.target,
+                )
+                .await?
+                .is_none()
+            {
+                return Ok(ReservationResult::Suppressed);
+            }
+        }
         let (card, generation) = match input.anchor {
             Anchor::Card { id, generation, .. } => (Some(id), generation),
             Anchor::Channel { .. } => (None, None),
@@ -408,6 +459,99 @@ pub(crate) async fn require_work_target(
     Ok(())
 }
 
+pub(crate) async fn require_managed_work_target(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: Authorizer,
+    scope: WorkspaceScope,
+    access: ToolAccess,
+    target: Uuid,
+) -> Result<(), AuthorityError> {
+    let (account, principal) = access.authorizer;
+    let target = authorize_reservation(
+        tx,
+        authz,
+        scope,
+        Identity { account, principal },
+        target,
+        "work",
+    )
+    .await?;
+    require_managed_sender(tx, authz, scope, access.agent, target.machine_id).await
+}
+
+pub(crate) async fn require_managed_attention_target(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: Authorizer,
+    scope: WorkspaceScope,
+    access: ToolAccess,
+    target: Uuid,
+) -> Result<(), AuthorityError> {
+    let (account, principal) = access.authorizer;
+    let target = authorize_reservation(
+        tx,
+        authz,
+        scope,
+        Identity { account, principal },
+        target,
+        "attention",
+    )
+    .await?;
+    require_managed_sender(tx, authz, scope, access.agent, target.machine_id).await
+}
+
+pub(crate) async fn managed_directory_dispatch(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: Authorizer,
+    scope: WorkspaceScope,
+    access: ToolAccess,
+    id: Uuid,
+) -> Result<bool, AuthorityError> {
+    let Some(target) = Agent::load(tx, scope, id).await? else {
+        return Ok(false);
+    };
+    let result = async {
+        let (account, principal) = access.authorizer;
+        authorized_dispatch(
+            tx,
+            authz,
+            scope,
+            Identity { account, principal },
+            &target,
+            id,
+        )
+        .await?;
+        require_managed_sender(tx, authz, scope, access.agent, target.machine_id).await
+    }
+    .await;
+    match result {
+        Ok(()) => Ok(true),
+        Err(AuthorityError::Denied) => Ok(false),
+        Err(error) => Err(error),
+    }
+}
+
+async fn require_managed_sender(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: Authorizer,
+    scope: WorkspaceScope,
+    sender: Uuid,
+    machine: Uuid,
+) -> Result<(), AuthorityError> {
+    let actor = Agent::load(tx, scope, sender)
+        .await?
+        .ok_or(AuthorityError::Denied)?;
+    if actor.owner_account_id.is_some()
+        || !actor.has("dispatch")
+        || !actor.has("write")
+        || !actor.has("read")
+    {
+        return Err(AuthorityError::Denied);
+    }
+    authz
+        .check_dispatch_group(tx, scope, Some(sender), machine)
+        .await
+}
+
 async fn authorize_reservation(
     tx: &mut Transaction<'_, Postgres>,
     authz: Authorizer,
@@ -426,7 +570,7 @@ async fn authorize_reservation(
         return Err(AuthorityError::Denied);
     }
     authz
-        .agent_owner(tx, scope, target.owner_account_id, WorkspaceAction::Read)
+        .agent_ceiling(tx, scope, target.owner_account_id, WorkspaceAction::Read)
         .await?;
     authorized_dispatch(tx, authz, scope, identity, &target, agent).await?;
     Ok(target)
@@ -454,7 +598,7 @@ async fn authorized_dispatch(
             authz
                 .check_dispatch_group(tx, scope, Some(principal), target.machine_id)
                 .await?;
-            actor.owner_account_id
+            actor.owner_account_id.ok_or(AuthorityError::Denied)?
         } else {
             sqlx::query_scalar("SELECT m.account_id FROM principals p JOIN members m
                 ON (m.organization_id,m.workspace_id,m.id)=(p.organization_id,p.workspace_id,p.member_id)

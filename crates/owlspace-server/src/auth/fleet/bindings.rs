@@ -24,7 +24,7 @@ type WorkspaceMachineRow = (
     String,
     String,
     Option<Uuid>,
-    Uuid,
+    Option<Uuid>,
     Option<String>,
     Option<String>,
 );
@@ -310,14 +310,14 @@ impl AuthService {
     ) -> Result<()> {
         let authorizer = self.authority.authorizer();
         attached(tx, scope, id).await?;
-        let owner: Uuid = sqlx::query_scalar(
+        let owner: Option<Uuid> = sqlx::query_scalar(
             "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2)",
         )
         .bind(scope.organization_id)
         .bind(id)
         .fetch_one(&mut **tx)
         .await?;
-        if owner == actor.account_id || actor.organization_role >= OrgRole::Admin {
+        if owner == Some(actor.account_id) || actor.organization_role >= OrgRole::Admin {
             return Ok(());
         }
         if group_machine_grant(tx, scope, actor.principal_id, id).await? {
@@ -365,6 +365,10 @@ impl AuthService {
         Ok(visible)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Load the authorized fleet snapshot before probing presence"
+    )]
     pub(super) async fn workspace_machine(
         &self,
         session: &VerifiedSession,
@@ -383,17 +387,24 @@ impl AuthService {
         let owner_can_write = match self
             .authority
             .authorizer()
-            .agent_owner(&mut tx, scope, owner, WorkspaceAction::Write)
+            .agent_ceiling(&mut tx, scope, owner, WorkspaceAction::Write)
             .await
         {
-            Ok(_) => true,
+            Ok(()) if owner.is_none() => {
+                !self
+                    .authority
+                    .organization_suspended(&mut tx, scope.organization_id)
+                    .await?
+            }
+            Ok(()) => true,
             Err(AuthorityError::Denied) => false,
             Err(error) => return Err(error.into()),
         };
         let rows = sqlx::query_as::<_, AgentRegistrationRow>(
-            "SELECT a.id, a.name, to_jsonb(a.delivery_purposes) AS delivery_purposes, EXISTS
+            "SELECT a.id, a.name, to_jsonb(a.delivery_purposes) AS delivery_purposes,
+                    ((a.ownership_mode='workspace_shared' AND a.disabled_at IS NULL) OR EXISTS
                     (SELECT 1 FROM agent_credentials c WHERE (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) =
-                     (a.organization_id, a.workspace_id, a.id, a.credential_version) AND c.revoked_at IS NULL) AS credential_active,
+                     (a.organization_id, a.workspace_id, a.id, a.credential_version) AND c.revoked_at IS NULL)) AS credential_active,
                     a.permissions @> ARRAY['read','write'] AS can_respond,
                     a.desired_runtime_config, a.observed_runtime_state
              FROM agents a
@@ -412,7 +423,11 @@ impl AuthService {
                 .is_ok()
             && group_machine_grant(&mut tx, scope, admission.principal_id, id).await?;
         let reader = crate::channels::Reader::human(caller.account_id, admission);
-        let agent_ids = rows.iter().map(|row| row.id).collect::<Vec<_>>();
+        let agent_ids = rows
+            .iter()
+            .filter(|row| owner.is_some() || row.credential_active)
+            .map(|row| row.id)
+            .collect::<Vec<_>>();
         let presence = crate::dispatch::binding_presence(
             &mut tx,
             scope,
@@ -439,8 +454,13 @@ impl AuthService {
         let agents = rows
             .into_iter()
             .map(|row| {
-                let state = presence[&row.id];
-                row.registration(can_dispatch, owner_can_write, state)
+                let state = presence
+                    .get(&row.id)
+                    .copied()
+                    .unwrap_or(owlspace_types::fleet::AgentPresence::Offline);
+                let admits_write = owner_can_write
+                    && (owner.is_some() || row.credential_active && row.can_respond);
+                row.registration(can_dispatch, admits_write, state)
             })
             .collect();
         Ok(WorkspaceMachine {

@@ -90,6 +90,7 @@ pub(super) async fn claim_projection(
                 after: from,
                 limit: FIRST_PAGE,
                 first: true,
+                include_agent_messages: false,
             },
             observed,
         )
@@ -266,6 +267,7 @@ pub(super) struct Page {
     pub after: i64,
     pub limit: i64,
     pub first: bool,
+    pub include_agent_messages: bool,
 }
 
 pub(super) async fn channel(
@@ -358,7 +360,7 @@ async fn channel_entries(
         WHERE (organization_id,workspace_id,channel_id,thread_epoch)=($1,$2,$3,$4) AND seq>$5 AND seq<=$6
         AND entry_kind='message' AND deleted_at IS NULL AND (NOT $7 OR author_account_id IS NOT NULL) ORDER BY seq LIMIT $8")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(epoch)
-        .bind(page.after).bind(page.to).bind(d.input_kind=="dm").bind(page.limit+1)
+        .bind(page.after).bind(page.to).bind(d.input_kind=="dm" && !page.include_agent_messages).bind(page.limit+1)
         .fetch_all(&mut **tx).await?;
     let Some(first) = heads.first() else {
         return Ok((Vec::new(), None));
@@ -451,7 +453,7 @@ async fn attachments(
 ) -> Result<Vec<ChannelMessage>> {
     use crate::authority::AuthorityError;
     let s = key.scope;
-    let owner: Uuid = sqlx::query_scalar(
+    let owner: Option<Uuid> = sqlx::query_scalar(
         "SELECT owner_account_id FROM agents WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
     )
     .bind(s.organization_id)
@@ -460,13 +462,21 @@ async fn attachments(
     .fetch_one(&mut **tx)
     .await?;
     let authority = auth.authority().authorizer();
-    let files = match authority
-        .workspace(tx, human(owner), s, WorkspaceAction::FileRead)
-        .await
-    {
-        Ok(_) => true,
-        Err(AuthorityError::Denied) => false,
-        Err(e) => return Err(e.into()),
+    let files = if let Some(owner) = owner {
+        match authority
+            .workspace(tx, human(owner), s, WorkspaceAction::FileRead)
+            .await
+        {
+            Ok(_) => true,
+            Err(AuthorityError::Denied) => false,
+            Err(e) => return Err(e.into()),
+        }
+    } else if let Some(channel) = d.channel_id {
+        // The delivery already passed live target and anchor admission. Metadata is
+        // limited to its scoped message range and the same channel ACL as the input.
+        super::store::agent_can_read_channel(tx, s, channel, d.target_agent_id).await?
+    } else {
+        false
     };
     let mut attachments = std::collections::BTreeMap::<Uuid, Vec<AttachmentInfo>>::new();
     if files && !messages.is_empty() {

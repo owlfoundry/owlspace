@@ -1,14 +1,41 @@
 use std::{future::Future, pin::Pin};
 
+use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::{authority::WorkspaceScope, context_observations::Observation};
+use crate::{
+    authority::{AuthorityFuture, WorkspaceScope},
+    context_observations::Observation,
+};
 
 use super::{
-    AttemptFence, Claim, ClaimFence, Completion, CompletionOutcome, DeliveryInput, Dispatch,
-    HeldClaim, Reconciliation, Refusal, TransportDisposition,
-    lifecycle::{Executor, Result},
+    AttemptFence, BusinessSkipReason, ChannelInput, Claim, ClaimFence, Completion,
+    CompletionOutcome, DeliveryInput, Dispatch, HeldClaim, Reconciliation, Refusal,
+    TransportDisposition,
+    lifecycle::{DeliveryError, Executor, Result},
 };
+
+/// Revalidate and lock a managed executor's active worker lease on Core's
+/// transaction connection. Implementations must not acquire Core authority
+/// locks or use network services. A successful fence is held until commit.
+pub trait ManagedWorkerFence: Send + Sync {
+    fn check<'a>(&'a self, db: &'a mut PgConnection, fence: ClaimFence) -> AuthorityFuture<'a, ()>;
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum Worker<'a> {
+    Byo(Uuid),
+    Managed(&'a dyn ManagedWorkerFence),
+}
+
+/// Select a bounded page in the delivery's claimed Channel and thread epoch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedHistory {
+    /// Messages at or before the start of this claim, including Agent replies in a DM.
+    History,
+    /// The input selected for this claim, excluding messages after its upper bound.
+    Increment,
+}
 
 pub type ExecutorFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
 
@@ -94,14 +121,24 @@ impl Dispatch {
 }
 
 impl ManagedClaim {
-    fn caller(&self) -> Executor<'static> {
+    #[must_use]
+    pub const fn target(&self) -> ExecutionTarget {
+        self.target
+    }
+
+    #[must_use]
+    pub const fn attempt(&self) -> AttemptFence {
+        self.attempt
+    }
+
+    pub(super) fn caller(&self) -> Executor<'static> {
         Executor::Managed {
             agent: self.target.agent_id,
             machine: self.target.machine_id,
             byo: self.byo,
         }
     }
-    fn fence(&self, generation: Uuid) -> ClaimFence {
+    pub(crate) fn fence(&self, generation: Uuid) -> ClaimFence {
         ClaimFence {
             attempt: self.attempt,
             claim_generation: generation,
@@ -118,6 +155,19 @@ impl ManagedClaim {
             .await
     }
 
+    /// Settle a live offered attempt without claiming or advancing its input cursor.
+    /// # Errors
+    /// Returns a stale attempt, authorization, replay conflict, or persistence error.
+    pub async fn business_skip(
+        &self,
+        operation: Uuid,
+        reason: BusinessSkipReason,
+    ) -> Result<Completion> {
+        self.dispatch
+            .business_skip_as(self.caller(), self.attempt, None, operation, reason)
+            .await
+    }
+
     pub(crate) async fn receipt_cloud(&self, offer: &Offer) -> Result<TransportDisposition> {
         debug_assert!(self.byo);
         self.dispatch
@@ -129,7 +179,13 @@ impl ManagedClaim {
         debug_assert!(self.byo);
         Ok(self
             .dispatch
-            .claim_with_worker(self.caller(), self.attempt, None, None, Some(worker))
+            .claim_with_worker(
+                self.caller(),
+                self.attempt,
+                None,
+                None,
+                Some(Worker::Byo(worker)),
+            )
             .await?
             .map(|claim| claim.lease))
     }
@@ -149,6 +205,29 @@ impl ManagedClaim {
         self.dispatch
             .claim_as(self.caller(), self.attempt, None, None)
             .await
+    }
+
+    /// Claim using a worker lease checked inside the Core claim transaction.
+    /// # Errors
+    /// Returns a stale attempt or worker lease, denied authority, or persistence error.
+    pub async fn claim_fenced(&self, worker: &dyn ManagedWorkerFence) -> Result<Claim> {
+        let claim = self
+            .dispatch
+            .claim_with_worker(
+                self.caller(),
+                self.attempt,
+                None,
+                None,
+                Some(Worker::Managed(worker)),
+            )
+            .await?;
+        let Some(claim) = claim else {
+            return Ok(Claim::Redundant);
+        };
+        Ok(Claim::Held {
+            lease: claim.lease,
+            input: claim.input.ok_or(DeliveryError::Stale)?,
+        })
     }
 
     /// # Errors
@@ -188,7 +267,28 @@ impl ManagedClaim {
                 true,
                 running,
                 None,
-                Some(worker),
+                Some(Worker::Byo(worker)),
+            )
+            .await
+    }
+
+    /// Renew a Workspace-owned claim under the same transaction as the worker lease check.
+    /// # Errors
+    /// Returns a stale claim or worker lease, denied authority, or persistence error.
+    pub async fn renew_fenced(
+        &self,
+        generation: Uuid,
+        running: bool,
+        worker: &dyn ManagedWorkerFence,
+    ) -> Result<HeldClaim> {
+        self.dispatch
+            .observe(
+                self.caller(),
+                self.fence(generation),
+                true,
+                running,
+                None,
+                Some(Worker::Managed(worker)),
             )
             .await
     }
@@ -207,6 +307,50 @@ impl ManagedClaim {
             )
             .await
             .map(|_| ())
+    }
+
+    /// Report progress with a live worker lease without extending the Core claim.
+    /// # Errors
+    /// Returns a stale claim or worker lease, denied authority, or persistence error.
+    pub async fn report_fenced(
+        &self,
+        generation: Uuid,
+        worker: &dyn ManagedWorkerFence,
+    ) -> Result<()> {
+        self.dispatch
+            .observe(
+                self.caller(),
+                self.fence(generation),
+                false,
+                true,
+                None,
+                Some(Worker::Managed(worker)),
+            )
+            .await
+            .map(|_| ())
+    }
+
+    /// Read the claimed discussion's bounded visible history or fixed incremental range.
+    /// # Errors
+    /// Returns a stale claim or worker lease, invalid page, or denied authority.
+    pub async fn read_history(
+        &self,
+        generation: Uuid,
+        worker: &dyn ManagedWorkerFence,
+        segment: ManagedHistory,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<ChannelInput> {
+        self.dispatch
+            .read_managed_history(
+                self.caller(),
+                self.fence(generation),
+                worker,
+                segment,
+                after,
+                limit,
+            )
+            .await
     }
 
     /// # Errors
@@ -282,6 +426,28 @@ impl ManagedClaim {
     ) -> Result<DeliveryInput> {
         self.dispatch
             .read_held_input(self.caller(), self.fence(generation), after, limit)
+            .await
+    }
+
+    /// Rebuild the held delivery's input with its original claimed range after worker adoption.
+    /// This does not advance the discussion cursor or create a new claim.
+    ///
+    /// # Errors
+    /// Returns a stale claim or worker lease, invalid page, or denied authority.
+    pub async fn read_delivery_input_fenced(
+        &self,
+        generation: Uuid,
+        worker: &dyn ManagedWorkerFence,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<DeliveryInput> {
+        self.dispatch
+            .read_managed_input(
+                self.caller(),
+                self.fence(generation),
+                worker,
+                (after, limit),
+            )
             .await
     }
 

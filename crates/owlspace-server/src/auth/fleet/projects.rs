@@ -154,7 +154,7 @@ impl AuthService {
                     .await?
                     .principal_id,
             ),
-            Caller::Human(_) => return Err(AuthError::Unauthorized),
+            Caller::Human(_) | Caller::Managed(_) => return Err(AuthError::Unauthorized),
         };
         let replay_ttl = self
             .authority()

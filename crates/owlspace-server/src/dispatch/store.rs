@@ -1,5 +1,5 @@
 use owlspace_types::memory::MemoryScope;
-use sqlx::{AssertSqlSafe, Postgres, Transaction};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -185,7 +185,8 @@ pub(super) async fn lock_attempt(
         let mut tx = auth.begin().await?;
         let s = key.scope;
         let accounts = account_ids(&mut tx, key).await?;
-        if accounts.is_empty() {
+        if accounts.is_empty() && !sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3))")
+            .bind(s.organization_id).bind(s.workspace_id).bind(key.id).fetch_one(&mut *tx).await? {
             return Ok(LockAttempt::Stale);
         }
         if skip {
@@ -225,7 +226,7 @@ pub(super) async fn lock_attempt(
                 let owner = sqlx::query_scalar(
                         "SELECT a.owner_account_id FROM deliveries d JOIN agents a
                          ON (a.organization_id,a.workspace_id,a.id)=(d.organization_id,d.workspace_id,d.target_agent_id)
-                         WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,$3)",
+                         WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,$3) AND a.owner_account_id IS NOT NULL",
                     )
                     .bind(s.organization_id).bind(s.workspace_id).bind(key.id)
                     .fetch_optional(&mut *tx).await?;
@@ -391,6 +392,117 @@ pub(super) async fn check_carrier(
     Ok(())
 }
 
+pub(super) async fn current_thread_epoch(
+    db: &mut PgConnection,
+    key: Key,
+    d: &Delivery,
+) -> sqlx::Result<bool> {
+    let Some(channel) = d.channel_id else {
+        return Ok(true);
+    };
+    sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM channels WHERE (organization_id,workspace_id,id,thread_epoch)=($1,$2,$3,$4))")
+        .bind(key.scope.organization_id).bind(key.scope.workspace_id).bind(channel).bind(d.thread_epoch).fetch_one(db).await
+}
+
+pub(super) async fn workspace_shared(
+    db: &mut PgConnection,
+    key: Key,
+    d: &Delivery,
+) -> sqlx::Result<bool> {
+    sqlx::query_scalar(
+        "SELECT ownership_mode='workspace_shared' FROM machines WHERE (organization_id,id)=($1,$2)",
+    )
+    .bind(key.scope.organization_id)
+    .bind(d.machine_id)
+    .fetch_one(db)
+    .await
+}
+
+pub(super) async fn attention_triggerer(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: super::Authorizer,
+    scope: WorkspaceScope,
+    actor: Identity,
+    channel: Option<Uuid>,
+    agent: Uuid,
+) -> std::result::Result<Option<Uuid>, AuthorityError> {
+    let account = if let Some(principal) = actor.principal {
+        super::automation::member_account(tx, scope, principal).await?
+    } else {
+        actor.account
+    };
+    let Some(account) = account else {
+        return Ok(None);
+    };
+    match authz
+        .workspace(tx, super::human(account), scope, WorkspaceAction::Write)
+        .await
+    {
+        Ok(caller) if actor.principal.is_none() || caller.principal_id == actor.principal => (),
+        Ok(_) | Err(AuthorityError::Denied) => return Ok(None),
+        Err(error) => return Err(error),
+    }
+    if let Some(channel) = channel
+        && (!agent_can_read_channel(tx, scope, channel, agent).await?
+            || crate::channels::visible_humans(tx, authz, scope, channel, &[account])
+                .await?
+                .is_empty())
+    {
+        return Ok(None);
+    }
+    Ok(Some(account))
+}
+
+pub(super) async fn managed_attention_sender(
+    tx: &mut Transaction<'_, Postgres>,
+    authz: super::Authorizer,
+    scope: WorkspaceScope,
+    sender: Uuid,
+    (target, machine): (Uuid, Uuid),
+    root: Identity,
+    channel: Option<Uuid>,
+) -> std::result::Result<bool, AuthorityError> {
+    match super::require_managed_sender(tx, authz, scope, sender, machine).await {
+        Ok(()) => (),
+        Err(AuthorityError::Denied) => return Ok(false),
+        Err(error) => return Err(error),
+    }
+    if let Some(channel) = channel {
+        return Ok(agent_can_read_channel(tx, scope, channel, sender).await?
+            && agent_can_read_channel(tx, scope, channel, target).await?
+            && channel_authorizer(tx, authz, scope, root, channel).await?);
+    }
+    Ok(true)
+}
+
+impl Delivery {
+    fn authorizer_identity(&self) -> Identity {
+        Identity {
+            account: self.authorizer_account_id,
+            principal: self.authorizer_principal_id,
+        }
+    }
+
+    fn managed_attention_sender(&self) -> Option<Uuid> {
+        (self.purpose == "attention"
+            && self.actor_kind == "agent"
+            && self.actor_principal_id != self.authorizer_principal_id)
+            .then_some(self.actor_principal_id)
+            .flatten()
+    }
+
+    pub(super) fn attention_identity(&self) -> Identity {
+        if self.managed_attention_sender().is_some() {
+            self.authorizer_identity()
+        } else {
+            Identity {
+                account: self.actor_account_id,
+                principal: self.actor_principal_id,
+            }
+        }
+    }
+}
+
 pub(super) async fn authority(
     auth: &AuthService,
     tx: &mut Transaction<'_, Postgres>,
@@ -428,14 +540,41 @@ pub(super) async fn authority(
     .await;
     match result {
         Ok(agent) if agent.machine_id == d.machine_id => {
+            if let Some(sender) = d.managed_attention_sender()
+                && !managed_attention_sender(
+                    tx,
+                    authz,
+                    key.scope,
+                    sender,
+                    (d.target_agent_id, agent.machine_id),
+                    d.authorizer_identity(),
+                    d.channel_id,
+                )
+                .await?
+            {
+                return Ok(false);
+            }
+            if agent.owner_account_id.is_none()
+                && d.purpose == "attention"
+                && attention_triggerer(
+                    tx,
+                    authz,
+                    key.scope,
+                    d.attention_identity(),
+                    d.channel_id,
+                    d.target_agent_id,
+                )
+                .await?
+                .is_none()
+            {
+                return Ok(false);
+            }
             if d.work() {
+                let Some(owner) = agent.owner_account_id else {
+                    return Ok(false);
+                };
                 match authz
-                    .agent_owner(
-                        tx,
-                        key.scope,
-                        agent.owner_account_id,
-                        WorkspaceAction::Write,
-                    )
+                    .agent_owner(tx, key.scope, owner, WorkspaceAction::Write)
                     .await
                 {
                     Ok(_) => (),
@@ -472,7 +611,7 @@ pub(super) async fn channel_authorizer(
     s: WorkspaceScope,
     identity: Identity,
     channel: Uuid,
-) -> std::result::Result<bool, crate::channels::ChannelError> {
+) -> std::result::Result<bool, sqlx::Error> {
     // A dispatch grant cannot retain access to a private discussion after the
     // triggering author loses membership.
     if let Some(account) = identity.account {
@@ -502,7 +641,7 @@ pub(super) async fn channel_authorizer(
                 .is_empty(),
         );
     }
-    Ok(agent_can_read_channel(tx, s, channel, principal).await?)
+    agent_can_read_channel(tx, s, channel, principal).await
 }
 
 // Current ACL is independent of archival and thread epoch. Those are anchor fences,
@@ -700,6 +839,7 @@ pub(super) async fn attention_failure(
 ) -> Result<crate::kanban::DeliveryEffects> {
     use crate::inbox::{NotificationCategory, NotificationInput, record_batch};
     let s = key.scope;
+    let triggerer = d.attention_identity();
     let actor: Option<Uuid> = sqlx::query_scalar(
         "SELECT m.account_id FROM principals p JOIN members m
         ON (p.organization_id,p.workspace_id,p.member_id)=(m.organization_id,m.workspace_id,m.id)
@@ -707,7 +847,7 @@ pub(super) async fn attention_failure(
     )
     .bind(s.organization_id)
     .bind(s.workspace_id)
-    .bind(d.actor_principal_id)
+    .bind(triggerer.principal)
     .fetch_optional(&mut **tx)
     .await?;
     let mut candidates: Vec<Uuid> = if let Some(owner) = anchor.dm_owner {
@@ -724,7 +864,7 @@ pub(super) async fn attention_failure(
     if let Some(channel) = d.channel_id {
         candidates = crate::channels::visible_humans(tx, authz, s, channel, &candidates).await?;
     }
-    let actor = d.actor_account_id.or(actor);
+    let actor = triggerer.account.or(actor);
     let mut recipients = Vec::new();
     for candidate in candidates {
         match authz.workspace_admission(tx, human(candidate), s).await {

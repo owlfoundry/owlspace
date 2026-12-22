@@ -847,6 +847,22 @@ dialog::backdrop {
   padding: 3px 6px;
   color: var(--owl-danger);
 }
+.agent-label {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  min-block-size: 20px;
+  padding-inline: 5px;
+  border: 1px solid var(--owl-border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--owl-surface-hover);
+  color: var(--owl-ink);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.2;
+  vertical-align: middle;
+  white-space: nowrap;
+}
 .picker-chips {
   display: flex;
   flex-wrap: wrap;
@@ -873,7 +889,7 @@ dialog::backdrop {
   color: var(--owl-ink);
   border-color: var(--owl-border-strong);
 }
-.picker-chip span {
+.picker-chip > span:not(.agent-label) {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;

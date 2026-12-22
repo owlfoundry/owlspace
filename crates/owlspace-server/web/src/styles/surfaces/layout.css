@@ -259,6 +259,11 @@
   flex-wrap: wrap;
   row-gap: 8px;
 }
+.mention-delivery {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
 .collab-list {
   list-style: none;
   padding: 0;

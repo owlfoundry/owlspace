@@ -125,7 +125,8 @@ pub struct DirectoryAgent {
     pub agent_id: Uuid,
     pub principal_id: Uuid,
     pub name: String,
-    pub owner: HumanIdentity,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner: Option<HumanIdentity>,
     pub machine: MachineIdentity,
     pub is_default_agent: bool,
     pub is_self: bool,

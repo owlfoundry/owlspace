@@ -16,6 +16,7 @@ pub(crate) use fleet::{
 };
 pub use invites::{InviteBounds, InviteMint, InviteRedemption, MintedInvite};
 pub use membership::{GroupChange, WorkspaceLifecycle, WorkspaceLifecycleEffects};
+pub use owlspace_types::fleet::OwnershipMode;
 use owlspace_types::{TenancyMode, administration as dto, auth::QuotaExceeded, fleet::MachineKind};
 use sqlx::{PgConnection, Postgres, Transaction};
 use thiserror::Error;
@@ -211,11 +212,13 @@ pub enum FleetAddition {
     Machine {
         machine_id: Uuid,
         kind: MachineKind,
+        ownership_mode: OwnershipMode,
     },
     Agent {
         workspace_id: Uuid,
         agent_id: Uuid,
         kind: MachineKind,
+        ownership_mode: OwnershipMode,
     },
 }
 
@@ -310,6 +313,20 @@ pub trait QuotaPolicy: Send + Sync + 'static {
         addition: FleetAddition,
     ) -> AuthorityFuture<'a, Option<i64>> {
         Box::pin(async move { Ok(Some(fleet_count(db, org, addition).await?)) })
+    }
+
+    /// Check a prospective Agent name under the Workspace write lock.
+    /// `name` is trimmed and Unicode case-folded. Exclude `agent_id` when checking
+    /// for collisions; Core does not migrate or reject existing duplicate names.
+    fn check_agent_name<'a>(
+        &'a self,
+        _db: &'a mut PgConnection,
+        _scope: WorkspaceScope,
+        _agent_id: Uuid,
+        _mode: OwnershipMode,
+        _name: &'a str,
+    ) -> AuthorityFuture<'a, ()> {
+        Box::pin(std::future::ready(Ok(())))
     }
 
     /// Resolve storage limits before taking Workspace locks.
@@ -792,6 +809,20 @@ impl Authority {
         self.quota.limits(db, org).await
     }
 
+    pub(crate) async fn check_agent_name(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        agent_id: Uuid,
+        mode: OwnershipMode,
+        name: &str,
+    ) -> Result<()> {
+        let folded = unicase::UniCase::new(name.trim()).to_folded_case();
+        self.quota
+            .check_agent_name(db, scope, agent_id, mode, &folded)
+            .await
+    }
+
     pub(crate) async fn check_fleet_addition(
         &self,
         db: &mut PgConnection,
@@ -1045,14 +1076,19 @@ pub(crate) async fn active_machines(db: &mut PgConnection, org: Uuid) -> Result<
         WHERE m.organization_id = $1 AND (EXISTS (SELECT 1 FROM machine_credentials c
         WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
         AND c.revoked_at IS NULL) OR EXISTS (SELECT 1 FROM cloud_service_connections c
-        WHERE (c.organization_id,c.machine_id)=(m.organization_id,m.id) AND c.disconnected_at IS NULL))").bind(org).fetch_one(db).await?)
+        WHERE (c.organization_id,c.machine_id)=(m.organization_id,m.id) AND c.disconnected_at IS NULL)
+        OR (m.ownership_mode='workspace_shared' AND EXISTS (SELECT 1 FROM workspace_machines wm
+        JOIN workspaces w ON (w.organization_id,w.id)=(wm.organization_id,wm.workspace_id)
+        WHERE (wm.organization_id,wm.workspace_id,wm.machine_id)=(m.organization_id,m.shared_workspace_id,m.id)
+          AND wm.detached_at IS NULL AND w.status <> 'deleted')))").bind(org).fetch_one(db).await?)
 }
 
 pub(crate) async fn active_agents(db: &mut PgConnection, org: Uuid) -> Result<i64> {
     Ok(sqlx::query_scalar(
         "SELECT count(*) FROM agents a JOIN workspaces w
         ON (w.organization_id, w.id) = (a.organization_id, a.workspace_id)
-        WHERE a.organization_id = $1 AND a.removed_at IS NULL AND w.status <> 'deleted'",
+        WHERE a.organization_id = $1 AND a.removed_at IS NULL AND a.disabled_at IS NULL
+          AND w.status <> 'deleted'",
     )
     .bind(org)
     .fetch_one(db)

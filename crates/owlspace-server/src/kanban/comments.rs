@@ -138,13 +138,16 @@ impl Kanban<'_> {
         edit.attachments
             .sort_unstable_by_key(|entry| entry.intent_id);
         validate_edit(&edit)?;
+        if matches!(caller, Caller::Managed(_)) && !edit.attachments.is_empty() {
+            return Err(AuthorityError::Denied.into());
+        }
         let operation = owner_key(edit.target, edit.idempotency_key)?;
         let adapter = Owner::new(self, caller, edit.target, Some(&edit));
         if !edit.attachments.is_empty() {
             let ids: Vec<_> = edit.attachments.iter().map(|file| file.intent_id).collect();
             let files = files.ok_or(KanbanError::Invalid("Chat Files are unavailable"))?;
             files
-                .publish_chat_uploads(self.file_caller(caller), scope, &adapter, &operation, &ids)
+                .publish_chat_uploads(self.file_caller(caller)?, scope, &adapter, &operation, &ids)
                 .await?;
             let (committed, replay) = adapter
                 .result
@@ -184,6 +187,11 @@ impl Kanban<'_> {
         let prepared = op.store_comment(&card, previous, &edit, can_link).await?;
         let (committed, replay) = op.project_comment(self.observer, card, prepared).await?;
         request.record(&mut tx, committed.source_id).await?;
+        if let Caller::Managed(managed) = caller {
+            managed
+                .authorize_in(&mut tx, scope, WorkspaceAction::Write)
+                .await?;
+        }
         tx.commit().await?;
         replay.committed(scope);
         Ok(committed)
@@ -442,7 +450,7 @@ impl Kanban<'_> {
         let adapter = Owner::new(self, caller, request.target, None);
         Ok(files
             .create_chat_upload_intent(
-                self.file_caller(caller),
+                self.file_caller(caller)?,
                 scope,
                 &adapter,
                 &operation,
@@ -459,7 +467,7 @@ impl Kanban<'_> {
         intent: Uuid,
     ) -> Result<()> {
         Ok(files
-            .cancel_chat_upload_intent(self.file_caller(caller), scope, intent)
+            .cancel_chat_upload_intent(self.file_caller(caller)?, scope, intent)
             .await?)
     }
 
@@ -473,7 +481,7 @@ impl Kanban<'_> {
     ) -> Result<crate::files::SpaceVersion> {
         Ok(files
             .promote_chat_file(
-                self.file_caller(caller),
+                self.file_caller(caller)?,
                 &Owner::reader(self, caller),
                 source,
                 target,
@@ -492,7 +500,10 @@ impl Kanban<'_> {
     ) -> Result<crate::files::SpaceVersion> {
         Ok(files
             .promote_chat_relative(
-                self.file_caller(caller),
+                match caller {
+                    Caller::Managed(managed) => FileCaller::Managed(managed),
+                    _ => self.file_caller(caller)?,
+                },
                 &Owner::reader(self, caller),
                 source,
                 target,
@@ -510,7 +521,7 @@ impl Kanban<'_> {
     ) -> Result<(DownloadTarget, std::time::Duration)> {
         Ok(files
             .download_chat_file(
-                self.file_caller(caller),
+                self.file_caller(caller)?,
                 &Owner::reader(self, caller),
                 source,
                 request,
@@ -540,13 +551,14 @@ impl Kanban<'_> {
         }
     }
 
-    fn file_caller<'a>(&'a self, caller: Caller<'a>) -> FileCaller<'a> {
-        match caller {
+    fn file_caller<'a>(&'a self, caller: Caller<'a>) -> Result<FileCaller<'a>> {
+        Ok(match caller {
+            Caller::Managed(_) => return Err(crate::authority::AuthorityError::Denied.into()),
             Caller::Human(human) => FileCaller::Human(human),
             Caller::Session(session) => FileCaller::Session(self.auth, session),
             Caller::Delegated(bearer, surface) => FileCaller::Delegated(self.auth, bearer, surface),
             Caller::Agent(bearer) => FileCaller::Agent(self.auth, bearer),
-        }
+        })
     }
 }
 

@@ -13,7 +13,7 @@ use crate::{
     },
 };
 
-use super::{ChannelError, Content, Message, Reader, Result, read_sql};
+use super::{ChannelError, Content, Message, Reader, Result};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Type)]
 #[sqlx(type_name = "text", rename_all = "snake_case")]
@@ -252,7 +252,7 @@ pub(crate) async fn discussions(
     card: Uuid,
     reader: Reader,
 ) -> std::result::Result<Vec<LinkedDiscussion>, sqlx::Error> {
-    let visible = read_sql("ch", "$4", "$5");
+    let visible = Reader::scoped_sql("ch", "$4", "$5", 6);
     sqlx::query_as(AssertSqlSafe(format!(
         "SELECT ch.id AS channel_id,m.id AS message_id,ch.name AS channel_name,left(m.body, 200) AS snippet,
             bool_or(l.source = 'created_from_message') AS created_from_message
@@ -260,9 +260,10 @@ pub(crate) async fn discussions(
          JOIN channels ch ON (ch.organization_id,ch.workspace_id,ch.id) = (l.organization_id,l.workspace_id,l.channel_id)
          JOIN channel_messages m ON (m.organization_id,m.workspace_id,m.channel_id,m.id) = (l.organization_id,l.workspace_id,l.channel_id,l.message_id)
          WHERE (l.organization_id,l.workspace_id,l.card_id) = ($1,$2,$3) AND m.deleted_at IS NULL AND {visible}
+           AND (NOT $6::bool OR ch.kind <> 'dm' OR m.thread_epoch=ch.thread_epoch)
          GROUP BY ch.id,m.id,ch.name,m.body,m.created_at ORDER BY m.created_at,m.id"
     )))
-    .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(reader.id).bind(reader.kind).fetch_all(db).await
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(reader.id).bind(reader.kind).bind(reader.managed).bind(reader.discussion.map(|(channel, _)| channel)).bind(reader.discussion.map(|(_, epoch)| epoch)).fetch_all(db).await
 }
 
 pub(crate) async fn readable_source(
@@ -272,12 +273,13 @@ pub(crate) async fn readable_source(
     message: Uuid,
     reader: Reader,
 ) -> std::result::Result<bool, sqlx::Error> {
-    let visible = read_sql("ch", "$5", "$6");
+    let visible = Reader::scoped_sql("ch", "$5", "$6", 7);
     sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT EXISTS (SELECT 1 FROM channel_messages m JOIN channels ch
          ON (ch.organization_id,ch.workspace_id,ch.id) = (m.organization_id,m.workspace_id,m.channel_id)
          WHERE (m.organization_id,m.workspace_id,m.channel_id,m.id) = ($1,$2,$3,$4)
-             AND m.entry_kind = 'message' AND m.deleted_at IS NULL AND {visible})"
+             AND m.entry_kind = 'message' AND m.deleted_at IS NULL AND {visible}
+             AND (NOT $7::bool OR ch.kind <> 'dm' OR m.thread_epoch=ch.thread_epoch))"
     )))
-    .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(message).bind(reader.id).bind(reader.kind).fetch_one(db).await
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(message).bind(reader.id).bind(reader.kind).bind(reader.managed).bind(reader.discussion.map(|(channel, _)| channel)).bind(reader.discussion.map(|(_, epoch)| epoch)).fetch_one(db).await
 }

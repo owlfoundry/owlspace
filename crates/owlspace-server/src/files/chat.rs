@@ -500,8 +500,38 @@ impl SpaceFiles {
             .file_limits(&mut tx, source.scope.organization_id)
             .await?;
         let file = read_source(&mut tx, owner, actor, source, limits).await?;
+        self.finish_chat_download(tx, source, file, limits.chat_retention, download)
+            .await
+    }
+
+    /// Create a download only from a payload the caller already authorized through
+    /// its discussion owner in this transaction.
+    pub(crate) async fn download_authorized_chat_file(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        source: ChatSource,
+        file: ChatFile,
+        download: ChatDownload<'_>,
+    ) -> Result<(super::store::DownloadTarget, std::time::Duration)> {
+        let limits = self
+            .authority
+            .file_limits(&mut tx, source.scope.organization_id)
+            .await?;
+        check_source(&mut tx, &file, limits).await?;
+        self.finish_chat_download(tx, source, file, limits.chat_retention, download)
+            .await
+    }
+
+    async fn finish_chat_download(
+        &self,
+        mut tx: Transaction<'_, Postgres>,
+        source: ChatSource,
+        file: ChatFile,
+        retention: Option<Duration>,
+        download: ChatDownload<'_>,
+    ) -> Result<(super::store::DownloadTarget, std::time::Duration)> {
         let now = intents::now(&mut tx).await?;
-        let ttl = match limits.chat_retention {
+        let ttl = match retention {
             Some(retention) => download.ttl.min(
                 std::time::Duration::try_from(file.created_at + retention - now)
                     .map_err(|_| FileError::NotFound)?,
@@ -607,8 +637,17 @@ pub(super) async fn read_source(
         .readable(db, source.scope, actor, source.attachment_id)
         .await?
         .ok_or(FileError::NotFound)?;
+    check_source(db, &file, limits).await?;
+    Ok(file)
+}
+
+async fn check_source(
+    db: &mut Transaction<'_, Postgres>,
+    file: &ChatFile,
+    limits: FileLimits,
+) -> Result<()> {
     let now = intents::now(db).await?;
-    if expired(&file, now, limits.chat_retention) {
+    if expired(file, now, limits.chat_retention) {
         return Err(FileError::NotFound);
     }
     let fenced: bool =
@@ -619,7 +658,7 @@ pub(super) async fn read_source(
     if fenced {
         return Err(FileError::NotFound);
     }
-    Ok(file)
+    Ok(())
 }
 
 fn validate_operation(operation: &str) -> Result<()> {

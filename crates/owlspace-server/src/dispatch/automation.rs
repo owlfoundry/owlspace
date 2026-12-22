@@ -57,18 +57,14 @@ pub(crate) async fn authorize_target(
         if !actor.has("automation_write") || (anchored && !actor.has("read")) {
             return Err(AuthorityError::Denied);
         }
+        let owner = actor.owner_account_id.ok_or(AuthorityError::Denied)?;
         authz
-            .agent_owner(
-                tx,
-                scope,
-                actor.owner_account_id,
-                WorkspaceAction::AutomationWrite,
-            )
+            .agent_owner(tx, scope, owner, WorkspaceAction::AutomationWrite)
             .await?;
         authz
             .check_dispatch_group(tx, scope, Some(principal), agent.machine_id)
             .await?;
-        actor.owner_account_id
+        owner
     };
     authz
         .dispatch_target_locked(
@@ -344,6 +340,10 @@ pub(super) async fn settle(
              RETURNING schedule_id,schedule_revision",
         ).bind(s.organization_id).bind(s.workspace_id).bind(run).bind(state).bind(reason).bind(now)
             .fetch_one(&mut **tx).await?;
+        if state == "superseded" {
+            // A business skip closes this run without changing a recurring failure streak.
+            return Ok(crate::kanban::DeliveryEffects::default());
+        }
         let paused: Option<bool> = sqlx::query_scalar(
             "UPDATE schedules SET consecutive_failures=CASE WHEN $5 THEN consecutive_failures+1 ELSE 0 END,
                 state=CASE WHEN $5 AND consecutive_failures+1>=failure_limit THEN 'paused' ELSE state END,

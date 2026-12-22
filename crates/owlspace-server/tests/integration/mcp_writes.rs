@@ -71,8 +71,25 @@ async fn retryable_tool_keys_share_header_validation_and_receipts() {
     let token = pat_for(&f, &f.owner, "mcp_only", &[(scope.workspace_id, "write")]).await;
     let replica = serve(f.app.clone()).await;
     let http = Client::new();
+    let revised = rpc(invoke(
+        &http,
+        &replica,
+        &token,
+        ("call_write_tool", "kanban.update_card"),
+        &json!({"workspace_id": scope.workspace_id, "card_id": card["id"],
+            "expected_revision": card["revision"], "action": "update", "title": "Revised card"}),
+    ))
+    .await;
+    structured(&revised);
+    let id: Uuid = serde_json::from_value(card["id"].clone()).unwrap();
+    let revision: i64 = sqlx::query_scalar("SELECT revision FROM cards WHERE id=$1")
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert!(revision > 1);
     let args = json!({"workspace_id": scope.workspace_id, "card_id": card["id"],
-        "expected_revision": card["revision"], "body": "One comment"});
+        "expected_revision": revision, "body": "One comment"});
     let comment = |args: &Value| {
         invoke(
             &http,
@@ -119,6 +136,8 @@ async fn retryable_tool_keys_share_header_validation_and_receipts() {
 
     let first = rpc(comment(&keyed)).await;
     let receipt = structured(&first);
+    assert_eq!(receipt["card_revision"], revision);
+    assert_eq!(receipt["comment_revision"], 1);
     for request in [
         comment(&keyed),
         comment(&args).header("idempotency-key", "comment-key"),
@@ -131,7 +150,6 @@ async fn retryable_tool_keys_share_header_validation_and_receipts() {
         &rpc(comment(&keyed)).await,
         "Conflict: refresh current state before retrying",
     );
-    let id: Uuid = serde_json::from_value(card["id"].clone()).unwrap();
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM card_comments WHERE card_id=$1")
         .bind(id)
         .fetch_one(&f.pool)

@@ -154,9 +154,18 @@ struct RoutePath {
     id: Option<Uuid>,
 }
 
+/// Inserted only by the in-process MCP adapter. HTTP clients cannot supply this type.
+#[derive(Clone)]
+pub(crate) struct McpManaged(pub(crate) std::sync::Arc<crate::dispatch::ManagedToolCaller>);
+
+enum ContextCredential {
+    Http(Credential),
+    Managed(McpManaged),
+}
+
 struct Context {
     auth: AuthService,
-    credential: Credential,
+    credential: ContextCredential,
     path: RoutePath,
     scope: WorkspaceScope,
     feed: Feed,
@@ -169,9 +178,15 @@ impl FromRequestParts<AuthService> for Context {
         parts: &mut Parts,
         auth: &AuthService,
     ) -> std::result::Result<Self, Response> {
-        let credential = Credential::from_request_parts(parts, auth)
-            .await
-            .map_err(IntoResponse::into_response)?;
+        let credential = if let Some(managed) = parts.extensions.get::<McpManaged>() {
+            ContextCredential::Managed(managed.clone())
+        } else {
+            ContextCredential::Http(
+                Credential::from_request_parts(parts, auth)
+                    .await
+                    .map_err(IntoResponse::into_response)?,
+            )
+        };
         let Path(path) = Path::<RoutePath>::from_request_parts(parts, auth)
             .await
             .map_err(|error| invalid_request(error.status(), error.body_text()))?;
@@ -179,6 +194,11 @@ impl FromRequestParts<AuthService> for Context {
             organization_id: path.org,
             workspace_id: path.workspace,
         };
+        if let ContextCredential::Managed(managed) = &credential
+            && managed.0.scope() != scope
+        {
+            return Err(AuthError::NotFound.into_response());
+        }
         let feed = parts
             .extensions
             .get::<Feed>()
@@ -196,11 +216,28 @@ impl FromRequestParts<AuthService> for Context {
 
 impl Context {
     fn caller(&self) -> Caller<'_> {
-        self.credential.actor()
+        match &self.credential {
+            ContextCredential::Http(credential) => credential.actor(),
+            ContextCredential::Managed(managed) => Caller::Managed(&managed.0),
+        }
     }
 
-    fn file_caller(&self) -> FileCaller<'_> {
-        self.credential.caller(&self.auth)
+    fn http_credential(&self) -> Result<&Credential> {
+        match &self.credential {
+            ContextCredential::Http(credential) => Ok(credential),
+            ContextCredential::Managed(_) => Err(AuthError::NotFound.into()),
+        }
+    }
+
+    fn file_caller(&self) -> Result<FileCaller<'_>> {
+        Ok(self.http_credential()?.caller(&self.auth))
+    }
+
+    const fn surface(&self) -> Surface {
+        match &self.credential {
+            ContextCredential::Http(credential) => credential.surface(),
+            ContextCredential::Managed(_) => Surface::Machine,
+        }
     }
 
     fn card_ref(&self) -> Result<CardReference> {
@@ -211,7 +248,14 @@ impl Context {
         &self,
         action: WorkspaceAction,
     ) -> Result<(Transaction<'_, Postgres>, Option<String>)> {
-        if let Credential::Browser(session) = &self.credential {
+        if let ContextCredential::Managed(managed) = &self.credential {
+            let mut tx = managed.0.begin_read(&self.auth, self.scope).await?;
+            if action != WorkspaceAction::Read {
+                managed.0.authorize_in(&mut tx, self.scope, action).await?;
+            }
+            return Ok((tx, None));
+        }
+        if let Credential::Browser(session) = self.http_credential()? {
             let (mut tx, admission) =
                 feed::read_action(&self.auth, session, self.scope, action).await?;
             // A Card can be affected by several resource kinds; anchor unfiltered replay.
@@ -222,7 +266,7 @@ impl Context {
             Ok((tx, Some(cursor)))
         } else {
             let mut tx = self.auth.begin_read().await?;
-            self.file_caller()
+            self.file_caller()?
                 .authorize(self.auth.authority(), &mut tx, self.scope, action)
                 .await?;
             Ok((tx, None))
@@ -232,10 +276,15 @@ impl Context {
     // Only resolve immutable Workspace identifiers here. The domain operation independently
     // rechecks live credentials and mutable resource state under its governing locks.
     async fn resolve(&self, card: CardReference, action: WorkspaceAction) -> Result<Uuid> {
-        let mut tx = self.auth.begin_read().await?;
-        self.file_caller()
-            .authorize(self.auth.authority(), &mut tx, self.scope, action)
-            .await?;
+        let mut tx = if let ContextCredential::Managed(_) = &self.credential {
+            self.read(action).await?.0
+        } else {
+            let mut tx = self.auth.begin_read().await?;
+            self.file_caller()?
+                .authorize(self.auth.authority(), &mut tx, self.scope, action)
+                .await?;
+            tx
+        };
         let id = read::resolve_card(&mut tx, self.scope, card).await?;
         tx.commit().await?;
         Ok(id)

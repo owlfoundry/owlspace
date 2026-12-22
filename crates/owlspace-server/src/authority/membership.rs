@@ -540,10 +540,21 @@ impl Authority {
         keys: Vec<presence::Key>,
     ) -> Result<WorkspaceLifecycleEffects> {
         let mut effects = WorkspaceLifecycleEffects::default();
+        let detached = sqlx::query("UPDATE workspace_machines SET detached_at = statement_timestamp(), default_agent_id = NULL
+            WHERE (organization_id, workspace_id) = ($1, $2) AND ownership_mode = 'workspace_shared' AND detached_at IS NULL")
+            .bind(scope.organization_id).bind(scope.workspace_id).execute(&mut **tx).await?.rows_affected();
         if self.usage.enabled() {
+            if detached != 0 {
+                effects.usage.push(UsageEvent::ResourceDelta {
+                    organization_id: scope.organization_id,
+                    workspace_id: None,
+                    resource: UsageResource::Machine,
+                    delta: -i64::try_from(detached).expect("bounded fleet count"),
+                });
+            }
             let active_agents: i64 = sqlx::query_scalar(
                 "SELECT count(*) FROM agents WHERE (organization_id, workspace_id) = ($1, $2)
-                 AND removed_at IS NULL",
+                 AND removed_at IS NULL AND disabled_at IS NULL",
             )
             .bind(scope.organization_id)
             .bind(scope.workspace_id)
@@ -957,14 +968,18 @@ async fn require_active_group_principal(
             JOIN workspaces w ON (w.organization_id, w.id) = (p.organization_id, p.workspace_id)
             LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.id) = (p.organization_id, p.workspace_id, p.member_id) AND m.active
             LEFT JOIN agents agent ON (agent.organization_id, agent.workspace_id, agent.id) = (p.organization_id, p.workspace_id, p.agent_id) AND agent.removed_at IS NULL
-            JOIN organization_members om ON (om.organization_id, om.account_id) = (p.organization_id, COALESCE(m.account_id, agent.owner_account_id))
-            JOIN accounts a ON a.id = om.account_id
+            LEFT JOIN organization_members om ON (om.organization_id, om.account_id) = (p.organization_id, COALESCE(m.account_id, agent.owner_account_id))
+            LEFT JOIN accounts a ON a.id = om.account_id
             WHERE (p.organization_id, p.workspace_id, p.id) = ($1, $2, $3)
-              AND om.active AND a.status = 'active'
-              AND (m.id IS NOT NULL OR (agent.id IS NOT NULL AND om.role <> 'viewer' AND (
-                  om.role IN ('admin', 'owner') OR w.default_access <> 'none' OR EXISTS (
-                      SELECT 1 FROM members owner WHERE (owner.organization_id, owner.workspace_id, owner.account_id) =
-                          (p.organization_id, p.workspace_id, agent.owner_account_id) AND owner.active))))
+              AND ((agent.ownership_mode = 'workspace_shared' AND agent.disabled_at IS NULL AND EXISTS (
+                   SELECT 1 FROM workspace_machines wm
+                   WHERE (wm.organization_id, wm.workspace_id, wm.machine_id) =
+                         (p.organization_id, p.workspace_id, agent.machine_id) AND wm.detached_at IS NULL))
+                OR (om.active AND a.status = 'active'
+                  AND (m.id IS NOT NULL OR (agent.ownership_mode = 'owner_bound' AND om.role <> 'viewer' AND (
+                    om.role IN ('admin', 'owner') OR w.default_access <> 'none' OR EXISTS (
+                        SELECT 1 FROM members owner WHERE (owner.organization_id, owner.workspace_id, owner.account_id) =
+                            (p.organization_id, p.workspace_id, agent.owner_account_id) AND owner.active))))))
         )",
     ).bind(scope.organization_id).bind(scope.workspace_id).bind(principal).fetch_one(db).await?;
     if !active {

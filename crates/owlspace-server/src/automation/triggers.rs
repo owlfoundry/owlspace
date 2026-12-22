@@ -321,7 +321,11 @@ impl<'a> EventTriggers<'a> {
         run_id: Option<Uuid>,
         window: super::RunWindow,
     ) -> Result<Vec<TriggerRun>> {
-        let mut tx = self.0.begin_read().await?;
+        let mut tx = if let Caller::Managed(managed) = caller {
+            managed.begin_read(self.0, scope).await?
+        } else {
+            self.0.begin_read().await?
+        };
         authorize(self.0, &mut tx, scope, caller, WorkspaceAction::Read).await?;
         if let Some(id) = trigger_id {
             visible_trigger(&mut tx, scope, id).await?;
@@ -481,7 +485,7 @@ impl Config for EventTriggers<'_> {
             now,
             ..
         } = write;
-        let (account, principal) = actor.audit.ids();
+        let (account, principal) = actor.authorizer_ids();
         if let Some(fields) = mutation.fields {
             let id = mutation.fence.map_or_else(Uuid::new_v4, |fence| fence.id);
             let query = if mutation.change == Change::Create {

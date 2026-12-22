@@ -379,10 +379,7 @@ pub(super) async fn comments(
     } else {
         linked_comments(&mut tx, ctx.scope, card, &keys[..count]).await?
     };
-    let mentions = if matches!(
-        ctx.credential.surface(),
-        crate::auth::files::Surface::Browser
-    ) {
+    let mentions = if matches!(ctx.surface(), crate::auth::files::Surface::Browser) {
         let sources = rows
             .iter()
             .filter_map(|entry| {
@@ -482,10 +479,8 @@ pub(super) async fn comment(
     let mut linked = linked_comments(&mut tx, ctx.scope, card, &[id]).await?;
     let body = std::mem::take(&mut row.body);
     let mut metadata = comment_metadata(row, linked.remove(&id).unwrap_or_default())?;
-    if matches!(
-        ctx.credential.surface(),
-        crate::auth::files::Surface::Browser
-    ) && !metadata.mentioned_agent_ids.is_empty()
+    if matches!(ctx.surface(), crate::auth::files::Surface::Browser)
+        && !metadata.mentioned_agent_ids.is_empty()
     {
         let outcomes = dispatch::mention_outcomes(
             &mut tx,

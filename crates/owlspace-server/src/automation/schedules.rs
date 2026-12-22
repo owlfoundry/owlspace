@@ -1,5 +1,5 @@
 use serde::Serialize;
-use sqlx::{AssertSqlSafe, PgConnection};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -10,8 +10,8 @@ use crate::{
 
 use super::calendar::{Calendar, Timing, utc_micros};
 use super::{
-    Anchor, AutomationError, Caller, Change, Config, Current, Mutation, Resource, Result, Revision,
-    State, Write, authorize, mutate,
+    Anchor, AutomationError, Caller, Change, Config, Current, Mutation, MutationResult, Resource,
+    Result, Revision, State, Write, authorize, mutate, mutate_in,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -102,6 +102,25 @@ pub struct ScheduleRun {
 }
 
 pub struct Schedules<'a>(&'a AuthService);
+
+/// Committed audit and invalidation effects of an in-transaction pause.
+#[must_use = "publish schedule pause effects only after the transaction commits"]
+pub struct SchedulePause {
+    scope: WorkspaceScope,
+    result: MutationResult,
+}
+
+impl SchedulePause {
+    #[must_use]
+    pub const fn revision(&self) -> Revision {
+        self.result.revision
+    }
+
+    /// Publish the replay invalidation after the caller commits the transaction.
+    pub fn publish(self, auth: &AuthService) {
+        self.result.publish(auth, self.scope, true);
+    }
+}
 
 impl<'a> Schedules<'a> {
     #[must_use]
@@ -217,6 +236,36 @@ impl<'a> Schedules<'a> {
             .await
     }
 
+    /// Pause in a caller-owned transaction, with the same authority, audit, revision,
+    /// and pending-run supersession as [`Self::pause`]. Call before taking Workspace
+    /// locks for other operations so this operation can lock all affected accounts.
+    ///
+    /// # Errors
+    /// Rejects stale revisions, invalid state transitions, or denied authority.
+    pub async fn pause_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        expected: Revision,
+        key: &str,
+    ) -> Result<SchedulePause> {
+        let result = mutate_in::<Self>(
+            self.0,
+            tx,
+            scope,
+            caller,
+            Mutation {
+                change: Change::Pause,
+                fence: Some(expected),
+                fields: None,
+                key,
+            },
+        )
+        .await?;
+        Ok(SchedulePause { scope, result })
+    }
+
     /// Resume a paused schedule and calculate a new deadline.
     ///
     /// # Errors
@@ -330,7 +379,11 @@ impl<'a> Schedules<'a> {
         run_id: Option<Uuid>,
         window: super::RunWindow,
     ) -> Result<Vec<ScheduleRun>> {
-        let mut tx = self.0.begin_read().await?;
+        let mut tx = if let Caller::Managed(managed) = caller {
+            managed.begin_read(self.0, scope).await?
+        } else {
+            self.0.begin_read().await?
+        };
         authorize(self.0, &mut tx, scope, caller, WorkspaceAction::Read).await?;
         if let Some(id) = schedule_id {
             visible_schedule(&mut tx, scope, id).await?;
@@ -558,7 +611,7 @@ impl Config for Schedules<'_> {
             actor,
             now,
         } = write;
-        let (account, principal) = actor.audit.ids();
+        let (account, principal) = actor.authorizer_ids();
         if let (Some(fields), Some(timing)) = (mutation.fields, validated.as_ref()) {
             let id = mutation.fence.map_or_else(Uuid::new_v4, |fence| fence.id);
             let query = if mutation.change == Change::Create {

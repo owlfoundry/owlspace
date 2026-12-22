@@ -4,7 +4,8 @@ use std::collections::{HashMap, HashSet};
 
 use axum::{
     Extension, Json, Router,
-    extract::{Path, State},
+    extract::{FromRequestParts, Path, State},
+    http::request::Parts,
     routing::get,
 };
 use futures_util::{StreamExt, stream};
@@ -25,11 +26,12 @@ use super::{
     feed::roster_rows,
     files::{Credential, Surface},
     identity::write_allowed,
+    kanban::McpManaged,
 };
 use crate::{
     authority::{WorkspaceAction, WorkspaceScope, group_machine_grants},
     channels::Reader,
-    dispatch::{ExecutionTarget, busy_agents, resolve_presence},
+    dispatch::{ExecutionTarget, ToolAccess, busy_agents, resolve_presence},
 };
 
 pub(super) fn routes() -> Router<AuthService> {
@@ -78,33 +80,46 @@ pub(crate) struct AgentsQuery {
     pub dispatchable_only: bool,
 }
 
+enum DirectoryCaller {
+    Bearer(String, BearerSurface),
+    Managed(McpManaged),
+}
+
+impl FromRequestParts<AuthService> for DirectoryCaller {
+    type Rejection = AuthError;
+
+    async fn from_request_parts(parts: &mut Parts, auth: &AuthService) -> Result<Self> {
+        if let Some(managed) = parts.extensions.get::<McpManaged>() {
+            return Ok(Self::Managed(managed.clone()));
+        }
+        let Credential::Bearer(token, surface) =
+            Credential::from_request_parts(parts, auth).await?
+        else {
+            return Err(AuthError::Unauthorized);
+        };
+        Ok(Self::Bearer(token, surface))
+    }
+}
+
 async fn members(
     State(auth): State<AuthService>,
     Path(path): Path<DirectoryPath>,
-    credential: Credential,
+    caller: DirectoryCaller,
     ApiQuery(query): ApiQuery<MembersQuery>,
 ) -> Result<Json<DirectoryMembers>> {
-    let Credential::Bearer(token, surface) = credential else {
-        return Err(AuthError::Unauthorized);
-    };
     Ok(Json(
-        auth.directory_members(&token, surface, path.into(), query)
-            .await?,
+        auth.directory_members(caller, path.into(), query).await?,
     ))
 }
 
 async fn agents(
     State(auth): State<AuthService>,
     Path(path): Path<DirectoryPath>,
-    credential: Credential,
+    caller: DirectoryCaller,
     ApiQuery(query): ApiQuery<AgentsQuery>,
 ) -> Result<Json<DirectoryAgents>> {
-    let Credential::Bearer(token, surface) = credential else {
-        return Err(AuthError::Unauthorized);
-    };
     Ok(Json(
-        auth.directory_agents(&token, surface, path.into(), query)
-            .await?,
+        auth.directory_agents(caller, path.into(), query).await?,
     ))
 }
 
@@ -114,6 +129,7 @@ struct Admission {
     agent: Option<Uuid>,
     owner: Option<Uuid>,
     dispatch_principals: Vec<Option<Uuid>>,
+    managed: Option<ToolAccess>,
 }
 
 impl AuthService {
@@ -178,22 +194,66 @@ impl AuthService {
             agent,
             owner,
             dispatch_principals,
+            managed: None,
         })
     }
 
-    pub(crate) async fn directory_members(
+    async fn directory_snapshot(
         &self,
-        token: &str,
-        surface: BearerSurface,
+        scope: WorkspaceScope,
+        caller: &DirectoryCaller,
+    ) -> Result<(Transaction<'_, Postgres>, Admission)> {
+        match caller {
+            DirectoryCaller::Bearer(token, surface) => {
+                let mut tx = self.begin_read().await?;
+                let admission = self
+                    .directory_admission(&mut tx, token, *surface, scope)
+                    .await?;
+                Ok((tx, admission))
+            }
+            DirectoryCaller::Managed(managed) => {
+                let mut tx = managed.0.begin_read(self, scope).await?;
+                let access = managed
+                    .0
+                    .authorize_in(&mut tx, scope, WorkspaceAction::Read)
+                    .await?;
+                let managed = if write_allowed(self, &mut tx, scope.organization_id).await? {
+                    match managed
+                        .0
+                        .authorize_in(&mut tx, scope, WorkspaceAction::Write)
+                        .await
+                    {
+                        Ok(access) => Some(access),
+                        Err(AuthError::Authority(crate::authority::AuthorityError::Denied)) => None,
+                        Err(error) => return Err(error),
+                    }
+                } else {
+                    None
+                };
+                Ok((
+                    tx,
+                    Admission {
+                        reader: Reader::managed(access),
+                        human: None,
+                        agent: Some(access.agent),
+                        owner: None,
+                        dispatch_principals: Vec::new(),
+                        managed,
+                    },
+                ))
+            }
+        }
+    }
+
+    async fn directory_members(
+        &self,
+        caller: DirectoryCaller,
         scope: WorkspaceScope,
         query: MembersQuery,
     ) -> Result<DirectoryMembers> {
         let text = query_text(query.query.as_deref())?;
         let limit = super::feed::page_limit(query.limit)?;
-        let mut tx = self.begin_read().await?;
-        let admission = self
-            .directory_admission(&mut tx, token, surface, scope)
-            .await?;
+        let (mut tx, admission) = self.directory_snapshot(scope, &caller).await?;
         let mut rows = roster_rows(&mut tx, scope, query.cursor, text, limit + 1).await?;
         let next_cursor = page_end(&mut rows, limit, |row| row.account_id);
         tx.commit().await?;
@@ -213,20 +273,19 @@ impl AuthService {
         })
     }
 
-    pub(crate) async fn directory_agents(
+    async fn directory_agents(
         &self,
-        token: &str,
-        surface: BearerSurface,
+        caller: DirectoryCaller,
         scope: WorkspaceScope,
         query: AgentsQuery,
     ) -> Result<DirectoryAgents> {
         let text = query_text(query.query.as_deref())?;
         let limit = super::feed::page_limit(query.limit)?;
-        let mut tx = self.begin_read().await?;
-        let admission = self
-            .directory_admission(&mut tx, token, surface, scope)
-            .await?;
-        if query.dispatchable_only && admission.dispatch_principals.is_empty() {
+        let (mut tx, admission) = self.directory_snapshot(scope, &caller).await?;
+        if query.dispatchable_only
+            && admission.dispatch_principals.is_empty()
+            && admission.managed.is_none()
+        {
             return Ok(DirectoryAgents {
                 items: Vec::new(),
                 next_cursor: None,
@@ -278,10 +337,12 @@ impl AuthService {
                         agent_id: row.id,
                         principal_id: row.id,
                         name: row.name,
-                        owner: HumanIdentity {
-                            account_id: row.owner_id,
-                            display_name: row.owner_name,
-                        },
+                        owner: row.owner_id.zip(row.owner_name).map(
+                            |(account_id, display_name)| HumanIdentity {
+                                account_id,
+                                display_name,
+                            },
+                        ),
                         machine: MachineIdentity {
                             machine_id: row.machine_id,
                             name: row.machine_name,
@@ -340,7 +401,7 @@ impl AuthService {
                             .map(move |principal| (row.machine_id, *principal))
                     })
                     .collect();
-                let owner_ids: Vec<_> = rows.iter().map(|row| row.owner_id).collect();
+                let owner_ids: Vec<_> = rows.iter().filter_map(|row| row.owner_id).collect();
                 (
                     group_machine_grants(tx, scope, pairs).await?,
                     self.authority()
@@ -349,23 +410,40 @@ impl AuthService {
                         .await?,
                 )
             };
-            results.extend(
-                rows.into_iter()
-                    .filter_map(|row| {
-                        let can_dispatch = row.dispatch_ready()
-                            && owners.get(&row.owner_id).is_some_and(|owner| {
-                                owner
-                                    .authorize_agent_owner(row.owner_id, WorkspaceAction::Write)
-                                    .is_ok()
-                            })
-                            && admission
-                                .dispatch_principals
-                                .iter()
-                                .all(|principal| grants.contains(&(row.machine_id, *principal)));
-                        (!query.dispatchable_only || can_dispatch).then_some((row, can_dispatch))
-                    })
-                    .take(target - results.len()),
-            );
+            for row in rows {
+                let can_dispatch = if !row.dispatch_ready() {
+                    false
+                } else if let Some(access) = admission.managed {
+                    crate::dispatch::managed_directory_dispatch(
+                        tx,
+                        self.authority().authorizer(),
+                        scope,
+                        access,
+                        row.id,
+                    )
+                    .await?
+                } else {
+                    let owner_ok = row.owner_id.is_none_or(|id| {
+                        owners.get(&id).is_some_and(|owner| {
+                            owner
+                                .authorize_agent_owner(id, WorkspaceAction::Write)
+                                .is_ok()
+                        })
+                    });
+                    owner_ok
+                        && !admission.dispatch_principals.is_empty()
+                        && admission
+                            .dispatch_principals
+                            .iter()
+                            .all(|principal| grants.contains(&(row.machine_id, *principal)))
+                };
+                if !query.dispatchable_only || can_dispatch {
+                    results.push((row, can_dispatch));
+                    if results.len() == target {
+                        break;
+                    }
+                }
+            }
             if !more {
                 break;
             }
@@ -395,8 +473,8 @@ fn page_end<T>(rows: &mut Vec<T>, limit: i64, id: impl FnOnce(&T) -> Uuid) -> Op
 struct AgentRow {
     id: Uuid,
     name: String,
-    owner_id: Uuid,
-    owner_name: String,
+    owner_id: Option<Uuid>,
+    owner_name: Option<String>,
     machine_id: Uuid,
     machine_name: String,
     kind: SqlJson<MachineKind>,
@@ -417,17 +495,17 @@ impl AgentRow {
 
 const AGENT_ROWS: &str = "SELECT a.id,a.name,owner.id AS owner_id,owner.display_name AS owner_name,
     m.id AS machine_id,m.name AS machine_name,to_jsonb(m.kind) AS kind,
-    COALESCE(b.default_agent_id=a.id,false) AS is_default_agent, c.id IS NOT NULL AS credential_active,
+    COALESCE(b.default_agent_id=a.id,false) AS is_default_agent, (a.ownership_mode='workspace_shared' OR c.id IS NOT NULL) AS credential_active,
     to_jsonb(a.delivery_purposes) AS purposes, to_jsonb(a.permissions) AS permissions, s.machine_id IS NOT NULL AS byo
     FROM agents a
-    JOIN accounts owner ON owner.id=a.owner_account_id
+    LEFT JOIN accounts owner ON owner.id=a.owner_account_id
     JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
     JOIN workspace_machines b ON (b.organization_id,b.workspace_id,b.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
     LEFT JOIN cloud_service_connections s ON (s.organization_id,s.machine_id)=(a.organization_id,a.machine_id)
     LEFT JOIN LATERAL (SELECT c.id FROM agent_credentials c WHERE
       (c.organization_id,c.workspace_id,c.agent_id,c.credential_version)=(a.organization_id,a.workspace_id,a.id,a.credential_version)
       AND c.revoked_at IS NULL LIMIT 1) c ON true
-    WHERE (a.organization_id,a.workspace_id)=($1,$2) AND a.removed_at IS NULL AND b.detached_at IS NULL
+    WHERE (a.organization_id,a.workspace_id)=($1,$2) AND a.removed_at IS NULL AND a.disabled_at IS NULL AND b.detached_at IS NULL
       AND ($3::uuid IS NULL OR a.id>$3) AND ($4::text IS NULL OR strpos(lower(a.name),lower($4))>0)
-      AND (NOT $6 OR c.id IS NOT NULL)
+      AND (NOT $6 OR a.ownership_mode='workspace_shared' OR c.id IS NOT NULL)
     ORDER BY a.id LIMIT $5";

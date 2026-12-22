@@ -9,9 +9,9 @@ use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Server, context::claimed_error, read};
+use super::{Server, context::claimed_error, managed::InvocationCaller, read};
 use crate::{
-    auth::{McpCaller, McpPrincipal},
+    auth::McpPrincipal,
     authority::WorkspaceScope,
     dispatch::context,
     skills::{Error, Skills, wire_file},
@@ -85,7 +85,7 @@ struct List {
 struct SkillReader<'a> {
     tx: Transaction<'a, Postgres>,
     scope: WorkspaceScope,
-    principal: McpPrincipal,
+    principal: Option<McpPrincipal>,
     skills: Skills,
     generation: Option<Uuid>,
 }
@@ -122,10 +122,30 @@ pub(super) const fn visible(scope: WorkspaceScope, principal: &McpPrincipal) -> 
 impl Server {
     async fn skills_reader(
         &self,
-        caller: &McpCaller,
+        caller: InvocationCaller<'_>,
         workspace_id: Uuid,
         delivery_id: Option<Uuid>,
     ) -> Result<SkillReader<'_>, ErrorData> {
+        if let InvocationCaller::Managed(caller) = caller {
+            let scope = caller.scope();
+            if scope.workspace_id != workspace_id
+                || delivery_id.is_some_and(|id| id != caller.delivery_id())
+            {
+                return Err(read::hidden());
+            }
+            let tx = caller
+                .begin_read(&self.auth, scope)
+                .await
+                .map_err(read::failure)?;
+            return Ok(SkillReader {
+                tx,
+                scope,
+                principal: None,
+                skills: Skills::workspace(scope, None),
+                generation: Some(caller.generation()),
+            });
+        }
+        let caller = caller.bearer()?;
         if !caller.workspaces.contains_key(&workspace_id) {
             return Err(read::hidden());
         }
@@ -143,7 +163,7 @@ impl Server {
             return Ok(SkillReader {
                 tx: claim.tx,
                 scope,
-                principal: McpPrincipal::Agent(claim.agent),
+                principal: Some(McpPrincipal::Agent(claim.agent)),
                 skills: Skills::workspace(
                     scope,
                     claim
@@ -163,14 +183,14 @@ impl Server {
             tx,
             scope,
             skills: visible(scope, &principal),
-            principal,
+            principal: Some(principal),
             generation: None,
         })
     }
 
     pub(super) async fn call_skill_tool(
         &self,
-        caller: &McpCaller,
+        caller: InvocationCaller<'_>,
         request: CallToolRequestParams,
     ) -> Result<CallToolResult, ErrorData> {
         let args = Value::Object(request.arguments.unwrap_or_default());
@@ -217,7 +237,7 @@ impl Server {
 
     async fn list_skill_tool(
         &self,
-        caller: &McpCaller,
+        caller: InvocationCaller<'_>,
         input: List,
     ) -> Result<CallToolResult, ErrorData> {
         let limit = read::limit(input.limit)?;
@@ -231,21 +251,28 @@ impl Server {
             .skills_reader(caller, input.workspace_id, input.delivery_id)
             .await?;
         require_personal(skills, input.scope == SkillFilter::Personal)?;
-        let binding = self
-            .workspace_binding(
-                &mut tx,
-                caller,
-                scope,
-                &principal,
-                (
-                    "list_skills",
-                    input.scope,
-                    input.delivery_id,
-                    generation,
-                    skills.personal,
-                ),
-            )
-            .await?;
+        let selector = (
+            "list_skills",
+            input.scope,
+            input.delivery_id,
+            generation,
+            skills.personal,
+        );
+        let binding = match caller {
+            InvocationCaller::Managed(caller) => {
+                InvocationCaller::managed_cursor(caller, selector)?
+            }
+            InvocationCaller::Bearer(caller) => {
+                self.workspace_binding(
+                    &mut tx,
+                    caller,
+                    scope,
+                    &principal.ok_or_else(read::hidden)?,
+                    selector,
+                )
+                .await?
+            }
+        };
         let after = self.position(&binding, input.cursor.as_deref())?;
         let mut items = skills
             .list_page(&mut tx, input.scope, after.as_ref(), limit + 1)

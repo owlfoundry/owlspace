@@ -5,6 +5,7 @@ mod collaboration;
 mod connectors;
 mod context;
 mod groups;
+mod managed;
 mod read;
 mod skills;
 mod write;
@@ -641,6 +642,13 @@ impl AgentMcp {
             .await;
             bound_result(result)
         };
+        self.collect_tool(work).await
+    }
+
+    async fn collect_tool(
+        &self,
+        work: impl Future<Output = Result<CallToolResult, ErrorData>>,
+    ) -> AgentMcpOutcome {
         let (result, next_wake_at) =
             collect_committed_wake(with_request_jobs(self.server.jobs.clone(), Box::pin(work)))
                 .await;
@@ -719,7 +727,10 @@ impl Server {
                 let budget = (target.pool == groups::Pool::Connector64).then_some(budget);
                 self.call_connector(caller, request, budget).await
             }
-            groups::Handler::Skill => self.call_skill_tool(caller, request).await,
+            groups::Handler::Skill => {
+                self.call_skill_tool(managed::InvocationCaller::Bearer(caller), request)
+                    .await
+            }
             groups::Handler::Context => self.call_context(caller, request, budget).await,
             groups::Handler::Read => {
                 let budget = matches!(
@@ -733,7 +744,7 @@ impl Server {
             groups::Handler::Write => self.call_write(caller, request, headers).await,
             groups::Handler::Collaboration(route) => {
                 self.call_collaboration(
-                    caller,
+                    managed::InvocationCaller::Bearer(caller),
                     request,
                     route,
                     headers,

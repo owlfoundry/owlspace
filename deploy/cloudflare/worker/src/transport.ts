@@ -157,7 +157,7 @@ function deadline(value: string | null | undefined): number | null {
   return Number.isFinite(timestamp) ? timestamp : null;
 }
 
-function arm(env: GatewayEnv, timestamp: number | null): Promise<void> {
+export function arm(env: GatewayEnv, timestamp: number | null): Promise<void> {
   if (timestamp === null) return Promise.resolve();
   return env.CORE_SCHEDULER.get(
     env.CORE_SCHEDULER.idFromName("core-jobs"),

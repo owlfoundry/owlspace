@@ -10,7 +10,8 @@ use uuid::Uuid;
 
 use super::{
     Server,
-    read::{self, card_ref, workspace_caller},
+    managed::InvocationCaller,
+    read::{self, card_ref},
 };
 use crate::{
     auth::{
@@ -31,12 +32,23 @@ macro_rules! write_tools {
             match name { $(stringify!($name) => Some(definition(name, $description, Mode::$mode, $params)),)+ _ => None }
         }
         impl Server {
-            pub(super) async fn call_write(&self, caller: &McpCaller, mut request: CallToolRequestParams, headers: &HeaderMap) -> Result<CallToolResult, ErrorData> {
+            pub(super) async fn call_write(&self, caller: &McpCaller, request: CallToolRequestParams, headers: &HeaderMap) -> Result<CallToolResult, ErrorData> {
+                self.call_write_as(InvocationCaller::Bearer(caller), request, headers).await
+            }
+
+            pub(super) async fn call_write_managed(&self, caller: &crate::dispatch::ManagedToolCaller, request: CallToolRequestParams, headers: &HeaderMap) -> Result<CallToolResult, ErrorData> {
+                self.call_write_as(InvocationCaller::Managed(caller), request, headers).await
+            }
+
+            async fn call_write_as(&self, caller: InvocationCaller<'_>, mut request: CallToolRequestParams, headers: &HeaderMap) -> Result<CallToolResult, ErrorData> {
                 let mut args = request.arguments.take().unwrap_or_default();
                 let workspace_id = serde_json::from_value(args.remove("workspace_id").unwrap_or_default())
                     .map_err(|_| invalid("workspace_id must be a UUID"))?;
-                if !caller.workspaces.contains_key(&workspace_id) { return Err(read::hidden()); }
-                let scope = WorkspaceScope { organization_id: caller.organization_id, workspace_id };
+                let scope = match caller {
+                    InvocationCaller::Bearer(caller) if caller.workspaces.contains_key(&workspace_id) => WorkspaceScope { organization_id: caller.organization_id, workspace_id },
+                    InvocationCaller::Managed(caller) if caller.scope().workspace_id == workspace_id => caller.scope(),
+                    _ => return Err(read::hidden()),
+                };
                 let value = match request.name.as_ref() {
                     $(stringify!($name) => {
                         let (args, idempotency_key) = if Mode::$mode.requires_key() {
@@ -66,7 +78,7 @@ write_tools! {
     add_card_comment: "Add a Card comment with optional mentions and explicit or Markdown Card links.", Retry, "card_id:c expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
     send_dm_to_member: "Start a DM as this Agent with a Workspace member (epoch 1). For an existing conversation use post_channel_message with its current epoch.", Retry, "account_id:u body:s mentioned_account_ids:U? mentioned_agent_ids:U?";
     post_channel_message: "Post a visible reply in the same Channel or Agent DM at its current thread epoch. Use reply_to_message_id only in public or private Channels.", Retry, "channel_id:u expected_thread_epoch:i reply_to_message_id:u? body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
-    edit_channel_message: "Edit your message at its current revision in a visible Channel or Agent DM.", Replace, "channel_id:u message_id:u expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I?";
+    edit_channel_message: "Edit your message at its current revision in a visible Channel or Agent DM. Reuse an optional idempotency key to retry the same edit.", Replace, "channel_id:u message_id:u expected_revision:i body:s mentioned_account_ids:U? mentioned_agent_ids:U? card_ids:U? card_numbers:I? idempotency_key:s?";
     get_space_file_download_url: "Issue a short-lived download URL for a Space File version.", Read, "path_id:u version_id:u scope:D? delivery_id:u?";
     get_attachment_download_url: "Issue a short-lived download URL for a visible Chat File attachment.", Read, "attachment_id:u";
     promote_attachment_to_space_file: "Copy a visible Chat File into a revision-fenced Space File path.", Replace, "attachment_id:u scope:W? target_scope:D? target_workspace_id:u? delivery_id:u? path:s expected_revision:i operation_id:s";
@@ -276,6 +288,7 @@ struct Edit {
     channel_id: Uuid,
     message_id: Uuid,
     expected_revision: i64,
+    idempotency_key: Option<String>,
     #[serde(flatten)]
     body: Message,
 }
@@ -372,7 +385,7 @@ struct RetryArguments {
 
 struct Write<'a> {
     server: &'a Server,
-    caller: &'a McpCaller,
+    caller: InvocationCaller<'a>,
     scope: WorkspaceScope,
     headers: &'a HeaderMap,
     idempotency_key: Option<&'a str>,
@@ -424,12 +437,26 @@ impl Write<'_> {
         allow_archived: bool,
         action: crate::authority::WorkspaceAction,
     ) -> Result<Uuid, ErrorData> {
-        let mut tx = self.server.auth.begin_read().await.map_err(failure)?;
-        self.server
-            .file_caller(self.caller)
-            .authorize(self.server.auth.authority(), &mut tx, self.scope, action)
+        let mut tx = self
+            .caller
+            .begin_read(&self.server.auth)
             .await
             .map_err(failure)?;
+        match self.caller {
+            InvocationCaller::Managed(caller) => {
+                caller
+                    .authorize_in(&mut tx, self.scope, action)
+                    .await
+                    .map_err(failure)?;
+            }
+            InvocationCaller::Bearer(caller) => {
+                self.server
+                    .file_caller(caller)
+                    .authorize(self.server.auth.authority(), &mut tx, self.scope, action)
+                    .await
+                    .map_err(failure)?;
+            }
+        }
         let card =
             kanban::find_card_with_archived(&mut tx, self.scope, card_ref(card)?, allow_archived)
                 .await
@@ -439,9 +466,13 @@ impl Write<'_> {
     }
 
     async fn channel(&self, channel: Uuid) -> Result<(), ErrorData> {
-        let mut tx = self.server.auth.begin_read().await.map_err(failure)?;
+        let mut tx = self
+            .caller
+            .begin_read(&self.server.auth)
+            .await
+            .map_err(failure)?;
         Channels::new(&self.server.auth)
-            .mcp_channel(&mut tx, self.scope, workspace_caller(self.caller), channel)
+            .mcp_channel(&mut tx, self.scope, self.caller.workspace_caller(), channel)
             .await
             .map_err(failure)?;
         tx.commit().await.map_err(read::database)
@@ -449,7 +480,7 @@ impl Write<'_> {
 
     async fn apply(&self, command: Command) -> Result<kanban::Committed, ErrorData> {
         let committed = Kanban::new(&self.server.auth)
-            .apply(self.scope, workspace_caller(self.caller), command)
+            .apply(self.scope, self.caller.workspace_caller(), command)
             .await
             .map_err(failure)?;
         committed.hint(&self.server.jobs).await;
@@ -619,7 +650,7 @@ impl Write<'_> {
             .write_comment(
                 None,
                 self.scope,
-                workspace_caller(self.caller),
+                self.caller.workspace_caller(),
                 kanban::CommentEdit {
                     target: kanban::CommentTarget::Create {
                         card: Revision {
@@ -641,9 +672,12 @@ impl Write<'_> {
             .await
             .map_err(failure)?;
         committed.hint(&self.server.jobs).await;
-        Ok(
-            json!({"comment_id":committed.source_id,"card_id":id,"card_revision":committed.revision}),
-        )
+        Ok(json!({
+            "comment_id": committed.id,
+            "card_id": id,
+            "card_revision": args.body.expected_revision,
+            "comment_revision": committed.revision,
+        }))
     }
 
     fn link_scope<'a>(
@@ -688,7 +722,7 @@ impl Write<'_> {
             .with_link_scope(self.link_scope(&origin, &org, &workspace))
             .send_dm_to_member(
                 self.scope,
-                workspace_caller(self.caller),
+                self.caller.workspace_caller(),
                 args.account_id,
                 args.body.into(),
                 self.key()?,
@@ -728,7 +762,7 @@ impl Write<'_> {
                 expected_revision: args.expected_revision,
                 content: args.body.into(),
             },
-            None,
+            args.idempotency_key.as_deref(),
         )
         .await
     }
@@ -746,7 +780,7 @@ impl Write<'_> {
             .with_link_scope(self.link_scope(&origin, &org, &workspace))
             .apply_command(
                 self.scope,
-                workspace_caller(self.caller),
+                self.caller.workspace_caller(),
                 channel,
                 command,
                 key,
@@ -762,7 +796,7 @@ impl Write<'_> {
         args: dto::NotifyRequest,
     ) -> Result<dto::NotifyResponse, ErrorData> {
         use crate::dispatch::{RunAnchor, RunNotifier};
-        let kanban::Caller::Agent(bearer) = workspace_caller(self.caller) else {
+        let kanban::Caller::Agent(bearer) = self.caller.workspace_caller() else {
             return Err(read::hidden());
         };
         let key = self.key()?;
@@ -848,7 +882,7 @@ impl Write<'_> {
         Schedules::new(&self.server.auth)
             .create(
                 self.scope,
-                workspace_caller(self.caller),
+                self.caller.workspace_caller(),
                 &self.schedule_fields(args).await?,
                 self.key()?,
             )
@@ -867,7 +901,7 @@ impl Write<'_> {
         Schedules::new(&self.server.auth)
             .update(
                 self.scope,
-                workspace_caller(self.caller),
+                self.caller.workspace_caller(),
                 expected,
                 &self.schedule_fields(args.fields).await?,
                 self.key()?,
@@ -885,7 +919,7 @@ impl Write<'_> {
             id: args.schedule_id,
             revision: args.expected_revision,
         };
-        let caller = workspace_caller(self.caller);
+        let caller = self.caller.workspace_caller();
         let key = self.key()?;
         match args.state {
             Transition::Pause => service.pause(self.scope, caller, expected, key).await,
@@ -902,7 +936,7 @@ impl Write<'_> {
         EventTriggers::new(&self.server.auth)
             .create(
                 self.scope,
-                workspace_caller(self.caller),
+                self.caller.workspace_caller(),
                 &args.into(),
                 self.key()?,
             )
@@ -921,7 +955,7 @@ impl Write<'_> {
         EventTriggers::new(&self.server.auth)
             .update(
                 self.scope,
-                workspace_caller(self.caller),
+                self.caller.workspace_caller(),
                 expected,
                 &args.fields.into(),
                 self.key()?,
@@ -939,7 +973,7 @@ impl Write<'_> {
             id: args.trigger_id,
             revision: args.expected_revision,
         };
-        let caller = workspace_caller(self.caller);
+        let caller = self.caller.workspace_caller();
         let key = self.key()?;
         match args.state {
             Transition::Pause => service.pause(self.scope, caller, expected, key).await,
@@ -985,22 +1019,42 @@ impl Write<'_> {
         &self,
         args: SpaceVersion,
     ) -> Result<owlspace_types::files::SpaceFileDownload, ErrorData> {
-        let download = crate::auth::files::space_download(
-            &self.server.auth,
-            self.files()?,
-            &self.server.downloads,
-            self.server.file_caller(self.caller),
-            crate::files::FileRequestScope {
-                scope: args.scope,
-                delivery_id: args.delivery_id,
-                ..self.scope.into()
-            },
-            crate::files::VersionRef {
-                path_id: args.path_id,
-                version_id: args.version_id,
-            },
-        )
-        .await
+        let auth = &self.server.auth;
+        let files = self.files()?;
+        let signer = &self.server.downloads;
+        let reference = crate::files::VersionRef {
+            path_id: args.path_id,
+            version_id: args.version_id,
+        };
+        let download = match self.caller {
+            InvocationCaller::Managed(caller) => {
+                crate::auth::files::managed_space_download(
+                    auth,
+                    files,
+                    signer,
+                    caller,
+                    args.scope,
+                    args.delivery_id,
+                    reference,
+                )
+                .await
+            }
+            InvocationCaller::Bearer(caller) => {
+                crate::auth::files::space_download(
+                    auth,
+                    files,
+                    signer,
+                    self.server.file_caller(caller),
+                    crate::files::FileRequestScope {
+                        scope: args.scope,
+                        delivery_id: args.delivery_id,
+                        ..self.scope.into()
+                    },
+                    reference,
+                )
+                .await
+            }
+        }
         .map_err(failure)?;
         Ok(self.absolute_download(download))
     }
@@ -1021,7 +1075,7 @@ impl Write<'_> {
         let version = self
             .files()?
             .copy_to_space(
-                self.server.file_caller(self.caller),
+                self.server.file_caller(self.caller.bearer()?),
                 CopySource::Space(
                     source,
                     VersionRef {
@@ -1045,38 +1099,19 @@ impl Write<'_> {
         &self,
         args: Attachment,
     ) -> Result<owlspace_types::files::SpaceFileDownload, ErrorData> {
-        use crate::auth::{files as wire, kanban::attachments::mcp_attachment};
-        use crate::files::chat::{ChatDownload, ChatSource};
-        let files = self.files()?;
-        let auth = &self.server.auth;
+        use crate::auth::kanban::attachments::mcp_managed_download;
+        use crate::files::chat::ChatSource;
         let source = ChatSource {
             scope: self.scope,
             attachment_id: args.attachment_id,
         };
-        let meta = mcp_attachment(
-            auth,
-            self.server.file_caller(self.caller),
-            workspace_caller(self.caller),
-            source,
-            true,
-        )
-        .await
-        .map_err(failure)?;
-        let disposition = wire::attachment(&meta.filename);
-        let request = ChatDownload {
-            ttl: wire::DOWNLOAD_TTL,
-            content_disposition: &disposition,
-            preview_app_origin: None,
-        };
-        let (target, ttl) = match meta.owner().map_err(failure)? {
-            dto::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
-                .download_comment_attachment(files, workspace_caller(self.caller), source, request)
-                .await
-                .map_err(failure)?,
-            dto::AttachmentOwner::ChannelMessage { .. } => Channels::new(auth)
-                .download_message_attachment(files, workspace_caller(self.caller), source, request)
-                .await
-                .map_err(failure)?,
+        let (target, ttl, disposition) = match self.caller {
+            InvocationCaller::Managed(caller) => {
+                mcp_managed_download(&self.server.auth, self.files()?, caller, source)
+                    .await
+                    .map_err(failure)?
+            }
+            InvocationCaller::Bearer(_) => self.bearer_attachment_download(source).await?,
         };
         let download = self
             .server
@@ -1093,11 +1128,54 @@ impl Write<'_> {
         Ok(self.absolute_download(download))
     }
 
+    async fn bearer_attachment_download(
+        &self,
+        source: crate::files::chat::ChatSource,
+    ) -> Result<
+        (
+            crate::files::store::DownloadTarget,
+            std::time::Duration,
+            String,
+        ),
+        ErrorData,
+    > {
+        use crate::auth::{files as wire, kanban::attachments::mcp_attachment};
+        use crate::files::chat::ChatDownload;
+        let files = self.files()?;
+        let auth = &self.server.auth;
+        let meta = mcp_attachment(
+            auth,
+            self.server.file_caller(self.caller.bearer()?),
+            self.caller.workspace_caller(),
+            source,
+            true,
+        )
+        .await
+        .map_err(failure)?;
+        let disposition = wire::attachment(&meta.filename);
+        let request = ChatDownload {
+            ttl: wire::DOWNLOAD_TTL,
+            content_disposition: &disposition,
+            preview_app_origin: None,
+        };
+        let (target, ttl) = match meta.owner().map_err(failure)? {
+            dto::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
+                .download_comment_attachment(files, self.caller.workspace_caller(), source, request)
+                .await
+                .map_err(failure)?,
+            dto::AttachmentOwner::ChannelMessage { .. } => Channels::new(auth)
+                .download_message_attachment(files, self.caller.workspace_caller(), source, request)
+                .await
+                .map_err(failure)?,
+        };
+        Ok((target, ttl, disposition))
+    }
+
     async fn promote_attachment_to_space_file(
         &self,
         args: Promote,
     ) -> Result<owlspace_types::files::SpaceFileVersion, ErrorData> {
-        use crate::auth::kanban::attachments::mcp_attachment;
+        use crate::auth::kanban::attachments::{mcp_attachment, mcp_managed_attachment};
         use crate::files::chat::{ChatSource, Promotion};
         if args.scope != owlspace_types::files::SpaceFileScope::Workspace {
             return Err(invalid("Chat File sources are Workspace-scoped"));
@@ -1108,14 +1186,21 @@ impl Write<'_> {
             scope: self.scope,
             attachment_id: args.attachment_id,
         };
-        let meta = mcp_attachment(
-            auth,
-            self.server.file_caller(self.caller),
-            workspace_caller(self.caller),
-            source,
-            false,
-        )
-        .await
+        let meta = match self.caller.workspace_caller() {
+            crate::kanban::Caller::Managed(caller) => {
+                mcp_managed_attachment(auth, caller, source).await
+            }
+            caller => {
+                mcp_attachment(
+                    auth,
+                    self.server.file_caller(self.caller.bearer()?),
+                    caller,
+                    source,
+                    false,
+                )
+                .await
+            }
+        }
         .map_err(failure)?;
         let target = crate::files::FileRequestScope {
             delivery_id: args.body.delivery_id,
@@ -1132,7 +1217,7 @@ impl Write<'_> {
             dto::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
                 .promote_comment_attachment_relative(
                     files,
-                    workspace_caller(self.caller),
+                    self.caller.workspace_caller(),
                     source,
                     target,
                     request,
@@ -1143,7 +1228,7 @@ impl Write<'_> {
                 let version = Channels::new(auth)
                     .promote_message_attachment_relative(
                         files,
-                        workspace_caller(self.caller),
+                        self.caller.workspace_caller(),
                         source,
                         target,
                         request,

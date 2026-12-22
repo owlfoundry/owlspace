@@ -92,12 +92,15 @@ impl Dispatch {
             .workspace_admission(&mut tx, reader, scope)
             .await?;
         admission.authorize(reader.account_id, WorkspaceAction::Read)?;
-        let (machine, managed, byo) = sqlx::query_as("SELECT a.machine_id,m.kind='managed_service',
-                EXISTS (SELECT 1 FROM cloud_service_connections c WHERE (c.organization_id,c.machine_id)=(a.organization_id,a.machine_id))
+        let (machine, managed, byo, disabled): (_, _, _, bool) = sqlx::query_as("SELECT a.machine_id,m.kind='managed_service',
+                EXISTS (SELECT 1 FROM cloud_service_connections c WHERE (c.organization_id,c.machine_id)=(a.organization_id,a.machine_id)), a.disabled_at IS NOT NULL
             FROM agents a JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
             JOIN workspace_machines b ON (b.organization_id,b.workspace_id,b.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
             WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND b.detached_at IS NULL")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(agent).fetch_optional(&mut *tx).await?.ok_or(DeliveryError::NotFound)?;
+        if disabled {
+            return Ok(AgentPresence::Offline);
+        }
         let reader = crate::channels::Reader::human(reader.account_id, admission);
         let snapshot = binding_presence(&mut tx, scope, reader, machine, managed, &[agent]).await?;
         tx.commit().await?;
@@ -226,13 +229,22 @@ pub(crate) async fn busy_agents(
     if agents.is_empty() {
         return Ok(Vec::new());
     }
-    let acl = crate::channels::read_sql("ch", "$4", "$5");
+    let acl = crate::channels::Reader::scoped_sql("ch", "$4", "$5", 6);
     sqlx::query_scalar(AssertSqlSafe(format!("SELECT DISTINCT d.target_agent_id FROM deliveries d
         LEFT JOIN channels ch ON (ch.organization_id,ch.workspace_id,ch.id)=(d.organization_id,d.workspace_id,d.channel_id)
         WHERE (d.organization_id,d.workspace_id)=($1,$2) AND d.target_agent_id=ANY($3)
         AND d.state='claimed' AND d.lease_until>statement_timestamp()
         AND (d.card_id IS NOT NULL OR (ch.archived_at IS NULL AND ch.thread_epoch=d.thread_epoch AND {acl}))")))
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(agents).bind(reader.id).bind(reader.kind).fetch_all(db).await
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(agents)
+        .bind(reader.id)
+        .bind(reader.kind)
+        .bind(reader.managed)
+        .bind(reader.discussion.map(|(channel, _)| channel))
+        .bind(reader.discussion.map(|(_, epoch)| epoch))
+        .fetch_all(db)
+        .await
 }
 
 #[derive(sqlx::FromRow)]
@@ -294,6 +306,7 @@ pub(crate) async fn mention_outcomes(
         state: String,
         live: bool,
         intervention: Option<String>,
+        reason: Option<String>,
     }
     if sources.is_empty() {
         return Ok(HashMap::new());
@@ -312,7 +325,7 @@ pub(crate) async fn mention_outcomes(
             WHEN 'claimed' THEN d.lease_until>statement_timestamp()
             WHEN 'parked' THEN true
             ELSE false END,false) AS live,
-        cr.last_error AS intervention FROM deliveries d {CLOUD_INTERVENTION_JOIN}
+        cr.last_error AS intervention,d.reason FROM deliveries d {CLOUD_INTERVENTION_JOIN}
         WHERE (d.organization_id,d.workspace_id,d.{column})=($1,$2,$3) AND d.source_kind=$4
             AND d.source_id=ANY($5) AND d.purpose='attention' AND d.input_kind='explicit_mention' AND NOT d.source_detached
         ORDER BY d.source_id,d.target_agent_id,d.reserved_at DESC,d.id DESC"
@@ -343,7 +356,16 @@ pub(crate) async fn mention_outcomes(
                         Some(CloudInterventionReason::InterventionRequired) => {
                             Reason::InterventionRequired
                         }
-                        None => Reason::DeliveryFailed,
+                        None => match row.reason.as_deref() {
+                            Some("business_skip_disabled") => Reason::BusinessSkipDisabled,
+                            Some("business_skip_insufficient_capacity") => {
+                                Reason::BusinessSkipInsufficientCapacity
+                            }
+                            Some("business_skip_capacity_contended") => {
+                                Reason::BusinessSkipCapacityContended
+                            }
+                            _ => Reason::DeliveryFailed,
+                        },
                     }),
                 ),
                 _ => (Status::NotAwakened, Some(Reason::NotScheduled)),
@@ -401,7 +423,8 @@ pub(crate) async fn channel_activities(
     )
     SELECT d.target_agent_id AS agent_id,d.id AS delivery_id,d.is_live AS live,
         CASE WHEN NOT d.is_live AND d.reason IN ('execution_lease_expired','claim_deadline_expired',
-            'delivery_deadline_expired','executor_failed','executor_refused') THEN d.reason END AS reason,
+            'delivery_deadline_expired','executor_failed','executor_refused','business_skip_disabled',
+            'business_skip_insufficient_capacity','business_skip_capacity_contended') THEN d.reason END AS reason,
         cr.last_error AS intervention,d.updated_at
     FROM selected d {CLOUD_INTERVENTION_JOIN} WHERE d.is_live OR (d.source_valid AND d.state='failed' AND NOT EXISTS (
         SELECT 1 FROM channel_messages m WHERE (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)=($1,$2,$3,$4)

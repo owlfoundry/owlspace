@@ -8,6 +8,7 @@ pub(crate) mod intents;
 mod namespace;
 pub mod store;
 
+pub(crate) use namespace::managed_read_namespace;
 pub use namespace::{Drive, FileNamespace, FileRequestScope};
 use namespace::{FileClaim, FileIdentity};
 
@@ -34,6 +35,7 @@ use crate::{
         Authority, AuthorityError, HumanCaller, WorkspaceAction, WorkspaceScope, lock_accounts,
         lock_workspace,
     },
+    dispatch::ManagedToolCaller,
     events::{self, WorkspaceEventInput},
 };
 use intents::{Outcome, Pool, Reservation, UploadRow};
@@ -224,6 +226,7 @@ pub enum FileCaller<'a> {
     Session(&'a AuthService, &'a VerifiedSession),
     Delegated(&'a AuthService, &'a str, BearerSurface),
     Agent(&'a AuthService, &'a str),
+    Managed(&'a ManagedToolCaller),
 }
 
 impl FileCaller<'_> {
@@ -256,6 +259,7 @@ impl FileCaller<'_> {
                 let agent = auth.agent_identity(tx, bearer, scope, action).await?;
                 return Ok((agent.owner_account_id, FileActor::Agent(agent.principal_id)));
             }
+            Self::Managed(_) => return Err(AuthorityError::Denied.into()),
         };
         Ok((human.account_id, FileActor::Account(human.account_id)))
     }
@@ -657,14 +661,9 @@ impl SpaceFiles {
         } else {
             None
         };
-        lock_accounts(
-            &mut tx,
-            &[
-                identity.account,
-                source_identity.map_or(identity.account, |s| s.account),
-            ],
-        )
-        .await?;
+        let mut accounts = Vec::from_iter(identity.account);
+        accounts.extend(source_identity.and_then(|source| source.account));
+        lock_accounts(&mut tx, &accounts).await?;
         if matches!(access, Access::Write)
             || (write && identity.namespace.drive == Drive::Organization)
         {
@@ -743,6 +742,72 @@ impl SpaceFiles {
             limits: limits?,
             replay_ttl,
         })
+    }
+
+    async fn fenced_copy(
+        &self,
+        caller: FileCaller<'_>,
+        target: FileRequestScope,
+        source: CopySource<'_>,
+    ) -> Result<ScopedTransaction> {
+        let FileCaller::Managed(caller) = caller else {
+            return self
+                .fenced_scoped(caller, target, Access::Write, Some(source.request()))
+                .await;
+        };
+        let scope = caller.scope();
+        if !matches!(source, CopySource::Chat(_, chat) if chat.scope == scope)
+            || target.scope != owlspace_types::files::SpaceFileScope::Workspace
+            || target.entry()? != scope
+            || target
+                .delivery_id
+                .is_some_and(|id| id != caller.delivery_id())
+        {
+            return Err(FileError::NotFound);
+        }
+        let mut tx = self.begin().await?;
+        let accounts = caller.account_locks(&mut tx, scope).await?;
+        lock_accounts(&mut tx, &accounts).await?;
+        self.authority
+            .lock_org_exclusive(&mut tx, scope.organization_id)
+            .await?;
+        let admission = self
+            .authority
+            .check_write_access(&mut tx, scope.organization_id)
+            .await;
+        let limits = self
+            .authority
+            .file_limits(&mut tx, scope.organization_id)
+            .await;
+        let replay_ttl = self.authority.workspace_replay_ttl(&mut tx, scope).await?;
+        lock_workspace(&mut tx, scope).await?;
+        let access = caller
+            .authorize_in(&mut tx, scope, WorkspaceAction::FileWrite)
+            .await?;
+        caller
+            .authorize_in(&mut tx, scope, WorkspaceAction::FileRead)
+            .await?;
+        if let Err(error) = admission {
+            return Err(self.rollback_file_error(tx, scope, error.into()).await);
+        }
+        let identity = FileIdentity::managed(scope, access.agent);
+        Ok(ScopedTransaction {
+            tx,
+            identity,
+            claim: None,
+            source: Some((identity, None)),
+            limits: limits?,
+            replay_ttl,
+        })
+    }
+
+    async fn check_copy_worker(caller: FileCaller<'_>, tx: &mut Tx) -> Result<()> {
+        if let FileCaller::Managed(caller) = caller {
+            caller
+                .authorize_in(tx, caller.scope(), WorkspaceAction::FileWrite)
+                .await?;
+        }
+        Ok(())
     }
 
     async fn rollback_file_error(
@@ -1252,9 +1317,7 @@ impl SpaceFiles {
             claim,
             source: source_identity,
             ..
-        } = self
-            .fenced_scoped(caller, target, Access::Write, Some(source.request()))
-            .await?;
+        } = self.fenced_copy(caller, target, source).await?;
         let (source_identity, source_claim) = source_identity.ok_or(FileError::NotFound)?;
         let file = source.read(&mut tx, source_identity, limits).await?;
         let upload = Upload {
@@ -1298,6 +1361,7 @@ impl SpaceFiles {
             .await;
         }
         let claim = intents::claim(&mut tx, scope, intent).await?;
+        Self::check_copy_worker(caller, &mut tx).await?;
         changes.commit(tx, &self.authority).await?;
         crate::jobs::record_committed_wake(claim.expires_at);
         let result = async {
@@ -1309,9 +1373,7 @@ impl SpaceFiles {
                 claim: live_claim,
                 source: live_source,
                 replay_ttl,
-            } = self
-                .fenced_scoped(caller, target, Access::Write, Some(source.request()))
-                .await?;
+            } = self.fenced_copy(caller, target, source).await?;
             claim.check_claim(live_claim)?;
             let (live_source, live_source_claim) = live_source.ok_or(FileError::NotFound)?;
             if live_source_claim != source_claim
@@ -1334,6 +1396,7 @@ impl SpaceFiles {
                 Ok(result) => result,
                 Err(error) => return Err(self.rollback_file_error(tx, scope, error).await),
             };
+            Self::check_copy_worker(caller, &mut tx).await?;
             changes.commit(tx, &self.authority).await?;
             commit_replay(scope, replay);
             Ok(version)
@@ -1519,7 +1582,8 @@ impl SpaceFiles {
             .file_claim(tx, request, identity)
             .await?
             .map(|claim| claim.generation);
-        Ok((identity.namespace, identity.account, generation))
+        let account = identity.account.ok_or(AuthorityError::Denied)?;
+        Ok((identity.namespace, account, generation))
     }
 
     pub async fn get_path(

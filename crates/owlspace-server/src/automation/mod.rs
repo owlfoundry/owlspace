@@ -262,16 +262,22 @@ async fn visible_runs<T: for<'r> sqlx::FromRow<'r, sqlx::postgres::PgRow> + Send
 
 #[derive(Clone, Copy)]
 struct Actor {
-    owner: Uuid,
+    owner: Option<Uuid>,
     audit: AuditActor,
+    // A Workspace-owned Agent acts on authority derived from its delivery, not a personal owner.
+    managed_authorizer: Option<(Option<Uuid>, Option<Uuid>)>,
 }
 
 impl Actor {
     fn idempotency_ids(self) -> (Option<Uuid>, Option<Uuid>) {
         match self.audit {
-            AuditActor::Human(_) => (Some(self.owner), None),
+            AuditActor::Human(_) => (self.owner, None),
             _ => self.audit.ids(),
         }
+    }
+
+    fn authorizer_ids(self) -> (Option<Uuid>, Option<Uuid>) {
+        self.managed_authorizer.unwrap_or_else(|| self.audit.ids())
     }
 }
 
@@ -284,6 +290,14 @@ async fn authorize(
 ) -> Result<Actor> {
     let authz = auth.authority().authorizer();
     let human = match caller {
+        Caller::Managed(managed) => {
+            let access = managed.authorize_in(tx, scope, action).await?;
+            return Ok(Actor {
+                owner: None,
+                audit: AuditActor::Agent(access.agent),
+                managed_authorizer: Some(access.authorizer),
+            });
+        }
         Caller::Human(human) => authz.workspace(tx, human, scope, action).await?,
         Caller::Session(session) => {
             let human = auth.recheck_caller(tx, session).await?;
@@ -296,14 +310,16 @@ async fn authorize(
         Caller::Agent(bearer) => {
             let agent = auth.agent_identity(tx, bearer, scope, action).await?;
             return Ok(Actor {
-                owner: agent.owner_account_id,
+                owner: Some(agent.owner_account_id),
                 audit: AuditActor::Agent(agent.principal_id),
+                managed_authorizer: None,
             });
         }
     };
     Ok(Actor {
-        owner: human.account_id,
+        owner: Some(human.account_id),
         audit: human.into(),
+        managed_authorizer: None,
     })
 }
 
@@ -335,6 +351,7 @@ async fn require_targets(
     scope: WorkspaceScope,
     actor: Actor,
     targets: &[Uuid],
+    anchored: bool,
 ) -> Result<()> {
     if targets.is_empty() {
         return Err(AutomationError::Invalid(
@@ -355,21 +372,26 @@ async fn require_targets(
         return Err(AuthorityError::Denied.into());
     }
     let authz = auth.authority().authorizer();
-    let human = HumanCaller {
-        account_id: actor.owner,
-    };
     for (id, machine_id) in rows {
-        authz
-            .dispatch_target_locked(
-                tx,
-                human,
-                scope,
-                DispatchAction {
-                    machine_id,
-                    agent_id: Some(id),
-                },
+        if let Some(authorizer) = actor.managed_authorizer {
+            crate::dispatch::automation::authorize_target(
+                tx, authz, scope, authorizer, id, anchored,
             )
             .await?;
+        } else {
+            let account_id = actor.owner.ok_or(AuthorityError::Denied)?;
+            authz
+                .dispatch_target_locked(
+                    tx,
+                    HumanCaller { account_id },
+                    scope,
+                    DispatchAction {
+                        machine_id,
+                        agent_id: Some(id),
+                    },
+                )
+                .await?;
+        }
         if let AuditActor::Agent(principal) = actor.audit {
             authz
                 .check_dispatch_group(tx, scope, Some(principal), machine_id)
@@ -668,12 +690,12 @@ async fn load_current<C: Config>(
 async fn lock_owners(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-    owner: Uuid,
+    caller_accounts: &[Uuid],
     current: Option<Current<'_>>,
     requested: &[Uuid],
 ) -> Result<Vec<Uuid>> {
     let mut agents = requested.to_vec();
-    let mut accounts = vec![owner];
+    let mut accounts = caller_accounts.to_vec();
     if let Some(current) = current {
         agents.extend_from_slice(current.targets);
         accounts.extend(current.authorizer_account);
@@ -697,7 +719,8 @@ async fn lock_owners(
     }
     let mut owners: Vec<Uuid> = sqlx::query_scalar(
         "SELECT owner_account_id FROM agents
-        WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3)",
+        WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3)
+                  AND owner_account_id IS NOT NULL",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
@@ -724,16 +747,22 @@ async fn lock_mutation<C: Config>(
     std::result::Result<(), AuthorityError>,
     Duration,
 )> {
-    let owner = authorize(auth, tx, scope, caller, WorkspaceAction::AutomationWrite)
-        .await?
-        .owner;
+    let caller_accounts = if let Caller::Managed(managed) = caller {
+        managed.account_locks(tx, scope).await?
+    } else {
+        authorize(auth, tx, scope, caller, WorkspaceAction::AutomationWrite)
+            .await?
+            .owner
+            .into_iter()
+            .collect()
+    };
     loop {
         let mut locks = tx.begin().await?;
         let before = load_current::<C>(&mut locks, scope, mutation.fence).await?;
         let accounts = lock_owners(
             &mut locks,
             scope,
-            owner,
+            &caller_accounts,
             before.as_ref().map(C::current),
             requested_agents,
         )
@@ -763,10 +792,15 @@ async fn lock_mutation<C: Config>(
         )
         .await?;
         let old = load_current::<C>(&mut locks, scope, mutation.fence).await?;
+        let current_accounts = if let Caller::Managed(managed) = caller {
+            managed.account_locks(&mut locks, scope).await?
+        } else {
+            actor.owner.into_iter().collect()
+        };
         if lock_owners(
             &mut locks,
             scope,
-            actor.owner,
+            &current_accounts,
             old.as_ref().map(C::current),
             requested_agents,
         )
@@ -875,7 +909,13 @@ async fn authorize_config<'a>(
     if !targets.iter().all(|id| distinct.insert(*id)) {
         return Err(AutomationError::Invalid("target Agents must be distinct"));
     }
-    require_targets(auth, tx, scope, actor, targets).await?;
+    let anchor = request
+        .map(|(anchor, _)| anchor)
+        .or_else(|| current.map(|entry| entry.anchor));
+    let anchored = anchor.is_some_and(|anchor| {
+        anchor.board.is_some() || anchor.card.is_some() || anchor.column.is_some()
+    });
+    require_targets(auth, tx, scope, actor, targets, anchored).await?;
     Ok(targets)
 }
 
@@ -903,10 +943,35 @@ async fn replay_mutation(
         .bind(audit_id).fetch_one(db).await?))
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "keep mutation fences, audit, replay, and their commit together"
-)]
+struct MutationResult {
+    revision: Revision,
+    effects: events::ReplayEffects,
+    deadline: Option<OffsetDateTime>,
+}
+
+impl MutationResult {
+    fn replayed(revision: Revision) -> Self {
+        Self {
+            revision,
+            effects: events::ReplayEffects::default(),
+            deadline: None,
+        }
+    }
+
+    fn publish(self, auth: &AuthService, scope: WorkspaceScope, detached: bool) -> Revision {
+        if detached {
+            self.effects.publish_detached(scope, auth);
+        } else {
+            self.effects.committed(scope);
+        }
+        if let Some(deadline) = self.deadline {
+            crate::jobs::record_committed_wake(deadline);
+            auth.dispatch_wake.arm_earlier(deadline);
+        }
+        self.revision
+    }
+}
+
 async fn mutate<C: Config>(
     auth: &AuthService,
     scope: WorkspaceScope,
@@ -914,10 +979,30 @@ async fn mutate<C: Config>(
     mutation: Mutation<'_, C>,
 ) -> Result<Revision> {
     let mut tx = auth.begin().await?;
+    match mutate_in(auth, &mut tx, scope, caller, mutation).await {
+        Ok(result) => {
+            tx.commit().await?;
+            Ok(result.publish(auth, scope, false))
+        }
+        Err(error) => Err(rollback_automation_error(auth, tx, scope, error).await),
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep mutation fences, audit and replay together"
+)]
+async fn mutate_in<C: Config>(
+    auth: &AuthService,
+    tx: &mut Tx<'_>,
+    scope: WorkspaceScope,
+    caller: Caller<'_>,
+    mutation: Mutation<'_, C>,
+) -> Result<MutationResult> {
     let request = mutation.fields.map(C::requested);
     let (actor, old, admission, replay_ttl) = lock_mutation(
         auth,
-        &mut tx,
+        tx,
         scope,
         caller,
         &mutation,
@@ -929,7 +1014,7 @@ async fn mutate<C: Config>(
     let current = old.as_ref().map(C::current);
     let targets = authorize_config(
         auth,
-        &mut tx,
+        tx,
         scope,
         caller,
         actor,
@@ -940,7 +1025,7 @@ async fn mutate<C: Config>(
     // Report suspension only after transaction-local authority and anchor visibility.
     admission?;
 
-    let limits = mutation_limits(auth, &mut tx, scope, mutation.change).await?;
+    let limits = mutation_limits(auth, tx, scope, mutation.change).await?;
     let state = match mutation.change {
         Change::Create | Change::Resume => State::Active,
         Change::Pause => State::Paused,
@@ -949,7 +1034,7 @@ async fn mutate<C: Config>(
     };
     let capacity =
         if state == State::Active && !current.is_some_and(|entry| entry.state == State::Active) {
-            resource.check_capacity(&mut tx, scope, limits).await
+            resource.check_capacity(tx, scope, limits).await
         } else {
             Ok(())
         };
@@ -960,24 +1045,19 @@ async fn mutate<C: Config>(
         mutation.key,
         &(mutation.fence, mutation.fields),
     )?;
-    if let Some(result) = replay_mutation(&mut tx, &idempotency).await? {
-        return Ok(result);
+    if let Some(result) = replay_mutation(tx, &idempotency).await? {
+        return Ok(MutationResult::replayed(result));
     }
     check_fence(current, mutation.fence, mutation.change)?;
-    if let Err(error) = capacity {
-        return Err(rollback_automation_error(auth, tx, scope, error).await);
-    }
+    capacity?;
     let now = calendar::utc_micros(
         sqlx::query_scalar("SELECT clock_timestamp()")
-            .fetch_one(&mut *tx)
+            .fetch_one(&mut **tx)
             .await?,
     );
-    let validated = match C::validate(mutation.fields, old.as_ref(), mutation.change, limits, now) {
-        Ok(validated) => validated,
-        Err(error) => return Err(rollback_automation_error(auth, tx, scope, error).await),
-    };
+    let validated = C::validate(mutation.fields, old.as_ref(), mutation.change, limits, now)?;
     let revision = C::write(
-        &mut tx,
+        tx,
         scope,
         Write {
             mutation: &mutation,
@@ -990,7 +1070,7 @@ async fn mutate<C: Config>(
     .await?;
     if mutation.fields.is_some() {
         resource
-            .replace_targets(&mut tx, scope, revision.id, targets)
+            .replace_targets(tx, scope, revision.id, targets)
             .await?;
     }
     if matches!(
@@ -999,7 +1079,7 @@ async fn mutate<C: Config>(
     ) {
         resource
             .supersede(
-                &mut tx,
+                tx,
                 scope,
                 RunFilter::Configurations(&[revision.id]),
                 "configuration_changed",
@@ -1009,7 +1089,7 @@ async fn mutate<C: Config>(
     }
     let fields = C::changed_fields(mutation.fields, old.as_ref(), mutation.change);
     let (audit_id, entry) = record_change(
-        &mut tx,
+        tx,
         scope,
         actor.audit,
         revision,
@@ -1018,7 +1098,7 @@ async fn mutate<C: Config>(
         (now, now + replay_ttl),
     )
     .await?;
-    idempotency.record(&mut tx, audit_id).await?;
+    idempotency.record(tx, audit_id).await?;
     let deadline: Option<OffsetDateTime> =
         if matches!(resource, Resource::Schedule) && state == State::Active {
             sqlx::query_scalar(
@@ -1027,7 +1107,7 @@ async fn mutate<C: Config>(
         .bind(scope.organization_id)
         .bind(scope.workspace_id)
         .bind(revision.id)
-        .fetch_one(&mut *tx)
+        .fetch_one(&mut **tx)
         .await?
         } else {
             None
@@ -1037,13 +1117,16 @@ async fn mutate<C: Config>(
         (Some(before), _) => before.anchor.board,
         (None, after) => after.and_then(|(anchor, _)| anchor.board),
     };
-    tx.commit().await?;
-    events::ReplayEffects::one(board, entry).committed(scope);
-    if let Some(deadline) = deadline {
-        crate::jobs::record_committed_wake(deadline);
-        auth.dispatch_wake.arm_earlier(deadline);
+    if let Caller::Managed(managed) = caller {
+        managed
+            .authorize_in(tx, scope, WorkspaceAction::AutomationWrite)
+            .await?;
     }
-    Ok(revision)
+    Ok(MutationResult {
+        revision,
+        effects: events::ReplayEffects::one(board, entry),
+        deadline,
+    })
 }
 
 /// Record the audit entry for a system circuit pause on the owning transaction.

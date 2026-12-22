@@ -43,7 +43,7 @@ pub(super) async fn resume_guard(
     headers: HeaderMap,
 ) -> std::result::Result<StatusCode, crate::dispatch::PolicyError> {
     use crate::auth::dispatch::{human_caller, resume_key};
-    let caller = human_caller(&ctx.credential)?;
+    let caller = human_caller(ctx.http_credential()?)?;
     let id = ctx.resolve(ctx.card_ref()?, WorkspaceAction::Read).await?;
     crate::dispatch::DispatchPolicies::new(&ctx.auth)
         .resume_card_guard(caller, ctx.scope, id, &resume_key(&headers)?)

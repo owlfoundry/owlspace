@@ -464,10 +464,6 @@ impl Server {
         Ok(false)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "one scoped discovery operation with a signed page boundary"
-    )]
     pub(super) async fn discover_tools(
         &self,
         caller: &McpCaller,
@@ -477,6 +473,92 @@ impl Server {
         let args: DiscoverArgs =
             serde_json::from_value(Value::Object(request.arguments.unwrap_or_default()))
                 .map_err(|_| groups::invalid("Invalid discover_tools arguments"))?;
+        let (tools, live) = self.visible_tools(caller, args.workspace_id).await?;
+        self.discovery_page(
+            super::managed::InvocationCaller::Bearer(caller),
+            &args,
+            tools,
+            live,
+            budget,
+        )
+    }
+
+    pub(super) async fn discover_managed_tools(
+        &self,
+        caller: &crate::dispatch::ManagedToolCaller,
+        request: CallToolRequestParams,
+        budget: ToolResponseBudget,
+    ) -> Result<CallToolResult, ErrorData> {
+        let args: DiscoverArgs =
+            serde_json::from_value(Value::Object(request.arguments.unwrap_or_default()))
+                .map_err(|_| groups::invalid("Invalid discover_tools arguments"))?;
+        let scope = caller.scope();
+        if args
+            .workspace_id
+            .is_some_and(|workspace| workspace != scope.workspace_id)
+        {
+            return Err(read::hidden());
+        }
+        let mut tx = caller
+            .begin_read(&self.auth, scope)
+            .await
+            .map_err(read::failure)?;
+        let access = caller
+            .authorize_in(&mut tx, scope, WorkspaceAction::Read)
+            .await
+            .map_err(read::failure)?;
+        let permissions: Vec<String> = sqlx::query_scalar(
+            "SELECT permissions FROM agents WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(access.agent)
+        .fetch_one(&mut *tx)
+        .await
+        .map_err(read::database)?;
+        let mut tools: Vec<_> = groups::BUILTINS
+            .iter()
+            .filter(|tool| {
+                super::managed::supports(tool.target, tool.name)
+                    && match tool.target.action {
+                        WorkspaceAction::Discover | WorkspaceAction::Read => true,
+                        WorkspaceAction::Write => permissions.iter().any(|p| p == "write"),
+                        WorkspaceAction::AutomationWrite => {
+                            permissions.iter().any(|p| p == "automation_write")
+                        }
+                        _ => false,
+                    }
+            })
+            .map(|tool| VisibleTool {
+                name: tool.full_name.to_owned(),
+                definition: tool.definition(),
+                target: tool.target,
+            })
+            .collect();
+        tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
+        tx.commit().await.map_err(read::database)?;
+        let live = read::digest((access.agent, access.discussion, permissions))?;
+        self.discovery_page(
+            super::managed::InvocationCaller::Managed(caller),
+            &args,
+            tools,
+            live,
+            budget,
+        )
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one scoped discovery operation with a signed page boundary"
+    )]
+    fn discovery_page(
+        &self,
+        caller: super::managed::InvocationCaller<'_>,
+        args: &DiscoverArgs,
+        tools: Vec<VisibleTool>,
+        live: [u8; 32],
+        budget: ToolResponseBudget,
+    ) -> Result<CallToolResult, ErrorData> {
         let limit = read::limit(args.limit)?;
         if args
             .tools
@@ -487,7 +569,6 @@ impl Server {
                 "Specify between one and fifty target names",
             ));
         }
-        let (tools, live) = self.visible_tools(caller, args.workspace_id).await?;
         let detail = args.detail.unwrap_or_else(|| {
             if args.tools.is_some() {
                 Detail::Full
@@ -530,18 +611,23 @@ impl Server {
             }).collect();
             return budget.fit(CallToolResult::structured(json!({"groups":entries})));
         }
-        let binding = read::cursor_binding(
-            caller,
-            (
-                groups::DISCOVER,
-                live,
-                args.workspace_id,
-                &args.group,
-                query.as_deref(),
-                &args.tools,
-                detail,
-            ),
-        )?;
+        let selector = (
+            groups::DISCOVER,
+            live,
+            args.workspace_id,
+            &args.group,
+            query.as_deref(),
+            &args.tools,
+            detail,
+        );
+        let binding = match caller {
+            super::managed::InvocationCaller::Bearer(caller) => {
+                read::cursor_binding(caller, selector)
+            }
+            super::managed::InvocationCaller::Managed(caller) => {
+                super::managed::InvocationCaller::managed_cursor(caller, selector)
+            }
+        }?;
         let after = self.position::<String>(&binding, args.cursor.as_deref())?;
         let mut items = Vec::new();
         let mut names = Vec::new();

@@ -38,6 +38,28 @@ pub(super) struct Instructions {
     agent_id: Option<Uuid>,
 }
 
+impl Instructions {
+    pub(super) fn for_managed(
+        &self,
+        caller: &crate::dispatch::ManagedToolCaller,
+    ) -> Result<InstructionTargets, ErrorData> {
+        if self.workspace_id != caller.scope().workspace_id
+            || self
+                .delivery_id
+                .is_some_and(|id| id != caller.delivery_id())
+        {
+            return Err(hidden());
+        }
+        Ok(InstructionTargets {
+            board_id: self.board_id,
+            column_id: self.column_id,
+            channel_id: self.channel_id,
+            machine_id: self.machine_id,
+            agent_id: self.agent_id,
+        })
+    }
+}
+
 impl Server {
     pub(super) async fn get_instructions(
         &self,
@@ -448,25 +470,41 @@ impl Server {
         claim: Option<crate::context_observations::Claim>,
         budget: ToolResponseBudget,
     ) -> Result<CallToolResult, ErrorData> {
-        let items = namespace.list(&mut tx, false).await.map_err(database)?;
-        let mut observed: Vec<_> = items.iter().map(Observation::instruction).collect();
-        if let Some(claim) = claim {
-            let missing = claim
-                .missing_instructions(&mut tx, namespace.scope(), &observed)
-                .await
-                .map_err(database)?;
-            observed.extend(missing);
-        }
-        let items: Vec<_> = items.iter().map(item_details).collect();
-        self.finish_context_read(
-            tx,
-            claim,
-            &observed,
-            CallToolResult::structured(json!({"items": items})),
-            budget,
-        )
-        .await
+        let (result, observed) = instruction_items(&mut tx, namespace, claim).await?;
+        self.finish_context_read(tx, claim, &observed, result, budget)
+            .await
     }
+}
+
+pub(super) async fn managed_instruction_items(
+    tx: &mut Transaction<'_, Postgres>,
+    namespace: Namespace,
+    claim: crate::context_observations::Claim,
+    args: Value,
+) -> Result<(CallToolResult, Vec<Observation>), ErrorData> {
+    let List {} = parse(args)?;
+    instruction_items(tx, namespace, Some(claim)).await
+}
+
+async fn instruction_items(
+    tx: &mut Transaction<'_, Postgres>,
+    namespace: Namespace,
+    claim: Option<crate::context_observations::Claim>,
+) -> Result<(CallToolResult, Vec<Observation>), ErrorData> {
+    let items = namespace.list(tx, false).await.map_err(database)?;
+    let mut observed: Vec<_> = items.iter().map(Observation::instruction).collect();
+    if let Some(claim) = claim {
+        let missing = claim
+            .missing_instructions(tx, namespace.scope(), &observed)
+            .await
+            .map_err(database)?;
+        observed.extend(missing);
+    }
+    let items: Vec<_> = items.iter().map(item_details).collect();
+    Ok((
+        CallToolResult::structured(json!({"items": items})),
+        observed,
+    ))
 }
 
 fn item_details(item: &InstructionItem) -> Value {

@@ -649,9 +649,16 @@ async fn workspace_usage(
         .await?;
     let (machines, agents): (i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM workspace_machines b
         JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
-        JOIN machine_credentials c ON (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
-        WHERE (b.organization_id, b.workspace_id) = ($1, $2) AND b.detached_at IS NULL AND c.revoked_at IS NULL),
-        (SELECT count(*) FROM agents WHERE (organization_id, workspace_id) = ($1, $2) AND removed_at IS NULL)")
+        JOIN workspaces w ON (w.organization_id,w.id)=(b.organization_id,b.workspace_id)
+        WHERE (b.organization_id, b.workspace_id) = ($1, $2) AND b.detached_at IS NULL AND w.status <> 'deleted'
+          AND (m.ownership_mode = 'workspace_shared' OR EXISTS (
+            SELECT 1 FROM machine_credentials c WHERE (c.organization_id, c.machine_id, c.credential_version) =
+                 (m.organization_id, m.id, m.credential_version) AND c.revoked_at IS NULL) OR EXISTS (
+            SELECT 1 FROM cloud_service_connections c WHERE (c.organization_id, c.machine_id) = (m.organization_id,m.id)
+                AND c.disconnected_at IS NULL))),
+        (SELECT count(*) FROM agents a JOIN workspaces w ON (w.organization_id,w.id)=(a.organization_id,a.workspace_id)
+            WHERE (a.organization_id, a.workspace_id) = ($1, $2) AND a.removed_at IS NULL AND a.disabled_at IS NULL
+              AND w.status <> 'deleted')")
         .bind(scope.organization_id).bind(scope.workspace_id).fetch_one(&mut *tx).await?;
     let (schedules, event_triggers) =
         automation_usage(&mut tx, scope.organization_id, Some(scope.workspace_id)).await?;
@@ -959,12 +966,40 @@ pub(crate) async fn space_download(
 ) -> Result<SpaceFileDownload> {
     let mut tx = auth.begin_read().await?;
     let (scope, account, _) = files.authorize_read(&mut tx, caller, scope.into()).await?;
+    finish_space_download(auth, files, signer, tx, (scope, account), reference).await
+}
+
+pub(crate) async fn managed_space_download(
+    auth: &AuthService,
+    files: &SpaceFiles,
+    signer: &DownloadSigner,
+    caller: &crate::dispatch::ManagedToolCaller,
+    scope: SpaceFileScope,
+    delivery_id: Option<Uuid>,
+    reference: VersionRef,
+) -> Result<SpaceFileDownload> {
+    let workspace = caller.scope();
+    let mut tx = caller.begin_read(auth, workspace).await?;
+    let reader =
+        files::managed_read_namespace(&mut tx, caller, workspace.workspace_id, scope, delivery_id)
+            .await?;
+    finish_space_download(auth, files, signer, tx, reader, reference).await
+}
+
+async fn finish_space_download(
+    auth: &AuthService,
+    files: &SpaceFiles,
+    signer: &DownloadSigner,
+    mut tx: sqlx::Transaction<'_, sqlx::Postgres>,
+    (scope, reader): (FileNamespace, Uuid),
+    reference: VersionRef,
+) -> Result<SpaceFileDownload> {
     let version = files::version_by_ref(&mut tx, scope, reference).await?;
     let path = PathLookup::Id(reference.path_id)
         .find(&mut tx, scope)
         .await?;
     tx.commit().await?;
-    auth.limiter.check("file_download", account, 120)?;
+    auth.limiter.check("file_download", reader, 120)?;
 
     let disposition = attachment(&path.canonical_path);
     let now = OffsetDateTime::now_utc();

@@ -37,6 +37,9 @@ pub enum MentionDeliveryStatus {
 pub enum MentionDeliveryReason {
     NotScheduled,
     DeliveryFailed,
+    BusinessSkipDisabled,
+    BusinessSkipInsufficientCapacity,
+    BusinessSkipCapacityContended,
     ApprovalRequired,
     InterventionRequired,
 }

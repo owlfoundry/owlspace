@@ -75,6 +75,7 @@ struct Candidate {
     machine_id: Uuid,
     managed: bool,
     byo: bool,
+    workspace_shared: bool,
 }
 
 impl Candidate {
@@ -99,7 +100,10 @@ pub(crate) async fn run(
     let sweep = Queue::Dispatch.scan(pool,
         ",machine_id, route_mode='managed' AS managed,
         EXISTS (SELECT 1 FROM cloud_service_connections c WHERE
-            (c.organization_id,c.machine_id)=(deliveries.organization_id,deliveries.machine_id)) AS byo",
+            (c.organization_id,c.machine_id)=(deliveries.organization_id,deliveries.machine_id)) AS byo,
+        EXISTS (SELECT 1 FROM machines m WHERE
+            (m.organization_id,m.id)=(deliveries.organization_id,deliveries.machine_id)
+            AND m.ownership_mode='workspace_shared') AS workspace_shared",
         max, PARALLEL, deadline,
         |candidate| pass_one(dispatch, gateway, candidate, deadline),
     ).await?;
@@ -130,8 +134,8 @@ async fn pass_one(
     let executor = dispatch.auth.executor_for(
         k.scope,
         candidate.machine_id,
-        candidate.managed,
-        candidate.byo,
+        candidate.workspace_shared || candidate.managed,
+        !candidate.workspace_shared && candidate.byo,
     );
     let lane = dispatch.auth.admit_workspace_worker(k.scope).await;
     if Instant::now() >= admission_deadline {
@@ -184,11 +188,13 @@ async fn pass_one(
         dispatch.committed_effects(k.scope, now, effects).await;
         return Ok(Attempt::Performed(1));
     }
-    let ws = if executor.is_none() && !candidate.byo && gateway.is_some() {
-        store::carrier(&mut tx, k.scope, d.machine_id).await?
-    } else {
-        None
-    };
+    let ws =
+        if executor.is_none() && !candidate.workspace_shared && !candidate.byo && gateway.is_some()
+        {
+            store::carrier(&mut tx, k.scope, d.machine_id).await?
+        } else {
+            None
+        };
     if executor.is_none() && ws.is_none() {
         retry(
             &mut tx,
@@ -231,7 +237,7 @@ async fn pass_one(
         automation_run_id: d.schedule_run_id.or(d.trigger_run_id),
         route,
     };
-    let result = send_offer(dispatch, executor, candidate.byo, gateway, k, offer, ws).await;
+    let result = send_offer(dispatch, executor, &candidate, gateway, k, offer, ws).await;
     let settled = settle(dispatch, k, generation, now + ATTEMPT_LEASE, epoch, result).await;
     if generation != d.attempt_generation {
         dispatch
@@ -287,7 +293,7 @@ async fn mark_offered(
 async fn send_offer(
     dispatch: &Dispatch,
     executor: Option<&dyn super::ManagedAgentExecutor>,
-    byo: bool,
+    candidate: &Candidate,
     gateway: Option<&GatewayClient>,
     k: Key,
     offer: Offer,
@@ -299,10 +305,11 @@ async fn send_offer(
             machine_id: offer.machine_id,
             agent_id: offer.target_agent_id,
         };
-        let available =
-            tokio::time::timeout(MANAGED_REQUEST_TIMEOUT, executor.check_availability(target))
-                .await;
-        if available == Ok(Availability::Available) {
+        if candidate.workspace_shared
+            || tokio::time::timeout(MANAGED_REQUEST_TIMEOUT, executor.check_availability(target))
+                .await
+                == Ok(Availability::Available)
+        {
             let claim = ManagedClaim {
                 dispatch: dispatch.clone(),
                 attempt: AttemptFence {
@@ -311,7 +318,7 @@ async fn send_offer(
                     attempt_generation: offer.attempt_generation,
                 },
                 target,
-                byo,
+                byo: candidate.byo && !candidate.workspace_shared,
             };
             match tokio::time::timeout(MANAGED_REQUEST_TIMEOUT, executor.deliver(offer, claim))
                 .await

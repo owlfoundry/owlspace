@@ -13,7 +13,8 @@ use crate::{
 };
 
 use super::{
-    ChannelInput, DeliveryInput, ObserverEffects, input,
+    ChannelInput, DeliveryInput, ManagedHistory, ManagedWorkerFence, ObserverEffects, input,
+    managed::Worker,
     store::{self, Admission, AdmissionPolicy, AnchorState, Delivery, Key, Policy},
 };
 
@@ -133,7 +134,7 @@ pub enum Claim {
 
 pub(super) struct ClaimedDelivery {
     pub(super) lease: HeldClaim,
-    input: Option<DeliveryInput>,
+    pub(super) input: Option<DeliveryInput>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -148,6 +149,26 @@ pub enum Reconciliation {
 pub enum CompletionOutcome {
     Succeeded,
     Failed,
+    BusinessSkip(BusinessSkipReason),
+}
+
+/// A managed execution ended without doing work for a business reason.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum BusinessSkipReason {
+    Disabled,
+    InsufficientCapacity,
+    CapacityContended,
+}
+
+impl BusinessSkipReason {
+    const fn code(self) -> &'static str {
+        match self {
+            Self::Disabled => "business_skip_disabled",
+            Self::InsufficientCapacity => "business_skip_insufficient_capacity",
+            Self::CapacityContended => "business_skip_capacity_contended",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -380,7 +401,7 @@ impl Dispatch {
         attempt: AttemptFence,
         applied: Option<(i64, Option<Uuid>, Option<i64>)>,
         expected_epoch: Option<i64>,
-        worker: Option<Uuid>,
+        worker: Option<Worker<'_>>,
     ) -> Result<Option<ClaimedDelivery>> {
         let k = attempt.key();
         let (mut tx, d, admission) = self
@@ -407,10 +428,19 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         admission.write?;
-        let current_epoch = d.retry_of_delivery_id.is_none() || sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM channels WHERE (organization_id,workspace_id,id,thread_epoch)=($1,$2,$3,$4))"
-        ).bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(d.channel_id).bind(d.thread_epoch)
-            .fetch_one(&mut *tx).await?;
+        let shared = matches!(caller, Executor::Managed { .. })
+            && store::workspace_shared(&mut tx, k, &d).await?;
+        if shared != matches!(worker, Some(Worker::Managed(_))) {
+            return Err(DeliveryError::NotFound);
+        }
+        let current_epoch = if shared {
+            store::current_thread_epoch(&mut tx, k, &d).await?
+        } else {
+            d.retry_of_delivery_id.is_none() || sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM channels WHERE (organization_id,workspace_id,id,thread_epoch)=($1,$2,$3,$4))"
+            ).bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(d.channel_id).bind(d.thread_epoch)
+                .fetch_one(&mut *tx).await?
+        };
         let anchor = if current_epoch && store::source_live(&mut tx, k, &d).await? {
             store::anchor(&mut tx, k, &d).await?
         } else {
@@ -431,10 +461,25 @@ impl Dispatch {
         }
         let carrier_epoch = transport_fence(&mut tx, k, &d, caller).await?;
         let runtime_account = check_binding(&mut tx, k, &d, applied).await?;
-        if let Some(worker) = worker {
-            if !crate::cloud_agents::fence_pending_claim(&mut tx, attempt, worker).await? {
-                return Err(DeliveryError::Stale);
-            }
+        if let Some(Worker::Byo(worker)) = worker
+            && !crate::cloud_agents::fence_pending_claim(&mut tx, attempt, worker).await?
+        {
+            return Err(DeliveryError::Stale);
+        }
+        let generation = Uuid::new_v4();
+        if let Some(Worker::Managed(worker)) = worker {
+            worker
+                .check(
+                    &mut tx,
+                    ClaimFence {
+                        attempt,
+                        claim_generation: generation,
+                        carrier_epoch,
+                    },
+                )
+                .await?;
+        }
+        if worker.is_some() {
             // This transaction already holds the Workspace fence. Serialize the blocker
             // check with claim and completion on every Core replica.
             if d.purpose == "attention"
@@ -479,7 +524,6 @@ impl Dispatch {
             self.committed(Some(now));
             return Ok(None);
         }
-        let generation = Uuid::new_v4();
         let now = store::now(&mut tx).await?;
         if !d.claimable(now) {
             return Err(DeliveryError::Stale);
@@ -524,7 +568,9 @@ impl Dispatch {
             input::advance_channel_cursor(&mut tx, k, &d, to).await?;
         }
         // Cloud builds and fits its own delivery input before recording observations.
-        let input = if worker.is_none() {
+        let input = if matches!(worker, Some(Worker::Byo(_))) {
+            None
+        } else {
             let mut observed = Vec::new();
             let input =
                 input::claim_projection(&self.auth, &mut tx, k, &d, range, &mut observed).await?;
@@ -537,8 +583,6 @@ impl Dispatch {
                 return Err(DeliveryError::ContextObservationLimit);
             }
             Some(input)
-        } else {
-            None
         };
         tx.commit().await?;
         self.committed_effects(k.scope, now, effects).await;
@@ -624,15 +668,26 @@ impl Dispatch {
         renew: bool,
         running: bool,
         route_resolution: Option<RouteResolution>,
-        worker: Option<Uuid>,
+        worker: Option<Worker<'_>>,
     ) -> Result<HeldClaim> {
         let k = fence.attempt.key();
         let (mut tx, d, admission) = self.held_tx(caller, fence, true).await?;
         admission?;
-        if let Some(worker) = worker
-            && !crate::cloud_agents::fence_worker_mutation(&mut tx, fence, worker, false).await?
-        {
-            return Err(DeliveryError::Stale);
+        let shared = matches!(caller, Executor::Managed { .. })
+            && store::workspace_shared(&mut tx, k, &d).await?;
+        match worker {
+            Some(Worker::Managed(worker)) if shared => {
+                self.check_worker(&mut tx, fence, &d, worker).await?;
+            }
+            Some(Worker::Byo(worker)) if !shared => {
+                if !crate::cloud_agents::fence_worker_mutation(&mut tx, fence, worker, false)
+                    .await?
+                {
+                    return Err(DeliveryError::Stale);
+                }
+            }
+            None if !shared => (),
+            _ => return Err(DeliveryError::NotFound),
         }
         let mut lease = held(&mut tx, k, &d).await?;
         let now = store::now(&mut tx).await?;
@@ -699,6 +754,17 @@ impl Dispatch {
         outcome: CompletionOutcome,
         worker: Option<Uuid>,
     ) -> Result<Completion> {
+        if let CompletionOutcome::BusinessSkip(reason) = outcome {
+            return self
+                .business_skip_as(
+                    caller,
+                    fence.attempt,
+                    Some(fence.claim_generation),
+                    operation,
+                    reason,
+                )
+                .await;
+        }
         let k = fence.attempt.key();
         let (mut tx, d, admission) = self
             .agent_tx(
@@ -732,6 +798,7 @@ impl Dispatch {
         hash.update(match outcome {
             CompletionOutcome::Succeeded => b"succeeded".as_slice(),
             CompletionOutcome::Failed => b"failed".as_slice(),
+            CompletionOutcome::BusinessSkip(_) => unreachable!("business skips settle separately"),
         });
         let hash = hash.finalize();
         if let Some(retained) = d.terminal_operation_id {
@@ -771,17 +838,97 @@ impl Dispatch {
             (None, kanban::DeliveryEffects::default())
         };
         let done = Completion { outcome, gate_id };
-        let saved = sqlx::query("UPDATE deliveries SET terminal_operation_id=$4,terminal_request_hash=$5,terminal_disposition=$6
-            WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
-            .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(k.id).bind(operation).bind(hash.as_slice()).bind(sqlx::types::Json(done))
-            .execute(&mut *tx).await;
-        if let Err(sqlx::Error::Database(error)) = &saved
-            && error.is_unique_violation()
-            && error.constraint() == Some("deliveries_terminal_op_idx")
-        {
-            return Err(DeliveryError::TerminalConflict);
+        save_completion(&mut tx, k, operation, hash.as_slice(), done).await?;
+        tx.commit().await?;
+        self.committed_effects(k.scope, now, effects).await;
+        Ok(done)
+    }
+
+    pub(super) async fn business_skip_as(
+        &self,
+        caller: Executor<'_>,
+        attempt: AttemptFence,
+        generation: Option<Uuid>,
+        operation: Uuid,
+        reason: BusinessSkipReason,
+    ) -> Result<Completion> {
+        if !matches!(caller, Executor::Managed { byo: false, .. }) {
+            return Err(DeliveryError::NotFound);
         }
-        saved?;
+        let k = attempt.key();
+        let (mut tx, d, admission) = self
+            .agent_tx(caller, k, Policy::Replay { check_write: false })
+            .await?;
+        if d.work()
+            || !store::workspace_shared(&mut tx, k, &d).await?
+            || !store::authority(&self.auth, &mut tx, k, &d).await?
+        {
+            return Err(DeliveryError::NotFound);
+        }
+        if d.attempt_generation != attempt.attempt_generation || d.claim_generation != generation {
+            return Err(DeliveryError::Stale);
+        }
+        let mut hash = Sha256::new();
+        hash.update(k.id.as_bytes());
+        hash.update(attempt.attempt_generation.to_be_bytes());
+        if let Some(generation) = generation {
+            hash.update(b"post_claim");
+            hash.update(generation.as_bytes());
+        } else {
+            hash.update(b"pre_claim");
+        }
+        hash.update(reason.code().as_bytes());
+        let hash = hash.finalize();
+        if let Some(retained) = d.terminal_operation_id {
+            if retained != operation || d.terminal_request_hash.as_deref() != Some(hash.as_slice())
+            {
+                return Err(DeliveryError::TerminalConflict);
+            }
+            return d
+                .terminal_disposition
+                .map(|v| v.0)
+                .ok_or(DeliveryError::Stale);
+        }
+        let anchor = store::anchor(&mut tx, k, &d)
+            .await?
+            .ok_or(DeliveryError::Stale)?;
+        let now = store::now(&mut tx).await?;
+        if generation.is_some() {
+            if !d.claimed(now) || !store::current_thread_epoch(&mut tx, k, &d).await? {
+                return Err(DeliveryError::Stale);
+            }
+        } else {
+            if d.state != "offered" {
+                return Err(DeliveryError::Stale);
+            }
+            if !d.claimable(now) {
+                let (_, effects) = self
+                    .fail(
+                        &mut tx,
+                        k,
+                        &d,
+                        &anchor,
+                        "claim_deadline_expired",
+                        (None, admission.replay_ttl),
+                    )
+                    .await?;
+                tx.commit().await?;
+                self.committed_effects(k.scope, now, effects).await;
+                return Err(DeliveryError::Stale);
+            }
+        }
+        let reason_code = reason.code();
+        store::terminal(&mut tx, k, "failed", reason_code).await?;
+        let effects = if d.automation() {
+            super::automation::settle(&self.auth, &mut tx, k, &d, "superseded", reason_code).await?
+        } else {
+            store::attention_failure(&self.auth, &mut tx, k, &d, &anchor, reason_code).await?
+        };
+        let done = Completion {
+            outcome: CompletionOutcome::BusinessSkip(reason),
+            gate_id: None,
+        };
+        save_completion(&mut tx, k, operation, hash.as_slice(), done).await?;
         tx.commit().await?;
         self.committed_effects(k.scope, now, effects).await;
         Ok(done)
@@ -862,17 +1009,61 @@ impl Dispatch {
             .ok_or(DeliveryError::NotFound)?;
         self.check_executor(&mut tx, caller, k, &d).await?;
         self.check_held(&mut tx, caller, fence, &d, false).await?;
+        if matches!(caller, Executor::Managed { .. })
+            && store::workspace_shared(&mut tx, k, &d).await?
+        {
+            return Err(DeliveryError::NotFound);
+        }
+        let projection = self.held_projection(&mut tx, k, &d, (after, limit)).await?;
+        tx.commit().await?;
+        Ok(projection)
+    }
+
+    pub(super) async fn read_managed_input(
+        &self,
+        caller: Executor<'_>,
+        fence: ClaimFence,
+        worker: &dyn ManagedWorkerFence,
+        page: (Option<i64>, i64),
+    ) -> Result<DeliveryInput> {
+        let key = fence.attempt.key();
+        let (mut tx, delivery, _) = self.held_tx(caller, fence, false).await?;
+        if !store::workspace_shared(&mut tx, key, &delivery).await? {
+            return Err(DeliveryError::NotFound);
+        }
+        self.check_worker(&mut tx, fence, &delivery, worker).await?;
+        let (input, observed) = self.held_projection(&mut tx, key, &delivery, page).await?;
+        let observations = ObservationClaim {
+            scope: key.scope,
+            delivery: key.id,
+            generation: fence.claim_generation,
+        };
+        if !observations.record(&mut tx, &observed).await? {
+            return Err(DeliveryError::ContextObservationLimit);
+        }
+        self.check_worker(&mut tx, fence, &delivery, worker).await?;
+        tx.commit().await?;
+        Ok(input)
+    }
+
+    async fn held_projection(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        k: Key,
+        d: &Delivery,
+        (after, limit): (Option<i64>, i64),
+    ) -> Result<(DeliveryInput, Vec<Observation>)> {
         let mut observed = Vec::new();
         let input = if d.automation() {
             if after.is_some() {
                 return Err(DeliveryError::InvalidPage);
             }
-            input::automation(&self.auth, &mut tx, k, &d, &mut observed).await?
+            input::automation(&self.auth, tx, k, d, &mut observed).await?
         } else if let Some(card) = d.card_id {
             if after.is_some() {
                 return Err(DeliveryError::InvalidPage);
             }
-            input::card(&self.auth, &mut tx, k, &d, card, &mut observed).await?
+            input::card(&self.auth, tx, k, d, card, &mut observed).await?
         } else {
             let (Some(from), Some(to)) = (d.claimed_from_seq, d.claimed_to_seq) else {
                 return Err(DeliveryError::InvalidPage);
@@ -883,23 +1074,87 @@ impl Dispatch {
             }
             let page = input::channel(
                 &self.auth,
-                &mut tx,
+                tx,
                 k,
-                &d,
+                d,
                 input::Page {
                     from,
                     to,
                     after: position,
                     limit,
                     first: after.is_none(),
+                    include_agent_messages: false,
                 },
                 &mut observed,
             )
             .await?;
             DeliveryInput::Channel(Box::new(page))
         };
-        tx.commit().await?;
         Ok((input, observed))
+    }
+
+    pub(super) async fn check_worker(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        fence: ClaimFence,
+        d: &Delivery,
+        worker: &dyn ManagedWorkerFence,
+    ) -> Result<()> {
+        if !store::current_thread_epoch(tx, fence.attempt.key(), d).await? {
+            return Err(DeliveryError::Stale);
+        }
+        worker.check(tx, fence).await?;
+        if !d.claimed(store::now(tx).await?) {
+            return Err(DeliveryError::Stale);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn read_managed_history(
+        &self,
+        caller: Executor<'_>,
+        fence: ClaimFence,
+        worker: &dyn ManagedWorkerFence,
+        segment: ManagedHistory,
+        after: Option<i64>,
+        limit: i64,
+    ) -> Result<ChannelInput> {
+        let k = fence.attempt.key();
+        let (mut tx, d, _) = self.held_tx(caller, fence, false).await?;
+        if !store::workspace_shared(&mut tx, k, &d).await? {
+            return Err(DeliveryError::NotFound);
+        }
+        self.check_worker(&mut tx, fence, &d, worker).await?;
+        let claimed = d
+            .claimed_from_seq
+            .zip(d.claimed_to_seq)
+            .ok_or(DeliveryError::InvalidPage)?;
+        let (from, to) = match segment {
+            ManagedHistory::History => (0, claimed.0),
+            ManagedHistory::Increment => claimed,
+        };
+        let position = after.unwrap_or(from);
+        if !(from..=to).contains(&position) || !(1..=100).contains(&limit) {
+            return Err(DeliveryError::InvalidPage);
+        }
+        let page = input::channel(
+            &self.auth,
+            &mut tx,
+            k,
+            &d,
+            input::Page {
+                from,
+                to,
+                after: position,
+                limit,
+                first: false,
+                include_agent_messages: segment == ManagedHistory::History,
+            },
+            &mut Vec::new(),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(page)
     }
 
     async fn agent_tx(
@@ -915,7 +1170,7 @@ impl Dispatch {
         Ok((tx, d, admission))
     }
 
-    async fn check_executor(
+    pub(super) async fn check_executor(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         caller: Executor<'_>,
@@ -999,7 +1254,7 @@ impl Dispatch {
         Ok((tx, d, admission.write))
     }
 
-    async fn check_held(
+    pub(super) async fn check_held(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         caller: Executor<'_>,
@@ -1150,6 +1405,29 @@ async fn check_binding(
         return Err(DeliveryError::RuntimeAccountBlocked);
     }
     Ok(Some(pin))
+}
+
+async fn save_completion(
+    tx: &mut Transaction<'_, Postgres>,
+    k: Key,
+    operation: Uuid,
+    hash: &[u8],
+    done: Completion,
+) -> Result<()> {
+    let business_skip = matches!(done.outcome, CompletionOutcome::BusinessSkip(_));
+    let saved = sqlx::query("UPDATE deliveries SET terminal_operation_id=$4,terminal_request_hash=$5,terminal_disposition=$6,
+        outcome=CASE WHEN $7 THEN 'business_skip' ELSE outcome END
+        WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
+        .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(k.id).bind(operation)
+        .bind(hash).bind(sqlx::types::Json(done)).bind(business_skip).execute(&mut **tx).await;
+    if let Err(sqlx::Error::Database(error)) = &saved
+        && error.is_unique_violation()
+        && error.constraint() == Some("deliveries_terminal_op_idx")
+    {
+        return Err(DeliveryError::TerminalConflict);
+    }
+    saved?;
+    Ok(())
 }
 
 async fn mark_claim(
@@ -1304,7 +1582,10 @@ impl Dispatch {
         use crate::inbox::{self, NotificationCategory, NotificationInput};
         let k = fence.attempt.key();
         let (mut tx, d, admission) = self.held_tx(caller, fence, true).await?;
-        if !d.automation() {
+        if !d.automation()
+            || (matches!(caller, Executor::Managed { .. })
+                && store::workspace_shared(&mut tx, k, &d).await?)
+        {
             return Err(DeliveryError::NotFound);
         }
         admission?;

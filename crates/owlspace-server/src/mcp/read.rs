@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Server, collaboration};
+use super::{Server, collaboration, managed::InvocationCaller};
 use crate::{
     auth::{
         AuthError, BearerSurface, McpCaller, McpPrincipal, VisibleWorkspace, board_rows,
@@ -408,6 +408,23 @@ pub(super) fn discovery_digest(row: &VisibleWorkspace) -> Result<[u8; 32], Error
 }
 
 impl Server {
+    async fn invocation_binding(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: InvocationCaller<'_>,
+        scope: WorkspaceScope,
+        principal: Option<&McpPrincipal>,
+        selector: impl Serialize,
+    ) -> Result<Vec<u8>, ErrorData> {
+        match caller {
+            InvocationCaller::Bearer(caller) => {
+                self.workspace_binding(tx, caller, scope, principal.ok_or_else(hidden)?, selector)
+                    .await
+            }
+            InvocationCaller::Managed(caller) => InvocationCaller::managed_cursor(caller, selector),
+        }
+    }
+
     pub(super) async fn workspace_binding(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -605,9 +622,9 @@ impl Server {
     async fn automation_page<T: Serialize>(
         &self,
         tx: &mut Transaction<'_, Postgres>,
-        caller: &McpCaller,
+        caller: InvocationCaller<'_>,
         scope: WorkspaceScope,
-        principal: &McpPrincipal,
+        principal: Option<&McpPrincipal>,
         name: &str,
         args: &WorkspacePage,
         mut rows: Vec<T>,
@@ -617,7 +634,7 @@ impl Server {
         rows.sort_unstable_by_key(&id);
         let visible = digest(rows.iter().map(&id).collect::<Vec<_>>())?;
         let binding = self
-            .workspace_binding(tx, caller, scope, principal, (name, visible))
+            .invocation_binding(tx, caller, scope, principal, (name, visible))
             .await?;
         let after = self.position::<Uuid>(&binding, args.cursor.as_deref())?;
         rows.retain(|row| after.is_none_or(|after| id(row) > after));
@@ -625,10 +642,24 @@ impl Server {
         serialized(self.page(&binding, rows, page_size, id)?)
     }
 
-    #[allow(clippy::too_many_lines)]
     pub(super) async fn call_read(
         &self,
         caller: &McpCaller,
+        request: CallToolRequestParams,
+        modern: bool,
+        budget: Option<super::ToolResponseBudget>,
+    ) -> Result<CallToolResult, ErrorData> {
+        self.call_read_as(InvocationCaller::Bearer(caller), request, modern, budget)
+            .await
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Shared read dispatch keeps each tool’s inputs and response together"
+    )]
+    pub(super) async fn call_read_as(
+        &self,
+        caller: InvocationCaller<'_>,
         request: CallToolRequestParams,
         modern: bool,
         budget: Option<super::ToolResponseBudget>,
@@ -639,7 +670,7 @@ impl Server {
                 let identity = self
                     .auth
                     .whoami(
-                        caller.token.expose(),
+                        caller.bearer()?.token.expose(),
                         BearerSurface::Mcp,
                         &self.cursor,
                         query,
@@ -652,7 +683,7 @@ impl Server {
                 let args: Workspaces = arguments(&request)?;
                 let page = self
                     .workspaces_page(
-                        caller,
+                        caller.bearer()?,
                         args.cursor.as_deref(),
                         limit(args.limit)?,
                         "list_workspaces",
@@ -663,13 +694,13 @@ impl Server {
             "list_boards" => {
                 let args: WorkspacePage = arguments(&request)?;
                 let limit = limit(args.limit)?;
-                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
                 let (scope, principal) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
                     .map_err(failure)?;
                 let binding = self
-                    .workspace_binding(&mut tx, caller, scope, &principal, "list_boards")
+                    .invocation_binding(&mut tx, caller, scope, principal.as_ref(), "list_boards")
                     .await?;
                 let after = self.position(&binding, args.cursor.as_deref())?;
                 let rows = board_rows(&mut tx, scope, None, Some((after, limit + 1)))
@@ -684,18 +715,18 @@ impl Server {
             "list_columns" => {
                 let args: Columns = arguments(&request)?;
                 let limit = limit(args.limit)?;
-                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
                 let (scope, principal) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
                     .map_err(failure)?;
                 let board = load_board(&mut tx, scope, args.board_id).await?;
                 let binding = self
-                    .workspace_binding(
+                    .invocation_binding(
                         &mut tx,
                         caller,
                         scope,
-                        &principal,
+                        principal.as_ref(),
                         ("list_columns", board.id, board.revision),
                     )
                     .await?;
@@ -719,18 +750,18 @@ impl Server {
                 let args: Cards = serde_json::from_value(Value::Object(selector))
                     .map_err(|_| invalid("Invalid Card list selectors"))?;
                 let limit = limit(args.limit)?;
-                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
                 let (scope, principal) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
                     .map_err(failure)?;
                 let page = if filters.is_empty() {
                     let binding = self
-                        .workspace_binding(
+                        .invocation_binding(
                             &mut tx,
                             caller,
                             scope,
-                            &principal,
+                            principal.as_ref(),
                             ("list_cards", args.board_id),
                         )
                         .await?;
@@ -749,11 +780,11 @@ impl Server {
                     self.page(&binding, rows, limit, |row| row.card_number)?
                 } else {
                     let binding = self
-                        .workspace_binding(
+                        .invocation_binding(
                             &mut tx,
                             caller,
                             scope,
-                            &principal,
+                            principal.as_ref(),
                             ("list_cards", args.board_id, &filters),
                         )
                         .await?;
@@ -777,7 +808,7 @@ impl Server {
                         .query_cards(
                             &mut tx,
                             scope,
-                            workspace_caller(caller),
+                            caller.workspace_caller(),
                             args.board_id,
                             query.parse().map_err(failure)?,
                         )
@@ -809,31 +840,34 @@ impl Server {
                 let args: Card = arguments(&request)?;
                 (
                     "Authorized Card details",
-                    serialized(self.card(caller, args.workspace_id, &args.card_id).await?)?,
+                    serialized(
+                        self.card_as(caller, args.workspace_id, &args.card_id)
+                            .await?,
+                    )?,
                 )
             }
             "list_channels" => {
                 let args: WorkspacePage = arguments(&request)?;
                 let limit = limit(args.limit)?;
-                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
                 let (scope, principal) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
                     .map_err(failure)?;
                 let channels = channels::Channels::new(&self.auth);
                 let actor = channels
-                    .posting_reader(&mut tx, scope, workspace_caller(caller), None)
+                    .posting_reader(&mut tx, scope, caller.workspace_caller(), None)
                     .await
                     .map_err(failure)?;
                 let visibility = channels::Channels::mcp_visibility(&mut tx, scope, actor.reader)
                     .await
                     .map_err(failure)?;
                 let binding = self
-                    .workspace_binding(
+                    .invocation_binding(
                         &mut tx,
                         caller,
                         scope,
-                        &principal,
+                        principal.as_ref(),
                         ("list_channels", visibility),
                     )
                     .await?;
@@ -869,7 +903,7 @@ impl Server {
                 if after < 0 {
                     return Err(invalid("after_seq must be nonnegative"));
                 }
-                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
                 let (scope, _) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
@@ -878,7 +912,7 @@ impl Server {
                     .mcp_history(
                         &mut tx,
                         scope,
-                        workspace_caller(caller),
+                        caller.workspace_caller(),
                         args.channel_id,
                         after,
                         limit,
@@ -900,15 +934,26 @@ impl Server {
             "get_channel_message" => {
                 let args: MessageFragment = arguments(&request)?;
                 let start = fragment_start(args.byte_offset, args.revision)?;
-                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
                 let (scope, _) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
                     .map_err(failure)?;
-                channels::Channels::new(&self.auth)
-                    .mcp_channel(&mut tx, scope, workspace_caller(caller), args.channel_id)
+                let channel = channels::Channels::new(&self.auth)
+                    .mcp_channel(&mut tx, scope, caller.workspace_caller(), args.channel_id)
                     .await
                     .map_err(failure)?;
+                if matches!(caller, InvocationCaller::Managed(_))
+                    && channel.kind == channels::Kind::Dm
+                {
+                    let visible: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM channel_messages
+                        WHERE (organization_id,workspace_id,channel_id,id,thread_epoch)=($1,$2,$3,$4,$5))")
+                        .bind(scope.organization_id).bind(scope.workspace_id).bind(args.channel_id).bind(args.message_id).bind(channel.thread_epoch)
+                        .fetch_one(&mut *tx).await.map_err(database)?;
+                    if !visible {
+                        return Err(hidden());
+                    }
+                }
                 let row = channels::Channels::message_detail(
                     &mut tx,
                     scope,
@@ -930,7 +975,7 @@ impl Server {
             "get_card_comment" => {
                 let args: CommentFragment = arguments(&request)?;
                 let start = fragment_start(args.byte_offset, args.revision)?;
-                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
                 let (scope, _) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
@@ -954,7 +999,7 @@ impl Server {
             }
             name @ ("list_schedules" | "list_event_triggers") => {
                 let args: WorkspacePage = arguments(&request)?;
-                let mut tx = self.auth.begin_read().await.map_err(failure)?;
+                let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
                 let (scope, principal) = caller
                     .read_workspace(&self.auth, &mut tx, args.workspace_id)
                     .await
@@ -967,7 +1012,7 @@ impl Server {
                         &mut tx,
                         caller,
                         scope,
-                        &principal,
+                        principal.as_ref(),
                         name,
                         &args,
                         rows.into_iter().map(auto::Schedule::from).collect(),
@@ -982,7 +1027,7 @@ impl Server {
                         &mut tx,
                         caller,
                         scope,
-                        &principal,
+                        principal.as_ref(),
                         name,
                         &args,
                         rows.into_iter().map(auto::EventTrigger::from).collect(),
@@ -1020,7 +1065,17 @@ impl Server {
         workspace: Uuid,
         reference: &str,
     ) -> Result<CardSnapshot, ErrorData> {
-        let mut tx = self.auth.begin_read().await.map_err(failure)?;
+        self.card_as(InvocationCaller::Bearer(caller), workspace, reference)
+            .await
+    }
+
+    async fn card_as(
+        &self,
+        caller: InvocationCaller<'_>,
+        workspace: Uuid,
+        reference: &str,
+    ) -> Result<CardSnapshot, ErrorData> {
+        let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
         let (scope, _) = caller
             .read_workspace(&self.auth, &mut tx, workspace)
             .await
@@ -1029,7 +1084,7 @@ impl Server {
             &self.auth,
             &mut tx,
             scope,
-            workspace_caller(caller),
+            caller.workspace_caller(),
             card_ref(reference)?,
             true,
         )
@@ -1049,7 +1104,7 @@ impl Server {
 
     async fn file_paths(
         &self,
-        caller: &McpCaller,
+        caller: InvocationCaller<'_>,
         args: Files,
     ) -> Result<Page<FilePath>, ErrorData> {
         let limit = limit(args.limit)?;
@@ -1060,43 +1115,69 @@ impl Server {
         {
             return Err(invalid("Invalid Space File prefix"));
         }
-        let mut tx = self.auth.begin_read().await.map_err(failure)?;
-        let (scope, principal) = caller
-            .read_workspace(&self.auth, &mut tx, args.workspace_id)
-            .await
-            .map_err(failure)?;
         let files = self
             .files
             .as_ref()
             .ok_or_else(|| invalid("Space Files are unavailable"))?;
-        let (namespace, _, generation) = files
-            .authorize_read(
-                &mut tx,
-                self.file_caller(caller),
-                FileRequestScope {
-                    scope: args.scope,
-                    delivery_id: args.delivery_id,
-                    ..scope.into()
-                },
-            )
+        let mut tx = caller.begin_read(&self.auth).await.map_err(failure)?;
+        let (scope, principal) = caller
+            .read_workspace(&self.auth, &mut tx, args.workspace_id)
             .await
             .map_err(failure)?;
-        let binding = self
-            .workspace_binding(
-                &mut tx,
-                caller,
-                scope,
-                &principal,
-                (
-                    "list_space_files",
-                    &args.prefix,
+        let (namespace, binding) = match caller {
+            InvocationCaller::Managed(caller) => {
+                let (namespace, _) = files::managed_read_namespace(
+                    &mut tx,
+                    caller,
+                    args.workspace_id,
                     args.scope,
-                    namespace.owner(),
                     args.delivery_id,
-                    generation,
-                ),
-            )
-            .await?;
+                )
+                .await
+                .map_err(failure)?;
+                let binding = InvocationCaller::managed_cursor(
+                    caller,
+                    (
+                        "list_space_files",
+                        &args.prefix,
+                        args.scope,
+                        args.delivery_id,
+                    ),
+                )?;
+                (namespace, binding)
+            }
+            InvocationCaller::Bearer(caller) => {
+                let (namespace, _, generation) = files
+                    .authorize_read(
+                        &mut tx,
+                        self.file_caller(caller),
+                        FileRequestScope {
+                            scope: args.scope,
+                            delivery_id: args.delivery_id,
+                            ..scope.into()
+                        },
+                    )
+                    .await
+                    .map_err(failure)?;
+                let binding = self
+                    .workspace_binding(
+                        &mut tx,
+                        caller,
+                        scope,
+                        &principal.ok_or_else(hidden)?,
+                        (
+                            "list_space_files",
+                            &args.prefix,
+                            args.scope,
+                            namespace.owner(),
+                            args.delivery_id,
+                            generation,
+                        ),
+                    )
+                    .await?;
+                (namespace, binding)
+            }
+        };
         let after: Option<String> = self.position(&binding, args.cursor.as_deref())?;
         let rows = files::list_active_paths(
             &mut tx,

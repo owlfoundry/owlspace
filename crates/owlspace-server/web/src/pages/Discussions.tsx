@@ -37,6 +37,7 @@ import {
   Combobox,
 } from "../components/ui";
 import { field, useAction } from "../components/ui/action";
+import { AgentLabel } from "../components/AgentLabel";
 import { workspacePath } from "../routes";
 import {
   canManageWorkspace,
@@ -155,7 +156,7 @@ function OpenDirect({
                   )
                   .map((agent) => (
                     <Option key={agent.agent_id} value={agent.agent_id}>
-                      {agent.name}
+                      {t("identity.agentName", { name: agent.name })}
                     </Option>
                   ))}
           </Combobox>
@@ -438,7 +439,12 @@ export function Discussions({
               className="discussion-link"
             >
               <span className="discussion-link-label">
-                <strong>{channelTitle(channel, account, people, t)}</strong>
+                <span className="row">
+                  <strong>
+                    <bdi>{channelTitle(channel, account, people, t)}</bdi>
+                  </strong>
+                  {channel.kind === "dm" && <AgentLabel />}
+                </span>
                 <span className="meta">
                   {channel.kind === "dm"
                     ? t("chat.agentDm")
