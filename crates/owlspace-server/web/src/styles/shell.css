@@ -151,7 +151,7 @@ a.nav-label:hover {
   inline-size: 16px;
   block-size: 16px;
 }
-.nav-link > span:not(.nav-avatar, .nav-cue-dot) {
+.nav-link > span:not(.nav-avatar, .nav-cue-dot, .agent-label) {
   min-inline-size: 0;
   white-space: nowrap;
   overflow: hidden;
@@ -590,12 +590,12 @@ body:has(.shell--work, .shell--settings) {
   display: grid;
   flex: none;
 }
-.nav-avatar .avatar {
+.nav-avatar :is(.avatar, .agent-badge) {
   inline-size: var(--nav-avatar-size, 17px);
   block-size: var(--nav-avatar-size, 17px);
   font-size: calc(var(--nav-avatar-size, 17px) * 0.48);
 }
-.nav-avatar .presence-dot {
+.nav-avatar > .presence-dot {
   position: absolute;
   inset-inline-start: -1px;
   inset-block-end: 0;

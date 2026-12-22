@@ -17,6 +17,7 @@ mod memory;
 mod projects;
 mod runtime;
 mod skills;
+mod workspace_managed;
 
 use owlspace_types::fleet::{MachineKind, MachineRegistration, ObservedMachineRuntimeCapabilities};
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
@@ -118,7 +119,7 @@ async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Re
             EXISTS (SELECT 1 FROM machine_credentials c
                WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
                  AND c.revoked_at IS NULL) AS credential_active
-          FROM machines m WHERE (m.organization_id, m.id) = ($1, $2)", $locking) };
+          FROM machines m WHERE (m.organization_id, m.id) = ($1, $2) AND m.ownership_mode = 'owner_bound'", $locking) };
     }
     sqlx::query_as(if lock {
         lookup!(" FOR UPDATE OF m")
@@ -135,7 +136,7 @@ async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Re
 #[derive(sqlx::FromRow)]
 struct MachineRegistrationRow {
     id: Uuid,
-    owner_account_id: Uuid,
+    owned_by_me: bool,
     name: String,
     kind: String,
     credential_active: bool,
@@ -151,7 +152,7 @@ async fn machine_registrations(
     workspace: Option<Uuid>,
     machine_id: Option<Uuid>,
 ) -> Result<Vec<MachineRegistration>> {
-    let rows: Vec<MachineRegistrationRow> = sqlx::query_as("SELECT m.id, m.owner_account_id, m.name, m.kind,
+    let rows: Vec<MachineRegistrationRow> = sqlx::query_as("SELECT m.id, COALESCE(m.owner_account_id = $2, FALSE) AS owned_by_me, m.name, m.kind,
         EXISTS (SELECT 1 FROM machine_credentials c
             WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
               AND c.revoked_at IS NULL) AS credential_active, m.observed_runtime_capabilities,
@@ -176,7 +177,7 @@ async fn machine_registrations(
                 machine_id: row.id,
                 name: row.name,
                 kind: MachineKind::from_text(&row.kind)?,
-                owned_by_me: row.owner_account_id == caller.account_id,
+                owned_by_me: row.owned_by_me,
                 credential_active: row.credential_active,
                 workspace_ids: row.workspace_ids,
                 observed_runtime_capabilities: row

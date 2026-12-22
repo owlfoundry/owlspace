@@ -62,7 +62,7 @@ export function discussionIdentity(
   people: Pick<People, "agents" | "roster">,
   t: Translate,
   fallback?: string,
-) {
+): { name: string; presence: People["agents"][number]["presence"] } {
   if (channel.kind === "dm") {
     const agent = people.agents.find(
       (item) => item.agent_id === channel.dm_agent_id,

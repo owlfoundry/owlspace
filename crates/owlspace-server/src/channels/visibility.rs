@@ -9,6 +9,10 @@ use crate::authority::{
 pub(crate) struct Reader {
     pub id: Uuid,
     pub kind: &'static str,
+    pub managed: bool,
+    pub discussion: Option<(Uuid, i64)>,
+    pub interactive_account: Option<Uuid>,
+    pub managed_authorizer: Option<(Option<Uuid>, Option<Uuid>)>,
 }
 
 impl Reader {
@@ -21,11 +25,45 @@ impl Reader {
         } else {
             "human"
         };
-        Self { id, kind }
+        Self {
+            id,
+            kind,
+            managed: false,
+            discussion: None,
+            interactive_account: None,
+            managed_authorizer: None,
+        }
     }
 
     pub(crate) const fn agent(id: Uuid) -> Self {
-        Self { id, kind: "agent" }
+        Self {
+            id,
+            kind: "agent",
+            managed: false,
+            discussion: None,
+            interactive_account: None,
+            managed_authorizer: None,
+        }
+    }
+
+    pub(crate) fn managed(access: crate::dispatch::ToolAccess) -> Self {
+        Self {
+            managed: true,
+            discussion: access.discussion,
+            interactive_account: access.interactive_account,
+            managed_authorizer: Some(access.authorizer),
+            ..Self::agent(access.agent)
+        }
+    }
+
+    pub(crate) fn scoped_sql(channel: &str, id: &str, kind: &str, first: u32) -> String {
+        let base = read_sql(channel, id, kind);
+        let anchor = first + 1;
+        let epoch = first + 2;
+        format!(
+            "({base} AND (NOT ${first}::bool OR {channel}.kind='public' OR
+              ({channel}.id=${anchor}::uuid AND {channel}.thread_epoch=${epoch}::bigint)))"
+        )
     }
 
     pub(super) fn is_viewer(self) -> bool {
@@ -76,7 +114,7 @@ pub(super) async fn mcp_digest(
     scope: WorkspaceScope,
     reader: Reader,
 ) -> Result<Vec<u8>, sqlx::Error> {
-    let predicate = read_sql("c", "$3", "$4");
+    let predicate = Reader::scoped_sql("c", "$3", "$4", 5);
     sqlx::query_scalar(AssertSqlSafe(format!(
         "SELECT sha256(convert_to(COALESCE(string_agg(c.id::text, '' ORDER BY c.id), ''), 'UTF8'))
          FROM channels c WHERE (c.organization_id, c.workspace_id) = ($1, $2)
@@ -86,6 +124,9 @@ pub(super) async fn mcp_digest(
     .bind(scope.workspace_id)
     .bind(reader.id)
     .bind(reader.kind)
+    .bind(reader.managed)
+    .bind(reader.discussion.map(|(channel, _)| channel))
+    .bind(reader.discussion.map(|(_, epoch)| epoch))
     .fetch_one(db)
     .await
 }
@@ -144,7 +185,7 @@ pub(super) async fn load(
     channel: Uuid,
     reader: Reader,
 ) -> super::Result<super::Channel> {
-    let predicate = read_sql("c", "$4", "$5");
+    let predicate = Reader::scoped_sql("c", "$4", "$5", 6);
     sqlx::query_as(AssertSqlSafe(format!(
         "SELECT c.* FROM channels c WHERE (c.organization_id, c.workspace_id, c.id) = ($1, $2, $3) AND {predicate}"
     )))
@@ -153,6 +194,9 @@ pub(super) async fn load(
     .bind(channel)
     .bind(reader.id)
     .bind(reader.kind)
+    .bind(reader.managed)
+    .bind(reader.discussion.map(|(channel, _)| channel))
+    .bind(reader.discussion.map(|(_, epoch)| epoch))
     .fetch_optional(db)
     .await?
     .ok_or(super::ChannelError::NotFound)

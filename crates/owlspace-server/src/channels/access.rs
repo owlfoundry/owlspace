@@ -32,7 +32,9 @@ impl Channels<'_> {
                         .account_id,
                 ))
             }
-            Caller::Agent(_) | Caller::Delegated(_, _) => Err(AuthorityError::Denied.into()),
+            Caller::Agent(_) | Caller::Delegated(_, _) | Caller::Managed(_) => {
+                Err(AuthorityError::Denied.into())
+            }
         }
     }
 
@@ -43,6 +45,11 @@ impl Channels<'_> {
         caller: Caller<'_>,
         action: WorkspaceAction,
     ) -> Result<Reader> {
+        if let Caller::Managed(caller) = caller {
+            return Ok(Reader::managed(
+                caller.authorize_in(tx, scope, action).await?,
+            ));
+        }
         if let Caller::Agent(bearer) = caller {
             let agent = self.auth.agent_identity(tx, bearer, scope, action).await?;
             return Ok(Reader::agent(agent.agent_id));
@@ -83,21 +90,22 @@ impl Channels<'_> {
         targets: (&[Uuid], &[Uuid]),
         org_write: crate::authority::OrganizationWrite,
     ) -> Result<(Reader, std::result::Result<(), AuthorityError>)> {
-        let owner = match caller {
-            Caller::Agent(bearer) => {
+        let owners = match caller {
+            Caller::Managed(managed) => managed.account_locks(tx, scope).await?,
+            Caller::Agent(bearer) => vec![
                 self.auth
                     .agent_identity(tx, bearer, scope, action)
                     .await?
-                    .owner_account_id
-            }
-            _ => {
+                    .owner_account_id,
+            ],
+            _ => vec![
                 self.human_caller(tx, scope, caller, action)
                     .await?
-                    .account_id
-            }
+                    .account_id,
+            ],
         };
         let (accounts, agents) = targets;
-        let mut accounts = [accounts, &[owner]].concat();
+        let mut accounts = [accounts, &owners].concat();
         self.extend_target_accounts(tx, scope, agents, &mut accounts)
             .await?;
         lock_accounts(tx, &accounts).await?;
@@ -222,7 +230,8 @@ impl Channels<'_> {
             // a missing target is reported after live caller and Channel admission.
             let owners: Vec<Uuid> = sqlx::query_scalar(
                 "SELECT owner_account_id FROM agents
-                WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3)",
+                WHERE (organization_id, workspace_id) = ($1, $2) AND id = ANY($3)
+                  AND owner_account_id IS NOT NULL",
             )
             .bind(scope.organization_id)
             .bind(scope.workspace_id)
@@ -300,6 +309,20 @@ impl Channels<'_> {
         actor: Reader,
         agent: Uuid,
     ) -> Result<()> {
+        if let Caller::Managed(managed) = caller {
+            let access = managed
+                .authorize_in(tx, scope, WorkspaceAction::Write)
+                .await?;
+            crate::dispatch::require_managed_attention_target(
+                tx,
+                self.auth.authority().authorizer(),
+                scope,
+                access,
+                agent,
+            )
+            .await?;
+            return Ok(());
+        }
         let machine_id = sqlx::query_scalar("SELECT machine_id FROM agents WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(agent).fetch_optional(&mut **tx).await?
             .ok_or(AuthorityError::Denied)?;
@@ -411,10 +434,37 @@ impl Operation<'_, '_> {
             }
             Kind::Public | Kind::Private => match channel.posting_policy {
                 Some(PostingPolicy::AllMembers | PostingPolicy::WritersOnly) => Ok(()),
-                Some(PostingPolicy::ManagersOnly) if self.manager(tx, channel).await? => Ok(()),
+                Some(PostingPolicy::ManagersOnly)
+                    if self.can_post_as_manager(tx, channel).await? =>
+                {
+                    Ok(())
+                }
                 _ => Err(AuthorityError::Denied.into()),
             },
         }
+    }
+
+    async fn can_post_as_manager(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: &Channel,
+    ) -> Result<bool> {
+        if !self.manager(tx, channel).await? {
+            return Ok(false);
+        }
+        let Some(account) = self.actor.interactive_account else {
+            return Ok(true);
+        };
+        let admission = self
+            .auth
+            .auth
+            .authority()
+            .authorizer()
+            .workspace_admission(tx, human(account), self.scope)
+            .await?;
+        Ok(admission.administrator()
+            || management::member_role(tx, self.scope, channel.id, Some(account), None).await?
+                == Some(Role::Manager))
     }
 
     pub(super) fn authorize_mentions(
@@ -441,17 +491,26 @@ impl Operation<'_, '_> {
             Command::Append { content, .. } | Command::Edit { content, .. } => {
                 self.require_post(tx, channel).await?;
                 self.authorize_mentions(channel, content)?;
-                if let Command::Edit { message_id, .. } = command {
-                    // Admit an idempotent replay even after the recorded revision is no longer current.
-                    let message = self.authored_message(tx, channel.id, *message_id).await?;
-                    if !self.is_author(&message) {
-                        return Err(AuthorityError::Denied.into());
+                match command {
+                    Command::Append {
+                        expected_thread_epoch,
+                        ..
+                    } if self.actor.managed && channel.kind == Kind::Dm => {
+                        super::timeline::check_epoch(*expected_thread_epoch, channel.thread_epoch)?;
                     }
+                    Command::Edit { message_id, .. } => {
+                        // Admit an idempotent replay even after the recorded revision is no longer current.
+                        let message = self.authored_message(tx, channel, *message_id).await?;
+                        if !self.is_author(&message) {
+                            return Err(AuthorityError::Denied.into());
+                        }
+                    }
+                    _ => {}
                 }
             }
             Command::Delete { message_id, .. } | Command::DeleteAttachment { message_id, .. } => {
                 if !self.manager(tx, channel).await? {
-                    let message = self.editable(tx, channel.id, *message_id).await?;
+                    let message = self.editable(tx, channel, *message_id).await?;
                     if !self.is_author(&message) {
                         return Err(AuthorityError::Denied.into());
                     }

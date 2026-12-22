@@ -35,10 +35,10 @@ macro_rules! dispatch_targets_sql {
         concat!("SELECT a.id, a.machine_id, a.owner_account_id, a.permissions FROM workspace_machines b
             JOIN agents a USING (organization_id, workspace_id, machine_id)
             WHERE (b.organization_id, b.workspace_id) = ($1, $2)
-              AND b.detached_at IS NULL AND a.removed_at IS NULL
-              AND EXISTS (SELECT 1 FROM agent_credentials c WHERE
+              AND b.detached_at IS NULL AND a.removed_at IS NULL AND a.disabled_at IS NULL
+              AND (a.ownership_mode='workspace_shared' OR EXISTS (SELECT 1 FROM agent_credentials c WHERE
                   (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) = (a.organization_id, a.workspace_id, a.id, a.credential_version)
-                  AND c.revoked_at IS NULL) AND ", $target, $filter)
+                  AND c.revoked_at IS NULL)) AND ", $target, $filter)
     };
 }
 
@@ -243,7 +243,8 @@ impl Authorizer {
         action: DispatchAction,
     ) -> Result<Uuid> {
         let owner = dispatch_target_owner(tx, scope, action.machine_id).await?;
-        lock_accounts(tx, &[caller.account_id, owner]).await?;
+        let accounts: Vec<_> = std::iter::once(caller.account_id).chain(owner).collect();
+        lock_accounts(tx, &accounts).await?;
         lock_workspace(tx, scope).await?;
         self.dispatch_locked(tx, caller, scope, action).await
     }
@@ -285,7 +286,7 @@ impl Authorizer {
         .fetch_optional(&mut **tx)
         .await?
         .ok_or(AuthorityError::Denied)?;
-        self.agent_owner(tx, scope, target.owner_account_id, WorkspaceAction::Write)
+        self.agent_ceiling(tx, scope, target.owner_account_id, WorkspaceAction::Write)
             .await?;
         Ok(target)
     }
@@ -321,6 +322,40 @@ impl Authorizer {
             .authorize_agent_owner(owner, action)
     }
 
+    // A Workspace-owned registration has a Member ceiling, not a synthetic human.
+    // The caller separately checks the live registration, the Agent's permission
+    // and, for claim-bound activity, any additional triggering-human authority.
+    pub(crate) async fn agent_ceiling(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        owner: Option<Uuid>,
+        action: WorkspaceAction,
+    ) -> Result<()> {
+        if let Some(owner) = owner {
+            self.agent_owner(tx, scope, owner, action).await?;
+        } else {
+            if !matches!(
+                action,
+                WorkspaceAction::Read
+                    | WorkspaceAction::Write
+                    | WorkspaceAction::AutomationWrite
+                    | WorkspaceAction::FileRead
+                    | WorkspaceAction::FileWrite
+            ) {
+                return Err(AuthorityError::Denied);
+            }
+            let active: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workspaces w JOIN organizations o ON o.id=w.organization_id
+                WHERE (w.organization_id,w.id)=($1,$2) AND w.status='active' AND (o.kind='fixed')=$3)")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(self.single_organization())
+                .fetch_one(&mut **tx).await?;
+            if !active {
+                return Err(AuthorityError::Denied);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) async fn check_dispatch_group(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -354,7 +389,7 @@ impl Authorizer {
 pub(crate) struct DispatchTarget {
     pub id: Uuid,
     pub machine_id: Uuid,
-    pub owner_account_id: Uuid,
+    pub owner_account_id: Option<Uuid>,
     pub permissions: Vec<String>,
 }
 
@@ -480,7 +515,7 @@ pub(crate) async fn dispatch_target_owner(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     machine: Uuid,
-) -> Result<Uuid> {
+) -> Result<Option<Uuid>> {
     sqlx::query_scalar(
         "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2)",
     )

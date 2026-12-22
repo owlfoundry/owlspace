@@ -1,3 +1,4 @@
+import { AgentLabel } from "../../components/AgentLabel";
 import { MentionDeliveries } from "../../components/MentionDelivery";
 import { ActionMenu } from "../../components/ui/ActionMenu";
 import { formatDate } from "../../i18n/locale";
@@ -452,7 +453,11 @@ export function ReplyPreview({
       )?.name ?? t("discussions.agent"));
   return (
     <span>
-      <strong>{t("message.replyingTo", { name })}</strong> ·{" "}
+      <strong>{t("message.replyingTo", { name })}</strong>{" "}
+      {!parent.author_account_id && parent.author_principal_id && (
+        <AgentLabel />
+      )}
+      {" · "}
       {parent.body.trim() || t("message.attachmentOnly")}
     </span>
   );
@@ -620,7 +625,12 @@ export function MessageRow({
         </div>
       )}
       <div className="row discussion-author">
-        <strong>{name}</strong>
+        <strong>
+          <bdi>{name}</bdi>
+        </strong>
+        {!entry.author_account_id && entry.author_principal_id && (
+          <AgentLabel />
+        )}
         <time className="meta" dateTime={entry.created_at}>
           {formatDate(locale, entry.created_at, { timeStyle: "short" })}
         </time>

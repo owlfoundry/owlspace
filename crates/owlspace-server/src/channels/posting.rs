@@ -76,6 +76,25 @@ impl Channels<'_> {
         browser_admission: Option<WorkspaceAdmission>,
     ) -> Result<PostingReader> {
         match caller {
+            Caller::Managed(managed) => {
+                let access = managed
+                    .authorize_in(tx, scope, WorkspaceAction::Read)
+                    .await?;
+                let can_write = match managed
+                    .authorize_in(tx, scope, WorkspaceAction::Write)
+                    .await
+                {
+                    Ok(_) => true,
+                    Err(AuthError::Authority(AuthorityError::Denied)) => false,
+                    Err(error) => return Err(error.into()),
+                };
+                Ok(PostingReader {
+                    reader: Reader::managed(access),
+                    human_admission: None,
+                    can_write,
+                    browser_viewer: false,
+                })
+            }
             Caller::Agent(bearer) => {
                 let (id, can_write) = self.auth.agent_channel_reader(tx, bearer, scope).await?;
                 Ok(PostingReader {
@@ -179,7 +198,11 @@ impl Channels<'_> {
             .filter(|target| target.permissions.iter().any(|grant| grant == "read"))
             .map(|target| (target.id, target))
             .collect();
-        accounts.extend(targets.values().map(|target| target.owner_account_id));
+        accounts.extend(
+            targets
+                .values()
+                .filter_map(|target| target.owner_account_id),
+        );
         accounts.extend(exchanges.iter().map(|(account, _)| *account));
 
         let caller_admission = caller.reader.account().zip(caller.human_admission);
@@ -203,10 +226,12 @@ impl Channels<'_> {
             .into_iter()
             .filter_map(|(account, agent)| {
                 let target = targets.get(&agent)?;
-                let owner = admissions.get(&target.owner_account_id)?;
-                owner
-                    .authorize_agent_owner(target.owner_account_id, WorkspaceAction::Write)
-                    .ok()?;
+                if let Some(owner) = target.owner_account_id {
+                    admissions
+                        .get(&owner)?
+                        .authorize_agent_owner(owner, WorkspaceAction::Write)
+                        .ok()?;
+                }
                 let human = admissions
                     .get(&account)?
                     .authorize(account, WorkspaceAction::Write)

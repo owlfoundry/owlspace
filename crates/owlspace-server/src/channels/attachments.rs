@@ -24,7 +24,7 @@ use crate::{
 
 use super::{
     Caller, Channel, ChannelError, Channels, Committed, Content, Mutation, Operation, Reader,
-    Result, links, management, read_sql, visibility,
+    Result, links, management, visibility,
 };
 
 #[derive(Clone, Copy, Debug, Serialize)]
@@ -104,7 +104,7 @@ impl Channels<'_> {
             Some(&edit),
         );
         files
-            .publish_chat_uploads(self.file_caller(caller), scope, &owner, &operation, &ids)
+            .publish_chat_uploads(self.file_caller(caller)?, scope, &owner, &operation, &ids)
             .await?;
         let committed = owner
             .result
@@ -131,7 +131,7 @@ impl Channels<'_> {
         );
         Ok(files
             .create_chat_upload_intent(
-                self.file_caller(caller),
+                self.file_caller(caller)?,
                 scope,
                 &owner,
                 &operation,
@@ -150,7 +150,7 @@ impl Channels<'_> {
     ) -> Result<()> {
         Ok(files
             .cancel_chat_upload_for_owner(
-                self.file_caller(caller),
+                self.file_caller(caller)?,
                 scope,
                 intent,
                 &owner_prefix(channel_id),
@@ -184,7 +184,7 @@ impl Channels<'_> {
     ) -> Result<()> {
         Ok(files
             .stage_upload(
-                self.file_caller(caller),
+                self.file_caller(caller)?,
                 scope,
                 intent,
                 Some(UploadOwner::Chat {
@@ -203,7 +203,7 @@ impl Channels<'_> {
         channel_id: Uuid,
         message_id: Uuid,
     ) -> Result<(i64, Vec<AttachmentInfo>)> {
-        self.file_caller(caller)
+        self.file_caller(caller)?
             .authorize(self.auth.authority(), tx, scope, WorkspaceAction::FileRead)
             .await?;
         let reader = self
@@ -240,7 +240,7 @@ impl Channels<'_> {
     ) -> Result<(DownloadTarget, std::time::Duration)> {
         Ok(files
             .download_chat_file(
-                self.file_caller(caller),
+                self.file_caller(caller)?,
                 &Owner::new(self, caller, None, None),
                 source,
                 request,
@@ -258,7 +258,7 @@ impl Channels<'_> {
     ) -> Result<SpaceVersion> {
         Ok(files
             .promote_chat_file(
-                self.file_caller(caller),
+                self.file_caller(caller)?,
                 &Owner::new(self, caller, None, None),
                 source,
                 target,
@@ -277,7 +277,10 @@ impl Channels<'_> {
     ) -> Result<SpaceVersion> {
         Ok(files
             .promote_chat_relative(
-                self.file_caller(caller),
+                match caller {
+                    Caller::Managed(managed) => FileCaller::Managed(managed),
+                    _ => self.file_caller(caller)?,
+                },
                 &Owner::new(self, caller, None, None),
                 source,
                 target,
@@ -286,13 +289,14 @@ impl Channels<'_> {
             .await?)
     }
 
-    fn file_caller<'a>(&'a self, caller: Caller<'a>) -> FileCaller<'a> {
-        match caller {
+    fn file_caller<'a>(&'a self, caller: Caller<'a>) -> Result<FileCaller<'a>> {
+        Ok(match caller {
+            Caller::Managed(_) => return Err(crate::authority::AuthorityError::Denied.into()),
             Caller::Human(human) => FileCaller::Human(human),
             Caller::Session(session) => FileCaller::Session(self.auth, session),
             Caller::Delegated(bearer, surface) => FileCaller::Delegated(self.auth, bearer, surface),
             Caller::Agent(bearer) => FileCaller::Agent(self.auth, bearer),
-        }
+        })
     }
 }
 
@@ -447,7 +451,7 @@ impl ChatOwner for Owner<'_> {
                     expected_revision,
                 } => {
                     let prior = op
-                        .editable(tx, channel_id, message_id)
+                        .editable(tx, &channel, message_id)
                         .await
                         .map_err(file_error)?;
                     if !op.is_author(&prior) {
@@ -601,12 +605,15 @@ impl ChatOwner for Owner<'_> {
                 .resolve(tx, scope, self.caller, WorkspaceAction::Read)
                 .await
                 .map_err(file_error)?;
-            let visible = read_sql("ch", "$4", "$5");
+            let visible = Reader::scoped_sql("ch", "$4", "$5", 6);
             Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT a.id AS attachment_id,a.storage_key,a.size_bytes,a.sha256,a.content_type,a.created_at,true AS visible
                 FROM attachments a JOIN channel_messages m ON (m.organization_id,m.workspace_id,m.id) = (a.organization_id,a.workspace_id,a.message_id)
                 JOIN channels ch ON (ch.organization_id,ch.workspace_id,ch.id) = (m.organization_id,m.workspace_id,m.channel_id)
-                WHERE (a.organization_id,a.workspace_id,a.id) = ($1,$2,$3) AND a.deleted_at IS NULL AND m.deleted_at IS NULL AND {visible}")))
-                .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(reader.id).bind(reader.kind).fetch_optional(&mut **tx).await?)
+                WHERE (a.organization_id,a.workspace_id,a.id) = ($1,$2,$3) AND a.deleted_at IS NULL AND m.deleted_at IS NULL AND {visible}
+                  AND (NOT $6::bool OR ch.kind <> 'dm' OR m.thread_epoch=ch.thread_epoch)")))
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(reader.id).bind(reader.kind)
+                .bind(reader.managed).bind(reader.discussion.map(|(anchor, _)| anchor)).bind(reader.discussion.map(|(_, epoch)| epoch))
+                .fetch_optional(&mut **tx).await?)
         })
     }
 }
@@ -627,7 +634,7 @@ impl Operation<'_, '_> {
             } => expected_revision + 1,
         };
         let mut message = if can_read {
-            match self.editable(tx, channel.id, id).await {
+            match self.editable(tx, &channel, id).await {
                 Ok(message) if message.revision == revision => Some(message),
                 Ok(_) | Err(ChannelError::NotFound) => None,
                 Err(error) => return Err(error),

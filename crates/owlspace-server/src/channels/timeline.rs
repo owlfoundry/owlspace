@@ -7,7 +7,7 @@ use crate::inbox::{NotificationCategory, NotificationInput};
 
 use super::{
     Change, Channel, ChannelError, ChannelSummary, Content, EntryKind, HistoryWindow, Kind,
-    Message, Mutation, Operation, Reader, Result, links, management, read_sql, visible_humans,
+    Message, Mutation, Operation, Reader, Result, links, management, visible_humans,
 };
 
 impl Content {
@@ -169,7 +169,7 @@ impl Operation<'_, '_> {
         mut content: Content,
     ) -> Result<Mutation> {
         self.require_post(tx, &channel).await?;
-        let prior = self.editable(tx, channel.id, id).await?;
+        let prior = self.editable(tx, &channel, id).await?;
         if !self.is_author(&prior) {
             return Err(AuthorityError::Denied.into());
         }
@@ -230,7 +230,7 @@ impl Operation<'_, '_> {
         expected_revision: i64,
         attachment: Option<Uuid>,
     ) -> Result<Mutation> {
-        let prior = self.editable(tx, channel.id, id).await?;
+        let prior = self.editable(tx, &channel, id).await?;
         if !self.manager(tx, &channel).await? {
             if !self.is_author(&prior) {
                 return Err(AuthorityError::Denied.into());
@@ -389,22 +389,35 @@ impl Operation<'_, '_> {
     pub(super) async fn editable(
         &self,
         db: &mut PgConnection,
-        channel: Uuid,
+        channel: &Channel,
         message: Uuid,
     ) -> Result<Message> {
-        live_message(db, self.scope, channel, message).await
+        self.edit_message_target(db, channel, message, false).await
     }
 
     pub(super) async fn authored_message(
         &self,
         db: &mut PgConnection,
-        channel: Uuid,
+        channel: &Channel,
         message: Uuid,
     ) -> Result<Message> {
+        self.edit_message_target(db, channel, message, true).await
+    }
+
+    async fn edit_message_target(
+        &self,
+        db: &mut PgConnection,
+        channel: &Channel,
+        message: Uuid,
+        include_deleted: bool,
+    ) -> Result<Message> {
+        let epoch =
+            (self.actor.managed && channel.kind == Kind::Dm).then_some(channel.thread_epoch);
         sqlx::query_as("SELECT * FROM channel_messages WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4)
-            AND entry_kind = 'message'")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel).bind(message)
-            .fetch_optional(db).await?.ok_or(ChannelError::NotFound)
+            AND entry_kind = 'message' AND ($5::bigint IS NULL OR thread_epoch = $5)
+            AND ($6 OR deleted_at IS NULL)")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).bind(message)
+            .bind(epoch).bind(include_deleted).fetch_optional(db).await?.ok_or(ChannelError::NotFound)
     }
 
     async fn insert(
@@ -492,7 +505,7 @@ pub(super) async fn list(
     reader: Reader,
     mcp_page: Option<(Option<Uuid>, i64)>,
 ) -> Result<Vec<ChannelSummary>> {
-    let predicate = read_sql("c", "$3", "$4");
+    let predicate = Reader::scoped_sql("c", "$3", "$4", 7);
     Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT c.*,
         EXISTS (SELECT 1 FROM channel_messages m WHERE (m.organization_id, m.workspace_id, m.channel_id) =
             (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND m.seq > COALESCE(r.position_seq, 0)
@@ -507,6 +520,7 @@ pub(super) async fn list(
         ORDER BY CASE WHEN $6::bigint IS NOT NULL THEN c.id END, c.is_default DESC, c.created_at, c.id LIMIT $6")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(reader.id).bind(reader.kind)
         .bind(mcp_page.and_then(|(after, _)| after)).bind(mcp_page.map(|(_, limit)| limit))
+        .bind(reader.managed).bind(reader.discussion.map(|(channel, _)| channel)).bind(reader.discussion.map(|(_, epoch)| epoch))
         .fetch_all(db).await?)
 }
 
@@ -516,6 +530,7 @@ pub(super) async fn history(
     channel: Uuid,
     window: HistoryWindow,
     limit: i64,
+    epoch: Option<i64>,
 ) -> Result<(Vec<Message>, Vec<crate::discussion::ProjectedBody>)> {
     #[derive(sqlx::FromRow)]
     struct Row {
@@ -534,7 +549,8 @@ pub(super) async fn history(
     let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!(
         "WITH heads AS MATERIALIZED (
             SELECT id,seq,{mention_bytes} AS mention_bytes FROM channel_messages
-            WHERE (organization_id,workspace_id,channel_id)=($1,$2,$3) AND seq {comparison} $4 ORDER BY seq {direction} LIMIT $5
+            WHERE (organization_id,workspace_id,channel_id)=($1,$2,$3) AND seq {comparison} $4
+              AND ($7::bigint IS NULL OR thread_epoch=$7) ORDER BY seq {direction} LIMIT $5
         ), sized AS (
             SELECT *,SUM(mention_bytes) OVER (ORDER BY seq {direction}) AS mention_total FROM heads
         ) SELECT m.id,channel_id,m.seq,entry_kind,thread_epoch,author_account_id,author_principal_id,reply_to_message_id,default_response_revision,
@@ -550,7 +566,7 @@ pub(super) async fn history(
         ORDER BY m.seq {direction}"
     )))
     .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(boundary).bind(limit)
-    .bind(i64::try_from(crate::discussion::LIST_BYTES).unwrap()).fetch_all(db).await?;
+    .bind(i64::try_from(crate::discussion::LIST_BYTES).unwrap()).bind(epoch).fetch_all(db).await?;
     Ok(rows.into_iter().map(|row| (row.message, row.body)).unzip())
 }
 
@@ -559,15 +575,18 @@ pub(super) async fn has_at_or_before(
     scope: WorkspaceScope,
     channel: Uuid,
     seq: i64,
+    epoch: Option<i64>,
 ) -> sqlx::Result<bool> {
     sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM channel_messages WHERE
-        (organization_id,workspace_id,channel_id)=($1,$2,$3) AND seq <= $4)",
+        (organization_id,workspace_id,channel_id)=($1,$2,$3) AND seq <= $4
+         AND ($5::bigint IS NULL OR thread_epoch=$5))",
     )
     .bind(scope.organization_id)
     .bind(scope.workspace_id)
     .bind(channel)
     .bind(seq)
+    .bind(epoch)
     .fetch_one(db)
     .await
 }

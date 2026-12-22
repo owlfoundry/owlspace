@@ -2,6 +2,7 @@ import type { People } from "../api/boards";
 import type { Schema } from "../api/session";
 import { codeLabel } from "../i18n/labels";
 import { useLocale } from "../i18n/provider";
+import { AgentLabel } from "./AgentLabel";
 import { Pill } from "./ui";
 
 export function MentionDeliveries({
@@ -17,11 +18,21 @@ export function MentionDeliveries({
     <div className="row collab-wrap">
       {deliveries.map(({ agent_id, status, reason }) => (
         <Pill key={agent_id}>
-          {agents.find((agent) => agent.agent_id === agent_id)?.name ??
-            t("discussions.agent")}
-          {" · "}
-          {codeLabel(t, status)}
-          {reason && ` · ${codeLabel(t, reason)}`}
+          <span className="mention-delivery">
+            <bdi>
+              {agents.find((agent) => agent.agent_id === agent_id)?.name ??
+                t("discussions.agent")}
+            </bdi>
+            <AgentLabel />
+            <span>
+              {"· "}
+              {codeLabel(
+                t,
+                reason?.startsWith("business_skip_") ? "business_skip" : status,
+              )}
+              {reason && ` · ${codeLabel(t, reason)}`}
+            </span>
+          </span>
         </Pill>
       ))}
     </div>

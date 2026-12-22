@@ -4,12 +4,13 @@ import { sectionLabels } from "./TopBar";
 import { useLocale } from "../i18n/provider";
 import { discussionIdentity } from "../api/discussion-identity";
 import { useId, useState, type ReactNode } from "react";
+import { AgentLabel } from "../components/AgentLabel";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { NavLink, useLocation } from "react-router";
 import type { Board, People } from "../api/boards";
 import type { Schema } from "../api/session";
 import { isDm } from "../api/discussions";
-import { Avatar, Button, Icon } from "../components/ui";
+import { AgentBadge, Avatar, Button, Icon } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
 import { workspacePath, type Section } from "../routes";
 import { SettingsCrossLinks, useSettingsEntry } from "./SettingsNav";
@@ -172,7 +173,11 @@ export function Sidebar({
                 end
                 className={direct ? "nav-link nav-dm-link" : "nav-link"}
                 key={channel.id}
-                title={identity.name}
+                title={
+                  channel.kind === "dm"
+                    ? t("identity.agentName", { name: identity.name })
+                    : identity.name
+                }
                 data-current-section={
                   (section === view && activeChannel === channel.id) ||
                   undefined
@@ -182,22 +187,33 @@ export function Sidebar({
               >
                 {direct ? (
                   <span className="nav-avatar">
-                    <Avatar name={identity.name} />
-                    {(identity.presence === "online" ||
-                      identity.presence === "busy") && (
-                      <i
-                        className="presence-dot presence-dot--online"
-                        role="img"
-                        aria-label={codeLabel(t, identity.presence)}
+                    {channel.kind === "dm" ? (
+                      <AgentBadge
+                        name={identity.name}
+                        status={identity.presence}
                       />
+                    ) : (
+                      <Avatar name={identity.name} />
                     )}
+                    {channel.kind === "human_dm" &&
+                      (identity.presence === "online" ||
+                        identity.presence === "busy") && (
+                        <i
+                          className="presence-dot presence-dot--online"
+                          role="img"
+                          aria-label={codeLabel(t, identity.presence)}
+                        />
+                      )}
                   </span>
                 ) : channel.kind === "private" ? (
                   <Icon name="lock" />
                 ) : (
                   <NavIcon path={icon} />
                 )}
-                <span>{identity.name}</span>
+                <span>
+                  <bdi>{identity.name}</bdi>
+                </span>
+                {channel.kind === "dm" && <AgentLabel />}
                 {channel.has_unread_mention ? (
                   <bdi
                     className="nav-cue"

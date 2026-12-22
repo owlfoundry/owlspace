@@ -8,6 +8,7 @@ import {
 } from "../../api/discussion-identity";
 import { ActionMenu } from "../../components/ui/ActionMenu";
 import { ConfirmAction } from "../../components/ui/Operations";
+import { AgentLabel } from "../../components/AgentLabel";
 import { MentionDeliveries } from "../../components/MentionDelivery";
 import { discussionDetailKey } from "../../api/discussion-projection";
 import {
@@ -402,11 +403,14 @@ function CommentMentions({
         disabled={disabled}
         options={choices.map((target) => ({
           value: mentionKey(target),
-          label: target.label,
+          label:
+            target.kind === "agent"
+              ? t("identity.agentName", { name: target.label })
+              : target.label,
+          presentation: <bdi>{target.label}</bdi>,
           icon: target.icon,
-          description: t(
-            target.kind === "agent" ? "discussions.agent" : "chat.authorMember",
-          ),
+          description:
+            target.kind === "agent" ? <AgentLabel /> : t("chat.authorMember"),
         }))}
         choose={(key) => {
           const target = choices.find(
@@ -436,14 +440,22 @@ function CommentMentions({
                 key={key}
                 type="button"
                 disabled={disabled}
-                aria-label={t("chat.removeMention", { name: label })}
+                aria-label={t("chat.removeMention", {
+                  name:
+                    ref.kind === "agent"
+                      ? t("identity.agentName", { name: label })
+                      : label,
+                })}
                 onClick={() =>
                   change(
                     selected.filter((target) => mentionKey(target) !== key),
                   )
                 }
               >
-                <span>@{label}</span>
+                <span>
+                  @<bdi>{label}</bdi>
+                </span>
+                {ref.kind === "agent" && <AgentLabel />}
                 <Icon name="close" />
               </button>
             );
@@ -790,6 +802,7 @@ function CommentItem({
       <strong>
         <bdi>{author}</bdi>
       </strong>
+      {identity?.kind === "agent" && <AgentLabel />}
       <time dateTime={comment.created_at}>
         {formatDate(locale, comment.created_at)}
       </time>
@@ -1369,7 +1382,8 @@ function ActivityEntry({
     <div className="card-activity-entry">
       <strong>{codeLabel(t, event.operation)}</strong>
       <small>
-        {name} ·{" "}
+        <bdi>{name}</bdi> {event.principal_kind === "agent" && <AgentLabel />}
+        {" · "}
         <time dateTime={event.created_at}>
           {formatDate(locale, event.created_at)}
         </time>

@@ -15,7 +15,7 @@ import { parseUuid } from "./workspace-hub";
 
 export { createInternalCoreClient } from "./transport";
 export type { GatewayEnv } from "./transport";
-export { CoreAppContainerDO } from "./container";
+export { CoreAppContainerDO, CoreWake } from "./container";
 export { CoreSchedulerDO } from "./transport";
 export { WorkspaceHubDO } from "./workspace-hub";
 

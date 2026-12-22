@@ -14,7 +14,7 @@ use crate::{
     auth::{AuthError, AuthService, Result, Secret, VerifiedSession, hash, matches_digest},
     authority::{
         AuthorizedHuman, DispatchAction, FleetAddition, HumanCaller, InviteScope, OrgRole,
-        WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
+        OwnershipMode, WorkspaceAction, WorkspaceScope, lock_accounts, lock_workspace,
         records::{AuditOutcome, audit},
     },
 };
@@ -60,6 +60,54 @@ pub(super) fn purpose(purpose: DeliveryPurpose) -> &'static str {
         DeliveryPurpose::Attention => "attention",
         DeliveryPurpose::Automation => "automation",
     }
+}
+
+pub(super) async fn insert_agent(
+    db: &mut PgConnection,
+    input: &ManagedAgentRegistration,
+    owner: Option<Uuid>,
+    mode: OwnershipMode,
+) -> Result<()> {
+    let scope = input.scope;
+    let id = input.agent.agent_id;
+    let name = input.agent.name.trim();
+    let mut purposes: Vec<_> = input
+        .delivery_purposes
+        .iter()
+        .copied()
+        .map(purpose)
+        .collect();
+    purposes.sort_unstable();
+    purposes.dedup();
+    let mut permissions: Vec<_> = input
+        .agent
+        .permissions
+        .iter()
+        .copied()
+        .map(permission)
+        .collect();
+    permissions.sort_unstable();
+    permissions.dedup();
+    let inserted = sqlx::query("INSERT INTO agents (organization_id, workspace_id, machine_id, id, owner_account_id, name, delivery_purposes, permissions, ownership_mode)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) ON CONFLICT (organization_id, workspace_id, id) DO NOTHING")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(input.machine_id).bind(id)
+        .bind(owner).bind(name).bind(&purposes).bind(&permissions).bind(mode.as_str()).execute(&mut *db).await?.rows_affected();
+    if inserted == 0 {
+        return Err(AuthError::Conflict);
+    }
+    sqlx::query("INSERT INTO principals (organization_id, workspace_id, id, kind, agent_id) VALUES ($1, $2, $3, 'agent', $3)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?;
+    sqlx::query(
+        "INSERT INTO group_principals (organization_id, workspace_id, group_id, principal_id)
+        SELECT organization_id, workspace_id, id, $3 FROM groups
+        WHERE (organization_id, workspace_id) = ($1, $2) AND name = 'default'",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(id)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
 }
 
 impl AuthService {
@@ -179,10 +227,6 @@ impl AuthService {
         Ok((issued, wake))
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Admission, quotas, Agent rows and audit share one lock sequence"
-    )]
     async fn register_agent_record(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -195,26 +239,9 @@ impl AuthService {
         let scope = input.scope;
         let name = input.agent.name.trim();
         check_text(name, 128, false)?;
-        let mut purposes: Vec<_> = input
-            .delivery_purposes
-            .iter()
-            .copied()
-            .map(purpose)
-            .collect();
-        purposes.sort_unstable();
-        purposes.dedup();
-        if purposes.is_empty() != unbound_cloud_agent {
+        if input.delivery_purposes.is_empty() != unbound_cloud_agent {
             return Err(AuthError::Invalid);
         }
-        let mut permissions: Vec<_> = input
-            .agent
-            .permissions
-            .iter()
-            .copied()
-            .map(permission)
-            .collect();
-        permissions.sort_unstable();
-        permissions.dedup();
         let id = input.agent.agent_id;
         if id.is_nil() {
             return Err(AuthError::Invalid);
@@ -250,6 +277,7 @@ impl AuthService {
                     workspace_id: scope.workspace_id,
                     agent_id: id,
                     kind,
+                    ownership_mode: OwnershipMode::OwnerBound,
                 },
             )
             .await?;
@@ -270,24 +298,15 @@ impl AuthService {
         } {
             return Err(denied());
         }
-        let inserted = sqlx::query("INSERT INTO agents (organization_id, workspace_id, machine_id, id, owner_account_id, name, delivery_purposes, permissions)
-            VALUES ($1, $2, $3, $4, $5, $6, $7, $8) ON CONFLICT (organization_id, workspace_id, id) DO NOTHING")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(input.machine_id).bind(id)
-            .bind(caller.account_id).bind(name).bind(&purposes).bind(&permissions).execute(&mut **tx).await?.rows_affected();
-        if inserted == 0 {
-            return Err(AuthError::Conflict);
-        }
-        sqlx::query("INSERT INTO principals (organization_id, workspace_id, id, kind, agent_id) VALUES ($1, $2, $3, 'agent', $3)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut **tx).await?;
-        sqlx::query(
-            "INSERT INTO group_principals (organization_id, workspace_id, group_id, principal_id)
-            SELECT organization_id, workspace_id, id, $3 FROM groups
-            WHERE (organization_id, workspace_id) = ($1, $2) AND name = 'default'",
+        self.authority
+            .check_agent_name(tx, scope, id, OwnershipMode::OwnerBound, name)
+            .await?;
+        insert_agent(
+            tx,
+            input,
+            Some(caller.account_id),
+            OwnershipMode::OwnerBound,
         )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .bind(id)
-        .execute(&mut **tx)
         .await?;
         audit(
             tx,
@@ -800,7 +819,10 @@ impl AuthService {
         } else {
             if let Some(machine) = target_machine {
                 let target = crate::authority::dispatch_target_owner(tx, scope, machine).await?;
-                lock_accounts(tx, &[row.owner_account_id, target]).await?;
+                let accounts: Vec<_> = std::iter::once(row.owner_account_id)
+                    .chain(target)
+                    .collect();
+                lock_accounts(tx, &accounts).await?;
             } else {
                 lock_accounts(tx, &[row.owner_account_id]).await?;
             }

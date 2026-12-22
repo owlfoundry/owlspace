@@ -8,6 +8,7 @@ use crate::{
     authority::{
         Authority, AuthorityError, HumanCaller, OrgAction, WorkspaceAction, WorkspaceScope,
     },
+    dispatch::ManagedToolCaller,
 };
 
 /// A durable file namespace. Personal ownership is resolved from live authentication.
@@ -194,9 +195,20 @@ impl FileRequestScope {
 #[derive(Clone, Copy)]
 pub(super) struct FileIdentity {
     pub namespace: FileNamespace,
-    pub account: Uuid,
+    pub account: Option<Uuid>,
     pub actor: FileActor,
     agent: Option<AgentAuthority>,
+}
+
+impl FileIdentity {
+    pub(super) fn managed(scope: WorkspaceScope, agent: Uuid) -> Self {
+        Self {
+            namespace: scope.into(),
+            account: None,
+            actor: FileActor::Agent(agent),
+            agent: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -204,6 +216,44 @@ pub(super) struct FileClaim {
     pub workspace_id: Uuid,
     pub delivery_id: Uuid,
     pub generation: Uuid,
+}
+
+pub(crate) async fn managed_read_namespace(
+    tx: &mut Transaction<'_, Postgres>,
+    caller: &ManagedToolCaller,
+    workspace_id: Uuid,
+    scope: SpaceFileScope,
+    delivery_id: Option<Uuid>,
+) -> Result<(FileNamespace, Uuid)> {
+    let workspace = caller.scope();
+    if workspace.workspace_id != workspace_id
+        || delivery_id.is_some_and(|id| id != caller.delivery_id())
+        || scope == SpaceFileScope::Personal
+    {
+        return Err(FileError::NotFound);
+    }
+    let access = caller
+        .authorize_in(tx, workspace, WorkspaceAction::FileRead)
+        .await?;
+    let namespace = if scope == SpaceFileScope::Organization {
+        let active: bool = sqlx::query_scalar(
+            "SELECT status='active' FROM workspaces WHERE (organization_id,id)=($1,$2)",
+        )
+        .bind(workspace.organization_id)
+        .bind(workspace.workspace_id)
+        .fetch_one(&mut **tx)
+        .await?;
+        if !active {
+            return Err(FileError::NotFound);
+        }
+        FileNamespace {
+            organization_id: workspace.organization_id,
+            drive: Drive::Organization,
+        }
+    } else {
+        workspace.into()
+    };
+    Ok((namespace, access.agent))
 }
 
 impl FileCaller<'_> {
@@ -246,6 +296,7 @@ impl FileCaller<'_> {
             }
             Self::Session(auth, session) => auth.recheck_caller(tx, session).await?.account_id,
             Self::Human(caller) => caller.account_id,
+            Self::Managed(_) => return Err(AuthorityError::Denied.into()),
         };
         let human = HumanCaller {
             account_id: account,
@@ -291,7 +342,7 @@ impl FileCaller<'_> {
                 organization_id: request.organization_id,
                 drive,
             },
-            account,
+            account: Some(account),
             actor: agent.map_or(FileActor::Account(account), |value| {
                 FileActor::Agent(value.principal_id)
             }),

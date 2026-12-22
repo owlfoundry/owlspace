@@ -5047,7 +5047,7 @@ export interface components {
             status: components["schemas"]["MentionDeliveryStatus"];
         };
         /** @enum {string} */
-        MentionDeliveryReason: "not_scheduled" | "delivery_failed" | "approval_required" | "intervention_required";
+        MentionDeliveryReason: "not_scheduled" | "delivery_failed" | "business_skip_disabled" | "business_skip_insufficient_capacity" | "business_skip_capacity_contended" | "approval_required" | "intervention_required";
         /** @enum {string} */
         MentionDeliveryStatus: "queued" | "running" | "succeeded" | "failed" | "not_awakened";
         Message: components["schemas"]["MessageMetadata"] & {

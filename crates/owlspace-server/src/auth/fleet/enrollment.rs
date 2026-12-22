@@ -14,7 +14,7 @@ use crate::{
     auth::{AuthError, AuthService, Result, Secret, VerifiedSession, matches_digest},
     authority::{
         AuthorizedHuman, FleetAddition, HumanCaller, InviteScope, OrgAction, OrgRole,
-        WorkspaceAction, WorkspaceAdmission, lock_accounts, lock_workspace_set,
+        OwnershipMode, WorkspaceAction, WorkspaceAdmission, lock_accounts, lock_workspace_set,
         records::{AuditOutcome, audit},
         workspace_authority_sql,
     },
@@ -202,6 +202,7 @@ impl AuthService {
                 FleetAddition::Machine {
                     machine_id: machine.id,
                     kind,
+                    ownership_mode: OwnershipMode::OwnerBound,
                 },
             )
             .await?;
@@ -305,6 +306,10 @@ impl AuthService {
         })
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Redemption validates the code, Machine, and target under one lock sequence"
+    )]
     pub(super) async fn redeem_enrollment(
         &self,
         request: EnrollmentRedemption,
@@ -374,6 +379,7 @@ impl AuthService {
                     FleetAddition::Machine {
                         machine_id: machine.id,
                         kind,
+                        ownership_mode: OwnershipMode::OwnerBound,
                     },
                 )
                 .await

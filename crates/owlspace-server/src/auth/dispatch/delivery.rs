@@ -233,6 +233,7 @@ pub(super) async fn complete(
         outcome: match completion.outcome {
             CompletionOutcome::Succeeded => dto::DeliveryOutcome::Succeeded,
             CompletionOutcome::Failed => dto::DeliveryOutcome::Failed,
+            CompletionOutcome::BusinessSkip(_) => return Err(DeliveryError::NotFound),
         },
         gate_id: completion.gate_id,
     }))

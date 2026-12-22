@@ -444,7 +444,8 @@ impl ServerBuilder {
             .clone()
             .unwrap_or_else(|| SecretValue::new(uuid::Uuid::new_v4().to_string()));
         state.mcp_url = Some(auth.mcp_resource());
-        let extensions = ExtensionContext {
+        let mut extensions = ExtensionContext {
+            mcp: None,
             auth: auth.clone(),
             files: files.clone(),
             jobs: jobs.clone(),
@@ -456,6 +457,7 @@ impl ServerBuilder {
             &signing_secret,
             self.mcp_extension,
         )?;
+        extensions.mcp = Some(mcp.clone());
         let mut core_api = auth
             .routes(&signing_secret, jobs.clone(), files.as_ref())?
             .merge(mcp::routes(&mcp, &config.public_origin, secret.as_ref()));
@@ -541,6 +543,8 @@ fn build_gateway(
 /// Core services available to a trusted deployment route adapter.
 #[derive(Clone)]
 pub struct ExtensionContext {
+    /// Same Core instance as the Remote MCP transport.
+    pub mcp: Option<AgentMcp>,
     pub auth: AuthService,
     pub files: Option<SpaceFiles>,
     pub jobs: JobRunner,

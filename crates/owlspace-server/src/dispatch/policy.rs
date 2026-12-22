@@ -277,7 +277,9 @@ impl<'a> DispatchPolicies<'a> {
         match caller {
             Caller::Human(human) => Ok(human),
             Caller::Session(session) => Ok(self.auth.recheck_caller(tx, session).await?),
-            Caller::Delegated(..) | Caller::Agent(_) => Err(AuthorityError::Denied.into()),
+            Caller::Delegated(..) | Caller::Agent(_) | Caller::Managed(_) => {
+                Err(AuthorityError::Denied.into())
+            }
         }
     }
 
@@ -288,7 +290,9 @@ impl<'a> DispatchPolicies<'a> {
         let account = match caller {
             Caller::Human(human) => human.account_id,
             Caller::Session(session) => session.account_id(),
-            Caller::Delegated(..) | Caller::Agent(_) => return Err(AuthorityError::Denied.into()),
+            Caller::Delegated(..) | Caller::Agent(_) | Caller::Managed(_) => {
+                return Err(AuthorityError::Denied.into());
+            }
         };
         Ok(lock_accounts(tx, &[account]).await?)
     }

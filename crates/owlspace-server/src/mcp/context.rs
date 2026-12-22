@@ -240,6 +240,84 @@ struct Access<'a> {
 }
 
 impl Server {
+    pub(super) async fn call_managed_context_read(
+        &self,
+        caller: &crate::dispatch::ManagedToolCaller,
+        request: CallToolRequestParams,
+        budget: ToolResponseBudget,
+    ) -> Result<CallToolResult, ErrorData> {
+        let scope = caller.scope();
+        let mut args = request.arguments.unwrap_or_default();
+        let name = request.name.as_ref();
+        let mut tx = caller
+            .begin_read(&self.auth, scope)
+            .await
+            .map_err(failure)?;
+        let (result, observed) = if name == "get_instructions" {
+            let selectors: items::Instructions = parse(Value::Object(args))?;
+            let (xml, observed) = caller
+                .instructions_in(&self.auth, &mut tx, selectors.for_managed(caller)?)
+                .await
+                .map_err(failure)?;
+            (
+                CallToolResult::structured(json!({"instructions": xml.unwrap_or_default()})),
+                observed,
+            )
+        } else {
+            let selector = ["workspace_id", "scope", "delivery_id"]
+                .into_iter()
+                .filter_map(|key| args.remove(key).map(|value| (key.into(), value)))
+                .collect();
+            let selection: Selection = parse(Value::Object(selector))?;
+            if selection.workspace_id != scope.workspace_id
+                || selection
+                    .delivery_id
+                    .is_some_and(|id| id != caller.delivery_id())
+                || selection.scope == MemoryScope::Personal
+            {
+                return Err(hidden());
+            }
+            let owner = if selection.scope == MemoryScope::Organization {
+                Owner::Organization
+            } else {
+                Owner::Workspace(scope.workspace_id)
+            };
+            if name == "instruction_list" {
+                items::managed_instruction_items(
+                    &mut tx,
+                    crate::instructions::Namespace {
+                        organization_id: scope.organization_id,
+                        owner,
+                    },
+                    caller.observation_claim(),
+                    Value::Object(args),
+                )
+                .await?
+            } else {
+                let memory = Memory {
+                    organization_id: scope.organization_id,
+                    owner,
+                };
+                read_memory(&mut tx, memory, name, Value::Object(args)).await?
+            }
+        };
+        let result = budget.fit(result)?;
+        if !caller
+            .observation_claim()
+            .record(&mut tx, &observed)
+            .await
+            .map_err(database)?
+        {
+            return budget.fit(observation_limit());
+        }
+        caller
+            .authorize_in(&mut tx, scope, WorkspaceAction::Read)
+            .await
+            .map_err(failure)?;
+        tx.commit().await.map_err(database)?;
+        Ok(result)
+    }
+
     pub(super) async fn call_context(
         &self,
         caller: &McpCaller,

@@ -69,6 +69,7 @@ pub enum Caller<'a> {
     Session(&'a VerifiedSession),
     Agent(&'a str),
     Delegated(&'a str, BearerSurface),
+    Managed(&'a crate::dispatch::ManagedToolCaller),
 }
 
 impl From<crate::authority::HumanCaller> for Caller<'_> {

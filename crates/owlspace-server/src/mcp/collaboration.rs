@@ -15,8 +15,8 @@ use serde_json::{Map, Value, json};
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
-use super::{MAX_RESPONSE, Server, groups::invalid, read, write};
-use crate::auth::{McpCaller, files::McpBearer};
+use super::{MAX_RESPONSE, Server, groups::invalid, managed::InvocationCaller, read, write};
+use crate::auth::{files::McpBearer, kanban::McpManaged};
 
 const ROOT: &str = "/api/machine/organizations/{org}/workspaces/{workspace}";
 static CONTRACT: LazyLock<Value> = LazyLock::new(owlspace_types::machine_openapi_json);
@@ -215,7 +215,7 @@ impl Server {
     )]
     pub(super) async fn call_collaboration(
         &self,
-        caller: &McpCaller,
+        caller: InvocationCaller<'_>,
         request: CallToolRequestParams,
         route: Route,
         headers: &HeaderMap,
@@ -225,9 +225,15 @@ impl Server {
         let workspace_id: Uuid =
             serde_json::from_value(args.remove("workspace_id").ok_or_else(read::internal)?)
                 .map_err(|_| read::internal())?;
-        if !caller.workspaces.contains_key(&workspace_id) {
-            return Err(read::hidden());
-        }
+        let organization_id = match caller {
+            InvocationCaller::Bearer(caller) if caller.workspaces.contains_key(&workspace_id) => {
+                caller.organization_id
+            }
+            InvocationCaller::Managed(caller) if caller.scope().workspace_id == workspace_id => {
+                caller.scope().organization_id
+            }
+            _ => return Err(read::hidden()),
+        };
         if route.source
             && ["source_channel_id", "source_message_id"]
                 .iter()
@@ -238,8 +244,8 @@ impl Server {
             ));
         }
         let mut path = format!(
-            "/api/machine/organizations/{}/workspaces/{workspace_id}{}",
-            caller.organization_id, route.path
+            "/api/machine/organizations/{organization_id}/workspaces/{workspace_id}{}",
+            route.path
         );
         let mut query = Vec::new();
         let mut outgoing = Request::builder().method(route.method.to_ascii_uppercase().as_str());
@@ -294,9 +300,14 @@ impl Server {
             outgoing = outgoing.header(header::CONTENT_TYPE, "application/json");
             Body::from(serde_json::to_vec(&args).map_err(|_| read::internal())?)
         };
+        let outgoing = match caller {
+            InvocationCaller::Bearer(caller) => outgoing.extension(McpBearer(caller.token.clone())),
+            InvocationCaller::Managed(caller) => {
+                outgoing.extension(McpManaged(std::sync::Arc::new(caller.clone())))
+            }
+        };
         let request = outgoing
             .uri(path)
-            .extension(McpBearer(caller.token.clone()))
             .body(body)
             .map_err(|_| read::internal())?;
         let response = self

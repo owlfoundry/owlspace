@@ -53,6 +53,7 @@ import {
 } from "./Formatting";
 import { MessageGuide } from "./DiscussionGuides";
 import { MessageRow, ReplyPreview } from "./Message";
+import { AgentLabel } from "../../components/AgentLabel";
 import { useChannelComposer, type Mention } from "./useChannelComposer";
 import { ChannelSettings } from "./Settings";
 import { isMessageEndVisible, useReadCursor } from "./useReadCursor";
@@ -207,7 +208,10 @@ function Compose({
                     type="button"
                     disabled={locked}
                     aria-label={t("chat.removeMention", {
-                      name: mention.label,
+                      name:
+                        mention.kind === "agent"
+                          ? t("identity.agentName", { name: mention.label })
+                          : mention.label,
                     })}
                     onClick={() =>
                       setMentions((items) =>
@@ -215,7 +219,10 @@ function Compose({
                       )
                     }
                   >
-                    <span>@{mention.label}</span>
+                    <span>
+                      @<bdi>{mention.label}</bdi>
+                    </span>
+                    {mention.kind === "agent" && <AgentLabel />}
                     <Icon name="close" />
                   </button>
                 ))}
@@ -272,12 +279,17 @@ function Compose({
               .filter((option) => !mentions.some(({ id }) => id === option.id))
               .map((option) => ({
                 value: option.id,
-                label: option.label,
-                description: t(
+                label:
                   option.kind === "agent"
-                    ? "discussions.agent"
-                    : "chat.authorMember",
-                ),
+                    ? t("identity.agentName", { name: option.label })
+                    : option.label,
+                presentation: <bdi>{option.label}</bdi>,
+                description:
+                  option.kind === "agent" ? (
+                    <AgentLabel />
+                  ) : (
+                    t("chat.authorMember")
+                  ),
                 icon:
                   option.kind === "agent" ? (
                     <AgentBadge
@@ -308,7 +320,9 @@ function Compose({
         people.agentsReady && (
           <small className="muted responder-hint">
             {canWrite && responder?.response_eligible
-              ? t("chat.autoResponse", { name: responder.name })
+              ? t("chat.autoResponse", {
+                  name: t("identity.agentName", { name: responder.name }),
+                })
               : t("chat.noAutoResponse")}
           </small>
         )}
@@ -346,17 +360,23 @@ function AgentActivity({
     people.agents.find((agent) => agent.agent_id === activity.agent_id)?.name ??
     t("discussions.agent");
   const reason = activity.intervention_reason ?? activity.reason;
+  const skipped = reason?.startsWith("business_skip_");
   return (
     <li className="collab-item">
       <div className="row collab-wrap spread">
         <div className="row collab-wrap">
-          <strong>{name}</strong>
+          <strong>
+            <bdi>{name}</bdi>
+          </strong>
+          <AgentLabel />
           <Pill>
             {activity.intervention_reason
               ? codeLabel(t, activity.intervention_reason)
               : activity.status === "thinking"
                 ? t("timeline.thinking")
-                : t("timeline.failed")}
+                : skipped
+                  ? codeLabel(t, "business_skip")
+                  : t("timeline.failed")}
           </Pill>
           {activity.status === "failed" &&
             reason &&
@@ -648,24 +668,34 @@ export function Timeline({
       />
     );
   return (
-    <section className="discussion-thread" aria-label={title}>
+    <section
+      className="discussion-thread"
+      aria-label={
+        channel.kind === "dm" ? t("identity.agentName", { name: title }) : title
+      }
+    >
       <WorkBar
         title={
           <span className="thread-title">
-            {isDm(channel.kind) && (
-              <span className="thread-avatar">
-                <Avatar name={identity.name} />
-                {(identity.presence === "online" ||
-                  identity.presence === "busy") && (
-                  <i className="presence-dot presence-dot--online" />
-                )}
-              </span>
+            {channel.kind === "dm" ? (
+              <AgentBadge name={identity.name} status={identity.presence} />
+            ) : (
+              channel.kind === "human_dm" && (
+                <span className="thread-avatar">
+                  <Avatar name={identity.name} />
+                  {(identity.presence === "online" ||
+                    identity.presence === "busy") && (
+                    <i className="presence-dot presence-dot--online" />
+                  )}
+                </span>
+              )
             )}
             {channel.kind === "private" && <Icon name="lock" />}
             <strong>
               {title}
               {channel.archived_at && t("common.archivedSuffix")}
             </strong>
+            {channel.kind === "dm" && <AgentLabel />}
             {channel.topic && (
               <small title={channel.topic}>{channel.topic}</small>
             )}

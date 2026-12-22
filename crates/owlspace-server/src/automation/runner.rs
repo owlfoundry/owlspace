@@ -178,7 +178,7 @@ impl Occurrence {
 struct Target {
     id: Uuid,
     machine_id: Uuid,
-    owner_account_id: Uuid,
+    owner_account_id: Option<Uuid>,
     managed: bool,
     byo: bool,
     agent_credential_version: i64,
@@ -219,7 +219,7 @@ async fn accounts(
             AND (m.account_id IS NOT NULL OR a.owner_account_id IS NOT NULL)")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(principals).fetch_all(db).await?;
     accounts.extend(account.into_iter().chain(actor));
-    accounts.extend(targets.iter().map(|target| target.owner_account_id));
+    accounts.extend(targets.iter().filter_map(|target| target.owner_account_id));
     accounts.sort_unstable();
     accounts.dedup();
     Ok(accounts)

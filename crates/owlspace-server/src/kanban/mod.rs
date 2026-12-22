@@ -292,7 +292,11 @@ impl<'a> Kanban<'a> {
         caller: Caller<'_>,
         reference: links::CardReference,
     ) -> Result<CardDetail> {
-        let mut tx = self.auth.begin_read().await?;
+        let mut tx = if let Caller::Managed(managed) = caller {
+            managed.begin_read(self.auth, scope).await?
+        } else {
+            self.auth.begin_read().await?
+        };
         let reader = self.discussion_reader(&mut tx, scope, caller).await?;
         let card = find_card(&mut tx, scope, reference).await?;
         let linked_discussions =
@@ -315,13 +319,7 @@ impl<'a> Kanban<'a> {
         scope: WorkspaceScope,
         caller: Caller<'_>,
     ) -> Result<crate::channels::Reader> {
-        use crate::channels::{Caller as ChannelCaller, ChannelError, Channels};
-        let caller = match caller {
-            Caller::Human(human) => ChannelCaller::Human(human),
-            Caller::Session(session) => ChannelCaller::Session(session),
-            Caller::Delegated(bearer, surface) => ChannelCaller::Delegated(bearer, surface),
-            Caller::Agent(bearer) => ChannelCaller::Agent(bearer),
-        };
+        use crate::channels::{ChannelError, Channels};
         Channels::new(self.auth)
             .resolve(tx, scope, caller, WorkspaceAction::Read)
             .await
@@ -406,6 +404,7 @@ impl<'a> Kanban<'a> {
             }
         };
         op.direct_card = card.as_ref().map(|card| card.id);
+        op.authorize_eligibility(caller).await?;
         let source_id = op.source;
         let (hint_recipients, replay) = op.flush(self.observer).await?;
         let next_wake_at = replay.next_wake_at;
@@ -414,6 +413,11 @@ impl<'a> Kanban<'a> {
         } else {
             None
         };
+        if let Caller::Managed(managed) = caller {
+            managed
+                .authorize_in(&mut tx, scope, WorkspaceAction::Write)
+                .await?;
+        }
         tx.commit().await?;
         replay.committed(scope);
         Ok(Committed {
@@ -469,21 +473,22 @@ impl<'a> Kanban<'a> {
         targets: Option<&DispatchAccounts>,
         org_write: crate::authority::OrganizationWrite,
     ) -> Result<Actor> {
-        let owner = match caller {
-            Caller::Human(human) => human.account_id,
-            Caller::Session(session) => session.account_id(),
-            Caller::Delegated(bearer, surface) => {
+        let owners = match caller {
+            Caller::Managed(managed) => managed.account_locks(tx, scope).await?,
+            Caller::Human(human) => vec![human.account_id],
+            Caller::Session(session) => vec![session.account_id()],
+            Caller::Delegated(bearer, surface) => vec![
                 self.auth
                     .delegated_identity(tx, bearer, surface, scope, action)
                     .await?
-                    .account_id
-            }
-            Caller::Agent(bearer) => {
+                    .account_id,
+            ],
+            Caller::Agent(bearer) => vec![
                 self.auth
                     .agent_identity(tx, bearer, scope, action)
                     .await?
-                    .owner_account_id
-            }
+                    .owner_account_id,
+            ],
         };
         let admission = loop {
             let mut locks = tx.begin().await?;
@@ -491,9 +496,11 @@ impl<'a> Kanban<'a> {
                 Some(targets) => targets.owners(&mut locks, scope).await?,
                 None => Vec::new(),
             };
-            accounts.push(owner);
+            accounts.extend(&owners);
             lock_accounts(&mut locks, &accounts).await?;
-            if org_write == crate::authority::OrganizationWrite::Active {
+            if org_write == crate::authority::OrganizationWrite::Active
+                && !matches!(caller, Caller::Managed(_))
+            {
                 self.resolve_actor(&mut locks, scope, caller, action)
                     .await?;
             }
@@ -549,6 +556,16 @@ impl<'a> Kanban<'a> {
         action: WorkspaceAction,
     ) -> Result<Actor> {
         Ok(match caller {
+            Caller::Managed(managed) => {
+                let access = managed.authorize_in(tx, scope, action).await?;
+                Actor {
+                    kind: ActorKind::Agent,
+                    account: None,
+                    principal: Some(access.agent),
+                    human: None,
+                    managed_access: Some(access),
+                }
+            }
             Caller::Human(human) => self.authorize_human(tx, scope, human, action).await?,
             Caller::Session(session) => {
                 let human = self.auth.recheck_caller(tx, session).await?;
@@ -568,6 +585,7 @@ impl<'a> Kanban<'a> {
                     account: None,
                     principal: Some(agent.principal_id),
                     human: None,
+                    managed_access: None,
                 }
             }
         })
@@ -645,6 +663,7 @@ struct Actor {
     account: Option<Uuid>,
     principal: Option<Uuid>,
     human: Option<Uuid>,
+    managed_access: Option<crate::dispatch::ToolAccess>,
 }
 
 impl Actor {
@@ -653,6 +672,7 @@ impl Actor {
         account: None,
         principal: None,
         human: None,
+        managed_access: None,
     };
 
     const fn from_human(human: crate::authority::AuthorizedHuman) -> Self {
@@ -665,6 +685,7 @@ impl Actor {
             },
             principal: human.principal_id,
             human: Some(human.account_id),
+            managed_access: None,
         }
     }
 
@@ -681,7 +702,13 @@ impl Actor {
             (Some(account), principal, ActorKind::Member) => {
                 Initiator::Human { account, principal }
             }
-            (_, Some(id), ActorKind::Agent) => Initiator::Agent(id),
+            (_, Some(id), ActorKind::Agent) => match self.managed_access {
+                Some(access) => Initiator::Managed {
+                    agent: id,
+                    authorizer: access.authorizer,
+                },
+                None => Initiator::Agent(id),
+            },
             _ => Initiator::System,
         }
     }
@@ -785,6 +812,7 @@ impl DispatchAccounts {
               c.execution_authorizer_principal_id AS principal FROM cards c JOIN affected a ON a.id=c.id
               WHERE (c.organization_id,c.workspace_id)=($1,$2))
             SELECT a.owner_account_id FROM agents a WHERE (a.organization_id,a.workspace_id)=($1,$2)
+              AND a.owner_account_id IS NOT NULL
               AND (a.id=ANY($5) OR a.id IN (SELECT target FROM selected) OR a.id IN (SELECT principal FROM selected))
             UNION SELECT account FROM selected WHERE account IS NOT NULL
             UNION SELECT m.account_id FROM selected s JOIN principals p ON (p.organization_id,p.workspace_id,p.id)=($1,$2,s.principal)

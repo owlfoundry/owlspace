@@ -132,7 +132,7 @@ impl Operation<'_, '_> {
         let (owner, machine_id): (Uuid, Uuid) = sqlx::query_as("SELECT a.owner_account_id, a.machine_id FROM agents a JOIN workspace_machines w
             ON (w.organization_id,w.workspace_id,w.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
             WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND w.detached_at IS NULL
-            AND 'work'=ANY(a.delivery_purposes) AND 'write'=ANY(a.permissions)
+            AND a.ownership_mode='owner_bound' AND 'work'=ANY(a.delivery_purposes) AND 'write'=ANY(a.permissions)
             AND EXISTS (SELECT 1 FROM agent_credentials c WHERE
                 (c.organization_id,c.workspace_id,c.agent_id,c.credential_version)=(a.organization_id,a.workspace_id,a.id,a.credential_version)
                 AND c.revoked_at IS NULL)")
@@ -249,6 +249,14 @@ impl Operation<'_, '_> {
             },
         };
         let changed = before != after;
+        if let (Some(access), Some(target)) = (self.actor.managed_access, after)
+            && (changed || matches!(assignment.execution, Selection::Select(_)))
+        {
+            crate::dispatch::require_managed_work_target(
+                self.tx, self.authz, self.scope, access, target,
+            )
+            .await?;
+        }
         let entered_ready = changed && card.category == Category::Active;
         let mut summary = json!({});
         if changed {
@@ -330,8 +338,9 @@ impl Operation<'_, '_> {
 
     pub(super) fn set_execution(&self, card: &mut Card, agent: Option<Uuid>) {
         card.execution_agent_id = agent;
-        card.execution_authorizer_account_id = agent.and(self.actor.account);
-        card.execution_authorizer_principal_id = agent.and(self.actor.principal);
+        let identity = self.actor.initiator().authority();
+        card.execution_authorizer_account_id = agent.and(identity.account);
+        card.execution_authorizer_principal_id = agent.and(identity.principal);
     }
 
     pub(super) async fn open_gate(&mut self, card: &mut Card, reason: &str) -> Result<Uuid> {

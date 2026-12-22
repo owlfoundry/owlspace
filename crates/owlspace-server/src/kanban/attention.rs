@@ -107,7 +107,9 @@ impl Kanban<'_> {
                     .await?
                     .account_id
             }
-            Caller::Agent(_) => return Err(crate::auth::AuthError::Unauthorized.into()),
+            Caller::Agent(_) | Caller::Managed(_) => {
+                return Err(crate::auth::AuthError::Unauthorized.into());
+            }
         };
         lock_accounts(&mut tx, &[account]).await?;
         lock_workspace(&mut tx, scope).await?;

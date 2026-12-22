@@ -288,7 +288,14 @@ impl DispatchObserver {
                 account,
                 principal: None,
             },
-            Participant::Agent(id) => Initiator::Agent(id),
+            Participant::Agent(id) => {
+                delta
+                    .managed_authorizer
+                    .map_or(Initiator::Agent(id), |authorizer| Initiator::Managed {
+                        agent: id,
+                        authorizer,
+                    })
+            }
         };
         if matches!(actor, Initiator::Human { .. })
             && delta.change == Change::Appended

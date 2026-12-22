@@ -139,7 +139,9 @@ pub(crate) async fn cloud_skill_owner(
     if !personal_session {
         return Ok(None);
     }
-    let owner = delivery_owner(tx, scope, &delivery).await?;
+    let Some(owner) = delivery_owner(tx, scope, &delivery).await? else {
+        return Ok(None);
+    };
     auth.authority()
         .authorizer()
         .agent_owner(tx, scope, owner, WorkspaceAction::Read)
@@ -152,7 +154,7 @@ async fn delivery_owner(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     delivery: &Delivery,
-) -> sqlx::Result<Uuid> {
+) -> sqlx::Result<Option<Uuid>> {
     sqlx::query_scalar("SELECT owner_account_id FROM agents WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(delivery.target_agent_id)
         .fetch_one(&mut **tx).await
@@ -224,22 +226,29 @@ impl ClaimedContext<'_> {
     }
 
     pub(crate) async fn instruction_targets(&mut self) -> sqlx::Result<InstructionTargets> {
-        let scope = self.key.scope;
-        let card = if let Some(card) = self.delivery.card_id {
-            sqlx::query_as(
-                "SELECT board_id, column_id FROM cards
-                WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
-            )
-            .bind(scope.organization_id)
-            .bind(scope.workspace_id)
-            .bind(card)
-            .fetch_optional(&mut *self.tx)
-            .await?
-        } else {
-            None
-        };
-        Ok(targets(&self.delivery, card))
+        instruction_targets(&mut self.tx, self.key.scope, &self.delivery).await
     }
+}
+
+pub(super) async fn instruction_targets(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    delivery: &Delivery,
+) -> sqlx::Result<InstructionTargets> {
+    let card = if let Some(card) = delivery.card_id {
+        sqlx::query_as(
+            "SELECT board_id, column_id FROM cards
+                WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(card)
+        .fetch_optional(&mut **tx)
+        .await?
+    } else {
+        None
+    };
+    Ok(targets(delivery, card))
 }
 
 pub(crate) async fn claimed<'a>(
@@ -385,7 +394,7 @@ impl EntityInstructions {
     }
 }
 
-async fn provided_instructions(
+pub(super) async fn provided_instructions(
     auth: &AuthService,
     db: &mut PgConnection,
     key: Key,
@@ -461,14 +470,14 @@ pub(super) async fn project(
 ) -> Result<Option<DeliveryContext>> {
     let scope = key.scope;
     let (owner, can_write, name, owner_display_name, machine_name): (
-        Uuid,
+        Option<Uuid>,
         bool,
         String,
-        String,
+        Option<String>,
         String,
     ) = sqlx::query_as(
         "SELECT a.owner_account_id, 'write' = ANY(a.permissions), a.name, o.display_name, m.name
-         FROM agents a JOIN accounts o ON o.id=a.owner_account_id
+         FROM agents a LEFT JOIN accounts o ON o.id=a.owner_account_id
          JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
          WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3)",
     )
@@ -477,13 +486,18 @@ pub(super) async fn project(
     .bind(delivery.target_agent_id)
     .fetch_one(&mut **tx)
     .await?;
-    let access = resolve_personal_context_access(tx, scope, owner, delivery).await?;
+    let access = if let Some(owner) = owner {
+        resolve_personal_context_access(tx, scope, owner, delivery).await?
+    } else {
+        PersonalContextAccess::default()
+    };
+    let personal_context = owner.filter(|_| access.personal_instructions);
     let provided = provided_instructions(auth, tx, key, delivery).await?;
     let (instructions, mut observations) = delivery_instructions(
         tx,
         scope,
         targets(delivery, card),
-        access.personal_instructions.then_some(owner),
+        personal_context,
         provided.as_deref(),
     )
     .await?;
@@ -495,7 +509,9 @@ pub(super) async fn project(
             &mut memory.workspace,
         ),
         (
-            access.personal_memory.then_some(Owner::Personal(owner)),
+            owner
+                .filter(|_| access.personal_memory)
+                .map(Owner::Personal),
             &mut memory.personal,
         ),
     ] {
@@ -514,7 +530,7 @@ pub(super) async fn project(
     let memory =
         (memory.organization.is_some() || memory.workspace.is_some() || memory.personal.is_some())
             .then_some(memory);
-    let skills = Skills::workspace(scope, access.personal_instructions.then_some(owner))
+    let skills = Skills::workspace(scope, personal_context)
         .project(tx)
         .await?;
     let mut connectors = Vec::new();
@@ -523,7 +539,7 @@ pub(super) async fn project(
             let authority = auth.authority();
             authority
                 .authorizer()
-                .agent_owner(tx, scope, owner, WorkspaceAction::Write)
+                .agent_ceiling(tx, scope, owner, WorkspaceAction::Write)
                 .await?;
             authority
                 .check_write_access(tx, scope.organization_id)
@@ -535,7 +551,7 @@ pub(super) async fn project(
                 connectors = Directory {
                     organization_id: scope.organization_id,
                     workspace_id: Some(scope.workspace_id),
-                    personal: access.personal_instructions.then_some(owner),
+                    personal: personal_context,
                 }
                 .project(tx)
                 .await?;

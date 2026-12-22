@@ -18,6 +18,24 @@ pub enum MachineKind {
     ManagedService,
 }
 
+/// Who owns a fleet principal and how Core admits its execution.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum OwnershipMode {
+    OwnerBound,
+    WorkspaceShared,
+}
+
+impl OwnershipMode {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::OwnerBound => "owner_bound",
+            Self::WorkspaceShared => "workspace_shared",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
 pub enum DeliveryPurpose {

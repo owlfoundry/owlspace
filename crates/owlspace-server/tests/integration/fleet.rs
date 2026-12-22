@@ -2588,6 +2588,293 @@ impl owlspace_server::UsageSink for WorkspaceDeletionSink {
     }
 }
 
+#[derive(Clone, Default)]
+struct CountingManagedPresence(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl owlspace_server::dispatch::ManagedAgentExecutor for CountingManagedPresence {
+    fn handles_machine(&self, _: WorkspaceScope, _: Uuid) -> bool {
+        true
+    }
+
+    fn check_availability(
+        &self,
+        _: owlspace_server::dispatch::ExecutionTarget,
+    ) -> owlspace_server::dispatch::ExecutorFuture<'_, owlspace_server::dispatch::Availability>
+    {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Box::pin(async {
+            owlspace_server::dispatch::Availability::Unavailable(
+                owlspace_server::dispatch::UnavailableReason::Draining,
+            )
+        })
+    }
+
+    fn deliver(
+        &self,
+        _: owlspace_server::dispatch::Offer,
+        _: owlspace_server::dispatch::ManagedClaim,
+    ) -> owlspace_server::dispatch::ExecutorFuture<'_, owlspace_server::dispatch::DeliveryTransport>
+    {
+        panic!("presence checks must not offer a delivery")
+    }
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn shared_fleet_usage_directory_and_presence_follow_the_active_binding() {
+    use owlspace_server::{
+        UsageEvent, UsageResource,
+        authority::{AuthorityLimits, WorkspaceLifecycle},
+        dispatch::AgentPresence,
+    };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let sink = WorkspaceDeletionSink {
+        pool: pool.clone(),
+        records: std::sync::Arc::default(),
+    };
+    let probes = CountingManagedPresence::default();
+    let (f, jobs) = fixture_with_jobs(
+        planned_server(url)
+            .with_quota_policy(AuthorityLimits {
+                max_machines: Some(2),
+                max_agents: Some(3),
+                ..AuthorityLimits::default()
+            })
+            .with_usage_sink(sink.clone())
+            .with_managed_agent_executor(probes.clone()),
+        &pool,
+    )
+    .await;
+    let scope = additional_workspace(&f, "Shared fleet accounting", DefaultAccess::Write).await;
+    let (local, _) = machine(&f, "local_daemon", &[scope.workspace_id]).await;
+    let (local_agent, token) = register_agent(&f, scope, local).await;
+    let shared_machine = Uuid::new_v4();
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = f
+        .auth
+        .register_workspace_machine(
+            &mut tx,
+            f.caller,
+            scope,
+            shared_machine,
+            Uuid::new_v4(),
+            "Shared fleet",
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+    let mut shared = Vec::new();
+    for name in ["Shared active", "Shared disabled"] {
+        let agent = Uuid::new_v4();
+        let mut tx = f.auth.begin().await.unwrap();
+        let effects = f
+            .auth
+            .register_workspace_agent(
+                &mut tx,
+                f.caller,
+                &ManagedAgentRegistration {
+                    scope,
+                    machine_id: shared_machine,
+                    agent: AgentRegistrationRequest {
+                        agent_id: agent,
+                        name: name.into(),
+                        permissions: vec![AgentPermission::Read, AgentPermission::Write],
+                    },
+                    delivery_purposes: vec![DeliveryPurpose::Attention],
+                },
+            )
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        effects.publish(&f.auth).await;
+        shared.push(agent);
+    }
+    let directory = async |suffix: &str| {
+        let path = format!(
+            "{M}/organizations/{}/workspaces/{}/directory/agents{suffix}",
+            scope.organization_id, scope.workspace_id
+        );
+        expect(
+            transport(&f.app, Method::GET, &path, Value::Null, Some(&token)).await,
+            S::OK,
+        )
+        .await
+    };
+    let entries = directory("").await;
+    let rows = entries["items"].as_array().unwrap();
+    assert!(
+        rows.iter()
+            .any(|row| row["agent_id"] == local_agent.to_string()
+                && row["owner"]["account_id"] == f.caller.account_id.to_string())
+    );
+    assert!(
+        rows.iter()
+            .any(|row| row["agent_id"] == shared[0].to_string()
+                && row.get("owner").is_none()
+                && row["can_dispatch"] == true)
+    );
+    assert_eq!(
+        directory("?dispatchable_only=true").await["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        3
+    );
+    sqlx::query("UPDATE agents SET permissions=ARRAY['read'] WHERE id=$1")
+        .bind(local_agent)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let read_only = directory("").await;
+    assert!(
+        read_only["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|row| row["can_dispatch"] == false)
+    );
+    assert_eq!(
+        directory("?dispatchable_only=true").await["items"],
+        json!([])
+    );
+
+    let workspace_usage = || async {
+        expect(
+            call(
+                &f.app,
+                Method::GET,
+                &format!("{}/usage", ws(scope)),
+                Value::Null,
+                Some(&f.owner),
+            )
+            .await,
+            S::OK,
+        )
+        .await
+    };
+    assert_eq!(workspace_usage().await["machines"], 2);
+    assert_eq!(workspace_usage().await["agents"], 3);
+    for (agent, enabled, total) in [
+        (shared[0], false, 2),
+        (shared[0], true, 3),
+        (shared[1], false, 2),
+    ] {
+        let mut tx = f.auth.begin().await.unwrap();
+        let effects = f
+            .auth
+            .set_workspace_agent_enabled(&mut tx, f.caller, scope, shared_machine, agent, enabled)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        effects.publish(&f.auth).await;
+        assert_eq!(workspace_usage().await["agents"], total);
+        let snapshot = directory("").await;
+        assert_eq!(
+            snapshot["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|row| row["agent_id"] == agent.to_string()),
+            enabled
+        );
+        let before = probes.0.load(std::sync::atomic::Ordering::Relaxed);
+        let presence = jobs
+            .dispatch()
+            .agent_presence(scope, f.caller, agent)
+            .await
+            .unwrap();
+        assert_eq!(
+            presence,
+            if enabled {
+                AgentPresence::Online
+            } else {
+                AgentPresence::Offline
+            }
+        );
+        assert_eq!(
+            probes.0.load(std::sync::atomic::Ordering::Relaxed) - before,
+            usize::from(enabled)
+        );
+        let before = probes.0.load(std::sync::atomic::Ordering::Relaxed);
+        let fleet = expect(
+            call(
+                &f.app,
+                Method::GET,
+                &binding(scope, shared_machine),
+                Value::Null,
+                Some(&f.owner),
+            )
+            .await,
+            S::OK,
+        )
+        .await;
+        let rows = fleet["agents"].as_array().unwrap();
+        assert_eq!(rows.len(), 2);
+        assert_eq!(
+            rows.iter()
+                .find(|row| row["agent_id"] == agent.to_string())
+                .unwrap()["presence"],
+            if enabled { "online" } else { "offline" }
+        );
+        assert_eq!(
+            probes.0.load(std::sync::atomic::Ordering::Relaxed) - before,
+            usize::try_from(total - 1).unwrap()
+        );
+    }
+    let org_usage = || async {
+        expect(
+            call(
+                &f.app,
+                Method::GET,
+                &format!("{BROWSER}/organizations/{}/usage", scope.organization_id),
+                Value::Null,
+                Some(&f.owner),
+            )
+            .await,
+            S::OK,
+        )
+        .await
+    };
+    assert_eq!(org_usage().await["machines"], json!({"used":2,"limit":2}));
+    let org = f.auth.authority();
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = org
+        .set_workspace_lifecycle(&mut tx, f.caller, scope, WorkspaceLifecycle::Delete)
+        .await
+        .unwrap();
+    effects.commit(tx, org).await.unwrap();
+    assert_eq!(org_usage().await["machines"], json!({"used":1,"limit":2}));
+    assert_eq!(org_usage().await["agents"], json!({"used":0,"limit":3}));
+    let detached: bool = sqlx::query_scalar("SELECT detached_at IS NOT NULL FROM workspace_machines WHERE (organization_id,workspace_id,machine_id)=($1,$2,$3)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(shared_machine).fetch_one(&pool).await.unwrap();
+    assert!(detached);
+    let records = sink.records.lock().unwrap();
+    let mut machines = Vec::new();
+    let mut agents = Vec::new();
+    for (event, _) in &*records {
+        if let UsageEvent::ResourceDelta {
+            workspace_id,
+            resource,
+            delta,
+            ..
+        } = event
+        {
+            match (workspace_id, resource) {
+                (None, UsageResource::Machine) => machines.push(*delta),
+                (Some(id), UsageResource::Agent) if *id == scope.workspace_id => {
+                    agents.push(*delta);
+                }
+                _ => (),
+            }
+        }
+    }
+    assert_eq!(machines, [1, 1, -1]);
+    assert_eq!(agents, [1, 1, 1, -1, 1, -1, -2]);
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn workspace_delete_meters_active_agents_and_both_storage_ledgers_once_after_commit() {
@@ -3734,4 +4021,347 @@ async fn machine_runtime_state_preserves_agent_observations_across_batches() {
         assert_eq!(state["effective"]["harness"], "harness-0");
         assert_eq!(state["effective"]["model"], format!("model-{agent_id}"));
     }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Check service lifecycle and negative constraints against the same persisted fleet"
+)]
+async fn workspace_owned_fleet_reuses_the_binding_and_enforces_schema_boundaries() {
+    use owlspace_server::automation::{
+        Caller, State,
+        calendar::Timing,
+        schedules::{ScheduleFields, Schedules},
+    };
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let scope = f.scope;
+    let other = additional_workspace(&f, "Other Workspace", DefaultAccess::Read).await;
+    let machine = Uuid::new_v4();
+    let installation = Uuid::new_v4();
+    let agent = Uuid::new_v4();
+    let mut request = ManagedAgentRegistration {
+        scope,
+        machine_id: machine,
+        agent: AgentRegistrationRequest {
+            agent_id: agent,
+            name: "  Managed peer  ".into(),
+            permissions: vec![AgentPermission::Read, AgentPermission::Write],
+        },
+        delivery_purposes: vec![DeliveryPurpose::Work],
+    };
+    let mut tx = f.auth.begin().await.unwrap();
+    let _ = f
+        .auth
+        .register_workspace_machine(
+            &mut tx,
+            f.caller,
+            scope,
+            machine,
+            installation,
+            "Shared Machine",
+        )
+        .await
+        .unwrap();
+    let _ = f
+        .auth
+        .register_workspace_machine(
+            &mut tx,
+            f.caller,
+            scope,
+            machine,
+            installation,
+            "Shared Machine",
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.auth
+            .register_workspace_agent(&mut tx, f.caller, &request)
+            .await,
+        Err(AuthError::Invalid)
+    ));
+    request.delivery_purposes = vec![DeliveryPurpose::Attention, DeliveryPurpose::Automation];
+    let _ = f
+        .auth
+        .register_workspace_agent(&mut tx, f.caller, &request)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(
+        f.auth
+            .attach_workspace_machine(&mut tx, f.caller, other, machine)
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
+    let schedules = Schedules::new(&f.auth);
+    let caller = Caller::Human(f.caller);
+    let schedule = schedules
+        .create(
+            scope,
+            caller,
+            &ScheduleFields {
+                name: "Managed heartbeat".into(),
+                timing: Timing::Once {
+                    once_at: OffsetDateTime::now_utc() + time::Duration::hours(2),
+                },
+                timezone: "UTC".into(),
+                prompt: "Check pending work".into(),
+                board_id: None,
+                card_id: None,
+                target_agent_ids: vec![agent],
+                failure_limit: 3,
+            },
+            "managed-heartbeat-create",
+        )
+        .await
+        .unwrap();
+    let mut tx = f.auth.begin().await.unwrap();
+    let pause = schedules
+        .pause_in(&mut tx, scope, caller, schedule, "managed-heartbeat-pause")
+        .await
+        .unwrap();
+    assert_eq!(pause.revision().revision, schedule.revision + 1);
+    tx.rollback().await.unwrap();
+    let active = schedules.list(scope, caller).await.unwrap();
+    assert_eq!(active[0].state, State::Active);
+    assert_eq!(active[0].revision, schedule.revision);
+
+    let mut tx = f.auth.begin().await.unwrap();
+    let pause = schedules
+        .pause_in(&mut tx, scope, caller, schedule, "managed-heartbeat-pause")
+        .await
+        .unwrap();
+    let _ = f
+        .auth
+        .rename_managed_agent(&mut tx, f.caller, scope, machine, agent, "  Renamed peer  ")
+        .await
+        .unwrap();
+    sqlx::query(
+        "DELETE FROM group_principals WHERE (organization_id,workspace_id,principal_id)=($1,$2,$3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(agent)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let _ = f
+        .auth
+        .set_workspace_agent_enabled(&mut tx, f.caller, scope, machine, agent, false)
+        .await
+        .unwrap();
+    let _ = f
+        .auth
+        .set_workspace_machine_enabled(&mut tx, f.caller, scope, machine, false)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    pause.publish(&f.auth);
+    let paused = schedules.list(scope, caller).await.unwrap();
+    assert_eq!(paused[0].state, State::Paused);
+    assert_eq!(paused[0].revision, schedule.revision + 1);
+    assert!(paused[0].next_run_at.is_none());
+
+    let detached = sqlx::query("INSERT INTO workspace_machines (organization_id,workspace_id,machine_id,ownership_mode,detached_at)
+        VALUES ($1,$2,$3,'workspace_shared',clock_timestamp())")
+        .bind(scope.organization_id).bind(other.workspace_id).bind(machine).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        detached.as_database_error().unwrap().code().as_deref(),
+        Some("23505")
+    );
+    let bearer = sqlx::query("INSERT INTO agent_credentials (id,organization_id,workspace_id,agent_id,verifier,credential_version)
+        VALUES (gen_random_uuid(),$1,$2,$3,decode(repeat('00',32),'hex'),1)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(agent).execute(&pool).await.unwrap_err();
+    assert_eq!(
+        bearer.as_database_error().unwrap().code().as_deref(),
+        Some("23503")
+    );
+    let owner = sqlx::query(
+        "UPDATE agents SET owner_account_id=$4 WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(agent)
+    .bind(f.caller.account_id)
+    .execute(&pool)
+    .await
+    .unwrap_err();
+    assert_eq!(
+        owner.as_database_error().unwrap().code().as_deref(),
+        Some("23514")
+    );
+
+    let mut tx = f.auth.begin().await.unwrap();
+    let _ = f
+        .auth
+        .set_workspace_machine_enabled(&mut tx, f.caller, scope, machine, true)
+        .await
+        .unwrap();
+    let _ = f
+        .auth
+        .set_workspace_agent_enabled(&mut tx, f.caller, scope, machine, agent, true)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let current: (String, Option<Uuid>, bool, bool) = sqlx::query_as("SELECT a.name,a.owner_account_id,a.disabled_at IS NULL,
+        EXISTS (SELECT 1 FROM group_principals p WHERE (p.organization_id,p.workspace_id,p.principal_id)=(a.organization_id,a.workspace_id,a.id))
+        FROM agents a WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(agent).fetch_one(&pool).await.unwrap();
+    assert_eq!(current, ("Renamed peer".into(), None, true, false));
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Run registration, rename, and enable against the same pre-policy fleet"
+)]
+async fn prospective_name_policy_rejects_normalized_collisions_without_migrating_old_duplicates() {
+    use owlspace_server::authority::{AuthorityFuture, AuthorityLimits, QuotaPolicy};
+    use owlspace_types::fleet::OwnershipMode;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+
+    struct Names(Arc<AtomicBool>);
+    impl QuotaPolicy for Names {
+        fn limits<'a>(
+            &'a self,
+            _: &'a mut sqlx::PgConnection,
+            _: Uuid,
+        ) -> AuthorityFuture<'a, AuthorityLimits> {
+            Box::pin(std::future::ready(Ok(AuthorityLimits::default())))
+        }
+
+        fn check_agent_name<'a>(
+            &'a self,
+            db: &'a mut sqlx::PgConnection,
+            scope: WorkspaceScope,
+            agent_id: Uuid,
+            mode: OwnershipMode,
+            name: &'a str,
+        ) -> AuthorityFuture<'a, ()> {
+            Box::pin(async move {
+                assert_eq!(mode, OwnershipMode::WorkspaceShared);
+                if !self.0.load(Ordering::Relaxed) {
+                    return Ok(());
+                }
+                let names: Vec<String> = sqlx::query_scalar(
+                    "SELECT name FROM agents WHERE (organization_id,workspace_id)=($1,$2) AND id<>$3",
+                ).bind(scope.organization_id).bind(scope.workspace_id).bind(agent_id).fetch_all(db).await?;
+                if names
+                    .iter()
+                    .any(|existing| unicase::UniCase::new(existing.trim()).to_folded_case() == name)
+                {
+                    return Err(AuthorityError::Invalid("Agent name already exists"));
+                }
+                Ok(())
+            })
+        }
+    }
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let enabled = Arc::new(AtomicBool::new(false));
+    let f = fixture_from_builder(
+        owlspace_server::ServerBuilder::single_organization(ServerConfig {
+            mode: ServerMode::Core,
+            database_url: Some(secret(url)),
+            auth_local_signup_enabled: true,
+            bootstrap_admin_email: Some("owner@example.test".into()),
+            bootstrap_admin_password: Some(secret(PASSWORD)),
+            internal_shared_secret: Some(secret(MAINTENANCE_KEY)),
+            ..ServerConfig::default()
+        })
+        .with_quota_policy(Names(enabled.clone())),
+        &pool,
+    )
+    .await;
+    let machine = Uuid::new_v4();
+    let (first, second, candidate) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let input = |agent_id, name: &str| ManagedAgentRegistration {
+        scope: f.scope,
+        machine_id: machine,
+        agent: AgentRegistrationRequest {
+            agent_id,
+            name: name.into(),
+            permissions: vec![AgentPermission::Read],
+        },
+        delivery_purposes: vec![DeliveryPurpose::Attention],
+    };
+    let mut tx = f.auth.begin().await.unwrap();
+    let _ = f
+        .auth
+        .register_workspace_machine(
+            &mut tx,
+            f.caller,
+            f.scope,
+            machine,
+            Uuid::new_v4(),
+            "Policy machine",
+        )
+        .await
+        .unwrap();
+    for id in [first, second] {
+        let _ = f
+            .auth
+            .register_workspace_agent(&mut tx, f.caller, &input(id, "Straße"))
+            .await
+            .unwrap();
+    }
+    tx.commit().await.unwrap();
+    enabled.store(true, Ordering::Relaxed);
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(
+        f.auth
+            .register_workspace_agent(&mut tx, f.caller, &input(candidate, "  STRASSE  "))
+            .await
+            .is_err()
+    );
+    let _ = f
+        .auth
+        .register_workspace_agent(&mut tx, f.caller, &input(candidate, "different"))
+        .await
+        .unwrap();
+    assert!(
+        f.auth
+            .rename_managed_agent(&mut tx, f.caller, f.scope, machine, candidate, "sTRAsse")
+            .await
+            .is_err()
+    );
+    let _ = f
+        .auth
+        .set_workspace_agent_enabled(&mut tx, f.caller, f.scope, machine, candidate, false)
+        .await
+        .unwrap();
+    let _ = f
+        .auth
+        .set_workspace_agent_enabled(&mut tx, f.caller, f.scope, machine, candidate, true)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let names: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM agents WHERE machine_id=$1 AND disabled_at IS NULL ORDER BY id",
+    )
+    .bind(machine)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        names
+            .iter()
+            .filter(|name| name.as_str() == "Straße")
+            .count(),
+        2
+    );
+    assert!(names.iter().any(|name| name == "different"));
 }

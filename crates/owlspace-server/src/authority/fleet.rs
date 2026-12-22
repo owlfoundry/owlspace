@@ -80,7 +80,8 @@ pub(crate) async fn bump_workspace_bindings(
     Ok(sqlx::query_scalar("WITH affected AS MATERIALIZED (
         SELECT m.organization_id, m.id FROM machines m JOIN workspace_machines b
           ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
-        WHERE (b.organization_id, b.workspace_id) = ($1, $2) AND b.detached_at IS NULL ORDER BY m.id FOR UPDATE OF m
+        WHERE (b.organization_id, b.workspace_id) = ($1, $2) AND b.detached_at IS NULL
+          AND m.ownership_mode='owner_bound' ORDER BY m.id FOR UPDATE OF m
     ), deadlines AS (
         UPDATE machines m SET binding_version = m.binding_version + 1, binding_retry_at = COALESCE(m.binding_retry_at, clock_timestamp())
         FROM affected a WHERE (m.organization_id, m.id) = (a.organization_id, a.id) RETURNING m.binding_retry_at

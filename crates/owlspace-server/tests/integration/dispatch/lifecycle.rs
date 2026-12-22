@@ -3,7 +3,11 @@ use std::sync::{
     atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering},
 };
 
-use axum::{Json, Router, http::StatusCode, routing::post};
+use axum::{
+    Json, Router,
+    http::{Method, StatusCode},
+    routing::post,
+};
 use owlspace_server::{
     BuiltServer, ServerBuilder, ServerMode,
     config::ServerConfig,
@@ -20,7 +24,7 @@ use time::OffsetDateTime;
 use tokio::{net::TcpListener, sync::watch, task::JoinHandle};
 
 use super::*;
-use crate::common::auth::secret;
+use crate::common::auth::{Browser, secret};
 
 pub(super) async fn core(
     url: String,
@@ -990,7 +994,13 @@ struct Executor {
 
 async fn assert_unlocked(pool: &sqlx::PgPool, scope: owlspace_server::authority::WorkspaceScope) {
     let mut tx = pool.begin().await.unwrap();
-    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE NOWAIT")
+    // A rejected call may still be completing its asynchronous rollback on another
+    // connection. A bounded wait distinguishes that from a lock held by the caller.
+    sqlx::query("SET LOCAL lock_timeout = '1s'")
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE")
         .bind(scope.organization_id)
         .bind(scope.workspace_id)
         .execute(&mut *tx)
@@ -2564,4 +2574,2275 @@ async fn channel_responder_loses_private_local_offer_on_author_removal() {
             .await,
         Err(DeliveryError::Stale)
     ));
+}
+
+struct TestManagedWorker {
+    token: i32,
+    reject_after: Option<u8>,
+    checks: AtomicU8,
+}
+
+impl owlspace_server::dispatch::ManagedWorkerFence for TestManagedWorker {
+    fn check<'a>(
+        &'a self,
+        db: &'a mut sqlx::PgConnection,
+        fence: ClaimFence,
+    ) -> owlspace_server::authority::AuthorityFuture<'a, ()> {
+        Box::pin(async move {
+            use owlspace_server::authority::AuthorityError;
+            let delivery = fence.attempt.delivery_id;
+            let current: bool = sqlx::query_scalar(
+                "SELECT live AND token=$2 FROM test_managed_worker WHERE delivery=$1 FOR UPDATE",
+            )
+            .bind(delivery)
+            .bind(self.token)
+            .fetch_optional(db)
+            .await?
+            .unwrap_or(false);
+            let check = self.checks.fetch_add(1, Ordering::Relaxed);
+            if !current || self.reject_after.is_some_and(|reject| check >= reject) {
+                return Err(AuthorityError::Denied);
+            }
+            Ok(())
+        })
+    }
+}
+
+async fn adopt_managed_input(
+    f: &Fixture,
+    handle: &ManagedClaim,
+    generation: Uuid,
+    old_worker: &TestManagedWorker,
+    original: &owlspace_server::dispatch::DeliveryInput,
+) -> Arc<TestManagedWorker> {
+    let id = handle.attempt().delivery_id;
+    let observations = || {
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM delivery_context_observations WHERE delivery_id=$1 AND claim_generation=$2")
+            .bind(id).bind(generation).fetch_one(&f.pool)
+    };
+    let before = observations().await.unwrap();
+    sqlx::query("UPDATE test_managed_worker SET token=2 WHERE delivery=$1")
+        .bind(id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let Reconciliation::HeldByCaller(adopted) = handle.reconcile().await.unwrap() else {
+        panic!("replacement worker must recover the original claim");
+    };
+    assert_eq!(adopted.claim_generation, generation);
+    let worker = Arc::new(TestManagedWorker {
+        token: 2,
+        reject_after: None,
+        checks: AtomicU8::new(0),
+    });
+    let reread = handle
+        .read_delivery_input_fenced(generation, worker.as_ref(), None, 24)
+        .await
+        .unwrap();
+    assert_eq!(format!("{reread:?}"), format!("{original:?}"));
+    assert_eq!(observations().await.unwrap(), before);
+    assert!(
+        handle
+            .read_delivery_input_fenced(generation, old_worker, None, 24)
+            .await
+            .is_err()
+    );
+    worker
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "One claimed delivery exercises the worker fence, replay and settlement together"
+)]
+async fn shared_attention_fences_mcp_and_settles_business_skip_without_a_gate() {
+    use owlspace_server::dispatch::{BusinessSkipReason, ManagedHistory};
+    use owlspace_types::fleet::{AgentPermission, AgentRegistrationRequest};
+    use rmcp::model::CallToolRequestParams;
+    use tower::ServiceExt as _;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let browser = super::http::owner(&f).await;
+    let machine = Uuid::new_v4();
+    let agent = Uuid::new_v4();
+    let scope = f.scope;
+    let mut tx = f.auth.begin().await.unwrap();
+    let machine_effects = f
+        .auth
+        .register_workspace_machine(
+            &mut tx,
+            account(&f),
+            scope,
+            machine,
+            Uuid::new_v4(),
+            "Managed test",
+        )
+        .await
+        .unwrap();
+    let agent_effects = f
+        .auth
+        .register_workspace_agent(
+            &mut tx,
+            account(&f),
+            &owlspace_server::auth::ManagedAgentRegistration {
+                scope,
+                machine_id: machine,
+                agent: AgentRegistrationRequest {
+                    agent_id: agent,
+                    name: "Workspace test peer".into(),
+                    permissions: vec![
+                        AgentPermission::Read,
+                        AgentPermission::Write,
+                        AgentPermission::Dispatch,
+                        AgentPermission::AutomationWrite,
+                    ],
+                },
+                delivery_purposes: vec![DeliveryPurpose::Attention],
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    machine_effects.publish(&f.auth).await;
+    agent_effects.publish(&f.auth).await;
+    let (scheduled_machine, scheduled_agent, group) =
+        register_managed_automation_peer(&f, &browser, agent).await;
+    sqlx::query("CREATE TABLE test_managed_worker (delivery uuid PRIMARY KEY, live bool NOT NULL, token integer NOT NULL DEFAULT 1)")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let claims = Arc::new(Mutex::new(Vec::new()));
+    let storage = tempfile::tempdir().unwrap();
+    let availability = Arc::new(AtomicU8::new(1));
+    let built = ServerBuilder::single_organization(ServerConfig {
+        database_url: Some(secret(url)),
+        mode: ServerMode::Core,
+        internal_shared_secret: Some(secret("dispatch-integration-private")),
+        storage: Some(owlspace_server::config::PayloadStorage::Local(
+            storage.path().into(),
+        )),
+        ..ServerConfig::default()
+    })
+    .with_managed_agent_executor(Executor {
+        pool: f.pool.clone(),
+        claims: claims.clone(),
+        offline: Arc::default(),
+        availability: availability.clone(),
+    })
+    .build_server()
+    .await
+    .unwrap();
+    let jobs = built.jobs.unwrap();
+    let mcp = built.mcp.unwrap();
+    let app = built.router;
+    let general = channel(&f, Kind::Public, "Test public discussions").await;
+    let private = channel(&f, Kind::Private, "Hidden discussion").await;
+    let channels = Channels::new(&f.auth);
+    let human = channels::Caller::Human(account(&f));
+    let first = send(
+        &f,
+        &channels,
+        human,
+        &general,
+        "First offered input",
+        Some(agent),
+    )
+    .await
+    .message_id
+    .unwrap();
+    let first = channel_delivery(&f, first).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let handle = claims
+        .lock()
+        .unwrap()
+        .pop()
+        .expect("shared offer bypasses unavailable presence");
+    assert_eq!(handle.target().machine_id, machine);
+    assert_eq!(handle.attempt().delivery_id, first);
+    let operation = Uuid::new_v4();
+    for _ in 0..2 {
+        let done = handle
+            .business_skip(operation, BusinessSkipReason::InsufficientCapacity)
+            .await
+            .unwrap();
+        assert!(matches!(
+            done.outcome,
+            CompletionOutcome::BusinessSkip(BusinessSkipReason::InsufficientCapacity)
+        ));
+        assert!(done.gate_id.is_none());
+    }
+    let second = send(
+        &f,
+        &channels,
+        human,
+        &general,
+        "Claim-bound input",
+        Some(agent),
+    )
+    .await
+    .message_id
+    .unwrap();
+    let hidden = send(&f, &channels, human, &private, "Hidden file owner", None)
+        .await
+        .message_id
+        .unwrap();
+    let public_attachment =
+        test_message_attachment(&f, storage.path(), second, "public-file").await;
+    let private_attachment =
+        test_message_attachment(&f, storage.path(), hidden, "hidden-file").await;
+    let (path, version) = test_managed_space_file(&f, storage.path()).await;
+    let second = channel_delivery(&f, second).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let handle = claims.lock().unwrap().pop().unwrap();
+    assert_eq!(
+        handle.receipt().await.unwrap(),
+        TransportDisposition::Accepted
+    );
+    assert_eq!(
+        handle.not_accepted(Refusal::Capacity).await.unwrap(),
+        TransportDisposition::AlreadyAccepted
+    );
+    assert!(matches!(handle.claim().await, Err(DeliveryError::NotFound)));
+    sqlx::query("INSERT INTO test_managed_worker VALUES ($1,true)")
+        .bind(second)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let worker = Arc::new(TestManagedWorker {
+        token: 1,
+        reject_after: None,
+        checks: AtomicU8::new(0),
+    });
+    let Claim::Held { lease, input } = handle.claim_fenced(worker.as_ref()).await.unwrap() else {
+        panic!("managed claim")
+    };
+    let generation = lease.claim_generation;
+    let worker = adopt_managed_input(&f, &handle, generation, &worker, &input).await;
+    let envelope = |name, tool, params| {
+        CallToolRequestParams::new(name).with_arguments(
+            json!({"tool":tool,"workspace_id":scope.workspace_id,"arguments":params})
+                .as_object()
+                .unwrap()
+                .clone(),
+        )
+    };
+    assert!(
+        handle
+            .read_history(
+                generation,
+                worker.as_ref(),
+                ManagedHistory::Increment,
+                None,
+                10
+            )
+            .await
+            .is_ok()
+    );
+    assert!(
+        mcp.call_managed_tool(
+            &handle,
+            generation,
+            worker.clone(),
+            envelope(
+                "call_read_tool",
+                "channels.get_channel_messages",
+                json!({"channel_id": general.id})
+            )
+        )
+        .await
+        .result
+        .is_ok()
+    );
+    assert!(
+        mcp.call_managed_tool(
+            &handle,
+            generation,
+            worker.clone(),
+            envelope(
+                "call_read_tool",
+                "channels.get_channel_messages",
+                json!({"channel_id": private.id})
+            )
+        )
+        .await
+        .result
+        .is_err()
+    );
+    for (tool, params, allowed) in [
+        (
+            "context.get_instructions",
+            json!({"channel_id":general.id}),
+            true,
+        ),
+        (
+            "context.get_instructions",
+            json!({"channel_id":private.id}),
+            false,
+        ),
+        (
+            "context.get_instructions",
+            json!({"delivery_id":Uuid::new_v4()}),
+            false,
+        ),
+        (
+            "context.memory_file_view",
+            json!({"scope":"personal"}),
+            false,
+        ),
+        (
+            "context.memory_file_view",
+            json!({"scope":"workspace"}),
+            true,
+        ),
+        (
+            "context.instruction_list",
+            json!({"scope":"workspace"}),
+            true,
+        ),
+        (
+            "context.instruction_list",
+            json!({"scope":"personal"}),
+            false,
+        ),
+        ("skills.list_skills", json!({"scope":"workspace"}), true),
+        ("skills.list_skills", json!({"scope":"personal"}), false),
+        ("files.list_space_files", json!({"scope":"workspace"}), true),
+        ("files.list_space_files", json!({"scope":"personal"}), false),
+        (
+            "files.get_space_file_download_url",
+            json!({"path_id":path,"version_id":version,"scope":"workspace"}),
+            true,
+        ),
+        (
+            "files.get_space_file_download_url",
+            json!({"path_id":path,"version_id":version,"scope":"personal"}),
+            false,
+        ),
+    ] {
+        let outcome = mcp
+            .call_managed_tool(
+                &handle,
+                generation,
+                worker.clone(),
+                envelope("call_read_tool", tool, params),
+            )
+            .await;
+        assert_eq!(
+            outcome.result.is_ok(),
+            allowed,
+            "{tool}: {:?}",
+            outcome.result
+        );
+    }
+    let list = mcp
+        .call_managed_tool(
+            &handle,
+            generation,
+            worker.clone(),
+            envelope("call_read_tool", "files.list_attachments", json!({})),
+        )
+        .await
+        .result
+        .unwrap()
+        .structured_content
+        .unwrap();
+    let items = list["items"].as_array().unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["id"], json!(public_attachment));
+    assert_eq!(items[0]["can_delete"], false);
+    for (id, visible) in [(public_attachment, true), (private_attachment, false)] {
+        let result = mcp
+            .call_managed_tool(
+                &handle,
+                generation,
+                worker.clone(),
+                envelope(
+                    "call_read_tool",
+                    "files.get_attachment_download_url",
+                    json!({"attachment_id":id}),
+                ),
+            )
+            .await
+            .result;
+        if visible {
+            let response = result.unwrap().structured_content.unwrap();
+            let path = reqwest::Url::parse(response["url"].as_str().unwrap()).unwrap();
+            let response = app
+                .clone()
+                .oneshot(
+                    axum::http::Request::builder()
+                        .uri(path.path())
+                        .body(axum::body::Body::empty())
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(response.status(), StatusCode::OK);
+            assert_eq!(
+                axum::body::to_bytes(response.into_body(), 64)
+                    .await
+                    .unwrap(),
+                "public-file"
+            );
+        } else {
+            assert!(result.is_err());
+        }
+    }
+    let post = |key: &str, body: &str| {
+        envelope(
+            "call_write_tool",
+            "channels.post_channel_message",
+            json!({"channel_id":general.id,"expected_thread_epoch":general.thread_epoch,"body":body,"idempotency_key":key}),
+        )
+    };
+    let board = |name| {
+        envelope(
+            "call_write_tool",
+            "kanban.create_board",
+            json!({"name":name}),
+        )
+    };
+    let failed = Arc::new(TestManagedWorker {
+        token: worker.token,
+        reject_after: Some(1),
+        checks: AtomicU8::new(0),
+    });
+    assert!(
+        mcp.call_managed_tool(
+            &handle,
+            generation,
+            failed.clone(),
+            board("Managed change must roll back")
+        )
+        .await
+        .result
+        .is_err()
+    );
+    assert_eq!(failed.checks.load(Ordering::Relaxed), 2);
+    let present: bool = sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM boards WHERE name='Managed change must roll back')",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert!(!present);
+    let created = mcp
+        .call_managed_tool(&handle, generation, worker.clone(), board("Managed Board"))
+        .await
+        .result
+        .unwrap();
+    assert_ne!(created.is_error, Some(true));
+    assert!(
+        mcp.call_managed_tool(
+            &handle,
+            generation,
+            worker.clone(),
+            post("managed-reply", "A claim-scoped reply")
+        )
+        .await
+        .result
+        .is_ok()
+    );
+    let once_at = (time::OffsetDateTime::now_utc() + time::Duration::hours(2))
+        .format(&time::format_description::well_known::Rfc3339)
+        .unwrap();
+    let create_schedule = || {
+        envelope(
+            "call_write_tool",
+            "automation.create_schedule",
+            json!({
+                "name":"Managed automation", "timing":{"kind":"once","once_at":once_at},
+                "timezone":"UTC", "prompt":"Review work", "target_agent_ids":[scheduled_agent],
+                "idempotency_key":"managed-schedule"
+            }),
+        )
+    };
+    let denied = mcp
+        .call_managed_tool(&handle, generation, worker.clone(), create_schedule())
+        .await;
+    assert!(denied.result.is_err());
+    let root_group = create_root_dispatch_group(&f, &browser, scheduled_machine).await;
+    set_managed_group_member(&f, &browser, group, agent, false).await;
+    let denied = mcp
+        .call_managed_tool(&handle, generation, worker.clone(), create_schedule())
+        .await;
+    assert!(
+        denied.result.is_err(),
+        "the Agent's custom Group grant is required"
+    );
+    set_managed_group_member(&f, &browser, group, agent, true).await;
+    let scheduled = mcp
+        .call_managed_tool(&handle, generation, worker.clone(), create_schedule())
+        .await;
+    assert_ne!(scheduled.result.unwrap().is_error, Some(true));
+    assert!(scheduled.next_wake_at.is_some());
+    let authorizer: Uuid = sqlx::query_scalar(
+        "SELECT authorizer_account_id FROM schedules WHERE name='Managed automation'",
+    )
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(authorizer, account(&f).account_id);
+
+    let mention_target = register_managed_mention_peer(&f, scheduled_machine).await;
+    let discussion = ManagedDiscussionFixture {
+        f: &f,
+        browser: &browser,
+        jobs: &jobs,
+        claims: &claims,
+        mcp: &mcp,
+        agent,
+    };
+    discussion
+        .verify_managed_mentions(
+            (&handle, generation, &worker),
+            mention_target,
+            (root_group, group),
+        )
+        .await;
+
+    let work = f.agent(DeliveryPurpose::Work).await;
+    let (work_machine,): (Uuid,) = sqlx::query_as("SELECT machine_id FROM agents WHERE id=$1")
+        .bind(work.agent_id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("DELETE FROM group_machines WHERE workspace_id=$1 AND machine_id=$2")
+        .bind(scope.workspace_id)
+        .bind(work_machine)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO group_machines (organization_id,workspace_id,group_id,machine_id)
+        SELECT organization_id,workspace_id,id,$2 FROM groups WHERE workspace_id=$1 AND name='Agent only'")
+        .bind(scope.workspace_id).bind(work_machine).execute(&f.pool).await.unwrap();
+    let board_id = f.board("Managed work selection").await;
+    let card = f
+        .create(super::human(f.owner), board_id, "Managed work")
+        .await;
+    let card = f.move_default(&card, Category::Ready).await;
+    let dispatch_work = || {
+        envelope(
+            "call_write_tool",
+            "kanban.dispatch_card",
+            json!({
+                "card_id":card.id,"target_agent_id":work.agent_id,"expected_revision":card.revision,
+                "idempotency_key":"claim-work"
+            }),
+        )
+    };
+    let denied = mcp
+        .call_managed_tool(&handle, generation, worker.clone(), dispatch_work())
+        .await;
+    assert!(denied.result.is_err(), "triggerer lacks DispatchAction");
+    verify_managed_assignments(
+        &discussion,
+        (&handle, generation, &worker),
+        (work_machine, work.agent_id, scheduled_agent, group),
+    )
+    .await;
+    sqlx::query("INSERT INTO group_machines (organization_id,workspace_id,group_id,machine_id)
+        SELECT organization_id,workspace_id,id,$2 FROM groups WHERE workspace_id=$1 AND name='default'")
+        .bind(scope.workspace_id).bind(work_machine).execute(&f.pool).await.unwrap();
+    let dispatched = mcp
+        .call_managed_tool(&handle, generation, worker.clone(), dispatch_work())
+        .await;
+    assert_ne!(dispatched.result.unwrap().is_error, Some(true));
+    assert!(dispatched.next_wake_at.is_some());
+    let authorizer: Uuid =
+        sqlx::query_scalar("SELECT execution_authorizer_account_id FROM cards WHERE id=$1")
+            .bind(card.id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(authorizer, f.owner);
+
+    let waiting = f
+        .create(super::human(f.owner), board_id, "Implicit work selection")
+        .await;
+    let waiting = assign(&f, &waiting, work.agent_id).await;
+    let ready = f.location(board_id, Category::Ready).await;
+    let backlog = f.location(board_id, Category::Backlog).await;
+    let location = |at: owlspace_server::kanban::Location| {
+        json!({
+            "board_id":at.board.id,"column_id":at.column.id,
+            "expected_board_revision":at.board.expected,"expected_column_revision":at.column.expected,
+        })
+    };
+    sqlx::query("DELETE FROM group_machines gm USING groups g WHERE (gm.organization_id,gm.workspace_id,gm.group_id)=(g.organization_id,g.workspace_id,g.id)
+        AND gm.workspace_id=$1 AND gm.machine_id=$2 AND g.name='default'")
+        .bind(scope.workspace_id).bind(work_machine).execute(&f.pool).await.unwrap();
+    let denied_move = mcp.call_managed_tool(&handle, generation, worker.clone(),
+        envelope("call_write_tool", "kanban.move_card", json!({
+            "card_id":waiting.id,"expected_revision":waiting.revision,"from":location(backlog),"to":location(ready),"position":0,
+        }))).await;
+    assert!(denied_move.result.is_err());
+    assert_eq!(f.state(waiting.id).await.0, Category::Backlog);
+
+    let done = handle
+        .complete(
+            generation,
+            Uuid::new_v4(),
+            CompletionOutcome::BusinessSkip(BusinessSkipReason::CapacityContended),
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        done.outcome,
+        CompletionOutcome::BusinessSkip(BusinessSkipReason::CapacityContended)
+    ));
+    assert!(done.gate_id.is_none());
+    let outcomes: Vec<String> =
+        sqlx::query_scalar("SELECT outcome FROM deliveries WHERE id=ANY($1) ORDER BY id")
+            .bind([first, second].as_slice())
+            .fetch_all(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(outcomes, ["business_skip", "business_skip"]);
+    assert!(
+        mcp.call_managed_tool(
+            &handle,
+            generation,
+            worker,
+            post("stale", "rejected after completion")
+        )
+        .await
+        .result
+        .is_err()
+    );
+    verify_business_skip_json(&f, &browser, &jobs, &claims, agent).await;
+    verify_managed_dm_skips(&f, &jobs, &claims, agent).await;
+
+    discussion.verify_card(&general, &private).await;
+    discussion.verify_managers_only(&general, machine).await;
+    discussion
+        .verify_private(&general, &private, mention_target)
+        .await;
+    discussion
+        .verify_dm(&general, &private, storage.path())
+        .await;
+    availability.store(0, Ordering::Relaxed);
+    discussion
+        .verify_directory_presence(&general, &private, mention_target)
+        .await;
+    verify_managed_automation_skip(&f, &jobs, &claims, &mcp, scheduled_agent).await;
+    verify_automation_without_human_root(&discussion, group, scheduled_agent, mention_target).await;
+}
+
+async fn verify_automation_without_human_root(
+    discussion: &ManagedDiscussionFixture<'_>,
+    group: Uuid,
+    sender: Uuid,
+    target: Uuid,
+) {
+    use owlspace_server::automation::{
+        calendar::Timing,
+        schedules::{ScheduleFields, Schedules},
+    };
+    let f = discussion.f;
+    let original = agent(f, DeliveryPurpose::Automation).await;
+    sqlx::query(
+        "UPDATE agents SET permissions=array_append(permissions,'automation_write') WHERE id=$1",
+    )
+    .bind(original.agent_id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE agents SET permissions=ARRAY['read','write','dispatch'] WHERE id=$1")
+        .bind(sender)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    for principal in [original.agent_id, sender] {
+        set_managed_group_member(f, discussion.browser, group, principal, true).await;
+    }
+    let schedule = Schedules::new(&f.auth)
+        .create(
+            f.scope,
+            Caller::Agent(&original.credential),
+            &ScheduleFields {
+                name: "Agent-authored schedule".into(),
+                timing: Timing::Once {
+                    once_at: OffsetDateTime::now_utc() - time::Duration::seconds(1),
+                },
+                timezone: "UTC".into(),
+                prompt: "Ask the managed attention Agent".into(),
+                board_id: None,
+                card_id: None,
+                target_agent_ids: vec![sender],
+                failure_limit: 1,
+            },
+            "automation-without-human-root",
+        )
+        .await
+        .unwrap();
+    let root: (Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+        "SELECT authorizer_account_id,authorizer_principal_id FROM schedules WHERE id=$1",
+    )
+    .bind(schedule.id)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap();
+    assert_eq!(root, (None, Some(original.agent_id)));
+    discussion.jobs.run_due_jobs(None).await.unwrap();
+    let id: Uuid = sqlx::query_scalar("SELECT d.id FROM deliveries d JOIN schedule_runs r ON (r.organization_id,r.workspace_id,r.id)=(d.organization_id,d.workspace_id,d.schedule_run_id) WHERE r.schedule_id=$1")
+        .bind(schedule.id).fetch_one(&f.pool).await.unwrap();
+    let (claim, generation, worker) = discussion.claim_delivery(id).await;
+    let public = channel(f, Kind::Public, "No human attention root").await;
+    let source = discussion
+        .mention_message(
+            (&claim, generation, &worker),
+            &public,
+            "agent-root-mention",
+            &[target],
+        )
+        .await;
+    assert_eq!(
+        mention_reservations(f, source).await,
+        Vec::<MentionReservation>::new()
+    );
+    claim
+        .complete(generation, Uuid::new_v4(), CompletionOutcome::Succeeded)
+        .await
+        .unwrap();
+}
+
+async fn verify_managed_assignments(
+    discussion: &ManagedDiscussionFixture<'_>,
+    (claim, generation, worker): (&ManagedClaim, Uuid, &Arc<TestManagedWorker>),
+    (machine, target, automation_only, agent_group): (Uuid, Uuid, Uuid, Uuid),
+) {
+    let f = discussion.f;
+    let board = f.board("Claim-bound assignments").await;
+    let explicit = f.create(human(f.owner), board, "Backlog assignment").await;
+    let implicit = f.create(human(f.owner), board, "Ready assignment").await;
+    let implicit = f.move_default(&implicit, Category::Ready).await;
+    let assign = |card: &Card, agent: Uuid, explicit: bool| {
+        let execution = if explicit {
+            json!({"kind":"select","agent_id":agent})
+        } else {
+            json!({"kind":"keep"})
+        };
+        discussion.tool("call_write_tool", "kanban.assign_card", json!({
+            "card_id":card.id,"expected_revision":card.revision,"principal_ids":[agent],"execution":execution,
+        }))
+    };
+    for (card, selected) in [(&explicit, true), (&implicit, false)] {
+        let result = discussion
+            .mcp
+            .call_managed_tool(
+                claim,
+                generation,
+                worker.clone(),
+                assign(card, target, selected),
+            )
+            .await
+            .result;
+        assert!(result.is_err(), "root human has no grant");
+    }
+    let owner: Uuid = sqlx::query_scalar("SELECT p.id FROM members m JOIN principals p ON (p.organization_id,p.workspace_id,p.member_id)=(m.organization_id,m.workspace_id,m.id) WHERE (m.workspace_id,m.account_id)=($1,$2)")
+        .bind(f.scope.workspace_id).bind(f.owner).fetch_one(&f.pool).await.unwrap();
+    let root_group =
+        create_dispatch_group(f, discussion.browser, "Work root only", machine, owner).await;
+    set_managed_group_member(f, discussion.browser, agent_group, discussion.agent, false).await;
+    for (card, selected) in [(&explicit, true), (&implicit, false)] {
+        let result = discussion
+            .mcp
+            .call_managed_tool(
+                claim,
+                generation,
+                worker.clone(),
+                assign(card, target, selected),
+            )
+            .await
+            .result;
+        assert!(result.is_err(), "sending Agent has no grant");
+    }
+    set_managed_group_member(f, discussion.browser, agent_group, discussion.agent, true).await;
+    assert!(
+        discussion
+            .mcp
+            .call_managed_tool(
+                claim,
+                generation,
+                worker.clone(),
+                assign(&explicit, automation_only, true)
+            )
+            .await
+            .result
+            .is_err()
+    );
+    for (card, selected) in [(&explicit, true), (&implicit, false)] {
+        let result = discussion
+            .mcp
+            .call_managed_tool(
+                claim,
+                generation,
+                worker.clone(),
+                assign(card, target, selected),
+            )
+            .await
+            .result
+            .unwrap();
+        assert_ne!(result.is_error, Some(true));
+        let persisted: (Uuid, Uuid, Option<Uuid>) = sqlx::query_as("SELECT execution_agent_id,execution_authorizer_account_id,execution_authorizer_principal_id FROM cards WHERE id=$1")
+            .bind(card.id).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(persisted, (target, f.owner, None));
+    }
+    assert_eq!(count(f, explicit.id).await, 0);
+    assert_eq!(count(f, implicit.id).await, 1);
+    set_managed_group_member(f, discussion.browser, root_group, owner, false).await;
+}
+
+struct ManagedDiscussionFixture<'a> {
+    f: &'a Fixture,
+    browser: &'a Browser,
+    jobs: &'a owlspace_server::jobs::JobRunner,
+    claims: &'a Mutex<Vec<ManagedClaim>>,
+    mcp: &'a owlspace_server::mcp::AgentMcp,
+    agent: Uuid,
+}
+
+impl ManagedDiscussionFixture<'_> {
+    async fn claim(&self, message: Uuid) -> (ManagedClaim, Uuid, Arc<TestManagedWorker>) {
+        let id = channel_delivery(self.f, message).await;
+        self.claim_delivery(id).await
+    }
+
+    async fn claim_delivery(&self, id: Uuid) -> (ManagedClaim, Uuid, Arc<TestManagedWorker>) {
+        self.jobs.run_due_jobs(None).await.unwrap();
+        let handle = self
+            .claims
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|item| item.attempt().delivery_id == id)
+            .cloned()
+            .unwrap();
+        sqlx::query("INSERT INTO test_managed_worker VALUES ($1,true)")
+            .bind(id)
+            .execute(&self.f.pool)
+            .await
+            .unwrap();
+        let worker = Arc::new(TestManagedWorker {
+            token: 1,
+            reject_after: None,
+            checks: AtomicU8::new(0),
+        });
+        let Claim::Held { lease, input } = handle.claim_fenced(worker.as_ref()).await.unwrap()
+        else {
+            panic!("managed discussion claim")
+        };
+        let worker = if matches!(input, owlspace_server::dispatch::DeliveryInput::Card(_)) {
+            adopt_managed_input(self.f, &handle, lease.claim_generation, &worker, &input).await
+        } else {
+            worker
+        };
+        (handle, lease.claim_generation, worker)
+    }
+
+    fn tool(
+        &self,
+        group: &str,
+        tool: &str,
+        arguments: Value,
+    ) -> rmcp::model::CallToolRequestParams {
+        rmcp::model::CallToolRequestParams::new(group.to_owned()).with_arguments(
+            [
+                ("tool".into(), json!(tool)),
+                ("workspace_id".into(), json!(self.f.scope.workspace_id)),
+                ("arguments".into(), arguments),
+            ]
+            .into_iter()
+            .collect(),
+        )
+    }
+
+    async fn verify_reads(
+        &self,
+        (claim, generation, worker): &(ManagedClaim, Uuid, Arc<TestManagedWorker>),
+        channels: &[(Uuid, bool)],
+    ) {
+        for &(channel, allowed) in channels {
+            let result = self
+                .mcp
+                .call_managed_tool(
+                    claim,
+                    *generation,
+                    worker.clone(),
+                    self.tool(
+                        "call_read_tool",
+                        "channels.get_channel_messages",
+                        json!({"channel_id":channel}),
+                    ),
+                )
+                .await
+                .result;
+            assert_eq!(
+                result.is_ok_and(|value| value.is_error != Some(true)),
+                allowed,
+                "Channel {channel}"
+            );
+        }
+    }
+
+    async fn verify_card(&self, public: &Channel, private: &Channel) {
+        let f = self.f;
+        let owner = human(f.owner);
+        let board = f.board("Managed attention scope").await;
+        let card = f.create(owner, board, "Managed Card discussion").await;
+        let posted = comment(f, owner, on(&card), "Card input", Some(self.agent)).await;
+        let claim = self.claim(posted.id).await;
+        self.verify_reads(&claim, &[(public.id, true), (private.id, false)])
+            .await;
+        claim
+            .0
+            .complete(claim.1, Uuid::new_v4(), CompletionOutcome::Succeeded)
+            .await
+            .unwrap();
+    }
+
+    async fn mention_message(
+        &self,
+        (claim, generation, worker): (&ManagedClaim, Uuid, &Arc<TestManagedWorker>),
+        channel: &Channel,
+        key: &str,
+        targets: &[Uuid],
+    ) -> Uuid {
+        let result = self.mcp.call_managed_tool(claim, generation, worker.clone(), self.tool(
+            "call_write_tool", "channels.post_channel_message", json!({
+                "channel_id":channel.id,"expected_thread_epoch":channel.thread_epoch,"body":"Review this with me",
+                "idempotency_key":key,"mentioned_agent_ids":targets
+            }))).await.result.unwrap();
+        Uuid::parse_str(result.structured_content.unwrap()["id"].as_str().unwrap()).unwrap()
+    }
+
+    #[allow(clippy::too_many_lines)]
+    async fn verify_managed_mentions(
+        &self,
+        caller: (&ManagedClaim, Uuid, &Arc<TestManagedWorker>),
+        target: Uuid,
+        (root_group, sender_group): (Uuid, Uuid),
+    ) {
+        let f = self.f;
+        let root = managed_root_principal(f).await;
+        let public = channel(f, Kind::Public, "Nested attention").await;
+        let targets = [target];
+        let post = |key| self.mention_message(caller, &public, key, &targets);
+        set_managed_group_member(f, self.browser, root_group, root, false).await;
+        assert_eq!(
+            mention_reservations(f, post("root-denied").await).await,
+            Vec::<MentionReservation>::new()
+        );
+        set_managed_group_member(f, self.browser, root_group, root, true).await;
+        set_managed_group_member(f, self.browser, sender_group, self.agent, false).await;
+        assert_eq!(
+            mention_reservations(f, post("sender-denied").await).await,
+            Vec::<MentionReservation>::new()
+        );
+        set_managed_group_member(f, self.browser, sender_group, self.agent, true).await;
+        let posted = self
+            .mention_message(caller, &public, "nested-mention", &[self.agent, target])
+            .await;
+        assert_eq!(
+            mention_reservations(f, posted).await,
+            [(target, self.agent, Some(f.owner), None)]
+        );
+        let (next, generation, _) = self.claim(posted).await;
+        next.complete(generation, Uuid::new_v4(), CompletionOutcome::Succeeded)
+            .await
+            .unwrap();
+
+        let card_board = f.board("Managed attention handoff").await;
+        let create_comment = async |name: &str, allowed: bool| {
+            let card = f.create(human(f.owner), card_board, name).await;
+            let (handle, generation, worker) = caller;
+            let response = self.mcp.call_managed_tool(handle, generation, worker.clone(), self.tool(
+                "call_write_tool", "kanban.add_card_comment", json!({
+                    "card_id":card.id,"expected_revision":card.revision,"idempotency_key":name,
+                    "body":"Follow up on this Card","mentioned_agent_ids":[target,self.agent],
+                }))).await.result.unwrap();
+            let source = Uuid::parse_str(
+                response.structured_content.unwrap()["comment_id"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+            let deliveries = mention_reservations(f, source).await;
+            if allowed {
+                let mentioned: Vec<Uuid> =
+                    sqlx::query_scalar("SELECT mentioned_agent_ids FROM card_comments WHERE id=$1")
+                        .bind(source)
+                        .fetch_one(&f.pool)
+                        .await
+                        .unwrap();
+                assert!(
+                    mentioned.contains(&target),
+                    "Card comment must persist the structured target"
+                );
+                let sources: Vec<(String, Option<Uuid>)> =
+                    sqlx::query_as("SELECT input_kind,source_id FROM deliveries WHERE card_id=$1")
+                        .bind(card.id)
+                        .fetch_all(&f.pool)
+                        .await
+                        .unwrap();
+                assert_eq!(
+                    deliveries,
+                    [(target, self.agent, Some(f.owner), None)],
+                    "Card deliveries: {sources:?}"
+                );
+                let (next, generation, _) = self.claim(source).await;
+                next.complete(generation, Uuid::new_v4(), CompletionOutcome::Succeeded)
+                    .await
+                    .unwrap();
+            } else {
+                assert_eq!(deliveries, Vec::<MentionReservation>::new());
+            }
+        };
+        set_managed_group_member(f, self.browser, root_group, root, false).await;
+        create_comment("card-root-denied", false).await;
+        set_managed_group_member(f, self.browser, root_group, root, true).await;
+        set_managed_group_member(f, self.browser, sender_group, self.agent, false).await;
+        create_comment("card-sender-denied", false).await;
+        set_managed_group_member(f, self.browser, sender_group, self.agent, true).await;
+        create_comment("card-two-live-grants", true).await;
+
+        let revoke = post("recheck-authority").await;
+        let id = channel_delivery(f, revoke).await;
+        self.jobs.run_due_jobs(None).await.unwrap();
+        let pending = self
+            .claims
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|item| item.attempt().delivery_id == id)
+            .cloned()
+            .unwrap();
+        set_managed_group_member(f, self.browser, root_group, root, false).await;
+        let worker = TestManagedWorker {
+            token: 1,
+            reject_after: None,
+            checks: AtomicU8::new(0),
+        };
+        sqlx::query("INSERT INTO test_managed_worker VALUES ($1,true)")
+            .bind(id)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        assert!(pending.claim_fenced(&worker).await.is_err());
+        set_managed_group_member(f, self.browser, root_group, root, true).await;
+
+        let guard = Channels::new(&f.auth)
+            .create(
+                f.scope,
+                channels::Caller::Human(account(f)),
+                Kind::Public,
+                ChannelFields {
+                    default_response_agent_id: None,
+                    name: "Claim-bound Loop Guard".into(),
+                    topic: String::new(),
+                    instructions: String::new(),
+                    project_id: None,
+                    posting_policy: PostingPolicy::AllMembers,
+                    loop_guard_warning_override: None,
+                    loop_guard_hard_stop_override: Some(1),
+                },
+            )
+            .await
+            .unwrap()
+            .channel
+            .unwrap();
+        let first = self
+            .mention_message(caller, &guard, "first-wake", &[target])
+            .await;
+        let second = self
+            .mention_message(caller, &guard, "paused-wake", &[target])
+            .await;
+        assert_eq!(mention_reservations(f, first).await.len(), 1);
+        assert_eq!(
+            mention_reservations(f, second).await,
+            Vec::<MentionReservation>::new()
+        );
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Exercise the same live claim before and after the human role changes"
+    )]
+    async fn verify_managers_only(&self, trigger_channel: &Channel, machine: Uuid) {
+        let f = self.f;
+        let channels = Channels::new(&f.auth);
+        let owner = channels::Caller::Human(account(f));
+        let (writer, principal) = f.person("member", Some("member")).await;
+        create_dispatch_group(
+            f,
+            self.browser,
+            "Interactive writer",
+            machine,
+            principal.unwrap(),
+        )
+        .await;
+        let target = channel(f, Kind::Public, "Channel posting policy").await;
+        channels
+            .apply(
+                f.scope,
+                owner,
+                target.id,
+                channels::Command::SetMember {
+                    participant: Participant::Agent(self.agent),
+                    role: Role::Manager,
+                },
+            )
+            .await
+            .unwrap();
+        let posted = send(
+            f,
+            &channels,
+            channels::Caller::Human(HumanCaller { account_id: writer }),
+            trigger_channel,
+            "Writer asks the Agent",
+            Some(self.agent),
+        )
+        .await;
+        let (claim, generation, worker) = self.claim(posted.message_id.unwrap()).await;
+        let post = |key: &str| {
+            self.tool("call_write_tool", "channels.post_channel_message", json!({
+            "channel_id":target.id,"expected_thread_epoch":target.thread_epoch,"body":"Managed post","idempotency_key":key
+        }))
+        };
+        let existing = self
+            .mcp
+            .call_managed_tool(&claim, generation, worker.clone(), post("open-posting"))
+            .await
+            .result
+            .unwrap()
+            .structured_content
+            .unwrap();
+        let existing = Uuid::parse_str(existing["id"].as_str().unwrap()).unwrap();
+        channels
+            .apply(
+                f.scope,
+                owner,
+                target.id,
+                channels::Command::Settings {
+                    expected_revision: target.revision,
+                    fields: ChannelFields {
+                        default_response_agent_id: None,
+                        name: target.name.unwrap(),
+                        topic: String::new(),
+                        instructions: String::new(),
+                        project_id: None,
+                        posting_policy: PostingPolicy::ManagersOnly,
+                        loop_guard_warning_override: None,
+                        loop_guard_hard_stop_override: None,
+                    },
+                },
+            )
+            .await
+            .unwrap();
+        for action in [
+            post("restricted-posting"),
+            self.dm_edit(target.id, existing, 1),
+        ] {
+            let rejected = self
+                .mcp
+                .call_managed_tool(&claim, generation, worker.clone(), action)
+                .await
+                .result
+                .unwrap_err();
+            assert_eq!(rejected.message, "Resource not found");
+        }
+        channels
+            .apply(
+                f.scope,
+                owner,
+                target.id,
+                channels::Command::SetMember {
+                    participant: Participant::Human(writer),
+                    role: Role::Manager,
+                },
+            )
+            .await
+            .unwrap();
+        for action in [
+            post("restricted-posting"),
+            self.dm_edit(target.id, existing, 1),
+        ] {
+            let accepted = self
+                .mcp
+                .call_managed_tool(&claim, generation, worker.clone(), action)
+                .await
+                .result
+                .unwrap();
+            assert_ne!(accepted.is_error, Some(true));
+        }
+        claim
+            .complete(generation, Uuid::new_v4(), CompletionOutcome::Succeeded)
+            .await
+            .unwrap();
+    }
+
+    async fn verify_private(&self, public: &Channel, private: &Channel, mention_target: Uuid) {
+        let f = self.f;
+        let channels = Channels::new(&f.auth);
+        let owner = channels::Caller::Human(account(f));
+        let other = channel(f, Kind::Private, "Other private discussion").await;
+        for room in [private, &other] {
+            channels
+                .apply(
+                    f.scope,
+                    owner,
+                    room.id,
+                    channels::Command::SetMember {
+                        participant: Participant::Agent(self.agent),
+                        role: Role::Member,
+                    },
+                )
+                .await
+                .unwrap();
+        }
+        let message = send(
+            f,
+            &channels,
+            owner,
+            private,
+            "Private input",
+            Some(self.agent),
+        )
+        .await
+        .message_id
+        .unwrap();
+        let claim = self.claim(message).await;
+        self.verify_reads(
+            &claim,
+            &[(public.id, true), (private.id, true), (other.id, false)],
+        )
+        .await;
+        let hidden = self
+            .mention_message(
+                (&claim.0, claim.1, &claim.2),
+                private,
+                "hidden-target",
+                &[mention_target],
+            )
+            .await;
+        assert_eq!(
+            mention_reservations(f, hidden).await,
+            Vec::<MentionReservation>::new()
+        );
+        claim
+            .0
+            .complete(claim.1, Uuid::new_v4(), CompletionOutcome::Succeeded)
+            .await
+            .unwrap();
+    }
+
+    async fn verify_directory_presence(&self, public: &Channel, private: &Channel, peer: Uuid) {
+        let f = self.f;
+        let owner = channels::Caller::Human(account(f));
+        let channels = Channels::new(&f.auth);
+        channels
+            .apply(
+                f.scope,
+                owner,
+                private.id,
+                channels::Command::SetMember {
+                    participant: Participant::Agent(peer),
+                    role: Role::Member,
+                },
+            )
+            .await
+            .unwrap();
+        let private_input = async |agent| {
+            send(
+                f,
+                &channels,
+                owner,
+                private,
+                "Private presence input",
+                Some(agent),
+            )
+            .await
+            .message_id
+            .unwrap()
+        };
+        let (held, generation, _) = self.claim(private_input(peer).await).await;
+        let public_input = send(
+            f,
+            &channels,
+            owner,
+            public,
+            "Public presence input",
+            Some(self.agent),
+        )
+        .await
+        .message_id
+        .unwrap();
+        let human = human(f.owner);
+        let board = f.board("Presence scope").await;
+        let card = f.create(human, board, "Card presence").await;
+        let posted = comment(f, human, on(&card), "Card presence input", Some(self.agent)).await;
+        for (input, expected) in [
+            (posted.id, AgentPresence::Online),
+            (public_input, AgentPresence::Online),
+            (private_input(self.agent).await, AgentPresence::Busy),
+        ] {
+            let (claim, generation, worker) = self.claim(input).await;
+            let response = self
+                .mcp
+                .call_managed_tool(
+                    &claim,
+                    generation,
+                    worker,
+                    self.tool("call_read_tool", "directory.list_agents", json!({})),
+                )
+                .await
+                .result
+                .unwrap()
+                .structured_content
+                .unwrap();
+            let peer_id = json!(peer);
+            let row = response["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|item| item["agent_id"] == peer_id)
+                .unwrap();
+            assert_eq!(row["presence"], json!(expected));
+            claim
+                .complete(generation, Uuid::new_v4(), CompletionOutcome::Succeeded)
+                .await
+                .unwrap();
+        }
+        held.complete(generation, Uuid::new_v4(), CompletionOutcome::Succeeded)
+            .await
+            .unwrap();
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "One DM claim exercises room, history, file and reset boundaries"
+    )]
+    async fn verify_dm(&self, public: &Channel, private: &Channel, storage: &std::path::Path) {
+        use owlspace_server::dispatch::ManagedHistory;
+        let f = self.f;
+        let channels = Channels::new(&f.auth);
+        let owner = channels::Caller::Human(account(f));
+        let (peer, principal) = f.person("member", Some("member")).await;
+        sqlx::query("INSERT INTO group_principals (organization_id,workspace_id,group_id,principal_id)
+            SELECT organization_id,workspace_id,id,$2 FROM groups WHERE workspace_id=$1 AND name='default'")
+            .bind(f.scope.workspace_id).bind(principal.unwrap()).execute(&f.pool).await.unwrap();
+        let other_dm = channels
+            .open_dm(
+                f.scope,
+                channels::Caller::Human(HumanCaller { account_id: peer }),
+                self.agent,
+            )
+            .await
+            .unwrap()
+            .channel
+            .unwrap();
+        let human_dm = Uuid::new_v4();
+        sqlx::query("INSERT INTO channels (organization_id,workspace_id,id,kind,human_low_account_id,human_high_account_id)
+            VALUES ($1,$2,$3,'human_dm',$4,$5)")
+            .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(human_dm)
+            .bind(f.owner.min(peer)).bind(f.owner.max(peer)).execute(&f.pool).await.unwrap();
+        let old = channels
+            .send_dm(f.scope, owner, self.agent, 1, message("Old epoch", None))
+            .await
+            .unwrap();
+        let room = old.channel.unwrap().id;
+        let old_file =
+            test_message_attachment(f, storage, old.message_id.unwrap(), "old-epoch").await;
+        let old_agent_reply = self.prepare_dm_edit(room, old.message_id.unwrap()).await;
+        channels
+            .apply(
+                f.scope,
+                owner,
+                room,
+                channels::Command::Reset {
+                    expected_thread_epoch: 1,
+                },
+            )
+            .await
+            .unwrap();
+        let previous = channels
+            .send_dm(f.scope, owner, self.agent, 2, message("Already read", None))
+            .await
+            .unwrap()
+            .message_id
+            .unwrap();
+        let (claim, generation, _) = self.claim(previous).await;
+        claim
+            .complete(generation, Uuid::new_v4(), CompletionOutcome::Succeeded)
+            .await
+            .unwrap();
+        let current = channels
+            .send_dm(f.scope, owner, self.agent, 2, message("New input", None))
+            .await
+            .unwrap()
+            .message_id
+            .unwrap();
+        let current_file = test_message_attachment(f, storage, current, "current-epoch").await;
+        let claim = self.claim(current).await;
+        self.verify_reads(
+            &claim,
+            &[
+                (public.id, true),
+                (room, true),
+                (private.id, false),
+                (other_dm.id, false),
+                (human_dm, false),
+            ],
+        )
+        .await;
+        let (handle, generation, worker) = &claim;
+        assert!(self.dm_can_send(&claim, room).await);
+        let stale_append = self
+            .mcp
+            .call_managed_tool(handle, *generation, worker.clone(), self.dm_append(room))
+            .await
+            .result
+            .unwrap_err();
+        assert_eq!(
+            stale_append.message,
+            "Conflict: refresh current state before retrying"
+        );
+        assert!(stale_append.data.is_none());
+        for revision in [1, 2] {
+            let error = self
+                .mcp
+                .call_managed_tool(
+                    handle,
+                    *generation,
+                    worker.clone(),
+                    self.dm_edit(room, old_agent_reply, revision),
+                )
+                .await
+                .result
+                .unwrap_err();
+            assert_eq!(error.message, "Resource not found");
+        }
+        self.verify_promotions(&claim, current_file, old_file).await;
+        self.verify_dm_write_ceiling(&claim, room).await;
+        for (segment, include, exclude) in [
+            (ManagedHistory::History, previous, current),
+            (ManagedHistory::Increment, current, previous),
+        ] {
+            let page = handle
+                .read_history(*generation, worker.as_ref(), segment, None, 50)
+                .await
+                .unwrap();
+            assert_eq!(page.thread_epoch, 2);
+            let ids: Vec<_> = page
+                .messages
+                .iter()
+                .map(|entry| entry.reference().id)
+                .collect();
+            assert!(ids.contains(&include), "expected {include} in {ids:?}");
+            assert!(!ids.contains(&exclude));
+            assert!(!ids.contains(&old.message_id.unwrap()));
+        }
+        for (attachment, allowed) in [(current_file, true), (old_file, false)] {
+            let result = self
+                .mcp
+                .call_managed_tool(
+                    handle,
+                    *generation,
+                    worker.clone(),
+                    self.tool(
+                        "call_read_tool",
+                        "files.get_attachment_download_url",
+                        json!({"attachment_id":attachment}),
+                    ),
+                )
+                .await
+                .result;
+            assert_eq!(
+                result.is_ok_and(|value| value.is_error != Some(true)),
+                allowed
+            );
+        }
+        self.verify_epoch_race(&channels, owner, room, &claim).await;
+    }
+
+    fn dm_edit(
+        &self,
+        room: Uuid,
+        message: Uuid,
+        revision: i64,
+    ) -> rmcp::model::CallToolRequestParams {
+        self.tool("call_write_tool", "channels.edit_channel_message", json!({
+            "channel_id":room,"message_id":message,"expected_revision":revision,"body":"Edited reply",
+            "idempotency_key":format!("edit-{message}-{revision}")
+        }))
+    }
+
+    fn dm_append(&self, room: Uuid) -> rmcp::model::CallToolRequestParams {
+        self.tool("call_write_tool", "channels.post_channel_message", json!({
+            "channel_id":room,"expected_thread_epoch":1,"body":"Agent reply","idempotency_key":"original-epoch-reply"
+        }))
+    }
+
+    async fn prepare_dm_edit(&self, room: Uuid, input: Uuid) -> Uuid {
+        let (claim, generation, worker) = self.claim(input).await;
+        let post = async || {
+            self.mcp
+                .call_managed_tool(&claim, generation, worker.clone(), self.dm_append(room))
+                .await
+                .result
+                .unwrap()
+                .structured_content
+                .unwrap()
+        };
+        let first = post().await;
+        assert_eq!(post().await, first);
+        let id = Uuid::parse_str(first["id"].as_str().unwrap()).unwrap();
+        for _ in 0..2 {
+            let edited = self
+                .mcp
+                .call_managed_tool(
+                    &claim,
+                    generation,
+                    worker.clone(),
+                    self.dm_edit(room, id, 1),
+                )
+                .await
+                .result
+                .unwrap();
+            assert_eq!(edited.structured_content.unwrap()["revision"], 2);
+        }
+        claim
+            .complete(generation, Uuid::new_v4(), CompletionOutcome::Succeeded)
+            .await
+            .unwrap();
+        id
+    }
+
+    async fn dm_can_send(
+        &self,
+        (claim, generation, worker): &(ManagedClaim, Uuid, Arc<TestManagedWorker>),
+        room: Uuid,
+    ) -> bool {
+        let result = self
+            .mcp
+            .call_managed_tool(
+                claim,
+                *generation,
+                worker.clone(),
+                self.tool("call_read_tool", "channels.list_channels", json!({})),
+            )
+            .await
+            .result
+            .unwrap();
+        result.structured_content.unwrap()["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == room.to_string())
+            .unwrap()["can_send"]
+            .as_bool()
+            .unwrap()
+    }
+
+    async fn verify_dm_write_ceiling(
+        &self,
+        claim: &(ManagedClaim, Uuid, Arc<TestManagedWorker>),
+        room: Uuid,
+    ) {
+        let original: Vec<String> =
+            sqlx::query_scalar("SELECT permissions FROM agents WHERE id=$1")
+                .bind(self.agent)
+                .fetch_one(&self.f.pool)
+                .await
+                .unwrap();
+        sqlx::query("UPDATE agents SET permissions=array_remove(permissions,'write') WHERE id=$1")
+            .bind(self.agent)
+            .execute(&self.f.pool)
+            .await
+            .unwrap();
+        assert!(!self.dm_can_send(claim, room).await);
+        sqlx::query("UPDATE agents SET permissions=$2 WHERE id=$1")
+            .bind(self.agent)
+            .bind(original)
+            .execute(&self.f.pool)
+            .await
+            .unwrap();
+    }
+
+    async fn verify_promotions(
+        &self,
+        (claim, generation, worker): &(ManagedClaim, Uuid, Arc<TestManagedWorker>),
+        current: Uuid,
+        historical: Uuid,
+    ) {
+        for (attachment, target, path, allowed) in [
+            (current, "workspace", "managed/current.txt", true),
+            (historical, "workspace", "managed/old.txt", false),
+            (current, "personal", "managed/personal.txt", false),
+        ] {
+            let result = self.mcp.call_managed_tool(claim, *generation, worker.clone(), self.tool(
+                "call_write_tool", "files.promote_attachment_to_space_file", json!({
+                    "attachment_id":attachment,"target_scope":target,"path":path,"expected_revision":0,"operation_id":Uuid::new_v4()
+                }))).await.result;
+            if allowed {
+                assert_ne!(result.unwrap().is_error, Some(true));
+                let published: (Option<Uuid>, Option<Uuid>) = sqlx::query_as("SELECT v.created_by_account_id,v.created_by_principal_id FROM space_file_versions v JOIN space_paths p USING (organization_id,path_id) WHERE v.workspace_id=$1 AND p.canonical_path=$2")
+                    .bind(self.f.scope.workspace_id).bind(path).fetch_one(&self.f.pool).await.unwrap();
+                assert_eq!(published, (None, Some(self.agent)));
+            } else {
+                assert_eq!(result.unwrap_err().message, "Resource not found");
+            }
+        }
+    }
+
+    async fn verify_epoch_race(
+        &self,
+        channels: &Channels<'_>,
+        owner: channels::Caller<'_>,
+        room: Uuid,
+        (claim, generation, worker): &(ManagedClaim, Uuid, Arc<TestManagedWorker>),
+    ) {
+        let f = self.f;
+        // Hold the Channel row so the real reset starts first and waits while owning the Workspace lock.
+        let mut blocker = f.pool.begin().await.unwrap();
+        sqlx::query("SELECT id FROM channels WHERE id=$1 FOR UPDATE")
+            .bind(room)
+            .execute(&mut *blocker)
+            .await
+            .unwrap();
+        let pid: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+        let reset = channels.apply(
+            f.scope,
+            owner,
+            room,
+            channels::Command::Reset {
+                expected_thread_epoch: 2,
+            },
+        );
+        tokio::pin!(reset);
+        let wait_for_reset = async {
+            loop {
+                let waiting: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))")
+                    .bind(pid).fetch_one(&f.pool).await.unwrap();
+                if waiting {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+        };
+        tokio::select! {
+            result = &mut reset => panic!("reset must wait for the Channel row: {result:?}"),
+            result = tokio::time::timeout(Duration::from_secs(5), wait_for_reset) => result.unwrap(),
+        }
+        let write = self.mcp.call_managed_tool(
+            claim,
+            *generation,
+            worker.clone(),
+            self.tool(
+                "call_write_tool",
+                "kanban.create_board",
+                json!({"name":"Rejected after a concurrent DM reset"}),
+            ),
+        );
+        let release = async {
+            blocker.commit().await.unwrap();
+        };
+        let (result, reset, ()) = tokio::join!(write, reset, release);
+        assert_eq!(reset.unwrap().channel.unwrap().thread_epoch, 3);
+        assert!(result.result.is_err(), "old-epoch claim must not write");
+        let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM boards WHERE name='Rejected after a concurrent DM reset')")
+            .fetch_one(&f.pool).await.unwrap();
+        assert!(!exists);
+    }
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "The automation claim supplies representative live and stale run-read coverage"
+)]
+async fn verify_managed_automation_skip(
+    f: &Fixture,
+    jobs: &owlspace_server::jobs::JobRunner,
+    claims: &Mutex<Vec<ManagedClaim>>,
+    mcp: &owlspace_server::mcp::AgentMcp,
+    agent: Uuid,
+) {
+    use owlspace_server::{
+        automation::{
+            calendar::Timing,
+            schedules::{ScheduleFields, Schedules},
+            triggers::{EventTriggerFields, EventTriggers},
+        },
+        dispatch::BusinessSkipReason,
+    };
+    use rmcp::model::CallToolRequestParams;
+    let board = f.board("Managed automation run history").await;
+    let trigger = EventTriggers::new(&f.auth)
+        .create(
+            f.scope,
+            human(f.owner),
+            &EventTriggerFields {
+                name: "Run on created cards".into(),
+                board_id: Some(board),
+                event_type: "card.created".into(),
+                to_column_id: None,
+                instructions: "Read new work".into(),
+                target_agent_ids: vec![agent],
+            },
+            "managed-run-history",
+        )
+        .await
+        .unwrap();
+    f.create(human(f.owner), board, "Signed-off run history fixture")
+        .await;
+    let schedule = Schedules::new(&f.auth)
+        .create(
+            f.scope,
+            human(f.owner),
+            &ScheduleFields {
+                name: "Recurring managed test".into(),
+                timing: Timing::Interval {
+                    interval_seconds: 3600,
+                },
+                timezone: "UTC".into(),
+                prompt: "Check work".into(),
+                board_id: None,
+                card_id: None,
+                target_agent_ids: vec![agent],
+                failure_limit: 2,
+            },
+            "managed-recurring",
+        )
+        .await
+        .unwrap();
+    sqlx::query(
+        "UPDATE schedules SET interval_origin=clock_timestamp()-interval '3601 seconds',
+        consecutive_failures=1,next_run_at=clock_timestamp()-interval '1 second' WHERE id=$1",
+    )
+    .bind(schedule.id)
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
+    let (run, id): (Uuid, Uuid) = sqlx::query_as("SELECT r.id,d.id FROM schedule_runs r
+        JOIN deliveries d ON (d.organization_id,d.workspace_id,d.schedule_run_id)=(r.organization_id,r.workspace_id,r.id)
+        WHERE r.schedule_id=$1").bind(schedule.id).fetch_one(&f.pool).await.unwrap();
+    let handle = claims
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|claim| claim.attempt().delivery_id == id)
+        .cloned()
+        .unwrap();
+    sqlx::query("INSERT INTO test_managed_worker VALUES ($1,true)")
+        .bind(id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let worker = Arc::new(TestManagedWorker {
+        token: 1,
+        reject_after: None,
+        checks: AtomicU8::new(0),
+    });
+    let Claim::Held { lease, input } = handle.claim_fenced(worker.as_ref()).await.unwrap() else {
+        panic!("managed schedule claim")
+    };
+    let worker = adopt_managed_input(f, &handle, lease.claim_generation, &worker, &input).await;
+    let trigger_run: Uuid = sqlx::query_scalar("SELECT id FROM trigger_runs WHERE trigger_id=$1")
+        .bind(trigger.id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    let read_tools = [
+        ("automation.list_schedules", json!({}), schedule.id),
+        ("automation.list_event_triggers", json!({}), trigger.id),
+        (
+            "automation.list_schedule_runs",
+            json!({"schedule_id":schedule.id}),
+            run,
+        ),
+        ("automation.get_schedule_run", json!({"run_id":run}), run),
+        (
+            "automation.list_trigger_runs",
+            json!({"trigger_id":trigger.id}),
+            trigger_run,
+        ),
+        (
+            "automation.get_trigger_run",
+            json!({"run_id":trigger_run}),
+            trigger_run,
+        ),
+        ("directory.list_members", json!({}), f.owner),
+        (
+            "directory.list_agents",
+            json!({"query":"Scheduled Agent"}),
+            agent,
+        ),
+    ];
+    let read = |tool: &str, arguments: &Value, workspace: Uuid| {
+        CallToolRequestParams::new("call_read_tool").with_arguments(
+            json!({
+                "tool":tool,"workspace_id":workspace,"arguments":arguments,
+            })
+            .as_object()
+            .unwrap()
+            .clone(),
+        )
+    };
+    for (tool, arguments, expected) in &read_tools {
+        let answer = mcp
+            .call_managed_tool(
+                &handle,
+                lease.claim_generation,
+                worker.clone(),
+                read(tool, arguments, f.scope.workspace_id),
+            )
+            .await
+            .result
+            .unwrap();
+        let data = answer.structured_content.unwrap().to_string();
+        assert!(data.contains(&expected.to_string()), "{tool}: {data}");
+        let denied = mcp
+            .call_managed_tool(
+                &handle,
+                lease.claim_generation,
+                worker.clone(),
+                read(tool, arguments, Uuid::new_v4()),
+            )
+            .await
+            .result
+            .unwrap_err();
+        assert_eq!(denied.message, "Resource not found", "{tool}");
+    }
+    assert!(mcp.call_managed_tool(&handle, lease.claim_generation, worker.clone(),
+        CallToolRequestParams::new("call_write_tool").with_arguments(json!({
+            "tool":"kanban.create_board","workspace_id":f.scope.workspace_id,"arguments":{"name":"No write grant"},
+        }).as_object().unwrap().clone())).await.result.is_err());
+    let done = handle
+        .complete(
+            lease.claim_generation,
+            Uuid::new_v4(),
+            CompletionOutcome::BusinessSkip(BusinessSkipReason::InsufficientCapacity),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        done.outcome,
+        CompletionOutcome::BusinessSkip(BusinessSkipReason::InsufficientCapacity)
+    );
+    assert!(done.gate_id.is_none());
+    for (tool, arguments, _) in &read_tools {
+        assert!(
+            mcp.call_managed_tool(
+                &handle,
+                lease.claim_generation,
+                worker.clone(),
+                read(tool, arguments, f.scope.workspace_id)
+            )
+            .await
+            .result
+            .is_err()
+        );
+    }
+    let result: (String, i32, bool, String, String) = sqlx::query_as(
+        "SELECT s.state,s.consecutive_failures,s.next_run_at IS NOT NULL,r.state,r.reason
+           FROM schedules s JOIN schedule_runs r ON (r.organization_id,r.workspace_id,r.schedule_id)=(s.organization_id,s.workspace_id,s.id)
+          WHERE s.id=$1 AND r.id=$2",
+    ).bind(schedule.id).bind(run).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(
+        result,
+        (
+            "active".into(),
+            1,
+            true,
+            "superseded".into(),
+            "business_skip_insufficient_capacity".into()
+        )
+    );
+}
+
+async fn verify_business_skip_json(
+    f: &Fixture,
+    browser: &Browser,
+    jobs: &owlspace_server::jobs::JobRunner,
+    claims: &Mutex<Vec<ManagedClaim>>,
+    agent: Uuid,
+) {
+    use crate::common::auth::{BROWSER, call, expect};
+    use owlspace_server::dispatch::BusinessSkipReason;
+    let channels = Channels::new(&f.auth);
+    let public = channel(f, Kind::Public, "Business skip projections").await;
+    let path = format!(
+        "{BROWSER}/organizations/{}/workspaces/{}/channels/{}",
+        f.scope.organization_id, f.scope.workspace_id, public.id
+    );
+    for (reason, code) in [
+        (BusinessSkipReason::Disabled, "business_skip_disabled"),
+        (
+            BusinessSkipReason::InsufficientCapacity,
+            "business_skip_insufficient_capacity",
+        ),
+        (
+            BusinessSkipReason::CapacityContended,
+            "business_skip_capacity_contended",
+        ),
+    ] {
+        let message = send(
+            f,
+            &channels,
+            channels::Caller::Human(account(f)),
+            &public,
+            code,
+            Some(agent),
+        )
+        .await
+        .message_id
+        .unwrap();
+        let id = channel_delivery(f, message).await;
+        jobs.run_due_jobs(None).await.unwrap();
+        let claim = claims
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|item| item.attempt().delivery_id == id)
+            .cloned()
+            .unwrap();
+        claim.business_skip(Uuid::new_v4(), reason).await.unwrap();
+        let snapshot = expect(
+            call(&f.app, Method::GET, &path, Value::Null, Some(browser)).await,
+            StatusCode::OK,
+        )
+        .await;
+        let activity = &snapshot["agent_activities"][0];
+        assert_eq!(activity["delivery_id"], id.to_string());
+        assert_eq!(activity["reason"], code);
+        assert_eq!(activity["retryable"], false);
+        let messages = expect(
+            call(
+                &f.app,
+                Method::GET,
+                &format!("{path}/messages"),
+                Value::Null,
+                Some(browser),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let row = messages["messages"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["id"] == message.to_string())
+            .unwrap();
+        assert_eq!(
+            row["mention_deliveries"][0],
+            json!({"agent_id":agent,"status":"failed","reason":code})
+        );
+    }
+}
+
+async fn verify_managed_dm_skips(
+    f: &Fixture,
+    jobs: &owlspace_server::jobs::JobRunner,
+    claims: &Mutex<Vec<ManagedClaim>>,
+    agent: Uuid,
+) {
+    use owlspace_server::dispatch::BusinessSkipReason;
+    let channels = Channels::new(&f.auth);
+    let human = channels::Caller::Human(account(f));
+    for stale in [false, true] {
+        let sent = channels
+            .send_dm(f.scope, human, agent, 1, message("Managed DM", None))
+            .await
+            .unwrap();
+        let id = channel_delivery(f, sent.message_id.unwrap()).await;
+        jobs.run_due_jobs(None).await.unwrap();
+        let handle = claims
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|claim| claim.attempt().delivery_id == id)
+            .cloned()
+            .unwrap();
+        if stale {
+            sqlx::query(
+                "UPDATE deliveries SET claim_by=clock_timestamp()-interval '1 second' WHERE id=$1",
+            )
+            .bind(id)
+            .execute(&f.pool)
+            .await
+            .unwrap();
+        }
+        let operation = Uuid::new_v4();
+        for _ in 0..2 {
+            let result = handle
+                .business_skip(operation, BusinessSkipReason::Disabled)
+                .await;
+            if stale {
+                assert!(matches!(result, Err(DeliveryError::Stale)));
+            } else {
+                assert_eq!(
+                    result.unwrap().outcome,
+                    CompletionOutcome::BusinessSkip(BusinessSkipReason::Disabled)
+                );
+            }
+        }
+        let notices: Vec<(Uuid, String)> = sqlx::query_as(
+            "SELECT recipient_account_id, reason FROM notifications WHERE source_id=$1 AND category='system'",
+        ).bind(id).fetch_all(&f.pool).await.unwrap();
+        let reason = if stale {
+            "claim_deadline_expired"
+        } else {
+            "business_skip_disabled"
+        };
+        assert_eq!(notices, vec![(f.owner, reason.into())]);
+        let terminal: (String, String) =
+            sqlx::query_as("SELECT state, reason FROM deliveries WHERE id=$1")
+                .bind(id)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(terminal, ("failed".into(), reason.into()));
+    }
+}
+
+async fn test_managed_space_file(f: &Fixture, root: &std::path::Path) -> (Uuid, Uuid) {
+    use sha2::{Digest, Sha256};
+    let (path, version) = (Uuid::new_v4(), Uuid::new_v4());
+    let key = version.to_string();
+    let content = b"workspace fixture";
+    tokio::fs::write(root.join(&key), content).await.unwrap();
+    let mut tx = f.pool.begin().await.unwrap();
+    sqlx::query(
+        "INSERT INTO space_paths (organization_id,workspace_id,path_id,canonical_path)
+        VALUES ($1,$2,$3,'workspace.txt')",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .bind(path)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO space_file_versions (organization_id,workspace_id,path_id,version_id,storage_key,size_bytes,sha256,content_type,created_by_account_id)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,'text/plain',$8)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(path).bind(version).bind(key)
+        .bind(i64::try_from(content.len()).unwrap()).bind(hex::encode(Sha256::digest(content))).bind(f.owner)
+        .execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE space_paths SET current_version_id=$2 WHERE path_id=$1")
+        .bind(path)
+        .bind(version)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    (path, version)
+}
+
+async fn test_message_attachment(
+    f: &Fixture,
+    root: &std::path::Path,
+    message: Uuid,
+    name: &str,
+) -> Uuid {
+    use sha2::{Digest, Sha256};
+    let id = Uuid::new_v4();
+    let key = id.to_string();
+    tokio::fs::write(root.join(&key), name.as_bytes())
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO attachments (organization_id, workspace_id, id, message_id, storage_key, size_bytes,
+        sha256, content_type, filename) VALUES ($1,$2,$3,$4,$5,$6,$7,'text/plain',$8)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(id).bind(message)
+        .bind(key).bind(i64::try_from(name.len()).unwrap()).bind(hex::encode(Sha256::digest(name.as_bytes()))).bind(name)
+        .execute(&f.pool).await.unwrap();
+    id
+}
+
+async fn register_managed_automation_peer(
+    f: &Fixture,
+    browser: &Browser,
+    initiating_agent: Uuid,
+) -> (Uuid, Uuid, Uuid) {
+    use owlspace_server::authority::GroupChange;
+    use owlspace_types::fleet::{AgentPermission, AgentRegistrationRequest};
+    let (machine, agent) = (Uuid::new_v4(), Uuid::new_v4());
+    let scope = f.scope;
+    let mut tx = f.auth.begin().await.unwrap();
+    let machine_effects = f
+        .auth
+        .register_workspace_machine(
+            &mut tx,
+            account(f),
+            scope,
+            machine,
+            Uuid::new_v4(),
+            "Scheduled machine",
+        )
+        .await
+        .unwrap();
+    let agent_effects = f
+        .auth
+        .register_workspace_agent(
+            &mut tx,
+            account(f),
+            &owlspace_server::auth::ManagedAgentRegistration {
+                scope,
+                machine_id: machine,
+                agent: AgentRegistrationRequest {
+                    agent_id: agent,
+                    name: "Scheduled Agent".into(),
+                    permissions: vec![AgentPermission::Read],
+                },
+                delivery_purposes: vec![DeliveryPurpose::Automation],
+            },
+        )
+        .await
+        .unwrap();
+    // The invoking Agent can target this Machine; the human who initiated its claim cannot.
+    sqlx::query(
+        "DELETE FROM group_machines WHERE (organization_id,workspace_id,machine_id)=($1,$2,$3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(machine)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    machine_effects.publish(&f.auth).await;
+    agent_effects.publish(&f.auth).await;
+    let mut tx = f.auth.begin().await.unwrap();
+    let group = f
+        .auth
+        .authority()
+        .change_group(
+            &mut tx,
+            account(f),
+            scope,
+            GroupChange::Create("Agent only"),
+        )
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO group_machines (organization_id,workspace_id,group_id,machine_id) VALUES ($1,$2,$3,$4)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(group).bind(machine).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+    set_managed_group_member(f, browser, group, initiating_agent, true).await;
+    (machine, agent, group)
+}
+
+async fn register_managed_mention_peer(f: &Fixture, machine: Uuid) -> Uuid {
+    use owlspace_types::fleet::{AgentPermission, AgentRegistrationRequest};
+    let id = Uuid::new_v4();
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = f
+        .auth
+        .register_workspace_agent(
+            &mut tx,
+            account(f),
+            &owlspace_server::auth::ManagedAgentRegistration {
+                scope: f.scope,
+                machine_id: machine,
+                agent: AgentRegistrationRequest {
+                    agent_id: id,
+                    name: "Mention peer".into(),
+                    permissions: vec![AgentPermission::Read, AgentPermission::Write],
+                },
+                delivery_purposes: vec![DeliveryPurpose::Attention],
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+    id
+}
+
+type MentionReservation = (Uuid, Uuid, Option<Uuid>, Option<Uuid>);
+
+async fn mention_reservations(f: &Fixture, source: Uuid) -> Vec<MentionReservation> {
+    sqlx::query_as("SELECT target_agent_id,actor_principal_id,authorizer_account_id,authorizer_principal_id FROM deliveries WHERE source_id=$1 AND input_kind='explicit_mention'")
+        .bind(source).fetch_all(&f.pool).await.unwrap()
+}
+
+async fn set_managed_group_member(
+    f: &Fixture,
+    browser: &Browser,
+    group: Uuid,
+    principal: Uuid,
+    present: bool,
+) {
+    use crate::common::auth::{BROWSER, call, expect};
+    let path = format!(
+        "{BROWSER}/organizations/{}/workspaces/{}/groups/{group}/principals/{principal}",
+        f.scope.organization_id, f.scope.workspace_id
+    );
+    let method = if present { Method::PUT } else { Method::DELETE };
+    expect(
+        call(&f.app, method, &path, Value::Null, Some(browser)).await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+}
+
+async fn managed_root_principal(f: &Fixture) -> Uuid {
+    let scope = f.scope;
+    sqlx::query_scalar(
+        "SELECT p.id FROM members m JOIN principals p ON (p.organization_id,p.workspace_id,p.member_id)=(m.organization_id,m.workspace_id,m.id) WHERE (m.organization_id,m.workspace_id,m.account_id)=($1,$2,$3)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(f.owner)
+    .fetch_one(&f.pool)
+    .await
+    .unwrap()
+}
+
+async fn create_root_dispatch_group(f: &Fixture, browser: &Browser, machine: Uuid) -> Uuid {
+    create_dispatch_group(
+        f,
+        browser,
+        "Human root only",
+        machine,
+        managed_root_principal(f).await,
+    )
+    .await
+}
+
+async fn create_dispatch_group(
+    f: &Fixture,
+    browser: &Browser,
+    name: &str,
+    machine: Uuid,
+    principal: Uuid,
+) -> Uuid {
+    use crate::common::auth::{BROWSER, call, expect};
+    use owlspace_server::authority::GroupChange;
+    let scope = f.scope;
+    let mut tx = f.auth.begin().await.unwrap();
+    let group = f
+        .auth
+        .authority()
+        .change_group(&mut tx, account(f), scope, GroupChange::Create(name))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    set_managed_group_member(f, browser, group, principal, true).await;
+    let path = format!(
+        "{BROWSER}/organizations/{}/workspaces/{}/groups/{group}/machines/{machine}",
+        scope.organization_id, scope.workspace_id
+    );
+    expect(
+        call(&f.app, Method::PUT, &path, Value::Null, Some(browser)).await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    group
 }

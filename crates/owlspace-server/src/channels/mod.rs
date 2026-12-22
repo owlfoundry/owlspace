@@ -350,6 +350,7 @@ pub struct ChannelDelta<'a> {
     pub message: Option<&'a Message>,
     pub new_agent_mentions: &'a [Uuid],
     pub actor: Participant,
+    pub(crate) managed_authorizer: Option<(Option<Uuid>, Option<Uuid>)>,
     pub viewer: bool,
     pub authorizer: crate::authority::Authorizer,
     pub can_read: bool,
@@ -805,6 +806,11 @@ impl<'a> Channels<'a> {
         command: Command,
         idempotency_key: Option<&str>,
     ) -> Result<Committed> {
+        if matches!(caller, Caller::Managed(_))
+            && !matches!(&command, Command::Append { .. } | Command::Edit { .. })
+        {
+            return Err(AuthorityError::Denied.into());
+        }
         let delete = command.is_delete();
         let (mut tx, channel_id, actor, quota) = self
             .lock_destination(scope, caller, destination, &command)
@@ -900,6 +906,11 @@ impl<'a> Channels<'a> {
                 .await
                 .map_err(comment_file_error)?;
         }
+        if let Caller::Managed(managed) = caller {
+            managed
+                .authorize_in(&mut tx, scope, WorkspaceAction::Write)
+                .await?;
+        }
         storage.commit(tx, self.auth.authority()).await?;
         ObserverEffects::committed(committed.next_wake_at);
         if delete {
@@ -972,7 +983,15 @@ impl<'a> Channels<'a> {
         limit: i64,
     ) -> Result<HistorySlice> {
         let channel = self.mcp_channel(tx, scope, caller, channel_id).await?;
-        Self::history_rows(tx, scope, channel, HistoryWindow::After(after_seq), limit).await
+        Self::history_rows(
+            tx,
+            scope,
+            channel,
+            HistoryWindow::After(after_seq),
+            limit,
+            matches!(caller, Caller::Managed(_)),
+        )
+        .await
     }
 
     pub(crate) async fn readable_channel(
@@ -1076,7 +1095,7 @@ impl<'a> Channels<'a> {
             .resolve(tx, scope, caller, WorkspaceAction::Read)
             .await?;
         let channel = visibility::load(tx, scope, channel_id, actor).await?;
-        Self::history_rows(tx, scope, channel, window, limit).await
+        Self::history_rows(tx, scope, channel, window, limit, actor.managed).await
     }
 
     async fn history_rows(
@@ -1085,13 +1104,15 @@ impl<'a> Channels<'a> {
         channel: Channel,
         window: HistoryWindow,
         limit: i64,
+        managed: bool,
     ) -> Result<HistorySlice> {
+        let epoch = (managed && channel.kind == Kind::Dm).then_some(channel.thread_epoch);
         let channel_id = channel.id;
         let (rows, projection) =
-            timeline::history(tx, scope, channel_id, window, limit + 1).await?;
+            timeline::history(tx, scope, channel_id, window, limit + 1, epoch).await?;
         let earlier = match window {
             HistoryWindow::After(seq) if seq > 0 && !rows.is_empty() => {
-                timeline::has_at_or_before(tx, scope, channel_id, seq).await?
+                timeline::has_at_or_before(tx, scope, channel_id, seq, epoch).await?
             }
             _ => false,
         };
@@ -1314,6 +1335,7 @@ impl<'a> Channels<'a> {
                         message: mutation.message.as_ref(),
                         new_agent_mentions: &mutation.new_agent_mentions,
                         actor: actor.participant(),
+                        managed_authorizer: actor.managed_authorizer,
                         viewer: actor.is_viewer(),
                         authorizer: self.auth.authority().authorizer(),
                         can_read,

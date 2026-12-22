@@ -26,11 +26,12 @@ use crate::{
         feed, files as file_http,
     },
     authority::{HumanCaller, WorkspaceAdmission},
-    channels::{ChannelError, Channels, Command, Reader, read_sql},
+    channels::{ChannelError, Channels, Command, Reader},
+    dispatch::ManagedToolCaller,
     files::{
         SpaceFiles, Upload, UploadOwner,
-        chat::{ChatDownload, ChatSource, Promotion},
-        store::ObjectStore,
+        chat::{ChatDownload, ChatFile, ChatSource, Promotion},
+        store::{DownloadTarget, ObjectStore},
     },
     kanban::{
         self, CommentAttachment, CommentContent, CommentEdit, CommentLinks, CommentTarget,
@@ -187,7 +188,7 @@ async fn create_upload(
         Json(file_http::upload_intent_dto(intent, |id| {
             format!(
                 "{}/organizations/{}/workspaces/{}/cards/{card}/comments/upload-intents/{id}/content",
-                ctx.credential.surface().base(),
+                ctx.surface().base(),
                 ctx.path.org,
                 ctx.path.workspace,
             )
@@ -204,7 +205,7 @@ async fn upload_content(
     let owner = kanban::comment_upload_prefix(card);
     files
         .stage_upload(
-            ctx.file_caller(),
+            ctx.file_caller()?,
             ctx.scope,
             required_id(ctx.path.intent)?,
             Some(UploadOwner::Chat {
@@ -223,7 +224,7 @@ async fn cancel_upload(
     let card = ctx.resolve(ctx.card_ref()?, WorkspaceAction::Write).await?;
     files
         .cancel_chat_upload_for_owner(
-            ctx.file_caller(),
+            ctx.file_caller()?,
             ctx.scope,
             required_id(ctx.path.intent)?,
             &kanban::comment_upload_prefix(card),
@@ -298,7 +299,7 @@ async fn attachment_reader(
                 .await?;
             (tx, Reader::agent(agent.agent_id), admission)
         }
-        Caller::Human(_) => return Err(AuthError::Unauthorized.into()),
+        Caller::Human(_) | Caller::Managed(_) => return Err(AuthError::Unauthorized.into()),
     };
     Ok(result)
 }
@@ -309,25 +310,14 @@ pub(super) async fn workspace_list(
     ApiQuery(query): ApiQuery<AttachmentQuery>,
 ) -> Result<Json<dto::AttachmentPage>> {
     let limit = feed::page_limit(query.limit)?;
-    let (mut tx, reader, admission) = attachment_reader(&ctx).await?;
-    let surface = match &ctx.credential {
-        super::Credential::Browser(_) => "browser",
-        super::Credential::Bearer(_, BearerSurface::Machine) => "machine",
-        super::Credential::Bearer(_, BearerSurface::Mcp) => "mcp",
-    };
-    let binding = feed::binding(
-        ctx.scope,
-        reader.id,
-        admission,
-        &("attachments", surface, reader.kind, query.owner_kind),
-    )?;
+    let (mut tx, reader, binding) = attachment_feed(&ctx, query.owner_kind).await?;
     let position: Option<(OffsetDateTime, Uuid)> = query
         .cursor
         .as_deref()
         .map(|cursor| ctx.feed.verify(&binding, cursor))
         .transpose()?;
     let cutoff = cutoff(&ctx.auth, &mut tx, ctx.scope).await?;
-    let predicate = read_sql("ch", "$6", "$7");
+    let predicate = attachment_visibility("$6", "$7", 10);
     let mut rows: Vec<Metadata> = sqlx::query_as(AssertSqlSafe(format!(
         concat!(
             attachment_metadata!(),
@@ -351,6 +341,9 @@ pub(super) async fn workspace_list(
             .map(|kind| matches!(kind, dto::AttachmentOwnerKind::CardComment)),
     )
     .bind(limit + 1)
+    .bind(reader.managed)
+    .bind(reader.discussion.map(|(anchor, _)| anchor))
+    .bind(reader.discussion.map(|(_, epoch)| epoch))
     .fetch_all(&mut *tx)
     .await?;
     let next_cursor = if i64::try_from(rows.len()).unwrap_or(i64::MAX) > limit {
@@ -361,7 +354,7 @@ pub(super) async fn workspace_list(
     } else {
         None
     };
-    let items = if files.is_some() {
+    let items = if files.is_some() && !reader.managed {
         attachment_dtos(&ctx, &mut tx, rows).await?
     } else {
         rows.into_iter()
@@ -370,6 +363,58 @@ pub(super) async fn workspace_list(
     };
     tx.commit().await?;
     Ok(Json(dto::AttachmentPage { items, next_cursor }))
+}
+
+// Attachments inherit their discussion's visibility. For a claim-bound read, the
+// attachment's owning DM message must also belong to the live thread epoch.
+fn attachment_visibility(id: &str, kind: &str, first: u32) -> String {
+    let scope = Reader::scoped_sql("ch", id, kind, first);
+    format!(
+        "({scope} AND (NOT ${first}::bool OR ch.kind <> 'dm' OR m.thread_epoch=ch.thread_epoch))"
+    )
+}
+
+async fn managed_attachment_reader<'a>(
+    auth: &'a AuthService,
+    scope: WorkspaceScope,
+    caller: &ManagedToolCaller,
+) -> Result<(Transaction<'a, Postgres>, Reader)> {
+    let mut tx = caller.begin_read(auth, scope).await?;
+    let access = caller
+        .authorize_in(&mut tx, scope, WorkspaceAction::FileRead)
+        .await?;
+    Ok((tx, Reader::managed(access)))
+}
+
+async fn attachment_feed(
+    ctx: &Context,
+    kind: Option<dto::AttachmentOwnerKind>,
+) -> Result<(Transaction<'_, Postgres>, Reader, Vec<u8>)> {
+    if let Caller::Managed(caller) = ctx.caller() {
+        let (tx, reader) = managed_attachment_reader(&ctx.auth, ctx.scope, caller).await?;
+        let binding = serde_json::to_vec(&(
+            ctx.scope.organization_id,
+            ctx.scope.workspace_id,
+            reader.id,
+            caller.generation(),
+            ("attachments", "managed", kind),
+        ))
+        .map_err(|_| AuthError::Internal)?;
+        return Ok((tx, reader, binding));
+    }
+    let (tx, reader, admission) = attachment_reader(ctx).await?;
+    let surface = match ctx.http_credential()? {
+        super::Credential::Browser(_) => "browser",
+        super::Credential::Bearer(_, BearerSurface::Machine) => "machine",
+        super::Credential::Bearer(_, BearerSurface::Mcp) => "mcp",
+    };
+    let binding = feed::binding(
+        ctx.scope,
+        reader.id,
+        admission,
+        &("attachments", surface, reader.kind, kind),
+    )?;
+    Ok((tx, reader, binding))
 }
 
 async fn list(ctx: Context) -> Result<Response> {
@@ -418,7 +463,7 @@ async fn details(ctx: Context) -> Result<Response> {
 async fn remove(ctx: Context, Query(body): Query<dto::ExpectedRevision>) -> Result<StatusCode> {
     let id = required_id(ctx.path.id)?;
     let mut tx = ctx.auth.begin_read().await?;
-    ctx.file_caller()
+    ctx.file_caller()?
         .authorize(
             ctx.auth.authority(),
             &mut tx,
@@ -454,7 +499,7 @@ async fn remove(ctx: Context, Query(body): Query<dto::ExpectedRevision>) -> Resu
             let committed = Channels::new(&ctx.auth)
                 .apply(
                     ctx.scope,
-                    channel_http::caller(&ctx.credential),
+                    channel_http::caller(ctx.http_credential()?),
                     channel_id,
                     Command::DeleteAttachment {
                         message_id,
@@ -495,7 +540,7 @@ async fn download_url(
     let id = required_id(ctx.path.id)?;
     let mut tx = ctx.auth.begin_read().await?;
     let (account, _) = ctx
-        .file_caller()
+        .file_caller()?
         .authorize(
             ctx.auth.authority(),
             &mut tx,
@@ -536,7 +581,7 @@ async fn download_url(
         dto::AttachmentOwner::ChannelMessage { .. } => Channels::new(&ctx.auth)
             .download_message_attachment(
                 files,
-                channel_http::caller(&ctx.credential),
+                channel_http::caller(ctx.http_credential()?),
                 source,
                 request,
             )
@@ -587,7 +632,7 @@ async fn promote(
             let version = Channels::new(&ctx.auth)
                 .promote_message_attachment_relative(
                     &files,
-                    channel_http::caller(&ctx.credential),
+                    channel_http::caller(ctx.http_credential()?),
                     source,
                     target,
                     request,
@@ -649,7 +694,7 @@ async fn attachment_dtos(
         .deletable_messages(
             tx,
             ctx.scope,
-            channel_http::caller(&ctx.credential),
+            channel_http::caller(ctx.http_credential()?),
             &messages,
         )
         .await
@@ -731,13 +776,84 @@ async fn readable_metadata(
             .readable_channel(
                 tx,
                 ctx.scope,
-                channel_http::caller(&ctx.credential),
+                channel_http::caller(ctx.http_credential()?),
                 channel,
             )
             .await
             .map_err(channel_error)?;
     }
     Ok(row)
+}
+
+pub(crate) async fn mcp_managed_attachment(
+    auth: &AuthService,
+    caller: &ManagedToolCaller,
+    source: ChatSource,
+) -> Result<Metadata> {
+    let (mut tx, reader) = managed_attachment_reader(auth, source.scope, caller).await?;
+    let row = managed_attachment_metadata(auth, &mut tx, reader, source).await?;
+    tx.commit().await?;
+    Ok(row)
+}
+
+async fn managed_attachment_metadata(
+    auth: &AuthService,
+    tx: &mut Transaction<'_, Postgres>,
+    reader: Reader,
+    source: ChatSource,
+) -> Result<Metadata> {
+    let cutoff = cutoff(auth, tx, source.scope).await?;
+    let visible = attachment_visibility("$5", "$6", 7);
+    sqlx::query_as::<_, Metadata>(AssertSqlSafe(format!(
+        concat!(
+            attachment_metadata!(),
+            " AND a.id=$4 AND (a.message_id IS NULL OR {visible})"
+        ),
+        visible = visible,
+    )))
+    .bind(source.scope.organization_id)
+    .bind(source.scope.workspace_id)
+    .bind(cutoff)
+    .bind(source.attachment_id)
+    .bind(reader.id)
+    .bind(reader.kind)
+    .bind(reader.managed)
+    .bind(reader.discussion.map(|(anchor, _)| anchor))
+    .bind(reader.discussion.map(|(_, epoch)| epoch))
+    .fetch_optional(&mut **tx)
+    .await?
+    .filter(|row| row.available)
+    .ok_or(KanbanError::NotFound)
+}
+
+pub(crate) async fn mcp_managed_download(
+    auth: &AuthService,
+    files: &SpaceFiles,
+    caller: &ManagedToolCaller,
+    source: ChatSource,
+) -> Result<(DownloadTarget, std::time::Duration, String)> {
+    let (mut tx, reader) = managed_attachment_reader(auth, source.scope, caller).await?;
+    let metadata = managed_attachment_metadata(auth, &mut tx, reader, source).await?;
+    auth.limiter.check("file_download", reader.id, 120)?;
+    let file: ChatFile = sqlx::query_as(
+        "SELECT id AS attachment_id,storage_key,size_bytes,sha256,content_type,created_at,true AS visible
+         FROM attachments WHERE (organization_id,workspace_id,id)=($1,$2,$3) AND deleted_at IS NULL",
+    ).bind(source.scope.organization_id).bind(source.scope.workspace_id).bind(source.attachment_id)
+     .fetch_optional(&mut *tx).await?.ok_or(KanbanError::NotFound)?;
+    let disposition = file_http::attachment(&metadata.filename);
+    let (target, ttl) = files
+        .download_authorized_chat_file(
+            tx,
+            source,
+            file,
+            ChatDownload {
+                ttl: file_http::DOWNLOAD_TTL,
+                content_disposition: &disposition,
+                preview_app_origin: None,
+            },
+        )
+        .await?;
+    Ok((target, ttl, disposition))
 }
 
 pub(crate) async fn mcp_attachment(

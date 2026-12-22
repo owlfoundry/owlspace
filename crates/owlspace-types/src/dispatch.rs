@@ -393,8 +393,10 @@ pub struct DeliverySelf {
     pub agent_id: Uuid,
     pub principal_id: Uuid,
     pub name: String,
-    pub owner_account_id: Uuid,
-    pub owner_display_name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_account_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owner_display_name: Option<String>,
     pub machine_id: Uuid,
     pub machine_name: String,
 }

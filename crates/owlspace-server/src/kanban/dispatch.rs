@@ -3,13 +3,13 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    authority::WorkspaceScope,
-    dispatch::{ReservationResult, require_work_target},
+    authority::{WorkspaceAction, WorkspaceScope},
+    dispatch::{ReservationResult, require_managed_work_target, require_work_target},
 };
 
 use super::{
-    Caller, Category, DispatchAccounts, Idempotency, Kanban, KanbanError, Result, Revision,
-    links::CardReference,
+    Caller, Card, Category, DispatchAccounts, Idempotency, Kanban, KanbanError, Operation, Result,
+    Revision, links::CardReference,
 };
 
 #[derive(Debug)]
@@ -53,6 +53,15 @@ impl Kanban<'_> {
         let mut op = self
             .operation(&mut tx, scope, actor)
             .with_replay_ttl(replay_ttl);
+        let managed_access = if let Caller::Managed(managed) = caller {
+            let access = managed
+                .authorize_in(op.tx, scope, WorkspaceAction::Write)
+                .await?;
+            require_managed_work_target(op.tx, op.authz, scope, access, target).await?;
+            Some(access)
+        } else {
+            None
+        };
         let request = Idempotency::new(scope, actor, "card_dispatch", key, &(card, target))?;
         if let Some(id) = request.replay(op.tx).await? {
             return Ok(DispatchReceipt {
@@ -67,32 +76,16 @@ impl Kanban<'_> {
                 "dispatch requires a ready eligible Card",
             ));
         }
-        require_work_target(op.tx, op.authz, scope, actor.initiator(), target).await?;
-        let added = op.add_assignee(row.id, target).await?;
-        let previous = (
-            row.execution_agent_id,
-            row.execution_authorizer_account_id,
-            row.execution_authorizer_principal_id,
-        );
-        op.set_execution(&mut row, Some(target));
-        let changed = previous
-            != (
-                row.execution_agent_id,
-                row.execution_authorizer_account_id,
-                row.execution_authorizer_principal_id,
-            );
-        if added || changed {
-            op.save_card(&mut row, changed).await?;
-            let event = op
-                .activity(
-                    &row,
-                    "assignment_changed",
-                    json!({"added": added.then_some(target),
-                "execution_agent_id": {"from": previous.0, "to": target}}),
-                )
-                .await?;
-            op.followers(row.id, "card_assignment", event, None).await?;
+        if managed_access.is_none() {
+            require_work_target(op.tx, op.authz, scope, actor.initiator(), target).await?;
         }
+        select_execution(
+            &mut op,
+            &mut row,
+            target,
+            managed_access.map(|a| a.authorizer),
+        )
+        .await?;
         let (outcome, effects) = self
             .dispatch
             .explicit_work(
@@ -119,6 +112,19 @@ impl Kanban<'_> {
         request
             .record(&mut tx, delivery_id.unwrap_or(Uuid::nil()))
             .await?;
+        if let Caller::Managed(managed) = caller {
+            let access = managed
+                .authorize_in(&mut tx, scope, WorkspaceAction::Write)
+                .await?;
+            require_managed_work_target(
+                &mut tx,
+                self.auth.authority().authorizer(),
+                scope,
+                access,
+                target,
+            )
+            .await?;
+        }
         tx.commit().await?;
         replay.committed(scope);
         Ok(DispatchReceipt {
@@ -126,6 +132,72 @@ impl Kanban<'_> {
             next_wake_at,
         })
     }
+}
+
+impl Operation<'_, '_> {
+    pub(super) async fn authorize_eligibility(&mut self, caller: Caller<'_>) -> Result<()> {
+        let Caller::Managed(managed) = caller else {
+            return Ok(());
+        };
+        let targets: std::collections::BTreeSet<_> = self
+            .eligible
+            .iter()
+            .filter_map(|e| e.execution_agent_id)
+            .collect();
+        if targets.is_empty() {
+            return Ok(());
+        }
+        // Moving a Card or releasing prerequisites can reserve work just like
+        // explicit dispatch; the existing selection is not the caller's grant.
+        let access = managed
+            .authorize_in(self.tx, self.scope, WorkspaceAction::Write)
+            .await?;
+        for target in targets {
+            require_managed_work_target(self.tx, self.authz, self.scope, access, target).await?;
+        }
+        Ok(())
+    }
+}
+
+async fn select_execution(
+    op: &mut Operation<'_, '_>,
+    row: &mut Card,
+    target: Uuid,
+    managed_authorizer: Option<(Option<Uuid>, Option<Uuid>)>,
+) -> Result<()> {
+    let added = op.add_assignee(row.id, target).await?;
+    let previous = (
+        row.execution_agent_id,
+        row.execution_authorizer_account_id,
+        row.execution_authorizer_principal_id,
+    );
+    op.set_execution(row, Some(target));
+    if let Some(authorizer) = managed_authorizer {
+        // The Agent acts; the claim's source authorizes this selection and later retries.
+        (
+            row.execution_authorizer_account_id,
+            row.execution_authorizer_principal_id,
+        ) = authorizer;
+    }
+    let changed = previous
+        != (
+            row.execution_agent_id,
+            row.execution_authorizer_account_id,
+            row.execution_authorizer_principal_id,
+        );
+    if added || changed {
+        op.save_card(row, changed).await?;
+        let event = op
+            .activity(
+                row,
+                "assignment_changed",
+                json!({"added": added.then_some(target),
+                "execution_agent_id": {"from": previous.0, "to": target}}),
+            )
+            .await?;
+        op.followers(row.id, "card_assignment", event, None).await?;
+    }
+    Ok(())
 }
 
 pub(crate) type DeliveryEffects = (
@@ -147,6 +219,7 @@ pub(crate) async fn claim_delivery_work(
         account: None,
         principal: Some(agent),
         human: None,
+        managed_access: None,
     };
     let service = Kanban::new(auth);
     let mut op = service
@@ -181,6 +254,7 @@ pub(crate) async fn fail_delivery_work(
         account: None,
         principal: Some(agent),
         human: None,
+        managed_access: None,
     });
     let service = Kanban::new(auth);
     let mut op = service
