@@ -11,7 +11,14 @@ pub mod store;
 pub use namespace::{Drive, FileNamespace, FileRequestScope};
 use namespace::{FileClaim, FileIdentity};
 
-use std::{borrow::Cow, future::Future, io, pin::Pin, sync::Arc};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    future::Future,
+    io,
+    pin::Pin,
+    sync::Arc,
+};
 
 use futures_util::Stream;
 
@@ -341,6 +348,13 @@ impl SpaceVersion {
             version_id: self.version_id,
         }
     }
+}
+
+/// Current Space Files to resolve inside a locked Workspace.
+/// Paths accept `space://` URIs or namespace-relative paths.
+pub enum WorkspaceSource<'a> {
+    Paths(&'a [String]),
+    Tree(&'a str),
 }
 
 pub struct ReadSnapshotLease {
@@ -1752,6 +1766,81 @@ impl SpaceFiles {
         Ok(())
     }
 
+    /// Resolve the complete current source, ordered by canonical path, on a connection
+    /// that already holds the Workspace write lock and has checked file-read authority.
+    /// A tree matches descendants of a directory, never same-prefix siblings.
+    ///
+    /// With a TTL, pin the immutable versions for external reads after commit. Without
+    /// a TTL, read only the current set so a later transaction can compare it with the
+    /// original snapshot. Roll back on error.
+    pub async fn workspace_source_in(
+        &self,
+        db: &mut PgConnection,
+        scope: WorkspaceScope,
+        source: WorkspaceSource<'_>,
+        limit: u32,
+        pin_ttl: Option<Duration>,
+    ) -> Result<Vec<(SpacePath, SpaceVersion)>> {
+        if !(1..=1000).contains(&limit) {
+            return Err(FileError::Invalid("workspace source limit"));
+        }
+        if pin_ttl.is_some_and(|ttl| !ttl.is_positive() || ttl > Duration::minutes(15)) {
+            return Err(FileError::Invalid("workspace source pin TTL"));
+        }
+        let paths = match source {
+            WorkspaceSource::Tree(root) => {
+                let root = canonical_input(scope.into(), root.strip_suffix('/').unwrap_or(root))?;
+                let prefix = format!("{root}/");
+                let matches = list_active_paths(db, scope, Some(&prefix), None, limit + 1).await?;
+                if matches.len() > limit as usize {
+                    return Err(FileError::Invalid("workspace source exceeds file limit"));
+                }
+                matches
+            }
+            WorkspaceSource::Paths(inputs) => {
+                if inputs.is_empty() || inputs.len() > limit as usize {
+                    return Err(FileError::Invalid("workspace source path count"));
+                }
+                let paths = inputs
+                    .iter()
+                    .map(|path| canonical_input(scope.into(), path))
+                    .collect::<Result<BTreeSet<_>>>()?;
+                if paths.len() != inputs.len() {
+                    return Err(FileError::Invalid("duplicate workspace source path"));
+                }
+                let paths: Vec<_> = paths.into_iter().collect();
+                let matched = sqlx::query_as(
+                    "SELECT * FROM space_paths WHERE (organization_id, scope, ns_id) = ($1, 'workspace', $2)
+                     AND canonical_path = ANY($3) AND current_version_id IS NOT NULL ORDER BY canonical_path",
+                )
+                .bind(scope.organization_id)
+                .bind(scope.workspace_id)
+                .bind(paths)
+                .fetch_all(&mut *db)
+                .await?;
+                if matched.len() != inputs.len() {
+                    return Err(FileError::NotFound);
+                }
+                matched
+            }
+        };
+        if paths.is_empty() {
+            return Ok(Vec::new());
+        }
+        let versions = workspace_source_versions(db, scope, &paths, pin_ttl).await?;
+        paths
+            .into_iter()
+            .map(|path| {
+                let key = (
+                    path.path_id,
+                    path.current_version_id.ok_or(FileError::NotFound)?,
+                );
+                let version = versions.get(&key).cloned().ok_or(FileError::NotFound)?;
+                Ok((path, version))
+            })
+            .collect()
+    }
+
     pub async fn begin_read_snapshot(
         &self,
         caller: FileCaller<'_>,
@@ -1792,6 +1881,56 @@ impl SpaceFiles {
             versions,
         })
     }
+}
+
+async fn workspace_source_versions(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    paths: &[SpacePath],
+    ttl: Option<Duration>,
+) -> Result<BTreeMap<(Uuid, Uuid), SpaceVersion>> {
+    let (path_ids, version_ids): (Vec<_>, Vec<_>) = paths
+        .iter()
+        .map(|path| {
+            Ok((
+                path.path_id,
+                path.current_version_id.ok_or(FileError::NotFound)?,
+            ))
+        })
+        .collect::<Result<Vec<_>>>()?
+        .into_iter()
+        .unzip();
+    let selection = "unnest($3::uuid[], $4::uuid[]) AS source(path_id, version_id)
+        WHERE (v.organization_id, v.scope, v.ns_id) = ($1, 'workspace', $2)
+            AND (v.path_id, v.version_id) = (source.path_id, source.version_id)
+            AND v.deleted_at IS NULL
+            AND NOT EXISTS (SELECT 1 FROM blob_gc_jobs g WHERE g.storage_key = v.storage_key)";
+    let versions: Vec<SpaceVersion> = if let Some(ttl) = ttl {
+        let expires_at = intents::now(db).await? + ttl;
+        let sql = format!("UPDATE space_file_versions v SET read_pinned_until =
+            GREATEST(COALESCE(v.read_pinned_until, '-infinity'), $5) FROM {selection} RETURNING v.*");
+        sqlx::query_as(AssertSqlSafe(sql))
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(path_ids)
+            .bind(version_ids)
+            .bind(expires_at)
+            .fetch_all(db)
+            .await?
+    } else {
+        let sql = format!("SELECT v.* FROM space_file_versions v, {selection}");
+        sqlx::query_as(AssertSqlSafe(sql))
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(path_ids)
+            .bind(version_ids)
+            .fetch_all(db)
+            .await?
+    };
+    Ok(versions
+        .into_iter()
+        .map(|v| ((v.path_id, v.version_id), v))
+        .collect())
 }
 
 async fn check_space_quota(

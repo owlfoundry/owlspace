@@ -4779,6 +4779,11 @@ export interface components {
         };
         /** @enum {string} */
         FollowState: "following" | "unfollowed";
+        /** @description Secrets disclosed only in the response that wins the initial set or rotation. */
+        GeneratedPageAccess: {
+            passphrase: string;
+            share_url: string;
+        };
         GroupMachineGrant: {
             automatic: boolean;
             /** Format: uuid */
@@ -5379,6 +5384,145 @@ export interface components {
             key: string;
             kind: components["schemas"]["OwlAuthProviderKind"];
         };
+        PageCanPublish: {
+            private: boolean;
+            public: boolean;
+        };
+        PageConfigureRequest: {
+            /** Format: uuid */
+            organization_id: string;
+            password?: string | null;
+            request_key: string;
+            rotate_password?: boolean | null;
+            spa_fallback?: boolean | null;
+            ttl_preset?: components["schemas"]["PageTtlPreset"] | null;
+            visibility?: components["schemas"]["PageVisibility"] | null;
+            /** Format: uuid */
+            workspace_id: string;
+        };
+        PageConfigureResponse: {
+            generated_access?: components["schemas"]["GeneratedPageAccess"] | null;
+            page: components["schemas"]["PageSummary"];
+            status: components["schemas"]["PageConfigureStatus"];
+        };
+        /** @enum {string} */
+        PageConfigureStatus: "updated" | "projecting";
+        PageCounts: {
+            private: components["schemas"]["PageQuotaBucket"];
+            public: components["schemas"]["PageQuotaBucket"];
+            publishes_last_hour: components["schemas"]["PageQuotaBucket"];
+        };
+        /** @enum {string} */
+        PageKind: "markdown" | "website";
+        PageLimits: {
+            can_publish: components["schemas"]["PageCanPublish"];
+            counts: components["schemas"]["PageCounts"];
+            /** @description An optional same-origin management link. */
+            manage_url?: string | null;
+            /** Format: int64 */
+            max_file_size_bytes: number;
+            /** Format: int32 */
+            max_page_files: number;
+            ttl_options: components["schemas"]["PageTtlOption"][];
+        };
+        PagePublishRequest: {
+            kind: components["schemas"]["PageKind"];
+            /** Format: uuid */
+            organization_id: string;
+            /** Format: uuid */
+            page_id?: string | null;
+            password?: string | null;
+            request_key: string;
+            rotate_password?: boolean;
+            slug?: string | null;
+            source_space_path: string;
+            /** @description Exact source manifest for a staged directory. Omit to resolve the source path at the server. */
+            source_space_paths?: string[] | null;
+            spa_fallback?: boolean;
+            ttl_preset: components["schemas"]["PageTtlPreset"];
+            visibility: components["schemas"]["PageVisibility"];
+            /** Format: uuid */
+            workspace_id: string;
+        };
+        PagePublishResponse: {
+            generated_access?: components["schemas"]["GeneratedPageAccess"] | null;
+            page?: components["schemas"]["PageSummary"] | null;
+            request_key: string;
+            /** Format: int32 */
+            staged_files?: number | null;
+            status: components["schemas"]["PagePublishStatus"];
+            /** Format: int32 */
+            total_files?: number | null;
+        };
+        PagePublishResumeRequest: {
+            /** Format: uuid */
+            organization_id: string;
+            request_key: string;
+            /** Format: uuid */
+            workspace_id: string;
+        };
+        /** @enum {string} */
+        PagePublishStatus: "published" | "processing" | "projecting";
+        PageQuotaBucket: {
+            /** Format: int64 */
+            current: number;
+            /** Format: int64 */
+            limit: number;
+        };
+        PagesListResponse: {
+            items: components["schemas"]["PageSummary"][];
+            limits: components["schemas"]["PageLimits"];
+            next_cursor?: string | null;
+        };
+        /** @enum {string} */
+        PageStatus: "active" | "projecting" | "suspended" | "expired" | "deleted";
+        PageSummary: {
+            /** Format: date-time */
+            expires_at?: string | null;
+            /** Format: int32 */
+            file_count: number;
+            /** Format: date-time */
+            first_published_at: string;
+            kind: components["schemas"]["PageKind"];
+            /** Format: date-time */
+            last_published_at: string;
+            /** Format: uuid */
+            page_id: string;
+            /** Format: int64 */
+            revision: number;
+            slug: string;
+            source_space_path: string;
+            spa_fallback: boolean;
+            status: components["schemas"]["PageStatus"];
+            /** Format: int64 */
+            total_bytes: number;
+            ttl_preset: components["schemas"]["PageTtlPreset"];
+            url: string;
+            visibility: components["schemas"]["PageVisibility"];
+        };
+        PageTtlOption: {
+            allowed: boolean;
+            badge?: string | null;
+            preset: components["schemas"]["PageTtlPreset"];
+            /** Format: int64 */
+            seconds?: number | null;
+        };
+        /** @enum {string} */
+        PageTtlPreset: "1d" | "7d" | "30d" | "90d" | "never";
+        PageUnpublishRequest: {
+            /** Format: uuid */
+            organization_id: string;
+            page_ids: string[];
+            /** Format: uuid */
+            workspace_id: string;
+        };
+        PageUnpublishResponse: {
+            already_inactive_ids: string[];
+            pending_projection_ids: string[];
+            unpublished_ids: string[];
+        };
+        /** @enum {string} */
+        PageVisibility: "public" | "private";
         PasswordChange: {
             current_password: string;
             new_password: string;

@@ -175,6 +175,27 @@ Under that prefix, owners and admins can `PUT /file-quotas/default-personal` or 
 
 For local storage, `GET /downloads/{token}` authorizes the request solely through the signed, expiring GET capability and sends an attachment with `nosniff` and `no-store`. S3 transfers use operation-specific presigned URLs directly against the payload store.
 
+### Hosted Pages capability
+
+Deployments advertise the optional `hosted_pages` capability in Browser and Machine discovery. Clients use the advertised origin-root `base_path`, strip its trailing slash, and reject unsafe or cross-origin paths before sending credentials. Hosted Pages operations are scoped to one Organization and Workspace. Reads carry both IDs in the query, and mutations carry them in the request body. Browser writes carry the BFF mutation proof; CLI operations use an Agent Credential or an `all` Scoped PAT for the selected Workspace.
+
+| Method | Relative route    | Result                                      |
+| ------ | ----------------- | ------------------------------------------- |
+| `GET`  | `/`               | Pages, cursor, and effective policy limits  |
+| `GET`  | `/{page_id}`      | Page summary                                |
+| `POST` | `/publish`        | Publish or replace a Workspace source       |
+| `POST` | `/publish/resume` | Advance a pending publish by request key    |
+| `PATCH`| `/{page_id}`      | Update visibility, access, TTL, or SPA mode |
+| `POST` | `/unpublish`      | Unpublish one to 50 pages in the Workspace  |
+
+Publish takes a Workspace Space Files source path and optionally an exact manifest of one to 1,000 source file paths. Clients use the same `request_key` throughout one publish. A `202 processing` response requires a bounded retry through `/publish/resume`, with only scope and request key; each continuation is authorized again. A `200 published` or `202 projecting` response ends the publish loop. Both can carry one-time generated access in the response that commits the change. An omitted TTL on configure preserves the existing absolute expiration.
+
+`owlspace page` exposes `publish`, `resume`, `list`, `get`, `configure`, and `unpublish`. Local publish checks capability availability before touching the source, rejects symlinks, and uploads a deterministic set using the Space Files API under a Workspace `pages/` directory. A directory publish sends the exact committed file paths; older files at the same destination are excluded. A failed page publish preserves committed source files.
+
+Pass a custom private-page passphrase to `publish` or `configure` with `--password-stdin`. A command using that flag supplies its credential separately from stdin. On pending or uncertain publish outcomes the CLI reports the request key and `page resume` continuation. Resume sends only the key and scope. Retry the same settings after an uncertain configure outcome with the original `--request-key`. The CLI emits one-time generated share URLs only in command output and splits unpublish requests into batches of at most 50 IDs.
+
+See [extension seams](10-pwa-ui-operations-and-tech-stack.md#extension-seams) for transactional publish and authorization support.
+
 ### Discussion attachments
 
 `GET /api/browser/organizations/{org}/workspaces/{workspace}/attachments` lists visible metadata in descending `(created_at, id)` order. The page size defaults to 50 and accepts 1–100. Optional `owner_kind` selects `card_comment` or `channel_message`. Continue with the returned `next_cursor`, when present, and the same filter. Every page checks Workspace Read and filters owner visibility before selecting rows and the next cursor.

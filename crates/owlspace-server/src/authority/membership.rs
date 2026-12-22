@@ -510,6 +510,9 @@ impl Authority {
         if updated.rows_affected() != 0 {
             if change == WorkspaceLifecycle::Delete {
                 effects = self.retire_workspace(tx, scope, keys).await?;
+                if let Some(hook) = &self.workspace_deleted {
+                    hook.deleted(tx, scope).await?;
+                }
             }
             if change != WorkspaceLifecycle::Reopen {
                 crate::dispatch::supersede_unauthorized(tx, self.authorizer(), scope, None, None)

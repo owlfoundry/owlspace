@@ -8,7 +8,10 @@ use uuid::Uuid;
 
 use super::{AuthError, AuthService, B64, Result, Secret, hash, matches_digest};
 use crate::{
-    authority::{AuthorityError, HumanCaller, OrgAction, OrgRole, lock_accounts},
+    authority::{
+        AuthorityError, AuthorizedHuman, HumanCaller, OrgAction, OrgRole, WorkspaceAction,
+        WorkspaceScope, lock_accounts, lock_workspace,
+    },
     jobs::record_committed_wake,
 };
 use base64::Engine as _;
@@ -245,6 +248,50 @@ impl AuthService {
     ) -> Result<HumanCaller> {
         lock_accounts(tx, &[session.account_id]).await?;
         self.recheck_caller(tx, session).await
+    }
+
+    /// Fence an extension write that depends on Workspace file reads.
+    /// Validate the browser mutation proof and call [`Self::verify_provider_session`]
+    /// before opening the write transaction.
+    ///
+    /// # Errors
+    /// Rejects stale sessions, insufficient Workspace authority, and stopped Organizations.
+    pub async fn fence_workspace_write(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+    ) -> Result<AuthorizedHuman> {
+        lock_accounts(tx, &[session.account_id]).await?;
+        self.authority
+            .lock_org_exclusive(tx, scope.organization_id)
+            .await?;
+        let write_access = self
+            .authority
+            .check_write_access(tx, scope.organization_id)
+            .await;
+        let locked = lock_workspace(tx, scope).await;
+        let row = self.check_session(tx, session, false).await?;
+        if row.password_version.is_none()
+            && session
+                .provider_verified_until
+                .is_none_or(|until| Instant::now() >= until)
+        {
+            return Err(AuthError::ProviderUnavailable);
+        }
+        let caller = HumanCaller {
+            account_id: row.account_id,
+        };
+        let admission = self
+            .authority
+            .authorizer()
+            .workspace_admission(tx, caller, scope)
+            .await?;
+        let writer = admission.authorize(caller.account_id, WorkspaceAction::Write)?;
+        admission.authorize(caller.account_id, WorkspaceAction::FileRead)?;
+        locked?;
+        write_access?;
+        Ok(writer)
     }
 
     pub(crate) async fn recheck_caller(

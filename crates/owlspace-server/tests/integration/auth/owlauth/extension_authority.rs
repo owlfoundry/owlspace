@@ -177,3 +177,70 @@ async fn operator_owner_grant_commits_or_rolls_back_extension_accounting_with_th
     );
     server.abort();
 }
+
+async fn extension_workspace_write(
+    State(auth): State<AuthService>,
+    Path((org, workspace, verify)): Path<(Uuid, Uuid, bool)>,
+    BrowserMutation(session): BrowserMutation,
+) -> Result<S, AuthError> {
+    let session = if verify {
+        auth.verify_provider_session(session).await?
+    } else {
+        session
+    };
+    let mut tx = auth.begin().await?;
+    auth.fence_workspace_write(
+        &mut tx,
+        &session,
+        WorkspaceScope {
+            organization_id: org,
+            workspace_id: workspace,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    Ok(S::NO_CONTENT)
+}
+
+#[tokio::test]
+async fn workspace_extension_write_requires_current_owlauth_proof() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let cfg = config(&provider, secret(url));
+    let app = ServerBuilder::single_organization(cfg.clone())
+        .with_extension_routes(|ctx| {
+            Router::new()
+                .route(
+                    "/ext/write/{org}/{workspace}/{verify}",
+                    post(extension_workspace_write),
+                )
+                .with_state(ctx.auth)
+        })
+        .build()
+        .await
+        .unwrap();
+    let (browser, account) = hosted_session(&app, &provider).await;
+    ServerBuilder::single_organization(cfg)
+        .grant_owner(OwnerSelector::AccountId(account))
+        .await
+        .unwrap();
+    let (org, workspace): (Uuid, Uuid) =
+        sqlx::query_as("SELECT id, default_workspace_id FROM organizations WHERE kind = 'fixed'")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let write = |verify| {
+        let path = format!("/ext/write/{org}/{workspace}/{verify}");
+        let app = &app;
+        let browser = &browser;
+        async move { call(app, Method::POST, &path, Value::Null, Some(browser)).await }
+    };
+    let denied = expect(write(false).await, S::SERVICE_UNAVAILABLE).await;
+    assert_eq!(denied["code"], "identity_provider_unavailable");
+    assert_eq!(provider.introspections.load(SeqCst), 0);
+    expect(write(true).await, S::NO_CONTENT).await;
+    assert_eq!(provider.introspections.load(SeqCst), 1);
+    server.abort();
+}

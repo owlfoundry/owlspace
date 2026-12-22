@@ -368,6 +368,16 @@ pub trait OrganizationCreated: Send + Sync + 'static {
     ) -> AuthorityFuture<'a, ()>;
 }
 
+/// In-transaction handoff for a downstream Workspace extension.
+pub trait WorkspaceDeleted: Send + Sync + 'static {
+    /// Retire extension-owned state through `db`. Failure aborts Workspace deletion.
+    fn deleted<'a>(
+        &'a self,
+        db: &'a mut PgConnection,
+        scope: WorkspaceScope,
+    ) -> AuthorityFuture<'a, ()>;
+}
+
 /// The in-process Core service. Begin a READ COMMITTED transaction, call the service,
 /// and commit only on success. Adapters must select this isolation explicitly, for example
 /// with `pool.begin_with("BEGIN ISOLATION LEVEL READ COMMITTED")`. After waiting for a
@@ -379,6 +389,7 @@ pub struct Authority {
     audit_retention_days: Option<u32>,
     pub(crate) usage: crate::usage::UsageReporter,
     created: Option<Arc<dyn OrganizationCreated>>,
+    workspace_deleted: Option<Arc<dyn WorkspaceDeleted>>,
 }
 
 /// Organization fences acquired after account locks and before Workspace locks.
@@ -421,6 +432,7 @@ impl Authority {
             audit_retention_days: None,
             usage: crate::usage::UsageReporter::default(),
             created: None,
+            workspace_deleted: None,
         }
     }
 
@@ -458,6 +470,11 @@ impl Authority {
     #[must_use]
     pub fn with_organization_created(mut self, hook: impl OrganizationCreated) -> Self {
         self.created = Some(Arc::new(hook));
+        self
+    }
+
+    pub(crate) fn with_workspace_deleted(mut self, hook: impl WorkspaceDeleted) -> Self {
+        self.workspace_deleted = Some(Arc::new(hook));
         self
     }
 
