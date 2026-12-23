@@ -22,7 +22,10 @@ import {
 } from "./pages/Auth";
 import { forgetConnectorReturn } from "./pages/connectors/OAuthNotice";
 import { OAuthConsent } from "./pages/OAuthConsent";
-import { CreateOrganization } from "./pages/Workspace";
+import {
+  CreateOrganization,
+  OrganizationCreationForm,
+} from "./pages/Workspace";
 import {
   agentsRedirect,
   defaultWorkspace,
@@ -87,6 +90,8 @@ function AvailableWorkspaces({
       : undefined;
   const organizations = scopedOrg ? [scopedOrg] : session.organizations;
   const [createOrganization, setCreateOrganization] = useState(false);
+  const [openingFirstOrganization, setOpeningFirstOrganization] =
+    useState(false);
   const recent = readRecentWorkspace(session.account_id);
   const settings = resolveSettings(
     pathname,
@@ -224,30 +229,43 @@ function AvailableWorkspaces({
     );
   }
   const empty = session.organizations.length === 0;
+  const creatingFirstOrganization =
+    tenancy === "multi_organization" && (empty || openingFirstOrganization);
   return (
     <AuthFrame
       kicker={t("cloud.access")}
-      title={empty ? t("app.youReSignedIn") : t("app.openAWorkspace")}
+      title={t(
+        creatingFirstOrganization
+          ? "app.welcomeToOwlSpace"
+          : empty
+            ? "app.youReSignedIn"
+            : "app.openAWorkspace",
+      )}
       detail={t("app.signedInAs", {
         account: session.email ?? session.display_name,
       })}
     >
-      {empty ? (
+      {creatingFirstOrganization ? (
+        <>
+          <OrganizationCreationForm
+            onCommitted={() => setOpeningFirstOrganization(true)}
+            onOpened={() => setOpeningFirstOrganization(false)}
+            initialName={
+              session.display_name.trim() || t("app.defaultOrganizationName")
+            }
+          />
+          <p className="entry-foot">{t("app.openTeamInvitation")}</p>
+        </>
+      ) : empty ? (
         <>
           <EmptyState
             variant="section"
             title={t("app.noOrganizationAccessYet")}
-            detail={t(
-              tenancy === "single_organization"
-                ? "app.askAnOrganizationOwnerForAnInvitation"
-                : "app.askOrCreateOrganization",
-            )}
+            detail={t("app.askAnOrganizationOwnerForAnInvitation")}
           />
-          {tenancy === "single_organization" && (
-            <code className="command-hint">
-              owlspace-server admin grant-owner --help
-            </code>
-          )}
+          <code className="command-hint">
+            owlspace-server admin grant-owner --help
+          </code>
         </>
       ) : (
         <>
@@ -274,7 +292,7 @@ function AvailableWorkspaces({
           )}
         </>
       )}
-      {tenancy === "multi_organization" && (
+      {!creatingFirstOrganization && tenancy === "multi_organization" && (
         <>
           <Button variant="primary" onClick={() => setCreateOrganization(true)}>
             {t("workspace.createOrganization")}

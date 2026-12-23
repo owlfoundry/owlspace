@@ -84,6 +84,13 @@ pub struct ResourceName {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+pub struct CreateOrganizationRequest {
+    pub name: String,
+    /// Defaults to the Organization name when omitted or blank.
+    pub workspace_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct CreatedOrganization {
     pub organization_id: Uuid,
     pub default_workspace_id: Uuid,

@@ -14,9 +14,9 @@ use owlspace_types::{
     TenancyMode,
     auth::{
         AccountChangeRequest, AccountPage, AccountStatus, AccountSummary, HumanAccount,
-        InviteAcceptance, InviteRegistration, LocalRegistration, OwlAuthLogin, OwlAuthLoginRequest,
-        OwlAuthPublicConfig, PasswordChange, PasswordLogin, PasswordResetCompletion, PatExchange,
-        PatRequest,
+        InviteAcceptance, InviteRegistration, LocalRegistration, LocalSetup, OwlAuthLogin,
+        OwlAuthLoginRequest, OwlAuthPublicConfig, PasswordChange, PasswordLogin,
+        PasswordResetCompletion, PatExchange, PatRequest,
     },
 };
 use uuid::Uuid;
@@ -286,7 +286,7 @@ async fn setup(
     _: SetupPending,
     _: ExactOrigin,
     source: Source,
-    Json(input): Json<LocalRegistration>,
+    Json(input): Json<LocalSetup>,
 ) -> Result<impl IntoResponse> {
     service.limiter.check("setup", source.0, 10)?;
     let account_id = service.bootstrap(input).await?;

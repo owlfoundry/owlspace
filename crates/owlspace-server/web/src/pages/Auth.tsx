@@ -44,6 +44,10 @@ import {
   Pill,
   Skeleton,
 } from "../components/ui";
+import {
+  OrganizationNameFields,
+  organizationNames,
+} from "../components/OrganizationNameFields";
 import { field, useAction } from "../components/ui/action";
 import { isInvitation, safeReturn, rememberReturn } from "../routes";
 
@@ -388,7 +392,8 @@ export function Setup() {
           className="stack"
           onSubmit={(event) => {
             event.preventDefault();
-            const body = registration(new FormData(event.currentTarget));
+            const data = new FormData(event.currentTarget);
+            const body = { ...registration(data), ...organizationNames(data) };
             void action.run(async () => {
               const { response } = await api.POST("/api/browser/setup", {
                 body,
@@ -406,6 +411,7 @@ export function Setup() {
           }}
         >
           <IdentityFields registration />
+          <OrganizationNameFields fallbackName="OwlSpace" />
           <ErrorState error={action.error} />
           <Button variant="primary" type="submit" disabled={action.pending}>
             {action.pending

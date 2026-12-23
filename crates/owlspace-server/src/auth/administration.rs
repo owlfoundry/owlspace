@@ -157,13 +157,18 @@ fn wake_after_commit() -> StatusCode {
 async fn create_organization(
     State(auth): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
-    ApiJson(input): ApiJson<dto::ResourceName>,
+    ApiJson(input): ApiJson<dto::CreateOrganizationRequest>,
 ) -> Result<impl IntoResponse> {
     let mut tx = auth.begin().await?;
     let caller = auth.fence_session(&mut tx, &session).await?;
     let org = match auth
         .authority
-        .create_organization(&mut tx, caller, &input.name)
+        .create_organization_with_workspace_name(
+            &mut tx,
+            caller,
+            &input.name,
+            input.workspace_name.as_deref(),
+        )
         .await
     {
         Ok(org) => org,

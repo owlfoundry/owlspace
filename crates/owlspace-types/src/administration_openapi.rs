@@ -1,9 +1,9 @@
 use crate::{
     administration::{
-        CreatedGroup, CreatedInvite, CreatedOrganization, CreatedWorkspace, InviteCreate,
-        InvitePreview, InviteSummary, OrgMembership, OrgMembershipUpdate, ProfileUpdate,
-        ResourceName, WorkspaceCreate, WorkspaceGroup, WorkspaceMembership,
-        WorkspaceMembershipUpdate, WorkspaceUpdate,
+        CreateOrganizationRequest, CreatedGroup, CreatedInvite, CreatedOrganization,
+        CreatedWorkspace, InviteCreate, InvitePreview, InviteSummary, OrgMembership,
+        OrgMembershipUpdate, ProfileUpdate, ResourceName, WorkspaceCreate, WorkspaceGroup,
+        WorkspaceMembership, WorkspaceMembershipUpdate, WorkspaceUpdate,
     },
     auth::AuthFailure,
     auth_openapi::{endpoint, json_endpoint},
@@ -13,7 +13,7 @@ endpoint!(update_profile, patch "/api/browser/me", 204 "Display name updated",
     request_body (content = ProfileUpdate), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 
 json_endpoint!(create_organization, post "/api/browser/organizations", 201 "Team Organization created (multi-Organization only)" => CreatedOrganization,
-    request_body (content = ResourceName), security(("browser_session" = [], "origin" = [], "csrf" = [])));
+    request_body (content = CreateOrganizationRequest), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 
 endpoint!(rename_organization, patch "/api/browser/organizations/{org}", 204 "Organization renamed",
     params(("org" = Uuid, Path)), request_body (content = ResourceName), security(("browser_session" = [], "origin" = [], "csrf" = [])));

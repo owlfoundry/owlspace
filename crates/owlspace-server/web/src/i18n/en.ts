@@ -1152,9 +1152,11 @@ export const en = {
   "cloud.bindingInvalid":
     "Choose an Agent and the required resources from the current catalog.",
   "app.yourPreferences": "Your preferences",
+  "app.welcomeToOwlSpace": "Welcome to OwlSpace",
+  "app.defaultOrganizationName": "My team",
+  "app.openTeamInvitation":
+    "Joining a team? Open the invitation link they sent you.",
   "app.noOrganizationAccessYet": "No Organization access yet",
-  "app.askOrCreateOrganization":
-    "Ask an organization owner for an invitation or create your own organization.",
   "app.askAnOrganizationOwnerForAnInvitation":
     "Ask an Organization owner for an invitation. If you operate this instance, run the owner command on the host.",
   "app.allAccessibleWorkspaces": "All accessible Workspaces",
@@ -1270,6 +1272,13 @@ export const en = {
     "Send selected events to your endpoint as they happen.",
   "workspace.createWorkspace": "Create Workspace",
   "workspace.createOrganization": "Create Organization",
+  "workspace.initialNameOptional": "Workspace name (optional)",
+  "workspace.initialNameHint": "Leave blank to use the Organization name.",
+  "workspace.openingCreatedOrganization": "Opening Workspace…",
+  "workspace.openCreatedOrganization": "Open Workspace",
+  "workspace.openCreatedOrganizationError":
+    "Your Organization was created. Try opening its Workspace again.",
+  "workspace.creatingOrganization": "Creating Organization…",
   "workspace.organizationName": "Organization name",
   "workspace.lifecycle": "Lifecycle",
   "workspace.saveOrganizationName": "Save Organization name",

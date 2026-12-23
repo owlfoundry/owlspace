@@ -11,12 +11,13 @@ import { workspaceCapabilities } from "../api/capabilities";
 import { LanguagePicker } from "../i18n/LanguagePicker";
 import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   api,
   ensureOk,
   queryClient,
+  refreshSessionAfterMutation,
   reloadSession,
   required,
   type Schema,
@@ -40,8 +41,18 @@ import { GuardPolicy } from "../components/LoopGuard";
 import { readable } from "../api/workspace";
 import { ChannelCreationPolicy } from "./discussions/Settings";
 import { ProjectPicker } from "../components/ProjectPicker";
+import {
+  OrganizationNameFields,
+  organizationNames,
+} from "../components/OrganizationNameFields";
 import { field, useAction } from "../components/ui/action";
-import { type Org, type Tenancy, type Workspace } from "../routes";
+import {
+  workspacePath,
+  type Org,
+  type Tenancy,
+  type Workspace,
+} from "../routes";
+import { ValidationError } from "../i18n/validation-error";
 import { ThemePicker } from "../theme";
 import { ChangePasswordDialog } from "./Auth";
 import type { SettingsSignOut } from "../shell/SettingsShell";
@@ -164,38 +175,104 @@ export function CreateOrganization({
   const { t } = useLocale();
   return (
     <Dialog open={open} close={close} title={t("workspace.createOrganization")}>
-      {open && <OrganizationCreationForm close={close} />}
+      {open && <OrganizationCreationForm onOpened={close} />}
     </Dialog>
   );
 }
-function OrganizationCreationForm({ close }: { close: () => void }) {
-  const { t } = useLocale();
+export function useOrganizationCreation({
+  onCommitted,
+  onOpened,
+  replace,
+}: {
+  onCommitted?: (() => void) | undefined;
+  onOpened?: (() => void) | undefined;
+  replace: boolean;
+}) {
   const action = useAction();
   const navigate = useNavigate();
+  const committed = useRef<Schema<"CreatedOrganization">>(undefined);
+  const [created, setCreated] = useState(false);
+
+  function submit(input?: Schema<"CreateOrganizationRequest">) {
+    return action.run(async () => {
+      let receipt = committed.current;
+      if (!receipt) {
+        if (!input) return;
+        receipt = required(
+          await api.POST("/api/browser/organizations", { body: input }),
+        );
+        committed.current = receipt;
+        setCreated(true);
+        onCommitted?.();
+      }
+      const session = await refreshSessionAfterMutation().catch(() => {
+        throw new ValidationError("workspace.openCreatedOrganizationError");
+      });
+      const org = session?.organizations.find(
+        ({ organization_id }) => organization_id === receipt.organization_id,
+      );
+      const workspace = org?.workspaces.find(
+        ({ workspace_id }) => workspace_id === receipt.default_workspace_id,
+      );
+      if (!org || !workspace)
+        throw new ValidationError("workspace.openCreatedOrganizationError");
+      onOpened?.();
+      navigate(workspacePath("multi_organization", org, workspace, "boards"), {
+        replace,
+      });
+    });
+  }
+  return { submit, created, pending: action.pending, error: action.error };
+}
+
+export function OrganizationCreationForm({
+  onCommitted,
+  onOpened,
+  initialName,
+}: {
+  onCommitted?: () => void;
+  onOpened?: () => void;
+  initialName?: string;
+}) {
+  const { t } = useLocale();
+  const { submit, created, pending, error } = useOrganizationCreation({
+    onCommitted,
+    onOpened,
+    replace: initialName !== undefined,
+  });
   return (
     <form
       className="stack"
       onSubmit={(event) => {
         event.preventDefault();
-        const name = field(new FormData(event.currentTarget), "name");
-        void action.run(async () => {
-          const created = required(
-            await api.POST("/api/browser/organizations", { body: { name } }),
-          );
-          await reloadSession();
-          close();
-          navigate(
-            `/${created.organization_id}/${created.default_workspace_id}`,
-          );
-        });
+        if (created) {
+          void submit();
+          return;
+        }
+        const { organization_name, ...workspace } = organizationNames(
+          new FormData(event.currentTarget),
+        );
+        const name = organization_name ?? initialName;
+        if (name) void submit({ name, ...workspace });
       }}
     >
-      <Field label={t("workspace.organizationName")}>
-        <Input name="name" required autoFocus />
-      </Field>
-      <ErrorState error={action.error} />
-      <Button type="submit" variant="primary" disabled={action.pending}>
-        {t("workspace.createOrganization")}
+      <OrganizationNameFields
+        initialName={initialName}
+        fallbackName={initialName}
+        autoFocus={initialName === undefined}
+        disabled={pending || created}
+      />
+      <ErrorState error={error} />
+      <Button type="submit" variant="primary" disabled={pending}>
+        {t(
+          created
+            ? pending
+              ? "workspace.openingCreatedOrganization"
+              : "workspace.openCreatedOrganization"
+            : pending
+              ? "workspace.creatingOrganization"
+              : "workspace.createOrganization",
+        )}
       </Button>
     </form>
   );

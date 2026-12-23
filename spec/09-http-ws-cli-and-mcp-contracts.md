@@ -29,7 +29,9 @@ Bodyless `POST /api/browser/auth/session/renew` requires exact Origin, a live se
 
 Renewal and logout leave the binding cookie unchanged. A delayed renewal cannot make an older session valid alongside a replacement login's binding. Logout revokes the admitted session and clears its credential cookie; the next successful login replaces the binding.
 
-`GET /api/browser/setup` returns `204` when local first-run setup is available and `404` otherwise. `POST` on the same path creates the initial owner (`201`), requires exact Origin, and is rate-limited. `{base_path}/setup` is the app page.
+`GET /api/browser/setup` returns `204` when local first-run setup is available and `404` otherwise. `POST` on the same path creates the fixed Organization, its default Workspace, and the initial owner (`201`). It requires exact Origin and is rate-limited. The body takes `email`, `display_name`, and `password`, plus optional `organization_name` and `workspace_name`. An omitted or blank `organization_name` defaults to `OwlSpace`, including headless bootstrap. `{base_path}/setup` is the app page.
+
+`POST /api/browser/organizations` requires the Organization `name` and accepts an optional `workspace_name`. Both creation endpoints use the final Organization name for the default Workspace if `workspace_name` is omitted or blank. Creation rejects Organization or Workspace names containing NUL with `400`. A supplied Workspace name is trimmed and allows up to 128 Unicode scalar values.
 
 The following paths are relative to `/api/browser`. `O` denotes `/organizations/{org}` and `W` denotes `O/workspaces/{workspace}`. Authorization follows the [Organization and Workspace rules](03-identity-permissions-and-privacy.md#organization-administration-and-invites). Reads require a valid session except the public invite preview; authenticated mutations also require exact Origin and CSRF proof.
 
