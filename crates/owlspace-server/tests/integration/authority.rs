@@ -147,7 +147,7 @@ async fn fixed_bootstrap_is_atomic_and_concurrent_replicas_share_the_pin() {
         (
             owner,
             organization.default_workspace_id,
-            "default".into(),
+            "Self-host".into(),
             "default".into(),
             "owner".into(),
             "admin".into(),

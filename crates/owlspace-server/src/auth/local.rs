@@ -1,5 +1,7 @@
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier, RECOMMENDED_SALT_LEN};
-use owlspace_types::auth::{LocalRegistration, PasswordChange, PasswordLogin, PasswordResetIssued};
+use owlspace_types::auth::{
+    LocalRegistration, LocalSetup, PasswordChange, PasswordLogin, PasswordResetIssued,
+};
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -60,10 +62,12 @@ impl AuthService {
             _ => return Err(ConfigError::Auth("first boot requires both OWLSPACE_BOOTSTRAP_ADMIN_EMAIL and OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD (or its file)").into()),
         };
         match self
-            .bootstrap(LocalRegistration {
+            .bootstrap(LocalSetup {
                 email: email.clone(),
                 display_name: "Administrator".into(),
                 password: password.expose().to_owned(),
+                organization_name: None,
+                workspace_name: None,
             })
             .await
         {
@@ -72,7 +76,7 @@ impl AuthService {
         }
     }
 
-    pub(super) async fn bootstrap(&self, input: LocalRegistration) -> Result<Uuid> {
+    pub(super) async fn bootstrap(&self, input: LocalSetup) -> Result<Uuid> {
         if !self.setup_pending().await? {
             return Err(AuthError::NotFound);
         }
@@ -87,9 +91,20 @@ impl AuthService {
             return Err(AuthError::NotFound);
         }
         let account = register(&mut tx, &email, &input.display_name, &password, false).await?;
+        let organization_name = input
+            .organization_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or("OwlSpace");
         let org = match self
             .authority
-            .bootstrap_single(&mut tx, account, "OwlSpace")
+            .bootstrap_single_with_workspace_name(
+                &mut tx,
+                account,
+                organization_name,
+                input.workspace_name.as_deref(),
+            )
             .await
         {
             Ok(org) => org,

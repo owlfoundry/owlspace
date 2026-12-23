@@ -681,7 +681,7 @@ async fn invite_scope_preview_bounds_and_concurrent_seats() {
     let limited_token = limited["token"].as_str().unwrap();
     assert_eq!(
         preview(&app, limited_token, S::OK).await,
-        json!({"organization_name":"OwlSpace","workspace_name":"default","role":"viewer","auth_providers":["local_password"]})
+        json!({"organization_name":"OwlSpace","workspace_name":"OwlSpace","role":"viewer","auth_providers":["local_password"]})
     );
     let org_list = browser_api(&app, &owner, Method::GET, &org_invites, Value::Null, S::OK).await;
     assert_eq!(org_list.as_array().unwrap().len(), 1);

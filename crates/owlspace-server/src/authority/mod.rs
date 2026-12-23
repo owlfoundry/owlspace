@@ -539,6 +539,22 @@ impl Authority {
         account: Uuid,
         organization_name: &str,
     ) -> Result<Organization> {
+        self.bootstrap_single_with_workspace_name(tx, account, organization_name, None)
+            .await
+    }
+
+    /// Initialize the deployment's fixed Organization with an optional name for its default Workspace.
+    /// Omitting the name or passing a blank name uses the Organization name.
+    ///
+    /// # Errors
+    /// Rejects invalid names, unauthorized creation, or database failure.
+    pub async fn bootstrap_single_with_workspace_name(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        account: Uuid,
+        organization_name: &str,
+        workspace_name: Option<&str>,
+    ) -> Result<Organization> {
         if self.tenancy != TenancyMode::SingleOrganization {
             return Err(AuthorityError::Tenancy);
         }
@@ -552,7 +568,8 @@ impl Authority {
         if self.fixed_organization(tx).await?.is_some() {
             return Err(AuthorityError::AlreadyBootstrapped);
         }
-        self.create(tx, account, organization_name, "fixed").await
+        self.create(tx, account, organization_name, workspace_name, "fixed")
+            .await
     }
 
     /// Create a team Organization and its default Workspace.
@@ -565,13 +582,35 @@ impl Authority {
         caller: HumanCaller,
         organization_name: &str,
     ) -> Result<Organization> {
+        self.create_organization_with_workspace_name(tx, caller, organization_name, None)
+            .await
+    }
+
+    /// Create a team Organization with an optional name for its default Workspace.
+    /// Omitting the name or passing a blank name uses the Organization name.
+    ///
+    /// # Errors
+    /// Rejects invalid names, unauthorized creation, or database failure.
+    pub async fn create_organization_with_workspace_name(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        organization_name: &str,
+        workspace_name: Option<&str>,
+    ) -> Result<Organization> {
         if self.tenancy != TenancyMode::MultiOrganization {
             return Err(AuthorityError::Tenancy);
         }
         lock_accounts(tx, &[caller.account_id]).await?;
         active_account(tx, caller.account_id).await?;
-        self.create(tx, caller.account_id, organization_name, "team")
-            .await
+        self.create(
+            tx,
+            caller.account_id,
+            organization_name,
+            workspace_name,
+            "team",
+        )
+        .await
     }
 
     async fn create(
@@ -579,6 +618,7 @@ impl Authority {
         db: &mut PgConnection,
         account: Uuid,
         organization_name: &str,
+        workspace_name: Option<&str>,
         kind: &str,
     ) -> Result<Organization> {
         let scope = WorkspaceScope {
@@ -586,8 +626,25 @@ impl Authority {
             workspace_id: Uuid::new_v4(),
         };
         self.quota.check_organization_creation(db, account).await?;
+        let organization_name = name(organization_name)?;
+        if organization_name.contains('\0') {
+            return Err(AuthorityError::Invalid("invalid organization name"));
+        }
+        let workspace_name = match workspace_name
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+        {
+            Some(value) => {
+                let value = name(value)?;
+                if value.chars().count() > 128 || value.contains('\0') {
+                    return Err(AuthorityError::Invalid("invalid initial workspace name"));
+                }
+                value
+            }
+            None => organization_name,
+        };
         sqlx::query("INSERT INTO organizations (id, kind, name, default_workspace_id) VALUES ($1, $2, $3, $4)")
-            .bind(scope.organization_id).bind(kind).bind(name(organization_name)?)
+            .bind(scope.organization_id).bind(kind).bind(organization_name)
             .bind(scope.workspace_id)
             .execute(&mut *db).await?;
         sqlx::query("INSERT INTO organization_file_usage (organization_id) VALUES ($1)")
@@ -606,7 +663,7 @@ impl Authority {
         check_seat(db, scope.organization_id, &limits).await?;
         check_workspace_limit(db, scope.organization_id, &limits).await?;
         membership::put_org_member(db, scope.organization_id, account, OrgRole::Owner).await?;
-        create_workspace_rows(db, scope, "default", DefaultAccess::Write, account).await?;
+        create_workspace_rows(db, scope, workspace_name, DefaultAccess::Write, account).await?;
         audit(
             db,
             InviteScope::Organization(scope.organization_id),

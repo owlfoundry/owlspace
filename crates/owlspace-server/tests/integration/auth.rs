@@ -101,6 +101,10 @@ async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
         ("admin@example.test".into(), "owner".into(), "admin".into())
     );
     assert!(!account["must_change_password"].as_bool().unwrap());
+    assert_eq!(
+        initial_names(&pool).await,
+        ("OwlSpace".into(), "OwlSpace".into())
+    );
     file.close().unwrap();
     let (restarted, _) = build(config).await;
     for method in [Method::GET, Method::POST] {
@@ -166,6 +170,77 @@ async fn setup_api_is_independent_of_the_spa_mount() {
         )
         .await;
     }
+}
+
+async fn initial_names(pool: &PgPool) -> (String, String) {
+    sqlx::query_as(
+        "SELECT o.name, w.name FROM organizations o
+         JOIN workspaces w ON (w.organization_id, w.id) = (o.id, o.default_workspace_id)
+         WHERE o.kind = 'fixed'",
+    )
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn setup_names_the_fixed_organization_and_default_workspace() {
+    for (organization, workspace, expected) in [
+        (None, None, ("OwlSpace", "OwlSpace")),
+        (Some(" "), Some("\t"), ("OwlSpace", "OwlSpace")),
+        (Some("  Acme  "), Some(" "), ("Acme", "Acme")),
+        (Some("Acme"), Some("  Research  "), ("Acme", "Research")),
+    ] {
+        let Some((_db, url, pool)) = common::postgres_migrated().await else {
+            return;
+        };
+        let (app, _) = build(ServerConfig {
+            database_url: Some(secret(url)),
+            ..ServerConfig::default()
+        })
+        .await;
+        let mut input = registration("setup@example.test");
+        if let Some(name) = organization {
+            input["organization_name"] = json!(name);
+        }
+        if let Some(name) = workspace {
+            input["workspace_name"] = json!(name);
+        }
+        anonymous_post(&app, "/setup", input, S::CREATED).await;
+        assert_eq!(
+            initial_names(&pool).await,
+            (expected.0.into(), expected.1.into())
+        );
+    }
+}
+
+#[tokio::test]
+async fn setup_rejects_a_nul_in_organization_name_without_consuming_first_boot() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (app, _) = build(ServerConfig {
+        database_url: Some(secret(url)),
+        ..ServerConfig::default()
+    })
+    .await;
+    let mut input = registration("setup@example.test");
+    input["organization_name"] = json!("Invalid\0team");
+    anonymous_post(&app, "/setup", input.clone(), S::BAD_REQUEST).await;
+    let remaining: (i64, i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM accounts), (SELECT count(*) FROM organizations),
+                (SELECT count(*) FROM workspaces)",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(remaining, (0, 0, 0));
+    input["organization_name"] = json!("Valid team");
+    anonymous_post(&app, "/setup", input, S::CREATED).await;
+    assert_eq!(
+        initial_names(&pool).await,
+        ("Valid team".into(), "Valid team".into())
+    );
 }
 
 #[tokio::test]

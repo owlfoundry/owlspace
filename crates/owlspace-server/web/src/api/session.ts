@@ -227,7 +227,7 @@ function readSession() {
       cache: "no-store",
     })
     .then((result) => {
-      if (start !== identityEpoch()) throw stale();
+      if (abort.signal.aborted || start !== identityEpoch()) throw stale();
       const current = result.response.status === 401 ? null : required(result);
       const previous = active;
       if (
@@ -264,6 +264,18 @@ export async function revalidateSession() {
   const current = await readSession();
   if (start === identityEpoch())
     queryClient.setQueryData(["session", start], current);
+  return current;
+}
+
+// A committed mutation must observe a read that started after the commit.
+export async function refreshSessionAfterMutation() {
+  const start = identityEpoch();
+  void queryClient.cancelQueries({ queryKey: ["session", start], exact: true });
+  pending?.abort.abort();
+  pending = undefined;
+  const current = await readSession();
+  if (start !== identityEpoch()) throw stale();
+  queryClient.setQueryData(["session", start], current);
   return current;
 }
 

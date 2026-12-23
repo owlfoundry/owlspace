@@ -7,10 +7,10 @@ use crate::administration::SessionContext;
 use crate::auth::{
     AccountChangeRequest, AccountPage, AccountStatus, AuthFailure, BrowserSession, HumanAccount,
     InviteAcceptance, InviteRegistration, IssuedExchangeCode, IssuedPat, LocalRegistration,
-    OAuthConsentDecision, OAuthConsentRedirect, OAuthConsentResponse, OAuthGrantMetadata,
-    OAuthProtocolFailure, OwlAuthLogin, OwlAuthLoginRequest, OwlAuthPublicConfig, OwlAuthWebhook,
-    PasswordChange, PasswordLogin, PasswordResetCompletion, PasswordResetIssued, PatCredentials,
-    PatExchange, PatRequest,
+    LocalSetup, OAuthConsentDecision, OAuthConsentRedirect, OAuthConsentResponse,
+    OAuthGrantMetadata, OAuthProtocolFailure, OwlAuthLogin, OwlAuthLoginRequest,
+    OwlAuthPublicConfig, OwlAuthWebhook, PasswordChange, PasswordLogin, PasswordResetCompletion,
+    PasswordResetIssued, PatCredentials, PatExchange, PatRequest,
 };
 
 pub(crate) struct BrowserProofSchemes;
@@ -86,7 +86,7 @@ pub(crate) use {endpoint, json_endpoint};
 #[allow(dead_code)]
 fn setup_available() {}
 json_endpoint!(setup, post "/api/browser/setup", 201 "Fixed Organization and its owner created" => HumanAccount,
-    request_body (content = LocalRegistration), security(("origin" = [])));
+    request_body (content = LocalSetup), security(("origin" = [])));
 json_endpoint!(local_login, post "/api/browser/auth/login", 200 "Local session and CSRF proof" => BrowserSession,
     request_body (content = PasswordLogin), security(("origin" = [])));
 json_endpoint!(local_signup, post "/api/browser/auth/signup", 200 "New account session; public signup must be enabled" => BrowserSession,

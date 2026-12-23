@@ -1086,6 +1086,72 @@ async fn owlauth_callback_resumes_only_allowed_spa_paths() {
 }
 
 #[tokio::test]
+async fn explicit_organization_creation_names_its_initial_workspace() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let app = ServerBuilder::multi_organization(config(&provider, secret(url)))
+        .build()
+        .await
+        .unwrap();
+    let (browser, _) = hosted_session(&app, &provider).await;
+
+    for (input, expected) in [
+        (json!({"name":"  Acme  "}), ("Acme", "Acme")),
+        (
+            json!({"name":"Studio", "workspace_name":" \t "}),
+            ("Studio", "Studio"),
+        ),
+        (
+            json!({"name":"Lab", "workspace_name":"  Research  "}),
+            ("Lab", "Research"),
+        ),
+    ] {
+        let created = super::post(&app, "/organizations", input, &browser, S::CREATED).await;
+        let default_id: Uuid =
+            serde_json::from_value(created["default_workspace_id"].clone()).unwrap();
+        let names: (String, String) = sqlx::query_as(
+            "SELECT o.name, w.name FROM organizations o
+             JOIN workspaces w ON (w.organization_id, w.id) = (o.id, o.default_workspace_id)
+             WHERE w.id = $1",
+        )
+        .bind(default_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(names, (expected.0.into(), expected.1.into()));
+    }
+    let counts = || {
+        sqlx::query_as::<_, (i64, i64)>(
+            "SELECT (SELECT count(*) FROM organizations), (SELECT count(*) FROM workspaces)",
+        )
+        .fetch_one(&pool)
+    };
+    let before = counts().await.unwrap();
+    super::post(
+        &app,
+        "/organizations",
+        json!({"name":"Invalid\0team", "workspace_name":"Valid workspace"}),
+        &browser,
+        S::BAD_REQUEST,
+    )
+    .await;
+    for invalid in ["界".repeat(129), "invalid\0name".into()] {
+        super::post(
+            &app,
+            "/organizations",
+            json!({"name":"Rejected", "workspace_name":invalid}),
+            &browser,
+            S::BAD_REQUEST,
+        )
+        .await;
+    }
+    assert_eq!(counts().await.unwrap(), before);
+    server.abort();
+}
+
+#[tokio::test]
 async fn first_multi_organization_login_creates_one_invitable_team() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -1098,8 +1164,8 @@ async fn first_multi_organization_login_creates_one_invitable_team() {
         .unwrap();
     let (browser, account) = hosted_session(&app, &provider).await;
     assert_eq!(hosted_session(&app, &provider).await.1, account);
-    let rows: Vec<(String, String, String, String)> = sqlx::query_as(
-        "SELECT o.kind, om.role, w.name, m.role FROM organizations o
+    let rows: Vec<(String, String, bool, String)> = sqlx::query_as(
+        "SELECT o.kind, om.role, w.name = o.name, m.role FROM organizations o
          JOIN organization_members om ON om.organization_id = o.id AND om.account_id = $1
          JOIN workspaces w ON (w.organization_id, w.id) = (o.id, o.default_workspace_id)
          JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = (om.organization_id, w.id, om.account_id)",
@@ -1110,12 +1176,7 @@ async fn first_multi_organization_login_creates_one_invitable_team() {
     .unwrap();
     assert_eq!(
         rows,
-        [(
-            "team".into(),
-            "owner".into(),
-            "default".into(),
-            "admin".into()
-        )]
+        [("team".into(), "owner".into(), true, "admin".into())]
     );
     let count: i64 = sqlx::query_scalar("SELECT count(*) FROM organizations")
         .fetch_one(&pool)

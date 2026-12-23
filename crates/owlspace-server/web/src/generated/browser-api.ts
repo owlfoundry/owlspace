@@ -4583,6 +4583,11 @@ export interface components {
             operation_id: string;
             sha256: string;
         };
+        CreateOrganizationRequest: {
+            name: string;
+            /** @description Defaults to the Organization name when omitted or blank. */
+            workspace_name?: string | null;
+        };
         /** @description Create a new webhook with an immutable HTTPS destination. */
         CreateOutboundWebhook: {
             enabled: boolean;
@@ -5021,6 +5026,15 @@ export interface components {
             display_name: string;
             email: string;
             password: string;
+        };
+        LocalSetup: {
+            display_name: string;
+            email: string;
+            /** @description Defaults to OwlSpace when omitted or blank. */
+            organization_name?: string | null;
+            password: string;
+            /** @description Defaults to the Organization name when omitted or blank. */
+            workspace_name?: string | null;
         };
         LoopGuardPolicy: {
             /** Format: int32 */
@@ -7551,7 +7565,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ResourceName"];
+                "application/json": components["schemas"]["CreateOrganizationRequest"];
             };
         };
         responses: {
@@ -19265,7 +19279,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["LocalRegistration"];
+                "application/json": components["schemas"]["LocalSetup"];
             };
         };
         responses: {

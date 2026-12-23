@@ -23,6 +23,19 @@ pub struct LocalRegistration {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
+pub struct LocalSetup {
+    pub email: String,
+    pub display_name: String,
+    #[schema(write_only)]
+    pub password: String,
+    /// Defaults to OwlSpace when omitted or blank.
+    pub organization_name: Option<String>,
+    /// Defaults to the Organization name when omitted or blank.
+    pub workspace_name: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct InviteRegistration {
     pub registration: LocalRegistration,
     #[schema(write_only)]
