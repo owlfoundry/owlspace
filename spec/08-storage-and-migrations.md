@@ -136,6 +136,27 @@ Claim only after taking the Organization, Workspace, registration, and delivery 
 
 Organization-scoped audit and idempotency rows identify a human by account. Workspace-scoped rows identify an active Workspace principal when available; an Organization owner or admin without one uses the account. Each row has exactly one actor identifier, scoped by foreign keys. An authorized human's idempotency key remains stable when their local Workspace membership changes. Audit details describe committed outcomes and exclude secrets.
 
+## Account change transactions
+
+`accounts.access_revision` is a positive `bigint`, initially `1`. Increment it for effective administrative changes, the first application of a new upstream disable, and each explicit all-session revocation. Repeating a state is a no-op unless explicit suspension replaces upstream recovery eligibility with local suspension. Logout does not change this revision. Reject a stale expected revision with `409`; the legacy bodyless disable uses the revision read under the account lock.
+
+For reactivation of a bound identity take the subject advisory lock first. Lock actor and target account rows in one deduplicated UUID-ordered set, then the fixed Organization if checking its last active owner. Lock the affected Workspace union once in UUID order before resource locks: include the affected Browser and owner-bound Machine carriers, live deliveries, and direct claims. Revalidate live authority and the affected set under the fences. For session-only revocation, the carrier set is Browser-only. No target lock is acquired after an Organization or Workspace fence.
+
+Commit the [account transition and revocations](03-identity-permissions-and-privacy.md#account-suspension-and-restoration), delivery supersession, direct-claim fence invalidation, and pending kicks for the affected epochs atomically. Store kick deadlines and leases on `ws_connections`; use the existing workers and retry path. Only after commit publish affected presence changes and record the immediate committed wake for new due work. A rollback publishes neither; a change that creates no due work does not request a wake.
+
+```mermaid
+sequenceDiagram
+    participant Core
+    participant DB as PostgreSQL
+    participant Gateway
+    Core->>DB: Commit suspension, authority fences, and pending epoch kicks
+    Note over Core,DB: Old sessions, carriers, and work lose Core authority
+    Core->>Gateway: Kick only the affected epochs after commit
+    alt Kick not confirmed
+        Core->>DB: Leave kick due for retry after 30 seconds
+    end
+```
+
 ## Scoped PAT storage
 
 `personal_access_tokens` binds each verifier to an account, `organization_id`, selected Workspace bindings in that Organization, read/write scopes, `surface` (`mcp_only | all`), and optional `expires_at`. `pat_exchange_codes` stores expiring, single-use hashed codes bound to those pre-authorized parameters. Under the existing account and scope fences, consume the code and mint the token in one transaction, following the [redemption authorization rule](03-identity-permissions-and-privacy.md#scoped-pats-and-exchange-codes). Retain the non-secret setup ID on the resulting PAT so the account owner can identify and revoke it after the code row is pruned.

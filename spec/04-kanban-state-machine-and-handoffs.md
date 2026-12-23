@@ -78,6 +78,8 @@ Changing or removing the execution Agent while `active` returns the Card to `rea
 
 ### Work claims and execution status
 
+Account suspension permanently invalidates each affected direct self-claim, even without a delivery. Under the same Workspace and claim fences, replace its `run_fence` with a fresh UUID that is never issued to an executor. Keep the Card `active`; a member with the usual authority can move it out so it can be claimed again. Suspension and restoration do not move, reopen, or reassign the Card.
+
 Card workflow state and Agent task execution state are independent. The latter reports what the executor observed and never gates a workflow transition. An authorized move of a stuck Card out of `active` closes and fences the current work claim, advances the Card revision, and records the move normally. Moving to `ready` creates a new eligibility generation and can dispatch under the normal rules. A workflow move does not prove the old invocation stopped or undo its external effects. A stale claim cannot renew, settle, or apply fenced changes to the successor.
 
 ## Dependencies and revisions
