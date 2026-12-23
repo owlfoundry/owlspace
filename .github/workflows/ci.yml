@@ -29,6 +29,7 @@ jobs:
       web: ${{ steps.paths.outputs.web }}
       site: ${{ steps.paths.outputs.site }}
       package: ${{ steps.paths.outputs.package }}
+      deny: ${{ steps.paths.outputs.deny }}
       native_platforms: ${{ steps.paths.outputs.native_platforms }}
       image: ${{ steps.paths.outputs.image }}
     steps:
@@ -119,6 +120,7 @@ jobs:
     with:
       run-rust: ${{ needs.changes.outputs.rust == 'true' }}
       run-package: ${{ needs.changes.outputs.package == 'true' }}
+      run-deny: ${{ needs.changes.outputs.deny == 'true' }}
       native-platforms: ${{ needs.changes.outputs.native_platforms == 'true' }}
       smoke-image: ${{ needs.changes.outputs.image == 'prebuilt' }}
 

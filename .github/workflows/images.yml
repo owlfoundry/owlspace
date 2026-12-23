@@ -5,7 +5,7 @@ on:
     branches:
       - main
     paths:
-      # Development image publication keeps broader inputs than PR image smoke in scripts/ci-gate.py.
+      # Follow the server build inputs used by PR image smoke in scripts/ci-gate.py.
       - "Cargo.*"
       - "rust-toolchain.toml"
       - ".cargo/**"
@@ -14,9 +14,7 @@ on:
       - "LICENSE"
       - "crates/owlspace-types/**"
       - "crates/owlspace-client/Cargo.toml"
-      - "crates/owlspace-client/src/**"
       - "crates/owlspace-cli/Cargo.toml"
-      - "crates/owlspace-cli/src/**"
       - "crates/owlspace-server/Cargo.toml"
       - "crates/owlspace-server/build.rs"
       - "crates/owlspace-server/migrations/**"
