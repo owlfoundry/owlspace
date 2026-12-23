@@ -27,8 +27,8 @@ use super::{
     local::normalize_email,
     parse_origin, random,
     session::{
-        DisableSource, IdleRenewal, PriorSession, SessionLive, VerifiedSession,
-        clear_replaced_push, disable_account, revoke_sessions,
+        IdleRenewal, PriorSession, SessionLive, VerifiedSession, clear_replaced_push,
+        revoke_sessions,
     },
 };
 use crate::{
@@ -570,7 +570,7 @@ impl OwlAuth {
         }
     }
 
-    async fn recovery_profile(&self, subject: Uuid) -> Result<ServerProjection> {
+    async fn recovery_profile(&self, subject: Uuid) -> Result<(i64, ServerProjection)> {
         let before = self.active_security_revision(subject).await?;
         let projection: ServerProjection = read_json(
             self.client
@@ -584,13 +584,14 @@ impl OwlAuth {
         if projection.project_id != self.project_id
             || projection.application_id != self.application_id
             || projection.user_id != subject
+            || projection.revision < 1
         {
             return Err(AuthError::OwnerNotFound);
         }
         if before != self.active_security_revision(subject).await? {
             return Err(AuthError::OwnerNotFound);
         }
-        Ok(projection)
+        Ok((before, projection))
     }
     async fn active_security_revision(&self, subject: Uuid) -> Result<i64> {
         let user: ServerUser = read_json(
@@ -599,7 +600,10 @@ impl OwlAuth {
                 .bearer_auth(self.server_key.expose()),
         )
         .await?;
-        if user.project_id != self.project_id || user.user_id != subject || user.status != "active"
+        if user.project_id != self.project_id
+            || user.user_id != subject
+            || user.status != "active"
+            || user.revision < 1
         {
             return Err(AuthError::OwnerNotFound);
         }
@@ -607,7 +611,101 @@ impl OwlAuth {
     }
 }
 
+pub(super) struct ProviderReactivation {
+    project: String,
+    application: String,
+    security_revision: i64,
+    projection: ServerProjection,
+}
+
+impl ProviderReactivation {
+    pub(super) fn binding(&self) -> (&str, Uuid) {
+        (&self.project, self.projection.user_id)
+    }
+
+    pub(super) async fn check_floor(&self, db: &mut PgConnection) -> Result<()> {
+        let current: Option<(i64, bool, i64)> = sqlx::query_as(
+            "SELECT revision, disabled, disabled_revision FROM projection_revisions
+            WHERE (project_id, app_id, subject) = ($1, $2, $3)",
+        )
+        .bind(&self.project)
+        .bind(&self.application)
+        .bind(self.projection.user_id)
+        .fetch_optional(db)
+        .await?;
+        let proven = self.projection.revision;
+        if self.security_revision < 1
+            || current.is_some_and(|(revision, disabled, floor)| {
+                revision > proven || floor > proven || (disabled && revision == proven)
+            })
+        {
+            return Err(AuthError::Conflict);
+        }
+        Ok(())
+    }
+
+    pub(super) async fn apply_projection(
+        &self,
+        db: &mut PgConnection,
+        account: Uuid,
+    ) -> Result<()> {
+        // Fence delayed disable webhooks with the Application projection revision,
+        // which is distinct from the user security revision sampled around the read.
+        sqlx::query("INSERT INTO projection_revisions (project_id, app_id, subject, revision, disabled, disabled_revision)
+            VALUES ($1,$2,$3,$4,false,$4)
+            ON CONFLICT (project_id, app_id, subject) DO UPDATE
+            SET revision = excluded.revision, disabled = false,
+                disabled_revision = GREATEST(projection_revisions.disabled_revision, excluded.revision)")
+            .bind(&self.project).bind(&self.application).bind(self.projection.user_id).bind(self.projection.revision).execute(&mut *db).await?;
+        update_attributes(db, account, &self.projection.fields).await
+    }
+}
+
 impl AuthService {
+    pub(super) async fn prepare_provider_reactivation(
+        &self,
+        project: String,
+        subject: Uuid,
+    ) -> Result<ProviderReactivation> {
+        let provider = self
+            .owlauth
+            .as_deref()
+            .filter(|provider| provider.project_public_id == project)
+            .ok_or(AuthError::ProviderUnavailable)?;
+        let (security_revision, projection) =
+            provider
+                .recovery_profile(subject)
+                .await
+                .map_err(|error| match error {
+                    AuthError::OwnerNotFound => AuthError::Conflict,
+                    error => error,
+                })?;
+        Ok(ProviderReactivation {
+            project,
+            application: provider.app_id.clone(),
+            security_revision,
+            projection,
+        })
+    }
+
+    pub(super) async fn lock_reactivation_subject(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        proof: &ProviderReactivation,
+    ) -> Result<()> {
+        let provider = self
+            .owlauth
+            .as_deref()
+            .filter(|provider| {
+                provider.project_public_id == proof.project
+                    && provider.app_id == proof.application
+                    && provider.project_id == proof.projection.project_id
+                    && provider.application_id == proof.projection.application_id
+            })
+            .ok_or(AuthError::ProviderUnavailable)?;
+        lock_subject(tx, provider, proof.projection.user_id).await
+    }
+
     fn provider(&self) -> Result<&OwlAuth> {
         self.owlauth.as_deref().ok_or(AuthError::NotFound)
     }
@@ -1056,7 +1154,7 @@ impl AuthService {
             }
         };
         let mut tx = self.begin().await?;
-        let mut changes = crate::presence::Changes::default();
+        let mut effects = None;
         let receipt = sqlx::query("INSERT INTO webhook_receipts (project_id, app_id, event_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
             .bind(&provider.project_public_id).bind(&provider.app_id).bind(id).execute(&mut *tx).await?;
         if receipt.rows_affected() == 1
@@ -1095,13 +1193,17 @@ impl AuthService {
                     }
                     // Newer profile events do not restore local admission. Revoke even
                     // when a newer profile arrived first, without rolling its fields back.
-                    changes = disable_account(&mut tx, account, DisableSource::OwlAuth).await?;
+                    effects = Some(self.apply_upstream_disable(&mut tx, account).await?);
                 } else {
                     update_attributes(&mut tx, account, &event.projection).await?;
                 }
             }
         }
-        changes.commit(tx).await?;
+        if let Some(effects) = effects {
+            effects.commit(tx, self).await?;
+        } else {
+            tx.commit().await?;
+        }
         Ok(())
     }
 
@@ -1120,7 +1222,7 @@ impl AuthService {
         let (account, subject, disabled) =
             select_owner(&mut *self.pool.acquire().await?, provider, &selector).await?;
         let recovered = if disabled {
-            Some(provider.recovery_profile(subject).await?)
+            Some(self.prepare_reactivation(account).await?)
         } else {
             None
         };
@@ -1134,32 +1236,18 @@ impl AuthService {
         if (current, current_subject) != (account, subject) {
             return Err(AuthError::OwnerNotFound);
         }
-        if now_disabled {
-            let recovered = recovered.ok_or(AuthError::OwnerNotFound)?;
-            if projection_revision(&mut tx, provider, subject)
-                .await?
-                .is_some_and(|(revision, disabled)| {
-                    revision > recovered.revision || (disabled && revision == recovered.revision)
-                })
-            {
-                return Err(AuthError::OwnerNotFound);
+        let effects = if now_disabled {
+            let proof = recovered.ok_or(AuthError::OwnerNotFound)?;
+            // Fixed membership writers serialize before Workspace carrier and work fences.
+            if let Some(org) = self.authority.fixed_organization(&mut tx).await? {
+                self.authority
+                    .lock_org_exclusive(&mut tx, org.organization_id)
+                    .await?;
             }
-            // The webhook floor uses the Application projection revision, not
-            // the user security revision compared across the upstream reads.
-            sqlx::query("INSERT INTO projection_revisions (project_id, app_id, subject, revision, disabled, disabled_revision)
-                VALUES ($1,$2,$3,$4,false,$4)
-                ON CONFLICT (project_id, app_id, subject) DO UPDATE
-                SET revision = excluded.revision, disabled = false,
-                    disabled_revision = GREATEST(projection_revisions.disabled_revision, excluded.revision)")
-                .bind(&provider.project_public_id).bind(&provider.app_id).bind(subject).bind(recovered.revision).execute(&mut *tx).await?;
-            sqlx::query(
-                "UPDATE accounts SET status = 'active', disabled_by_owlauth = false WHERE id = $1",
-            )
-            .bind(account)
-            .execute(&mut *tx)
-            .await?;
-            update_attributes(&mut tx, account, &recovered.fields).await?;
-        }
+            Some(self.restore_locked_account(&mut tx, account, proof).await?)
+        } else {
+            None
+        };
         if let Some(org) = self.authority.fixed_organization(&mut tx).await? {
             self.authority
                 .lock_org_exclusive(&mut tx, org.organization_id)
@@ -1177,7 +1265,11 @@ impl AuthService {
                 .bootstrap_single(&mut tx, account, "OwlSpace")
                 .await?;
         }
-        tx.commit().await?;
+        if let Some(effects) = effects {
+            effects.commit(tx, self).await?;
+        } else {
+            tx.commit().await?;
+        }
         Ok(account)
     }
 }

@@ -33,6 +33,7 @@ pub(crate) mod organization;
 pub(crate) mod views;
 mod workflow;
 pub(crate) use workflow::UNSATISFIED_PREREQUISITES;
+pub(crate) use workflow::fence_direct_account_claims;
 
 pub(crate) use artifacts::artifact_rows;
 pub use artifacts::{Artifact, ArtifactChange, ArtifactTarget};

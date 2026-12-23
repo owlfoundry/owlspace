@@ -50,13 +50,28 @@ pub(crate) async fn kick_browser(
 ) -> Result<presence::Changes, sqlx::Error> {
     let keys = presence::account_keys(db, account, session, organization, workspace, false).await?;
     presence::lock_workspaces(db, &keys).await?;
+    Ok(
+        kick_browser_locked(db, account, session, organization, workspace, keys)
+            .await?
+            .0,
+    )
+}
+
+pub(crate) async fn kick_browser_locked(
+    db: &mut PgConnection,
+    account: Uuid,
+    session: Option<Uuid>,
+    organization: Option<Uuid>,
+    workspace: Option<Uuid>,
+    keys: Vec<presence::Key>,
+) -> Result<(presence::Changes, u64), sqlx::Error> {
     let before = presence::Before::capture(db, keys).await?;
-    sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
+    let kicked = sqlx::query("UPDATE ws_connections SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
         WHERE kind = 'browser' AND kick_requested_at IS NULL AND account_id = $1
         AND ($2::uuid IS NULL OR bff_session_id = $2) AND ($3::uuid IS NULL OR organization_id = $3)
         AND ($4::uuid IS NULL OR workspace_id = $4)")
         .bind(account).bind(session).bind(organization).bind(workspace).execute(&mut *db).await?;
-    before.changes(db).await
+    Ok((before.changes(db).await?, kicked.rows_affected()))
 }
 
 pub(crate) async fn kick_machine(
@@ -76,11 +91,10 @@ pub(crate) async fn kick_owned_machines(
     db: &mut PgConnection,
     account: Uuid,
     organization: Option<Uuid>,
-) -> Result<(), sqlx::Error> {
-    sqlx::query("UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
+) -> Result<u64, sqlx::Error> {
+    Ok(sqlx::query("UPDATE ws_connections c SET kick_requested_at = statement_timestamp(), kick_retry_at = statement_timestamp()
         FROM machines m WHERE (c.organization_id, c.machine_id) = (m.organization_id, m.id)
         AND c.kind = 'machine' AND c.kick_requested_at IS NULL AND m.owner_account_id = $1
         AND ($2::uuid IS NULL OR c.organization_id = $2)")
-        .bind(account).bind(organization).execute(db).await?;
-    Ok(())
+        .bind(account).bind(organization).execute(db).await?.rows_affected())
 }

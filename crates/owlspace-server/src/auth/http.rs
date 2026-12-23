@@ -2,22 +2,27 @@ use axum::{
     Extension, Json, Router,
     body::Bytes,
     extract::{
-        ConnectInfo, DefaultBodyLimit, FromRef, FromRequestParts, Path, RawQuery, Request, State,
+        ConnectInfo, DefaultBodyLimit, FromRef, FromRequestParts, Path, Query, RawQuery, Request,
+        State,
     },
     http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts},
     middleware::{self, Next},
     response::{IntoResponse, Redirect, Response},
     routing::{delete, get, post},
 };
-use owlspace_types::auth::{
-    HumanAccount, InviteAcceptance, InviteRegistration, LocalRegistration, OwlAuthLogin,
-    OwlAuthLoginRequest, OwlAuthPublicConfig, PasswordChange, PasswordLogin,
-    PasswordResetCompletion, PatExchange, PatRequest,
+use owlspace_types::{
+    TenancyMode,
+    auth::{
+        AccountChangeRequest, AccountPage, AccountStatus, AccountSummary, HumanAccount,
+        InviteAcceptance, InviteRegistration, LocalRegistration, OwlAuthLogin, OwlAuthLoginRequest,
+        OwlAuthPublicConfig, PasswordChange, PasswordLogin, PasswordResetCompletion, PatExchange,
+        PatRequest,
+    },
 };
 use uuid::Uuid;
 
 use super::{
-    AuthError, AuthService, Result, Secret,
+    AccountChange, AuthError, AuthService, Result, Secret,
     owlauth::CALLBACK,
     session::{COOKIE, NewSession, SESSION_BINDING_COOKIE, VerifiedSession, cookie},
 };
@@ -201,8 +206,17 @@ impl AuthService {
                 .route("/auth/change-password", post(change_password))
                 .route("/auth/reset-password", post(complete_reset))
                 .route("/accounts", post(owner_create))
-                .route("/accounts/{account}/password-reset", post(issue_reset))
-                .route("/accounts/{account}/disable", post(disable));
+                .route("/accounts/{account}/password-reset", post(issue_reset));
+        }
+        if self.tenancy == TenancyMode::SingleOrganization {
+            browser = browser
+                .route("/accounts", get(list_accounts))
+                .route("/accounts/{account}/disable", post(disable))
+                .route("/accounts/{account}/restore", post(restore))
+                .route(
+                    "/accounts/{account}/revoke-sessions",
+                    post(revoke_all_sessions),
+                );
         }
         if self.owlauth.is_some() {
             browser = browser.route("/auth/owlauth/login", post(start_owlauth));
@@ -395,13 +409,174 @@ async fn issue_reset(
     ))
 }
 
+#[derive(serde::Deserialize)]
+struct AccountListQuery {
+    status: AccountStatus,
+    cursor: Option<Uuid>,
+    limit: Option<u16>,
+}
+
+async fn list_accounts(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Query(query): Query<AccountListQuery>,
+) -> Result<Json<AccountPage>> {
+    let limit = query.limit.unwrap_or(50);
+    if !(1..=100).contains(&limit) {
+        return Err(AuthError::InvalidInput);
+    }
+    let mut tx = service.begin_read().await?;
+    let org = read_fixed_owner(&service, &mut tx, &session).await?;
+    let rows: Vec<(Uuid, String, crate::authority::OrgRole, i64)> = sqlx::query_as(
+        "SELECT a.id,a.display_name,m.role,a.access_revision
+        FROM organization_members m JOIN accounts a ON a.id=m.account_id
+        WHERE m.organization_id=$1 AND m.active AND a.status=$2 AND ($3::uuid IS NULL OR a.id>$3)
+        ORDER BY a.id LIMIT $4",
+    )
+    .bind(org)
+    .bind(match query.status {
+        AccountStatus::Active => "active",
+        AccountStatus::Disabled => "disabled",
+    })
+    .bind(query.cursor)
+    .bind(i64::from(limit) + 1)
+    .fetch_all(&mut *tx)
+    .await?;
+    tx.commit().await?;
+    let next_cursor = (rows.len() > usize::from(limit)).then(|| rows[usize::from(limit) - 1].0);
+    let items = rows
+        .into_iter()
+        .take(usize::from(limit))
+        .map(
+            |(account_id, display_name, role, revision)| AccountSummary {
+                account_id,
+                display_name,
+                role: role.into(),
+                status: query.status,
+                revision,
+            },
+        )
+        .collect();
+    Ok(Json(AccountPage { items, next_cursor }))
+}
+
+async fn read_fixed_owner(
+    service: &AuthService,
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    session: &VerifiedSession,
+) -> Result<Uuid> {
+    let caller = service.recheck_caller(tx, session).await?;
+    let org = service
+        .authority
+        .fixed_organization(tx)
+        .await?
+        .ok_or(AuthError::NotFound)?
+        .organization_id;
+    service.require_owner(tx, caller, org).await?;
+    Ok(org)
+}
+
+enum BrowserAccountChange {
+    Suspend,
+    Restore,
+    RevokeSessions,
+}
+
+async fn change_account(
+    service: AuthService,
+    session: VerifiedSession,
+    account: Uuid,
+    change: BrowserAccountChange,
+    expected_revision: Option<i64>,
+) -> Result<StatusCode> {
+    service
+        .limiter
+        .check("account-change", session.account_id(), 10)?;
+    // Reject non-owners before contacting the upstream identity or exposing target state.
+    let mut preflight = service.begin_read().await?;
+    let org = read_fixed_owner(&service, &mut preflight, &session).await?;
+    if crate::authority::org_role(&mut preflight, org, account)
+        .await?
+        .is_none()
+    {
+        return Err(AuthError::NotFound);
+    }
+    preflight.commit().await?;
+    let change = match change {
+        BrowserAccountChange::Suspend => AccountChange::Suspend,
+        BrowserAccountChange::Restore => {
+            AccountChange::Restore(service.prepare_reactivation(account).await?)
+        }
+        BrowserAccountChange::RevokeSessions => AccountChange::RevokeSessions,
+    };
+    let session = service.verify_provider_session(session).await?;
+    let tx = service.begin().await?;
+    let mut guard = service
+        .fence_account_change(tx, &session, account, change)
+        .await?;
+    service
+        .fence_fixed_account_policy(&mut guard, Some(session.account_id()))
+        .await?;
+    let revision = expected_revision.unwrap_or_else(|| guard.revision());
+    guard.commit_applied(revision).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
 async fn disable(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(account): Path<Uuid>,
-) -> Result<Response> {
-    service.owner_disable(&session, account).await?;
-    Ok(revocation_response(StatusCode::NO_CONTENT))
+    body: Bytes,
+) -> Result<StatusCode> {
+    let expected_revision = if body.is_empty() {
+        None
+    } else {
+        Some(
+            serde_json::from_slice::<AccountChangeRequest>(&body)
+                .map_err(|_| AuthError::Invalid)?
+                .expected_revision,
+        )
+    };
+    change_account(
+        service,
+        session,
+        account,
+        BrowserAccountChange::Suspend,
+        expected_revision,
+    )
+    .await
+}
+
+async fn restore(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(account): Path<Uuid>,
+    Json(input): Json<AccountChangeRequest>,
+) -> Result<StatusCode> {
+    change_account(
+        service,
+        session,
+        account,
+        BrowserAccountChange::Restore,
+        Some(input.expected_revision),
+    )
+    .await
+}
+
+async fn revoke_all_sessions(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(account): Path<Uuid>,
+    Json(input): Json<AccountChangeRequest>,
+) -> Result<StatusCode> {
+    change_account(
+        service,
+        session,
+        account,
+        BrowserAccountChange::RevokeSessions,
+        Some(input.expected_revision),
+    )
+    .await
 }
 
 async fn complete_reset(
@@ -542,7 +717,7 @@ async fn webhook(
     body: Bytes,
 ) -> Result<Response> {
     service.accept_webhook(&headers, &body).await?;
-    Ok(revocation_response(StatusCode::NO_CONTENT))
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 fn revocation_response(value: impl IntoResponse) -> Response {

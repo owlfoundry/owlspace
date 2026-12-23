@@ -79,6 +79,28 @@ export const zh = {
   "members.removeOrganizationMember": "移除组织成员",
   "members.removeOrganizationMemberDetail":
     "{name} 将失去对此组织及其工作区的访问权限。",
+  "members.activeAccounts": "活跃账号",
+  "members.suspendedAccounts": "已停用账号",
+  "members.suspendedAccountsHint":
+    "已停用账号保留成员身份，但不能登录或运行智能体。准备返回时，可恢复访问权限。",
+  "members.noSuspendedAccounts": "没有已停用的账号。",
+  "members.suspendAccount": "停用",
+  "members.suspendAccountDetail":
+    "停用 {name}？这会将其踢下线、撤销个人凭证，并停止依赖该账号权限的工作。",
+  "members.accountId": "账号 ID",
+  "members.restoreAccount": "恢复访问",
+  "members.restoreAccountDetail":
+    "恢复 {name} 的访问权限？其成员身份不变，需要重新登录并签发已撤销的个人凭证。",
+  "members.revokeSessions": "踢下线",
+  "members.revokeSessionsDetail":
+    "退出 {name} 的所有浏览器会话？此操作不影响账号状态、个人 API 凭证或机器。",
+  "members.moreAccounts": "加载更多账号",
+  "members.lastActiveOwner":
+    "不能停用最后一名活跃所有者。请先将另一名活跃成员设为所有者。",
+  "members.accountConflict":
+    "账号状态已变更。请关闭此对话框，再从更新后的列表重新操作。",
+  "members.restoreConflict":
+    "无法恢复访问。请确认已绑定的身份处于活跃状态，再关闭此对话框并从更新后的列表重试。",
   "members.createLocalAccount": "创建本地账号",
   "members.temporaryPasswordDetail":
     "请立即复制临时密码。成员首次登录时必须改密。",
@@ -646,6 +668,9 @@ export const zh = {
   "common.unread": "未读",
   "common.unreadMention": "未读提及",
   "common.choose": "请选择",
+  "notices.info": "通知",
+  "notices.warning": "警告",
+  "notices.critical": "紧急",
   "common.dismissNotice": "关闭提示",
   "common.learnMore": "了解更多",
   "nav.workspace": "工作区导航",

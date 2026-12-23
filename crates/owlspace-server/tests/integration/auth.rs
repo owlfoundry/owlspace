@@ -1,3 +1,4 @@
+mod account_change;
 mod administration;
 mod idle_session;
 mod owlauth;

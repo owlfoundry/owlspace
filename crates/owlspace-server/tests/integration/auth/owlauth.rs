@@ -1876,3 +1876,412 @@ async fn account_quota_rejection_is_an_uncached_browser_conflict() {
     );
     server.abort();
 }
+
+#[tokio::test]
+async fn account_change_owlauth_only_requires_live_actor_evidence() {
+    use owlspace_server::auth::{AccountChange, AuthError, OwnerSelector};
+
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let cfg = config(&provider, secret(url));
+    let (app, auth) = build(cfg.clone()).await;
+    let (session, account) = hosted_session(&app, &provider).await;
+    ServerBuilder::single_organization(cfg)
+        .grant_owner(OwnerSelector::AccountId(account))
+        .await
+        .unwrap();
+    let actor = browser::verified(&auth, &session).await;
+    assert!(matches!(
+        auth.fence_account_change(
+            auth.begin().await.unwrap(),
+            &actor,
+            account,
+            AccountChange::RevokeSessions
+        )
+        .await,
+        Err(AuthError::ProviderUnavailable)
+    ));
+    let listing = expect(
+        call(
+            &app,
+            Method::GET,
+            &format!("{BROWSER}/accounts?status=active"),
+            Value::Null,
+            Some(&session),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(listing["items"][0]["account_id"], json!(account));
+    let introspections = provider.introspections.load(SeqCst);
+    expect(
+        call(
+            &app,
+            Method::POST,
+            &format!("{BROWSER}/accounts/{account}/revoke-sessions"),
+            json!({"expected_revision":1}),
+            Some(&session),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert!(provider.introspections.load(SeqCst) > introspections);
+    assert_eq!(provider.logouts.load(SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn account_change_rejects_an_actor_proof_that_expires_after_fencing() {
+    use owlspace_server::auth::{AccountChange, AuthError};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let (app, auth) = build(config(&provider, secret(url))).await;
+    let (session, account) = hosted_session(&app, &provider).await;
+    let actor = auth
+        .verify_provider_session(browser::verified(&auth, &session).await)
+        .await
+        .unwrap();
+    let mut guard = auth
+        .fence_account_change(
+            auth.begin().await.unwrap(),
+            &actor,
+            account,
+            AccountChange::RevokeSessions,
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE accounts SET display_name = 'Must roll back' WHERE id = $1")
+        .bind(account)
+        .execute(&mut **guard.transaction())
+        .await
+        .unwrap();
+
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::resume();
+    let introspections = provider.introspections.load(SeqCst);
+    assert!(matches!(
+        guard.apply(1).await,
+        Err(AuthError::ProviderUnavailable)
+    ));
+    assert!(matches!(guard.commit().await, Err(AuthError::Invalid)));
+    assert_eq!(provider.introspections.load(SeqCst), introspections);
+    let (revision, name, active_session): (i64, String, bool) = sqlx::query_as(
+        "SELECT a.access_revision, a.display_name, EXISTS (SELECT 1 FROM bff_sessions s
+         WHERE s.account_id = a.id AND s.revoked_at IS NULL) FROM accounts a WHERE a.id=$1",
+    )
+    .bind(account)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(revision, 1);
+    assert_ne!(name, "Must roll back");
+    assert!(active_session);
+    server.abort();
+}
+
+#[tokio::test]
+async fn account_restore_rejects_a_proof_that_expires_waiting_for_a_workspace_lock() {
+    use owlspace_server::auth::{AccountChange, AuthError, OwnerSelector};
+    use sqlx::Connection as _;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let cfg = ServerConfig {
+        auth_local_password_enabled: true,
+        bootstrap_admin_email: Some("local-owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(browser::PASSWORD)),
+        ..config(&provider, secret(&url))
+    };
+    let (app, auth) = build(cfg.clone()).await;
+    let (local, _) = browser::login(&app, "local-owner@example.test", browser::PASSWORD).await;
+    let actor = browser::verified(&auth, &local).await;
+    let (_, target) = hosted_session(&app, &provider).await;
+    ServerBuilder::single_organization(cfg)
+        .grant_owner(OwnerSelector::AccountId(target))
+        .await
+        .unwrap();
+    let WorkspaceScope {
+        organization_id: organization,
+        workspace_id: workspace,
+    } = scope(&pool).await;
+    // A pre-upgrade suspension could leave a Machine carrier for restore to clean up.
+    let epoch = seed_legacy_machine_carrier(&pool, organization, workspace, target).await;
+    sqlx::query("UPDATE accounts SET status = 'disabled', access_revision = 2 WHERE id = $1")
+        .bind(target)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let proof = auth.prepare_reactivation(target).await.unwrap();
+    let mut guard = auth
+        .fence_account_change(
+            pool.begin().await.unwrap(),
+            &actor,
+            target,
+            AccountChange::Restore(proof),
+        )
+        .await
+        .unwrap();
+    let backend: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(&mut **guard.transaction())
+        .await
+        .unwrap();
+    // The fixture pool holds only two connections: the guard and the lock observer.
+    let mut blocker_connection = sqlx::PgConnection::connect(&url).await.unwrap();
+    let mut blocker = blocker_connection.begin().await.unwrap();
+    let blocker_pid: i32 =
+        sqlx::query_scalar("SELECT pg_backend_pid() FROM workspaces WHERE id=$1 FOR UPDATE")
+            .bind(workspace)
+            .fetch_one(&mut *blocker)
+            .await
+            .unwrap();
+    let restore = tokio::spawn(async move {
+        assert!(matches!(guard.apply(2).await, Err(AuthError::Conflict)));
+        assert!(matches!(guard.commit().await, Err(AuthError::Invalid)));
+    });
+    tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        loop {
+            let waiting: bool = sqlx::query_scalar("SELECT $2 = ANY(pg_blocking_pids($1))")
+                .bind(backend)
+                .bind(blocker_pid)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            if waiting {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("restore must be waiting for the Workspace lock");
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::resume();
+    blocker.commit().await.unwrap();
+    restore.await.unwrap();
+
+    let state: (String, i64, bool) = sqlx::query_as(
+        "SELECT a.status, a.access_revision, c.kick_requested_at IS NULL
+        FROM accounts a CROSS JOIN ws_connections c WHERE a.id = $1 AND c.connection_epoch = $2",
+    )
+    .bind(target)
+    .bind(epoch)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, ("disabled".into(), 2, true));
+    server.abort();
+}
+
+async fn seed_legacy_machine_carrier(
+    pool: &sqlx::PgPool,
+    organization: Uuid,
+    workspace: Uuid,
+    owner: Uuid,
+) -> i64 {
+    let machine = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO machines (organization_id,id,owner_account_id,installation_id,kind,name)
+        VALUES ($1,$2,$3,gen_random_uuid(),'local_daemon','Legacy Machine')",
+    )
+    .bind(organization)
+    .bind(machine)
+    .bind(owner)
+    .execute(pool)
+    .await
+    .unwrap();
+    sqlx::query_scalar(
+        "INSERT INTO ws_connections (organization_id,workspace_id,kind,principal_id,machine_id,
+        credential_version,daemon_generation,gateway_url,state)
+        VALUES ($1,$2,'machine',$3::text,$3::uuid,1,gen_random_uuid(),'http://localhost:8080','open')
+        RETURNING connection_epoch",
+    )
+    .bind(organization)
+    .bind(workspace)
+    .bind(machine.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn account_reactivation_proof_expires_and_rejects_provider_drift() {
+    use owlspace_server::auth::{AccountChange, AuthError};
+
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let (app, auth) = build(ServerConfig {
+        auth_local_password_enabled: true,
+        bootstrap_admin_email: Some("local-owner@example.test".into()),
+        bootstrap_admin_password: Some(secret(browser::PASSWORD)),
+        ..config(&provider, secret(url))
+    })
+    .await;
+    let (session, user) = browser::login(&app, "local-owner@example.test", browser::PASSWORD).await;
+    let owner = serde_json::from_value(user["account_id"].clone()).unwrap();
+    let actor = browser::verified(&auth, &session).await;
+    let (_, target) = hosted_session(&app, &provider).await;
+    let reads = provider.user_reads.load(SeqCst);
+    auth.prepare_reactivation(owner).await.unwrap();
+    assert_eq!(provider.user_reads.load(SeqCst), reads);
+
+    let disable = event(&provider, "user.projection.disabled", APP, 2, "Disabled");
+    expect(webhook(&app, &disable, &CURRENT, 0).await, S::NO_CONTENT).await;
+    provider.revision.store(3, SeqCst);
+    for mismatch in [1, 2] {
+        provider.recovery_mismatch.store(mismatch, SeqCst);
+        assert!(auth.prepare_reactivation(target).await.is_err());
+    }
+    provider.recovery_mismatch.store(0, SeqCst);
+    let proof = auth.prepare_reactivation(target).await.unwrap();
+    let mut rollback = auth
+        .fence_account_change(
+            auth.begin().await.unwrap(),
+            &actor,
+            target,
+            AccountChange::Restore(proof),
+        )
+        .await
+        .unwrap();
+    tokio::time::pause();
+    tokio::time::advance(std::time::Duration::from_secs(31)).await;
+    tokio::time::resume();
+    assert!(matches!(rollback.apply(2).await, Err(AuthError::Conflict)));
+    assert!(matches!(rollback.commit().await, Err(AuthError::Invalid)));
+
+    let proof = auth.prepare_reactivation(target).await.unwrap();
+    let profile = event(
+        &provider,
+        "user.projection.updated",
+        APP,
+        4,
+        "Fresh profile",
+    );
+    expect(webhook(&app, &profile, &CURRENT, 0).await, S::NO_CONTENT).await;
+    assert!(matches!(
+        auth.fence_account_change(
+            auth.begin().await.unwrap(),
+            &actor,
+            target,
+            AccountChange::Restore(proof)
+        )
+        .await,
+        Err(AuthError::Conflict)
+    ));
+    provider.revision.store(5, SeqCst);
+    let proof = auth.prepare_reactivation(target).await.unwrap();
+    let mut change = auth
+        .fence_account_change(
+            auth.begin().await.unwrap(),
+            &actor,
+            target,
+            AccountChange::Restore(proof),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        change.revision(),
+        2,
+        "ordinary projection updates never restore access"
+    );
+    assert!(!change.apply(2).await.unwrap().disabled);
+    assert_eq!(change.commit().await.unwrap().revision, 3);
+    server.abort();
+}
+
+#[tokio::test]
+async fn account_change_multi_organization_keeps_owner_policy_in_the_adapter() {
+    use axum::extract::FromRequestParts as _;
+    use owlspace_server::auth::{AccountChange, BrowserMutation};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let capture = Arc::new(std::sync::OnceLock::new());
+    let slot = capture.clone();
+    let cfg = config(&provider, secret(url));
+    let app = ServerBuilder::multi_organization(cfg.clone())
+        .with_extension_routes(move |context| {
+            assert!(slot.set(context.auth).is_ok());
+            Router::new()
+        })
+        .build()
+        .await
+        .unwrap();
+    let auth = capture.get().unwrap();
+    let (session, owner) = hosted_session(&app, &provider).await;
+    assert!(
+        ServerBuilder::multi_organization(cfg)
+            .suspend_account(owner)
+            .await
+            .is_err()
+    );
+    for (method, path) in [
+        (Method::GET, "accounts?status=active".to_owned()),
+        (Method::POST, format!("accounts/{owner}/disable")),
+    ] {
+        expect(
+            call(
+                &app,
+                method,
+                &format!("{BROWSER}/{path}"),
+                Value::Null,
+                Some(&session),
+            )
+            .await,
+            S::NOT_FOUND,
+        )
+        .await;
+    }
+    let (mut parts, ()) = Request::post("/review-adapter")
+        .header(header::COOKIE, &session.cookie)
+        .header(header::ORIGIN, ORIGIN)
+        .header("x-owlspace-csrf", &session.csrf)
+        .body(())
+        .unwrap()
+        .into_parts();
+    let BrowserMutation(session) = BrowserMutation::from_request_parts(&mut parts, auth)
+        .await
+        .unwrap();
+    let actor = auth.verify_provider_session(session).await.unwrap();
+    let mut guard = auth
+        .fence_account_change(
+            auth.begin().await.unwrap(),
+            &actor,
+            owner,
+            AccountChange::Suspend,
+        )
+        .await
+        .unwrap();
+    let active_owners: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM organization_members WHERE role='owner' AND active",
+    )
+    .fetch_one(&mut **guard.transaction())
+    .await
+    .unwrap();
+    assert_eq!(active_owners, 1);
+    guard.apply(1).await.unwrap();
+    assert!(guard.commit().await.unwrap().disabled);
+    assert_eq!(
+        sqlx::query_scalar::<_, String>("SELECT status FROM accounts WHERE id=$1")
+            .bind(owner)
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        "disabled"
+    );
+    server.abort();
+}

@@ -11,7 +11,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        get?: never;
+        get: operations["owner_list_accounts"];
         put?: never;
         post: operations["owner_create_account"];
         delete?: never;
@@ -46,6 +46,38 @@ export interface paths {
         get?: never;
         put?: never;
         post: operations["owner_issue_reset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/accounts/{account}/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["owner_restore_account"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/accounts/{account}/revoke-sessions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["owner_revoke_account_sessions"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3550,6 +3582,26 @@ export interface components {
             name: string;
             recall?: boolean | null;
         };
+        AccountChangeRequest: {
+            /** Format: int64 */
+            expected_revision: number;
+        };
+        AccountPage: {
+            items: components["schemas"]["AccountSummary"][];
+            /** Format: uuid */
+            next_cursor?: string | null;
+        };
+        /** @enum {string} */
+        AccountStatus: "active" | "disabled";
+        AccountSummary: {
+            /** Format: uuid */
+            account_id: string;
+            display_name: string;
+            /** Format: int64 */
+            revision: number;
+            role: components["schemas"]["OrgRole"];
+            status: components["schemas"]["AccountStatus"];
+        };
         AgentConnectCodeIssued: {
             /** Format: uuid */
             agent_id: string;
@@ -6518,6 +6570,41 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    owner_list_accounts: {
+        parameters: {
+            query: {
+                cursor?: string;
+                limit?: number;
+                status: components["schemas"]["AccountStatus"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Fixed Organization account page */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountPage"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     owner_create_account: {
         parameters: {
             query?: never;
@@ -6562,7 +6649,12 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        /** @description Omit the body for legacy suspension using the current revision under lock. */
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AccountChangeRequest"];
+            };
+        };
         responses: {
             /** @description Account disabled and credentials revoked */
             204: {
@@ -6605,6 +6697,76 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["PasswordResetIssued"];
                 };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    owner_restore_account: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Account restored */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    owner_revoke_account_sessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountChangeRequest"];
+            };
+        };
+        responses: {
+            /** @description Browser sessions revoked */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication or action failed */
             default: {

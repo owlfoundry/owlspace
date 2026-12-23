@@ -146,12 +146,14 @@ export function ConfirmAction({
   label,
   close,
   perform,
+  variant = "danger",
 }: {
   title: string;
-  detail: string;
+  detail: ReactNode;
   label: string;
   close: () => void;
   perform: () => Promise<void>;
+  variant?: "danger" | "primary";
 }) {
   const { t } = useLocale();
   const action = useAction();
@@ -164,7 +166,7 @@ export function ConfirmAction({
           {t("common.cancel")}
         </Button>
         <Button
-          variant="danger"
+          variant={variant}
           disabled={action.pending}
           onClick={() =>
             void action.run(async () => {

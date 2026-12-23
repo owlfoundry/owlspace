@@ -22,6 +22,7 @@ struct Callback {
     push: Arc<AtomicU16>,
     kicks: Arc<Mutex<Vec<Value>>>,
     pushes: Arc<Mutex<Vec<Value>>>,
+    browser_hints: Arc<Mutex<Vec<Value>>>,
 }
 
 impl Callback {
@@ -32,6 +33,7 @@ impl Callback {
             push: Arc::new(AtomicU16::new(200)),
             kicks: Arc::default(),
             pushes: Arc::default(),
+            browser_hints: Arc::default(),
         };
         let router = Router::new()
             .route("/internal/ws/kick", post(receive_kick))
@@ -72,7 +74,12 @@ async fn callback(
         headers[header::AUTHORIZATION].to_str().unwrap(),
         format!("Bearer {MAINTENANCE_KEY}")
     );
-    // Gateway I/O must happen outside the attempt claim transaction and its locks.
+    if push && input["kind"] == "browser" {
+        // Presence hints are best effort and can legitimately overlap later carrier changes.
+        state.browser_hints.lock().unwrap().push(input);
+        return Json(json!({"delivered": 1})).into_response();
+    }
+    // Durable Gateway attempts must release their claim transaction before making the callback.
     sqlx::query(
         "SELECT connection_epoch FROM ws_connections WHERE connection_epoch = $1 FOR UPDATE NOWAIT",
     )
@@ -1032,5 +1039,271 @@ async fn registering_or_removing_an_agent_invalidates_acknowledged_bindings_once
             (expected, expected, None)
         );
     }
+    server.abort();
+}
+
+async fn account_mcp_admission(app: &Router, token: &str, expected: S) {
+    for (method, params) in [
+        (
+            "initialize",
+            json!({"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}),
+        ),
+        ("tools/list", json!({})),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/mcp")
+                    .header(header::HOST, "localhost:8080")
+                    .header(header::AUTHORIZATION, format!("Bearer {token}"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .header(header::ACCEPT, "application/json, text/event-stream")
+                    .header("mcp-protocol-version", "2025-11-25")
+                    .body(Body::from(
+                        json!({"jsonrpc":"2.0","id":1,"method":method,"params":params}).to_string(),
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), expected, "{method}");
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise browser, machine, agent and one-time credentials in one lifecycle"
+)]
+async fn account_suspension_kicks_exact_epochs_and_burns_unused_credential_material() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (callback, gateway, server) = Callback::start(&pool).await;
+    let f = fleet_fixture(url, &pool, gateway).await;
+    let target = signup_without_workspace_membership(&f, "fleet-target@example.test").await;
+    let account = target.caller.account_id;
+    set_role(&f, account, OrgRole::Admin).await;
+    let change = async |op: &str, revision: i64| {
+        expect(
+            call(
+                &f.app,
+                Method::POST,
+                &format!("{BROWSER}/accounts/{account}/{op}"),
+                json!({"expected_revision":revision}),
+                Some(&f.owner),
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+    };
+    let ws = f.scope.workspace_id;
+    let (machine_id, token) = machine(&target, "local_daemon", &[ws]).await;
+    let (_, pending_token) = machine(&target, "local_daemon", &[ws]).await;
+    let (_, agent_token) = register_agent(&target, f.scope, machine_id).await;
+    let connect = connect_codes::register(&target, machine_id, Uuid::new_v4()).await;
+    let approval = issue(&target, "local_daemon", &[ws], None).await;
+    let code = text(&approval, "code");
+    let inspect = || {
+        transport(
+            &f.app,
+            Method::POST,
+            "/api/machine/enrollments/inspect",
+            json!({"code":code}),
+            None,
+        )
+    };
+    expect(inspect().await, S::OK).await;
+    let reset = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/accounts/{account}/password-reset"),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::CREATED,
+    )
+    .await;
+    let reset_token = text(&reset, "reset_path").rsplit('/').next().unwrap();
+    let open = open_machine(&f.app, ws, &token).await;
+    let pending = reserve_machine(&f.app, ws, &pending_token).await;
+    let removed_browser = reserve_browser(&f, &target.owner, f.scope).await;
+    event(&f.app, &removed_browser, "ws_open", S::NO_CONTENT).await;
+    let bystander = reserve_browser(&f, &f.owner, f.scope).await;
+    account_mcp_admission(&f.app, &agent_token, S::OK).await;
+
+    change("revoke-sessions", 1).await;
+    assert!(kicked(&pool, &removed_browser).await);
+    assert!(!kicked(&pool, &open).await);
+    assert!(!kicked(&pool, &pending).await);
+    assert!(!kicked(&pool, &bystander).await);
+    snapshot(&f, &token).await;
+    account_mcp_admission(&f.app, &agent_token, S::OK).await;
+    let (fresh, _) = login(&f.app, "fleet-target@example.test", PASSWORD).await;
+    let pending_browser = reserve_browser(&f, &fresh, f.scope).await;
+    let open_browser = reserve_browser(&f, &fresh, f.scope).await;
+    event(&f.app, &open_browser, "ws_open", S::NO_CONTENT).await;
+    change("disable", 2).await;
+    for carrier in [&pending_browser, &open_browser, &pending, &open] {
+        assert!(kicked(&pool, carrier).await, "epoch {}", epoch(carrier));
+    }
+    assert!(!kicked(&pool, &bystander).await);
+    event(&f.app, &pending_browser, "ws_open", S::GONE).await;
+    event(&f.app, &pending, "ws_open", S::GONE).await;
+    expect(
+        transport(
+            &f.app,
+            Method::GET,
+            "/api/machine/bindings",
+            Value::Null,
+            Some(&token),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    account_mcp_admission(&f.app, &agent_token, S::UNAUTHORIZED).await;
+    expect(inspect().await, S::UNAUTHORIZED).await;
+    expect(
+        redeem(
+            &f.app,
+            redemption(f.scope, code, Uuid::new_v4(), Uuid::new_v4()),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    let counts: (i64, i64, i64) = sqlx::query_as("SELECT
+        (SELECT count(*) FROM password_reset_tokens WHERE account_id=$1 AND consumed_at IS NULL),
+        (SELECT count(*) FROM enrollments WHERE account_id=$1 AND consumed_at IS NULL),
+        (SELECT count(*) FROM agent_connect_codes WHERE issued_by_account_id=$1 AND consumed_at IS NULL)")
+        .bind(account).fetch_one(&pool).await.unwrap();
+    assert_eq!(counts, (0, 0, 0));
+    tick(&f).await;
+    let epochs = callback
+        .kicks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(epoch)
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(
+        epochs,
+        [
+            &removed_browser,
+            &pending_browser,
+            &open_browser,
+            &pending,
+            &open
+        ]
+        .into_iter()
+        .map(epoch)
+        .collect()
+    );
+
+    change("restore", 3).await;
+    snapshot(&f, &token).await;
+    account_mcp_admission(&f.app, &agent_token, S::OK).await;
+    let new_epoch = open_machine(&f.app, ws, &token).await;
+    assert_ne!(epoch(&new_epoch), epoch(&open));
+    assert!(!kicked(&pool, &new_epoch).await);
+    connect_codes::exchange(&f, &token, &connect, S::UNAUTHORIZED).await;
+    expect(inspect().await, S::UNAUTHORIZED).await;
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/reset-password"),
+            json!({"token":reset_token,"new_password":"Replacement test passphrase 123!"}),
+            None,
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    server.abort();
+}
+
+#[tokio::test]
+async fn account_admin_cli_attempts_only_target_epochs_and_keeps_failed_kicks_due() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (callback, gateway, server) = Callback::start(&pool).await;
+    let f = fleet_fixture(url.clone(), &pool, gateway.clone()).await;
+    let a = signup_without_workspace_membership(&f, "cli-target@example.test").await;
+    let b = signup_without_workspace_membership(&f, "cli-unrelated@example.test").await;
+    for subject in [&a, &b] {
+        set_role(&f, subject.caller.account_id, OrgRole::Admin).await;
+    }
+    let target = reserve_browser(&f, &a.owner, f.scope).await;
+    let bystander = reserve_browser(&f, &b.owner, f.scope).await;
+    let survivor = reserve_browser(&f, &f.owner, f.scope).await;
+    for carrier in [&target, &bystander, &survivor] {
+        event(&f.app, carrier, "ws_open", S::NO_CONTENT).await;
+    }
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&b.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    callback.kick.store(503, Ordering::SeqCst);
+    let output = tokio::process::Command::new(env!("CARGO_BIN_EXE_owlspace-server"))
+        .env_clear()
+        .env("OWLSPACE_DATABASE_URL", &url)
+        .env("OWLSPACE_GATEWAY_URL", &gateway)
+        .env("OWLSPACE_INTERNAL_SHARED_SECRET", MAINTENANCE_KEY)
+        .env("RUST_LOG", "error")
+        .args([
+            "--mode",
+            "core",
+            "admin",
+            "revoke-sessions",
+            "--account-id",
+            &a.caller.account_id.to_string(),
+        ])
+        .output()
+        .await
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(String::from_utf8_lossy(&output.stdout).contains("kicks_pending=1"));
+    assert_eq!(
+        callback
+            .kicks
+            .lock()
+            .unwrap()
+            .iter()
+            .map(epoch)
+            .collect::<Vec<_>>(),
+        [epoch(&target)]
+    );
+    let failed: bool = sqlx::query_scalar("SELECT kick_retry_at > statement_timestamp() AND kick_lease_until IS NULL FROM ws_connections WHERE connection_epoch=$1").bind(epoch(&target)).fetch_one(&pool).await.unwrap();
+    assert!(failed);
+    assert!(kicked(&pool, &bystander).await);
+    assert!(!kicked(&pool, &survivor).await);
+    assert!(
+        callback
+            .browser_hints
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|push| push["epochs"] == json!([epoch(&survivor)])
+                && push["hint"]["scope"] == "workspace")
+    );
     server.abort();
 }

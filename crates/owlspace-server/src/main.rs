@@ -64,23 +64,8 @@ async fn main() -> ExitCode {
         }
     };
 
-    if let Some(ServerCommand::Admin {
-        command: AdminCommand::GrantOwner(input),
-    }) = args.command
-    {
-        return match ServerBuilder::single_organization(config)
-            .grant_owner(input.into_selector())
-            .await
-        {
-            Ok(account_id) => {
-                println!("Granted Organization owner to {account_id}");
-                ExitCode::SUCCESS
-            }
-            Err(error) => {
-                error!(%error, "could not grant Organization owner");
-                ExitCode::FAILURE
-            }
-        };
+    if let Some(ServerCommand::Admin { command }) = args.command {
+        return admin(ServerBuilder::single_organization(config), command).await;
     }
 
     let (mode, scheduler, bind) = (config.mode, config.scheduler, config.bind);
@@ -216,4 +201,17 @@ async fn shutdown_signal() {
         () = terminate => {}
     }
     info!("received shutdown signal, draining in-flight requests");
+}
+
+async fn admin(server: ServerBuilder, command: AdminCommand) -> ExitCode {
+    match server.admin_command(command).await {
+        Ok(output) => {
+            println!("{output}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            error!(%error, "administrative operation failed");
+            ExitCode::FAILURE
+        }
+    }
 }

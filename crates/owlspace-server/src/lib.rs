@@ -348,6 +348,138 @@ impl ServerBuilder {
         Ok(auth.grant_owner(selector).await?)
     }
 
+    /// Suspend an account on the migrated fixed Organization Core host.
+    /// # Errors
+    /// Rejects an incompatible deployment, unknown account, last active owner, or failed commit.
+    pub async fn suspend_account(
+        self,
+        account_id: uuid::Uuid,
+    ) -> Result<auth::AccountChangeResult, MigrationError> {
+        self.change_account_on_host(account_id, HostAccountChange::Suspend)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// Restore an eligible account on the migrated fixed Organization Core host.
+    /// # Errors
+    /// Rejects an incompatible deployment, unknown account, stale reactivation, or failed commit.
+    pub async fn restore_account(
+        self,
+        account_id: uuid::Uuid,
+    ) -> Result<auth::AccountChangeResult, MigrationError> {
+        self.change_account_on_host(account_id, HostAccountChange::Restore)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// Revoke an account's Browser sessions on the migrated fixed Organization Core host.
+    /// # Errors
+    /// Rejects an incompatible deployment, unknown account, or failed commit.
+    pub async fn revoke_sessions(
+        self,
+        account_id: uuid::Uuid,
+    ) -> Result<auth::AccountChangeResult, MigrationError> {
+        self.change_account_on_host(account_id, HostAccountChange::RevokeSessions)
+            .await
+            .map(|(result, _)| result)
+    }
+
+    /// Execute the binary's administrative command and return its stdout line.
+    /// # Errors
+    /// Returns a configuration, migration, or account change failure.
+    #[doc(hidden)]
+    pub async fn admin_command(
+        self,
+        command: config::AdminCommand,
+    ) -> Result<String, MigrationError> {
+        use config::AdminCommand;
+        let (account, operation) = match command {
+            AdminCommand::GrantOwner(input) => {
+                let id = self.grant_owner(input.into_selector()).await?;
+                return Ok(format!("Granted Organization owner to {id}"));
+            }
+            AdminCommand::SuspendAccount(input) => (input.account_id, HostAccountChange::Suspend),
+            AdminCommand::RestoreAccount(input) => (input.account_id, HostAccountChange::Restore),
+            AdminCommand::RevokeSessions(input) => {
+                (input.account_id, HostAccountChange::RevokeSessions)
+            }
+        };
+        let (result, pending) = self.change_account_on_host(account, operation).await?;
+        let pending = pending.map_or_else(|| "unknown".into(), |count| count.to_string());
+        Ok(format!(
+            "Account {}: disabled={}, revision={}, sessions_revoked={}, kicks_queued={}, kicks_pending={pending}",
+            result.account_id,
+            result.disabled,
+            result.revision,
+            result.sessions_revoked,
+            result.kicks_queued,
+        ))
+    }
+
+    async fn change_account_on_host(
+        self,
+        account: uuid::Uuid,
+        operation: HostAccountChange,
+    ) -> Result<(auth::AccountChangeResult, Option<i64>), MigrationError> {
+        use auth::AccountChange;
+        if self.config.mode == ServerMode::Gateway
+            || self.tenancy_mode != TenancyMode::SingleOrganization
+        {
+            return Err(ConfigError::Auth(
+                "account administration requires SingleOrganization Core",
+            )
+            .into());
+        }
+        self.config.validate_auth(self.tenancy_mode)?;
+        let callback = if self.config.mode == ServerMode::Core {
+            core_callbacks(
+                &self.config,
+                internal_secret(&self.config)?.as_ref(),
+                &Sockets::default(),
+            )?
+            .1
+        } else {
+            None
+        };
+        let pool = verified_core_pool(&self.config).await?;
+        let mut auth = AuthService::new(
+            pool.clone(),
+            self.authority,
+            self.tenancy_mode,
+            &self.config,
+        )?;
+        auth.carrier_gateway = callback.clone();
+        let browser_only = matches!(operation, HostAccountChange::RevokeSessions);
+        let change = match operation {
+            HostAccountChange::Suspend => AccountChange::Suspend,
+            HostAccountChange::Restore => {
+                AccountChange::Restore(auth.prepare_reactivation(account).await?)
+            }
+            HostAccountChange::RevokeSessions => AccountChange::RevokeSessions,
+        };
+        let result = auth.host_account_change(account, change).await?;
+        let pending = match jobs::push_account_kicks(
+            &pool,
+            callback.as_ref(),
+            account,
+            browser_only,
+        )
+        .await
+        {
+            Ok(count) => {
+                if count > 0 {
+                    tracing::warn!(%account, count, "socket kicks pending for the serving scheduler");
+                }
+                Some(count)
+            }
+            Err(error) => {
+                tracing::warn!(%account, %error, "account change committed; socket kick status unknown, durable retries remain");
+                None
+            }
+        };
+        Ok((result, pending))
+    }
+
     /// Build a router without starting background tasks. Use [`Self::build_server`] to serve
     /// with the configured scheduler.
     ///
@@ -632,6 +764,19 @@ fn core_callbacks(
         })
         .transpose()?;
     Ok((url, client))
+}
+
+enum HostAccountChange {
+    Suspend,
+    Restore,
+    RevokeSessions,
+}
+
+async fn verified_core_pool(config: &ServerConfig) -> Result<PgPool, MigrationError> {
+    let runtime = migrations::runtime_database_options(config.database_url.as_ref())?;
+    let pool = migrations::runtime_pool(runtime, config.db_max_connections).await?;
+    migrations::verify(&pool).await?;
+    Ok(pool)
 }
 
 async fn core_pool(config: &ServerConfig) -> Result<PgPool, MigrationError> {

@@ -1,5 +1,6 @@
 //! Core human authentication; extracts browser proof and fences credential use in PostgreSQL.
 
+mod account_change;
 mod administration;
 pub(crate) mod channels;
 mod delegated;
@@ -48,6 +49,7 @@ use crate::{
     jobs::WakeCoordinator,
 };
 
+pub use account_change::{AccountChange, AccountChangeResult, AccountChangeTx, ReactivationProof};
 pub(crate) use channels::read::{channel_dto, history_page};
 pub use delegated::BearerSurface;
 pub(crate) use delegated::{McpCaller, McpPrincipal, VisibleWorkspace};

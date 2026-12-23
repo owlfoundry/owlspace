@@ -53,6 +53,13 @@ impl Key {
 /// Lock every affected Workspace in ID order after acquiring the affected accounts.
 pub(crate) async fn lock_workspaces(db: &mut PgConnection, keys: &[Key]) -> sqlx::Result<()> {
     let workspaces: Vec<_> = keys.iter().map(|key| key.workspace_id).collect();
+    lock_workspace_ids(db, &workspaces).await
+}
+
+pub(crate) async fn lock_workspace_ids(
+    db: &mut PgConnection,
+    workspaces: &[Uuid],
+) -> sqlx::Result<()> {
     sqlx::query("SELECT id FROM workspaces WHERE id = ANY($1) ORDER BY id FOR UPDATE")
         .bind(workspaces)
         .fetch_all(db)
@@ -140,6 +147,28 @@ impl Changes {
         Ok(())
     }
 
+    pub(crate) async fn commit_with_auth(
+        self,
+        tx: Transaction<'_, Postgres>,
+        auth: &crate::auth::AuthService,
+    ) -> sqlx::Result<()> {
+        if self.0.is_empty() || request_jobs().is_some() {
+            return self.commit(tx).await;
+        }
+        tx.commit().await?;
+        // Trusted host commands have no request task to own an asynchronous callback.
+        if tokio::time::timeout(
+            std::time::Duration::from_secs(2),
+            self.publish_with_auth(auth),
+        )
+        .await
+        .is_err()
+        {
+            tracing::warn!("timed out publishing committed Workspace presence invalidation");
+        }
+        Ok(())
+    }
+
     pub(crate) fn include(&mut self, scope: WorkspaceScope) {
         self.0.insert((scope.workspace_id, scope.organization_id));
     }
@@ -150,13 +179,16 @@ impl Changes {
 
     /// Publish best-effort invalidations for an already committed mutation.
     pub async fn publish(self, jobs: &JobRunner) {
+        self.publish_with_auth(jobs.auth()).await;
+    }
+
+    async fn publish_with_auth(self, auth: &crate::auth::AuthService) {
         for (workspace_id, organization_id) in self.0 {
             let scope = WorkspaceScope {
                 organization_id,
                 workspace_id,
             };
-            if let Err(error) = jobs
-                .auth()
+            if let Err(error) = auth
                 .push_workspace_hint(
                     scope,
                     owlspace_types::BrowserWsHint {

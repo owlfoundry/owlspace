@@ -539,6 +539,42 @@ body:has(.shell--work, .shell--settings) {
 .shell-notices:not(:empty) {
   padding: 4px var(--page-gutter);
 }
+/* Operator notices share the shell rail without borrowing workflow warning styles. */
+.deployment-notice {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  margin-block-end: 6px;
+  color: var(--owl-ink);
+  border-color: var(--notice-accent);
+  background: var(--notice-surface);
+  --notice-accent: var(--owl-info);
+  --notice-surface: color-mix(in srgb, var(--owl-info) 8%, var(--owl-surface));
+}
+.deployment-notice--warning {
+  --notice-accent: var(--owl-warning);
+  --notice-surface: var(--owl-warning-soft);
+}
+.deployment-notice--critical {
+  --notice-accent: var(--owl-danger);
+  --notice-surface: color-mix(
+    in srgb,
+    var(--owl-danger) 9%,
+    var(--owl-surface)
+  );
+}
+.deployment-notice-label {
+  color: var(--notice-accent);
+  margin-inline-end: 0.35em;
+}
+.deployment-notice > div {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.deployment-notice > .button {
+  flex: none;
+}
 .connection-status {
   padding-block: 4px;
   color: var(--owl-muted);

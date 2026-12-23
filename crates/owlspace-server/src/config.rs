@@ -161,6 +161,20 @@ pub enum ServerCommand {
 pub enum AdminCommand {
     /// Grant owner to exactly one OwlAuth account and initialize the Organization if needed.
     GrantOwner(GrantOwnerArgs),
+    /// Suspend an account and revoke its human credentials and live work.
+    SuspendAccount(AccountIdArgs),
+    /// Restore an eligible suspended account without restoring revoked credentials.
+    RestoreAccount(AccountIdArgs),
+    /// Revoke all Browser sessions without disturbing Machine or delegated access.
+    RevokeSessions(AccountIdArgs),
+}
+
+/// Exact account selector for account access changes.
+#[derive(Args)]
+pub struct AccountIdArgs {
+    /// The immutable account ID.
+    #[arg(long)]
+    pub account_id: uuid::Uuid,
 }
 
 /// Single selector for `admin grant-owner`.

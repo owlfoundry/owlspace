@@ -1,4 +1,6 @@
-use std::time::{Duration, Instant};
+use std::time::Duration;
+
+use tokio::time::Instant;
 
 use axum::http::HeaderMap;
 use owlspace_types::auth::BrowserSession;
@@ -39,7 +41,7 @@ pub struct VerifiedSession {
     pub(super) id: Uuid,
     account_id: Uuid,
     verifier: [u8; 32],
-    provider_verified_until: Option<Instant>,
+    pub(super) provider_verified_until: Option<Instant>,
     pub(super) push_enrollment_generation: i64,
     csrf: String,
     pub(super) must_change_password: bool,
@@ -444,7 +446,16 @@ pub(super) async fn revoke_sessions(
     session: Option<Uuid>,
 ) -> Result<crate::presence::Changes> {
     let changes = crate::carriers::kick_browser(db, account, session, None, None).await?;
-    sqlx::query(
+    revoke_session_records(db, account, session).await?;
+    Ok(changes)
+}
+
+pub(super) async fn revoke_session_records(
+    db: &mut PgConnection,
+    account: Uuid,
+    session: Option<Uuid>,
+) -> Result<u64> {
+    let revoked = sqlx::query(
         "UPDATE bff_sessions SET revoked_at = clock_timestamp(), provider_tokens = NULL,
         provider_access_expires_at = NULL, provider_renew_after = NULL,
         provider_rotation_backoff_until = NULL, refresh_claim = NULL, refresh_deadline = NULL
@@ -456,38 +467,7 @@ pub(super) async fn revoke_sessions(
     .execute(&mut *db)
     .await?;
     crate::notifications::push::remove_session(db, account, session).await?;
-    Ok(changes)
-}
-
-#[derive(Clone, Copy)]
-pub(super) enum DisableSource {
-    Local,
-    OwlAuth,
-}
-
-// The caller holds the account lock across credential revocation and carrier kick marking.
-pub(super) async fn disable_account(
-    db: &mut PgConnection,
-    account: Uuid,
-    source: DisableSource,
-) -> Result<crate::presence::Changes> {
-    sqlx::query(
-        "UPDATE accounts SET status = 'disabled',
-        disabled_by_owlauth = $2 AND (status = 'active' OR disabled_by_owlauth) WHERE id = $1",
-    )
-    .bind(account)
-    .bind(matches!(source, DisableSource::OwlAuth))
-    .execute(&mut *db)
-    .await?;
-    let changes = revoke_sessions(db, account, None).await?;
-    crate::carriers::kick_owned_machines(db, account, None).await?;
-    sqlx::query("UPDATE personal_access_tokens SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL")
-        .bind(account).execute(&mut *db).await?;
-    sqlx::query("UPDATE pat_exchange_codes SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL AND consumed_at IS NULL")
-        .bind(account).execute(&mut *db).await?;
-    sqlx::query("UPDATE oauth_grants SET revoked_at = clock_timestamp() WHERE account_id = $1 AND revoked_at IS NULL")
-        .bind(account).execute(db).await?;
-    Ok(changes)
+    Ok(revoked.rows_affected())
 }
 
 pub(super) fn cookie<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {

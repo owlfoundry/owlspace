@@ -11,7 +11,11 @@ import {
   ConfirmAction,
   OperationForm,
 } from "../components/ui/Operations";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  useInfiniteQuery,
+  useQuery,
+  useQueryClient,
+} from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
 import { openDm, refreshDiscussions } from "../api/discussions";
 import { workspacePath } from "../routes";
@@ -20,6 +24,8 @@ import { workspaceCandidates } from "../api/runtime-authority";
 import {
   api,
   appUrl,
+  apiErrorCode,
+  checkApiResult,
   ensureOk,
   reloadSession,
   required,
@@ -156,6 +162,9 @@ export function OrganizationMemberships({
         path={path}
         editable={!org.suspended}
         owner={org.role === "owner"}
+        manageAccountAccess={
+          org.role === "owner" && tenancy === "single_organization"
+        }
         self={session.account_id}
         canReset={
           passwordReset &&
@@ -549,163 +558,372 @@ function WorkspaceMembers({
   );
 }
 
+type AccountAccessChange = {
+  account: Schema<"AccountSummary">;
+  kind: "disable" | "restore" | "revoke-sessions";
+};
+
+const accountActionPaths = {
+  disable: "/api/browser/accounts/{account}/disable",
+  restore: "/api/browser/accounts/{account}/restore",
+  "revoke-sessions": "/api/browser/accounts/{account}/revoke-sessions",
+} as const;
+
+const accountActionLabels = {
+  disable: ["members.suspendAccount", "members.suspendAccountDetail"],
+  restore: ["members.restoreAccount", "members.restoreAccountDetail"],
+  "revoke-sessions": ["members.revokeSessions", "members.revokeSessionsDetail"],
+} as const;
+
+function AccountIdentifier({ id }: { id: string }) {
+  const { t } = useLocale();
+  return (
+    <span className="account-identifier">
+      {t("members.accountId")}: <code dir="ltr">{id}</code>
+    </span>
+  );
+}
+
+function useAccountDirectory(
+  org: string,
+  status: Schema<"AccountStatus">,
+  enabled: boolean,
+) {
+  return useInfiniteQuery({
+    queryKey: ["account-directory", org, status],
+    meta: { clearOnAccessLoss: true },
+    enabled,
+    initialPageParam: "",
+    queryFn: async ({ pageParam, signal }) =>
+      required(
+        await api.GET("/api/browser/accounts", {
+          params: {
+            query: { status, ...(pageParam && { cursor: pageParam }) },
+          },
+          signal,
+        }),
+      ),
+    getNextPageParam: (page) => page.next_cursor ?? undefined,
+  });
+}
+
+function MoreAccounts({
+  query,
+}: {
+  query: ReturnType<typeof useAccountDirectory>;
+}) {
+  const { t } = useLocale();
+  return query.hasNextPage && !accessLost(query.error) ? (
+    <div className="row">
+      <Button
+        disabled={query.isFetching}
+        onClick={() => void query.fetchNextPage()}
+      >
+        {t("members.moreAccounts")}
+      </Button>
+    </div>
+  ) : null;
+}
+
 function OrgMembers({
   path,
   editable,
   self,
   canReset,
   owner,
+  manageAccountAccess,
 }: {
   path: { org: string };
   editable: boolean;
   self: string;
   canReset: boolean;
   owner: boolean;
+  manageAccountAccess: boolean;
 }) {
   const { t } = useLocale();
   const [edit, setEdit] = useState<Schema<"OrgMembership"> | null>(null);
   const [remove, setRemove] = useState<Schema<"OrgMembership"> | null>(null);
   const [create, setCreate] = useState(false);
-  const members = useOrgMembers(path);
-  const denied = accessLost(members.error);
+  const members = useOrgMembers(path, !manageAccountAccess);
+  const active = useAccountDirectory(path.org, "active", manageAccountAccess);
+  const disabled = useAccountDirectory(
+    path.org,
+    "disabled",
+    manageAccountAccess,
+  );
+  const [accountChange, setAccountChange] = useState<AccountAccessChange>();
+  const query = manageAccountAccess ? active : members;
+  const denied = accessLost(query.error);
+  const rows: (Schema<"OrgMembership"> | Schema<"AccountSummary">)[] =
+    manageAccountAccess
+      ? (readable(active)?.pages.flatMap((page) => page.items) ?? [])
+      : (readable(members) ?? []);
+  const suspended = readable(disabled)?.pages.flatMap((page) => page.items);
+  const client = useQueryClient();
+  async function refreshMembers() {
+    await Promise.all([
+      client.invalidateQueries({ queryKey: ["org-members", path.org] }),
+      client.invalidateQueries({ queryKey: ["account-directory", path.org] }),
+    ]);
+  }
   const [reset, setReset] = useState<Schema<"OrgMembership"> | null>(null);
   const [url, setUrl] = useState("");
   const action = useAction();
   return (
-    <section className="member-section" aria-label={t("org.members")}>
-      {editable && canReset && !denied && (
-        <div className="row operation-actions">
-          <Button variant="primary" onClick={() => setCreate(true)}>
-            {t("members.createLocalAccount")}
-          </Button>
-        </div>
-      )}
-      {members.isPending && <Skeleton />}
-      <ErrorState error={members.error} again={() => void members.refetch()} />
-      <ul className="people collection-list">
-        {readable(members)?.map((person) => (
-          <li key={person.account_id} className="row spread member-row">
-            <Person
-              name={person.display_name}
-              role={t(roleLabels[person.role])}
-            />
-            <div className="row operation-wrap">
-              {editable &&
-                person.account_id !== self &&
-                (owner ||
-                  person.role === "member" ||
-                  person.role === "viewer") && (
-                  <ActionMenu label={t("common.moreActions")}>
-                    <Button variant="quiet" onClick={() => setEdit(person)}>
-                      {t("org.changeRole")}
-                    </Button>
-                    <Button
-                      variant="quiet-danger"
-                      onClick={() => setRemove(person)}
-                    >
-                      {t("members.removeOrganizationMember")}
-                    </Button>
-                  </ActionMenu>
+    <>
+      <section
+        className="member-section"
+        aria-label={t(
+          manageAccountAccess ? "members.activeAccounts" : "org.members",
+        )}
+      >
+        {(manageAccountAccess || (editable && canReset && !denied)) && (
+          <div className="row spread member-section-heading">
+            {manageAccountAccess && <h2>{t("members.activeAccounts")}</h2>}
+            {editable && canReset && !denied && (
+              <Button variant="primary" onClick={() => setCreate(true)}>
+                {t("members.createLocalAccount")}
+              </Button>
+            )}
+          </div>
+        )}
+        {query.isPending && <Skeleton />}
+        <ErrorState error={query.error} again={() => void query.refetch()} />
+        <ul className="people collection-list">
+          {rows.map((person) => (
+            <li key={person.account_id} className="row spread member-row">
+              <div className="member-identity">
+                <Person
+                  name={person.display_name}
+                  role={t(roleLabels[person.role])}
+                />
+                {manageAccountAccess && (
+                  <AccountIdentifier id={person.account_id} />
                 )}
-              {editable && canReset && person.account_id !== self && (
-                <Button
-                  variant="quiet"
-                  onClick={() => {
-                    setUrl("");
-                    setReset(person);
-                  }}
-                >
-                  {t("members.issuePasswordReset")}
-                </Button>
-              )}
-            </div>
-          </li>
-        ))}
-      </ul>
-      {editable && !denied && remove && (
-        <ConfirmAction
-          title={t("members.removeOrganizationMember")}
-          label={t("members.removeOrganizationMember")}
-          detail={t(
-            remove.role === "viewer"
-              ? "members.removeOrganizationMemberDetail"
-              : "members.removeOrganizationMemberPersonalDetail",
-            { name: remove.display_name },
-          )}
-          close={() => setRemove(null)}
-          perform={async () => {
-            ensureOk(
-              (
-                await api.DELETE(
-                  "/api/browser/organizations/{org}/members/{account}",
-                  {
-                    params: {
-                      path: { org: path.org, account: remove.account_id },
+              </div>
+              <div className="row operation-wrap">
+                {manageAccountAccess && "revision" in person && (
+                  <Button
+                    variant="quiet"
+                    onClick={() =>
+                      setAccountChange({
+                        account: person,
+                        kind: "revoke-sessions",
+                      })
+                    }
+                  >
+                    {t("members.revokeSessions")}
+                  </Button>
+                )}
+                {manageAccountAccess && "revision" in person && (
+                  <Button
+                    variant="quiet-danger"
+                    onClick={() =>
+                      setAccountChange({ account: person, kind: "disable" })
+                    }
+                  >
+                    {t("members.suspendAccount")}
+                  </Button>
+                )}
+                {editable &&
+                  person.account_id !== self &&
+                  (owner ||
+                    person.role === "member" ||
+                    person.role === "viewer") && (
+                    <ActionMenu label={t("common.moreActions")}>
+                      <Button variant="quiet" onClick={() => setEdit(person)}>
+                        {t("org.changeRole")}
+                      </Button>
+                      <Button
+                        variant="quiet-danger"
+                        onClick={() => setRemove(person)}
+                      >
+                        {t("members.removeOrganizationMember")}
+                      </Button>
+                    </ActionMenu>
+                  )}
+                {editable && canReset && person.account_id !== self && (
+                  <Button
+                    variant="quiet"
+                    onClick={() => {
+                      setUrl("");
+                      setReset(person);
+                    }}
+                  >
+                    {t("members.issuePasswordReset")}
+                  </Button>
+                )}
+              </div>
+            </li>
+          ))}
+        </ul>
+        {manageAccountAccess && <MoreAccounts query={active} />}
+        {editable && !denied && remove && (
+          <ConfirmAction
+            title={t("members.removeOrganizationMember")}
+            label={t("members.removeOrganizationMember")}
+            detail={t(
+              remove.role === "viewer"
+                ? "members.removeOrganizationMemberDetail"
+                : "members.removeOrganizationMemberPersonalDetail",
+              { name: remove.display_name },
+            )}
+            close={() => setRemove(null)}
+            perform={async () => {
+              ensureOk(
+                (
+                  await api.DELETE(
+                    "/api/browser/organizations/{org}/members/{account}",
+                    {
+                      params: {
+                        path: { org: path.org, account: remove.account_id },
+                      },
                     },
-                  },
-                )
-              ).response,
-            );
-            await members.refetch();
+                  )
+                ).response,
+              );
+              await refreshMembers();
+            }}
+          />
+        )}
+        {editable && canReset && !denied && create && (
+          <CreateLocalAccount
+            close={() => setCreate(false)}
+            refresh={refreshMembers}
+          />
+        )}
+        {editable && !denied && edit && (
+          <EditOrgMemberRoleDialog
+            key={edit.account_id}
+            org={path.org}
+            member={edit}
+            owner={owner}
+            close={() => setEdit(null)}
+            refresh={refreshMembers}
+          />
+        )}
+        <Dialog
+          open={canReset && !denied && reset !== null}
+          close={() => {
+            setReset(null);
+            setUrl("");
+          }}
+          title={t("members.issuePasswordReset")}
+        >
+          {reset &&
+            (url ? (
+              <>
+                <p>{t("members.copyThisOneTimeLinkNowIt")}</p>
+                <CodeBlock code={url} />
+              </>
+            ) : (
+              <form
+                className="stack"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  if (action.pending) return;
+                  void action.run(async () => {
+                    const result = required(
+                      await api.POST(
+                        "/api/browser/accounts/{account}/password-reset",
+                        { params: { path: { account: reset.account_id } } },
+                      ),
+                    );
+                    setUrl(new URL(result.reset_path, location.origin).href);
+                  });
+                }}
+              >
+                <p>{t("members.confirmReset", { name: reset.display_name })}</p>
+                <ErrorState error={action.error} />
+                <Button
+                  variant="primary"
+                  type="submit"
+                  disabled={action.pending}
+                >
+                  {t("members.createPasswordResetLink")}
+                </Button>
+              </form>
+            ))}
+        </Dialog>
+      </section>
+      {manageAccountAccess && !denied && (
+        <section
+          className="member-section suspended-accounts"
+          aria-label={t("members.suspendedAccounts")}
+        >
+          <h2>{t("members.suspendedAccounts")}</h2>
+          <p>{t("members.suspendedAccountsHint")}</p>
+          {disabled.isPending && <Skeleton />}
+          <ErrorState
+            error={disabled.error}
+            again={() => void disabled.refetch()}
+          />
+          {suspended?.length === 0 && !disabled.error && (
+            <p>{t("members.noSuspendedAccounts")}</p>
+          )}
+          {!!suspended?.length && (
+            <ul className="people collection-list">
+              {suspended.map((person) => (
+                <li key={person.account_id} className="row spread member-row">
+                  <div className="member-identity">
+                    <Person
+                      name={person.display_name}
+                      role={t(roleLabels[person.role])}
+                    />
+                    <AccountIdentifier id={person.account_id} />
+                  </div>
+                  <Button
+                    variant="quiet"
+                    onClick={() =>
+                      setAccountChange({ account: person, kind: "restore" })
+                    }
+                  >
+                    {t("members.restoreAccount")}
+                  </Button>
+                </li>
+              ))}
+            </ul>
+          )}
+          <MoreAccounts query={disabled} />
+        </section>
+      )}
+      {manageAccountAccess && !denied && accountChange && (
+        <ConfirmAction
+          title={t(accountActionLabels[accountChange.kind][0])}
+          label={t(accountActionLabels[accountChange.kind][0])}
+          detail={
+            <>
+              {t(accountActionLabels[accountChange.kind][1], {
+                name: accountChange.account.display_name,
+              })}
+              <AccountIdentifier id={accountChange.account.account_id} />
+            </>
+          }
+          variant={accountChange.kind === "restore" ? "primary" : "danger"}
+          close={() => setAccountChange(undefined)}
+          perform={async () => {
+            const { account, kind } = accountChange;
+            const result = await api.POST(accountActionPaths[kind], {
+              params: { path: { account: account.account_id } },
+              body: { expected_revision: account.revision },
+            });
+            if (result.response.status === 409) {
+              await refreshMembers();
+              throw new ValidationError(
+                apiErrorCode(result.error) === "last_org_owner"
+                  ? "members.lastActiveOwner"
+                  : kind === "restore"
+                    ? "members.restoreConflict"
+                    : "members.accountConflict",
+              );
+            }
+            checkApiResult(result);
+            if (account.account_id === self) await reloadSession();
+            await refreshMembers();
           }}
         />
       )}
-      {editable && canReset && !denied && create && (
-        <CreateLocalAccount
-          close={() => setCreate(false)}
-          refresh={() => members.refetch()}
-        />
-      )}
-      {editable && !denied && edit && (
-        <EditOrgMemberRoleDialog
-          key={edit.account_id}
-          org={path.org}
-          member={edit}
-          owner={owner}
-          close={() => setEdit(null)}
-          refresh={() => members.refetch()}
-        />
-      )}
-      <Dialog
-        open={canReset && !denied && reset !== null}
-        close={() => {
-          setReset(null);
-          setUrl("");
-        }}
-        title={t("members.issuePasswordReset")}
-      >
-        {reset &&
-          (url ? (
-            <>
-              <p>{t("members.copyThisOneTimeLinkNowIt")}</p>
-              <CodeBlock code={url} />
-            </>
-          ) : (
-            <form
-              className="stack"
-              onSubmit={(event) => {
-                event.preventDefault();
-                if (action.pending) return;
-                void action.run(async () => {
-                  const result = required(
-                    await api.POST(
-                      "/api/browser/accounts/{account}/password-reset",
-                      { params: { path: { account: reset.account_id } } },
-                    ),
-                  );
-                  setUrl(new URL(result.reset_path, location.origin).href);
-                });
-              }}
-            >
-              <p>{t("members.confirmReset", { name: reset.display_name })}</p>
-              <ErrorState error={action.error} />
-              <Button variant="primary" type="submit" disabled={action.pending}>
-                {t("members.createPasswordResetLink")}
-              </Button>
-            </form>
-          ))}
-      </Dialog>
-    </section>
+    </>
   );
 }
 

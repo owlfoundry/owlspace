@@ -38,7 +38,7 @@ mod webhooks_openapi;
 pub mod ws;
 pub use ws::{GatewayPushRequest, GatewayPushResponse};
 
-use auth_openapi::BrowserProofSchemes;
+use auth_openapi::{BrowserProofSchemes, OptionalAccountDisableBody};
 use fleet_openapi::FleetBearerSchemes;
 use serde::{Deserialize, Serialize};
 use utoipa::{
@@ -617,7 +617,8 @@ mod openapi_paths {
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
         auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::renew_session, auth_openapi::logout,
         auth_openapi::change_password, auth_openapi::complete_password_reset,
-        auth_openapi::owner_create_account, auth_openapi::owner_issue_reset, auth_openapi::owner_disable_account,
+        auth_openapi::owner_create_account, auth_openapi::owner_issue_reset, auth_openapi::owner_list_accounts,
+        auth_openapi::owner_disable_account, auth_openapi::owner_restore_account, auth_openapi::owner_revoke_account_sessions,
         auth_openapi::owlauth_config, auth_openapi::owlauth_start, auth_openapi::owlauth_callback,
         auth_openapi::mint_pat, auth_openapi::mint_code, auth_openapi::list_pat_credentials,
         auth_openapi::revoke_pat, auth_openapi::cancel_code,
@@ -748,7 +749,7 @@ mod openapi_paths {
         (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::browser::WorkspaceDispatch),
         (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = automation_openapi::browser::WorkspaceAutomation),
         (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = webhooks_openapi::workspace::WorkspaceWebhooks)),
-    modifiers(&BrowserProofSchemes),
+    modifiers(&BrowserProofSchemes, &OptionalAccountDisableBody),
     components(schemas(
         channels::ChannelMemberKind,
         kanban::AttachmentOwnerKind,
@@ -975,6 +976,16 @@ mod tests {
             .as_object()
             .expect("schemas object");
         assert!(schemas.contains_key("BrowserWsHint"));
+    }
+
+    #[test]
+    fn browser_account_disable_body_can_be_omitted_but_cannot_be_null() {
+        let body = &BROWSER_OPENAPI["paths"]["/api/browser/accounts/{account}/disable"]["post"]["requestBody"];
+        assert_eq!(body["required"], false);
+        assert_eq!(
+            body["content"]["application/json"]["schema"],
+            serde_json::json!({"$ref": "#/components/schemas/AccountChangeRequest"})
+        );
     }
 
     #[test]

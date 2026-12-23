@@ -35,6 +35,36 @@
   margin-inline-start: auto;
   justify-content: end;
 }
+.member-identity {
+  display: grid;
+  gap: 4px;
+  min-inline-size: 0;
+}
+.account-identifier {
+  display: block;
+  color: var(--owl-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.account-identifier code {
+  font-size: inherit;
+  user-select: all;
+}
+.dialog .account-identifier {
+  margin-block-start: 8px;
+}
+.suspended-accounts {
+  border-block-start: 1px solid var(--owl-border);
+  margin-block-start: 24px;
+  padding-block-start: 16px;
+}
+.member-section h2 {
+  margin: 0;
+  font-size: 16px;
+}
+.suspended-accounts > p {
+  margin: 0;
+}
 .member-section-heading:has(> :only-child.button) {
   justify-content: end;
 }

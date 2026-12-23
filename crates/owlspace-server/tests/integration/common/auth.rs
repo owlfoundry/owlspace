@@ -157,3 +157,18 @@ pub async fn login(app: &Router, email: &str, password: &str) -> (Browser, Value
 pub fn registration(email: &str) -> Value {
     json!({"email":email,"password":PASSWORD,"display_name":"Test Account"})
 }
+
+pub async fn verified(
+    auth: &AuthService,
+    browser: &Browser,
+) -> owlspace_server::auth::VerifiedSession {
+    use axum::extract::FromRequestParts as _;
+    let (mut parts, ()) = Request::builder()
+        .header(header::COOKIE, &browser.cookie)
+        .body(())
+        .unwrap()
+        .into_parts();
+    owlspace_server::auth::VerifiedSession::from_request_parts(&mut parts, auth)
+        .await
+        .unwrap()
+}
