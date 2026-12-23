@@ -122,6 +122,8 @@ Active-work attention can use a bounded control path without taking another exec
 
 For [Channel and DM turns](../07-daemon-and-agent-integrations.md#channel-and-dm-turns), the receipt ledger matches input to its Channel and thread epoch. Serialize admission for the Channel and Agent separately from the per-delivery receipt fence.
 
+After [account suspension](../03-identity-permissions-and-privacy.md#account-suspension-and-restoration), stop old input, launches, renewals, and fenced writes when Core rejects the attempt or carrier. Verify the exact local invocation stopped before treating its execution slot as recovered. Core's committed denial and permanent fence invalidation do not confirm external stop or undo already-started actions. Restoration and profile reload establish fresh carrier authority only; a saved receipt, attempt, or claim from before suspension cannot replay as new work.
+
 ## Liveness and probes
 
 | Evidence                                                                  | Proves                                              | Does not prove                                            | First action                                                       |

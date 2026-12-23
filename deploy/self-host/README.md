@@ -192,7 +192,17 @@ All five key and secret settings accept a `_FILE` source instead of the inline v
 
 On an OwlAuth release that supports idle renewal, opt in on the Application's session policy. Users must sign in again to receive a renewable session; existing fixed sessions and sessions issued by older OwlAuth servers keep their original deadlines. Ordinary token refresh does not extend the session. Foreground renewal respects the Application's idle window and any absolute limit, and OwlSpace caps its own deadline at seven days after successful renewal. The local password renewal switch does not affect OwlAuth.
 
-The first OwlAuth login has no local Organization access. On the server host, run `owlspace-server admin grant-owner --sub <subject-uuid>` using the same Core settings. `--account-id` and `--email` are alternate selectors; use exactly one. An email must match exactly one account because OwlSpace does not merge accounts by email. For operator recovery in OwlAuth-only mode, restore the upstream account before running `grant-owner` again.
+The first OwlAuth login has no local Organization access. On the server host, run `owlspace-server admin grant-owner --sub <subject-uuid>` using the same Core settings. `--account-id` and `--email` are alternate selectors; use exactly one. An email must match exactly one account because OwlSpace does not merge accounts by email. For owner-grant recovery in OwlAuth-only mode, restore the upstream account before running `grant-owner` again.
+
+On the trusted Core host for a migrated single-Organization deployment, use the same settings as Core and the exact account UUID:
+
+```bash
+owlspace-server admin suspend-account --account-id <UUID>
+owlspace-server admin restore-account --account-id <UUID>
+owlspace-server admin revoke-sessions --account-id <UUID>
+```
+
+Suspension cannot remove the last active fixed Organization owner. Restore an OwlAuth identity upstream first when needed; local restoration keeps existing memberships and does not restore revoked human credentials. Session revocation signs out Browser sessions without suspending the account or affecting Machine credentials. Commands report any socket kicks still pending for the scheduler. They are unavailable in Gateway mode and are not part of the client `owlspace` CLI.
 
 ### Scoped credentials
 
