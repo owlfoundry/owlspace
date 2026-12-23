@@ -64,6 +64,34 @@ pub struct HumanAccount {
     pub account_id: Uuid,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum AccountStatus {
+    Active,
+    Disabled,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AccountSummary {
+    pub account_id: Uuid,
+    pub display_name: String,
+    pub role: crate::administration::OrgRole,
+    pub status: AccountStatus,
+    pub revision: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AccountPage {
+    pub items: Vec<AccountSummary>,
+    pub next_cursor: Option<Uuid>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AccountChangeRequest {
+    pub expected_revision: i64,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct BrowserSession {
     pub account_id: Uuid,

@@ -23,7 +23,9 @@ use crate::{
     kanban::KanbanError,
     notifications::runner::{self as notifications, TICK_CLAIM_BUDGET},
 };
-pub(crate) use carriers::{Attempt as GatewayAttempt, GatewayClient, LOCAL_GATEWAY_URL};
+pub(crate) use carriers::{
+    Attempt as GatewayAttempt, GatewayClient, LOCAL_GATEWAY_URL, push_account_kicks,
+};
 use owlspace_types::BrowserWsHint;
 
 pub(crate) use routes::{is_bearer_token, job_routes, private_routes};

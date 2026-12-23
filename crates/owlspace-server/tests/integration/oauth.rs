@@ -1274,3 +1274,76 @@ async fn code_replay_evidence_and_tokens_stop_at_their_original_expiries() {
     .unwrap();
     assert!(within_grant);
 }
+
+#[tokio::test]
+async fn account_browser_session_revocation_does_not_revoke_pat_or_oauth() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, "/").await;
+    let client = register(&f.app).await;
+    let oauth = pair(&f, &f.owner, &client, &[(f.scope.workspace_id, "write")]).await;
+    let pat = expect(call(&f.app, Method::POST, &format!("{BROWSER}/pats"), json!({"organization_id":f.scope.organization_id,"surface":"all","workspaces":[{"workspace_id":f.scope.workspace_id,"scope":"write"}],"label":"independent credential"}), Some(&f.owner)).await, S::CREATED).await;
+    let target = f.actor.account_id;
+    let subscription: Uuid = sqlx::query_scalar("INSERT INTO push_subscriptions (id,account_id,session_id,endpoint,p256dh,auth_secret)
+        SELECT gen_random_uuid(),account_id,id,'https://push.test/'||id::text,decode('04'||repeat('00',64),'hex'),decode(repeat('00',16),'hex')
+        FROM bff_sessions WHERE account_id=$1 RETURNING id")
+        .bind(target).fetch_one(&f.pool).await.unwrap();
+    let revoke_url = format!("{BROWSER}/accounts/{target}/revoke-sessions");
+    expect(
+        call(
+            &f.app,
+            Method::POST,
+            &revoke_url,
+            json!({"expected_revision":1}),
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{BROWSER}/auth/session"),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+    assert!(
+        sqlx::query_scalar::<_, bool>(
+            "SELECT NOT EXISTS (SELECT 1 FROM push_subscriptions WHERE id=$1)"
+        )
+        .bind(subscription)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+    );
+    assert!(
+        admits(
+            &f,
+            as_token(&oauth, "access_token"),
+            BearerSurface::Mcp,
+            WorkspaceAction::Write
+        )
+        .await
+    );
+    assert!(
+        admits(
+            &f,
+            as_token(&pat, "token"),
+            BearerSurface::Mcp,
+            WorkspaceAction::Write
+        )
+        .await
+    );
+    expect(
+        refresh(&f.app, &client, as_token(&oauth, "refresh_token"), None).await,
+        S::OK,
+    )
+    .await;
+}

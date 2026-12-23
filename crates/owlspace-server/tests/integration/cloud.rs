@@ -1060,11 +1060,20 @@ async fn cloud_connection_retarget_invalidates_verification_but_preserves_the_cr
 }
 
 #[tokio::test]
+async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_it() {
+    assert_cloud_turn_stops_on_authority_loss(false).await;
+}
+
+#[tokio::test]
+async fn account_suspension_supersedes_carrierless_turn_and_requests_stop() {
+    assert_cloud_turn_stops_on_authority_loss(true).await;
+}
+
 #[expect(
     clippy::too_many_lines,
-    reason = "Exercise two channel transitions on the same live turn"
+    reason = "Exercise multiple authority transitions on the same live turn"
 )]
-async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_it() {
+async fn assert_cloud_turn_stops_on_authority_loss(suspend_account: bool) {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -1158,16 +1167,33 @@ async fn cloud_channel_reset_keeps_claimed_turn_but_authorizer_revocation_stops_
         .await
         .unwrap();
     assert!(stop_requested(&f, delivery).await.is_none());
-    let result = channels
-        .apply(
-            f.scope,
-            manager,
-            channel.id,
-            Command::RemoveMember(Participant::Human(author)),
+    if suspend_account {
+        let response = call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/accounts/{author}/disable"),
+            json!({"expected_revision":1}),
+            Some(&owner),
         )
-        .await
-        .unwrap();
-    assert!(result.next_wake_at.is_some());
+        .await;
+        assert!(
+            response
+                .headers()
+                .contains_key(owlspace_server::NEXT_WAKE_AT_HEADER)
+        );
+        expect(response, S::NO_CONTENT).await;
+    } else {
+        let result = channels
+            .apply(
+                f.scope,
+                manager,
+                channel.id,
+                Command::RemoveMember(Participant::Human(author)),
+            )
+            .await
+            .unwrap();
+        assert!(result.next_wake_at.is_some());
+    }
     assert!(stop_requested(&f, delivery).await.is_some());
     let state: String = sqlx::query_scalar("SELECT state FROM deliveries WHERE id=$1")
         .bind(delivery)

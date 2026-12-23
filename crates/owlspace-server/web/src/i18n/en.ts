@@ -84,6 +84,28 @@ export const en = {
   "members.removeOrganizationMember": "Remove organization member",
   "members.removeOrganizationMemberDetail":
     "{name} will lose access to this organization and its workspaces.",
+  "members.activeAccounts": "Active accounts",
+  "members.suspendedAccounts": "Suspended accounts",
+  "members.suspendedAccountsHint":
+    "Suspended accounts retain their memberships and cannot sign in or run agents. Restore access when they are ready to return.",
+  "members.noSuspendedAccounts": "No suspended accounts.",
+  "members.suspendAccount": "Suspend",
+  "members.suspendAccountDetail":
+    "Suspend {name}? This signs them out, revokes their personal credentials, and stops work that depends on their access.",
+  "members.accountId": "Account ID",
+  "members.restoreAccount": "Restore access",
+  "members.restoreAccountDetail":
+    "Restore access for {name}? Their memberships stay in place. They must sign in again and reissue any revoked personal credentials.",
+  "members.revokeSessions": "Sign out sessions",
+  "members.revokeSessionsDetail":
+    "Sign {name} out of every browser session? This leaves their account, personal API credentials, and Machines active.",
+  "members.moreAccounts": "Load more accounts",
+  "members.lastActiveOwner":
+    "The last active owner cannot be suspended. Promote another active member to owner first.",
+  "members.accountConflict":
+    "This account changed. Close this dialog and choose the action again from the updated list.",
+  "members.restoreConflict":
+    "Access could not be restored. Check that any linked identity is active, then close this dialog and try again from the updated list.",
   "members.createLocalAccount": "Create local account",
   "members.temporaryPasswordDetail":
     "Copy this temporary password now. The member must change it on first sign-in.",
@@ -697,6 +719,9 @@ export const en = {
   "common.unread": "Unread",
   "common.unreadMention": "Unread mention",
   "common.choose": "Choose",
+  "notices.info": "Information",
+  "notices.warning": "Warning",
+  "notices.critical": "Critical",
   "common.dismissNotice": "Dismiss notice",
   "common.learnMore": "Learn more",
   "nav.workspace": "Workspace navigation",

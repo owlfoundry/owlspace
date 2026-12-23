@@ -909,6 +909,7 @@ async fn load_agent(
         FROM agent_credentials c
         JOIN agents a ON (a.organization_id, a.workspace_id, a.id, a.credential_version) = (c.organization_id, c.workspace_id, c.agent_id, c.credential_version)
         JOIN workspace_machines b ON (b.organization_id, b.workspace_id, b.machine_id) = (a.organization_id, a.workspace_id, a.machine_id)
+        JOIN accounts owner ON owner.id = a.owner_account_id AND owner.status = 'active'
         WHERE c.id = $1 AND (c.organization_id, c.workspace_id) = ($2, $3)
           AND c.revoked_at IS NULL AND a.removed_at IS NULL AND b.detached_at IS NULL")
         .bind(secret.id).bind(scope.organization_id).bind(scope.workspace_id).fetch_optional(db).await?.ok_or(AuthError::Unauthorized)?;

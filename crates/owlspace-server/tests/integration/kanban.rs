@@ -2555,3 +2555,91 @@ async fn work_claim_appends_after_a_saturated_column_in_stable_order() {
     );
     assert_eq!(event_type, "card.updated");
 }
+
+#[tokio::test]
+async fn account_suspension_permanently_fences_direct_self_claim_without_moving_card() {
+    use owlspace_server::auth::AccountChange;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let (session, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    let actor = common::auth::verified(&f.auth, &session).await;
+    let worker = f.agent(DeliveryPurpose::Work).await;
+    let board = f.board("Suspension review").await;
+    let card = f
+        .create(human(f.owner), board, "Keep the active card")
+        .await;
+    let card = f.move_default(&card, Category::Ready).await;
+    let (active, old_fence) = f.claim(&card, &worker).await;
+    let before = f.state(card.id).await;
+    let mut change = f
+        .auth
+        .fence_account_change(
+            f.auth.begin().await.unwrap(),
+            &actor,
+            f.owner,
+            AccountChange::Suspend,
+        )
+        .await
+        .unwrap();
+    change.apply(1).await.unwrap();
+    change.commit().await.unwrap();
+    assert_eq!(f.state(card.id).await, before);
+    assert_ne!(f.live_fence(card.id).await.unwrap(), old_fence);
+
+    // Model a second trusted operator with its own unaffected local session.
+    let (operator, _) = common::auth::session(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            common::auth::registration("operator@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let operator = common::auth::verified(&f.auth, &operator).await;
+    let proof = f.auth.prepare_reactivation(f.owner).await.unwrap();
+    let mut restore = f
+        .auth
+        .fence_account_change(
+            f.auth.begin().await.unwrap(),
+            &operator,
+            f.owner,
+            AccountChange::Restore(proof),
+        )
+        .await
+        .unwrap();
+    restore.apply(2).await.unwrap();
+    restore.commit().await.unwrap();
+    let update = || {
+        CardAction::Update(
+            CardFields {
+                title: "Worker progress".into(),
+                description: String::new(),
+                project_id: None,
+            }
+            .into(),
+        )
+    };
+    let caller = || Caller::Agent(&worker.credential);
+    assert!(matches!(
+        f.apply(caller(), command(&active, update(), Some(old_fence)))
+            .await,
+        Err(KanbanError::RunFence)
+    ));
+    let review = f.move_default(&active, Category::Review).await;
+    let (fresh, fence) = f.claim(&review, &worker).await;
+    assert_ne!(fence, old_fence);
+    assert!(matches!(
+        f.apply(caller(), command(&fresh, update(), Some(old_fence)))
+            .await,
+        Err(KanbanError::RunFence)
+    ));
+    f.apply(caller(), command(&fresh, update(), Some(fence)))
+        .await
+        .unwrap();
+}

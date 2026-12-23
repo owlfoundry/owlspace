@@ -37,6 +37,7 @@ const RUNTIME_ACCOUNTS_VERSION: i64 = 20_261_219_000_001;
 const RUNTIME_ACCOUNT_POLICY_VERSION: i64 = 20_261_220_000_001;
 const AGENT_CONVERSATIONS_VERSION: i64 = 20_261_221_000_001;
 const MANAGED_PRINCIPALS_VERSION: i64 = 20_261_222_000_001;
+const ACCOUNT_ACCESS_REVISION_VERSION: i64 = 20_261_223_000_001;
 const PROVIDER_SESSION_RENEWAL_VERSION: i64 = 20_261_220_000_002;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
@@ -575,6 +576,7 @@ async fn assert_full_history(pool: &PgPool) {
             PROVIDER_SESSION_RENEWAL_VERSION,
             AGENT_CONVERSATIONS_VERSION,
             MANAGED_PRINCIPALS_VERSION,
+            ACCOUNT_ACCESS_REVISION_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -668,6 +670,7 @@ async fn assert_baseline_tables(pool: &PgPool) {
 
 async fn assert_baseline_columns(pool: &PgPool) {
     for (table, column, definition) in [
+        ("accounts", "access_revision", ("bigint", "NO", Some("1"))),
         (
             "machines",
             "observed_runtime_capabilities",

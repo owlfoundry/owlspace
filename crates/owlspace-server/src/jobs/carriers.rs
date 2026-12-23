@@ -240,7 +240,7 @@ pub(super) async fn run(
         let kick_limit = kick_remaining.min(round);
         let binding_limit = binding_remaining.min(round);
         let (kicks, bindings) = tokio::join!(
-            kick_round(pool, gateway, kick_limit),
+            kick_round(pool, gateway, kick_limit, None),
             binding_round(pool, gateway, binding_limit),
         );
         let (kicks, bindings) = (kicks?, bindings?);
@@ -272,16 +272,58 @@ pub(super) async fn run(
     })
 }
 
-async fn kick_round(pool: &PgPool, gateway: &GatewayClient, limit: u32) -> sqlx::Result<u32> {
+#[derive(Clone, Copy)]
+struct KickTarget {
+    account: Uuid,
+    browser_only: bool,
+}
+
+// The operator runs in a separate process and cannot address in-process sockets.
+// Leave those rows due for the serving All process. Do not lease work without a transport.
+pub(crate) async fn push_account_kicks(
+    pool: &PgPool,
+    gateway: Option<&GatewayClient>,
+    account: Uuid,
+    browser_only: bool,
+) -> sqlx::Result<i64> {
+    if let Some(gateway) = gateway {
+        kick_round(
+            pool,
+            gateway,
+            32,
+            Some(KickTarget {
+                account,
+                browser_only,
+            }),
+        )
+        .await?;
+    }
+    sqlx::query_scalar("SELECT count(*) FROM ws_connections c WHERE c.kick_requested_at IS NOT NULL
+        AND (c.account_id = $1 OR (NOT $2 AND c.kind = 'machine' AND EXISTS (SELECT 1 FROM machines m
+            WHERE (m.organization_id,m.id)=(c.organization_id,c.machine_id) AND m.owner_account_id=$1)))")
+        .bind(account).bind(browser_only).fetch_one(pool).await
+}
+
+async fn kick_round(
+    pool: &PgPool,
+    gateway: &GatewayClient,
+    limit: u32,
+    target: Option<KickTarget>,
+) -> sqlx::Result<u32> {
     if limit == 0 {
         return Ok(0);
     }
     let batch = i64::from(limit);
-    let kicks: Vec<CarrierRow> = sqlx::query_as("WITH due AS (SELECT connection_epoch FROM ws_connections
-        WHERE kick_requested_at IS NOT NULL AND COALESCE(kick_lease_until, kick_retry_at) <= statement_timestamp()
-        ORDER BY COALESCE(kick_lease_until, kick_retry_at), connection_epoch LIMIT $1 FOR UPDATE SKIP LOCKED)
+    let kicks: Vec<CarrierRow> = sqlx::query_as("WITH due AS (SELECT c.connection_epoch FROM ws_connections c
+        WHERE c.kick_requested_at IS NOT NULL AND COALESCE(c.kick_lease_until, c.kick_retry_at) <= statement_timestamp()
+        AND ($2::uuid IS NULL OR (c.gateway_url <> $4 AND (c.account_id = $2 OR (NOT $3 AND c.kind = 'machine'
+            AND EXISTS (SELECT 1 FROM machines m WHERE (m.organization_id,m.id)=(c.organization_id,c.machine_id)
+                AND m.owner_account_id=$2)))))
+        ORDER BY COALESCE(c.kick_lease_until, c.kick_retry_at), c.connection_epoch LIMIT $1 FOR UPDATE SKIP LOCKED)
         UPDATE ws_connections c SET kick_lease_until = statement_timestamp() + interval '5 minutes'
-        FROM due WHERE c.connection_epoch = due.connection_epoch RETURNING c.*").bind(batch).fetch_all(pool).await?;
+        FROM due WHERE c.connection_epoch = due.connection_epoch RETURNING c.*")
+        .bind(batch).bind(target.map(|target| target.account)).bind(target.is_some_and(|target| target.browser_only))
+        .bind(LOCAL_GATEWAY_URL).fetch_all(pool).await?;
     let processed = u32::try_from(kicks.len()).expect("bounded kick round");
     let attempts = stream::iter(kicks)
         .map(|row| async move { settle_kick(pool, gateway, row).await })

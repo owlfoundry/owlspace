@@ -5,11 +5,12 @@ use utoipa::{
 
 use crate::administration::SessionContext;
 use crate::auth::{
-    AuthFailure, BrowserSession, HumanAccount, InviteAcceptance, InviteRegistration,
-    IssuedExchangeCode, IssuedPat, LocalRegistration, OAuthConsentDecision, OAuthConsentRedirect,
-    OAuthConsentResponse, OAuthGrantMetadata, OAuthProtocolFailure, OwlAuthLogin,
-    OwlAuthLoginRequest, OwlAuthPublicConfig, OwlAuthWebhook, PasswordChange, PasswordLogin,
-    PasswordResetCompletion, PasswordResetIssued, PatCredentials, PatExchange, PatRequest,
+    AccountChangeRequest, AccountPage, AccountStatus, AuthFailure, BrowserSession, HumanAccount,
+    InviteAcceptance, InviteRegistration, IssuedExchangeCode, IssuedPat, LocalRegistration,
+    OAuthConsentDecision, OAuthConsentRedirect, OAuthConsentResponse, OAuthGrantMetadata,
+    OAuthProtocolFailure, OwlAuthLogin, OwlAuthLoginRequest, OwlAuthPublicConfig, OwlAuthWebhook,
+    PasswordChange, PasswordLogin, PasswordResetCompletion, PasswordResetIssued, PatCredentials,
+    PatExchange, PatRequest,
 };
 
 pub(crate) struct BrowserProofSchemes;
@@ -29,6 +30,24 @@ impl Modify for BrowserProofSchemes {
             "origin",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::new("Origin"))),
         );
+    }
+}
+
+pub(crate) struct OptionalAccountDisableBody;
+
+impl Modify for OptionalAccountDisableBody {
+    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
+        // Utoipa's Option<T> also admits JSON null. Legacy suspension omits the body entirely.
+        let Some(utoipa::openapi::RefOr::T(body)) = api
+            .paths
+            .paths
+            .get_mut("/api/browser/accounts/{account}/disable")
+            .and_then(|path| path.post.as_mut())
+            .and_then(|post| post.request_body.as_mut())
+        else {
+            panic!("disable operation declares an inline request body");
+        };
+        body.required = Some(utoipa::openapi::Required::False);
     }
 }
 
@@ -95,8 +114,18 @@ json_endpoint!(owner_create_account, post "/api/browser/accounts", 201 "Local me
     request_body (content = LocalRegistration), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(owner_issue_reset, post "/api/browser/accounts/{account}/password-reset", 201 "Single-use reset link" => PasswordResetIssued,
     params(("account" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(owner_list_accounts, get "/api/browser/accounts", 200 "Fixed Organization account page" => AccountPage,
+    params(("status" = AccountStatus, Query), ("cursor" = Option<Uuid>, Query), ("limit" = Option<u16>, Query, minimum = 1, maximum = 100)),
+    security(("browser_session" = [])));
 endpoint!(owner_disable_account, post "/api/browser/accounts/{account}/disable", 204 "Account disabled and credentials revoked",
-    params(("account" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
+    params(("account" = Uuid, Path)), request_body(content = AccountChangeRequest, description = "Omit the body for legacy suspension using the current revision under lock."),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(owner_restore_account, post "/api/browser/accounts/{account}/restore", 204 "Account restored",
+    params(("account" = Uuid, Path)), request_body(content = AccountChangeRequest),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(owner_revoke_account_sessions, post "/api/browser/accounts/{account}/revoke-sessions", 204 "Browser sessions revoked",
+    params(("account" = Uuid, Path)), request_body(content = AccountChangeRequest),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
 #[utoipa::path(get, path = "/api/browser/auth/owlauth/config", operation_id = "owlauth_config",
     responses((status = 200, description = "Public OwlAuth sign-in configuration", body = OwlAuthPublicConfig),
         (status = 404, description = "OwlAuth is disabled", body = AuthFailure),

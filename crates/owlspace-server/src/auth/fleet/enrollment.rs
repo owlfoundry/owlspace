@@ -43,11 +43,12 @@ struct Enrollment {
 
 async fn load_enrollment(db: &mut PgConnection, secret: &Secret, lock: bool) -> Result<Enrollment> {
     macro_rules! lookup {
-        ($locking:literal) => { concat!("SELECT organization_id, account_id, recovery_machine_id, kind, verifier FROM enrollments
-            WHERE id = $1 AND consumed_at IS NULL AND expires_at > clock_timestamp()", $locking) };
+        ($locking:literal) => { concat!("SELECT e.organization_id, e.account_id, e.recovery_machine_id, e.kind, e.verifier FROM enrollments e
+            JOIN accounts a ON a.id = e.account_id AND a.status = 'active'
+            WHERE e.id = $1 AND e.consumed_at IS NULL AND e.expires_at > clock_timestamp()", $locking) };
     }
     let row: Enrollment = sqlx::query_as(if lock {
-        lookup!(" FOR UPDATE")
+        lookup!(" FOR UPDATE OF e")
     } else {
         lookup!("")
     })

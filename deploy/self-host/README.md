@@ -202,7 +202,9 @@ owlspace-server admin restore-account --account-id <UUID>
 owlspace-server admin revoke-sessions --account-id <UUID>
 ```
 
-Suspension cannot remove the last active fixed Organization owner. Restore an OwlAuth identity upstream first when needed; local restoration keeps existing memberships and does not restore revoked human credentials. Session revocation signs out Browser sessions without suspending the account or affecting Machine credentials. Commands report any socket kicks still pending for the scheduler. They are unavailable in Gateway mode and are not part of the client `owlspace` CLI.
+Suspension cannot remove the last active fixed Organization owner. Restore an OwlAuth identity upstream first when needed; local restoration keeps existing memberships and does not restore revoked human credentials. Session revocation signs out Browser sessions without suspending the account or affecting Machine credentials. Commands report the number of socket kicks still pending for the scheduler. They are unavailable in Gateway mode and are not part of the client `owlspace` CLI.
+
+In `--mode all`, the host command commits the access change and queues durable kicks. Core denies revoked access immediately; the running server closes the affected sockets on its next scheduler tick, not on a 30-second deadline. The default cross-process discovery cap is 60 seconds. If you disable that cap or use an external scheduler in split mode, make sure another tick runs.
 
 ### Scoped credentials
 

@@ -70,6 +70,14 @@ export function sameOriginPath(href: string | null | undefined) {
   return url.origin === location.origin ? url.href : null;
 }
 
+function storedDismissal(id: string) {
+  try {
+    return localStorage.getItem(`owlspace.notice.${id}`) === "dismissed";
+  } catch {
+    return false;
+  }
+}
+
 export function Notices({
   notices,
   openExternal,
@@ -78,32 +86,30 @@ export function Notices({
   openExternal?: (_path: string) => void;
 }) {
   const { t } = useLocale();
-  const [hidden, setHidden] = useState(
-    () =>
-      new Set(
-        notices
-          .filter(({ notice_id }) => {
-            try {
-              return (
-                localStorage.getItem(`owlspace.notice.${notice_id}`) ===
-                "dismissed"
-              );
-            } catch {
-              return false;
-            }
-          })
-          .map(({ notice_id }) => notice_id),
-      ),
-  );
+  const [hidden, setHidden] = useState(() => new Set<string>());
   return (
     <>
       {notices
-        .filter(({ notice_id }) => !hidden.has(notice_id))
+        .filter(
+          ({ dismissible, notice_id }) =>
+            !dismissible ||
+            (!hidden.has(notice_id) && !storedDismissal(notice_id)),
+        )
         .map((notice) => {
           const href = sameOriginPath(notice.href);
+          const severity =
+            notice.severity === "warning" || notice.severity === "critical"
+              ? notice.severity
+              : "info";
+          const label = t(`notices.${severity}`);
           return (
-            <aside className="notice row spread" key={notice.notice_id}>
-              <div>
+            <aside
+              aria-label={label}
+              className={`notice deployment-notice deployment-notice--${severity}`}
+              key={notice.notice_id}
+            >
+              <div aria-live={severity === "critical" ? "assertive" : "polite"}>
+                <strong className="deployment-notice-label">{label}</strong>{" "}
                 {notice.message}{" "}
                 {href &&
                   (openExternal ? (
@@ -135,7 +141,9 @@ export function Notices({
                     } catch {
                       /* Dismiss in the current view. */
                     }
-                    setHidden(new Set([...hidden, notice.notice_id]));
+                    setHidden(
+                      (previous) => new Set([...previous, notice.notice_id]),
+                    );
                   }}
                 >
                   ×
@@ -477,7 +485,6 @@ export function AppShell({
     <div className="shell-notices">
       <ConnectionStatus reconnecting={reconnecting} />
       <Notices
-        key={capabilities.notices?.map(({ notice_id }) => notice_id).join(":")}
         notices={capabilities.notices ?? []}
         openExternal={guard.openExternal}
       />

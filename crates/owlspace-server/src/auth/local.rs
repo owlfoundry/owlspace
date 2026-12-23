@@ -6,15 +6,11 @@ use uuid::Uuid;
 
 use super::{
     AuthError, AuthService, BOOTSTRAP_LOCK, Result, Secret, advisory, matches_digest, random,
-    session::{
-        DisableSource, NewSession, PriorSession, VerifiedSession, clear_replaced_push,
-        disable_account, revoke_sessions,
-    },
+    session::{NewSession, PriorSession, VerifiedSession, clear_replaced_push, revoke_sessions},
 };
 use crate::{
     authority::{
-        Authority, AuthorityError, HumanCaller, InviteScope, OrgAction, OrgRole,
-        ensure_other_org_owner, lock_accounts, org_role,
+        Authority, AuthorityError, HumanCaller, InviteScope, OrgAction, OrgRole, lock_accounts,
     },
     config::{ConfigError, ServerConfig},
     jobs::record_committed_wake,
@@ -262,7 +258,7 @@ impl AuthService {
         Ok(account)
     }
 
-    async fn require_owner(
+    pub(super) async fn require_owner(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         caller: HumanCaller,
@@ -378,27 +374,6 @@ impl AuthService {
             AND p.consumed_at IS NULL AND p.expires_at > clock_timestamp() RETURNING p.password_version")
             .bind(secret.id).bind(account).fetch_optional(&mut *tx).await?.ok_or(AuthError::Unauthorized)?;
         let changes = replace_password(&mut tx, account, version, &replacement).await?;
-        changes.commit(tx).await?;
-        Ok(())
-    }
-
-    pub(super) async fn owner_disable(
-        &self,
-        session: &VerifiedSession,
-        target: Uuid,
-    ) -> Result<()> {
-        self.limiter
-            .check("account-disable", session.account_id(), 10)?;
-        self.require_local()?;
-        let session = &self.verify_provider_session(session.clone()).await?;
-        let mut tx = self.begin().await?;
-        let org = self.lock_owner_action(&mut tx, session, target).await?;
-        match org_role(&mut tx, org, target).await? {
-            Some(OrgRole::Owner) => ensure_other_org_owner(&mut tx, org, target).await?,
-            Some(_) => (),
-            None => return Err(AuthError::NotFound),
-        }
-        let changes = disable_account(&mut tx, target, DisableSource::Local).await?;
         changes.commit(tx).await?;
         Ok(())
     }

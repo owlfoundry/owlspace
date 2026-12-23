@@ -1,13 +1,41 @@
 use std::collections::BTreeSet;
 
 use serde_json::json;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
-use crate::authority::{AuthorityError, DispatchAction, HumanCaller, WorkspaceAction};
+use crate::authority::{
+    AuthorityError, DispatchAction, HumanCaller, WorkspaceAction, WorkspaceScope,
+};
 
 use super::{
     Assignment, Card, Category, KanbanError, Operation, Result, Selection, boards::Column,
 };
+
+/// Poison old work fences without moving Cards or issuing a replacement fence to an executor.
+/// The caller holds the Workspace authority lock.
+pub(crate) async fn fence_direct_account_claims(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    account: Uuid,
+) -> sqlx::Result<()> {
+    sqlx::query("UPDATE work_claims wc SET run_fence=gen_random_uuid()
+        FROM agents a
+        WHERE (wc.organization_id,wc.workspace_id) = ($1,$2) AND wc.closed_at IS NULL
+        AND (a.organization_id,a.workspace_id,a.id)=(wc.organization_id,wc.workspace_id,wc.agent_id)
+        AND ($3 IN (a.owner_account_id,wc.authorizer_account_id)
+            OR EXISTS (SELECT 1 FROM agents actor
+                WHERE (actor.organization_id,actor.workspace_id,actor.id)=(wc.organization_id,wc.workspace_id,wc.authorizer_principal_id)
+                AND actor.owner_account_id=$3)
+            OR EXISTS (SELECT 1 FROM principals p JOIN members m
+                ON (p.organization_id,p.workspace_id,p.member_id)=(m.organization_id,m.workspace_id,m.id)
+                WHERE (p.organization_id,p.workspace_id,p.id)=(wc.organization_id,wc.workspace_id,wc.authorizer_principal_id)
+                AND m.account_id=$3))
+        AND NOT EXISTS (SELECT 1 FROM deliveries d WHERE (d.organization_id,d.workspace_id,d.card_id,d.work_claim_id)=
+             (wc.organization_id,wc.workspace_id,wc.card_id,wc.id))")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(account).execute(db).await?;
+    Ok(())
+}
 
 impl Operation<'_, '_> {
     pub(super) async fn move_workflow(

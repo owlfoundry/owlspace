@@ -1,6 +1,6 @@
 use super::*;
 
-async fn register(f: &Fixture, machine: Uuid, agent: Uuid) -> Value {
+pub(super) async fn register(f: &Fixture, machine: Uuid, agent: Uuid) -> Value {
     let response = call(
         &f.app,
         Method::POST,
@@ -14,7 +14,7 @@ async fn register(f: &Fixture, machine: Uuid, agent: Uuid) -> Value {
     expect(response, S::CREATED).await
 }
 
-async fn exchange(f: &Fixture, token: &str, code: &Value, expected: S) -> Value {
+pub(super) async fn exchange(f: &Fixture, token: &str, code: &Value, expected: S) -> Value {
     let route = format!(
         "{M}/organizations/{}/workspaces/{}/agents/{}/connect-exchange",
         f.scope.organization_id,
