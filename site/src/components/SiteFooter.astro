@@ -1,6 +1,11 @@
 ---
 import { localeMeta, type Locale, type SiteCopy } from "../i18n";
-import { guideLocale, guidePath, type GuideSlug } from "../guides/routes";
+import {
+  guideLocale,
+  guidePath,
+  runtimeAccountsLabel,
+  type GuideSlug,
+} from "../guides/routes";
 import CommunityLinks from "./CommunityLinks.astro";
 
 interface Props {
@@ -18,6 +23,7 @@ const guides: [GuideSlug, string][] = [
   ["agents/claude-code", "Claude Code"],
   ["agents/codex", "Codex"],
   ["remote-mcp", copy.footer.remoteMcp],
+  ["runtime-accounts", runtimeAccountsLabel[editorialLocale]],
 ];
 const repo = "https://github.com/owlfoundry/owlspace";
 const spec = `${repo}/tree/main/spec`;

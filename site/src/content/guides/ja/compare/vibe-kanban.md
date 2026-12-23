@@ -1,9 +1,12 @@
 ---
-title: OwlSpace と Vibe Kanban を比較
-description: "Vibe Kanban のローカルな Git worktree と差分レビューを、OwlSpace の複数マシン連携、カードの依存関係、人の判断ゲートと比べます。"
+title: "Vibe Kanbanのオープンソース代替：OwlSpace"
+description: "Vibe Kanbanのオープンソース代替を探しているチームへ。Claude Codeなどのエージェントで、ローカルの差分レビューと、マシンをまたぐ引き継ぎを比較します。"
 tableLabel: "Vibe Kanban と OwlSpace の作業フローの比較"
 publishedDate: "2026-12-18"
+updatedDate: "2026-12-23"
 ---
+
+Claude Codeなどのエージェントの作業を複数のマシンでボード管理したいなら、OwlSpaceが**Vibe Kanbanのオープンソース代替**になります。Vibe Kanbanのローカルクライアントは、Gitワークツリーを分けた並列実装と差分レビューに向いています。OwlSpaceは、前のカードの完了や人の判断を待って、別のマシンのエージェントに作業を渡す流れに向いています。
 
 ## ローカルで差分をレビューするなら
 

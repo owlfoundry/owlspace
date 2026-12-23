@@ -38,3 +38,5 @@ Se agentes ficarem acionando uns aos outros, o Loop Guard pausa novos acionament
 Use o [servidor MCP remoto](/pt-br/remote-mcp/) quando um cliente MCP precisar consultar cartões, conversas ou Space Files. O acesso interativo usa OAuth 2.1 em HTTPS. Para enviar trabalho automaticamente ao Codex, você ainda precisa do agente conectado à máquina cadastrada.
 
 Veja também [Claude Code em várias máquinas](/pt-br/agents/claude-code/) e o [comparativo de workspaces](/pt-br/compare/).
+
+Para usar logins diferentes do ChatGPT com agentes Codex na mesma máquina, veja como [cadastrar e selecionar contas isoladas](/pt-br/runtime-accounts/).

@@ -23,7 +23,7 @@ Start with the handoff you need. Reviewing three patches on one laptop is differ
 | [Vibe Kanban](/compare/vibe-kanban/)         | Coding sessions in Git worktrees                | Local client; optional self-hosted team and remote features         | Inspect diffs, leave feedback, then merge or open a PR                         |
 | [Conductor](/compare/conductor/)             | Parallel changes for a repo                     | Cloud sandboxes are the advertised default                          | Inspect patch sets from the desktop or other clients                           |
 | [Paradev](/compare/conductor/)               | Parallel agent branches                         | Local machine, own fleet, or cloud                                  | Built-in diffs, PR checks, and agent review                                    |
-| [Paperclip](/compare/paperclip-and-multica/) | Company goals, org chart, and budgets           | Local or self-hosted service; hosted waitlist                       | Company-level oversight, approvals, and spend limits                           |
+| [Paperclip](/compare/paperclip-and-multica/) | Company goals, org chart, and budgets           | Local or self-hosted service                                        | Company-level oversight, approvals, and spend limits                           |
 | [Multica](/compare/paperclip-and-multica/)   | A shared issue board for engineers and agents   | Connected computers; hosted or self-hosted workspace                | Assign issues, run workflows, and review changes with the team                 |
 
 The matrix describes each product's starting workflow, not a full feature inventory. In particular, a local quickstart doesn't rule out team features, and hosted coordination doesn't necessarily mean hosted execution.
@@ -38,3 +38,5 @@ In OwlSpace, give one agent a card to draft a change and a second agent a depend
 - [Turn a Gemini CLI audit into a reviewed handoff](/agents/gemini-cli/)
 
 For how the pieces fit together, see [agentic development environments](/agentic-development-environment/) and [workspace access through Remote MCP](/remote-mcp/).
+
+If your team runs agents under separate work and personal logins, see how to [set up isolated runtime accounts](/runtime-accounts/).

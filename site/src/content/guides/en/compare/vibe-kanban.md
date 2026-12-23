@@ -1,9 +1,12 @@
 ---
-title: OwlSpace vs Vibe Kanban
-description: "Choose between Vibe Kanban’s local worktree and diff workflow and OwlSpace’s cross-machine kanban board, dependencies, and human Decision Gates."
+title: "An Open-Source Vibe Kanban Alternative"
+description: "OwlSpace is an open-source Vibe Kanban alternative for Claude Code and other agents. Compare local worktree review with a shared board for cross-machine handoffs."
 tableLabel: "Vibe Kanban and OwlSpace workflow comparison"
 publishedDate: "2026-12-18"
+updatedDate: "2026-12-23"
 ---
+
+If you want a kanban board for Claude Code and other agents across machines, OwlSpace is an **open-source Vibe Kanban alternative**. Vibe Kanban’s local client is built for parallel Git worktrees and diff review. OwlSpace is built for handoffs where one card needs an earlier result or a human decision before an agent on another machine can start.
 
 ## From a prompt to a reviewed change
 

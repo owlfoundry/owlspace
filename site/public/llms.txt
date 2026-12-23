@@ -25,15 +25,16 @@ OwlSpace keeps context, decisions, and handoffs together on a shared Board. Conn
 - Cloud and self-host: https://owlspace.app/#deploy
 - FAQ: https://owlspace.app/#faq
 - AI coding agent workspace comparison: https://owlspace.app/compare/
-- OwlSpace vs Vibe Kanban: https://owlspace.app/compare/vibe-kanban/
-- OwlSpace vs Conductor and Paradev: https://owlspace.app/compare/conductor/
-- OwlSpace vs Paperclip and Multica: https://owlspace.app/compare/paperclip-and-multica/
+- Open-source Vibe Kanban alternative: https://owlspace.app/compare/vibe-kanban/
+- Open-source Conductor alternative: https://owlspace.app/compare/conductor/
+- Paperclip and Multica alternative: https://owlspace.app/compare/paperclip-and-multica/
 - Coordinate Claude Code across machines: https://owlspace.app/agents/claude-code/
 - Run Codex CLI in parallel: https://owlspace.app/agents/codex/
 - Coordinate OpenCode agents across machines: https://owlspace.app/agents/opencode/
 - Coordinate Gemini CLI agents and hand off a code audit: https://owlspace.app/agents/gemini-cli/
-- Agentic development environment for cross-machine teams: https://owlspace.app/agentic-development-environment/
+- Agentic development environments (ADEs) explained: https://owlspace.app/agentic-development-environment/
 - Remote MCP server for shared agent workspaces: https://owlspace.app/remote-mcp/
+- Manage and switch coding agent accounts: https://owlspace.app/runtime-accounts/
 - Simplified Chinese: https://owlspace.app/zh/
 - Source code: https://github.com/owlfoundry/owlspace
 - Architecture specification: https://github.com/owlfoundry/owlspace/tree/main/spec

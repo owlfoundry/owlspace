@@ -23,7 +23,7 @@ Revisar três mudanças no seu notebook é uma coisa. Entregar um artefato aprov
 | [Vibe Kanban](/pt-br/compare/vibe-kanban/)         | Sessões em Git worktrees                            | Cliente local, com servidor compartilhado opcional                           | Revisar diffs, pedir ajustes e fazer merge ou abrir um PR                         |
 | [Conductor](/pt-br/compare/conductor/)             | Mudanças feitas em paralelo                         | A oferta tem como foco sandboxes na nuvem                                    | Compartilhar o workspace e acompanhar mudanças em equipe                          |
 | [Paradev](/pt-br/compare/conductor/)               | Branches em paralelo                                | Máquina local, infraestrutura própria ou nuvem                               | Diff, verificações de PR e revisão por agente                                     |
-| [Paperclip](/pt-br/compare/paperclip-and-multica/) | Metas da empresa, organograma e orçamento           | Local ou em hospedagem própria; nuvem com lista de espera                    | Acompanhar estratégia, aprovações e gastos                                        |
+| [Paperclip](/pt-br/compare/paperclip-and-multica/) | Metas da empresa, organograma e orçamento           | Local ou em hospedagem própria                                               | Acompanhar estratégia, aprovações e gastos                                        |
 | [Multica](/pt-br/compare/paperclip-and-multica/)   | Quadro de tarefas para pessoas e agentes            | Máquinas conectadas a um workspace hospedado ou em infraestrutura própria    | Distribuir tarefas, rodar fluxos e revisar mudanças em equipe                     |
 
 A tabela descreve o fluxo principal de cada ferramenta. Dá para começar localmente e acrescentar recursos de equipe depois. E um workspace hospedado não significa que o código tenha de rodar na nuvem.
@@ -38,3 +38,5 @@ No OwlSpace, crie um cartão para produzir uma mudança e outro para validá-la 
 - [Passe de uma auditoria com Gemini CLI a um plano revisado](/pt-br/agents/gemini-cli/)
 
 Veja como as peças se encaixam na [arquitetura do ADE de equipe](/pt-br/agentic-development-environment/) e como acessar o workspace pelo [servidor MCP remoto](/pt-br/remote-mcp/).
+
+Se a equipe usa logins diferentes para projetos de trabalho e pessoais, veja como [configurar contas isoladas](/pt-br/runtime-accounts/).

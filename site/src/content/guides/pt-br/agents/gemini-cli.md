@@ -23,3 +23,5 @@ O teste faz uma chamada real ao modelo e pode consumir sua cota ou gerar cobran�
 3. Crie um cartão de implementação que dependa da auditoria. Atribua-o a [Claude Code](/pt-br/agents/claude-code/) ou [OpenCode](/pt-br/agents/opencode/) em outro checkout. Assim que a auditoria terminar, o cartão de implementação pode rodar com a versão revisada, mesmo se o arquivo receber novas edições depois.
 
 O OwlSpace recusa solicitações interativas de permissão ou de entrada via ACP durante a execução automática. A decisão no cartão serve para resolver uma dúvida do trabalho; as permissões das ferramentas locais continuam sob controle do Gemini CLI. Veja como essas funções se separam em um [ambiente de desenvolvimento agêntico](/pt-br/agentic-development-environment/).
+
+O Gemini CLI segue o login nativo da máquina. Se o trabalho seguir para Claude Code ou OpenCode, confira [quais ambientes permitem escolher uma conta isolada](/pt-br/runtime-accounts/).

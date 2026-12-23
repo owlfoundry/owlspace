@@ -44,3 +44,5 @@ Put a decision before the point where work gets expensive to undo. Create **Draf
 Put the team's conventions in Organization or Workspace Instructions instead of pasting them into every prompt. Give the agents access to relevant Memory and Skills, and pin a reviewed spec or artifact in versioned Space Files. This makes the handoff explicit even when the two agents use different runtimes.
 
 See [parallel Codex CLI with human review gates](/agents/codex/) for a second example, or [compare coding agent workspaces](/compare/).
+
+If you use different Claude.ai logins for work and personal projects, [register a separate Claude Code account](/runtime-accounts/) on each machine where the agent runs.

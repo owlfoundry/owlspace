@@ -1,13 +1,16 @@
 ---
-title: OwlSpace, Paperclip e Multica lado a lado
-description: "Compare o modelo de empresa do Paperclip, o quadro de equipe do Multica e as dependências, Decision Gates e versões de arquivos do OwlSpace."
+title: "OwlSpace: alternativa ao Paperclip e ao Multica"
+description: "O OwlSpace é uma alternativa ao Paperclip e ao Multica com hospedagem própria, dependências entre cartões e repasses com versões fixas de arquivos."
 tableLabel: "Comparativo de fluxos do Paperclip, Multica e OwlSpace"
 publishedDate: "2026-12-18"
+updatedDate: "2026-12-23"
 ---
+
+O OwlSpace é uma **alternativa ao Paperclip e ao Multica** para equipes que querem hospedar o próprio workspace e passar trabalho entre máquinas. O Paperclip organiza agentes por metas e orçamento, e o Multica reúne as tarefas da equipe em um quadro. No OwlSpace, o próximo cartão reúne o que precisa estar pronto, quem toma a decisão e qual versão do arquivo deve seguir adiante.
 
 ## Metas da empresa ou tarefas da equipe?
 
-No [Paperclip](https://paperclip.ing/), você define um objetivo, monta um organograma de agentes e distribui trabalho. Pessoas podem aprovar decisões estratégicas e acompanhar os gastos. O serviço tem licença MIT e pode rodar localmente com PostgreSQL embutido ou em uma instalação própria. O Paperclip Cloud tem lista de espera.
+No [Paperclip](https://paperclip.ing/), você define um objetivo, monta um organograma de agentes e distribui trabalho. Pessoas podem aprovar decisões estratégicas e acompanhar os gastos. O serviço tem licença MIT e pode rodar localmente com PostgreSQL embutido ou em uma instalação própria.
 
 O [Multica](https://multica.ai/) começa pelo quadro de tarefas. A equipe designa um agente para uma tarefa, acompanha o andamento e revisa o que ele entrega. Há um aplicativo desktop, com AppImage para Linux, além de serviço hospedado e opção de hospedagem própria. O código é público sob a [Multica License](https://github.com/multica-ai/multica#license), com condições adicionais para oferecer o produto como serviço ou embuti-lo comercialmente.
 

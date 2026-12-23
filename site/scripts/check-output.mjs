@@ -25,7 +25,7 @@ const legalPaths = legalPages.map(([path]) => path);
 const guidePages = GUIDE_LOCALES.flatMap((locale) =>
   GUIDE_SLUGS.map((slug) => ({ locale, slug, path: guidePath(locale, slug) })),
 );
-assert.equal(guidePages.length, 30);
+assert.equal(guidePages.length, 33);
 const origin = localeUrl("en");
 const pageFile = (path) => `${path.slice(1)}index.html`;
 const sitePaths = [
@@ -33,7 +33,7 @@ const sitePaths = [
   ...legalPaths,
   ...guidePages.map(({ path }) => path),
 ];
-assert.equal(sitePaths.length, 42);
+assert.equal(sitePaths.length, 45);
 const dist = new URL("../dist/", import.meta.url);
 for (const [publicPath, brandPath] of [
   ["favicon.svg", "owlspace-icon.svg"],
@@ -304,6 +304,7 @@ function assertFooterGuides(page, locale) {
     "agents/claude-code",
     "agents/codex",
     "remote-mcp",
+    "runtime-accounts",
   ]) {
     const path = guidePath(code, slug);
     assert.ok(page.footerLinks?.includes(path), `${locale}: ${path} in footer`);
@@ -317,20 +318,14 @@ function assertFooterGuides(page, locale) {
   }
 }
 
-for (const icon of cloudRuntimeIcons) assertCsp(parsed[icon.slice(1)], icon);
-
-for (const code of LOCALES) {
-  const { htmlLang, dir, ogLocale, prefix } = localeMeta(code);
-  const page = byPath.get(prefix);
-  const { elements, scripts, footerLinks, languageLinks } = page;
-  const inTag = (element) => tags(page, element);
-  const [document] = inTag("html");
-  assert.equal(document?.lang, htmlLang, code);
-  assert.equal(document.dir, dir, code);
-  assert.equal(document["data-theme"], "light", code);
-  const chrome = inTag("meta").filter(({ name }) => name === "theme-color");
-  assert.equal(chrome.length, 1, code);
-  assert.equal(chrome[0].content, themeCanvas("light"), code);
+function assertThemeChrome(page, path) {
+  const [document] = tags(page, "html");
+  assert.equal(document["data-theme"], "light", path);
+  const chrome = tags(page, "meta").filter(
+    ({ name }) => name === "theme-color",
+  );
+  assert.equal(chrome.length, 1, path);
+  assert.equal(chrome[0].content, themeCanvas("light"), path);
   for (const [stored, theme] of [
     [null, "light"],
     ["dark", "dark"],
@@ -343,9 +338,22 @@ for (const code of LOCALES) {
       localStorage: { getItem: () => stored },
       document: { documentElement: root, querySelector: () => meta },
     });
-    assert.equal(root.dataset.theme, theme, code);
-    assert.equal(meta.content, themeCanvas(theme), code);
+    assert.equal(root.dataset.theme, theme, path);
+    assert.equal(meta.content, themeCanvas(theme), path);
   }
+}
+
+for (const icon of cloudRuntimeIcons) assertCsp(parsed[icon.slice(1)], icon);
+
+for (const code of LOCALES) {
+  const { htmlLang, dir, ogLocale, prefix } = localeMeta(code);
+  const page = byPath.get(prefix);
+  const { elements, scripts, footerLinks, languageLinks } = page;
+  const inTag = (element) => tags(page, element);
+  const [document] = inTag("html");
+  assert.equal(document?.lang, htmlLang, code);
+  assert.equal(document.dir, dir, code);
+  assertThemeChrome(page, prefix);
   const links = inTag("link");
   assert.deepEqual(
     links.filter(({ rel }) => rel === "canonical").map(({ href }) => href),
@@ -457,6 +465,7 @@ for (const { locale, slug, path } of guidePages) {
   const [document] = tags(page, "html");
   assert.equal(document?.lang, htmlLang, path);
   assert.equal(document.dir, dir, path);
+  assertThemeChrome(page, path);
   const links = tags(page, "link");
   assert.deepEqual(
     links.filter(({ rel }) => rel === "canonical").map(({ href }) => href),
@@ -569,7 +578,7 @@ for (const { locale, slug, path } of guidePages) {
       `${path}: TOC link for ${id}`,
     );
   }
-  if (slug.startsWith("compare")) {
+  if (slug.startsWith("compare") || slug === "runtime-accounts") {
     assert.equal(tags(page, "table").length, 1, path);
     assert.ok(
       tags(page, "div").some(
@@ -579,10 +588,17 @@ for (const { locale, slug, path } of guidePages) {
           attrs["aria-label"] &&
           attrs.tabindex === "0",
       ),
-      `${path}: focusable, labeled comparison table`,
+      `${path}: focusable, labeled guide table`,
     );
-  } else if (slug.startsWith("agents/")) {
+  }
+  if (slug === "runtime-accounts" || slug.startsWith("agents/")) {
     assert.ok(tags(page, "pre").length > 0, `${path}: CLI examples`);
+  }
+  if (slug.startsWith("agents/")) {
+    assert.ok(
+      page.articleLinks?.includes(guidePath(locale, "runtime-accounts")),
+      `${path}: localized runtime account guide link in article`,
+    );
   }
   if (slug === "compare") {
     for (const destination of GUIDE_SLUGS.filter((item) => item !== slug)) {

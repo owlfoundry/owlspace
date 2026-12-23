@@ -1,13 +1,16 @@
 ---
-title: OwlSpace vs Paperclip and Multica
-description: "Compare Paperclip’s autonomous company model and Multica’s desktop team board with OwlSpace’s Decision Gates, dependencies, and versioned handoffs."
+title: "A Paperclip & Multica Alternative for Team Handoffs"
+description: "OwlSpace is a self-hostable Paperclip and Multica alternative for teams that need task dependencies, human decisions, and exact artifact versions across machines."
 tableLabel: "Paperclip, Multica, and OwlSpace workflow comparison"
 publishedDate: "2026-12-18"
+updatedDate: "2026-12-23"
 ---
+
+OwlSpace is a self-hostable **Paperclip and Multica alternative** for teams handing work across machines. Paperclip organizes agents around goals and budgets, and Multica gives teams a shared issue board. OwlSpace ties the handoff to the next card: who can start it, what needs a human decision, and which version of an artifact to use.
 
 ## Organize a company or coordinate delivery?
 
-[Paperclip](https://paperclip.ing/) starts with a company goal. Hire agents into an org chart, route work, set spending limits, and monitor progress. The MIT-licensed service can run locally with embedded Postgres or use your own deployment. Paperclip Cloud has a waitlist. People can review strategy and approve work; the product's organizing model is the autonomous company.
+[Paperclip](https://paperclip.ing/) starts with a company goal. Hire agents into an org chart, route work, set spending limits, and monitor progress. The MIT-licensed service can run locally with embedded Postgres or use your own deployment. People can review strategy and approve work; the product's organizing model is the autonomous company.
 
 [Multica](https://multica.ai/) starts with a team issue board. Assign an issue to an agent using a connected machine, watch progress, and review the result. It offers desktop apps (including a Linux AppImage), a hosted workspace, and self-hosting. Its [source is public under the Multica License](https://github.com/multica-ai/multica#license), which adds conditions for offering it as a service or embedding it commercially.
 

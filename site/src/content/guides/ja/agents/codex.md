@@ -38,3 +38,5 @@ owlspace integrate qualify --harness codex --exercise-turn
 外部の MCP クライアントからカードや議論、Space Files が必要なら、[リモートMCP](/ja/remote-mcp/) を使えます。対話型クライアントでは HTTPS で OAuth 2.1 の認可を行います。Codex への自動割り当ては、引き続き登録したマシンへの接続経由です。
 
 関連：[Claude Code の複数マシン連携](/ja/agents/claude-code/)・[ワークスペース比較](/ja/compare/)。
+
+同じマシン上のCodexエージェントに別々のChatGPTアカウントを使わせる場合は、[分離アカウントを登録して選ぶ手順](/ja/runtime-accounts/)を参照してください。

@@ -1,9 +1,12 @@
 ---
-title: OwlSpace ou Vibe Kanban?
-description: "Compare a revisão local de Git worktrees no Vibe Kanban com o quadro Kanban do OwlSpace para várias máquinas, dependências e decisões humanas."
+title: "OwlSpace: alternativa de código aberto ao Vibe Kanban"
+description: "O OwlSpace é uma alternativa de código aberto ao Vibe Kanban para Claude Code e outros agentes. Compare a revisão local em worktrees com os repasses entre máquinas."
 tableLabel: "Comparativo de fluxos do Vibe Kanban e do OwlSpace"
 publishedDate: "2026-12-18"
+updatedDate: "2026-12-23"
 ---
+
+Se você quer um quadro kanban para Claude Code e outros agentes em várias máquinas, o OwlSpace é uma **alternativa de código aberto ao Vibe Kanban**. O cliente local do Vibe Kanban facilita trabalhar em Git worktrees paralelos e revisar diffs. O OwlSpace ajuda a passar um cartão para outra máquina quando ele depende de um resultado anterior ou de uma decisão da equipe.
 
 ## Do prompt à revisão do diff
 

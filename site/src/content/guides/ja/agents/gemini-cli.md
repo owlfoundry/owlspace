@@ -23,3 +23,5 @@ owlspace integrate qualify --harness gemini --channel acp --exercise-turn
 3. 調査を前提とする実装カードを用意し、別のチェックアウトで動く[Claude Code](/ja/agents/claude-code/)や[OpenCode](/ja/agents/opencode/)に割り当てます。調査の完了後、実装カードは実行可能になります。方針書がさらに編集されても、実装を始める際に参照する版は明確です。
 
 OwlSpaceは自動実行中のACP経由の許可要求や質問を拒否します。作業方針の判断はワークスペースで人に依頼し、ローカルツールの権限はGemini CLIで管理します。役割の違いは[チーム向けのエージェント型開発環境](/ja/agentic-development-environment/)を参照してください。
+
+Gemini CLIはマシンの標準ログインを使います。引き継ぎ先がClaude CodeやOpenCodeなら、[アカウントを分離して選べる実行環境](/ja/runtime-accounts/)も確認できます。
