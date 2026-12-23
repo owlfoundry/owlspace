@@ -16,7 +16,7 @@ Export `owlspace-server`'s SQLx `Migrator` and advisory lock key so downstream w
 
 Verification is read-only. It requires every migration embedded in the running Core to appear in its history with a matching checksum and rejects unsuccessful rows and unknown versions at or below the build's highest version. For rolling replacement, it accepts successfully applied versions above it. Apply only backward-compatible expand migrations while older replicas serve; retire those replicas before contract migrations. The history check cannot determine whether a newer migration is backward-compatible.
 
-The multi-root project migration `20261223110407_multi_root_projects.sql` changes the Project and Machine mapping write contract. Stop old Core instances before applying it, then start the new Core. Existing single-root Machines can keep their old daemon binary.
+The forward migration `20261223110407_multi_root_projects.sql` backfills a Primary root for each existing project and preserves its Machine mappings. Stop all old Core instances before applying it. Start the updated Core and Gateway, and use updated daemons for the [Project offer contract](09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping).
 
 For an upgrade from `v0.1.0`, stop all old Core instances before applying `20261218000002_scoped_space_files.sql` and start the new Core after it succeeds. This migration preserves existing paths, versions, Card pins, upload intents, GC work, and logical usage. It replaces the file key and accounting contract, so old and new Core instances cannot serve concurrently during this upgrade.
 

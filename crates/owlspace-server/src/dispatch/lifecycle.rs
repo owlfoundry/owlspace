@@ -1,4 +1,4 @@
-use owlspace_types::dispatch::{DeliveryAccountPin, RouteResolution};
+use owlspace_types::dispatch::{ClaimDelivery, DeliveryAccountPin, RouteResolution};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -19,6 +19,14 @@ use super::{
 };
 
 pub(super) const RUN_LEASE: Duration = Duration::minutes(5);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ClaimBinding {
+    version: i64,
+    account_slot: Option<Uuid>,
+    account_generation: Option<i64>,
+    project_pin_changed: bool,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryError {
@@ -316,39 +324,27 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         let s = key.scope;
-        if matches!(
-            refusal,
-            Some(
-                Refusal::Incompatible
-                    | Refusal::ProjectRootsUnavailable
-                    | Refusal::MultiRootUnsupported
-            )
-        ) {
-            let multi = if let Some(project) = d.project_id.filter(|_| d.local()) {
-                super::route::project_is_multi(&mut tx, s, project).await?
-            } else {
-                false
+        if let Some(reason) = match refusal {
+            Some(Refusal::ProjectRootsUnavailable) => Some("project_roots_unavailable"),
+            Some(Refusal::MultiRootUnsupported) => Some("multi_root_unsupported"),
+            _ => None,
+        } {
+            let Some(project) = d.project_id.filter(|_| d.local()) else {
+                return Err(DeliveryError::Stale);
             };
-            if multi {
-                let reason = match refusal {
-                    Some(Refusal::ProjectRootsUnavailable) => "project_roots_unavailable",
-                    // v1 daemons report the generic refusal for a v2 envelope.
-                    _ => "multi_root_unsupported",
-                };
-                let anchor = self
-                    .live_anchor(&mut tx, key, &d, true)
-                    .await?
-                    .ok_or(DeliveryError::Stale)?;
-                let (_, effects) = self
-                    .fail(&mut tx, key, &d, &anchor, reason, (None, replay_ttl))
-                    .await?;
-                tx.commit().await?;
-                self.committed_effects(s, now, effects).await;
-                return Ok(TransportDisposition::Refused);
-            }
-            if !matches!(refusal, Some(Refusal::Incompatible)) {
+            if !super::route::project_is_multi(&mut tx, s, project).await? {
                 return Err(DeliveryError::Stale);
             }
+            let anchor = self
+                .live_anchor(&mut tx, key, &d, true)
+                .await?
+                .ok_or(DeliveryError::Stale)?;
+            let (_, effects) = self
+                .fail(&mut tx, key, &d, &anchor, reason, (None, replay_ttl))
+                .await?;
+            tx.commit().await?;
+            self.committed_effects(s, now, effects).await;
+            return Ok(TransportDisposition::Refused);
         }
         if refusal.is_some() {
             crate::cloud_agents::stop_deliveries(&mut tx, s, &[key.id]).await?;
@@ -412,7 +408,10 @@ impl Dispatch {
         self.claim_as(
             Executor::Agent(bearer),
             attempt,
-            applied_binding_version.map(|version| (version, None, None)),
+            applied_binding_version.map(|version| ClaimBinding {
+                version,
+                ..ClaimBinding::default()
+            }),
             None,
         )
         .await
@@ -422,14 +421,18 @@ impl Dispatch {
         &self,
         bearer: &str,
         attempt: AttemptFence,
-        applied_binding_version: (i64, Option<Uuid>, Option<i64>),
-        carrier_epoch: i64,
+        request: &ClaimDelivery,
     ) -> Result<Claim> {
         self.claim_as(
             Executor::Agent(bearer),
             attempt,
-            Some(applied_binding_version),
-            Some(carrier_epoch),
+            Some(ClaimBinding {
+                version: request.applied_binding_version,
+                account_slot: request.runtime_account_slot,
+                account_generation: request.runtime_account_generation,
+                project_pin_changed: request.project_pin_changed,
+            }),
+            Some(request.carrier_epoch),
         )
         .await
     }
@@ -438,7 +441,7 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
-        applied: Option<(i64, Option<Uuid>, Option<i64>)>,
+        applied: Option<ClaimBinding>,
         expected_epoch: Option<i64>,
     ) -> Result<Claim> {
         match self
@@ -458,7 +461,7 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
-        applied: Option<(i64, Option<Uuid>, Option<i64>)>,
+        applied: Option<ClaimBinding>,
         expected_epoch: Option<i64>,
         worker: Option<Worker<'_>>,
     ) -> Result<Option<ClaimedDelivery>> {
@@ -511,7 +514,7 @@ impl Dispatch {
             self.committed(Some(now));
             return Err(DeliveryError::Stale);
         };
-        if !store::route_matches(&mut tx, k, &d, &anchor).await? {
+        if !store::route_matches(&d, &anchor) {
             store::terminal(&mut tx, k, "superseded", "project_route_changed").await?;
             self.refresh_route(&mut tx, k, &d).await?;
             tx.commit().await?;
@@ -520,6 +523,30 @@ impl Dispatch {
         }
         let carrier_epoch = transport_fence(&mut tx, k, &d, caller).await?;
         let runtime_account = check_binding(&mut tx, k, &d, applied).await?;
+        if applied.is_some_and(|binding| binding.project_pin_changed) {
+            let Some(project) = d.project_id.filter(|_| d.local()) else {
+                return Err(DeliveryError::Stale);
+            };
+            if super::route::project_is_multi(&mut tx, k.scope, project).await? {
+                return Err(DeliveryError::Stale);
+            }
+            // Pending is not claimable. Drain advances the generation on the same ID
+            // and preserves the deadline so a changed local pin cannot extend admission.
+            sqlx::query(
+                "UPDATE deliveries SET state='pending',receipted_at=NULL,
+                attempt_lease_until=NULL,retry_at=$4,updated_at=$4
+                WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+            )
+            .bind(k.scope.organization_id)
+            .bind(k.scope.workspace_id)
+            .bind(k.id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            self.committed(Some(now));
+            return Err(DeliveryError::RoutingStale);
+        }
         if let Some(Worker::Byo(worker)) = worker
             && !crate::cloud_agents::fence_pending_claim(&mut tx, attempt, worker).await?
         {
@@ -1441,7 +1468,7 @@ async fn check_binding(
     tx: &mut Transaction<'_, Postgres>,
     k: Key,
     d: &Delivery,
-    applied: Option<(i64, Option<Uuid>, Option<i64>)>,
+    applied: Option<ClaimBinding>,
 ) -> Result<Option<DeliveryAccountPin>> {
     if !d.local() {
         return Ok(None);
@@ -1456,13 +1483,19 @@ async fn check_binding(
          WHERE (m.organization_id, m.id, a.workspace_id, a.id) = ($1, $2, $3, $4)",
     ).bind(k.scope.organization_id).bind(d.machine_id).bind(k.scope.workspace_id).bind(d.target_agent_id)
       .fetch_one(&mut **tx).await?;
-    let Some((version, actual, applied_generation)) = applied else {
+    let Some(ClaimBinding {
+        version,
+        account_slot,
+        account_generation,
+        ..
+    }) = applied
+    else {
         return Err(DeliveryError::BindingStale { current });
     };
-    if (version, actual) != (current, desired) {
+    if (version, account_slot) != (current, desired) {
         return Err(DeliveryError::BindingStale { current });
     }
-    if managed && (!registered || applied_generation != Some(generation)) {
+    if managed && (!registered || account_generation != Some(generation)) {
         return Err(DeliveryError::RuntimeAccountBlocked);
     }
     let pin = DeliveryAccountPin {

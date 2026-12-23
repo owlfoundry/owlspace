@@ -1,6 +1,38 @@
 use super::*;
 
 #[tokio::test]
+async fn machine_project_create_publishes_the_committed_binding_wake_without_webhooks() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let (machine, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
+    let (_, agent_token) = register_agent(&f, f.scope, machine).await;
+    let before = snapshot(&f, &token).await["binding_version"]
+        .as_i64()
+        .unwrap();
+    let created = transport(
+        &f.app,
+        Method::POST,
+        &format!(
+            "{M}/organizations/{}/workspaces/{}/projects",
+            f.scope.organization_id, f.scope.workspace_id
+        ),
+        json!({"name": "Name only"}),
+        Some(&agent_token),
+    )
+    .await;
+    assert!(created.headers().contains_key(NEXT_WAKE_AT_HEADER));
+    let project = expect(created, S::CREATED).await;
+    let current = snapshot(&f, &token).await;
+    assert_eq!(current["binding_version"], before + 1);
+    assert_eq!(
+        current["bindings"][0]["projects"][0]["project_id"],
+        project["project_id"]
+    );
+}
+
+#[tokio::test]
 async fn browser_project_writes_accept_the_full_root_count() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -178,26 +210,13 @@ async fn multi_root_projects_commit_atomically_and_keep_machine_paths_private() 
     assert_eq!(created["primary_root_id"], json!(front));
     assert_eq!(created["roots"][0]["match_name"], "src");
     assert_eq!(created["roots"][1]["match_name"], "src");
-    let legacy = snapshot(&f, &source_token).await;
-    assert_eq!(legacy["bindings"][0]["project_mappings"], json!([]));
-    assert!(legacy["bindings"][0].get("multi_root_projects").is_none());
     for (token, expected) in [
         (&source_token, vec![frontend, backend, docs]),
         (&other_token, Vec::new()),
     ] {
-        let v2 = expect(
-            transport(
-                &f.app,
-                Method::GET,
-                &format!("{M}/bindings?project_wire_version=2"),
-                Value::Null,
-                Some(token),
-            )
-            .await,
-            S::OK,
-        )
-        .await;
-        let bound = &v2["bindings"][0]["multi_root_projects"][0];
+        let bindings = snapshot(&f, token).await;
+        let bound = &bindings["bindings"][0]["projects"][0];
+        assert_eq!(bound["primary_root_id"], json!(front));
         assert_eq!(bound["project_id"], json!(project));
         assert_eq!(bound["roots"], created["roots"]);
         let paths = bound["mappings"].as_object().unwrap();
@@ -248,7 +267,7 @@ async fn multi_root_projects_commit_atomically_and_keep_machine_paths_private() 
     expect(conflict, S::CONFLICT).await;
     assert_eq!(updated["primary_root_id"], json!(back));
     assert_eq!(updated["revision"], 2);
-    let list = write(Method::GET, endpoint, Value::Null).await;
+    let list = write(Method::GET, endpoint.clone(), Value::Null).await;
     assert!(list.headers().contains_key("x-owlspace-replay-cursor"));
     assert_eq!(expect(list, S::OK).await["projects"], json!([updated]));
     let view = expect(
@@ -270,6 +289,38 @@ async fn multi_root_projects_commit_atomically_and_keep_machine_paths_private() 
             .iter()
             .any(|row| row["path"] == docs)
     );
+    for input in [
+        json!({"name":"Name only"}),
+        json!({"name":"From one folder","machine_id":source,"roots":[{"path":frontend,"primary":true}]}),
+    ] {
+        let before_source = snapshot(&f, &source_token).await["binding_version"]
+            .as_i64()
+            .unwrap();
+        let before_other = snapshot(&f, &other_token).await["binding_version"]
+            .as_i64()
+            .unwrap();
+        let single = expect(
+            write(Method::POST, endpoint.clone(), input).await,
+            S::CREATED,
+        )
+        .await;
+        for (token, version) in [(&source_token, before_source), (&other_token, before_other)] {
+            let after = snapshot(&f, token).await;
+            assert_eq!(after["binding_version"], version + 1);
+            let projects = after["bindings"][0]["projects"].as_array().unwrap();
+            assert!(
+                projects
+                    .iter()
+                    .any(|bound| bound["project_id"] == json!(project))
+            );
+            let bound = projects
+                .iter()
+                .find(|bound| bound["project_id"] == single["project_id"])
+                .unwrap();
+            assert_eq!(bound["roots"], single["roots"]);
+            assert_eq!(bound["primary_root_id"], single["primary_root_id"]);
+        }
+    }
     let journal: Vec<Value> = sqlx::query_scalar("SELECT payload FROM workspace_events WHERE resource_kind='project' AND resource_id=$1 UNION ALL SELECT details FROM audit_events WHERE target_id=$1 AND details IS NOT NULL")
         .bind(project).fetch_all(&pool).await.unwrap();
     assert_ne!(journal.as_slice(), &[] as &[Value]);

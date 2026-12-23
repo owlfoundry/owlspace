@@ -575,14 +575,21 @@ impl Job {
             settle(&self.context, self.key);
             return None;
         };
+        let mut project_pin_changed = false;
         if !self.context.project_current(&self.plan, &binding) {
-            if self.plan.multi_root.is_none() || binding.project.is_none() {
-                settle(&self.context, self.key);
-                return None;
+            match binding.project.as_ref() {
+                Some(project) if self.plan.pin.is_multi_root() && project.roots.len() > 1 => {
+                    // Claim solely to settle the unusable multi-root attempt.
+                    *project_failure = true;
+                }
+                Some(project) if !self.plan.pin.is_multi_root() && project.roots.len() == 1 => {
+                    project_pin_changed = true;
+                }
+                _ => {
+                    settle(&self.context, self.key);
+                    return None;
+                }
             }
-            // The receipt is durable. Claim under the ordinary fences solely to
-            // report this failure, and retain that intent across a lost response.
-            *project_failure = true;
         }
         let version = binding.version;
         self.context
@@ -596,6 +603,7 @@ impl Job {
             carrier_epoch: epoch,
             attempt_generation: self.key.attempt_generation,
             applied_binding_version: version,
+            project_pin_changed,
             runtime_account_slot: self.plan.account.slot_id,
             runtime_account_generation: self
                 .plan
@@ -648,12 +656,12 @@ impl Job {
 
     fn can_resume(&self, adapter: &dyn RuntimeAdapter) -> bool {
         adapter.allows_resume()
-            && (self.plan.multi_root.is_none()
+            && (!self.plan.pin.is_multi_root()
                 || adapter.multi_root_support() == MultiRootSupport::Resume)
     }
 
     fn project_roots_unavailable(&self) -> bool {
-        self.plan.multi_root.is_some()
+        self.plan.pin.is_multi_root()
             && self
                 .context
                 .binding(&self.plan.offer)
@@ -834,13 +842,14 @@ impl Job {
                     .ok()?;
                 Some(
                     adapter.start(PinnedTurn {
-                        cwd: self.plan.cwd.clone(),
+                        cwd: self.plan.pin.cwd.clone(),
                         additional_dirs: self
                             .plan
-                            .multi_root
+                            .pin
+                            .project
                             .as_ref()
                             .into_iter()
-                            .flat_map(crate::state::MultiRootPin::additional_dirs)
+                            .flat_map(crate::state::ProjectPin::additional_dirs)
                             .cloned()
                             .collect(),
                         state_root: self
@@ -1191,7 +1200,8 @@ impl Job {
                     fence: authority.fence(),
                     route_resolution: self
                         .plan
-                        .greenfield_fallback
+                        .pin
+                        .greenfield_fallback()
                         .then_some(RouteResolution::GreenfieldFallback),
                 },
             ),
@@ -1440,9 +1450,7 @@ impl Job {
                             channel: self.plan.channel.clone(),
                             runtime_identity: self.plan.runtime_identity.clone(),
                             account: self.plan.account,
-                            project_dir: self.plan.cwd.clone(),
-                            session_project: Some(self.plan.session_project()),
-                            multi_root: self.plan.multi_root.clone(),
+                            pin: self.plan.pin.clone(),
                             native_thread_id,
                         });
                         Ok(())
@@ -1800,7 +1808,7 @@ mod tests {
                 runtime::qualification::{Inventory, InventoryState},
             },
             state::{
-                AgentConfigs, Attempt, RoutePin, Secret, StateHome,
+                AgentConfigs, Attempt, Secret, StateHome,
                 integrations::{IntegrationExec, IntegrationSelection},
             },
         };
@@ -1843,9 +1851,8 @@ mod tests {
                     workspace_id,
                     workspace_name: "test".into(),
                     default_agent_id: Some(agent),
-                    default_project: None,
-                    project_mappings: vec![],
-                    multi_root_projects: Vec::new(),
+                    default_project_id: None,
+                    projects: Vec::new(),
                     agents: vec![MachineBindingAgent {
                         agent_id: agent,
                         name: "Test Agent".into(),
@@ -1905,7 +1912,7 @@ mod tests {
         };
         let valid_until = OffsetDateTime::now_utc() + ::time::Duration::minutes(5);
         let offer = WakeupOffer {
-            wire_version: 1,
+            wire_version: owlspace_types::ws::WAKEUP_WIRE_VERSION,
             delivery_id,
             attempt_generation: 1,
             workspace_id,
@@ -1923,9 +1930,10 @@ mod tests {
         let (_, adapter) = context.integration(&offer).unwrap();
         let plan = AttemptPlan {
             offer,
-            cwd: cwd.clone(),
-            multi_root: None,
-            greenfield_fallback: false,
+            pin: crate::state::RoutePin {
+                cwd: cwd.clone(),
+                project: None,
+            },
             applied_binding_version: 1,
             adapter: selection.harness,
             channel: selection.channel,
@@ -1944,10 +1952,7 @@ mod tests {
         };
         context
             .update_ledger(|ledger| {
-                ledger.record_receipt(
-                    key,
-                    Attempt::receipt(agent, RoutePin::Greenfield, valid_until.to_string()),
-                )
+                ledger.record_receipt(key, Attempt::receipt(agent, valid_until.to_string()))
             })
             .unwrap();
         work.persist().unwrap();

@@ -131,16 +131,7 @@ pub(super) async fn claim(
 ) -> Result<Json<dto::DeliveryClaim>, DeliveryError> {
     let result = ctx
         .dispatch
-        .claim_from_carrier(
-            &ctx.bearer,
-            ctx.attempt(body.attempt_generation),
-            (
-                body.applied_binding_version,
-                body.runtime_account_slot,
-                body.runtime_account_generation,
-            ),
-            body.carrier_epoch,
-        )
+        .claim_from_carrier(&ctx.bearer, ctx.attempt(body.attempt_generation), &body)
         .await?;
     Ok(Json(match result {
         dispatch::Claim::Held { lease, input } => dto::DeliveryClaim::Held {

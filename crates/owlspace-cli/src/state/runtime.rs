@@ -71,10 +71,7 @@ impl BindingConfig {
 pub struct WorkspaceRoute {
     pub default_agent_id: Option<Uuid>,
     pub default_project_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub project_mappings: BTreeMap<Uuid, String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub multi_root_projects: Vec<BoundProject>,
+    pub projects: Vec<BoundProject>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -164,17 +161,10 @@ impl ProfileState {
         {
             return Err(StateError::InvalidState);
         }
-        if self.synced_agents()?.is_some_and(|current| {
-            current.binding_version > snapshot.binding_version
-                || (current.binding_version == snapshot.binding_version
-                    && snapshot.bindings.iter().all(|binding| {
-                        let applied = current
-                            .workspace_routes
-                            .get(&binding.workspace_id)
-                            .map_or(&[][..], |route| route.multi_root_projects.as_slice());
-                        applied == binding.multi_root_projects
-                    }))
-        }) {
+        if self
+            .synced_agents()?
+            .is_some_and(|current| current.binding_version >= snapshot.binding_version)
+        {
             return Ok(false);
         }
         let mut configs = AgentConfigs::default();
@@ -187,16 +177,8 @@ impl ProfileState {
                 binding.workspace_id,
                 WorkspaceRoute {
                     default_agent_id: binding.default_agent_id,
-                    default_project_id: binding
-                        .default_project
-                        .as_ref()
-                        .map(|project| project.project_id),
-                    multi_root_projects: binding.multi_root_projects.clone(),
-                    project_mappings: binding
-                        .project_mappings
-                        .iter()
-                        .map(|m| (m.project.project_id, m.path.clone()))
-                        .collect(),
+                    default_project_id: binding.default_project_id,
+                    projects: binding.projects.clone(),
                 },
             );
             let agents = configs.workspaces.entry(binding.workspace_id).or_default();

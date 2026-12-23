@@ -1,6 +1,6 @@
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -8,7 +8,7 @@ use axum::{
 use owlspace_types::fleet::{
     AgentConnectExchange, AgentRegistration, AgentRegistrationRequest, CreateWorkspaceProject,
     DefaultAgentSelection, DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption,
-    EnrollmentRequest, Instructions, ProjectDirectories, ProjectMapping, ReportRuntimeState,
+    EnrollmentRequest, Instructions, ProjectDirectories, ProjectRootMappings, ReportRuntimeState,
     SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceProjectName,
 };
 use owlspace_types::runtime_accounts::{
@@ -728,24 +728,11 @@ async fn report_runtime_state(
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Deserialize)]
-struct BindingProjection {
-    project_wire_version: Option<u32>,
-}
-
 async fn bindings(
     State(service): State<AuthService>,
     headers: HeaderMap,
-    Query(query): Query<BindingProjection>,
 ) -> Result<impl IntoResponse> {
-    Ok(Json(
-        service
-            .binding_snapshot(
-                bearer(&headers)?,
-                query.project_wire_version.unwrap_or(1) >= 2,
-            )
-            .await?,
-    ))
+    Ok(Json(service.binding_snapshot(bearer(&headers)?).await?))
 }
 
 async fn publish_directories(
@@ -790,11 +777,11 @@ async fn create_project(
     BrowserMutation(session): BrowserMutation,
     Path(path): Path<Workspace>,
     Json(input): Json<CreateWorkspaceProject>,
-) -> Result<Response> {
-    let (project, wake) = service
+) -> Result<impl IntoResponse> {
+    let project = service
         .create_project(crate::auth::Caller::Session(&session), path.scope(), input)
         .await?;
-    Ok(response((StatusCode::CREATED, Json(project)), wake))
+    Ok((StatusCode::CREATED, Json(project)))
 }
 
 async fn update_project(
@@ -838,7 +825,7 @@ async fn create_machine_project(
     Path(path): Path<Workspace>,
     Json(input): Json<WorkspaceProjectName>,
 ) -> Result<impl IntoResponse> {
-    let (project, _) = service
+    let project = service
         .create_project(
             credential.actor(),
             path.scope(),
@@ -870,7 +857,7 @@ async fn set_mapping(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path((org, workspace, project, machine)): Path<(Uuid, Uuid, Uuid, Uuid)>,
-    Json(input): Json<ProjectMapping>,
+    Json(input): Json<ProjectRootMappings>,
 ) -> Result<Response> {
     let path = Binding {
         org,

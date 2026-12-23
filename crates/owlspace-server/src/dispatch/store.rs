@@ -765,15 +765,8 @@ pub(super) async fn source_live(
         .await?)
 }
 
-pub(super) async fn route_matches(
-    tx: &mut Transaction<'_, Postgres>,
-    key: Key,
-    d: &Delivery,
-    anchor: &AnchorState,
-) -> Result<bool> {
-    Ok(!d.local()
-        || super::route::project_for_machine(tx, key.scope, d.machine_id, anchor.project).await?
-            == d.project_id)
+pub(super) fn route_matches(d: &Delivery, anchor: &AnchorState) -> bool {
+    !d.local() || anchor.project == d.project_id
 }
 
 pub(super) async fn fence(

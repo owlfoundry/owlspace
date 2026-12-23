@@ -379,7 +379,7 @@ async fn multi_root_offers_keep_the_project_and_stop_retrying_on_refusal() {
     assert_eq!(
         frame["frame"]["route"],
         json!({"mode":"project","project_id":project,
-        "name":"Project","binding_version":version})
+        "binding_version":version})
     );
 
     let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
@@ -431,7 +431,7 @@ async fn multi_root_offers_keep_the_project_and_stop_retrying_on_refusal() {
             Refusal::ProjectRootsUnavailable,
             "project_roots_unavailable",
         ),
-        (Refusal::Incompatible, "multi_root_unsupported"),
+        (Refusal::MultiRootUnsupported, "multi_root_unsupported"),
     ] {
         let (_, next) = reserved(&f, target.agent_id).await;
         jobs.run_due_jobs(None).await.unwrap();

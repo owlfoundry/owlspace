@@ -50,7 +50,7 @@ impl MachineClient {
         ),
         json(request)
     );
-    endpoint!(get_bindings() -> MachineBindingSnapshot, General, json, GET, "/api/machine/bindings", query(&[("project_wire_version", 2)]));
+    endpoint!(get_bindings() -> MachineBindingSnapshot, General, json, GET, "/api/machine/bindings");
     endpoint!(
         put_project_directories(request: &ProjectDirectories) -> (),
         General,

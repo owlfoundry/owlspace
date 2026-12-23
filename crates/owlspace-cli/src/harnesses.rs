@@ -223,7 +223,7 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             &[ChannelSpec {
                 args: &["--no-update-check", "acp", "--unattended"],
                 acp_dialect: AcpDialect::A13nHarnessUi,
-                ..ACP
+                ..ACP_HTTP
             }],
         )
     },
@@ -475,7 +475,7 @@ mod tests {
                     channel.allow_remote_http_mcp,
                     matches!(
                         harness.canonical_id,
-                        "antigravity" | "opencode" | "gemini" | "cursor"
+                        "a13n-harness-ui" | "antigravity" | "opencode" | "gemini" | "cursor"
                     )
                 );
                 assert_eq!(

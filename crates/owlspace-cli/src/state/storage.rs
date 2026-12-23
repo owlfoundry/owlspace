@@ -335,41 +335,36 @@ struct Document<T> {
     data: T,
 }
 
-fn decode<T: DeserializeOwned>(
-    text: &str,
-    format: Format,
-    supported: u32,
-) -> StateResult<(T, u32)> {
+fn decode<T: DeserializeOwned>(text: &str, format: Format, schema: u32) -> StateResult<T> {
     let version: Version = match format {
         Format::Json => serde_json::from_str(text).map_err(|_| StateError::InvalidState)?,
         Format::Toml => toml::from_str(text).map_err(|_| StateError::InvalidState)?,
     };
     let version = version.schema_version;
-    if version > supported {
+    if version > schema {
         return Err(StateError::FutureSchema { version });
     }
-    if version < SCHEMA {
+    if version < schema {
         return Err(StateError::InvalidState);
     }
-    // Read compatible fields directly so attempt generation keys retain their JSON types.
-    let value = match format {
+    // Deserialize directly so attempt generation keys retain their JSON types.
+    match format {
         Format::Json => serde_json::from_str(text).map_err(|_| StateError::InvalidState),
         Format::Toml => toml::from_str(text).map_err(|_| StateError::InvalidState),
-    }?;
-    Ok((value, version))
+    }
 }
 
 pub(super) fn load<T: DeserializeOwned>(path: &Path, format: Format) -> StateResult<Option<T>> {
-    Ok(load_versioned(path, format, SCHEMA)?.map(|(value, _)| value))
+    load_versioned(path, format, SCHEMA)
 }
 
 pub(super) fn load_versioned<T: DeserializeOwned>(
     path: &Path,
     format: Format,
-    supported: u32,
-) -> StateResult<Option<(T, u32)>> {
+    schema: u32,
+) -> StateResult<Option<T>> {
     read(path)?
-        .map(|data| decode(&data, format, supported))
+        .map(|data| decode(&data, format, schema))
         .transpose()
 }
 

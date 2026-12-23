@@ -5691,7 +5691,6 @@ export interface components {
             /** @description An exact OS-local path of at most 2,048 UTF-8 bytes. */
             path: string;
         };
-        ProjectMapping: components["schemas"]["ProjectRootMappings"] | components["schemas"]["SingleProjectMapping"];
         ProjectRoot: {
             logical_name: string;
             match_name: string;
@@ -6174,10 +6173,6 @@ export interface components {
             expected: boolean;
             inherit_org_webhooks: boolean;
         };
-        SingleProjectMapping: {
-            /** @description A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping. */
-            path?: string | null;
-        };
         SkillDetail: components["schemas"]["SkillSummary"] & {
             files: components["schemas"]["SkillFileContent"][];
         };
@@ -6628,12 +6623,12 @@ export interface components {
         WorkspaceProject: {
             name: string;
             /** Format: uuid */
-            primary_root_id?: string;
+            primary_root_id: string;
             /** Format: uuid */
             project_id: string;
             /** Format: int64 */
-            revision?: number;
-            roots?: components["schemas"]["ProjectRoot"][];
+            revision: number;
+            roots: components["schemas"]["ProjectRoot"][];
         };
         WorkspaceProjects: {
             /** Format: uuid */
@@ -17322,7 +17317,7 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ProjectMapping"];
+                "application/json": components["schemas"]["ProjectRootMappings"];
             };
         };
         responses: {

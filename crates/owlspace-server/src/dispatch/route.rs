@@ -3,18 +3,6 @@ use uuid::Uuid;
 
 use crate::authority::WorkspaceScope;
 
-// Preserve legacy greenfield fallback for single roots only. The daemon resolves a
-// multi-root project as a complete set, even when this Machine reports no directories.
-const AVAILABLE: &str = "CASE WHEN EXISTS (
-    SELECT 1 FROM workspace_project_roots other
-    WHERE (other.organization_id,other.workspace_id,other.project_id)=(p.organization_id,p.workspace_id,p.id)
-      AND other.id<>p.primary_root_id
-) THEN true WHEN mapping.path IS NOT NULL THEN EXISTS (
-    SELECT 1 FROM machine_project_directories dir WHERE (dir.organization_id,dir.machine_id,dir.path)
-        =(p.organization_id,mapping.machine_id,mapping.path)
-) ELSE 1=(SELECT count(*) FROM machine_project_directories dir
-    WHERE (dir.organization_id,dir.machine_id,dir.name)=(p.organization_id,target.machine_id,root.match_name)) END";
-
 pub(super) async fn channel_project(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
@@ -45,23 +33,12 @@ pub(super) async fn automation_anchor(
         .fetch_one(&mut **tx).await
 }
 
-pub(super) async fn project_for_machine(
-    tx: &mut Transaction<'_, Postgres>,
-    scope: WorkspaceScope,
-    machine: Uuid,
-    project: Option<Uuid>,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    let Some(project) = project else {
-        return Ok(None);
-    };
-    sqlx::query_scalar(AssertSqlSafe(format!("SELECT p.id FROM workspace_projects p
-        CROSS JOIN (SELECT $4::uuid AS machine_id) target
-        JOIN workspace_project_roots root ON (root.organization_id,root.workspace_id,root.project_id,root.id)
-           =(p.organization_id,p.workspace_id,p.id,p.primary_root_id)
-        LEFT JOIN workspace_project_machines mapping ON (mapping.organization_id,mapping.workspace_id,mapping.project_id,mapping.machine_id,mapping.root_id)
-           =(p.organization_id,p.workspace_id,p.id,target.machine_id,p.primary_root_id)
-        WHERE (p.organization_id,p.workspace_id,p.id)=($1,$2,$3) AND ({AVAILABLE})")))
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(project).bind(machine).fetch_optional(&mut **tx).await
+pub(crate) fn reservation(managed: bool, project: Option<Uuid>) -> (&'static str, Option<Uuid>) {
+    match (managed, project) {
+        (true, _) => ("managed", None),
+        (false, Some(id)) => ("project", Some(id)),
+        (false, None) => ("greenfield", None),
+    }
 }
 
 pub(super) async fn project_is_multi(
@@ -110,17 +87,13 @@ pub(crate) async fn supersede_routes(
         RouteChange::Workspace => ("$3::uuid IS NULL", None, None),
     };
     let result=sqlx::query(AssertSqlSafe(format!("WITH current_route AS (
-        SELECT target.id, CASE WHEN ({AVAILABLE}) THEN p.id END AS project_id
+        SELECT target.id, p.id AS project_id
         FROM deliveries target JOIN workspaces w ON (w.organization_id,w.id)=(target.organization_id,target.workspace_id)
         LEFT JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(target.organization_id,target.workspace_id,target.card_id)
         LEFT JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(target.organization_id,target.workspace_id,COALESCE(c.board_id,target.board_id))
         LEFT JOIN channels ch ON (ch.organization_id,ch.workspace_id,ch.id)=(target.organization_id,target.workspace_id,target.channel_id)
         LEFT JOIN workspace_projects p ON (p.organization_id,p.workspace_id,p.id)
             =(target.organization_id,target.workspace_id,COALESCE(c.project_id,b.project_id,ch.project_id,w.default_project_id))
-        LEFT JOIN workspace_project_roots root ON (root.organization_id,root.workspace_id,root.project_id,root.id)
-            =(p.organization_id,p.workspace_id,p.id,p.primary_root_id)
-        LEFT JOIN workspace_project_machines mapping ON (mapping.organization_id,mapping.workspace_id,mapping.project_id,mapping.machine_id,mapping.root_id)
-            =(p.organization_id,p.workspace_id,p.id,target.machine_id,p.primary_root_id)
         WHERE (target.organization_id,target.workspace_id)=($1,$2) AND ({filter})
             AND ($4::uuid IS NULL OR p.id=$4 OR target.project_id=$4)
             AND target.route_mode<>'managed' AND target.state IN ('pending','offered','receipted','parked')

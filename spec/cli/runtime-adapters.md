@@ -48,7 +48,7 @@ Send `result` with `outcome: "succeeded"` or `"failed"` after execution reaches 
 
 Local harnesses run with the OS user's permissions. The selected directory is a working directory, not a security boundary. Use native no-prompt execution for unattended work when permitted by the operator and harness. Honor the runtime's configured approvals, tool policies, and provider login. An installation that cannot execute unattended under those settings is unavailable for unattended dispatch.
 
-A [multi-root project](project-workspaces.md#run-in-the-selected-project) uses the Primary for `cwd` and passes the pinned Additional folders through the configured native adapter. Preserve the configured local sandbox and approval policy. Refuse multi-root work unless the adapter supports the complete directory set. Never substitute a shared parent, a symlink, or a prompt instruction for native directory support. See the [harness playbooks](harness-playbooks.md).
+A [Project execution pin](project-workspaces.md#run-in-the-selected-project) supplies `cwd` and any pinned Additional folders. Pass those folders through the configured native adapter. Preserve the configured local sandbox and approval policy. Refuse multi-root work unless the adapter supports the complete directory set. Never substitute a shared parent, a symlink, or a prompt instruction for native directory support. See the [harness playbooks](harness-playbooks.md).
 
 ## Agent identity
 

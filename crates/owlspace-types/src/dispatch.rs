@@ -122,6 +122,9 @@ pub struct ClaimDelivery {
     pub attempt_generation: i64,
     pub carrier_epoch: i64,
     pub applied_binding_version: i64,
+    /// Re-offer a single-root Project delivery whose local pin changed before claim.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub project_pin_changed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_account_slot: Option<Uuid>,
     /// When present, confirms the executor enforces managed account selection.

@@ -99,26 +99,7 @@ pub(crate) async fn project_anchor(
     route::automation_anchor(tx, scope, card, board).await
 }
 
-pub(crate) async fn reservation_route(
-    tx: &mut Transaction<'_, Postgres>,
-    scope: WorkspaceScope,
-    machine: Uuid,
-    managed: bool,
-    logical_project: Option<Uuid>,
-) -> Result<(&'static str, Option<Uuid>), sqlx::Error> {
-    if managed {
-        return Ok(("managed", None));
-    }
-    let project = route::project_for_machine(tx, scope, machine, logical_project).await?;
-    Ok((
-        if project.is_some() {
-            "project"
-        } else {
-            "greenfield"
-        },
-        project,
-    ))
-}
+pub(crate) use super::route::reservation as reservation_route;
 
 pub(crate) struct GuardCheck {
     pub scope: WorkspaceScope,

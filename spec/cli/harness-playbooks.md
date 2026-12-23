@@ -52,7 +52,7 @@ Negotiate [ACP v1](https://agentclientprotocol.com/protocol/overview) over stdio
 
 During setup, prompt execution, and cancellation, reply to `session/request_permission` with `cancelled` and `elicitation/create` with `decline`. Return JSON-RPC `-32601` for unsupported client requests, including native question extensions. The turn reports `acp_interactive_request_declined`. Keep the operator's configured approvals and tool policies in effect; the ACP launches in the catalog add no approval bypass flags.
 
-All ACP channels receive the scoped `owlspace` CLI tool entry. Antigravity, OpenCode, Gemini, and Cursor can additionally receive authenticated OwlSpace HTTP MCP configuration when they advertise HTTP support and the deployment advertises its same-origin MCP endpoint. The other ACP channels use the scoped CLI without automatic HTTP MCP credentials.
+All ACP channels receive the scoped `owlspace` CLI tool entry. a13n Harness UI, Antigravity, OpenCode, Gemini, and Cursor can additionally receive authenticated OwlSpace HTTP MCP configuration when they advertise HTTP support and the deployment advertises its same-origin MCP endpoint. a13n Harness UI v1.2.2 and later support both native Additional folders and authenticated HTTP MCP in the same session. The other ACP channels use the scoped CLI without automatic HTTP MCP credentials.
 
 The a13n Harness UI dialect tags each prompt with a fresh turn ID and its OwlSpace input ID. `_a13n/steer` sends a follow-up to that turn. Only an `_a13n/input_accepted` notification matching its session, turn, and input IDs confirms incorporation. A successful RPC reply alone leaves incorporation unconfirmed; an error, timeout, or disconnect before acceptance leaves it unknown.
 

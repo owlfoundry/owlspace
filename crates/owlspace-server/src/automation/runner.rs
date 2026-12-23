@@ -866,16 +866,7 @@ async fn commit_firing(
                     .extend(notices(scope, anchor, reason, source, reason, recipients));
             }
         } else {
-            route = Some(
-                admission::reservation_route(
-                    &mut tx,
-                    scope,
-                    target.machine_id,
-                    managed,
-                    logical_project,
-                )
-                .await?,
-            );
+            route = Some(admission::reservation_route(managed, logical_project));
         }
     }
     let settlement = match item {

@@ -725,7 +725,7 @@ async fn slow_inventory_probe_leaves_the_fetched_input_ipc_path_responsive() {
 #[cfg(all(test, unix))]
 #[tokio::test]
 async fn stopping_daemon_observes_fetched_input_for_a_live_pty_fence() {
-    use crate::state::{Attempt, AttemptKey, Evidence, RoutePin};
+    use crate::state::{Attempt, AttemptKey, Evidence};
 
     let (_tmp, mut owner, _core) = supervisor_fixture().await;
     let home = owner.home.clone();
@@ -754,11 +754,7 @@ async fn stopping_daemon_observes_fetched_input_for_a_live_pty_fence() {
         .update_ledger(|ledger| {
             ledger.record_receipt(
                 key,
-                Attempt::receipt(
-                    fetched.agent_id,
-                    RoutePin::Greenfield,
-                    "2030-01-01T00:00:00Z".to_owned(),
-                ),
+                Attempt::receipt(fetched.agent_id, "2030-01-01T00:00:00Z".to_owned()),
             )?;
             ledger.set_evidence(key, Evidence::Claimed)
         })

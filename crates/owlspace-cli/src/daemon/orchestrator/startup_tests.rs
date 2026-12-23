@@ -105,9 +105,8 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                 workspace_id,
                 workspace_name: "test".into(),
                 default_agent_id: Some(agent),
-                default_project: None,
-                project_mappings: vec![],
-                multi_root_projects: Vec::new(),
+                default_project_id: None,
+                projects: Vec::new(),
                 agents: vec![MachineBindingAgent {
                     agent_id: agent,
                     name: "Test Agent".into(),
@@ -137,7 +136,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
     let valid_until = OffsetDateTime::now_utc() + ::time::Duration::minutes(5);
     let plan = AttemptPlan {
         offer: WakeupOffer {
-            wire_version: 1,
+            wire_version: owlspace_types::ws::WAKEUP_WIRE_VERSION,
             delivery_id,
             attempt_generation: 1,
             workspace_id,
@@ -152,9 +151,10 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
             automation_run_id: None,
             route: WakeupRoute::Greenfield,
         },
-        cwd: cwd.clone(),
-        multi_root: None,
-        greenfield_fallback: false,
+        pin: crate::state::RoutePin {
+            cwd: cwd.clone(),
+            project: None,
+        },
         applied_binding_version: 1,
         account: crate::state::AccountSelection::default(),
         adapter: selection.harness.clone(),
@@ -165,7 +165,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
             .unwrap(),
     };
     let receipt = |plan| {
-        let mut attempt = Attempt::receipt(agent, RoutePin::Greenfield, valid_until.to_string());
+        let mut attempt = Attempt::receipt(agent, valid_until.to_string());
         attempt.plan = Some(plan);
         attempt
     };

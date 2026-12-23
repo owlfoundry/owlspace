@@ -7,7 +7,7 @@ use crate::{
         DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
         EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingSnapshot,
         MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
-        ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
+        ProjectDirectories, ProjectRootMappings, ReportRuntimeState, SetAgentRuntimeConfig,
         UpdateWorkspaceProject, WorkspaceMachine, WorkspaceProject, WorkspaceProjects,
     },
 };
@@ -147,7 +147,7 @@ endpoint!(set_default_project, put "/api/browser/organizations/{org}/workspaces/
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(set_project_mapping, put "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}", 204 "Project mapping on this Machine updated",
-    request_body (content = ProjectMapping),
+    request_body (content = ProjectRootMappings),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("project" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(inspect_enrollment, post "/api/machine/enrollments/inspect", 200 "Approved Organization, Machine kind and Workspace attachments" => EnrollmentApproval,
@@ -159,7 +159,6 @@ json_endpoint!(exchange_agent_connect_code, post "/api/machine/organizations/{or
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("machine_bearer" = [])));
 json_endpoint!(binding_snapshot, get "/api/machine/bindings", 200 "Versioned authoritative Machine bindings" => MachineBindingSnapshot,
-    params(("project_wire_version" = Option<u32>, Query, description = "Highest supported Project offer version (defaults to 1)")),
     security(("machine_bearer" = [])));
 endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Machine directory list replaced",
     request_body (content = ProjectDirectories),

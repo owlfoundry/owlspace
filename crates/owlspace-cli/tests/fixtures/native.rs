@@ -376,11 +376,13 @@ fn acp(mode: &str) {
         return;
     }
     let a13n = mode.starts_with("acp-a13n");
-    let multi = mode.starts_with("acp-roots");
-    let capability = multi && mode != "acp-roots-unadvertised";
+    let multi = mode.starts_with("acp-roots") || mode.starts_with("acp-a13n-roots");
+    let capability = multi && !mode.ends_with("-unadvertised");
     let kimi = mode == "acp-roots-kimi";
     let resume = a13n || matches!(mode, "acp-scoped" | "acp-kimi-account" | "acp-roots-resume" | "acp-roots-kimi");
-    let http = resume || matches!(mode, "acp-http" | "acp-http-rejected");
+    let http = (resume && !a13n) || matches!(mode,
+        "acp-http" | "acp-http-rejected" | "acp-a13n-roots-http" | "acp-a13n-roots-unadvertised"
+    );
     let mut session_caps = Vec::new();
     if resume { session_caps.push(r#""resume":{}"#); }
     if capability { session_caps.push(r#""additionalDirectories":{}"#); }
@@ -409,7 +411,7 @@ fn acp(mode: &str) {
     if resumed {
         expect(&establish, &[if resume { "session/resume" } else { "session/load" }]);
     }
-    if mode == "acp-http" {
+    if matches!(mode, "acp-http" | "acp-a13n-roots-http") {
         let url = fs::read_to_string(".fixture-mcp-url").unwrap();
         expect(
             &establish,

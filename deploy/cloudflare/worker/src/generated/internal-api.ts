@@ -255,18 +255,11 @@ export interface components {
         } | {
             /**
              * Format: int64
-             * @description Present in v2; the complete set is fetched from Machine bindings.
+             * @description Minimum Machine binding version required to resolve the complete root set.
              */
-            binding_version?: number | null;
-            mapping?: string | null;
+            binding_version: number;
             /** @enum {string} */
             mode: "project";
-            name: string;
-            /**
-             * Format: uuid
-             * @description Single-root session identity; absent on offers from older Core versions.
-             */
-            primary_root_id?: string | null;
             /** Format: uuid */
             project_id: string;
         };

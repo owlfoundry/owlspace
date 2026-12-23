@@ -610,7 +610,7 @@ mod profiles;
 mod purge {
     use super::*;
     use owlspace_cli::state::{
-        Attempt, AttemptKey, CredentialIdentity, ProfileAlias, RoutePin, UpgradeState,
+        Attempt, AttemptKey, CredentialIdentity, ProfileAlias, UpgradeState,
     };
     use serde_json::{Value, json};
     use sha2::{Digest as _, Sha256};
@@ -756,11 +756,7 @@ mod purge {
             .update_ledger(|ledger| {
                 ledger.record_receipt(
                     key,
-                    Attempt::receipt(
-                        Uuid::new_v4(),
-                        RoutePin::Greenfield,
-                        "2030-01-01T00:00:00Z".into(),
-                    ),
+                    Attempt::receipt(Uuid::new_v4(), "2030-01-01T00:00:00Z".into()),
                 )
             })
             .unwrap();

@@ -666,7 +666,7 @@ for (const mode of ["rust", "wrangler"]) {
         ].includes(response.reason);
         const frame = {
           type: "wakeup",
-          wire_version: multi ? 2 : 1,
+          wire_version: 2,
           delivery_id: "57000000-0000-4000-8000-000000000007",
           attempt_generation: 4,
           workspace_id: firstCarrier.workspace_id,
@@ -674,19 +674,12 @@ for (const mode of ["rust", "wrangler"]) {
           target_agent_id: "57000000-0000-4000-8000-000000000010",
           purpose,
           claim_by: "2027-01-01T00:00:00Z",
-          route: multi
-            ? {
-                mode: "project",
-                project_id: "57000000-0000-4000-8000-000000000011",
-                name: "multi",
-                binding_version: 15,
-              }
-            : response.type === "receipt"
+          route:
+            multi || response.type === "receipt"
               ? {
                   mode: "project",
                   project_id: "57000000-0000-4000-8000-000000000011",
-                  primary_root_id: "57000000-0000-4000-8000-000000000012",
-                  name: "single",
+                  binding_version: 15,
                 }
               : { mode: "greenfield" },
           ...anchors,

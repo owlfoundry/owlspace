@@ -106,6 +106,8 @@ pub enum GatewayMachineFrame {
     Wakeup(Box<WakeupOffer>),
 }
 
+pub const WAKEUP_WIRE_VERSION: u32 = 2;
+
 /// Credential-free admission envelope. Authorized input is fetched after claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WakeupOffer {
@@ -138,57 +140,9 @@ pub enum WakeupRoute {
     Greenfield,
     Project {
         project_id: Uuid,
-        name: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mapping: Option<String>,
-        /// Single-root session identity; absent on offers from older Core versions.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        primary_root_id: Option<Uuid>,
-        /// Present in v2; the complete set is fetched from Machine bindings.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        binding_version: Option<i64>,
+        /// Minimum Machine binding version required to resolve the complete root set.
+        binding_version: i64,
     },
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn v1_project_route_accepts_old_shape_and_adds_an_optional_primary_identity() {
-        #[derive(Debug, Deserialize)]
-        #[serde(tag = "mode", rename_all = "snake_case")]
-        enum OldRoute {
-            Project {
-                project_id: Uuid,
-                name: String,
-                mapping: Option<String>,
-            },
-        }
-        let project_id = Uuid::new_v4();
-        let primary = Uuid::new_v4();
-        let old = serde_json::json!({"mode":"project", "project_id":project_id, "name":"same"});
-        let route: WakeupRoute = serde_json::from_value(old.clone()).unwrap();
-        assert_eq!(serde_json::to_value(route).unwrap(), old);
-        let new = WakeupRoute::Project {
-            project_id,
-            name: "same".into(),
-            mapping: None,
-            primary_root_id: Some(primary),
-            binding_version: None,
-        };
-        let new = serde_json::to_value(new).unwrap();
-        assert_eq!(new["primary_root_id"], serde_json::json!(primary));
-        let OldRoute::Project {
-            project_id: read_id,
-            name,
-            mapping,
-        } = serde_json::from_value(new).unwrap();
-        assert_eq!(
-            (read_id, name.as_str(), mapping),
-            (project_id, "same", None)
-        );
-    }
 }
 
 /// Targeted push to one Machine epoch or explicit Workspace Browser recipients.

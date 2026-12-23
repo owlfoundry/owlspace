@@ -1,8 +1,8 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use owlspace_types::fleet::{
-    CreateWorkspaceProject, MachineKind, ProjectMapping, ProjectRoot, ProjectRootMapping,
-    UpdateProjectRoot, UpdateWorkspaceProject, WorkspaceProject,
+    CreateWorkspaceProject, MachineKind, ProjectRoot, ProjectRootMappings, UpdateProjectRoot,
+    UpdateWorkspaceProject, WorkspaceProject,
 };
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
@@ -20,6 +20,7 @@ use crate::{
     },
     dispatch::{RouteChange, supersede_routes},
     events::{self, ReplayEffects, WorkspaceEventInput},
+    jobs::record_committed_wake,
 };
 
 const MAX_ROOTS: usize = 2048;
@@ -38,7 +39,7 @@ impl AuthService {
         caller: Caller<'_>,
         scope: WorkspaceScope,
         input: CreateWorkspaceProject,
-    ) -> Result<(WorkspaceProject, Option<OffsetDateTime>)> {
+    ) -> Result<WorkspaceProject> {
         let name = input.name.trim();
         check_text(name, 128, false)?;
         let mut tx = self.begin().await?;
@@ -61,7 +62,7 @@ impl AuthService {
             ),
             Caller::Human(_) | Caller::Managed(_) => return Err(AuthError::Unauthorized),
         };
-        let (definition, mut wake) = match (input.machine_id, input.roots) {
+        let (definition, wake) = match (input.machine_id, input.roots) {
             (None, None) => {
                 let root_id = Uuid::new_v4();
                 (
@@ -74,7 +75,7 @@ impl AuthService {
                         }],
                         mappings: Vec::new(),
                     },
-                    None,
+                    bump_workspace_bindings(&mut tx, scope).await?,
                 )
             }
             (Some(machine), Some(roots)) => {
@@ -94,11 +95,7 @@ impl AuthService {
                     })
                     .collect();
                 validate_roots(&roots)?;
-                let wake = if roots.len() > 1 {
-                    bump_workspace_bindings(&mut tx, scope).await?
-                } else {
-                    None
-                };
+                let wake = bump_workspace_bindings(&mut tx, scope).await?;
                 let directories = load_source_directories(&mut tx, scope, [machine]).await?;
                 (definition_for(roots, &[], &directories)?, wake)
             }
@@ -115,11 +112,6 @@ impl AuthService {
         }
         store_roots(&mut tx, scope, project_id, &definition.roots).await?;
         store_mappings(&mut tx, scope, project_id, &definition.mappings).await?;
-        if wake.is_none()
-            && let Some(machine) = input.machine_id
-        {
-            wake = Some(bump_bindings(&mut tx, machine_key(scope, machine)).await?);
-        }
         let project = WorkspaceProject {
             project_id,
             name: name.into(),
@@ -131,8 +123,11 @@ impl AuthService {
             .project_event(&mut tx, scope, actor, &project, ProjectEvent::Created, ttl)
             .await?;
         tx.commit().await?;
+        if let Some(deadline) = wake {
+            record_committed_wake(deadline);
+        }
         effects.committed(scope);
-        Ok((project, wake))
+        Ok(project)
     }
 
     pub(in crate::auth::fleet) async fn update_project(
@@ -187,7 +182,7 @@ impl AuthService {
             tx.commit().await?;
             return Ok((current, None));
         }
-        if !structural && current.roots != definition.roots && current.roots.len() > 1 {
+        if !structural && current.roots != definition.roots {
             wake = bump_workspace_bindings(&mut tx, scope).await?;
         }
         let revision = sqlx::query_scalar(
@@ -244,7 +239,7 @@ impl AuthService {
         scope: WorkspaceScope,
         machine: Machine,
         project: Uuid,
-        input: ProjectMapping,
+        input: ProjectRootMappings,
     ) -> Result<Option<OffsetDateTime>> {
         let mut tx = self.begin().await?;
         let ttl = self
@@ -255,14 +250,7 @@ impl AuthService {
         self.check_project_machine(&mut tx, session, scope, machine.id)
             .await?;
         let project = get_project(&mut tx, scope, project).await?;
-        let patches = match input {
-            ProjectMapping::Single(input) if project.roots.len() == 1 => vec![ProjectRootMapping {
-                root_id: project.primary_root_id,
-                path: input.path,
-            }],
-            ProjectMapping::Single(_) => return Err(AuthError::Invalid),
-            ProjectMapping::Roots(input) => input.roots,
-        };
+        let patches = input.roots;
         let known: HashSet<_> = project.roots.iter().map(|root| root.root_id).collect();
         if patches.is_empty() || patches.len() > known.len() {
             return Err(AuthError::Invalid);

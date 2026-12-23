@@ -11,7 +11,7 @@ use ::time::OffsetDateTime;
 use owlspace_client::{AgentCredential, OwlSpaceClient, WorkspaceClient};
 use owlspace_types::{
     fleet::{BoundProject, DeliveryPurpose},
-    ws::{MachineWsFrame, WakeupOffer, WakeupRefusalReason, WakeupRoute},
+    ws::{MachineWsFrame, WAKEUP_WIRE_VERSION, WakeupOffer, WakeupRefusalReason, WakeupRoute},
 };
 use tokio::{
     sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
@@ -77,7 +77,6 @@ type AgentClient = WorkspaceClient<AgentCredential>;
 
 struct ExecutionBinding {
     version: i64,
-    mapping: Option<String>,
     project: Option<BoundProject>,
     limit: usize,
     account: AccountSelection,
@@ -183,22 +182,19 @@ impl Context {
             .get(key)
             .and_then(|config| config.max_concurrent_turns);
         let limit = runtime_execution_limit(local_limit.or(remote.max_concurrent_turns));
-        let (mapping, project) = if let WakeupRoute::Project { project_id, .. } = &offer.route {
-            let routes = snapshot.workspace_routes.get(&offer.workspace_id)?;
-            (
-                routes.project_mappings.get(project_id).cloned(),
-                routes
-                    .multi_root_projects
-                    .iter()
-                    .find(|project| project.project_id == *project_id)
-                    .cloned(),
-            )
+        let project = if let WakeupRoute::Project { project_id, .. } = &offer.route {
+            snapshot
+                .workspace_routes
+                .get(&offer.workspace_id)?
+                .projects
+                .iter()
+                .find(|project| project.project_id == *project_id)
+                .cloned()
         } else {
-            (None, None)
+            None
         };
         Some(ExecutionBinding {
             version,
-            mapping,
             project,
             limit,
             account: snapshot.account(key),
@@ -206,24 +202,17 @@ impl Context {
     }
 
     fn project_current(&self, plan: &AttemptPlan, binding: &ExecutionBinding) -> bool {
-        let settings = self.settings.borrow();
-        if let Some(project) = &plan.multi_root {
-            binding
-                .project
-                .as_ref()
-                .and_then(|definition| pinning::multi_root(definition, &settings.directories).ok())
-                .as_ref()
-                == Some(project)
-        } else {
-            plan.offer.wire_version == 1
-                && binding.project.is_none()
-                && pinning::project_still_pinned(
-                    &plan.offer,
-                    &settings.directories,
-                    &plan.cwd,
-                    plan.greenfield_fallback,
-                    binding.mapping.as_deref(),
-                )
+        let cwd = &plan.pin.cwd;
+        if pinning::canonical_dir(cwd).as_ref() != Some(cwd) {
+            return false;
+        }
+        match (&plan.pin.project, &binding.project) {
+            (Some(pin), Some(definition)) => {
+                pinning::project(definition, &self.settings.borrow().directories).as_ref()
+                    == Ok(pin)
+            }
+            (None, None) => matches!(plan.offer.route, WakeupRoute::Greenfield),
+            _ => false,
         }
     }
 
@@ -469,7 +458,9 @@ impl Engine {
             return refusal(WakeupRefusalReason::Capacity, None);
         }
         let expected = pinning::expected_binding(&envelope);
-        if (envelope.wire_version != 1 && expected.is_none_or(|version| version < 0))
+        if envelope.wire_version != WAKEUP_WIRE_VERSION
+            || expected.is_some_and(|version| version < 0)
+            || matches!(envelope.route, WakeupRoute::Managed)
             || envelope.claim_by <= OffsetDateTime::now_utc()
             || (envelope.channel_id.is_some() && envelope.thread_epoch.is_none())
         {
@@ -568,17 +559,17 @@ impl Engine {
         else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
-        let directories = self.context.settings.borrow();
-        let (pin, cwd, greenfield_fallback, multi_root) = if expected.is_some() {
+        let project_pin = if expected.is_some() {
             let Some(project) = project else {
-                // The offer may have been superseded by a newer single-root definition.
                 return refusal(WakeupRefusalReason::Capacity, None);
             };
-            if adapter.multi_root_support() == MultiRootSupport::Unsupported {
+            if project.roots.len() > 1
+                && adapter.multi_root_support() == MultiRootSupport::Unsupported
+            {
                 return refusal(WakeupRefusalReason::MultiRootUnsupported, None);
             }
-            let pinned = match pinning::multi_root(&project, &directories.directories) {
-                Ok(pinned) => pinned,
+            match pinning::project(&project, &self.context.settings.borrow().directories) {
+                Ok(pin) => Some(pin),
                 Err(root_id) => {
                     eprintln!(
                         "project_root_unavailable: project={} root={root_id}",
@@ -586,36 +577,27 @@ impl Engine {
                     );
                     return refusal(WakeupRefusalReason::ProjectRootsUnavailable, None);
                 }
-            };
-            let cwd = pinned.roots[&pinned.primary_root_id].clone();
-            (
-                RoutePin::Project {
-                    project_id: pinned.project_id,
-                    directory: cwd.clone(),
-                },
-                cwd,
-                false,
-                Some(pinned),
-            )
+            }
         } else {
-            let Some((pin, cwd, fallback)) = pinning::resolve(
-                &envelope,
-                &directories.directories,
-                pinning::greenfield_root().as_deref(),
-            ) else {
-                return refusal(WakeupRefusalReason::Incompatible, None);
-            };
-            (pin, cwd, fallback, None)
+            None
         };
-        drop(directories);
+        let cwd = project_pin
+            .as_ref()
+            .and_then(|pin| pin.roots.get(&pin.primary_root_id))
+            .cloned()
+            .or_else(|| pinning::greenfield(&envelope, &pinning::greenfield_root()?));
+        let Some(cwd) = cwd else {
+            return refusal(WakeupRefusalReason::Incompatible, None);
+        };
         let Some(receipt) = self.limits.receipt() else {
             return refusal(WakeupRefusalReason::Capacity, None);
         };
         let plan = AttemptPlan {
             offer: *envelope,
-            cwd,
-            multi_root,
-            greenfield_fallback,
+            pin: RoutePin {
+                cwd,
+                project: project_pin,
+            },
             applied_binding_version: version,
             adapter: selection.harness,
             channel: selection.channel,
@@ -659,7 +641,7 @@ impl Engine {
             }
             Err((reason, blocker)) => return refusal(reason, blocker),
         };
-        let Some(observed) = self.receipt(key, &plan, pin, &reply) else {
+        let Some(observed) = self.receipt(key, &plan, &reply) else {
             return;
         };
         self.launch(
@@ -691,7 +673,6 @@ impl Engine {
         &self,
         key: AttemptKey,
         plan: &AttemptPlan,
-        pin: RoutePin,
         reply: &mpsc::Sender<Reply>,
     ) -> Option<oneshot::Receiver<bool>> {
         let claim_by = plan
@@ -699,7 +680,7 @@ impl Engine {
             .claim_by
             .format(&::time::format_description::well_known::Rfc3339)
             .ok()?;
-        let mut attempt = Attempt::receipt(plan.offer.target_agent_id, pin, claim_by);
+        let mut attempt = Attempt::receipt(plan.offer.target_agent_id, claim_by);
         attempt.plan = Some(plan.clone());
         let written = self.context.admit(|| {
             self.context

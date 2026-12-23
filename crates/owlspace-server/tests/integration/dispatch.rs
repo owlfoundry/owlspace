@@ -1038,7 +1038,7 @@ async fn work_and_attention_reservations_wait_for_the_organization_fence() {
 }
 
 #[tokio::test]
-async fn local_route_uses_the_unique_name_and_does_not_fall_back_to_a_lower_priority_project() {
+async fn local_route_keeps_the_selected_project_when_its_directory_is_unavailable() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -1107,7 +1107,7 @@ async fn local_route_uses_the_unique_name_and_does_not_fall_back_to_a_lower_prio
             .fetch_one(&f.pool)
             .await
             .unwrap();
-    assert_eq!((mode.as_str(), project), ("greenfield", None));
+    assert_eq!((mode.as_str(), project), ("project", Some(unavailable)));
 }
 
 #[tokio::test]

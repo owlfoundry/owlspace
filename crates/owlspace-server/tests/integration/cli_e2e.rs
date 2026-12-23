@@ -386,9 +386,9 @@ async fn profile_removal(cli: &Cli, f: &Fixture, owner: &Browser, origin: &str) 
     let ledger = profile.join("ledger.json");
     fs::copy(&overrides, &ledger).unwrap();
     let pending = json!({
-        "schema_version":1,
+        "schema_version":2,
         "workspaces":{(cli.workspace.to_string()):{(Uuid::new_v4().to_string()):{
-            "attempts":{"1":{"agent_id":Uuid::new_v4(),"pin":{"kind":"greenfield"},"claim_by":"2026-12-12T00:00:00Z","settled":false}},
+            "attempts":{"1":{"agent_id":Uuid::new_v4(),"claim_by":"2026-12-12T00:00:00Z","settled":false}},
             "invocation":null
         }}}
     }).to_string();
@@ -434,7 +434,7 @@ async fn profile_removal(cli: &Cli, f: &Fixture, owner: &Browser, origin: &str) 
             "blocked removal changed profile state or credentials"
         );
     }
-    fs::write(&ledger, r#"{"schema_version":1,"workspaces":{}}"#).unwrap();
+    fs::write(&ledger, r#"{"schema_version":2,"workspaces":{}}"#).unwrap();
     let removed = cli
         .run(&["profile", "remove", ALIAS, "--yes"], None, 0)
         .await;
@@ -1058,13 +1058,14 @@ async fn project_commands(cli: &Cli, f: &Fixture, owner: &Browser, machine: Uuid
         StatusCode::CREATED,
     )
     .await;
+    let root_id = &project["primary_root_id"];
     let project = project["project_id"].as_str().unwrap();
     expect(
         call(
             &f.app,
             Method::PUT,
             &format!("{root}/projects/{project}/machines/{machine}"),
-            json!({"path":path}),
+            json!({"roots":[{"root_id":root_id,"path":path}]}),
             Some(owner),
         )
         .await,
@@ -1579,6 +1580,7 @@ async fn gateway_and_delivery(
                 attempt_generation: offer.attempt_generation,
                 carrier_epoch: epoch,
                 applied_binding_version: version,
+                project_pin_changed: false,
             },
         )
         .await
