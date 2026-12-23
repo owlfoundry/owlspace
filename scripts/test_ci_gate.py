@@ -18,7 +18,11 @@ ci = runpy.run_path(str(SCRIPT))
 
 
 def dispatch(*jobs, image="none"):
-    return {job: job in jobs for job in ("rust", "web", "site", "package", "native_platforms")} | {"image": image}
+    return {job: job in jobs for job in ("rust", "web", "site", "package", "native_platforms", "deny")} | {"image": image}
+
+
+def full_dispatch(*, image="none"):
+    return dispatch("rust", "web", "site", "package", "native_platforms", "deny", image=image)
 
 
 def test_pr_path_dispatch():
@@ -29,28 +33,39 @@ def test_pr_path_dispatch():
         (("crates/owlspace-server/web/eslint.config.js",), dispatch("rust", "web", image="prebuilt")),
         (("crates/owlspace-server/web/tests/dist.audit.mjs", "crates/owlspace-server/web/README.md"),
          dispatch("rust", "web")),
-        (("crates/owlspace-cli/src/main.rs", "crates/owlspace-client/src/lib.rs", "crates/owlspace-cli/skills/owlspace/SKILL.md",
+        (("crates/owlspace-cli/src/main.rs", "crates/owlspace-client/src/lib.rs",
           "crates/owlspace-cli/tests/native_adapters.rs", "crates/owlspace-client/tests/client.rs"),
-         dispatch("rust", "package", "native_platforms")),
-        (("crates/owlspace-types/tests/contracts.rs", "crates/owlspace-types/src/lib.rs"),
-         dispatch("rust", "web", "package", "native_platforms", image="prebuilt")),
-        (("Cargo.toml", "Cargo.lock", "rust-toolchain.toml", "crates/owlspace-client/Cargo.toml"),
-         dispatch("rust", "package", "native_platforms", image="prebuilt")),
-        ((".cargo/config.toml",), dispatch("rust", "package", "native_platforms", image="prebuilt")),
-        (("crates/owlspace-server/src/lib.rs", "crates/owlspace-server/build.rs",
+         dispatch("rust", "native_platforms")),
+        (("crates/owlspace-cli/skills/owlspace/SKILL.md", "crates/owlspace-cli/README.md",
+          "crates/owlspace-client/examples/demo.rs"), dispatch("rust", "package", "native_platforms")),
+        (("crates/owlspace-types/tests/contracts.rs", "crates/owlspace-types/tests/fixtures/Cargo.toml"),
+         dispatch("rust", "web", image="prebuilt")),
+        (("crates/owlspace-types/src/lib.rs",), dispatch("rust", "web", "package", image="prebuilt")),
+        (("Cargo.toml", "Cargo.lock", "crates/owlspace-client/Cargo.toml", "crates/owlspace-cli/Cargo.toml"),
+         dispatch("rust", "package", "native_platforms", "deny", image="prebuilt")),
+        (("crates/owlspace-types/Cargo.toml",), dispatch("rust", "web", "package", "deny", image="prebuilt")),
+        (("crates/owlspace-server/Cargo.toml",), dispatch("rust", "package", "deny", image="prebuilt")),
+        (("deny.toml",), dispatch("rust", "deny")),
+        ((".cargo/config.toml", "rust-toolchain.toml"), dispatch("rust", "package", "native_platforms", image="prebuilt")),
+        (("crates/owlspace-server/src/lib.rs", "crates/owlspace-server/src/pwa_integrity.rs",
+          "crates/owlspace-server/build.rs",
           "crates/owlspace-server/migrations/20261207113000_core.sql",
           "crates/owlspace-server/skills/discuss-and-share/SKILL.md"), dispatch("rust", "package", image="prebuilt")),
-        (("crates/owlspace-server/web/src/main.ts", "crates/owlspace-server/web/package.json",
-          "crates/owlspace-server/web/pnpm-lock.yaml", "crates/owlspace-server/web/scripts/hash-dist.mjs"),
-         dispatch("rust", "web", "package", image="prebuilt")),
+        (("crates/owlspace-server/web/src/main.ts",), dispatch("rust", "web", image="prebuilt")),
+        (("crates/owlspace-server/web/package.json", "crates/owlspace-server/web/vite.config.ts",
+          "crates/owlspace-server/web/index.html", "crates/owlspace-server/web/tsconfig.json",
+          "crates/owlspace-server/web/pnpm-lock.yaml", "crates/owlspace-server/web/pnpm-workspace.yaml",
+          "crates/owlspace-server/web/scripts/hash-dist.mjs", "crates/owlspace-server/web/dist/asset.js",
+          "crates/owlspace-server/web/public/icons/app.svg"), dispatch("rust", "web", "package", image="prebuilt")),
         (("README.md", "LICENSE-BSD-3-Clause", ".gitignore", "scripts/release/check-server-package.sh",
           ".github/workflows/release.yml"), dispatch("rust", "package")),
+        (("crates/owlspace-types/examples/demo.rs", "crates/owlspace-types/docs/data.txt",
+          "crates/owlspace-types/src/.gitignore"), dispatch("rust", "web", "package", image="prebuilt")),
         (("Makefile",), dispatch("rust", "web", "package")),
         (("LICENSE",), dispatch("rust", "package", image="prebuilt")),
         (("deploy/self-host/compose.yaml", ".github/workflows/image-smoke.yml"), dispatch(image="prebuilt")),
-        ((".github/workflows/rust.yml",), dispatch("rust", "package", "native_platforms")),
-        ((".github/workflows/ci.yml", "scripts/ci-gate.py"),
-         dispatch("rust", "web", "site", "package", "native_platforms", image="prebuilt")),
+        ((".github/workflows/rust.yml",), dispatch("rust", "package", "native_platforms", "deny")),
+        ((".github/workflows/ci.yml", "scripts/ci-gate.py"), full_dispatch(image="prebuilt")),
     ):
         for path in paths:
             assert ci["select_checks"]({path}, "pull_request") == expected, path
@@ -68,12 +83,17 @@ def test_main_push_path_dispatch():
         (("deploy/cloudflare/worker/src/index.ts", "scripts/ci-server-test-times.tsv",
           "crates/owlspace-server/tests/integration/files.rs"), dispatch("rust")),
         (("crates/owlspace-server/web/tests/source.test.mjs",), dispatch("rust", "web")),
-        (("crates/owlspace-server/src/lib.rs", ".gitignore"), dispatch("rust", "package")),
-        (("crates/owlspace-server/web/src/App.tsx",), dispatch("rust", "web", "package")),
-        (("crates/owlspace-cli/src/main.rs", ".github/workflows/rust.yml"),
-         dispatch("rust", "package", "native_platforms")),
-        ((".github/workflows/ci.yml", "scripts/ci-gate.py"),
-         dispatch("rust", "web", "site", "package", "native_platforms")),
+        (("crates/owlspace-server/src/lib.rs",), dispatch("rust", "package")),
+        ((".gitignore",), dispatch("rust", "package")),
+        (("crates/owlspace-server/web/src/App.tsx",), dispatch("rust", "web")),
+        (("crates/owlspace-types/src/lib.rs",), dispatch("rust", "web", "package")),
+        (("crates/owlspace-cli/src/main.rs", "crates/owlspace-client/src/lib.rs",
+          "crates/owlspace-cli/tests/native_adapters.rs", "crates/owlspace-client/tests/client.rs"),
+         dispatch("rust", "native_platforms")),
+        (("deny.toml",), dispatch("rust", "deny")),
+        (("crates/owlspace-cli/Cargo.toml", ".github/workflows/rust.yml"),
+         dispatch("rust", "package", "native_platforms", "deny")),
+        ((".github/workflows/ci.yml", "scripts/ci-gate.py"), full_dispatch()),
     ):
         for path in paths:
             assert ci["select_checks"]({path}, "push") == expected, path
@@ -89,17 +109,48 @@ def test_git_diff_keeps_both_sides_of_cross_component_renames():
         git("init", "--quiet")
         (root / "site").mkdir()
         (root / "site/foo\nbar").write_text("fixture\n")
+        (root / "deny.toml").write_text("[advisories]\n")
         git("add", ".")
         git("-c", "user.name=CI fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "base")
         base = git("rev-parse", "HEAD")
-        (root / "crates/owlspace-cli/src").mkdir(parents=True)
-        git("mv", "site/foo\nbar", "crates/owlspace-cli/src/foo\nbar")
+        (root / "crates/owlspace-cli/skills").mkdir(parents=True)
+        git("mv", "site/foo\nbar", "crates/owlspace-cli/skills/foo\nbar")
+        git("mv", "deny.toml", "site/old-deny.toml")
         git("-c", "user.name=CI fixture", "-c", "user.email=fixture@example.test", "commit", "-qm", "move")
         git_output = subprocess.check_output
         with patch.object(subprocess, "check_output", side_effect=lambda args: git_output(args, cwd=root)):
             paths = ci["changed_paths"](base)
-        assert paths == {"site/foo\nbar", "crates/owlspace-cli/src/foo\nbar"}
-        assert ci["select_checks"](paths, "pull_request") == dispatch("rust", "site", "package", "native_platforms")
+        assert paths == {"site/foo\nbar", "crates/owlspace-cli/skills/foo\nbar", "deny.toml", "site/old-deny.toml"}
+        assert ci["select_checks"](paths, "pull_request") == dispatch(
+            "rust", "site", "package", "native_platforms", "deny"
+        )
+
+
+def test_dispatch_uses_git_blob_sizes_for_package_source():
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        git = ["git", "-C", directory, "-c", "user.name=CI fixture", "-c", "user.email=fixture@example.test"]
+        subprocess.run([*git, "init", "--quiet"], check=True)
+        subprocess.run([*git, "commit", "--allow-empty", "-qm", "base"], check=True)
+        client_source = "crates/owlspace-client/src/asset\nname.dat"
+        for path, excess, expected in (
+            (client_source, 0, dispatch("rust", "native_platforms")),
+            (client_source, 1, dispatch("rust", "package", "native_platforms")),
+            ("crates/owlspace-types/tests/large.json", 1, dispatch("rust", "web", "package", image="prebuilt")),
+            ("crates/owlspace-server/web/src/large.woff2", 1, dispatch("rust", "web", "package", image="prebuilt")),
+            ("crates/owlspace-server/tests/large.json", 1, dispatch("rust")),
+        ):
+            base = subprocess.check_output([*git, "rev-parse", "HEAD"], text=True).strip()
+            source = root / path
+            source.parent.mkdir(parents=True, exist_ok=True)
+            source.write_bytes(b"x" * (1024 * 1024 + excess))
+            subprocess.run([*git, "add", "--", path], check=True)
+            subprocess.run([*git, "commit", "-qm", "source"], check=True)
+            # The checkout's working copy need not match the committed input.
+            source.write_bytes(b"temporary")
+            process = subprocess.run([sys.executable, SCRIPT, "paths", "pull_request", base],
+                                     cwd=root, capture_output=True, text=True, check=True)
+            assert read_dispatch(process) == expected, (path, excess)
 
 
 def test_missing_base_recovers_only_for_push():
@@ -121,6 +172,9 @@ def test_missing_base_recovers_only_for_push():
         pr = run("paths", "pull_request", base)
         assert pr.returncode != 0 and "missing from the checkout" in pr.stderr
         assert run("base", "pull_request", "").returncode != 0
+        for invalid in ("", "not-a-commit-sha"):
+            rejected = run("paths", "push", invalid)
+            assert rejected.returncode != 0 and "expected a base commit SHA" in rejected.stderr, rejected
         fetched = run("base", "push", base)
         assert fetched.returncode == 0 and fetched.stdout.strip() == base, fetched
         unchanged = run("paths", "push", base)
@@ -130,7 +184,7 @@ def test_missing_base_recovers_only_for_push():
         missing = "f" * 40
         fallback = run("paths", "push", missing)
         assert fallback.returncode == 0 and "unavailable at origin" in fallback.stderr, fallback
-        assert read_dispatch(fallback) == dispatch("rust", "web", "site", "package", "native_platforms")
+        assert read_dispatch(fallback) == full_dispatch()
         zero_base = run("paths", "push", "0" * 40)
         assert zero_base.returncode == 0, zero_base
         assert read_dispatch(zero_base) == read_dispatch(fallback)
@@ -175,11 +229,21 @@ def test_outer_verifier():
         (dispatch(), ()),
         (dispatch(image="prebuilt"), ("rust",)),
         (dispatch(image="source"), ("image",)),
-        (dispatch("rust", "web", "site", "package", "native_platforms", image="prebuilt"), ("rust", "web", "site")),
+        (dispatch("rust"), ("rust",)),
+        (dispatch("rust", "deny"), ("rust",)),
+        (full_dispatch(image="prebuilt"), ("rust", "web", "site")),
     ):
         needs = needs_results(("changes", "hygiene", "workflows", "rust", "web", "site", "image"),
                               ("changes", "hygiene", "workflows", *passing))
         needs["changes"]["outputs"] = {job: str(value).lower() for job, value in outputs.items()}
+        if "rust" in passing:
+            deny_result = "success" if outputs["deny"] else "skipped"
+            needs["rust"]["outputs"] = {"deny_result": deny_result}
+            for wrong in ({}, *({"deny_result": value} for value in ("success", "skipped", "failure", "cancelled")
+                                if value != deny_result)):
+                rejected = needs | {"rust": {"result": "success", "outputs": wrong}}
+                result = run_verifier("verify", rejected)
+                assert result.returncode == 1 and "Rust workflow deny:" in result.stdout, result
         assert_wrong_results_rejected(ci["verify_checks"], needs)
 
     # The raw dispatch outputs must be validated even when GitHub has treated
@@ -195,24 +259,33 @@ def test_outer_verifier():
             }
             result = run_verifier("verify", needs)
             assert result.returncode == 1 and f"CI Gate: {job}:" in result.stderr, (job, invalid, result)
-    for job in ("package", "native_platforms"):
-        needs["changes"]["outputs"] = outputs | {job: "true"}
+    for job in ("package", "native_platforms", "deny"):
+        # The prebuilt-only Rust call is insufficient for these components.
+        needs["changes"]["outputs"] = outputs | {job: "true", "image": "prebuilt"}
         result = run_verifier("verify", needs)
         assert result.returncode == 1 and "require the full Rust workflow" in result.stderr, result
 
 
 def test_inner_verifier():
-    rust_jobs = ("checks", "rust", "cli-linux", "worker", "deny")
+    rust_jobs = ("checks", "rust", "cli-linux", "worker")
     for flags, passing in (
-        (("false", "false", "false", "true"), ("image",)),  # Prebuilt-only: keep build-linux.
-        (("true", "false", "false", "false"), rust_jobs),  # Worker or Linux test inputs only.
-        (("true", "true", "false", "true"), (*rust_jobs, "package", "image")),  # Server build input.
-        (("true", "true", "true", "false"), (*rust_jobs, "package", "cli-platforms")),  # Full Rust CI.
+        (("false", "false", "false", "false", "true"), ("image",)),  # Prebuilt-only: keep build-linux.
+        (("true", "false", "false", "false", "false"), rust_jobs),  # Worker or Linux test inputs only.
+        (("true", "false", "false", "true", "false"), (*rust_jobs, "deny")),  # Deny policy input.
+        (("true", "true", "false", "false", "true"), (*rust_jobs, "package", "image")),  # Package input.
+        (("true", "false", "true", "false", "false"), (*rust_jobs, "cli-platforms")),  # CLI-only input.
+        (("true", "true", "true", "true", "false"), (*rust_jobs, "package", "cli-platforms", "deny")),
     ):
-        decisions = dict(zip(("RUN_RUST", "RUN_PACKAGE", "NATIVE_PLATFORMS", "SMOKE_IMAGE"), flags, strict=True))
-        needs = needs_results((*rust_jobs, "package", "build-linux", "cli-platforms", "image"), ("build-linux", *passing))
+        decisions = dict(zip(("RUN_RUST", "RUN_PACKAGE", "NATIVE_PLATFORMS", "RUN_DENY", "SMOKE_IMAGE"),
+                             flags, strict=True))
+        needs = needs_results((*rust_jobs, "package", "build-linux", "cli-platforms", "deny", "image"),
+                              ("build-linux", *passing))
         assert_wrong_results_rejected(lambda results: ci["verify_rust_checks"](results, decisions), needs)
     assert run_verifier("verify-rust", needs, **decisions).returncode == 0
+    for job in ("RUN_PACKAGE", "NATIVE_PLATFORMS", "RUN_DENY"):
+        flags = dict.fromkeys(decisions, "false") | {job: "true", "SMOKE_IMAGE": "true"}
+        result = run_verifier("verify-rust", needs, **flags)
+        assert result.returncode == 1 and "require RUN_RUST" in result.stderr, result
 
     with patch.dict(os.environ):
         for job in decisions:
@@ -234,15 +307,16 @@ def test_full_dispatch_through_both_verifiers():
         result = subprocess.run([sys.executable, SCRIPT, "paths", event, ""], capture_output=True, text=True)
         assert result.returncode == 0, result
         outputs = dict(line.split("=", 1) for line in result.stdout.splitlines())
-        assert read_dispatch(result) == dispatch("rust", "web", "site", "package", "native_platforms")
+        assert read_dispatch(result) == full_dispatch()
         # Full-check events must select the matrix even without a fallback from Git.
         assert ci["select_checks"]({"Dockerfile"}, event) == read_dispatch(result)
 
         needs = needs_results((*passing, "image"), passing)
         needs["changes"]["outputs"] = outputs
+        needs["rust"]["outputs"] = {"deny_result": "success"}
         assert_wrong_results_rejected(ci["verify_checks"], needs)
 
-        decisions = dict(RUN_RUST=outputs["rust"], RUN_PACKAGE=outputs["package"],
+        decisions = dict(RUN_RUST=outputs["rust"], RUN_PACKAGE=outputs["package"], RUN_DENY=outputs["deny"],
                          NATIVE_PLATFORMS=outputs["native_platforms"], SMOKE_IMAGE="false")
         needs = needs_results((*rust_jobs, "image"), rust_jobs)
         assert_wrong_results_rejected(lambda results: ci["verify_rust_checks"](results, decisions), needs)
@@ -252,6 +326,7 @@ if __name__ == "__main__":
     test_pr_path_dispatch()
     test_main_push_path_dispatch()
     test_git_diff_keeps_both_sides_of_cross_component_renames()
+    test_dispatch_uses_git_blob_sizes_for_package_source()
     test_missing_base_recovers_only_for_push()
     test_outer_verifier()
     test_inner_verifier()

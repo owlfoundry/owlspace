@@ -9,12 +9,18 @@ on:
       run-package:
         type: boolean
         required: true
+      run-deny:
+        type: boolean
+        required: true
       native-platforms:
         type: boolean
         required: true
       smoke-image:
         type: boolean
         default: false
+    outputs:
+      deny_result:
+        value: ${{ jobs.verify.outputs.deny_result }}
   workflow_dispatch:
 
 env:
@@ -339,7 +345,7 @@ jobs:
 
   deny:
     name: Cargo deny (licenses and advisories)
-    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
+    if: github.event_name == 'workflow_dispatch' || inputs.run-deny
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -359,6 +365,8 @@ jobs:
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    outputs:
+      deny_result: ${{ needs.deny.result }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -368,6 +376,7 @@ jobs:
           CI_NEEDS: ${{ toJSON(needs) }}
           RUN_RUST: ${{ github.event_name == 'workflow_dispatch' || inputs.run-rust }}
           RUN_PACKAGE: ${{ github.event_name == 'workflow_dispatch' || inputs.run-package }}
+          RUN_DENY: ${{ github.event_name == 'workflow_dispatch' || inputs.run-deny }}
           NATIVE_PLATFORMS: ${{ github.event_name == 'workflow_dispatch' || inputs.native-platforms }}
           SMOKE_IMAGE: ${{ github.event_name == 'pull_request' && inputs.smoke-image }}
         run: python3 scripts/ci-gate.py verify-rust

@@ -11,7 +11,6 @@ import sys
 
 # PR smoke tests follow the server build. CLI and client manifests are needed
 # to load the workspace; their sources are outside the server's build graph.
-# Development image publication has its own broader paths in images.yml.
 PR_IMAGE_INPUTS = (
     "Cargo.*", "rust-toolchain.toml", ".cargo/*", "Dockerfile*", ".dockerignore", "LICENSE",
     "crates/owlspace-types/*", "crates/owlspace-client/Cargo.toml", "crates/owlspace-cli/Cargo.toml",
@@ -37,22 +36,24 @@ DISPATCH_INPUTS = {".github/workflows/ci.yml", "scripts/ci-gate.py"}
 FULL_CHECK_EVENTS = {"schedule", "workflow_dispatch"}
 NATIVE_PLATFORM_INPUTS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/*",
-    "crates/owlspace-types/*", "crates/owlspace-client/*", "crates/owlspace-cli/*",
-    ".github/workflows/rust.yml",
+    "crates/owlspace-client/*", "crates/owlspace-cli/*", ".github/workflows/rust.yml",
 )
+DENY_INPUTS = ("Cargo.toml", "Cargo.lock", "deny.toml", ".github/workflows/rust.yml")
 PACKAGE_INPUTS = (
-    # The three client-side crates use Cargo's default packaging, including tests.
-    *NATIVE_PLATFORM_INPUTS,
-    "README.md", "LICENSE*", ".gitignore", "Makefile", "scripts/release/*", ".github/workflows/release.yml",
-    # owlspace-server's explicit package include list and the inputs that build web/dist.
-    "crates/owlspace-server/Cargo.toml", "crates/owlspace-server/build.rs", "crates/owlspace-server/src/*",
-    "crates/owlspace-server/migrations/*", "crates/owlspace-server/skills/*",
-    "crates/owlspace-server/web/dist/*", "crates/owlspace-server/web/src/*", "crates/owlspace-server/web/public/*",
+    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/*",
+    "README.md", "LICENSE*", ".gitignore", "Makefile", "scripts/release/*",
+    ".github/workflows/release.yml", ".github/workflows/rust.yml",
+    # The registry-layout build compiles both crates and catches omitted source includes.
+    "crates/owlspace-types/src/*", "crates/owlspace-server/src/*", "crates/owlspace-server/build.rs",
+    "crates/owlspace-server/migrations/*", "crates/owlspace-server/skills/*", "crates/owlspace-cli/skills/*",
+    "crates/owlspace-server/web/dist/*", "crates/owlspace-server/web/public/*",
     "crates/owlspace-server/web/index.html", "crates/owlspace-server/web/vite.config.ts",
     "crates/owlspace-server/web/tsconfig.json", "crates/owlspace-server/web/scripts/hash-dist.mjs",
     "crates/owlspace-server/web/package.json", "crates/owlspace-server/web/pnpm-lock.yaml",
     "crates/owlspace-server/web/pnpm-workspace.yaml",
 )
+DEFAULT_PACKAGE_CRATES = {"owlspace-types", "owlspace-client", "owlspace-cli"}
+LARGE_PACKAGE_SOURCE = 1024 * 1024  # Match the repository's 1 MiB file budget.
 
 
 def matches(path, patterns):
@@ -69,13 +70,46 @@ def image_input(path):
     )
 
 
-def select_checks(paths, event, run_all=False):
+def crate_manifest(path):
+    parts = path.split("/")
+    return len(parts) == 3 and parts[0] == "crates" and parts[2] == "Cargo.toml"
+
+
+def package_input(path):
+    if crate_manifest(path) or matches(path, PACKAGE_INPUTS):
+        return True
+    if path.startswith("crates/") and path.endswith("/.gitignore"):
+        return True
+    # Cargo's default package lists include files added outside src/ and tests/.
+    parts = path.split("/", 3)
+    return (len(parts) >= 3 and parts[0] == "crates" and parts[1] in DEFAULT_PACKAGE_CRATES
+            and parts[2] not in ("src", "tests"))
+
+
+def large_package_source_changed(paths):
+    patterns = tuple(f"crates/{crate}/tests/*" for crate in DEFAULT_PACKAGE_CRATES)
+    patterns += ("crates/owlspace-cli/src/*", "crates/owlspace-client/src/*", "crates/owlspace-server/web/src/*")
+    candidates = {path for path in paths if matches(path, patterns)}
+    if not candidates:
+        return False
+    # Read sizes from the checked-out commit, not the working tree or untracked files.
+    entries = subprocess.check_output(["git", "ls-tree", "-rlz", "HEAD", "--", "crates"])
+    for entry in entries.split(b"\0")[:-1]:
+        info, path = entry.split(b"\t", 1)
+        _, kind, _, size = info.split()
+        if kind == b"blob" and os.fsdecode(path) in candidates and int(size) > LARGE_PACKAGE_SOURCE:
+            return True
+    return False
+
+
+def select_checks(paths, event, run_all=False, *, large_source_changed=False):
     run_all = run_all or event in FULL_CHECK_EVENTS or not DISPATCH_INPUTS.isdisjoint(paths)
     checks = {job: run_all or any(matches(path, pats) for path in paths) for job, pats in COMPONENT_INPUTS.items()}
-    # Package and native platform checks are inputs to the reusable Rust workflow.
-    checks["package"] = run_all or any(matches(path, PACKAGE_INPUTS) for path in paths)
+    # These decisions are inputs to the reusable Rust workflow.
+    checks["package"] = run_all or any(map(package_input, paths)) or large_source_changed
     checks["native_platforms"] = run_all or any(matches(path, NATIVE_PLATFORM_INPUTS) for path in paths)
-    checks["rust"] |= checks["package"] or checks["native_platforms"]
+    checks["deny"] = run_all or any(crate_manifest(path) or matches(path, DENY_INPUTS) for path in paths)
+    checks["rust"] |= checks["package"] or checks["native_platforms"] or checks["deny"]
     checks["image"] = "none"
     if event == "pull_request":
         if any(matches(path, SOURCE_IMAGE_INPUTS) and image_input(path) for path in paths):
@@ -147,24 +181,36 @@ def verify_checks(needs):
     required.update({job: dispatch_flag(outputs, job) for job in COMPONENT_INPUTS})
     package = dispatch_flag(outputs, "package")
     native_platforms = dispatch_flag(outputs, "native_platforms")
-    if (package or native_platforms) and not required["rust"]:
-        raise ValueError("package and native_platforms require the full Rust workflow")
+    deny = dispatch_flag(outputs, "deny")
+    if (package or native_platforms or deny) and not required["rust"]:
+        raise ValueError("package, native_platforms, and deny require the full Rust workflow")
 
     image_mode = outputs.get("image")
     if image_mode not in ("none", "prebuilt", "source"):
         raise ValueError(f"image: expected 'none', 'prebuilt', or 'source', got {image_mode!r}")
     required["image"] = image_mode == "source"
     required["rust"] |= image_mode == "prebuilt"
-    return verify_results(needs, required)
+    result = verify_results(needs, required)
+    if required["rust"] and result == 0:
+        # Compare the job outcome against the original decision, even if the caller
+        # passed the wrong reusable-workflow input and its internal gate succeeded.
+        actual_deny = needs["rust"].get("outputs", {}).get("deny_result")
+        expected_deny = "success" if deny else "skipped"
+        print(f"Rust workflow deny: {actual_deny} (expected {expected_deny})")
+        return int(actual_deny != expected_deny)
+    return result
 
 
 def verify_rust_checks(needs, decisions):
     run_rust = dispatch_flag(decisions, "RUN_RUST")
-    required = dict.fromkeys(("checks", "rust", "cli-linux", "worker", "deny"), run_rust)
+    required = dict.fromkeys(("checks", "rust", "cli-linux", "worker"), run_rust)
     required["build-linux"] = True
     required["package"] = dispatch_flag(decisions, "RUN_PACKAGE")
     required["cli-platforms"] = dispatch_flag(decisions, "NATIVE_PLATFORMS")
+    required["deny"] = dispatch_flag(decisions, "RUN_DENY")
     required["image"] = dispatch_flag(decisions, "SMOKE_IMAGE")
+    if (required["package"] or required["cli-platforms"] or required["deny"]) and not run_rust:
+        raise ValueError("RUN_PACKAGE, NATIVE_PLATFORMS, and RUN_DENY require RUN_RUST")
     return verify_results(needs, required)
 
 
@@ -176,7 +222,9 @@ def main():
         case ["paths", event, base]:
             resolved = resolve_base(event, base)
             paths = changed_paths(resolved) if resolved is not None else set()
-            for job, required in select_checks(paths, event, run_all=resolved is None).items():
+            checks = select_checks(paths, event, run_all=resolved is None,
+                                   large_source_changed=large_package_source_changed(paths))
+            for job, required in checks.items():
                 value = str(required).lower() if isinstance(required, bool) else required
                 print(f"{job}={value}")
             return 0
