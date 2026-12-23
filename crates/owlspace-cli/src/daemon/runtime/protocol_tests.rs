@@ -20,6 +20,7 @@ mod test_process;
 
 #[path = "../../../tests/fixtures/build.rs"]
 mod fixture;
+mod multi_root;
 
 #[test]
 fn production_adapter_windows() {
@@ -87,6 +88,7 @@ pub(super) fn turn(
         account: None,
         observed_usage: None,
         cwd: cwd.canonicalize().unwrap(),
+        additional_dirs: Vec::new(),
         state_root: None,
         invocation: InvocationRef { id: Uuid::new_v4() },
         runtime_identity: adapter.probe().unwrap(),

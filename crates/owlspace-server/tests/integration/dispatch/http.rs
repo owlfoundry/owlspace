@@ -665,7 +665,7 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
             label,
         ),
         (
-            "INSERT INTO workspace_projects(organization_id,workspace_id,id,name) VALUES($1,$2,$3,'new-project')",
+            "WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,'new-project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p",
             project,
         ),
     ] {

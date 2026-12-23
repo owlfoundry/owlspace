@@ -14,7 +14,7 @@ import {
   Pill,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
-import type { ProjectScope } from "../../components/ProjectPicker";
+import type { Scope as ProjectScope } from "../../api/workspace-cache";
 
 const runtimes: Record<string, { label: string; icon?: string }> = {
   claude: { label: "Claude Code", icon: "claude-color.svg" },

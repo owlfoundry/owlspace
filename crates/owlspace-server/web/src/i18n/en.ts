@@ -1,4 +1,68 @@
 export const en = {
+  "settings.projects": "Projects",
+  "projectPicker.project": "Project",
+  "projectPicker.folderCount": "{count} folders",
+  "projectPicker.oneFolder": "1 folder",
+  "projectPicker.workspaceProjects": "Workspace projects",
+  "projectPicker.reportedFolders": "Reported folders",
+  "projectPicker.sourceMachine": "Machine",
+  "projectPicker.chooseMachine": "Choose a Machine",
+  "projectPicker.connectMachineHelp":
+    "Connect a local Machine to this Workspace to choose its folders.",
+  "projectPicker.openMachines": "Open Machines",
+  "projectPicker.searchFolders": "Search reported folders",
+  "projectPicker.noMatchingFolders": "No folders match your search.",
+  "projectPicker.noFoldersReported":
+    "This Machine hasn’t reported any folders.",
+  "projectPicker.addFoldersHelp":
+    "On this Machine, run {command} or configure {setting}. Then refresh the list.",
+  "projectPicker.refreshFolders": "Refresh folders",
+  "projectPicker.createdNotApplied":
+    "“{name}” is saved. Retry to select it here.",
+  "projectPicker.selectionChanged":
+    "This item changed before the project could be selected.",
+  "projectPicker.primaryFolder": "Primary folder",
+  "projectPicker.primary": "Primary",
+  "projectPicker.additional": "Additional",
+  "projectPicker.saving": "Saving…",
+  "projectPicker.useSavedProject": "Retry using project",
+  "projectPicker.createAndUse": "Create and use",
+  "projectPicker.folders": "Folders",
+  "projectPicker.noProjects": "No projects yet.",
+  "projectPicker.editProject": "Edit project",
+  "projectPicker.folderName": "Folder {number} name",
+  "projectPicker.primaryNamed": "Use {name} as the primary folder",
+  "projectPicker.addFolders": "Add folders",
+  "projectPicker.uniqueFolderNames": "Use a different name for each folder.",
+  "projectPicker.folderLimit":
+    "This project has the maximum of {count} folders. Remove a folder to add another.",
+  "projectPicker.projectChanged":
+    "This project changed while you were editing. Close and reopen the editor to see the latest version.",
+  "projectPicker.machineMappings": "Machine mappings",
+  "projectPicker.statusStale": "Stale mapping",
+  "projectPicker.statusAmbiguous": "Multiple matches",
+  "projectPicker.statusMissing": "Missing",
+  "projectPicker.statusDuplicate": "Shared folder",
+  "projectPicker.chooseMatchingFolder":
+    "More than one reported folder has this name. Choose which one to use.",
+  "projectPicker.replaceStaleFolder":
+    "This Machine no longer reports the mapped folder. Replace the mapping or switch to automatic matching.",
+  "projectPicker.chooseDistinctFolder":
+    "Another root resolves to this folder. Map the roots to different folders.",
+  "projectPicker.reportMissingFolder":
+    "Report a folder named {name} or select a different folder.",
+  "projectPicker.mappingNamed": "Mapping for {name}",
+  "projectPicker.matchByFolderName": "Match {name} automatically",
+  "projectPicker.saveMappings": "Save mappings",
+  "projectPicker.unresolvedOnMachine": "Unavailable on {machine}: {roots}.",
+  "projectPicker.fixFolders":
+    "Fix the folder mappings in Projects, then retry. Or assign the work to an authorized Agent on a Machine with these folders.",
+  "projectPicker.chooseSupportedAgent":
+    "Choose an authorized Agent whose runtime supports multiple project folders.",
+  "projectPicker.openProjects": "Open Projects settings",
+  "display.project_roots_unavailable": "Not all project folders are available.",
+  "display.multi_root_unsupported":
+    "This Agent cannot use multiple project folders.",
   "chat.archiveChannel": "Archive channel",
   "chat.archiveChannelDetail": "History stays readable. Posting stops.",
   "message.edit": "Edit message",

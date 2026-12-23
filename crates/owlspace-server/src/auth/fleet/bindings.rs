@@ -247,7 +247,11 @@ impl AuthService {
         Ok(())
     }
 
-    pub(super) async fn binding_snapshot(&self, bearer: &str) -> Result<MachineBindingSnapshot> {
+    pub(super) async fn binding_snapshot(
+        &self,
+        bearer: &str,
+        multi_root: bool,
+    ) -> Result<MachineBindingSnapshot> {
         let mut tx = self.begin_read().await?;
         let machine = self.read_machine_credential(&mut tx, bearer).await?;
         let (binding_version, Json(bindings)): (i64, Json<Vec<MachineBinding>>) = sqlx::query_as("SELECT m.binding_version,
@@ -258,7 +262,23 @@ impl AuthService {
                     'project', jsonb_build_object('project_id', mp.id, 'name', mp.name), 'path', mm.path) ORDER BY mp.id)
                     FROM workspace_project_machines mm JOIN workspace_projects mp
                       ON (mp.organization_id, mp.workspace_id, mp.id) = (mm.organization_id, mm.workspace_id, mm.project_id)
-                    WHERE (mm.organization_id, mm.workspace_id, mm.machine_id) = (b.organization_id, b.workspace_id, b.machine_id)), '[]'::jsonb),
+                    WHERE (mm.organization_id, mm.workspace_id, mm.machine_id) = (b.organization_id, b.workspace_id, b.machine_id)
+                      AND mm.root_id = mp.primary_root_id AND NOT EXISTS (SELECT 1 FROM workspace_project_roots other
+                        WHERE (other.organization_id, other.workspace_id, other.project_id)=(mp.organization_id, mp.workspace_id, mp.id)
+                        AND other.id<>mp.primary_root_id)), '[]'::jsonb),
+                'multi_root_projects', CASE WHEN $3 AND m.kind = 'local_daemon' THEN COALESCE((
+                    SELECT jsonb_agg(jsonb_build_object('project_id', mp.id, 'primary_root_id', mp.primary_root_id,
+                        'roots', (SELECT jsonb_agg(jsonb_build_object('root_id', r.id,
+                            'logical_name', r.logical_name, 'match_name', r.match_name) ORDER BY r.position, r.id)
+                            FROM workspace_project_roots r WHERE (r.organization_id, r.workspace_id, r.project_id)
+                                = (mp.organization_id, mp.workspace_id, mp.id)),
+                        'mappings', COALESCE((SELECT jsonb_object_agg(mm.root_id, mm.path) FROM workspace_project_machines mm
+                            WHERE (mm.organization_id, mm.workspace_id, mm.project_id, mm.machine_id)
+                                = (mp.organization_id, mp.workspace_id, mp.id, b.machine_id)), '{}'::jsonb)) ORDER BY mp.id)
+                    FROM workspace_projects mp WHERE (mp.organization_id, mp.workspace_id) = (b.organization_id, b.workspace_id)
+                      AND EXISTS (SELECT 1 FROM workspace_project_roots other
+                        WHERE (other.organization_id, other.workspace_id, other.project_id)=(mp.organization_id, mp.workspace_id, mp.id)
+                        AND other.id<>mp.primary_root_id)), '[]'::jsonb) ELSE '[]'::jsonb END,
                 'agents', COALESCE((SELECT jsonb_agg(jsonb_build_object(
                     'agent_id', a.id, 'name', a.name, 'desired_runtime_config', a.desired_runtime_config,
                     'desired_runtime_account', a.desired_runtime_account, 'runtime_account_generation', a.runtime_account_generation,
@@ -274,7 +294,7 @@ impl AuthService {
                 LEFT JOIN workspace_projects p ON (p.organization_id, p.workspace_id, p.id) = (w.organization_id, w.id, w.default_project_id)
                 WHERE (b.organization_id, b.machine_id) = (m.organization_id, m.id) AND b.detached_at IS NULL AND w.status <> 'deleted'), '[]'::jsonb)
             FROM machines m WHERE (m.organization_id, m.id) = ($1, $2)")
-            .bind(machine.organization_id).bind(machine.id).fetch_one(&mut *tx).await?;
+            .bind(machine.organization_id).bind(machine.id).bind(multi_root).fetch_one(&mut *tx).await?;
         tx.commit().await?;
         Ok(MachineBindingSnapshot {
             organization_id: machine.organization_id,

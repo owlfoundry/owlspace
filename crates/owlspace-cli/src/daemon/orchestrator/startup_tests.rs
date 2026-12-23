@@ -107,6 +107,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                 default_agent_id: Some(agent),
                 default_project: None,
                 project_mappings: vec![],
+                multi_root_projects: Vec::new(),
                 agents: vec![MachineBindingAgent {
                     agent_id: agent,
                     name: "Test Agent".into(),
@@ -152,6 +153,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
             route: WakeupRoute::Greenfield,
         },
         cwd: cwd.clone(),
+        multi_root: None,
         greenfield_fallback: false,
         applied_binding_version: 1,
         account: crate::state::AccountSelection::default(),

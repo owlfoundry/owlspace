@@ -3,12 +3,12 @@ use crate::{
     auth_openapi::{endpoint, json_endpoint},
     fleet::{
         AgentConnectCodeIssued, AgentConnectExchange, AgentCredentialIssued, AgentRegistration,
-        AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection,
-        EnrollmentApproval, EnrollmentInspection, EnrollmentIssued, EnrollmentRedemption,
-        EnrollmentRequest, Instructions, MachineBindingSnapshot, MachineCredentialIssued,
-        MachineProjectDirectories, MachineRegistration, ProjectDirectories, ProjectMapping,
-        ReportRuntimeState, SetAgentRuntimeConfig, WorkspaceMachine, WorkspaceProject,
-        WorkspaceProjectName, WorkspaceProjects,
+        AgentRegistrationRequest, CreateWorkspaceProject, DefaultAgentSelection,
+        DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
+        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingSnapshot,
+        MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
+        ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
+        UpdateWorkspaceProject, WorkspaceMachine, WorkspaceProject, WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -135,8 +135,12 @@ pub(crate) fn get_project_directories() {}
 #[allow(dead_code)]
 pub(crate) fn list_workspace_projects() {}
 json_endpoint!(create_project, post "/api/browser/organizations/{org}/workspaces/{workspace}/projects", 201 "Workspace project created" => WorkspaceProject,
-    request_body (content = WorkspaceProjectName),
+    request_body (content = CreateWorkspaceProject),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(update_project, put "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}", 200 "Workspace project definition updated" => WorkspaceProject,
+    request_body (content = UpdateWorkspaceProject),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("project" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(set_default_project, put "/api/browser/organizations/{org}/workspaces/{workspace}/default-project", 204 "Workspace default project updated",
     request_body (content = DefaultProjectSelection),
@@ -155,6 +159,7 @@ json_endpoint!(exchange_agent_connect_code, post "/api/machine/organizations/{or
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("machine_bearer" = [])));
 json_endpoint!(binding_snapshot, get "/api/machine/bindings", 200 "Versioned authoritative Machine bindings" => MachineBindingSnapshot,
+    params(("project_wire_version" = Option<u32>, Query, description = "Highest supported Project offer version (defaults to 1)")),
     security(("machine_bearer" = [])));
 endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Machine directory list replaced",
     request_body (content = ProjectDirectories),

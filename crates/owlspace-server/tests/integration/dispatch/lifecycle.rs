@@ -337,6 +337,126 @@ async fn external_tick_returns_the_settled_five_second_retry() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one carrier and project cover the offer, configuration fence and terminal refusals"
+)]
+async fn multi_root_offers_keep_the_project_and_stop_retrying_on_refusal() {
+    use crate::common::auth::{PASSWORD, call, expect, login};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    let (machine, epoch) = open_carrier(&f, target.agent_id, &gateway, true).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let (project, primary, extra) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    sqlx::query("WITH p AS (INSERT INTO workspace_projects
+        (organization_id,workspace_id,id,name,primary_root_id) VALUES($1,$2,$3,'Project',$4)
+        RETURNING organization_id,workspace_id,id) INSERT INTO workspace_project_roots
+        (organization_id,workspace_id,project_id,id,logical_name,match_name,position)
+        SELECT p.organization_id,p.workspace_id,p.id,root.id,root.name,root.name,root.position FROM p
+        CROSS JOIN (VALUES($4::uuid,'frontend',0),($5::uuid,'backend',1)) root(id,name,position)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(project).bind(primary).bind(extra)
+        .execute(&f.pool).await.unwrap();
+    sqlx::query("UPDATE workspaces SET default_project_id=$2 WHERE id=$1")
+        .bind(f.scope.workspace_id)
+        .bind(project)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (_, first) = reserved(&f, target.agent_id).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let frame = gateway.wakeup(first, epoch, 1).unwrap();
+    let version: i64 = sqlx::query_scalar("SELECT binding_version FROM machines WHERE id=$1")
+        .bind(machine)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(frame["frame"]["wire_version"], 2);
+    assert_eq!(
+        frame["frame"]["route"],
+        json!({"mode":"project","project_id":project,
+        "name":"Project","binding_version":version})
+    );
+
+    let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    let endpoint = format!(
+        "/api/browser/organizations/{}/workspaces/{}/projects/{project}",
+        f.scope.organization_id, f.scope.workspace_id
+    );
+    for (revision, flip) in [(1, false), (2, true)] {
+        expect(
+            call(
+                &f.app,
+                Method::PUT,
+                &endpoint,
+                json!({
+                    "expected_revision":revision,"name":"Renamed",
+                    "roots":[{"root_id":primary,"logical_name":"frontend","primary":!flip},
+                        {"root_id":extra,"logical_name":"backend","primary":flip}]
+                }),
+                Some(&browser),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        let (state, route_project, reason): (String, Option<Uuid>, Option<String>) =
+            sqlx::query_as("SELECT state,project_id,reason FROM deliveries WHERE id=$1")
+                .bind(first)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(route_project, Some(project));
+        if flip {
+            assert_eq!(
+                (state.as_str(), reason.as_deref()),
+                ("superseded", Some("project_route_changed"))
+            );
+        } else {
+            assert_eq!((state.as_str(), reason.as_deref()), ("offered", None));
+        }
+    }
+    let new_version: i64 = sqlx::query_scalar("SELECT binding_version FROM machines WHERE id=$1")
+        .bind(machine)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(new_version, version + 1);
+    for (refusal, reason) in [
+        (
+            Refusal::ProjectRootsUnavailable,
+            "project_roots_unavailable",
+        ),
+        (Refusal::Incompatible, "multi_root_unsupported"),
+    ] {
+        let (_, next) = reserved(&f, target.agent_id).await;
+        jobs.run_due_jobs(None).await.unwrap();
+        assert_eq!(
+            gateway.wakeup(next, epoch, 1).unwrap()["frame"]["route"]["binding_version"],
+            new_version
+        );
+        assert_eq!(
+            jobs.dispatch()
+                .not_accepted(from_offer(&f, next).await, refusal)
+                .await
+                .unwrap(),
+            TransportDisposition::Refused
+        );
+        let settled: (String, String, Option<OffsetDateTime>) =
+            sqlx::query_as("SELECT state,reason,retry_at FROM deliveries WHERE id=$1")
+                .bind(next)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(settled, ("failed".into(), reason.into(), None));
+    }
+}
+
+#[tokio::test]
 async fn ordinary_refusals_keep_the_first_claim_deadline_until_expiry() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -415,7 +535,7 @@ async fn claimed_work_can_write_renew_complete_and_expire_after_an_active_cross_
     let dispatch = jobs.dispatch();
     let destination = f.board("Destination").await;
     let other_project = Uuid::new_v4();
-    sqlx::query("INSERT INTO workspace_projects (organization_id,workspace_id,id,name) VALUES ($1,$2,$3,'Destination project')").bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(other_project).execute(&f.pool).await.unwrap();
+    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,'Destination project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p").bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(other_project).execute(&f.pool).await.unwrap();
     sqlx::query("UPDATE boards SET project_id=$2 WHERE id=$1")
         .bind(destination)
         .bind(other_project)
@@ -1277,7 +1397,7 @@ async fn work_claim_returns_current_card_context_and_routes_never_retarget() {
     for statement in [
         "INSERT INTO milestones(organization_id,workspace_id,id,name) VALUES($1,$2,$3,'Milestone')",
         "INSERT INTO labels(organization_id,workspace_id,id,name,color) VALUES($1,$2,$3,'Label','#333333')",
-        "INSERT INTO workspace_projects(organization_id,workspace_id,id,name) VALUES($1,$2,$3,'new-project')",
+        "WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,'new-project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p",
     ].into_iter().zip([milestone,label,project]) {
         sqlx::query(statement.0).bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(statement.1).execute(&f.pool).await.unwrap();
     }
@@ -4302,6 +4422,9 @@ async fn verify_managed_automation_skip(
         .unwrap();
     f.create(human(f.owner), board, "Signed-off run history fixture")
         .await;
+    // The trigger and schedule queues use the same non-blocking Workspace fence.
+    // Populate trigger history before making the schedule runnable.
+    jobs.run_due_jobs(None).await.unwrap();
     let schedule = Schedules::new(&f.auth)
         .create(
             f.scope,

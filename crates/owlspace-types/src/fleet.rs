@@ -363,15 +363,20 @@ pub struct ProjectDirectories {
     pub directories: Vec<ProjectDirectory>,
 }
 
+mod projects;
+pub use projects::*;
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineProjectDirectories {
     pub directories: Vec<ProjectDirectory>,
     pub mappings: Vec<MachineProjectMapping>,
+    pub projects: Vec<MachineProjectStatus>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineProjectMapping {
     pub project_id: Uuid,
+    pub root_id: Uuid,
     pub path: String,
 }
 
@@ -392,6 +397,13 @@ pub struct WorkspaceProjectName {
 pub struct WorkspaceProject {
     pub project_id: Uuid,
     pub name: String,
+    // Defaults let a new CLI read the name-only Machine project response from an older Core.
+    #[serde(default)]
+    pub revision: i64,
+    #[serde(default)]
+    pub primary_root_id: Uuid,
+    #[serde(default)]
+    pub roots: Vec<ProjectRoot>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -401,16 +413,44 @@ pub struct DefaultProjectSelection {
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub enum ProjectMapping {
+    Roots(ProjectRootMappings),
+    Single(SingleProjectMapping),
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectMapping {
+pub struct SingleProjectMapping {
     /// A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping.
     #[schema(max_length = 2048)]
     pub path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRootMappings {
+    pub roots: Vec<ProjectRootMapping>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectRootMapping {
+    pub root_id: Uuid,
+    /// A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping.
+    #[schema(max_length = 2048)]
+    pub path: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct ProjectReference {
+    pub project_id: Uuid,
+    pub name: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
 pub struct MappedProject {
-    pub project: WorkspaceProject,
+    pub project: ProjectReference,
     pub path: String,
 }
 
@@ -419,8 +459,10 @@ pub struct MachineBinding {
     pub workspace_id: Uuid,
     pub workspace_name: String,
     pub default_agent_id: Option<Uuid>,
-    pub default_project: Option<WorkspaceProject>,
+    pub default_project: Option<ProjectReference>,
     pub project_mappings: Vec<MappedProject>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multi_root_projects: Vec<BoundProject>,
     #[serde(default)]
     pub agents: Vec<MachineBindingAgent>,
 }

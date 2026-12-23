@@ -1,5 +1,6 @@
 mod connect_codes;
 pub(super) mod gateway;
+mod projects;
 mod runtime_accounts;
 
 use crate::common::{self, auth as browser};
@@ -1272,7 +1273,9 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         S::CREATED,
     )
     .await;
-    let project = id(&project, "project_id");
+    let root_id = id(&project, "primary_root_id");
+    let project_definition = project;
+    let project = id(&project_definition, "project_id");
     expect(
         call(
             &f.app,
@@ -1328,7 +1331,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     let view = expect(directory_response, S::OK).await;
     assert_eq!(
         view["mappings"],
-        json!([{"project_id":project,"path":root}])
+        json!([{"project_id":project,"root_id":root_id,"path":root}])
     );
     let projects = expect(
         call(
@@ -1343,10 +1346,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     )
     .await;
     assert_eq!(projects["default_project_id"], json!(project));
-    assert_eq!(
-        projects["projects"],
-        json!([{"project_id":project,"name":"hello"}])
-    );
+    assert_eq!(projects["projects"], json!([project_definition]));
     let agent = expect(
         call(
             &f.app,

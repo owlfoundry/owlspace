@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf};
+use std::{collections::HashSet, io, path::PathBuf};
 
 use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 
@@ -7,10 +7,10 @@ use tokio::time;
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
-    SteerResult, TurnOutcome,
+    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, MultiRootSupport, PinnedTurn,
+    RuntimeAdapter, SteerResult, TurnOutcome,
     accounts::claude::{self, Reader},
-    native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid},
+    native::{Driver, Launch, MultiRootUnsupported, STOP_GRACE, explicit, intervention, invalid},
     stdio::Stdio,
 };
 
@@ -29,6 +29,11 @@ impl RuntimeAdapter for Claude {
     }
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
+        if !turn.additional_dirs.is_empty()
+            && self.multi_root_support() == MultiRootSupport::Unsupported
+        {
+            return Err(MultiRootUnsupported::error());
+        }
         let mut command = self.0.command(&turn)?;
         let managed_program = if let Some(account) = &turn.account {
             if account.provider != RuntimeAccountProvider::Claude
@@ -44,8 +49,16 @@ impl RuntimeAdapter for Claude {
         // Interactive Claude prompts to trust additional directories. Keep the
         // PTY unattended; it can use the scoped CLI fallback instead.
         if self.0.channel.protocol == crate::harnesses::Protocol::ClaudeStream {
-            for root in turn.input.skills.roots() {
-                command.arg("--add-dir").arg(root);
+            let mut seen = HashSet::new();
+            for root in turn
+                .additional_dirs
+                .iter()
+                .map(PathBuf::as_path)
+                .chain(turn.input.skills.roots())
+            {
+                if seen.insert(root) {
+                    command.arg("--add-dir").arg(root);
+                }
             }
         }
         let session = if let Some(session) = &turn.input.resume_thread {
@@ -64,6 +77,14 @@ impl RuntimeAdapter for Claude {
         let (active, driver) = Driver::open(&turn);
         tokio::spawn(own(io, turn, session, driver, managed_program));
         Ok(active)
+    }
+
+    fn multi_root_support(&self) -> MultiRootSupport {
+        if self.0.channel.protocol == crate::harnesses::Protocol::ClaudeStream {
+            MultiRootSupport::Resume
+        } else {
+            MultiRootSupport::Unsupported
+        }
     }
 
     fn reconcile(&self, _: &InvocationRef, _: Uuid) -> SteerResult {

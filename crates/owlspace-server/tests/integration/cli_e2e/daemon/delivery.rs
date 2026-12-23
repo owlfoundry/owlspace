@@ -816,6 +816,125 @@ async fn pg17_cli_daemon_reconciles_receipt_and_replays_terminal_operation_after
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "follow the same fenced attempt across three daemon processes"
+)]
+async fn pg17_cli_daemon_reports_removed_additional_root_from_a_restarted_receipt() {
+    let Some(h) = Harness::load_with(false, Some(native::CODEX)).await else {
+        return;
+    };
+    let primary = h.sandbox.join("frontend");
+    let additional = h.sandbox.join("backend");
+    for directory in [&primary, &additional] {
+        fs::create_dir(directory).unwrap();
+        h.cli
+            .scoped(&["project", "add", directory.to_str().unwrap()], None, 0)
+            .await;
+    }
+    let machine = h.machine.get_bindings().await.unwrap().machine_id;
+    h.traffic.pause_claim.store(true, Ordering::Relaxed);
+    let (mut first, epoch) = h.start(0).await;
+    eventually(async || {
+        let count = h
+            .browser(
+                Method::GET,
+                &format!("/machines/{machine}/project-directories"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await["directories"]
+            .as_array()
+            .unwrap()
+            .len();
+        (count >= 2).then_some(())
+    })
+    .await;
+    let project = h
+        .browser(
+            Method::POST,
+            "/projects",
+            json!({
+                "name": "Restart fixture", "machine_id": machine, "roots": [
+                    {"path": primary, "primary": true}, {"path": additional, "primary": false}
+                ]
+            }),
+            StatusCode::CREATED,
+        )
+        .await;
+    h.browser(
+        Method::PUT,
+        "/default-project",
+        json!({"default_project_id": project["project_id"]}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let card = h.card().await;
+    let delivery = h.dispatch(card, "remove-extra-after-receipt").await;
+    eventually(async || {
+        h.run_jobs().await;
+        let receipt: bool = sqlx::query_scalar(
+            "SELECT state='receipted' AND claim_generation IS NULL FROM deliveries WHERE id=$1",
+        )
+        .bind(delivery)
+        .fetch_one(&h.f.pool)
+        .await
+        .unwrap();
+        (receipt && h.traffic.claims.load(Ordering::Relaxed) > 0).then_some(())
+    })
+    .await;
+    let pinned = h.attempt(delivery, 1);
+    assert_eq!(pinned["plan"]["cwd"], json!(primary));
+    assert_eq!(
+        pinned["plan"]["multi_root"]["roots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    first.kill().await.unwrap();
+    fs::remove_dir(&additional).unwrap();
+    h.traffic.pause_claim.store(false, Ordering::Relaxed);
+    h.traffic.pause_complete.store(true, Ordering::Relaxed);
+    let (mut second, epoch) = h.start(epoch).await;
+    let operation = eventually(async || {
+        let attempt = h.attempt(delivery, 1);
+        (attempt["pending_outcome"]["outcome"] == "project_roots_unavailable"
+            && h.traffic.completions.load(Ordering::Relaxed) > 0)
+            .then(|| uuid(&attempt["pending_outcome"]["operation_id"]))
+    })
+    .await;
+    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
+    second.kill().await.unwrap();
+    // Restoring the directory does not convert the fenced failure into a turn.
+    fs::create_dir(&additional).unwrap();
+    h.traffic.pause_complete.store(false, Ordering::Relaxed);
+    let (third, _) = h.start(epoch).await;
+    eventually(async || {
+        h.run_jobs().await;
+        let observed: (String, Option<String>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+            "SELECT state,reason,claim_generation,terminal_operation_id FROM deliveries WHERE id=$1",
+        ).bind(delivery).fetch_one(&h.f.pool).await.unwrap();
+        (observed.0 == "failed").then(|| {
+            assert_eq!(observed.1.as_deref(), Some("project_roots_unavailable"));
+            assert!(observed.2.is_some());
+            assert_eq!(observed.3, Some(operation));
+        })
+    }).await;
+    let card =
+        serde_json::to_value(h.pat.get_card(&card.to_string(), None).await.unwrap()).unwrap();
+    assert_eq!(card["blocking_gate"]["reason"], "project_roots_unavailable");
+    assert_eq!(card["blocking_gate"]["system_opened"], false);
+    assert_eq!(
+        card["blocking_gate"]["opened_by_principal_id"],
+        json!(h.agent)
+    );
+    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
+    assert!(!h.profile_dir().join("threads.json").exists());
+    h.stop(third).await;
+}
+
+#[tokio::test]
 async fn pg17_cli_daemon_settles_finished_while_report_retries_timeout() {
     let Some(h) = Harness::load(false).await else {
         return;

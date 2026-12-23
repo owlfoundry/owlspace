@@ -88,6 +88,8 @@ type Common = {
 };
 
 type Single = Common & {
+  // Supply selected choices in `options`; load the full menu only while open.
+  loadOptions?: (() => readonly Choice[]) | undefined;
   value?: string | number | undefined;
   defaultValue?: string | number | undefined;
   onValueChange?: (_value: string) => void;
@@ -225,6 +227,7 @@ function Picker({
   selectedIcon,
   selectedPresentation,
   footer,
+  loadOptions,
   triggerLabel,
   triggerContent,
   pending,
@@ -235,6 +238,7 @@ function Picker({
   ...props
 }: Common & {
   options: readonly Choice[];
+  loadOptions?: (() => readonly Choice[]) | undefined;
   values: readonly string[];
   searchable?: boolean;
   multiple?: boolean;
@@ -267,11 +271,13 @@ function Picker({
     CSS.supports("position-area: block-end span-inline-end") &&
     typeof HTMLElement.prototype.showPopover === "function";
   const tokens = query.trim().toLocaleLowerCase().split(/\s+/);
-  const shown = options.filter((option) => {
-    const content =
-      `${option.label} ${option.keywords ?? ""} ${option.group ?? ""}`.toLocaleLowerCase();
-    return tokens.every((token) => content.includes(token));
-  });
+  const shown = (menuOpen ? (loadOptions?.() ?? options) : []).filter(
+    (option) => {
+      const content =
+        `${option.label} ${option.keywords ?? ""} ${option.group ?? ""}`.toLocaleLowerCase();
+      return tokens.every((token) => content.includes(token));
+    },
+  );
   const enabled = shown.filter((option) => !option.disabled);
   const focused =
     enabled.find((option) => option.value === active) ?? enabled[0];

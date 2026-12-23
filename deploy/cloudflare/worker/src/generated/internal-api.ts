@@ -245,7 +245,7 @@ export interface components {
             workspace_id: string;
         };
         /** @enum {string} */
-        WakeupRefusalReason: "capacity" | "draining" | "incompatible" | "deferred";
+        WakeupRefusalReason: "capacity" | "draining" | "incompatible" | "project_roots_unavailable" | "multi_root_unsupported" | "deferred";
         WakeupRoute: {
             /** @enum {string} */
             mode: "managed";
@@ -253,10 +253,20 @@ export interface components {
             /** @enum {string} */
             mode: "greenfield";
         } | {
+            /**
+             * Format: int64
+             * @description Present in v2; the complete set is fetched from Machine bindings.
+             */
+            binding_version?: number | null;
             mapping?: string | null;
             /** @enum {string} */
             mode: "project";
             name: string;
+            /**
+             * Format: uuid
+             * @description Single-root session identity; absent on offers from older Core versions.
+             */
+            primary_root_id?: string | null;
             /** Format: uuid */
             project_id: string;
         };

@@ -475,6 +475,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
             default_agent_id: None,
             default_project: None,
             project_mappings: vec![],
+            multi_root_projects: Vec::new(),
             agents: (1..=2049)
                 .map(|id| MachineBindingAgent {
                     agent_id: Uuid::from_u128(id),

@@ -38,7 +38,7 @@ pub use ledger::{
     Attempt, AttemptKey, DeliveryLedger, InvocationIntent, PendingOutcome, RoutePin, ThreadMap,
 };
 pub(crate) use ledger::{
-    AttemptPlan, CurrentThread, Evidence, InvocationRef, ScopeKey, ThreadScope,
+    AttemptPlan, CurrentThread, Evidence, InvocationRef, MultiRootPin, ScopeKey, ThreadScope,
 };
 pub use profiles::{LocalProject, MAX_PROJECT_DIRECTORIES, PreparedPurge};
 pub(crate) use runtime::AccountSelection;

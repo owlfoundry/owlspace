@@ -18,7 +18,7 @@ const CLAUDE: Channel = Channel {
     binary: "claude",
     id: "headless-stream",
 };
-const CODEX: Channel = Channel {
+pub(super) const CODEX: Channel = Channel {
     harness: "codex",
     binary: "codex",
     id: "app-server",

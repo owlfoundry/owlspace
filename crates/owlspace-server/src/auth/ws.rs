@@ -337,6 +337,12 @@ impl CoreWs {
                         (WakeupRefusalReason::Capacity, None, None) => Refusal::Capacity,
                         (WakeupRefusalReason::Draining, None, None) => Refusal::Draining,
                         (WakeupRefusalReason::Incompatible, None, None) => Refusal::Incompatible,
+                        (WakeupRefusalReason::ProjectRootsUnavailable, None, None) => {
+                            Refusal::ProjectRootsUnavailable
+                        }
+                        (WakeupRefusalReason::MultiRootUnsupported, None, None) => {
+                            Refusal::MultiRootUnsupported
+                        }
                         (
                             WakeupRefusalReason::Deferred,
                             Some(delivery_id),

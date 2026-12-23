@@ -384,6 +384,29 @@ pub(super) fn explicit(success: bool) -> TurnOutcome {
     }
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("runtime did not confirm the project root set")]
+pub(super) struct MultiRootUnsupported;
+
+impl MultiRootUnsupported {
+    pub(super) fn error() -> io::Error {
+        io::Error::new(io::ErrorKind::Unsupported, Self)
+    }
+
+    pub(super) fn matches(error: &io::Error) -> bool {
+        error
+            .get_ref()
+            .is_some_and(<dyn std::error::Error + Send + Sync>::is::<Self>)
+    }
+
+    pub(super) const fn outcome() -> TurnOutcome {
+        TurnOutcome::ExplicitResult {
+            outcome: DeliveryOutcome::MultiRootUnsupported,
+            summary: None,
+        }
+    }
+}
+
 pub(super) fn intervention(reason: &'static str) -> TurnOutcome {
     TurnOutcome::Intervention {
         reason: reason.to_owned(),

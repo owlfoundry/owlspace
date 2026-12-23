@@ -335,26 +335,42 @@ struct Document<T> {
     data: T,
 }
 
-fn decode<T: DeserializeOwned>(text: &str, format: Format) -> StateResult<T> {
+fn decode<T: DeserializeOwned>(
+    text: &str,
+    format: Format,
+    supported: u32,
+) -> StateResult<(T, u32)> {
     let version: Version = match format {
         Format::Json => serde_json::from_str(text).map_err(|_| StateError::InvalidState)?,
         Format::Toml => toml::from_str(text).map_err(|_| StateError::InvalidState)?,
     };
-    match version.schema_version {
-        // Add migrations here before interpreting the document as the current schema.
-        SCHEMA => (),
-        version if version > SCHEMA => return Err(StateError::FutureSchema { version }),
-        _ => return Err(StateError::InvalidState),
+    let version = version.schema_version;
+    if version > supported {
+        return Err(StateError::FutureSchema { version });
     }
-    // Deserialize directly so the JSON decoder can interpret map keys such as attempt generations.
-    match format {
+    if version < SCHEMA {
+        return Err(StateError::InvalidState);
+    }
+    // Read compatible fields directly so attempt generation keys retain their JSON types.
+    let value = match format {
         Format::Json => serde_json::from_str(text).map_err(|_| StateError::InvalidState),
         Format::Toml => toml::from_str(text).map_err(|_| StateError::InvalidState),
-    }
+    }?;
+    Ok((value, version))
 }
 
 pub(super) fn load<T: DeserializeOwned>(path: &Path, format: Format) -> StateResult<Option<T>> {
-    read(path)?.map(|data| decode(&data, format)).transpose()
+    Ok(load_versioned(path, format, SCHEMA)?.map(|(value, _)| value))
+}
+
+pub(super) fn load_versioned<T: DeserializeOwned>(
+    path: &Path,
+    format: Format,
+    supported: u32,
+) -> StateResult<Option<(T, u32)>> {
+    read(path)?
+        .map(|data| decode(&data, format, supported))
+        .transpose()
 }
 
 pub(super) fn save<T: Serialize>(
@@ -363,8 +379,18 @@ pub(super) fn save<T: Serialize>(
     data: &T,
     replace: bool,
 ) -> StateResult<()> {
+    save_versioned(path, format, data, replace, SCHEMA)
+}
+
+pub(super) fn save_versioned<T: Serialize>(
+    path: &Path,
+    format: Format,
+    data: &T,
+    replace: bool,
+    schema_version: u32,
+) -> StateResult<()> {
     let document = Document {
-        schema_version: SCHEMA,
+        schema_version,
         data,
     };
     let bytes = match format {

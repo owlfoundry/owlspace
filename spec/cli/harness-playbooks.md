@@ -34,6 +34,8 @@ Select `headless-stream` for API-key/provider operation or `interactive-pty` for
 
 Use Claude Code's bidirectional stream-JSON command mode. Reapply the installed build's MCP, tool, and non-interactive settings on every launch or native resume. A matching terminal result establishes the native turn disposition; check its error and terminal reason. Treat submission acknowledgments and hooks as separate evidence. Decline permission questions through the supported non-prompting policy and verify stop before reusing an uncertain session.
 
+For multi-root work, start in the Primary and pass each Additional folder with its own `--add-dir` argument. Merge the project and Skill directories without duplicate paths. Claude Code PTY rejects multi-root work to avoid interactive directory trust prompts.
+
 ### Interactive PTY
 
 Start Claude Code in an owned PTY (ConPTY on Windows only where qualified) with a single daemon input writer. Drain output with bounded buffers without parsing or retaining terminal text. Launch or resume the verified session with a short locator for the delivery; do not place Card content or credentials in arguments. Use the first fenced fetch of that delivery through the Agent's tool route as adoption evidence. For follow-ups, use a verified native input channel for that session, or stop and relaunch using exact native resume. Bound startup and input waits. If trust, authentication, or approval requires operator action, stop the owned invocation and report intervention; the daemon never dismisses a prompt blindly.
@@ -41,6 +43,8 @@ Start Claude Code in an owned PTY (ConPTY on Windows only where qualified) with 
 ## Codex CLI
 
 Start `codex app-server` over stdio and complete its initialization handshake. Start or resume the exact thread under the selected directory. Use the matching turn events and documented snapshots for completion and reconciliation. A steer or interrupt acknowledgment alone does not establish incorporation or stop. Decline server requests that need user input or permission using their documented response, and use the native runtime policy configured by the operator.
+
+For multi-root work, enable `initialize.capabilities.experimentalApi` and use `runtimeWorkspaceRoots` on `thread/start` and `thread/resume`. Before `turn/start`, verify the returned thread identity, `cwd`, and the top-level canonical root set against the complete pin. A missing or different echo stops the turn before input. Preserve the existing sandbox profile and shared account process directory.
 
 ## ACP family
 
@@ -53,6 +57,8 @@ All ACP channels receive the scoped `owlspace` CLI tool entry. Antigravity, Open
 The a13n Harness UI dialect tags each prompt with a fresh turn ID and its OwlSpace input ID. `_a13n/steer` sends a follow-up to that turn. Only an `_a13n/input_accepted` notification matching its session, turn, and input IDs confirms incorporation. A successful RPC reply alone leaves incorporation unconfirmed; an error, timeout, or disconnect before acceptance leaves it unknown.
 
 Qwen Code, Kimi Code, CodeBuddy, and QwenPaw disable telemetry during both version probes and sessions. CodeBuddy also disables automatic updates and error reporting. Qoder prefers `qodercn` over `qodercli` across `PATH`. A candidate change invalidates the cached qualification and pinned executable identity.
+
+For multi-root work, require `initialize.result.agentCapabilities.sessionCapabilities.additionalDirectories`. Set the Primary as `cwd` and send the complete Additional directory list on `session/new`, `session/load`, and `session/resume`. Kimi Code applies that list only when creating a session; start a fresh session for every multi-root turn. Channels without native multi-root support, including Pi RPC, OpenClaw, and custom `exec`, refuse multi-root work.
 
 ## Pi
 

@@ -176,6 +176,7 @@ const authorityFamilies = new Set<unknown>([
   "connectors",
 ]);
 const permissionDomains = new Set<unknown>([
+  "project",
   "channels",
   "channel-policy",
   "files",

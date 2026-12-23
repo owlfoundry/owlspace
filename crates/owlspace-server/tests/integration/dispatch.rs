@@ -1048,7 +1048,7 @@ async fn local_route_uses_the_unique_name_and_does_not_fall_back_to_a_lower_prio
     let machine: Uuid = sqlx::query_scalar("UPDATE machines SET kind='local_daemon' WHERE id=(SELECT machine_id FROM agents WHERE id=$1) RETURNING id")
         .bind(target.agent_id).fetch_one(&f.pool).await.unwrap();
     let (available, unavailable) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("INSERT INTO workspace_projects (organization_id,workspace_id,id,name) VALUES ($1,$2,$3,'Available'),($1,$2,$4,'Unavailable')")
+    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,'Available', $3),($1,$2,$4,'Unavailable', $4) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
         .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(available).bind(unavailable).execute(&f.pool).await.unwrap();
     sqlx::query("INSERT INTO machine_project_directories (organization_id,machine_id,name,path,slot) VALUES ($1,$2,'Available','/workspace/available',1)")
         .bind(f.scope.organization_id).bind(machine).execute(&f.pool).await.unwrap();

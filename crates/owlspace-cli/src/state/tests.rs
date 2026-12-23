@@ -506,6 +506,7 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
             default_agent_id: Some(AGENT),
             default_project: None,
             project_mappings: vec![],
+            multi_root_projects: Vec::new(),
             agents: vec![MachineBindingAgent {
                 agent_id: AGENT,
                 name: "Test Agent".into(),

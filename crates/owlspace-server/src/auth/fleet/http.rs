@@ -1,15 +1,15 @@
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use owlspace_types::fleet::{
-    AgentConnectExchange, AgentRegistration, AgentRegistrationRequest, DefaultAgentSelection,
-    DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption, EnrollmentRequest,
-    Instructions, ProjectDirectories, ProjectMapping, ReportRuntimeState, SetAgentRuntimeConfig,
-    WorkspaceProjectName,
+    AgentConnectExchange, AgentRegistration, AgentRegistrationRequest, CreateWorkspaceProject,
+    DefaultAgentSelection, DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption,
+    EnrollmentRequest, Instructions, ProjectDirectories, ProjectMapping, ReportRuntimeState,
+    SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceProjectName,
 };
 use owlspace_types::runtime_accounts::{
     ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginUpdate,
@@ -82,6 +82,9 @@ impl Binding {
         }
     }
 }
+
+// 2,048 roots with 2,048-byte paths, names, IDs, and JSON escaping.
+const PROJECT_JSON_LIMIT: DefaultBodyLimit = DefaultBodyLimit::max(32 * 1024 * 1024);
 
 fn browser_context_routes() -> Router<AuthService> {
     super::instructions::routes()
@@ -189,7 +192,13 @@ impl AuthService {
             .merge(browser_context_routes())
             .route(
                 "/organizations/{org}/workspaces/{workspace}/projects",
-                get(workspace_projects).post(create_project),
+                get(workspace_projects)
+                    .post(create_project)
+                    .layer(PROJECT_JSON_LIMIT),
+            )
+            .route(
+                "/organizations/{org}/workspaces/{workspace}/projects/{project}",
+                put(update_project).layer(PROJECT_JSON_LIMIT),
             )
             .route(
                 "/organizations/{org}/workspaces/{workspace}/default-project",
@@ -197,7 +206,7 @@ impl AuthService {
             )
             .route(
                 "/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}",
-                put(set_mapping),
+                put(set_mapping).layer(PROJECT_JSON_LIMIT),
             )
     }
 
@@ -719,11 +728,24 @@ async fn report_runtime_state(
     Ok(StatusCode::NO_CONTENT)
 }
 
+#[derive(Deserialize)]
+struct BindingProjection {
+    project_wire_version: Option<u32>,
+}
+
 async fn bindings(
     State(service): State<AuthService>,
     headers: HeaderMap,
+    Query(query): Query<BindingProjection>,
 ) -> Result<impl IntoResponse> {
-    Ok(Json(service.binding_snapshot(bearer(&headers)?).await?))
+    Ok(Json(
+        service
+            .binding_snapshot(
+                bearer(&headers)?,
+                query.project_wire_version.unwrap_or(1) >= 2,
+            )
+            .await?,
+    ))
 }
 
 async fn publish_directories(
@@ -767,20 +789,26 @@ async fn create_project(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(path): Path<Workspace>,
-    Json(input): Json<WorkspaceProjectName>,
-) -> Result<impl IntoResponse> {
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            service
-                .create_project(
-                    crate::auth::Caller::Session(&session),
-                    path.scope(),
-                    &input.name,
-                )
-                .await?,
-        ),
-    ))
+    Json(input): Json<CreateWorkspaceProject>,
+) -> Result<Response> {
+    let (project, wake) = service
+        .create_project(crate::auth::Caller::Session(&session), path.scope(), input)
+        .await?;
+    Ok(response((StatusCode::CREATED, Json(project)), wake))
+}
+
+async fn update_project(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, id)): Path<(Uuid, Uuid, Uuid)>,
+    Json(input): Json<UpdateWorkspaceProject>,
+) -> Result<Response> {
+    let scope = WorkspaceScope {
+        organization_id: org,
+        workspace_id: workspace,
+    };
+    let (project, wake) = service.update_project(&session, scope, id, input).await?;
+    Ok(response(Json(project), wake))
 }
 
 async fn machine_projects(
@@ -810,14 +838,18 @@ async fn create_machine_project(
     Path(path): Path<Workspace>,
     Json(input): Json<WorkspaceProjectName>,
 ) -> Result<impl IntoResponse> {
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            service
-                .create_project(credential.actor(), path.scope(), &input.name)
-                .await?,
-        ),
-    ))
+    let (project, _) = service
+        .create_project(
+            credential.actor(),
+            path.scope(),
+            CreateWorkspaceProject {
+                name: input.name,
+                machine_id: None,
+                roots: None,
+            },
+        )
+        .await?;
+    Ok((StatusCode::CREATED, Json(project)))
 }
 
 async fn set_default_project(
@@ -848,13 +880,7 @@ async fn set_mapping(
     Ok(response(
         StatusCode::NO_CONTENT,
         service
-            .set_mapping(
-                &session,
-                path.scope(),
-                path.machine(),
-                project,
-                input.path.as_deref(),
-            )
+            .set_mapping(&session, path.scope(), path.machine(), project, input)
             .await?,
     ))
 }

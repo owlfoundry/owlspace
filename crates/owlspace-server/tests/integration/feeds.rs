@@ -338,7 +338,7 @@ async fn resources_resume_replay_from_their_own_snapshot() {
     )
     .await
     .unwrap();
-    sqlx::query("INSERT INTO workspace_projects (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, 'Project')")
+    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1, $2, $3, 'Project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(project).execute(&mut *producer).await.unwrap();
     let projects_path = format!("{base}/projects");
     let read = call(
@@ -349,7 +349,7 @@ async fn resources_resume_replay_from_their_own_snapshot() {
         Some(&owner.browser),
     );
     let commit = async {
-        wait_for_lock(&pool, "SELECT id, name FROM workspace_projects").await;
+        wait_for_lock(&pool, "SELECT p.id, p.name, p.revision").await;
         producer.commit().await.unwrap();
     };
     let (before, ()) = tokio::join!(read, commit);
@@ -635,7 +635,7 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
     let path = format!("{}/inbox", base(scope));
     let private_path = format!("{}/inbox", base(private));
     let project = Uuid::new_v4();
-    sqlx::query("INSERT INTO workspace_projects (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, 'Project')")
+    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1, $2, $3, 'Project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(project).execute(&pool).await.unwrap();
     let member = Uuid::new_v4();
     sqlx::query("INSERT INTO members (organization_id, workspace_id, id, account_id, role) VALUES ($1, $2, $3, $4, 'viewer')")
@@ -973,7 +973,7 @@ async fn busy_anchor_preview_and_expansion_are_bounded_and_recheck_visibility() 
     let project = Uuid::new_v4();
     let sibling = Uuid::new_v4();
     for (project, name) in [(project, "Inbox anchor"), (sibling, "Sibling")] {
-        sqlx::query("INSERT INTO workspace_projects (organization_id, workspace_id, id, name) VALUES ($1, $2, $3, $4)")
+        sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1, $2, $3, $4, $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(project).bind(name).execute(&pool).await.unwrap();
     }
     let mut tx = pool.begin().await.unwrap();

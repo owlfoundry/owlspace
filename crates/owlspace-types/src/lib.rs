@@ -726,6 +726,7 @@ mod openapi_paths {
         fleet_openapi::get_project_directories,
         fleet_openapi::list_workspace_projects,
         fleet_openapi::create_project,
+        fleet_openapi::update_project,
         fleet_openapi::set_default_project,
         fleet_openapi::set_project_mapping,
         dispatch_openapi::get_organization_loop_guard,

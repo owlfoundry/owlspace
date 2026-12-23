@@ -636,6 +636,16 @@ for (const mode of ["rust", "wrangler"]) {
           },
           { type: "not_accepted", reason: "capacity" },
         ],
+        ...["project_roots_unavailable", "multi_root_unsupported"].map(
+          (reason) => [
+            "work",
+            {
+              card_id: "57000000-0000-4000-8000-000000000001",
+              board_id: "57000000-0000-4000-8000-000000000002",
+            },
+            { type: "not_accepted", reason },
+          ],
+        ),
         [
           "attention",
           {
@@ -650,9 +660,13 @@ for (const mode of ["rust", "wrangler"]) {
           },
         ],
       ]) {
+        const multi = [
+          "project_roots_unavailable",
+          "multi_root_unsupported",
+        ].includes(response.reason);
         const frame = {
           type: "wakeup",
-          wire_version: 1,
+          wire_version: multi ? 2 : 1,
           delivery_id: "57000000-0000-4000-8000-000000000007",
           attempt_generation: 4,
           workspace_id: firstCarrier.workspace_id,
@@ -660,7 +674,21 @@ for (const mode of ["rust", "wrangler"]) {
           target_agent_id: "57000000-0000-4000-8000-000000000010",
           purpose,
           claim_by: "2027-01-01T00:00:00Z",
-          route: { mode: "greenfield" },
+          route: multi
+            ? {
+                mode: "project",
+                project_id: "57000000-0000-4000-8000-000000000011",
+                name: "multi",
+                binding_version: 15,
+              }
+            : response.type === "receipt"
+              ? {
+                  mode: "project",
+                  project_id: "57000000-0000-4000-8000-000000000011",
+                  primary_root_id: "57000000-0000-4000-8000-000000000012",
+                  name: "single",
+                }
+              : { mode: "greenfield" },
           ...anchors,
         };
         await result(

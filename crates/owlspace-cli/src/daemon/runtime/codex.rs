@@ -1,4 +1,4 @@
-use std::{io, path::Path};
+use std::{collections::HashSet, io, path::Path};
 
 use serde_json::{Value, json};
 use tokio::{
@@ -8,9 +8,12 @@ use tokio::{
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
-    STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome, accounts,
-    native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
+    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, MultiRootSupport, PinnedTurn,
+    RuntimeAdapter, STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome, accounts,
+    native::{
+        Driver, Launch, MultiRootUnsupported, STOP_GRACE, explicit, intervention, invalid,
+        required_str,
+    },
     rpc::{Rpc, result, server_request},
     setup_timeout,
     stdio::Stdio,
@@ -43,6 +46,10 @@ impl RuntimeAdapter for Codex {
         Ok(active)
     }
 
+    fn multi_root_support(&self) -> MultiRootSupport {
+        MultiRootSupport::Resume
+    }
+
     fn reconcile(&self, _: &InvocationRef, _: Uuid) -> SteerResult {
         SteerResult::Unknown
     }
@@ -62,13 +69,19 @@ fn decline(method: &str) -> Option<Value> {
 }
 
 async fn setup(rpc: &mut Rpc, turn: &PinnedTurn) -> io::Result<String> {
-    accounts::initialize(rpc).await?;
+    let multi = !turn.additional_dirs.is_empty();
+    accounts::initialize(rpc, multi).await?;
     if let Some(account) = &turn.account
         && accounts::fingerprint(rpc).await? != account.fingerprint
     {
         return Err(invalid());
     }
     let mut params = json!({"cwd":turn.cwd.to_str().ok_or_else(invalid)?});
+    let roots = std::iter::once(turn.cwd.as_path())
+        .chain(turn.additional_dirs.iter().map(std::path::PathBuf::as_path));
+    if multi {
+        params["runtimeWorkspaceRoots"] = json!(roots.clone().collect::<Vec<_>>());
+    }
     let method = if let Some(thread) = &turn.input.resume_thread {
         params["threadId"] = json!(thread);
         "thread/resume"
@@ -77,6 +90,23 @@ async fn setup(rpc: &mut Rpc, turn: &PinnedTurn) -> io::Result<String> {
     };
     let id = rpc.request(method, params).await?;
     let response = rpc.reply(id, decline).await?;
+    if multi {
+        let mismatch = MultiRootUnsupported::error;
+        let echoed = response["runtimeWorkspaceRoots"]
+            .as_array()
+            .ok_or_else(mismatch)?;
+        let actual: HashSet<_> = echoed
+            .iter()
+            .map(|value| verified_dir(value).ok_or_else(mismatch))
+            .collect::<io::Result<_>>()?;
+        if echoed.len() != actual.len()
+            || actual.len() != turn.additional_dirs.len() + 1
+            || !roots.clone().all(|root| actual.contains(root))
+            || verified_dir(&response["cwd"]).as_deref() != Some(turn.cwd.as_path())
+        {
+            return Err(mismatch());
+        }
+    }
     let thread = &response["thread"];
     let thread_id = required_str(&thread["id"])?;
     if turn
@@ -90,6 +120,13 @@ async fn setup(rpc: &mut Rpc, turn: &PinnedTurn) -> io::Result<String> {
         return Err(invalid());
     }
     Ok(thread_id.to_owned())
+}
+
+fn verified_dir(value: &Value) -> Option<std::path::PathBuf> {
+    let path = Path::new(value.as_str()?);
+    path.is_absolute()
+        .then(|| super::super::pinning::canonical_dir(path))
+        .flatten()
 }
 
 async fn own(
@@ -107,6 +144,9 @@ async fn own(
         Some(Ok(Ok(thread))) => run(&mut rpc, &turn, &mut driver, &thread, model, effort)
             .await
             .unwrap_or(TurnOutcome::Uncertain),
+        Some(Ok(Err(error))) if MultiRootUnsupported::matches(&error) => {
+            MultiRootUnsupported::outcome()
+        }
         None => TurnOutcome::Interrupted,
         _ => intervention("codex_thread_unavailable"),
     };

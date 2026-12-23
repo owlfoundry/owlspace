@@ -213,7 +213,7 @@ async fn pass_one(
     let deadline = d
         .claim_by
         .unwrap_or_else(|| (now + CLAIM_WINDOW).min(d.pending_since + MAX_PENDING_AGE));
-    let route = route(&mut tx, k, &d).await?;
+    let (wire_version, route) = route(&mut tx, k, &d).await?;
     if Instant::now() >= admission_deadline {
         tx.rollback().await?;
         return Ok(Attempt::Stale);
@@ -222,7 +222,7 @@ async fn pass_one(
     tx.commit().await?;
     drop(lane);
     let offer = Offer {
-        wire_version: 1,
+        wire_version,
         delivery_id: k.id,
         attempt_generation: generation,
         workspace_id: k.scope.workspace_id,
@@ -365,22 +365,39 @@ async fn retry(tx: &mut Transaction<'_, Postgres>, k: Key, when: OffsetDateTime)
     Ok(())
 }
 
-async fn route(tx: &mut Transaction<'_, Postgres>, k: Key, d: &Delivery) -> Result<OfferRoute> {
+async fn route(
+    tx: &mut Transaction<'_, Postgres>,
+    k: Key,
+    d: &Delivery,
+) -> Result<(u32, OfferRoute)> {
     if !d.local() {
-        return Ok(OfferRoute::Managed);
+        return Ok((1, OfferRoute::Managed));
     }
     let Some(project_id) = d.project_id else {
-        return Ok(OfferRoute::Greenfield);
+        return Ok((1, OfferRoute::Greenfield));
     };
-    let (name,mapping)=sqlx::query_as("SELECT p.name,m.path FROM workspace_projects p LEFT JOIN workspace_project_machines m
-        ON (m.organization_id,m.workspace_id,m.project_id,m.machine_id)=(p.organization_id,p.workspace_id,p.id,$4)
+    let (display_name, match_name, root_id, mapping, multi, version): (String, String, Uuid, Option<String>, bool, i64) = sqlx::query_as(
+        "SELECT p.name, root.match_name, root.id, mapping.path, EXISTS (SELECT 1 FROM workspace_project_roots other
+            WHERE (other.organization_id, other.workspace_id, other.project_id)=(p.organization_id,p.workspace_id,p.id)
+            AND other.id<>p.primary_root_id), m.binding_version
+        FROM workspace_projects p JOIN workspace_project_roots root
+          ON (root.organization_id,root.workspace_id,root.project_id,root.id)=(p.organization_id,p.workspace_id,p.id,p.primary_root_id)
+        JOIN machines m ON (m.organization_id,m.id)=(p.organization_id,$4)
+        LEFT JOIN workspace_project_machines mapping
+          ON (mapping.organization_id,mapping.workspace_id,mapping.project_id,mapping.machine_id,mapping.root_id)
+            =(p.organization_id,p.workspace_id,p.id,m.id,p.primary_root_id)
         WHERE (p.organization_id,p.workspace_id,p.id)=($1,$2,$3)")
         .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(project_id).bind(d.machine_id).fetch_one(&mut **tx).await?;
-    Ok(OfferRoute::Project {
-        project_id,
-        name,
-        mapping,
-    })
+    Ok((
+        if multi { 2 } else { 1 },
+        OfferRoute::Project {
+            project_id,
+            name: if multi { display_name } else { match_name },
+            mapping: if multi { None } else { mapping },
+            primary_root_id: (!multi).then_some(root_id),
+            binding_version: multi.then_some(version),
+        },
+    ))
 }
 
 async fn settle(

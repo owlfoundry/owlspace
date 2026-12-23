@@ -1,6 +1,68 @@
 import type { en } from "./en";
 
 export const zh = {
+  "settings.projects": "项目",
+  "projectPicker.project": "项目",
+  "projectPicker.folderCount": "{count} 个目录",
+  "projectPicker.oneFolder": "1 个目录",
+  "projectPicker.workspaceProjects": "工作区项目",
+  "projectPicker.reportedFolders": "已上报目录",
+  "projectPicker.sourceMachine": "设备",
+  "projectPicker.chooseMachine": "选择设备",
+  "projectPicker.connectMachineHelp":
+    "将本地设备连接到此工作区，即可选择该设备上的目录。",
+  "projectPicker.openMachines": "打开设备设置",
+  "projectPicker.searchFolders": "搜索已上报目录",
+  "projectPicker.noMatchingFolders": "没有符合搜索条件的目录。",
+  "projectPicker.noFoldersReported": "此设备尚未上报目录。",
+  "projectPicker.addFoldersHelp":
+    "在此设备上运行 {command} 或配置 {setting}，然后刷新列表。",
+  "projectPicker.refreshFolders": "刷新目录",
+  "projectPicker.createdNotApplied":
+    "「{name}」已保存。重试即可在此选用该项目。",
+  "projectPicker.selectionChanged": "选用项目前，此条目已被更新。",
+  "projectPicker.primaryFolder": "主目录",
+  "projectPicker.primary": "主目录",
+  "projectPicker.additional": "附加目录",
+  "projectPicker.saving": "正在保存…",
+  "projectPicker.useSavedProject": "重试选用项目",
+  "projectPicker.createAndUse": "创建并选用",
+  "projectPicker.folders": "目录",
+  "projectPicker.noProjects": "暂无项目。",
+  "projectPicker.editProject": "编辑项目",
+  "projectPicker.folderName": "目录 {number} 的名称",
+  "projectPicker.primaryNamed": "将「{name}」设为主目录",
+  "projectPicker.addFolders": "添加目录",
+  "projectPicker.uniqueFolderNames": "请为每个目录使用不同的名称。",
+  "projectPicker.folderLimit":
+    "项目已达到 {count} 个目录的上限。移除一个目录后即可继续添加。",
+  "projectPicker.projectChanged":
+    "编辑期间项目已发生变更。请关闭后重新打开编辑器以查看最新版本。",
+  "projectPicker.machineMappings": "设备目录映射",
+  "projectPicker.statusStale": "映射已失效",
+  "projectPicker.statusAmbiguous": "存在多个匹配",
+  "projectPicker.statusMissing": "缺少目录",
+  "projectPicker.statusDuplicate": "重复使用目录",
+  "projectPicker.chooseMatchingFolder":
+    "多个已上报目录同名。请选择要使用的目录。",
+  "projectPicker.replaceStaleFolder":
+    "此设备已不再上报映射中的目录。请选择其他目录或改用自动匹配。",
+  "projectPicker.chooseDistinctFolder":
+    "另一个项目目录也指向此目录。请将两者映射到不同的目录。",
+  "projectPicker.reportMissingFolder":
+    "请上报名为「{name}」的目录，或选择其他目录。",
+  "projectPicker.mappingNamed": "「{name}」的目录映射",
+  "projectPicker.matchByFolderName": "自动匹配「{name}」",
+  "projectPicker.saveMappings": "保存映射",
+  "projectPicker.unresolvedOnMachine":
+    "设备「{machine}」上不可用的目录：{roots}。",
+  "projectPicker.fixFolders":
+    "请在项目设置中修复目录映射后重试，或将工作改派给具有这些目录的设备上获授权的智能体。",
+  "projectPicker.chooseSupportedAgent":
+    "请选择运行时支持多个项目目录且已获授权的智能体。",
+  "projectPicker.openProjects": "打开项目设置",
+  "display.project_roots_unavailable": "部分项目目录不可用。",
+  "display.multi_root_unsupported": "此智能体不支持使用多个项目目录。",
   "chat.archiveChannel": "归档频道",
   "chat.archiveChannelDetail": "历史仍可查看，不能再发消息。",
   "message.edit": "编辑消息",

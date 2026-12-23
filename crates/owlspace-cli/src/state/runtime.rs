@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use owlspace_types::fleet::{AgentRuntimeConfig, MachineBindingSnapshot, RuntimeConfigSource};
+use owlspace_types::fleet::{
+    AgentRuntimeConfig, BoundProject, MachineBindingSnapshot, RuntimeConfigSource,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -71,6 +73,8 @@ pub struct WorkspaceRoute {
     pub default_project_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub project_mappings: BTreeMap<Uuid, String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub multi_root_projects: Vec<BoundProject>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -160,10 +164,17 @@ impl ProfileState {
         {
             return Err(StateError::InvalidState);
         }
-        if self
-            .synced_agents()?
-            .is_some_and(|current| current.binding_version >= snapshot.binding_version)
-        {
+        if self.synced_agents()?.is_some_and(|current| {
+            current.binding_version > snapshot.binding_version
+                || (current.binding_version == snapshot.binding_version
+                    && snapshot.bindings.iter().all(|binding| {
+                        let applied = current
+                            .workspace_routes
+                            .get(&binding.workspace_id)
+                            .map_or(&[][..], |route| route.multi_root_projects.as_slice());
+                        applied == binding.multi_root_projects
+                    }))
+        }) {
             return Ok(false);
         }
         let mut configs = AgentConfigs::default();
@@ -180,6 +191,7 @@ impl ProfileState {
                         .default_project
                         .as_ref()
                         .map(|project| project.project_id),
+                    multi_root_projects: binding.multi_root_projects.clone(),
                     project_mappings: binding
                         .project_mappings
                         .iter()

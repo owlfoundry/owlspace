@@ -137,16 +137,6 @@ pub(super) async fn read_snapshot(
     Ok(row.map(|row| (tx, row)))
 }
 
-pub(super) async fn lock(
-    auth: &AuthService,
-    key: Key,
-    skip: bool,
-) -> Result<Option<(Transaction<'_, Postgres>, Delivery)>> {
-    Ok(lock_with_policy(auth, key, skip, Policy::Read)
-        .await?
-        .map(|(tx, row, _)| (tx, row)))
-}
-
 type Locked<'a> = (Transaction<'a, Postgres>, Delivery, AdmissionPolicy);
 
 #[expect(

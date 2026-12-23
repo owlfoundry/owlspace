@@ -68,9 +68,6 @@
 .member-section-heading:has(> :only-child.button) {
   justify-content: end;
 }
-.settings-card-content > .project-picker {
-  padding: 14px 16px;
-}
 .settings-form {
   inline-size: min(100%, 370px);
 }

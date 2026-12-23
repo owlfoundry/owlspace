@@ -339,7 +339,10 @@ test("rendered rail under /app has only the current scope's authorized pages and
     );
   const hrefs = (html) =>
     Array.from(html.matchAll(/href="([^"]+)"/g), ([, href]) => href);
-  assert.deepEqual(hrefs(render(`${w}/connectors`)), [`/app${w}/connectors`]);
+  assert.deepEqual(hrefs(render(`${w}/connectors`)), [
+    `/app${w}/connectors`,
+    `/app${w}/projects`,
+  ]);
   assert.deepEqual(hrefs(render(`${o}/machines`)), [
     `/app${o}/machines`,
     `/app${o}/connectors`,

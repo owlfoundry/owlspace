@@ -14,6 +14,8 @@ enum Step {
     Delete(&'static str),
     Child(&'static str, &'static str, &'static str),
     Clear(&'static str, &'static str, &'static str),
+    ClearDefaultProject,
+    AdditionalProjectRoots,
 }
 
 use Step::{Child, Clear, Delete};
@@ -82,6 +84,9 @@ const STEPS: &[Step] = &[
     Delete("connectors"),
     Delete("workspace_project_machines"),
     Delete("idempotency_records"),
+    Step::ClearDefaultProject,
+    Step::AdditionalProjectRoots,
+    Delete("workspace_projects"),
 ];
 
 pub(super) async fn purge(
@@ -168,6 +173,17 @@ impl Step {
                 format!("JOIN {parent} p ON (p.organization_id,p.id)=(e.organization_id,e.{key})"),
                 "(p.organization_id,p.workspace_id)=($1,$2)",
                 format!("DELETE FROM {table} t USING selected s"),
+            ),
+            Self::ClearDefaultProject => {
+                return Ok(sqlx::query("UPDATE workspaces SET default_project_id=NULL
+                    WHERE (organization_id,id)=($1,$2) AND default_project_id IS NOT NULL")
+                    .bind(org).bind(workspace).execute(db).await?.rows_affected());
+            }
+            Self::AdditionalProjectRoots => (
+                "workspace_project_roots",
+                "JOIN workspace_projects p ON (p.organization_id,p.workspace_id,p.id)=(e.organization_id,e.workspace_id,e.project_id)".into(),
+                "(e.organization_id,e.workspace_id)=($1,$2) AND e.id<>p.primary_root_id",
+                "DELETE FROM workspace_project_roots t USING selected s".into(),
             ),
             Self::Clear(table, condition, set) => (
                 table,

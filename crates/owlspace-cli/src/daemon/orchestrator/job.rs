@@ -32,8 +32,8 @@ use crate::state::{
 
 use super::{AgentClient, Blocker, Context, Execution, Limits, Refresh, pinning};
 use crate::daemon::runtime::{
-    ActiveInvocation, Command, Event, PinnedTurn, RemoteMcp, RuntimeAdapter, SteerResult,
-    StopEvidence, TurnInput, TurnOutcome,
+    ActiveInvocation, Command, Event, MultiRootSupport, PinnedTurn, RemoteMcp, RuntimeAdapter,
+    SteerResult, StopEvidence, TurnInput, TurnOutcome,
 };
 
 const REQUEST: Duration = Duration::from_secs(20);
@@ -423,7 +423,10 @@ impl Job {
             .await;
             return;
         }
-        let Some((mut authority, input)) = self.acquire(recover).await else {
+        let Some((mut authority, input)) = self
+            .acquire(recover, attempt.claim_for_project_failure)
+            .await
+        else {
             return;
         };
         let Some(adapter) = self.adapter.as_ref() else {
@@ -437,7 +440,12 @@ impl Job {
             || !authority.current()
         {
             if authority.current() {
-                authority.complete(DeliveryOutcome::Failed).await;
+                let outcome = if self.project_roots_unavailable() {
+                    DeliveryOutcome::ProjectRootsUnavailable
+                } else {
+                    DeliveryOutcome::Failed
+                };
+                authority.complete(outcome).await;
             }
             return;
         }
@@ -475,7 +483,11 @@ impl Job {
         self.invoke(adapter, scope, &mut authority, turn).await;
     }
 
-    async fn acquire(&mut self, recover: bool) -> Option<(Authority, DeliveryInput)> {
+    async fn acquire(
+        &mut self,
+        recover: bool,
+        mut project_failure: bool,
+    ) -> Option<(Authority, DeliveryInput)> {
         let reconcile_only = self.execution.is_none() && self.blocker.is_none();
         let lease = if recover {
             match reconcile(&self.client, self.key).await {
@@ -504,7 +516,7 @@ impl Job {
                 // Keep ClaimUnknown until Core confirms a lease or closes the attempt.
                 return None;
             }
-            let (lease, input) = self.claim(epoch).await?;
+            let (lease, input) = self.claim(epoch, &mut project_failure).await?;
             initial = Some(input);
             lease
         };
@@ -535,6 +547,12 @@ impl Job {
         if !authority.current() {
             return None;
         }
+        if project_failure {
+            authority
+                .complete(DeliveryOutcome::ProjectRootsUnavailable)
+                .await;
+            return None;
+        }
         let input = if let Some(input) = initial {
             input
         } else {
@@ -543,21 +561,34 @@ impl Job {
         Some((authority, input))
     }
 
-    async fn claim(&self, epoch: i64) -> Option<(DeliveryLease, DeliveryInput)> {
+    async fn claim(
+        &self,
+        epoch: i64,
+        project_failure: &mut bool,
+    ) -> Option<(DeliveryLease, DeliveryInput)> {
         let mut stop = self.context.stop.clone();
         let Some(adapter) = self.adapter.as_ref() else {
             settle(&self.context, self.key);
             return None;
         };
-        let Some(version) = self.context.revalidate(&self.plan, adapter.as_ref()) else {
+        let Some(binding) = self.context.execution_binding(&self.plan, adapter.as_ref()) else {
             settle(&self.context, self.key);
             return None;
         };
+        if !self.context.project_current(&self.plan, &binding) {
+            if self.plan.multi_root.is_none() || binding.project.is_none() {
+                settle(&self.context, self.key);
+                return None;
+            }
+            // The receipt is durable. Claim under the ordinary fences solely to
+            // report this failure, and retain that intent across a lost response.
+            *project_failure = true;
+        }
+        let version = binding.version;
         self.context
             .admit(|| {
                 self.context.update_ledger(|ledger| {
-                    ledger.update_binding_version(self.key, version)?;
-                    ledger.set_evidence(self.key, Evidence::ClaimUnknown)
+                    ledger.record_claim_intent(self.key, version, *project_failure)
                 })
             })?
             .ok()?;
@@ -615,8 +646,25 @@ impl Job {
         }));
     }
 
+    fn can_resume(&self, adapter: &dyn RuntimeAdapter) -> bool {
+        adapter.allows_resume()
+            && (self.plan.multi_root.is_none()
+                || adapter.multi_root_support() == MultiRootSupport::Resume)
+    }
+
+    fn project_roots_unavailable(&self) -> bool {
+        self.plan.multi_root.is_some()
+            && self
+                .context
+                .binding(&self.plan.offer)
+                .is_some_and(|binding| !self.context.project_current(&self.plan, &binding))
+    }
+
     fn resume(&self, scope: Option<ThreadScope>) -> Option<String> {
         let scope = scope?;
+        if !self.can_resume(self.adapter.as_deref()?) {
+            return None;
+        }
         self.context
             .state
             .threads()
@@ -717,7 +765,10 @@ impl Job {
     ) -> Option<std::io::Result<ActiveInvocation>> {
         self.context
             .admit(|| {
-                if !authority.current() || attention.is_some_and(oneshot::Sender::is_closed) {
+                if !authority.current()
+                    || attention.is_some_and(oneshot::Sender::is_closed)
+                    || self.context.revalidate(&self.plan, adapter).is_none()
+                {
                     return None;
                 }
                 // Clear before recording any intent that could write into this session.
@@ -784,6 +835,14 @@ impl Job {
                 Some(
                     adapter.start(PinnedTurn {
                         cwd: self.plan.cwd.clone(),
+                        additional_dirs: self
+                            .plan
+                            .multi_root
+                            .as_ref()
+                            .into_iter()
+                            .flat_map(crate::state::MultiRootPin::additional_dirs)
+                            .cloned()
+                            .collect(),
                         state_root: self
                             .context
                             .state
@@ -953,11 +1012,11 @@ impl Job {
         {
             return ControlOutcome::Uncertain;
         }
-        let Some((_, _, limit, _)) = self.context.binding(&self.plan.offer) else {
+        let Some(binding) = self.context.binding(&self.plan.offer) else {
             return ControlOutcome::Uncertain;
         };
         let limits = self.limits.clone();
-        let acquire = limits.wait_execution(limit);
+        let acquire = limits.wait_execution(binding.limit);
         tokio::pin!(acquire);
         loop {
             tokio::select! {
@@ -996,6 +1055,11 @@ impl Job {
                 .revalidate(&self.plan, adapter.as_ref())
                 .is_none()
         {
+            if authority.safe() && self.project_roots_unavailable() {
+                authority
+                    .complete(DeliveryOutcome::ProjectRootsUnavailable)
+                    .await;
+            }
             return;
         }
         if let (Some(channel), Some(epoch)) =
@@ -1004,7 +1068,7 @@ impl Job {
         {
             return;
         }
-        if !adapter.allows_resume() {
+        if !self.can_resume(adapter.as_ref()) {
             turn.resume_thread = None;
         }
         if turn.resume_thread.is_some() {
@@ -1021,6 +1085,11 @@ impl Job {
             scope,
             None,
         ) else {
+            if authority.safe() && self.project_roots_unavailable() {
+                authority
+                    .complete(DeliveryOutcome::ProjectRootsUnavailable)
+                    .await;
+            }
             return;
         };
         let Ok(mut active) = started else {
@@ -1052,7 +1121,7 @@ impl Job {
                     if let Some(mut control) = control {
                         // These channels only accept a locator. Fetching under the work
                         // claim's fence cannot deliver the attention payload.
-                        control.may_interrupt &= adapter.allows_resume() && !matches!(self.plan.channel.as_str(), "interactive-pty" | "one-shot");
+                        control.may_interrupt &= self.can_resume(adapter.as_ref()) && !matches!(self.plan.channel.as_str(), "interactive-pty" | "one-shot");
                         match self.steer_or_replace(adapter.as_ref(), authority, &mut active, &mut adopted, work_input_id, control).await {
                             Steered::Keep => (),
                             Steered::Replace(next, acknowledgment) => {
@@ -1261,7 +1330,7 @@ impl Job {
             return Steered::Stopped(stopped, TurnOutcome::Interrupted);
         }
         let resume = adopted
-            .filter(|_| adapter.allows_resume())
+            .filter(|_| self.can_resume(adapter))
             .map(str::to_owned);
         let budget = adapter.turn_input_budget();
         if !result.is_closed() {
@@ -1359,7 +1428,11 @@ impl Job {
                 outcome,
                 summary: _summary,
             } => {
-                if let (Some(scope), Some(native_thread_id)) = (scope, adopted) {
+                if matches!(
+                    outcome,
+                    DeliveryOutcome::Succeeded | DeliveryOutcome::Failed
+                ) && let (Some(scope), Some(native_thread_id)) = (scope, adopted)
+                {
                     let _ = self.context.update_threads(|threads| {
                         threads.bind(CurrentThread {
                             scope,
@@ -1368,6 +1441,8 @@ impl Job {
                             runtime_identity: self.plan.runtime_identity.clone(),
                             account: self.plan.account,
                             project_dir: self.plan.cwd.clone(),
+                            session_project: Some(self.plan.session_project()),
+                            multi_root: self.plan.multi_root.clone(),
                             native_thread_id,
                         });
                         Ok(())
@@ -1770,6 +1845,7 @@ mod tests {
                     default_agent_id: Some(agent),
                     default_project: None,
                     project_mappings: vec![],
+                    multi_root_projects: Vec::new(),
                     agents: vec![MachineBindingAgent {
                         agent_id: agent,
                         name: "Test Agent".into(),
@@ -1848,6 +1924,7 @@ mod tests {
         let plan = AttemptPlan {
             offer,
             cwd: cwd.clone(),
+            multi_root: None,
             greenfield_fallback: false,
             applied_binding_version: 1,
             adapter: selection.harness,

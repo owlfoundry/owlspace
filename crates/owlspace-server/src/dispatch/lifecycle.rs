@@ -98,6 +98,8 @@ pub enum Refusal {
     Capacity,
     Draining,
     Incompatible,
+    ProjectRootsUnavailable,
+    MultiRootUnsupported,
     Deferred(AttentionBlocker),
 }
 
@@ -149,7 +151,20 @@ pub enum Reconciliation {
 pub enum CompletionOutcome {
     Succeeded,
     Failed,
+    ProjectRootsUnavailable,
+    MultiRootUnsupported,
     BusinessSkip(BusinessSkipReason),
+}
+
+impl CompletionOutcome {
+    const fn failure_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Failed => Some("executor_failed"),
+            Self::ProjectRootsUnavailable => Some("project_roots_unavailable"),
+            Self::MultiRootUnsupported => Some("multi_root_unsupported"),
+            _ => None,
+        }
+    }
 }
 
 /// A managed execution ended without doing work for a business reason.
@@ -235,16 +250,22 @@ impl Dispatch {
         refusal: Option<Refusal>,
     ) -> Result<TransportDisposition> {
         let key = fence.attempt.key();
-        let (mut tx, d) = store::lock(&self.auth, key, false)
-            .await?
-            .ok_or(DeliveryError::NotFound)?;
+        let (mut tx, d, admission) = store::lock_with_policy(
+            &self.auth,
+            key,
+            false,
+            Policy::Replay { check_write: false },
+        )
+        .await?
+        .ok_or(DeliveryError::NotFound)?;
         if d.machine_id != fence.machine_id
             || d.attempt_generation != fence.attempt.attempt_generation
         {
             return Err(DeliveryError::Stale);
         }
         store::check_carrier(&mut tx, key, &d, fence.carrier_epoch).await?;
-        self.set_transport(tx, key, d, refusal, false).await
+        self.set_transport(tx, key, d, refusal, false, admission.replay_ttl)
+            .await
     }
 
     pub(super) async fn managed_transport(
@@ -255,7 +276,7 @@ impl Dispatch {
         cloud_offer: Option<&super::Offer>,
     ) -> Result<TransportDisposition> {
         let key = attempt.key();
-        let (mut tx, d, _) = self.agent_tx(caller, key, Policy::Read).await?;
+        let (mut tx, d, admission) = self.agent_tx(caller, key, Policy::Read).await?;
         if d.attempt_generation != attempt.attempt_generation
             || !store::authority(&self.auth, &mut tx, key, &d).await?
         {
@@ -274,7 +295,8 @@ impl Dispatch {
                 return Ok(TransportDisposition::AlreadyAccepted);
             }
         }
-        self.set_transport(tx, key, d, refusal, false).await
+        self.set_transport(tx, key, d, refusal, false, admission.replay_ttl)
+            .await
     }
 
     async fn set_transport(
@@ -284,6 +306,7 @@ impl Dispatch {
         d: Delivery,
         refusal: Option<Refusal>,
         deferred_after_receipt: bool,
+        replay_ttl: std::result::Result<Duration, AuthorityError>,
     ) -> Result<TransportDisposition> {
         if d.state == "claimed" || (d.state == "receipted" && !deferred_after_receipt) {
             return Ok(TransportDisposition::AlreadyAccepted);
@@ -293,6 +316,40 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         let s = key.scope;
+        if matches!(
+            refusal,
+            Some(
+                Refusal::Incompatible
+                    | Refusal::ProjectRootsUnavailable
+                    | Refusal::MultiRootUnsupported
+            )
+        ) {
+            let multi = if let Some(project) = d.project_id.filter(|_| d.local()) {
+                super::route::project_is_multi(&mut tx, s, project).await?
+            } else {
+                false
+            };
+            if multi {
+                let reason = match refusal {
+                    Some(Refusal::ProjectRootsUnavailable) => "project_roots_unavailable",
+                    // v1 daemons report the generic refusal for a v2 envelope.
+                    _ => "multi_root_unsupported",
+                };
+                let anchor = self
+                    .live_anchor(&mut tx, key, &d, true)
+                    .await?
+                    .ok_or(DeliveryError::Stale)?;
+                let (_, effects) = self
+                    .fail(&mut tx, key, &d, &anchor, reason, (None, replay_ttl))
+                    .await?;
+                tx.commit().await?;
+                self.committed_effects(s, now, effects).await;
+                return Ok(TransportDisposition::Refused);
+            }
+            if !matches!(refusal, Some(Refusal::Incompatible)) {
+                return Err(DeliveryError::Stale);
+            }
+        }
         if refusal.is_some() {
             crate::cloud_agents::stop_deliveries(&mut tx, s, &[key.id]).await?;
         }
@@ -326,7 +383,9 @@ impl Dispatch {
                     Refusal::Capacity => "capacity",
                     Refusal::Draining => "draining",
                     Refusal::Incompatible => "incompatible",
-                    Refusal::Deferred(_) => unreachable!(),
+                    Refusal::Deferred(_)
+                    | Refusal::ProjectRootsUnavailable
+                    | Refusal::MultiRootUnsupported => unreachable!(),
                 };
                 let retry = now + Duration::seconds(5);
                 sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,
@@ -502,6 +561,7 @@ impl Dispatch {
                             claim_generation,
                         })),
                         true,
+                        admission.replay_ttl,
                     )
                     .await?;
                     return Err(DeliveryError::Stale);
@@ -766,11 +826,12 @@ impl Dispatch {
                 .await;
         }
         let k = fence.attempt.key();
+        let failure_reason = outcome.failure_reason();
         let (mut tx, d, admission) = self
             .agent_tx(
                 caller,
                 k,
-                if outcome == CompletionOutcome::Failed {
+                if failure_reason.is_some() {
                     Policy::Replay { check_write: true }
                 } else {
                     Policy::Write
@@ -796,8 +857,15 @@ impl Dispatch {
         hash.update(fence.attempt.attempt_generation.to_be_bytes());
         hash.update(fence.claim_generation.as_bytes());
         hash.update(match outcome {
-            CompletionOutcome::Succeeded => b"succeeded".as_slice(),
-            CompletionOutcome::Failed => b"failed".as_slice(),
+            CompletionOutcome::Succeeded => "succeeded",
+            CompletionOutcome::Failed => "failed",
+            CompletionOutcome::ProjectRootsUnavailable
+            | CompletionOutcome::MultiRootUnsupported => {
+                if !d.local() {
+                    return Err(DeliveryError::Stale);
+                }
+                failure_reason.expect("project failure reason")
+            }
             CompletionOutcome::BusinessSkip(_) => unreachable!("business skips settle separately"),
         });
         let hash = hash.finalize();
@@ -819,13 +887,13 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         admission.write?;
-        let (gate_id, effects) = if outcome == CompletionOutcome::Failed {
+        let (gate_id, effects) = if let Some(reason) = failure_reason {
             self.fail(
                 &mut tx,
                 k,
                 &d,
                 &anchor,
-                "executor_failed",
+                reason,
                 (Some(d.target_agent_id), admission.replay_ttl),
             )
             .await?

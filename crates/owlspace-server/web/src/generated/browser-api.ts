@@ -2948,6 +2948,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["update_project"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}": {
         parameters: {
             query?: never;
@@ -4596,6 +4612,11 @@ export interface components {
             signing_secret: string;
             url: string;
         };
+        CreateProjectRoot: {
+            logical_name?: string | null;
+            path: string;
+            primary: boolean;
+        };
         CreateSavedView: {
             /** Format: uuid */
             board_id?: string | null;
@@ -4621,6 +4642,12 @@ export interface components {
             path: string;
             /** @description Lowercase, hex-encoded SHA-256 of the exact payload. */
             sha256: string;
+        };
+        CreateWorkspaceProject: {
+            /** Format: uuid */
+            machine_id?: string | null;
+            name: string;
+            roots?: components["schemas"]["CreateProjectRoot"][] | null;
         };
         /** @enum {string} */
         CreationPolicy: "members_and_admins" | "admins_only";
@@ -5058,11 +5085,19 @@ export interface components {
         MachineProjectDirectories: {
             directories: components["schemas"]["ProjectDirectory"][];
             mappings: components["schemas"]["MachineProjectMapping"][];
+            projects: components["schemas"]["MachineProjectStatus"][];
         };
         MachineProjectMapping: {
             path: string;
             /** Format: uuid */
             project_id: string;
+            /** Format: uuid */
+            root_id: string;
+        };
+        MachineProjectStatus: {
+            /** Format: uuid */
+            project_id: string;
+            roots: components["schemas"]["ResolvedProjectRoot"][];
         };
         MachineRegistration: {
             credential_active: boolean;
@@ -5656,9 +5691,44 @@ export interface components {
             /** @description An exact OS-local path of at most 2,048 UTF-8 bytes. */
             path: string;
         };
-        ProjectMapping: {
+        ProjectMapping: components["schemas"]["ProjectRootMappings"] | components["schemas"]["SingleProjectMapping"];
+        ProjectRoot: {
+            logical_name: string;
+            match_name: string;
+            /** Format: uuid */
+            root_id: string;
+        };
+        ProjectRootMapping: {
             /** @description A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping. */
             path?: string | null;
+            /** Format: uuid */
+            root_id: string;
+        };
+        ProjectRootMappings: {
+            roots: components["schemas"]["ProjectRootMapping"][];
+        };
+        ProjectRootResolution: {
+            path: string;
+            /** @enum {string} */
+            status: "mapped";
+        } | {
+            path: string;
+            /** @enum {string} */
+            status: "matched";
+        } | {
+            path: string;
+            /** @enum {string} */
+            status: "stale";
+        } | {
+            /** @enum {string} */
+            status: "ambiguous";
+        } | {
+            /** @enum {string} */
+            status: "missing";
+        } | {
+            path: string;
+            /** @enum {string} */
+            status: "duplicate";
         };
         PromoteAttachment: {
             /** Format: uuid */
@@ -5732,6 +5802,11 @@ export interface components {
             /** Format: int64 */
             expected_revision: number;
             note?: string | null;
+        };
+        ResolvedProjectRoot: {
+            resolution: components["schemas"]["ProjectRootResolution"];
+            /** Format: uuid */
+            root_id: string;
         };
         ResourceName: {
             name: string;
@@ -6099,6 +6174,10 @@ export interface components {
             expected: boolean;
             inherit_org_webhooks: boolean;
         };
+        SingleProjectMapping: {
+            /** @description A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping. */
+            path?: string | null;
+        };
         SkillDetail: components["schemas"]["SkillSummary"] & {
             files: components["schemas"]["SkillFileContent"][];
         };
@@ -6393,6 +6472,21 @@ export interface components {
             /** @description Replacement 32-byte HMAC key, encoded as unpadded base64url. */
             signing_secret?: string | null;
         };
+        UpdateProjectRoot: {
+            logical_name?: string | null;
+            /**
+             * Format: uuid
+             * @description A source Machine for a new root.
+             */
+            machine_id?: string | null;
+            path?: string | null;
+            primary: boolean;
+            /**
+             * Format: uuid
+             * @description An existing root, exclusive with `machine_id` and `path`.
+             */
+            root_id?: string | null;
+        };
         UpdateSavedView: {
             definition: components["schemas"]["SavedViewDefinition"];
             /** Format: int64 */
@@ -6407,6 +6501,12 @@ export interface components {
             /** Format: int64 */
             expected_revision?: number | null;
             files: components["schemas"]["SkillFileInput"][];
+        };
+        UpdateWorkspaceProject: {
+            /** Format: int64 */
+            expected_revision: number;
+            name: string;
+            roots: components["schemas"]["UpdateProjectRoot"][];
         };
         /** @enum {string} */
         ViewGroup: "column" | "none" | "board" | "category" | "priority" | "milestone";
@@ -6528,10 +6628,12 @@ export interface components {
         WorkspaceProject: {
             name: string;
             /** Format: uuid */
+            primary_root_id?: string;
+            /** Format: uuid */
             project_id: string;
-        };
-        WorkspaceProjectName: {
-            name: string;
+            /** Format: int64 */
+            revision?: number;
+            roots?: components["schemas"]["ProjectRoot"][];
         };
         WorkspaceProjects: {
             /** Format: uuid */
@@ -17141,12 +17243,51 @@ export interface operations {
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["WorkspaceProjectName"];
+                "application/json": components["schemas"]["CreateWorkspaceProject"];
             };
         };
         responses: {
             /** @description Workspace project created */
             201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceProject"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    update_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                project: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateWorkspaceProject"];
+            };
+        };
+        responses: {
+            /** @description Workspace project definition updated */
+            200: {
                 headers: {
                     /** @description no-store */
                     "Cache-Control"?: string;

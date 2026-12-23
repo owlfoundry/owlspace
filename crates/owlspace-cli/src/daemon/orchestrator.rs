@@ -10,7 +10,7 @@ use std::{
 use ::time::OffsetDateTime;
 use owlspace_client::{AgentCredential, OwlSpaceClient, WorkspaceClient};
 use owlspace_types::{
-    fleet::DeliveryPurpose,
+    fleet::{BoundProject, DeliveryPurpose},
     ws::{MachineWsFrame, WakeupOffer, WakeupRefusalReason, WakeupRoute},
 };
 use tokio::{
@@ -31,7 +31,7 @@ use super::{
     pinning,
     profile::{Applied, Epochs, Refresh},
     report::Settings,
-    runtime::RuntimeAdapter,
+    runtime::{MultiRootSupport, RuntimeAdapter},
 };
 
 mod job;
@@ -74,6 +74,14 @@ pub(super) struct Context {
 }
 
 type AgentClient = WorkspaceClient<AgentCredential>;
+
+struct ExecutionBinding {
+    version: i64,
+    mapping: Option<String>,
+    project: Option<BoundProject>,
+    limit: usize,
+    account: AccountSelection,
+}
 
 impl Context {
     fn inventory_ready(&self) -> bool {
@@ -156,13 +164,12 @@ impl Context {
     }
 
     // Verify the same snapshot that the Profile loop has published as applied.
-    fn binding(
-        &self,
-        offer: &WakeupOffer,
-    ) -> Option<(i64, Option<String>, usize, AccountSelection)> {
+    fn binding(&self, offer: &WakeupOffer) -> Option<ExecutionBinding> {
         let version = self.applied.borrow().version?;
         let snapshot = self.state.synced_agents().ok()??;
-        if version != snapshot.binding_version {
+        if version != snapshot.binding_version
+            || pinning::expected_binding(offer).is_some_and(|expected| version < expected)
+        {
             return None;
         }
         let key = AgentKey {
@@ -176,17 +183,48 @@ impl Context {
             .get(key)
             .and_then(|config| config.max_concurrent_turns);
         let limit = runtime_execution_limit(local_limit.or(remote.max_concurrent_turns));
-        let mapping = if let WakeupRoute::Project { project_id, .. } = &offer.route {
-            snapshot
-                .workspace_routes
-                .get(&offer.workspace_id)?
-                .project_mappings
-                .get(project_id)
-                .cloned()
+        let (mapping, project) = if let WakeupRoute::Project { project_id, .. } = &offer.route {
+            let routes = snapshot.workspace_routes.get(&offer.workspace_id)?;
+            (
+                routes.project_mappings.get(project_id).cloned(),
+                routes
+                    .multi_root_projects
+                    .iter()
+                    .find(|project| project.project_id == *project_id)
+                    .cloned(),
+            )
         } else {
-            None
+            (None, None)
         };
-        Some((version, mapping, limit, snapshot.account(key)))
+        Some(ExecutionBinding {
+            version,
+            mapping,
+            project,
+            limit,
+            account: snapshot.account(key),
+        })
+    }
+
+    fn project_current(&self, plan: &AttemptPlan, binding: &ExecutionBinding) -> bool {
+        let settings = self.settings.borrow();
+        if let Some(project) = &plan.multi_root {
+            binding
+                .project
+                .as_ref()
+                .and_then(|definition| pinning::multi_root(definition, &settings.directories).ok())
+                .as_ref()
+                == Some(project)
+        } else {
+            plan.offer.wire_version == 1
+                && binding.project.is_none()
+                && pinning::project_still_pinned(
+                    &plan.offer,
+                    &settings.directories,
+                    &plan.cwd,
+                    plan.greenfield_fallback,
+                    binding.mapping.as_deref(),
+                )
+        }
     }
 
     fn account_ready(&self, account: AccountSelection, harness: &str) -> bool {
@@ -200,23 +238,26 @@ impl Context {
         })
     }
 
-    fn revalidate(&self, plan: &AttemptPlan, adapter: &dyn RuntimeAdapter) -> Option<i64> {
-        let (version, mapping, _, account) = self.binding(&plan.offer)?;
+    fn execution_binding(
+        &self,
+        plan: &AttemptPlan,
+        adapter: &dyn RuntimeAdapter,
+    ) -> Option<ExecutionBinding> {
+        let binding = self.binding(&plan.offer)?;
         let (selection, resolved) = self.integration(&plan.offer)?;
-        (account == plan.account
-            && self.account_ready(account, &selection.harness)
+        (binding.account == plan.account
+            && self.account_ready(binding.account, &selection.harness)
             && selection.harness == plan.adapter
             && selection.channel == plan.channel
             && resolved.probe()? == plan.runtime_identity
-            && adapter.probe()? == plan.runtime_identity
-            && pinning::project_still_pinned(
-                &plan.offer,
-                &self.settings.borrow().directories,
-                &plan.cwd,
-                plan.greenfield_fallback,
-                mapping.as_deref(),
-            ))
-        .then_some(version)
+            && adapter.probe()? == plan.runtime_identity)
+            .then_some(binding)
+    }
+
+    fn revalidate(&self, plan: &AttemptPlan, adapter: &dyn RuntimeAdapter) -> Option<i64> {
+        let binding = self.execution_binding(plan, adapter)?;
+        self.project_current(plan, &binding)
+            .then_some(binding.version)
     }
 }
 
@@ -427,7 +468,8 @@ impl Engine {
         if ledger.at_unresolved_capacity() || matches!(reservation, Reservation::WaitExpired) {
             return refusal(WakeupRefusalReason::Capacity, None);
         }
-        if envelope.wire_version != 1
+        let expected = pinning::expected_binding(&envelope);
+        if (envelope.wire_version != 1 && expected.is_none_or(|version| version < 0))
             || envelope.claim_by <= OffsetDateTime::now_utc()
             || (envelope.channel_id.is_some() && envelope.thread_epoch.is_none())
         {
@@ -458,9 +500,59 @@ impl Engine {
             );
             return;
         }
-        let Some((version, _, limit, account)) = self.context.binding(&envelope) else {
-            return refusal(WakeupRefusalReason::Incompatible, None);
+        if let Some(expected) = expected
+            && self
+                .context
+                .applied
+                .borrow()
+                .version
+                .is_none_or(|version| version < expected)
+        {
+            if self.waiting.len() >= WAITING_PER_PROFILE {
+                return refusal(WakeupRefusalReason::Capacity, None);
+            }
+            let ticket = Refresh::trigger(&self.context.refresh, Some(expected));
+            let mut applied = self.context.applied.clone();
+            self.reserve(
+                Offer {
+                    envelope,
+                    epoch,
+                    reply,
+                },
+                async move {
+                    if applied
+                        .wait_for(|value| {
+                            value.ticket >= ticket
+                                && value.version.is_some_and(|version| version >= expected)
+                        })
+                        .await
+                        .is_ok()
+                    {
+                        Reservation::New
+                    } else {
+                        Reservation::WaitExpired
+                    }
+                },
+            );
+            return;
+        }
+        let Some(binding) = self.context.binding(&envelope) else {
+            return refusal(
+                if expected.is_some() {
+                    WakeupRefusalReason::Capacity
+                } else {
+                    WakeupRefusalReason::Incompatible
+                },
+                None,
+            );
         };
+        let ExecutionBinding {
+            version,
+            project,
+            limit,
+            account,
+            ..
+        } = binding;
         let Some((selection, adapter)) = self.context.integration(&envelope) else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
@@ -476,19 +568,53 @@ impl Engine {
         else {
             return refusal(WakeupRefusalReason::Incompatible, None);
         };
-        let Some((pin, cwd, greenfield_fallback)) = pinning::resolve(
-            &envelope,
-            &self.context.settings.borrow().directories,
-            pinning::greenfield_root().as_deref(),
-        ) else {
-            return refusal(WakeupRefusalReason::Incompatible, None);
+        let directories = self.context.settings.borrow();
+        let (pin, cwd, greenfield_fallback, multi_root) = if expected.is_some() {
+            let Some(project) = project else {
+                // The offer may have been superseded by a newer single-root definition.
+                return refusal(WakeupRefusalReason::Capacity, None);
+            };
+            if adapter.multi_root_support() == MultiRootSupport::Unsupported {
+                return refusal(WakeupRefusalReason::MultiRootUnsupported, None);
+            }
+            let pinned = match pinning::multi_root(&project, &directories.directories) {
+                Ok(pinned) => pinned,
+                Err(root_id) => {
+                    eprintln!(
+                        "project_root_unavailable: project={} root={root_id}",
+                        project.project_id
+                    );
+                    return refusal(WakeupRefusalReason::ProjectRootsUnavailable, None);
+                }
+            };
+            let cwd = pinned.roots[&pinned.primary_root_id].clone();
+            (
+                RoutePin::Project {
+                    project_id: pinned.project_id,
+                    directory: cwd.clone(),
+                },
+                cwd,
+                false,
+                Some(pinned),
+            )
+        } else {
+            let Some((pin, cwd, fallback)) = pinning::resolve(
+                &envelope,
+                &directories.directories,
+                pinning::greenfield_root().as_deref(),
+            ) else {
+                return refusal(WakeupRefusalReason::Incompatible, None);
+            };
+            (pin, cwd, fallback, None)
         };
+        drop(directories);
         let Some(receipt) = self.limits.receipt() else {
             return refusal(WakeupRefusalReason::Capacity, None);
         };
         let plan = AttemptPlan {
             offer: *envelope,
             cwd,
+            multi_root,
             greenfield_fallback,
             applied_binding_version: version,
             adapter: selection.harness,
@@ -619,7 +745,7 @@ impl Engine {
             })
         {
             let live = *running.live.borrow();
-            let same_pin = running.plan.cwd == plan.cwd
+            let same_pin = running.plan.same_session_workspace(plan)
                 && running.plan.adapter == plan.adapter
                 && running.plan.channel == plan.channel
                 && running.plan.runtime_identity == plan.runtime_identity
@@ -747,7 +873,7 @@ impl Engine {
             let limit = self
                 .context
                 .binding(&plan.offer)
-                .map_or(RUNTIME_EXECUTIONS, |(_, _, limit, _)| limit);
+                .map_or(RUNTIME_EXECUTIONS, |binding| binding.limit);
             let adapter = self
                 .context
                 .integration(&plan.offer)
@@ -856,7 +982,7 @@ impl Engine {
             {
                 return;
             }
-            job.run(recover).await;
+            Box::pin(job.run(recover)).await;
         });
         self.task_ids.insert(task.id(), key.delivery_id);
     }

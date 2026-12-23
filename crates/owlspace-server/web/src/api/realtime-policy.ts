@@ -49,7 +49,10 @@ export function workspaceEventQuery(
   if (topic.startsWith("board:"))
     return boardEventQueries(key, scope, topic.slice(6));
   if (topic === "fleet")
-    return workspaceDomains(key, scope, "fleet") || isFleetAuthorityQuery(key);
+    return (
+      workspaceDomains(key, scope, "fleet", "project") ||
+      isFleetAuthorityQuery(key)
+    );
   return workspaceDomains(key, scope, topic);
 }
 

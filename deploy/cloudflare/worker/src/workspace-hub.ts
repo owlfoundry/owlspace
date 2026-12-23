@@ -79,9 +79,13 @@ function parseMachineFrame(
         }
       : null;
   }
-  return reason === "capacity" ||
-    reason === "draining" ||
-    reason === "incompatible"
+  return !blocker_delivery_id &&
+    !blocker_claim_generation &&
+    (reason === "capacity" ||
+      reason === "draining" ||
+      reason === "incompatible" ||
+      reason === "project_roots_unavailable" ||
+      reason === "multi_root_unsupported")
     ? { type: frame.type, ...fields, reason }
     : null;
 }

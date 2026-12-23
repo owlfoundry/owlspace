@@ -1,6 +1,6 @@
 import { cardListQuerySerializer } from "./card-views";
 import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { workspaceMachineOptions } from "../components/ProjectPicker";
+import { workspaceMachineOptions } from "./projects";
 import { api, ApiError, required, type Schema } from "./session";
 import {
   boardApi,

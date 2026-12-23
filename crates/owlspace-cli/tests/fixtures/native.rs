@@ -77,6 +77,11 @@ fn cwd() -> String {
         .unwrap())
 }
 
+fn sibling(name: &str) -> String {
+    q(env::current_dir().unwrap().parent().unwrap().join(name)
+        .canonicalize().unwrap().to_str().unwrap())
+}
+
 fn reply(request: &str, result: &str) {
     let id = field(request, "id");
     send(format!(
@@ -371,16 +376,34 @@ fn acp(mode: &str) {
         return;
     }
     let a13n = mode.starts_with("acp-a13n");
-    let resume = a13n || matches!(mode, "acp-scoped" | "acp-kimi-account");
+    let multi = mode.starts_with("acp-roots");
+    let capability = multi && mode != "acp-roots-unadvertised";
+    let kimi = mode == "acp-roots-kimi";
+    let resume = a13n || matches!(mode, "acp-scoped" | "acp-kimi-account" | "acp-roots-resume" | "acp-roots-kimi");
     let http = resume || matches!(mode, "acp-http" | "acp-http-rejected");
+    let mut session_caps = Vec::new();
+    if resume { session_caps.push(r#""resume":{}"#); }
+    if capability { session_caps.push(r#""additionalDirectories":{}"#); }
+    let info = if kimi { r#", "agentInfo":{"name":"Kimi Code CLI"}"# } else { "" };
+    let caps = session_caps.join(",");
+    if multi {
+        fs::write("acp-capabilities-sent", "ok").unwrap();
+    }
     reply(
         &init,
         &format!(
-            r#"{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true,"sessionCapabilities":{},"mcpCapabilities":{{"http":{http}}}}}}}"#,
-            if resume { r#"{"resume":{}}"# } else { "{}" },
+            r#"{{"protocolVersion":1,"agentCapabilities":{{"loadSession":true,"sessionCapabilities":{{{caps}}},"mcpCapabilities":{{"http":{http}}}}}{info}}}"#,
         ),
     );
     let establish = read();
+    if multi && (establish.is_empty() || !capability) {
+        assert!(establish.is_empty(), "opened a session without multi-root support");
+        return;
+    }
+    if multi {
+        expect(&establish, &[&format!(r#""additionalDirectories":[{}]"#, sibling("backend"))]);
+        if kimi { expect(&establish, &["session/new"]); }
+    }
     expect(&establish, &[&format!(r#""cwd":{}"#, cwd())]);
     let resumed = !establish.contains("session/new");
     if resumed {
@@ -571,6 +594,8 @@ fn acp_steer(mode: &str, session: &str, turn: &str) -> bool {
 fn codex(mode: &str) {
     let init = read();
     expect(&init, &[r#""method":"initialize""#]);
+    let multi = mode.starts_with("codex-roots");
+    if multi { expect(&init, &[r#""experimentalApi":true"#]); }
     reply(&init, r#"{"userAgent":"fixture"}"#);
     expect(&read(), &[r#""method":"initialized""#]);
     let mut establish = read();
@@ -649,14 +674,31 @@ fn codex(mode: &str) {
         ],
     );
     let id = session("codex", resume.then(|| field(&establish, "threadId")));
+    let echo = if multi {
+        let parent = cwd();
+        let backend = sibling("backend");
+        expect(&establish, &[&format!(r#""runtimeWorkspaceRoots":[{parent},{backend}]"#)]);
+        match mode {
+            "codex-roots-missing" => String::new(),
+            "codex-roots-extra" => format!(r#", "cwd":{parent}, "runtimeWorkspaceRoots":[{backend},{parent},{}]"#, sibling("unrelated")),
+            _ => format!(r#", "cwd":{parent}, "runtimeWorkspaceRoots":[{backend},{parent}]"#),
+        }
+    } else { String::new() };
+    if multi {
+        fs::write(format!("{mode}-roots-checked"), "ok").unwrap();
+    }
     reply(
         &establish,
         &format!(
-            r#"{{"thread":{{"id":"{id}","cwd":{},"status":{{"type":"idle"}}}}}}"#,
+            r#"{{"thread":{{"id":"{id}","cwd":{},"status":{{"type":"idle"}}}}{echo}}}"#,
             cwd()
         ),
     );
     let start = read();
+    if matches!(mode, "codex-roots-missing" | "codex-roots-extra") {
+        assert!(start.is_empty(), "sent input with unverified roots");
+        return;
+    }
     expect(&start, &["turn/start", r#""text_elements":[]"#, &id]);
     reply(&start, r#"{"turn":{"id":"pinned"}}"#);
     let turn_event = |kind: &str, turn: &str, status: &str| {
@@ -1003,6 +1045,7 @@ fn main() {
         "claude" | "claude-error" | "claude-lost" | "claude-pty" | "claude-permission"
         | "claude-writer" | "claude-skills" | "claude-account" => claude(mode, &args),
         "codex" | "codex-steer" | "codex-permission" => codex(mode),
+        _ if mode.starts_with("codex-roots") => codex(mode),
         "agy-usage" => {
             assert_eq!(&args[1..], &["usage", "--json"]);
             send(r#"{"command":{"data":{"groups":[{"buckets":[{"id":"gemini-weekly","remaining_fraction":0.25}]}]}}}"#);

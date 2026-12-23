@@ -82,6 +82,7 @@ impl TurnInput {
 pub(super) struct PinnedTurn {
     pub invocation: InvocationRef,
     pub cwd: PathBuf,
+    pub additional_dirs: Vec<PathBuf>,
     pub state_root: Option<PathBuf>,
     pub account: Option<crate::state::NativeAccount>,
     pub observed_usage: Option<accounts::observed::Sink>,
@@ -158,6 +159,13 @@ pub(super) struct ActiveInvocation {
     pub events: mpsc::Receiver<Event>,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum MultiRootSupport {
+    Unsupported,
+    NewOnly,
+    Resume,
+}
+
 pub(super) trait RuntimeAdapter: Send + Sync {
     /// Return the identity of the available, locally configured runtime.
     fn probe(&self) -> Option<String>;
@@ -183,6 +191,10 @@ pub(super) trait RuntimeAdapter: Send + Sync {
 
     fn allows_resume(&self) -> bool {
         true
+    }
+
+    fn multi_root_support(&self) -> MultiRootSupport {
+        MultiRootSupport::Unsupported
     }
 
     fn allows_steer(&self) -> bool {
@@ -237,6 +249,10 @@ impl RuntimeAdapter for Qualified {
 
     fn allows_resume(&self) -> bool {
         self.capabilities.native_resume
+    }
+
+    fn multi_root_support(&self) -> MultiRootSupport {
+        self.adapter.multi_root_support()
     }
 
     fn allows_steer(&self) -> bool {

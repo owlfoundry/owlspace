@@ -1,14 +1,55 @@
 use std::{
+    collections::{BTreeMap, HashSet},
     env, fs,
     path::{Path, PathBuf},
 };
 
 use owlspace_types::{
-    fleet::{DeliveryPurpose, ProjectDirectory},
+    fleet::{BoundProject, DeliveryPurpose, ProjectDirectory, resolve_project_roots},
     ws::{WakeupOffer, WakeupRoute},
 };
+use uuid::Uuid;
 
-use crate::state::{RoutePin, ScopeKey, ThreadScope};
+use crate::state::{MultiRootPin, RoutePin, ScopeKey, ThreadScope};
+
+pub(super) fn multi_root(
+    project: &BoundProject,
+    directories: &[ProjectDirectory],
+) -> Result<MultiRootPin, Uuid> {
+    let mut roots = BTreeMap::new();
+    let mut actual = HashSet::new();
+    for root in resolve_project_roots(&project.roots, &project.mappings, directories) {
+        let reported = Path::new(root.resolution.available_path().ok_or(root.root_id)?);
+        let canonical = canonical_dir(reported)
+            .filter(|path| path == reported && path.is_absolute())
+            .ok_or(root.root_id)?;
+        if !actual.insert(canonical.clone()) || roots.insert(root.root_id, canonical).is_some() {
+            return Err(root.root_id);
+        }
+    }
+    if roots.len() < 2 || !roots.contains_key(&project.primary_root_id) {
+        return Err(project.primary_root_id);
+    }
+    Ok(MultiRootPin {
+        project_id: project.project_id,
+        primary_root_id: project.primary_root_id,
+        roots,
+    })
+}
+
+pub(super) fn expected_binding(offer: &WakeupOffer) -> Option<i64> {
+    if let (
+        2,
+        WakeupRoute::Project {
+            binding_version, ..
+        },
+    ) = (offer.wire_version, &offer.route)
+    {
+        *binding_version
+    } else {
+        None
+    }
+}
 
 pub(super) fn scope(offer: &WakeupOffer) -> Option<ThreadScope> {
     let scope = if let Some(channel_id) = offer.channel_id {
@@ -66,7 +107,11 @@ pub(super) fn resolve(
             project_id,
             name,
             mapping,
+            ..
         } => {
+            if offer.wire_version != 1 {
+                return None;
+            }
             if let Some(directory) = project_path(directories, name, mapping.as_deref()) {
                 return Some((
                     RoutePin::Project {
@@ -166,6 +211,48 @@ mod tests {
     }
 
     #[test]
+    fn multi_root_pin_revalidates_every_directory_without_using_display_order() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut directories = Vec::new();
+        let mut roots = Vec::new();
+        for name in ["frontend", "backend", "unrelated"] {
+            let path = temp.path().join(name);
+            fs::create_dir(&path).unwrap();
+            let canonical = path.canonicalize().unwrap();
+            directories.push(ProjectDirectory {
+                name: name.into(),
+                path: canonical.to_str().unwrap().to_owned(),
+            });
+            if name != "unrelated" {
+                roots.push(owlspace_types::fleet::ProjectRoot {
+                    root_id: Uuid::new_v4(),
+                    logical_name: name.into(),
+                    match_name: name.into(),
+                });
+            }
+        }
+        let primary = roots[0].root_id;
+        let additional = roots[1].root_id;
+        let mut project = BoundProject {
+            project_id: Uuid::new_v4(),
+            primary_root_id: primary,
+            roots,
+            mappings: std::collections::HashMap::new(),
+        };
+        let pinned = multi_root(&project, &directories).unwrap();
+        assert_eq!(pinned.roots[&primary], Path::new(&directories[0].path));
+        assert_eq!(
+            pinned.additional_dirs().collect::<Vec<_>>(),
+            [&PathBuf::from(&directories[1].path)]
+        );
+        project.roots.reverse();
+        project.roots[0].logical_name = "Renamed".into();
+        assert_eq!(multi_root(&project, &directories).unwrap(), pinned);
+        fs::remove_dir(&directories[1].path).unwrap();
+        assert_eq!(multi_root(&project, &directories), Err(additional));
+    }
+
+    #[test]
     fn automation_pin_requires_the_run_identity_only_when_unanchored() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("greenfield");
@@ -214,6 +301,8 @@ mod tests {
             project_id,
             name: "same".into(),
             mapping: Some(dirs[1].path.clone()),
+            primary_root_id: None,
+            binding_version: None,
         });
         offer.purpose = DeliveryPurpose::Work;
         let (pin, cwd, fallback) = resolve(&offer, &dirs, Some(&root)).unwrap();
@@ -231,6 +320,8 @@ mod tests {
             project_id,
             name: "same".into(),
             mapping: None,
+            primary_root_id: None,
+            binding_version: None,
         };
         assert!(resolve(&offer, &dirs, Some(&root)).unwrap().2);
     }

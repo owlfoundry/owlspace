@@ -12,7 +12,7 @@ import { attachMachine, cloudOrg } from "../api/cloud";
 import { availableHarnesses } from "../api/runtime-commands";
 import { api, ensureOk, required, type Schema } from "../api/session";
 import { readable } from "../api/workspace";
-import { workspaceMachineOptions } from "../components/ProjectPicker";
+import { workspaceMachineOptions } from "../api/projects";
 import {
   Button,
   EmptyState,

@@ -2,7 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use owlspace_types::{
     dispatch::{DeliveryClaimFence, DeliveryOutcome},
-    ws::WakeupOffer,
+    ws::{WakeupOffer, WakeupRoute},
 };
 use serde::{Deserialize, Serialize};
 use time::{Duration, OffsetDateTime};
@@ -15,6 +15,7 @@ use super::{
 
 const MAX_UNRESOLVED_LEDGER_RECORDS: usize = 128;
 const SETTLED_REPLAY_WINDOW: Duration = Duration::hours(24);
+const MULTI_ROOT_SCHEMA: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 pub struct AttemptKey {
@@ -59,9 +60,26 @@ pub(crate) struct InvocationRef {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub(crate) struct MultiRootPin {
+    pub project_id: Uuid,
+    pub primary_root_id: Uuid,
+    pub roots: BTreeMap<Uuid, PathBuf>,
+}
+
+impl MultiRootPin {
+    pub(crate) fn additional_dirs(&self) -> impl Iterator<Item = &PathBuf> {
+        self.roots
+            .iter()
+            .filter_map(|(id, path)| (*id != self.primary_root_id).then_some(path))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct AttemptPlan {
     pub offer: WakeupOffer,
     pub cwd: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_root: Option<MultiRootPin>,
     pub greenfield_fallback: bool,
     pub applied_binding_version: i64,
     pub adapter: String,
@@ -70,6 +88,32 @@ pub(crate) struct AttemptPlan {
     pub runtime_identity: String,
     #[serde(default)]
     pub account: super::AccountSelection,
+}
+
+impl AttemptPlan {
+    pub(crate) fn session_project(&self) -> SessionProject {
+        match self.offer.route {
+            WakeupRoute::Project {
+                project_id,
+                primary_root_id,
+                ..
+            } => SessionProject::Project {
+                project_id,
+                primary_root_id: self
+                    .multi_root
+                    .as_ref()
+                    .map(|pin| pin.primary_root_id)
+                    .or(primary_root_id),
+            },
+            _ => SessionProject::Greenfield,
+        }
+    }
+
+    pub(crate) fn same_session_workspace(&self, other: &Self) -> bool {
+        self.cwd == other.cwd
+            && self.multi_root == other.multi_root
+            && self.session_project() == other.session_project()
+    }
 }
 
 #[derive(Debug, Deserialize, Serialize)]
@@ -82,6 +126,8 @@ pub struct Attempt {
     pub(crate) plan: Option<AttemptPlan>,
     #[serde(default)]
     pub(crate) evidence: Evidence,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) claim_for_project_failure: bool,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub(crate) lease_until: Option<time::OffsetDateTime>,
     #[serde(default)]
@@ -111,6 +157,7 @@ impl Attempt {
             claim_by,
             plan: None,
             evidence: Evidence::ReceiptPersisted,
+            claim_for_project_failure: false,
             lease_until: None,
             invocation_ref: None,
             native_input_id: None,
@@ -204,17 +251,17 @@ impl DeliveryLedger {
         Ok(())
     }
 
-    pub(crate) fn update_binding_version(
+    pub(crate) fn record_claim_intent(
         &mut self,
         key: AttemptKey,
         version: i64,
+        project_failure: bool,
     ) -> StateResult<()> {
-        let plan = self
-            .open_attempt(key)?
-            .plan
-            .as_mut()
-            .ok_or(StateError::AttemptMismatch)?;
+        let attempt = self.open_attempt(key)?;
+        let plan = attempt.plan.as_mut().ok_or(StateError::AttemptMismatch)?;
         plan.applied_binding_version = version;
+        attempt.evidence = Evidence::ClaimUnknown;
+        attempt.claim_for_project_failure |= project_failure;
         Ok(())
     }
 
@@ -330,6 +377,14 @@ impl DeliveryLedger {
         {
             return if prior.agent_id == attempt.agent_id
                 && prior.pin == attempt.pin
+                && prior
+                    .plan
+                    .as_ref()
+                    .and_then(|plan| plan.multi_root.as_ref())
+                    == attempt
+                        .plan
+                        .as_ref()
+                        .and_then(|plan| plan.multi_root.as_ref())
                 && prior.claim_by == attempt.claim_by
             {
                 Ok(false)
@@ -512,6 +567,17 @@ impl ThreadScope {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub(crate) enum SessionProject {
+    Greenfield,
+    Project {
+        project_id: Uuid,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        primary_root_id: Option<Uuid>,
+    },
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct CurrentThread {
     pub scope: ThreadScope,
@@ -522,6 +588,10 @@ pub(crate) struct CurrentThread {
     #[serde(default)]
     pub account: super::AccountSelection,
     pub project_dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_project: Option<SessionProject>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub multi_root: Option<MultiRootPin>,
     pub native_thread_id: String,
 }
 
@@ -543,6 +613,10 @@ impl ThreadMap {
                     && entry.runtime_identity == plan.runtime_identity
                     && entry.account == plan.account
                     && entry.project_dir == plan.cwd
+                    && entry.multi_root == plan.multi_root
+                    && entry
+                        .session_project
+                        .is_none_or(|project| project == plan.session_project())
             })
             .map(|entry| entry.native_thread_id.as_str())
             .filter(|id| !id.is_empty())
@@ -563,7 +637,16 @@ impl ProfileState {
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn ledger(&self) -> StateResult<DeliveryLedger> {
-        Ok(storage::load(&self.dir.join("ledger.json"), Format::Json)?.unwrap_or_default())
+        Ok(self.versioned_ledger()?.0)
+    }
+
+    fn versioned_ledger(&self) -> StateResult<(DeliveryLedger, u32)> {
+        Ok(storage::load_versioned(
+            &self.dir.join("ledger.json"),
+            Format::Json,
+            MULTI_ROOT_SCHEMA,
+        )?
+        .unwrap_or_else(|| (DeliveryLedger::default(), 1)))
     }
 
     /// Commit a typed ledger change under the profile lock.
@@ -574,10 +657,31 @@ impl ProfileState {
         update: impl FnOnce(&mut DeliveryLedger) -> StateResult<T>,
     ) -> StateResult<T> {
         let _lock = self.lock()?;
-        let mut ledger = self.ledger()?;
+        let (mut ledger, version) = self.versioned_ledger()?;
         let result = update(&mut ledger)?;
+        let version = if ledger
+            .workspaces
+            .values()
+            .flat_map(BTreeMap::values)
+            .flat_map(|record| record.attempts.values())
+            .any(|attempt| {
+                attempt
+                    .plan
+                    .as_ref()
+                    .is_some_and(|plan| plan.multi_root.is_some())
+            }) {
+            MULTI_ROOT_SCHEMA
+        } else {
+            version
+        };
         ledger.prune_settled(OffsetDateTime::now_utc());
-        storage::save(&self.dir.join("ledger.json"), Format::Json, &ledger, true)?;
+        storage::save_versioned(
+            &self.dir.join("ledger.json"),
+            Format::Json,
+            &ledger,
+            true,
+            version,
+        )?;
         Ok(result)
     }
 
@@ -585,7 +689,16 @@ impl ProfileState {
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn threads(&self) -> StateResult<ThreadMap> {
-        Ok(storage::load(&self.dir.join("threads.json"), Format::Json)?.unwrap_or_default())
+        Ok(self.versioned_threads()?.0)
+    }
+
+    fn versioned_threads(&self) -> StateResult<(ThreadMap, u32)> {
+        Ok(storage::load_versioned(
+            &self.dir.join("threads.json"),
+            Format::Json,
+            MULTI_ROOT_SCHEMA,
+        )?
+        .unwrap_or_else(|| (ThreadMap::default(), 1)))
     }
 
     /// Commit a typed thread map change under the profile lock.
@@ -596,9 +709,24 @@ impl ProfileState {
         update: impl FnOnce(&mut ThreadMap) -> StateResult<T>,
     ) -> StateResult<T> {
         let _lock = self.lock()?;
-        let mut threads = self.threads()?;
+        let (mut threads, version) = self.versioned_threads()?;
         let result = update(&mut threads)?;
-        storage::save(&self.dir.join("threads.json"), Format::Json, &threads, true)?;
+        let version = if threads
+            .current
+            .iter()
+            .any(|entry| entry.multi_root.is_some())
+        {
+            MULTI_ROOT_SCHEMA
+        } else {
+            version
+        };
+        storage::save_versioned(
+            &self.dir.join("threads.json"),
+            Format::Json,
+            &threads,
+            true,
+            version,
+        )?;
         Ok(result)
     }
 }
@@ -641,6 +769,7 @@ mod recovery_tests {
                 route: WakeupRoute::Greenfield,
             },
             cwd: PathBuf::from("project"),
+            multi_root: None,
             greenfield_fallback: false,
             applied_binding_version: 11,
             adapter: "custom".into(),
@@ -827,6 +956,156 @@ mod recovery_tests {
     }
 
     #[test]
+    fn full_project_pin_controls_resume_and_fences_old_readers() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = ProfileState {
+            dir: temp.path().canonicalize().unwrap().join("profile"),
+        };
+        storage::private_dir(&profile.dir).unwrap();
+        let (key, scope, mut plan) = card_plan();
+        let thread = CurrentThread {
+            scope,
+            adapter: plan.adapter.clone(),
+            channel: plan.channel.clone(),
+            runtime_identity: plan.runtime_identity.clone(),
+            account: plan.account,
+            project_dir: plan.cwd.clone(),
+            session_project: None,
+            multi_root: None,
+            native_thread_id: "thread".into(),
+        };
+        profile
+            .update_threads(|map| {
+                map.bind(thread.clone());
+                Ok(())
+            })
+            .unwrap();
+        let threads_file = profile.dir.join("threads.json");
+        assert!(
+            storage::load::<ThreadMap>(&threads_file, Format::Json)
+                .unwrap()
+                .is_some()
+        );
+
+        let primary = Uuid::new_v4();
+        let additional = Uuid::new_v4();
+        plan.multi_root = Some(MultiRootPin {
+            project_id: Uuid::new_v4(),
+            primary_root_id: primary,
+            roots: BTreeMap::from([
+                (primary, plan.cwd.clone()),
+                (additional, PathBuf::from("other")),
+            ]),
+        });
+        assert_eq!(profile.threads().unwrap().current(scope, &plan), None);
+        profile
+            .update_threads(|map| {
+                map.bind(CurrentThread {
+                    multi_root: plan.multi_root.clone(),
+                    ..thread
+                });
+                Ok(())
+            })
+            .unwrap();
+        let map = profile.threads().unwrap();
+        assert_eq!(map.current(scope, &plan), Some("thread"));
+        let mut changed = plan.clone();
+        changed
+            .multi_root
+            .as_mut()
+            .unwrap()
+            .roots
+            .remove(&additional);
+        assert_eq!(map.current(scope, &changed), None);
+        changed.multi_root = None;
+        assert_eq!(map.current(scope, &changed), None);
+        profile
+            .update_threads(|map| {
+                map.clear(scope);
+                Ok(())
+            })
+            .unwrap();
+        assert!(matches!(
+            storage::load::<ThreadMap>(&threads_file, Format::Json),
+            Err(StateError::FutureSchema { version: 2 })
+        ));
+
+        profile
+            .update_ledger(|ledger| {
+                let mut attempt =
+                    Attempt::receipt(scope.agent_id, RoutePin::Greenfield, String::new());
+                attempt.plan = Some(plan.clone());
+                ledger.record_receipt(key, attempt)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            profile.ledger().unwrap().attempt(key).unwrap().plan,
+            Some(plan)
+        );
+        let ledger_file = profile.dir.join("ledger.json");
+        assert!(matches!(
+            storage::load::<DeliveryLedger>(&ledger_file, Format::Json),
+            Err(StateError::FutureSchema { version: 2 })
+        ));
+    }
+
+    #[test]
+    fn single_root_identity_controls_steer_and_resume_even_at_the_same_cwd() {
+        let (_, card, mut plan) = card_plan();
+        let dm = ThreadScope {
+            scope: ScopeKey::Channel {
+                channel_id: Uuid::new_v4(),
+                thread_epoch: 1,
+            },
+            ..card
+        };
+        let project_id = Uuid::new_v4();
+        let root = Uuid::new_v4();
+        let route = |project_id, primary_root_id| WakeupRoute::Project {
+            project_id,
+            name: "same-folder".into(),
+            mapping: None,
+            primary_root_id,
+            binding_version: None,
+        };
+        plan.offer.route = route(project_id, Some(root));
+        for scope in [card, dm] {
+            let mut map = ThreadMap::default();
+            let session = CurrentThread {
+                scope,
+                adapter: plan.adapter.clone(),
+                channel: plan.channel.clone(),
+                runtime_identity: plan.runtime_identity.clone(),
+                account: plan.account,
+                project_dir: plan.cwd.clone(),
+                session_project: Some(plan.session_project()),
+                multi_root: None,
+                native_thread_id: "existing".into(),
+            };
+            map.bind(serde_json::from_value(serde_json::to_value(&session).unwrap()).unwrap());
+            assert_eq!(map.current(scope, &plan), Some("existing"));
+            for changed in [
+                route(Uuid::new_v4(), Some(root)),
+                route(project_id, Some(Uuid::new_v4())),
+                route(project_id, None),
+                WakeupRoute::Greenfield,
+            ] {
+                let mut incoming = plan.clone();
+                incoming.offer.route = changed;
+                assert!(!plan.same_session_workspace(&incoming));
+                assert_eq!(map.current(scope, &incoming), None);
+            }
+            assert!(plan.same_session_workspace(&plan.clone()));
+            map.bind(CurrentThread {
+                session_project: None,
+                ..session
+            });
+            assert_eq!(map.current(scope, &plan), Some("existing"));
+        }
+    }
+
+    #[test]
     fn current_card_binding_ignores_workflow_movement() {
         let (_, card, mut plan) = card_plan();
         let channel_id = Uuid::new_v4();
@@ -838,6 +1117,8 @@ mod recovery_tests {
             runtime_identity: plan.runtime_identity.clone(),
             account: crate::state::AccountSelection::default(),
             project_dir: plan.cwd.clone(),
+            session_project: None,
+            multi_root: None,
             native_thread_id: "card-thread".into(),
         };
         map.bind(thread.clone());

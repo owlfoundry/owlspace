@@ -173,6 +173,8 @@ pub struct RenewDelivery {
 pub enum DeliveryOutcome {
     Succeeded,
     Failed,
+    ProjectRootsUnavailable,
+    MultiRootUnsupported,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

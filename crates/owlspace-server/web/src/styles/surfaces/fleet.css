@@ -53,8 +53,7 @@
   min-inline-size: 0;
 }
 .operation-list,
-.runtime-list,
-.directory-list {
+.runtime-list {
   display: grid;
   gap: 12px;
   padding: 0;
@@ -132,7 +131,6 @@ label.scope-choice {
   font-size: 12px;
   color: var(--owl-muted);
 }
-.project-picker h3,
 .group-controls h3 {
   font-size: 14px;
   margin: 0;
@@ -237,17 +235,6 @@ label.scope-choice {
 .group-control-form > .field {
   min-inline-size: 0;
 }
-.project-machine {
-  display: grid;
-  gap: 8px;
-}
-.project-machine select {
-  max-inline-size: 100%;
-}
-.path-value,
-.directory-list code {
-  overflow-wrap: anywhere;
-}
 .operation-details {
   color: var(--owl-muted);
   font-size: 13px;
@@ -256,14 +243,145 @@ label.scope-choice {
   cursor: pointer;
   width: fit-content;
 }
-.directory-list {
-  gap: 4px;
-  margin-block-start: 8px;
+.project-controls {
+  align-items: end;
 }
-.directory-list li {
+.project-controls > .field {
+  flex: 1 1 200px;
+}
+.project-controls .field .control,
+.project-source .control,
+.project-settings .control {
+  max-inline-size: 100%;
+}
+.project-form,
+.project-source {
+  gap: 12px;
+}
+.project-source .empty--section p {
+  overflow-wrap: anywhere;
+}
+.project-folder-list,
+.project-definition-list,
+.project-mapping-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+.project-folder-list {
+  max-block-size: min(256px, 34dvh);
+  overflow: auto;
+  border: 1px solid var(--owl-border);
+  border-radius: 8px;
+}
+.project-folder-list li + li {
+  border-block-start: 1px solid var(--owl-border);
+}
+.project-folder-option {
+  min-block-size: 48px;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 2fr);
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: start;
   gap: 8px;
+  padding: 8px 12px;
+  cursor: pointer;
+}
+.project-folder-option:has(:checked) {
+  background: var(--owl-surface-selected);
+}
+.project-folder-option:has(:focus-visible) {
+  outline: 2px solid var(--owl-accent);
+  outline-offset: -2px;
+}
+.project-folder-option:not(:has(:checked)):hover {
+  background: var(--owl-surface-hover);
+}
+.project-folder-option > .icon,
+.project-folder-option > input {
+  margin-block-start: 2px;
+}
+.project-folder-option strong,
+.project-folder-option code {
+  overflow-wrap: anywhere;
+  display: block;
+}
+.project-folder-option strong {
+  font-size: 13px;
+}
+.project-folder-option code,
+.project-mapping-list .path-value {
+  font-size: 12px;
+  color: var(--owl-muted);
+  overflow-wrap: anywhere;
+}
+.project-primary-list {
+  padding: 0;
+  border: 0;
+  margin: 0;
+  min-inline-size: 0;
+}
+.project-primary-list legend {
+  color: var(--owl-muted);
+  font-size: 12px;
+  padding: 0;
+  margin-block-end: 4px;
+}
+.project-role-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 36px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.project-role-row input[type="radio"] {
+  accent-color: var(--owl-accent);
+  flex: none;
+}
+.project-role-row > .muted {
+  margin-inline-start: auto;
+  font-size: 12px;
+}
+.project-edit-root {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  border-block-start: 1px solid var(--owl-border);
+  padding-block: 8px;
+}
+.project-edit-root > .control {
+  min-inline-size: 0;
+  flex: 1 1 144px;
+}
+.project-settings .settings-card-content {
+  display: grid;
+  gap: 12px;
+  min-inline-size: 0;
+  padding: 12px 16px;
+}
+.project-definition-list li,
+.project-mapping-list li {
+  border-block-start: 1px solid var(--owl-border);
+}
+.project-mapping-list li {
+  gap: 8px;
+  padding-block: 12px;
+}
+.project-mapping-list strong,
+.project-failure {
+  overflow-wrap: anywhere;
+}
+.project-failure {
+  display: grid;
+  gap: 4px;
+}
+.project-failure p {
+  margin: 0;
+}
+.project-failure a {
+  inline-size: fit-content;
+  text-decoration: underline;
 }
 @media (max-width: 480px) {
   .operation-card {
@@ -271,10 +389,6 @@ label.scope-choice {
   }
   .operation-section-head {
     align-items: start;
-  }
-  .directory-list li {
-    grid-template-columns: 1fr;
-    gap: 0;
   }
 }
 .runtime-section > h2 {
