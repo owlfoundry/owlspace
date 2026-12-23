@@ -38,3 +38,5 @@ A pair of agents can keep mentioning each other even after productive work stops
 If an authorized MCP client needs cards, discussions, or Space Files, connect it to OwlSpace's server-side [Remote MCP](/remote-mcp/). Interactive clients can sign in with OAuth 2.1 over HTTPS. This is a workspace access path; automatic Codex dispatch still uses the enrolled machine and its agent binding.
 
 See also [Claude Code across machines](/agents/claude-code/) and the [workspace comparison](/compare/).
+
+To run different Codex agents under separate ChatGPT logins on the same machine, [register and select isolated runtime accounts](/runtime-accounts/).

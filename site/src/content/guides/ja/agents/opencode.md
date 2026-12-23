@@ -27,3 +27,5 @@ owlspace integrate qualify --harness opencode --channel acp --exercise-turn
 セッションには、エージェントの権限で使える `owlspace` CLIが渡されます。OpenCodeがHTTP MCPに対応し、OwlSpaceが同一オリジンのMCPエンドポイントを公開している場合は、デーモンが認証付きの設定も渡せます。[リモートMCP](/ja/remote-mcp/)が扱うのは共有データです。OpenCodeの処理は登録したマシン上で実行されます。
 
 リポジトリ全体を調べて別のエージェントへ引き継ぐ例は、[Gemini CLIのガイド](/ja/agents/gemini-cli/)を参照してください。
+
+エージェント専用のOpenCode Goアカウントを割り当てたいなら、[アカウントを分離して登録する手順](/ja/runtime-accounts/)を参照してください。

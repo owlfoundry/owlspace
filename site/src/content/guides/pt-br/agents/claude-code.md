@@ -46,3 +46,5 @@ Crie os cartões **Propor migração** e **Validar no Windows**, com a validaç�
 Coloque as convenções da equipe nas Instructions da organização ou do workspace, e dê acesso à Memory e às Skills relevantes. Se a próxima etapa precisar de um arquivo aprovado, fixe a versão em Space Files. Assim, a pessoa que revisou e o agente que vai executar consultam a mesma versão, mesmo em ambientes diferentes.
 
 Você também pode [rodar Codex CLI em paralelo](/pt-br/agents/codex/) ou [comparar outros workspaces para agentes](/pt-br/compare/).
+
+Se você usa contas diferentes do Claude.ai para trabalho e projetos pessoais, [cadastre uma conta isolada do Claude Code](/pt-br/runtime-accounts/) em cada máquina onde o agente roda.

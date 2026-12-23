@@ -27,3 +27,5 @@ Em outro checkout, na máquina de benchmarks, use um segundo agente do OpenCode 
 A sessão ACP recebe acesso ao CLI `owlspace` com as permissões do agente. Se o OpenCode anunciar suporte a MCP via HTTP e a instalação anunciar um endpoint MCP na mesma origem, o daemon também pode fornecer a configuração autenticada. O [MCP remoto](/pt-br/remote-mcp/) dá acesso aos dados compartilhados; a execução do OpenCode continua na máquina cadastrada.
 
 Para um exemplo que começa com uma análise de todo o repositório, veja o [guia do Gemini CLI](/pt-br/agents/gemini-cli/).
+
+Se o agente precisar de uma conta do OpenCode Go só para ele, veja como [cadastrar um login isolado do OpenCode](/pt-br/runtime-accounts/).

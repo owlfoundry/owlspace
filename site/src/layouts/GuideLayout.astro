@@ -5,6 +5,7 @@ import { getCopy, localeMeta } from "../i18n";
 import {
   guideAlternates,
   guidePath,
+  runtimeAccountsLabel,
   type GuideLocale,
   type GuideSlug,
 } from "../guides/routes";
@@ -73,6 +74,7 @@ const currentCrumb = {
   "agents/gemini-cli": "Gemini CLI",
   "agentic-development-environment": labels.ade,
   "remote-mcp": copy.footer.remoteMcp,
+  "runtime-accounts": runtimeAccountsLabel[locale],
 }[slug];
 const breadcrumbs = [
   { path: home, label: "OwlSpace" },

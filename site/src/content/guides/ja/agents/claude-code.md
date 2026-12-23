@@ -46,3 +46,5 @@ irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 
 設計の約束事は組織やワークスペースの Instructions に置き、関連する Memory と Skills を共有します。承認済みの仕様書や成果物は Space Files で版を固定します。別のマシンでも、次のエージェントが同じ判断と版を参照できます。
 
 [Codex CLI の並列実行ガイド](/ja/agents/codex/) も使えます。[コーディングエージェントの比較](/ja/compare/) に戻る。
+
+仕事用と個人用でClaude.aiのログインを分けているなら、エージェントを動かすマシンごとに[Claude Codeのアカウントを分離して登録](/ja/runtime-accounts/)できます。

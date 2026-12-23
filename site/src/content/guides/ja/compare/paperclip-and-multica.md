@@ -1,13 +1,16 @@
 ---
-title: OwlSpace・Paperclip・Multica の比較
-description: "Paperclip の自律型組織、Multica のチーム課題ボード、OwlSpace の Decision Gate と成果物の版を固定する引き継ぎを比較します。"
+title: "Paperclip・Multicaの代替：チームで作業を引き継ぐOwlSpace"
+description: "PaperclipやMulticaの代替として、セルフホストできるOwlSpaceを紹介します。カードの依存関係や人の判断、成果物の版を共有し、別のマシンへ作業を引き継げます。"
 tableLabel: "Paperclip、Multica、OwlSpace の作業モデルの比較"
 publishedDate: "2026-12-18"
+updatedDate: "2026-12-23"
 ---
+
+複数のマシンで進める仕事の引き継ぎが主な目的なら、セルフホストできるOwlSpaceが**PaperclipやMulticaの代替**になります。Paperclipは目標と予算を軸にエージェントを組織し、Multicaはチームの課題を共通のボードで管理します。OwlSpaceでは、次のカードをいつ誰が始めるか、何を人が判断するか、どの版の成果物を使うかをまとめて管理できます。
 
 ## エージェントに組織をつくるか、チームの作業をつなぐか
 
-[Paperclip](https://paperclip.ing/) は事業目標を置き、組織図に沿ってエージェントへ仕事を委任する仕組みです。人は方針をレビューし、予算と進捗を管理できます。MIT ライセンスで、組み込みの PostgreSQL を使ったローカル運用やセルフホストが可能です。クラウド版は順番待ちを受け付けています。
+[Paperclip](https://paperclip.ing/) は事業目標を置き、組織図に沿ってエージェントへ仕事を委任する仕組みです。人は方針をレビューし、予算と進捗を管理できます。MIT ライセンスで、組み込みの PostgreSQL を使ったローカル運用やセルフホストが可能です。
 
 [Multica](https://multica.ai/) は、人やエージェントに同じボードから課題を割り当て、進捗と結果を確認するワークスペースです。Linux 版 AppImage などのデスクトップアプリがあり、クラウドかセルフホストを選べます。[Multica License](https://github.com/multica-ai/multica#license) でソースが公開され、社外向けのサービス提供や商用製品への組み込みには追加条件があります。
 

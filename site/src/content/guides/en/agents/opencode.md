@@ -27,3 +27,5 @@ When the first card is complete, the dependent Ready card becomes eligible to ru
 The ACP session receives a scoped `owlspace` CLI entry. If the runtime advertises HTTP MCP support and the deployment advertises its same-origin endpoint, the daemon can also supply authenticated MCP configuration. [Remote MCP](/remote-mcp/) grants access to shared workspace data; OpenCode still runs on the enrolled machine. See the [runtime playbook](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/harness-playbooks.md#acp-family) for session handling.
 
 For a handoff that starts with a repository-wide investigation, see the [Gemini CLI guide](/agents/gemini-cli/).
+
+To assign a separate OpenCode Go login to an agent, see how to [register an isolated OpenCode account](/runtime-accounts/).

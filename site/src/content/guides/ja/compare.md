@@ -23,7 +23,7 @@ publishedDate: "2026-12-18"
 | [Vibe Kanban](/ja/compare/vibe-kanban/)         | Git worktree ごとの作業                | ローカルクライアント、必要に応じてセルフホストの共有サーバー | 差分にコメントし、修正してからマージまたは PR 作成                   |
 | [Conductor](/ja/compare/conductor/)             | リポジトリの並列変更                   | クラウドのサンドボックスが中心                               | チームでワークスペースを共有し、変更を確認                           |
 | [Paradev](/ja/compare/conductor/)               | エージェントごとのブランチ             | ローカル、自前のマシン群、クラウド                           | 差分、PR チェック、エージェントレビュー                              |
-| [Paperclip](/ja/compare/paperclip-and-multica/) | 事業目標、組織図、予算                 | ローカルまたはセルフホスト。クラウド版は順番待ち             | 組織全体の進捗、承認、コストを管理                                   |
+| [Paperclip](/ja/compare/paperclip-and-multica/) | 事業目標、組織図、予算                 | ローカルまたはセルフホスト                                   | 組織全体の進捗、承認、コストを管理                                   |
 | [Multica](/ja/compare/paperclip-and-multica/)   | 人とエージェントの課題ボード           | 接続したマシン。サービスはクラウドまたはセルフホスト         | 課題の割り当て、ワークフロー、チームレビュー                         |
 
 比較の軸は日常の作業の始め方です。ローカルで始められることと、チーム向けの機能があることは両立します。
@@ -38,3 +38,5 @@ OwlSpace で「修正案を出す」と「別マシンで検証する」の二�
 - [Gemini CLIで調査し、レビューを経て実装へ渡す](/ja/agents/gemini-cli/)
 
 構成の違いを詳しく知りたい場合は、[チーム向けADE](/ja/agentic-development-environment/)と[リモートMCPによるワークスペースへのアクセス](/ja/remote-mcp/)を参照してください。
+
+仕事用と個人用のログインを使い分けるチームは、[実行環境ごとにアカウントを分ける手順](/ja/runtime-accounts/)も参照してください。
