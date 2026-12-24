@@ -19,7 +19,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-a13n = { version = "0.20.0", features = ["raw"] }
+a13n = { version = "0.23.0", features = ["raw"] }
 argon2 = "0.6.0"
 base64 = "0.23.1"
 ring = "0.17.14"
