@@ -6,7 +6,7 @@ publishedDate: "2026-12-18"
 
 ## Pick a workspace and connect Codex
 
-For a workspace today, follow the [self-host Docker Compose quickstart](https://github.com/owlfoundry/owlspace/tree/main/deploy/self-host#quickstart). It runs the browser app, Core, and Gateway with PostgreSQL 17. After preparing the Compose and configuration files as documented, start the combined stack and check readiness:
+Use [OwlSpace Cloud](/#deploy) for a managed workspace. To self-host, follow the [Docker Compose quickstart](https://github.com/owlfoundry/owlspace/tree/main/deploy/self-host#quickstart). It runs the browser app, Core, and Gateway with PostgreSQL 17. After preparing the Compose and configuration files as documented, start the combined stack and check readiness:
 
 ```sh
 docker compose config --quiet
@@ -14,7 +14,7 @@ docker compose up -d --wait
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
-Open the browser app and create the owner account under **First-run setup**. To enroll a different machine, use a reachable HTTPS origin and the reverse-proxy setup in the quickstart; the loopback address only works on the Compose host. [OwlSpace Cloud](/#deploy), the managed workspace option, is coming soon.
+Open the browser app and create the owner account under **First-run setup**. To enroll a different machine, use a reachable HTTPS origin and the reverse-proxy setup in the quickstart; the loopback address only works on the Compose host.
 
 Install and sign into [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli) as the daemon user on each execution machine. Install `owlspace` using the [release installers](/agents/claude-code/#connect-each-machine), use **Settings → Machines** to generate `owlspace enroll <origin> --token <code>`, and run the separate command to connect each agent. Set the project the agent should work in and run:
 
