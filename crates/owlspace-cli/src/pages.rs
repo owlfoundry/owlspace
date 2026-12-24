@@ -569,6 +569,7 @@ mod tests {
         extract::OriginalUri,
         routing::{get, post},
     };
+    use clap::Parser as _;
     use owlspace_client::{AgentCredential, OwlSpaceClient};
     use std::sync::{Arc, Mutex};
     use tokio::net::TcpListener;
@@ -580,6 +581,33 @@ mod tests {
         let org = Uuid::new_v4();
         let workspace = Uuid::new_v4();
         let ids: Vec<_> = (0..51).map(|_| Uuid::new_v4()).collect();
+        let workspace_arg = workspace.to_string();
+        let cli = crate::Cli::try_parse_from(
+            [
+                "owlspace",
+                "--workspace",
+                &workspace_arg,
+                "page",
+                "unpublish",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .chain(ids.iter().map(Uuid::to_string)),
+        )
+        .unwrap();
+        let crate::Command::Page(command) = cli.command else {
+            panic!("expected a Page command");
+        };
+        let selected_workspace = cli.options.workspace.as_deref().unwrap().parse().unwrap();
+        let context = Context {
+            options: &cli.options,
+            scope: crate::Scope {
+                organization_id: Some(org),
+                workspace_id: Some(selected_workspace),
+                ..crate::Scope::default()
+            },
+            installation_id: None,
+        };
         let calls = Arc::new(Mutex::new(Vec::new()));
         let requests = calls.clone();
         let router = Router::new()
@@ -602,11 +630,10 @@ mod tests {
         let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
         let client = OwlSpaceClient::new(&origin).unwrap().workspace_agent(
             org,
-            workspace,
+            selected_workspace,
             AgentCredential::new("owls_agent_fixture").unwrap(),
         );
-        let pages = client.hosted_pages().await.unwrap();
-        let result = unpublish(&pages, &ids)
+        let result = execute(&context, &client, org, selected_workspace, command)
             .await
             .unwrap_or_else(|error| panic!("{}", error.message));
         assert_eq!(result["unpublished_ids"], json!(ids));

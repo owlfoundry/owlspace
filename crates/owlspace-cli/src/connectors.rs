@@ -108,18 +108,6 @@ impl Browse {
             delivery_id: self.delivery,
         }
     }
-
-    async fn request<C>(
-        &self,
-        client: &WorkspaceClient<C>,
-        search: Option<&str>,
-    ) -> std::result::Result<ConnectorToolResult, ClientError> {
-        if let Some(search) = search {
-            client.discover_connector_tools(search, self.query()).await
-        } else {
-            client.list_connector_tools(self.query()).await
-        }
-    }
 }
 
 #[derive(Args)]
@@ -238,6 +226,14 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
         Map::new()
     };
     let workspace = context.workspace(call, Authority::Workspace).await?;
+    with_workspace!(&workspace, client => execute(client, command, arguments).await)
+}
+
+async fn execute<C>(
+    client: &WorkspaceClient<C>,
+    command: Command,
+    arguments: Map<String, Value>,
+) -> Result {
     let result = match command {
         Command::List {
             scope,
@@ -251,19 +247,19 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
                 limit,
                 offset,
             };
-            with_workspace!(workspace, client => client.list_connectors(options).await)
+            client.list_connectors(options).await
         }
-        Command::Tools(browse) => {
-            with_workspace!(workspace, client => browse.request(&client, None).await)
-        }
+        Command::Tools(browse) => client.list_connector_tools(browse.query()).await,
         Command::Discover { query, browse } => {
-            with_workspace!(workspace, client => browse.request(&client, Some(&query)).await)
+            client
+                .discover_connector_tools(&query, browse.query())
+                .await
         }
-        Command::Describe(select) => {
-            with_workspace!(workspace, client => client.describe_connector_tool(select.selector()).await)
-        }
+        Command::Describe(select) => client.describe_connector_tool(select.selector()).await,
         Command::Call(select) => {
-            with_workspace!(workspace, client => client.call_connector_tool(select.selector(), arguments).await)
+            client
+                .call_connector_tool(select.selector(), arguments)
+                .await
         }
     };
     let result = match result {
@@ -287,6 +283,7 @@ mod tests {
     #[tokio::test]
     async fn tools_and_discover_send_scoped_reads_and_preserve_empty_results() {
         use axum::{Json, Router, routing::post};
+        use clap::Parser as _;
         use owlspace_client::{AgentCredential, OwlSpaceClient};
         use serde_json::json;
         use tokio::net::TcpListener;
@@ -307,23 +304,26 @@ mod tests {
             ws,
             AgentCredential::new("owls_agent_fixture").unwrap(),
         );
-        let browse = Browse {
-            scope: Filter::Personal,
-            connector: Some("cli-personal".into()),
-            detail: Detail::Auto,
-            limit: None,
-            offset: 0,
-            delivery: None,
-        };
-        for (search, tool) in [
-            (None, "connectors.list_connector_tools"),
-            (Some("inspect"), "connectors.discover_connector_tools"),
+        for (subcommand, search, tool) in [
+            ("tools", None, "connectors.list_connector_tools"),
+            (
+                "discover",
+                Some("inspect"),
+                "connectors.discover_connector_tools",
+            ),
         ] {
-            let result = browse.request(&client, search).await.unwrap();
-            assert_eq!(
-                finish(result).ok().unwrap()["structuredContent"]["items"],
-                json!([])
-            );
+            let argv = ["owlspace", "connectors", subcommand]
+                .into_iter()
+                .chain(search)
+                .chain(["--scope", "personal", "--connector", "cli-personal"]);
+            let cli = crate::Cli::try_parse_from(argv).unwrap();
+            let crate::Command::Connectors(command) = cli.command else {
+                panic!("expected a Connectors command");
+            };
+            let result = execute(&client, command, Map::new())
+                .await
+                .unwrap_or_else(|error| panic!("{}", error.message));
+            assert_eq!(result["structuredContent"]["items"], json!([]));
             let request = receive.try_recv().unwrap();
             assert_eq!(request["method"], "tools/call");
             assert_eq!(request["params"]["name"], "call_read_tool");

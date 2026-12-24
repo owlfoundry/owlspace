@@ -11,7 +11,7 @@ use owlspace_server::{
     },
     automation::{
         AutomationError, Caller, Revision, State, audit_circuit_pause,
-        calendar::Timing,
+        calendar::{Calendar, Timing},
         schedules::{ScheduleFields, Schedules},
         triggers::{EVENT_TYPES, EventTriggerFields, EventTriggers},
     },
@@ -646,11 +646,23 @@ async fn once_and_cron_deadlines_use_the_calendar_at_the_storage_boundary() {
         .await
         .unwrap();
     let stored = service.get(f.scope, caller, created.id).await.unwrap();
-    let slot = stored.next_run_at.unwrap();
     assert_eq!(stored.timezone, "America/New_York");
-    assert_eq!(slot.second(), 0);
-    assert_eq!(slot.nanosecond(), 0);
-    assert!(slot > stored.created_at && slot - stored.created_at <= Duration::minutes(1));
+    let limits = f
+        .auth
+        .authority()
+        .automation_limits(&mut f.pool.acquire().await.unwrap(), f.scope)
+        .await
+        .unwrap();
+    let calendar = Calendar::new(
+        &fields.timing,
+        &stored.timezone,
+        limits.min_schedule_interval_seconds,
+    )
+    .unwrap();
+    assert_eq!(
+        stored.next_run_at.unwrap(),
+        calendar.next_on_enable(stored.created_at).unwrap()
+    );
 }
 
 struct Legacy {
