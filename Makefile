@@ -108,17 +108,20 @@ test-pwa: web-build
 	$(PYTHON) scripts/snapshot-test-pwa.py crates/owlspace-server/web/dist "$(TEST_PWA_DIR)"
 
 # CI archives only runnable targets, preserving Cargo's embedded CARGO_BIN_EXE paths.
+CI_RUST_PG ?= server
 ci-rust-build:
 	@mkdir -p target/ci-rust
-	@cargo test --workspace --locked --no-run --target-dir target --message-format=json-render-diagnostics > target/ci-rust/artifacts.jsonl || { jq -r 'select(.reason == "compiler-message") | .message.rendered' target/ci-rust/artifacts.jsonl >&2; exit 1; }
+	@cargo test $(if $(filter pwa,$(CI_RUST_PG)),-p owlspace-server --lib --test integration,--workspace) --locked --no-run --target-dir target --message-format=json-render-diagnostics > target/ci-rust/artifacts.jsonl || { jq -r 'select(.reason == "compiler-message") | .message.rendered' target/ci-rust/artifacts.jsonl >&2; exit 1; }
 	@jq -r --arg root "$$PWD/" 'select(.reason == "compiler-artifact" and .profile.test and .executable) | [(.manifest_path | ltrimstr($$root) | sub("/Cargo.toml$$"; "")), .target.name, (.executable | ltrimstr($$root))] | @tsv' target/ci-rust/artifacts.jsonl > target/ci-rust/tests.tsv
 	@test -s target/ci-rust/tests.tsv
-	$(PYTHON) scripts/ci-rust-tests.py plan
-	rustc --edition=2024 crates/owlspace-cli/tests/fixtures/native.rs -o target/ci-rust/native-fixture
+	$(PYTHON) scripts/ci-rust-tests.py plan $(CI_RUST_PG)
 	@printf '%s\n' "$$PWD" > target/ci-rust/workspace
-	@{ cut -f3 target/ci-rust/tests.tsv; printf '%s\n' target/debug/owlspace target/debug/owlspace-server target/ci-rust/tests.tsv target/ci-rust/workspace target/ci-rust/shards.json target/ci-rust/native-fixture; } > target/ci-rust/archive-files
+	@{ cut -f3 target/ci-rust/tests.tsv; printf '%s\n' target/debug/owlspace-server target/ci-rust/tests.tsv target/ci-rust/workspace target/ci-rust/shards.json; } > target/ci-rust/archive-files
+ifneq ($(CI_RUST_PG),pwa)
+	rustc --edition=2024 crates/owlspace-cli/tests/fixtures/native.rs -o target/ci-rust/native-fixture
+	@printf '%s\n' target/debug/owlspace target/ci-rust/native-fixture >> target/ci-rust/archive-files
+endif
 	tar --zstd -cf target/ci-rust.tar.zst -T target/ci-rust/archive-files
-	tar --zstd -cf target/ci-gateway.tar.zst target/debug/owlspace-server
 
 ci-rust-restore:
 	tar --zstd -xf target/ci-rust.tar.zst

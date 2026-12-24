@@ -2,7 +2,7 @@ name: Repository CI
 
 on:
   pull_request:
-    types: [opened, synchronize, reopened, ready_for_review]
+    types: [opened, synchronize, reopened, converted_to_draft, ready_for_review]
   push:
     branches: [main]
   schedule:
@@ -11,6 +11,7 @@ on:
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+  DRAFT_PR: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft }}
 
 permissions:
   contents: read
@@ -25,7 +26,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      rust: ${{ steps.paths.outputs.rust }}
+      checks: ${{ steps.paths.outputs.checks }}
+      pwa: ${{ steps.paths.outputs.pwa }}
+      server: ${{ steps.paths.outputs.server }}
+      cli: ${{ steps.paths.outputs.cli }}
+      worker: ${{ steps.paths.outputs.worker }}
       web: ${{ steps.paths.outputs.web }}
       site: ${{ steps.paths.outputs.site }}
       package: ${{ steps.paths.outputs.package }}
@@ -115,10 +120,19 @@ jobs:
   rust:
     name: Rust Workspace and Cloudflare Worker Gateway
     needs: changes
-    if: needs.changes.outputs.rust == 'true' || needs.changes.outputs.image == 'prebuilt'
+    if: >-
+      needs.changes.outputs.checks == 'true' || needs.changes.outputs.pwa == 'true' ||
+      needs.changes.outputs.server == 'true' || needs.changes.outputs.cli == 'true' ||
+      needs.changes.outputs.worker == 'true' || needs.changes.outputs.package == 'true' ||
+      needs.changes.outputs.deny == 'true' || needs.changes.outputs.native_platforms == 'true' ||
+      needs.changes.outputs.image == 'prebuilt'
     uses: ./.github/workflows/rust.yml
     with:
-      run-rust: ${{ needs.changes.outputs.rust == 'true' }}
+      run-checks: ${{ needs.changes.outputs.checks == 'true' }}
+      run-pwa: ${{ needs.changes.outputs.pwa == 'true' }}
+      run-server: ${{ needs.changes.outputs.server == 'true' }}
+      run-cli: ${{ needs.changes.outputs.cli == 'true' }}
+      run-worker: ${{ needs.changes.outputs.worker == 'true' }}
       run-package: ${{ needs.changes.outputs.package == 'true' }}
       run-deny: ${{ needs.changes.outputs.deny == 'true' }}
       native-platforms: ${{ needs.changes.outputs.native_platforms == 'true' }}
@@ -143,7 +157,8 @@ jobs:
     uses: ./.github/workflows/image-smoke.yml
 
   gate:
-    name: CI Gate
+    # A green draft run must not satisfy the required check for the same SHA on readiness.
+    name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'Draft CI Gate' || 'CI Gate' }}
     needs: [changes, hygiene, workflows, rust, web, site, image]
     if: always()
     runs-on: ubuntu-latest

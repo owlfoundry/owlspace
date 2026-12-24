@@ -12,6 +12,7 @@ on:
       - "chore/**"
     paths:
       - "site/**"
+      - "!site/scripts/test-*.mjs"
       - ".github/workflows/site.yml"
       - ".github/workflows/site-check.yml"
   workflow_dispatch:

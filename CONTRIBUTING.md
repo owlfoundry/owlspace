@@ -38,7 +38,7 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make dev-up`           | Start local PostgreSQL 17 (`dev/compose.yml`; override `OWLSPACE_DEV_POSTGRES_PORT` per worktree). |
 | `make check`            | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
 
-Choose focused checks for the changed behavior and affected consumers. Report what ran and any missing coverage, including checks blocked by unavailable infrastructure. Repository CI runs the full set of applicable gates.
+Choose focused checks for the changed behavior and affected consumers. Report what ran and any missing coverage, including checks blocked by unavailable infrastructure. Repository CI runs the [checks selected for the changed inputs](spec/10-pwa-ui-operations-and-tech-stack.md#repository-ci-dispatch).
 
 `make test-pg` starts a disposable PostgreSQL 17 container unless `OWLSPACE_TEST_POSTGRES_URL` points to an existing test instance. Use a dedicated instance and a PostgreSQL superuser: the suite creates test databases, roles, and a shared `owlspace_template_<migration-fingerprint>` database. Without PostgreSQL, ordinary `cargo test` can skip database-backed integration tests and still pass. Report PostgreSQL coverage only when those tests ran against a real instance.
 
@@ -50,7 +50,7 @@ Run `make gateway-contract-test` to exercise the Rust Gateway and local Wrangler
 
 Stage new files before running the hooks so they see them. If a hook changes a file, review and stage the changes, then rerun the checks. Hooks check common file errors (including private keys) and run `cargo fmt --all` when a Rust file under `crates/` matches. `rumdl` formats Markdown and checks relative links and cross-file heading anchors across the repository.
 
-[Repository CI](.github/workflows/ci.yml) runs `make lint`, `make test-scripts`, and `make lint-workflows` for ready pull requests and pushes to `main`. [Rust Workspace](.github/workflows/rust.yml), [Embedded PWA](.github/workflows/web.yml), [Cloudflare Worker Adapter](.github/workflows/worker.yml), and [Site](.github/workflows/site.yml) run path-scoped checks for their respective surfaces, and [PR Title](.github/workflows/pr-title.yml) validates pull request titles against the Conventional Commit convention below on every pull request update. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.rumdl.toml`, and preserve the license files verbatim.
+[Repository CI](.github/workflows/ci.yml) runs hygiene and workflow validation on draft and ready pull requests and pushes to `main`. [PR Title](.github/workflows/pr-title.yml) checks the conventional title on draft and ready pull requests. Drafts defer component checks; marking a pull request ready starts the applicable checks and reports the required `CI Gate`. For CLI and Client changes, Linux native and CLI end-to-end tests always run on ready pull requests and `main` pushes; Windows also runs unless the changes are confined to [reviewed portable inputs](spec/10-pwa-ui-operations-and-tech-stack.md#repository-ci-dispatch). With GitHub-hosted `macos-latest` temporarily paused, dedicated Apple Silicon hardware runs the macOS native suite and the Release workflow retains its macOS builds and installer smoke tests. Check that changed Mermaid diagrams parse. Follow `.editorconfig` and `.rumdl.toml`, and preserve the license files verbatim.
 
 ## Writing issues and pull requests
 

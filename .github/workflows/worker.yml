@@ -45,8 +45,8 @@ jobs:
           path: ${{ steps.pnpm.outputs.store }}
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/cloudflare/worker/pnpm-lock.yaml') }}
 
-      - name: Install locked Worker dependencies
-        run: make worker-install
+      - name: Install and check the Worker
+        run: make worker-install worker-check
 
       - name: Download the Gateway built in this run
         uses: actions/download-artifact@v8
