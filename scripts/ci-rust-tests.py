@@ -146,7 +146,14 @@ def matrix():
 
 
 def plan():
-    suites, estimates = partition(artifact_tests(), cost_table())
+    inventory = artifact_tests()
+    cost = cost_table()
+    suites, estimates = partition(inventory, cost)
+    integration = {name for directory, target, _, name in inventory
+                   if directory == SERVER and target == "integration"}
+    server_tests = {name for directory, _, _, name in inventory if directory == SERVER}
+    print(f"Server integration timings: {len(integration & cost.keys())}/{len(integration)} measured; "
+          f"{len(cost.keys() - server_tests)} stale weights")
     PLANS.write_text(json.dumps(suites))
     for suite, tests in suites.items():
         workload = f"; measured-weight sum {estimates[suite]:.1f}s" if suite in estimates else ""

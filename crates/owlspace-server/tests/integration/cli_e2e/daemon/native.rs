@@ -868,6 +868,9 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
         (value["status"] == "succeeded").then_some(())
     })
     .await;
+    let home = native_slot(&h, id);
+    eventually(async || (local_publication(&home).as_deref() == Some("confirmed")).then_some(()))
+        .await;
     let directory = get_directory().await;
     let row = directory["accounts"]
         .as_array()
@@ -887,23 +890,8 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
         StatusCode::NO_CONTENT,
     )
     .await;
-    h.cli
-        .run(
-            &[
-                "daemon",
-                "runtime-accounts",
-                "--profile",
-                ALIAS,
-                "label",
-                "--slot",
-                &id.to_string(),
-                "--name",
-                "Kimi fixture",
-            ],
-            None,
-            0,
-        )
-        .await;
+    let reload = h.cli.run(&["daemon", "reload"], None, 0).await;
+    assert_eq!(reload["data"]["profiles"][0]["disposition"], "scheduled");
     eventually(async || {
         h.run_jobs().await;
         get_directory().await["accounts"]
@@ -958,6 +946,29 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
             .contains("session/new")
     );
     h.stop(daemon).await;
+    let label = h
+        .cli
+        .run(
+            &[
+                "daemon",
+                "runtime-accounts",
+                "--profile",
+                ALIAS,
+                "label",
+                "--slot",
+                &id.to_string(),
+                "--name",
+                "Kimi fixture",
+            ],
+            None,
+            0,
+        )
+        .await;
+    assert_eq!(label["data"]["slot_id"], json!(id));
+    assert_eq!(label["data"]["alias"], "Kimi fixture");
+    let metadata: Value =
+        serde_json::from_slice(&fs::read(home.join("owlspace-account.json")).unwrap()).unwrap();
+    assert_eq!(metadata["alias"], "Kimi fixture");
 }
 
 async fn exact_attention_steer(channel: Channel) {

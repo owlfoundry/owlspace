@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { act, createElement, useEffect, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import {
   createMemoryRouter,
   MemoryRouter,
@@ -11,6 +11,7 @@ import {
   useNavigate,
 } from "react-router";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
+import { createTestDom } from "./test-dom.mjs";
 
 test("Inbox keeps categories while loading and does not report an empty tab after a failed refresh", async (t) => {
   const { vite } = await lifecycleHarness(t);
@@ -395,42 +396,93 @@ test("quick switch keeps Board directory state and clears private return context
   );
 });
 
-test("the shared Board stays mounted when opening a card and returning with Back", async (t) => {
-  const { vite, root } = await lifecycleHarness(t);
-  const { WorkNavigationGuard, useShellGuard } = await vite.ssrLoadModule(
-    "/src/shell/NavigationGuard.tsx",
-  );
-  let mounts = 0;
-  function Board() {
+test("App preserves Board state across Card navigation and Back, and resets it in another Workspace", async (t) => {
+  const first = "00000000-0000-4000-8000-000000000001";
+  const second = "00000000-0000-4000-8000-000000000002";
+  const board = "00000000-0000-4000-8000-000000000003";
+  const initialPath = `/${first}/boards/${board}`;
+  let view;
+  function BoardProbe({ props, section }) {
+    const [filter, setFilter] = useState("");
+    const workspace = props.workspace.workspace_id;
     useEffect(() => {
-      mounts++;
-    }, []);
+      view = { section, workspace, filter, setFilter };
+    }, [section, workspace, filter]);
     return null;
   }
-  function Shell() {
-    const { pathname } = useLocation();
-    const section = pathname.startsWith("/cards/") ? "cards" : "boards";
-    const guard = useShellGuard(false);
-    return createElement(
-      WorkNavigationGuard,
-      { section, guard },
-      createElement(Board),
-    );
-  }
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { BoardProbe },
+    {
+      dom: createTestDom(),
+      plugins: [
+        {
+          name: "board-navigation-probe",
+          load(id) {
+            if (id.endsWith("/src/shell/AppShell.tsx"))
+              return "export const AppShell = ({ children }) => children;";
+            if (id.endsWith("/src/pages/Boards.tsx"))
+              return "export const Boards = globalThis.BoardProbe;";
+          },
+        },
+      ],
+    },
+  );
+  const { App } = await vite.ssrLoadModule("/src/App.tsx");
+  const { LocaleProvider } = await vite.ssrLoadModule("/src/i18n/provider.tsx");
+  await vite.ssrLoadModule("/src/pages/Boards.tsx");
+  const client = new QueryClient({
+    defaultOptions: { queries: { refetchOnMount: false, gcTime: Infinity } },
+  });
+  client.setQueryData(["session", 0], {
+    account_id: "owner",
+    organizations: [
+      {
+        organization_id: "org",
+        workspaces: [first, second].map((workspace_id) => ({
+          workspace_id,
+          lifecycle: "active",
+        })),
+      },
+    ],
+  });
+  client.setQueryData(["capabilities", 0, true], {
+    tenancy_mode: "single_organization",
+  });
   const router = createMemoryRouter(
-    [{ path: "*", element: createElement(Shell) }],
-    { initialEntries: ["/boards/board"] },
+    [{ path: "*", element: createElement(App) }],
+    { initialEntries: [initialPath] },
   );
   try {
     await act(async () =>
-      root.render(createElement(RouterProvider, { router })),
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client },
+          createElement(
+            LocaleProvider,
+            null,
+            createElement(RouterProvider, { router }),
+          ),
+        ),
+      ),
     );
-    await act(async () => router.navigate("/cards/card"));
+    assert.equal(view.section, "boards");
+    assert.equal(view.workspace, first);
+    await act(async () => view.setFilter("assigned to me"));
+    await act(async () => router.navigate(`/${first}/cards/by-number/42`));
+    assert.equal(view.section, "cards");
+    assert.equal(view.filter, "assigned to me");
     await act(async () => router.navigate(-1));
-    assert.equal(router.state.location.pathname, "/boards/board");
-    assert.equal(mounts, 1);
+    assert.equal(router.state.location.pathname, initialPath);
+    assert.equal(view.section, "boards");
+    assert.equal(view.filter, "assigned to me");
+    await act(async () => router.navigate(`/${second}/boards`));
+    assert.equal(view.workspace, second);
+    assert.equal(view.filter, "");
   } finally {
     await act(async () => root.unmount());
     router.dispose();
+    client.clear();
   }
 });

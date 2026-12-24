@@ -159,19 +159,15 @@ async fn default_daemons_share_the_account_lock_across_state_homes() {
     let (mut command, first_root) = default_daemon("a");
     let first_home = StateHome::read_only(first_root.clone()).unwrap();
     let mut first = command.stderr(Stdio::piped()).spawn().unwrap();
-    let started = tokio::select! {
-        status = daemon_status(&first_home) => {
-            assert_eq!(Some(status.pid), first.id());
-            true
-        }
+    let status = tokio::select! {
+        status = daemon_status(&first_home) => status,
         exit = first.wait() => {
-            // A developer's running service can already hold the account lock.
-            let mut stderr = Vec::new();
-            first.stderr.take().unwrap().read_to_end(&mut stderr).await.unwrap();
-            assert_locked(exit.unwrap(), &stderr);
-            false
+            let mut stderr = String::new();
+            first.stderr.take().unwrap().read_to_string(&mut stderr).await.unwrap();
+            panic!("first daemon exited before readiness ({}): {stderr}", exit.unwrap());
         }
     };
+    assert_eq!(Some(status.pid), first.id());
     let (second, _) = default_daemon("b");
     assert_startup_locked(second).await;
     let mut managed = isolated_daemon(&temp.path().join("unrelated"));
@@ -179,11 +175,9 @@ async fn default_daemons_share_the_account_lock_across_state_homes() {
         .arg("--service-root")
         .arg(temp.path().join("service"));
     assert_startup_locked(managed).await;
-    if started {
-        // An explicit override pointing at the default state still shares its state lock.
-        assert_startup_locked(isolated_daemon(&first_root)).await;
-        stop_daemon(&first_home, &mut first).await;
-    }
+    // An explicit override pointing at the default state still shares its state lock.
+    assert_startup_locked(isolated_daemon(&first_root)).await;
+    stop_daemon(&first_home, &mut first).await;
 }
 
 #[cfg(target_os = "linux")]

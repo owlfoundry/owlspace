@@ -23,12 +23,16 @@ def test_partition():
     }
     inventory = {(ci["SERVER"], "integration", "integration-bin", name) for name in fixture}
     inventory.add(("crates/owlspace-cli", "cli", "cli-bin", "native_test"))
+    notification = "notifications::interop::test"
+    inventory.add((ci["SERVER"], "owlspace_server", "lib-bin", notification))
     weights = {"weighted::0": 7.0, "weighted::1": 4.0, "weighted::2": 2.0}
     groups, load = ci["partition"](inventory, weights)
     assert ci["partition"](set(reversed(sorted(inventory))), weights) == (groups, load)
     assert Counter(test for group in groups.values() for test in group) == Counter(inventory)
     assert set(groups) == {row["suite"] for row in ci["matrix"]()["include"]} | {ci["NATIVE"]}
-    assert all(name in groups for name in ci["SHARDS"])
+    assert all(groups[suite] for suite in ci["SHARDS"])
+    assert ci["VERSITY"] <= {row[3] for row in groups["server-pg-s3"]}
+    assert {ci["MCP"], notification} <= {row[3] for row in groups["server-pg-interop"]}
     assert [row[3] for row in groups[ci["CLI"]]] == ["cli_e2e::test"]
 
 
