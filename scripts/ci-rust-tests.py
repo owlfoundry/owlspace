@@ -28,6 +28,7 @@ VERSITY = {
 SHARDS = ("server-pg-s3", "server-pg-interop", "server-pg")
 CLI = "cli-e2e"
 NATIVE = "native"
+PWA = "pwa"
 RESULT = re.compile(r"^test (\S+) \.\.\. (ok|FAILED|ignored)(?:,.*)?$", re.MULTILINE)
 LIST_TIMEOUT_SECONDS = 30
 TEST_TIMEOUT_SECONDS = 300
@@ -138,22 +139,37 @@ def partition(inventory, cost):
     return groups, load
 
 
-def matrix():
+def pwa_tests(inventory):
+    targets = {"owlspace_server", "integration"}
+    tests = sorted(test for test in inventory if test[0] == SERVER and test[1] in targets and test[3].startswith("pwa::"))
+    if {test[1] for test in tests} != targets:
+        raise ValueError("PWA validation requires both server unit and integration tests")
+    return tests
+
+
+def matrix(mode="server"):
+    suites = {"server": (*SHARDS, CLI), CLI: (CLI,), PWA: (PWA,), "cli-pwa": (CLI, PWA)}[mode]
     return {"include": [
         {"suite": suite, "versity": suite == SHARDS[0], "interop": suite == SHARDS[1]}
-        for suite in (*SHARDS, CLI)
+        for suite in suites
     ]}
 
 
-def plan():
+def plan(mode):
     inventory = artifact_tests()
-    cost = cost_table()
-    suites, estimates = partition(inventory, cost)
-    integration = {name for directory, target, _, name in inventory
-                   if directory == SERVER and target == "integration"}
-    server_tests = {name for directory, _, _, name in inventory if directory == SERVER}
-    print(f"Server integration timings: {len(integration & cost.keys())}/{len(integration)} measured; "
-          f"{len(cost.keys() - server_tests)} stale weights")
+    if mode == PWA:
+        suites, estimates = {PWA: pwa_tests(inventory)}, {}
+    else:
+        cost = cost_table()
+        focused = pwa_tests(inventory) if mode == "cli-pwa" else []
+        suites, estimates = partition(inventory.difference(focused), cost)
+        if focused:
+            suites[PWA] = focused
+        integration = {name for directory, target, _, name in inventory
+                       if directory == SERVER and target == "integration"}
+        server_tests = {name for directory, _, _, name in inventory if directory == SERVER}
+        print(f"Server integration timings: {len(integration & cost.keys())}/{len(integration)} measured; "
+              f"{len(cost.keys() - server_tests)} stale weights")
     PLANS.write_text(json.dumps(suites))
     for suite, tests in suites.items():
         workload = f"; measured-weight sum {estimates[suite]:.1f}s" if suite in estimates else ""
@@ -161,7 +177,7 @@ def plan():
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as stream:
-            print(f"matrix={json.dumps(matrix(), separators=(',', ':'))}", file=stream)
+            print(f"matrix={json.dumps(matrix(mode), separators=(',', ':'))}", file=stream)
 
 
 def verify(result, expected):
@@ -176,7 +192,10 @@ def verify(result, expected):
 def run(suite):
     suites = json.loads(PLANS.read_text())
     planned = [tuple(test) for group in suites.values() for test in group]
-    if Counter(planned) != Counter(artifact_tests()):
+    inventory = artifact_tests()
+    if suites.keys() == {PWA}:
+        inventory = pwa_tests(inventory)
+    if Counter(planned) != Counter(inventory):
         raise ValueError("CI plan does not exactly match the restored test artifact")
     selected = suites[suite]
     if not selected:
@@ -203,9 +222,9 @@ def run(suite):
 
 if __name__ == "__main__":
     match sys.argv[1:]:
-        case ["plan"]:
-            plan()
+        case ["plan", ("server" | "cli-e2e" | "pwa" | "cli-pwa") as mode]:
+            plan(mode)
         case ["run", suite]:
             run(suite)
         case _:
-            sys.exit("usage: ci-rust-tests.py plan | run SUITE")
+            sys.exit("usage: ci-rust-tests.py plan {server|cli-e2e|pwa|cli-pwa} | run SUITE")

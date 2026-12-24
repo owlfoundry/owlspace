@@ -3,9 +3,21 @@ name: Rust Workspace
 on:
   workflow_call:
     inputs:
-      run-rust:
+      run-checks:
         type: boolean
-        default: true
+        required: true
+      run-pwa:
+        type: boolean
+        required: true
+      run-server:
+        type: boolean
+        required: true
+      run-cli:
+        type: boolean
+        required: true
+      run-worker:
+        type: boolean
+        required: true
       run-package:
         type: boolean
         required: true
@@ -19,8 +31,8 @@ on:
         type: boolean
         default: false
     outputs:
-      deny_result:
-        value: ${{ jobs.verify.outputs.deny_result }}
+      observed:
+        value: ${{ jobs.verify.outputs.observed }}
   workflow_dispatch:
 
 env:
@@ -32,7 +44,7 @@ permissions:
 jobs:
   checks:
     name: Rust formatting, Clippy, and contract drift
-    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
+    if: github.event_name == 'workflow_dispatch' || inputs.run-checks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -74,10 +86,10 @@ jobs:
           make web-install
           make rust-check
 
-      - name: Verify generated TypeScript contracts and check the Worker
+      - name: Verify generated TypeScript contracts
         run: |
           make worker-install
-          make contracts-check worker-check
+          make contracts-check
 
   package:
     name: Check release crate packaging
@@ -123,6 +135,9 @@ jobs:
 
   build-linux:
     name: Build Linux server and Rust test artifacts
+    if: >-
+      github.event_name == 'workflow_dispatch' || inputs.run-server || inputs.run-cli ||
+      inputs.run-pwa || inputs.run-worker || inputs.smoke-image
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     outputs:
@@ -162,22 +177,40 @@ jobs:
           path: ${{ steps.pnpm.outputs.store }}
           key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml') }}
 
-      - name: Build PWA, partition and archive test executables
-        if: github.event_name == 'workflow_dispatch' || inputs.run-rust
-        id: build
-        run: make web-install web-build ci-rust-build
+      - name: Build the embedded PWA
+        run: make web-install web-build
 
-      - name: Build only the server for the image smoke test
-        if: github.event_name != 'workflow_dispatch' && !inputs.run-rust
+      - name: Partition and archive test executables
+        if: github.event_name == 'workflow_dispatch' || inputs.run-server || inputs.run-cli || inputs.run-pwa
+        id: build
+        env:
+          SERVER: ${{ github.event_name == 'workflow_dispatch' || inputs.run-server }}
+          CLI: ${{ github.event_name == 'workflow_dispatch' || inputs.run-cli }}
+          PWA: ${{ inputs.run-pwa || false }}
+        run: |
+          if [[ "$SERVER" == true ]]; then
+            suite=server
+          elif [[ "$CLI" == true && "$PWA" == true ]]; then
+            suite=cli-pwa
+          elif [[ "$CLI" == true ]]; then
+            suite=cli-e2e
+          else
+            suite=pwa
+          fi
+          make ci-rust-build CI_RUST_PG="$suite"
+
+      - name: Build only the Gateway for Worker or image smoke checks
+        if: github.event_name != 'workflow_dispatch' && !inputs.run-server && !inputs.run-cli && !inputs.run-pwa
         env:
           CARGO_PROFILE_DEV_DEBUG: "0"
-        run: |
-          make web-install web-build
-          cargo build --locked --package owlspace-server --bin owlspace-server
-          tar --zstd -cf target/ci-gateway.tar.zst target/debug/owlspace-server
+        run: cargo build --locked --package owlspace-server --bin owlspace-server
+
+      - name: Archive the Gateway executable
+        if: github.event_name == 'workflow_dispatch' || inputs.run-worker || inputs.smoke-image
+        run: tar --zstd -cf target/ci-gateway.tar.zst target/debug/owlspace-server
 
       - name: Upload test executables from this run
-        if: github.event_name == 'workflow_dispatch' || inputs.run-rust
+        if: github.event_name == 'workflow_dispatch' || inputs.run-server || inputs.run-cli || inputs.run-pwa
         uses: actions/upload-artifact@v7
         with:
           name: linux-rust-${{ github.sha }}
@@ -188,6 +221,7 @@ jobs:
           overwrite: true
 
       - name: Upload the server executable for Worker tests and image smoke
+        if: github.event_name == 'workflow_dispatch' || inputs.run-worker || inputs.smoke-image
         uses: actions/upload-artifact@v7
         with:
           name: linux-gateway-${{ github.sha }}
@@ -197,9 +231,9 @@ jobs:
           compression-level: 0
           overwrite: true
 
-  rust:
+  pg:
     name: PostgreSQL 17 tests (${{ matrix.suite }})
-    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
+    if: github.event_name == 'workflow_dispatch' || inputs.run-server || inputs.run-cli || inputs.run-pwa
     needs: build-linux
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -278,7 +312,7 @@ jobs:
 
   cli-linux:
     name: Native CLI tests (ubuntu-latest)
-    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
+    if: github.event_name == 'workflow_dispatch' || inputs.run-cli
     needs: build-linux
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -298,7 +332,7 @@ jobs:
         run: make ci-rust-restore ci-rust-test CI_RUST_SUITE=native
 
   worker:
-    if: github.event_name == 'workflow_dispatch' || inputs.run-rust
+    if: github.event_name == 'workflow_dispatch' || inputs.run-worker
     needs: build-linux
     uses: ./.github/workflows/worker.yml
     with:
@@ -361,22 +395,27 @@ jobs:
 
   verify:
     name: Verify Rust, Worker, and prebuilt image checks
-    needs: [checks, package, build-linux, rust, cli-linux, worker, cli-platforms, deny, image]
+    needs: [checks, package, build-linux, pg, cli-linux, worker, cli-platforms, deny, image]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5
     outputs:
-      deny_result: ${{ needs.deny.result }}
+      observed: ${{ steps.results.outputs.observed }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Verify expected check results
+        id: results
         env:
           CI_NEEDS: ${{ toJSON(needs) }}
-          RUN_RUST: ${{ github.event_name == 'workflow_dispatch' || inputs.run-rust }}
-          RUN_PACKAGE: ${{ github.event_name == 'workflow_dispatch' || inputs.run-package }}
-          RUN_DENY: ${{ github.event_name == 'workflow_dispatch' || inputs.run-deny }}
+          CHECKS: ${{ github.event_name == 'workflow_dispatch' || inputs.run-checks }}
+          PWA: ${{ inputs.run-pwa || false }}
+          SERVER: ${{ github.event_name == 'workflow_dispatch' || inputs.run-server }}
+          CLI: ${{ github.event_name == 'workflow_dispatch' || inputs.run-cli }}
+          WORKER: ${{ github.event_name == 'workflow_dispatch' || inputs.run-worker }}
+          PACKAGE: ${{ github.event_name == 'workflow_dispatch' || inputs.run-package }}
+          DENY: ${{ github.event_name == 'workflow_dispatch' || inputs.run-deny }}
           NATIVE_PLATFORMS: ${{ github.event_name == 'workflow_dispatch' || inputs.native-platforms }}
-          SMOKE_IMAGE: ${{ github.event_name == 'pull_request' && inputs.smoke-image }}
+          IMAGE: ${{ github.event_name == 'pull_request' && inputs.smoke-image }}
         run: python3 scripts/ci-gate.py verify-rust

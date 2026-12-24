@@ -9,40 +9,41 @@ import subprocess
 import sys
 
 
-# PR smoke tests follow the server build. CLI and client manifests are needed
-# to load the workspace; their sources are outside the server's build graph.
-PR_IMAGE_INPUTS = (
-    "Cargo.*", "rust-toolchain.toml", ".cargo/*", "Dockerfile*", ".dockerignore", "LICENSE",
-    "crates/owlspace-types/*", "crates/owlspace-client/Cargo.toml", "crates/owlspace-cli/Cargo.toml",
-    "crates/owlspace-server/Cargo.toml", "crates/owlspace-server/build.rs",
-    "crates/owlspace-server/migrations/*", "crates/owlspace-server/src/*",
-    "crates/owlspace-server/web/*", "scripts/docker/*", "deploy/self-host/*",
-    ".github/workflows/images.yml", ".github/workflows/image-smoke.yml",
-)
 SOURCE_IMAGE_INPUTS = ("Dockerfile*", ".dockerignore", "scripts/docker/*")
+PREBUILT_IMAGE_INPUTS = ("deploy/self-host/*", ".github/workflows/images.yml", ".github/workflows/image-smoke.yml")
 COMPONENT_INPUTS = {
-    # The Rust workflow builds the Gateway artifact used by the Worker checks.
-    "rust": (
-        "Cargo.*", "rust-toolchain.toml", "rustfmt.toml", "clippy.toml", "deny.toml", ".cargo/*",
-        "Makefile", "README.md", "LICENSE*", "crates/*", "deploy/cloudflare/worker/*",
-        "scripts/release/*", "scripts/test-postgres.sh", "scripts/ci-rust-*", "scripts/ci-server-test-times.tsv",
-        "scripts/test_ci_rust_tests.py", "scripts/snapshot-test-pwa.py", "scripts/test_snapshot_test_pwa.py",
-        ".github/workflows/rust.yml", ".github/workflows/worker.yml", ".github/workflows/release.yml",
-    ),
-    "web": ("crates/owlspace-server/web/*", "crates/owlspace-types/*", "Makefile", ".github/workflows/web.yml"),
+    "web": ("crates/owlspace-server/web/*", ".github/workflows/web.yml"),
+    "cli": ("crates/owlspace-cli/*", "crates/owlspace-client/*"),
+    "server": ("crates/owlspace-server/*",),
+    "types": ("crates/owlspace-types/*",),
+    "worker": ("deploy/cloudflare/worker/*", ".github/workflows/worker.yml"),
     "site": ("site/*", ".github/workflows/site*.yml"),
 }
-DISPATCH_INPUTS = {".github/workflows/ci.yml", "scripts/ci-gate.py"}
-FULL_CHECK_EVENTS = {"schedule", "workflow_dispatch"}
-NATIVE_PLATFORM_INPUTS = (
-    "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/*",
-    "crates/owlspace-client/*", "crates/owlspace-cli/*", ".github/workflows/rust.yml",
+PACKAGE_ONLY_INPUTS = ("README.md", "LICENSE*", ".gitignore", "scripts/release/*", ".github/workflows/release.yml")
+HYGIENE_INPUTS = (
+    "spec/*", "AGENTS.md", "CLAUDE.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "DESIGN.md", "DEVELOPMENT.md",
+    "SECURITY.md", ".agents/*", ".claude/*", ".github/ISSUE_TEMPLATE/*", ".github/assets/*",
+    ".github/pull_request_template.md", ".github/CODEOWNERS", ".github/FUNDING.yml",
+    ".github/actionlint.yaml", ".github/dependabot.yml", ".github/workflows/pr-*.yml",
+    ".editorconfig", ".gitattributes", ".pre-commit-config.yaml", ".rumdl.toml",
+    "scripts/check_migrations.py", "scripts/test_check_migrations.py", "scripts/test_ci_gate.py",
+    "scripts/validate-pr-title.py", "scripts/test_validate_pr_title.py", "dev/*",
 )
-DENY_INPUTS = ("Cargo.toml", "Cargo.lock", "deny.toml", ".github/workflows/rust.yml")
+# Exact reviewed Rust modules; new files and platform boundaries keep both OS jobs.
+PORTABLE_RUST = frozenset(
+    f"crates/owlspace-{crate}/src/{module}.rs"
+    for crate, modules in (
+        ("cli", "collaboration connectors harnesses shortcuts skills"),
+        ("client", "auth automation channels collaboration connectors dispatch error fleet kanban pages skills transport ws"),
+    )
+    for module in modules.split()
+)
+FULL_CHECK_EVENTS = {"schedule", "workflow_dispatch"}
+RUST_INPUTS = ("checks", "pwa", "server", "cli", "worker", "package", "native_platforms", "deny")
+SERVER_PG_SUITES = ("server-pg-s3", "server-pg-interop", "server-pg")
 PACKAGE_INPUTS = (
     "Cargo.toml", "Cargo.lock", "rust-toolchain.toml", ".cargo/*",
-    "README.md", "LICENSE*", ".gitignore", "Makefile", "scripts/release/*",
-    ".github/workflows/release.yml", ".github/workflows/rust.yml",
+    *PACKAGE_ONLY_INPUTS,
     # The registry-layout build compiles both crates and catches omitted source includes.
     "crates/owlspace-types/src/*", "crates/owlspace-server/src/*", "crates/owlspace-server/build.rs",
     "crates/owlspace-server/migrations/*", "crates/owlspace-server/skills/*", "crates/owlspace-cli/skills/*",
@@ -61,13 +62,12 @@ def matches(path, patterns):
     return any(fnmatch.fnmatchcase(path, pattern) for pattern in patterns)
 
 
-def image_input(path):
-    # The server embeds these Markdown assets in the binary.
-    return path.startswith("crates/owlspace-server/skills/") or (
-        matches(path, PR_IMAGE_INPUTS)
-        and not path.endswith(".md")
-        and not path.startswith("crates/owlspace-server/web/tests/")
-    )
+def component(path):
+    return next((name for name, patterns in COMPONENT_INPUTS.items() if matches(path, patterns)), None)
+
+
+def portable_cli_input(path):
+    return path in PORTABLE_RUST or matches(path, ("crates/owlspace-cli/skills/*.md",))
 
 
 def crate_manifest(path):
@@ -86,14 +86,14 @@ def package_input(path):
             and parts[2] not in ("src", "tests"))
 
 
-def large_package_source_changed(paths):
+def large_package_source_changed(paths, head="HEAD"):
     patterns = tuple(f"crates/{crate}/tests/*" for crate in DEFAULT_PACKAGE_CRATES)
     patterns += ("crates/owlspace-cli/src/*", "crates/owlspace-client/src/*", "crates/owlspace-server/web/src/*")
     candidates = {path for path in paths if matches(path, patterns)}
     if not candidates:
         return False
     # Read sizes from the checked-out commit, not the working tree or untracked files.
-    entries = subprocess.check_output(["git", "ls-tree", "-rlz", "HEAD", "--", "crates"])
+    entries = subprocess.check_output(["git", "ls-tree", "-rlz", head, "--", "crates"])
     for entry in entries.split(b"\0")[:-1]:
         info, path = entry.split(b"\t", 1)
         _, kind, _, size = info.split()
@@ -102,19 +102,41 @@ def large_package_source_changed(paths):
     return False
 
 
-def select_checks(paths, event, run_all=False, *, large_source_changed=False):
-    run_all = run_all or event in FULL_CHECK_EVENTS or not DISPATCH_INPUTS.isdisjoint(paths)
-    checks = {job: run_all or any(matches(path, pats) for path in paths) for job, pats in COMPONENT_INPUTS.items()}
-    # These decisions are inputs to the reusable Rust workflow.
+def select_checks(paths, event, run_all=False, *, draft=False, large_source_changed=False):
+    checks = dict.fromkeys((*RUST_INPUTS, "web", "site"), False) | {"image": "none"}
+    if draft and event == "pull_request":
+        return checks
+
+    by_component = {name: set() for name in COMPONENT_INPUTS}
+    for path in paths:
+        if name := component(path):
+            by_component[name].add(path)
+        elif path != "deny.toml" and not matches(path, (
+            *PACKAGE_ONLY_INPUTS, *HYGIENE_INPUTS, *SOURCE_IMAGE_INPUTS, *PREBUILT_IMAGE_INPUTS,
+        )):
+            # Includes shared dependencies, CI dispatch/build tooling, and new surfaces.
+            run_all = True
+
+    run_all |= event in FULL_CHECK_EVENTS
+    types_changed = bool(by_component["types"])
+    for job in ("server", "cli", "web"):
+        checks[job] = run_all or types_changed or bool(by_component[job])
+    checks["worker"] = checks["server"] or bool(by_component["worker"])
+    checks["site"] = run_all or bool(by_component["site"])
+    checks["checks"] = checks["server"] or checks["cli"]
+    # The Server shards already include the embedded PWA tests.
+    checks["pwa"] = not checks["server"] and any(
+        not path.startswith("crates/owlspace-server/web/tests/") for path in by_component["web"]
+    )
     checks["package"] = run_all or any(map(package_input, paths)) or large_source_changed
-    checks["native_platforms"] = run_all or any(matches(path, NATIVE_PLATFORM_INPUTS) for path in paths)
-    checks["deny"] = run_all or any(crate_manifest(path) or matches(path, DENY_INPUTS) for path in paths)
-    checks["rust"] |= checks["package"] or checks["native_platforms"] or checks["deny"]
-    checks["image"] = "none"
+    checks["native_platforms"] = run_all or any(not portable_cli_input(path) for path in by_component["cli"])
+    checks["deny"] = run_all or "deny.toml" in paths or any(map(crate_manifest, paths))
     if event == "pull_request":
-        if any(matches(path, SOURCE_IMAGE_INPUTS) and image_input(path) for path in paths):
+        if any(matches(path, SOURCE_IMAGE_INPUTS) for path in paths):
             checks["image"] = "source"
-        elif run_all or any(map(image_input, paths)):
+        elif run_all or checks["pwa"] or checks["server"] or any(
+            matches(path, PREBUILT_IMAGE_INPUTS) and not path.endswith(".md") for path in paths
+        ):
             checks["image"] = "prebuilt"
     return checks
 
@@ -175,43 +197,60 @@ def verify_results(needs, required):
     return int(failed)
 
 
-def verify_checks(needs):
+def verify_checks(needs, *, draft=False):
     outputs = needs.get("changes", {}).get("outputs", {})
     required = dict.fromkeys(("changes", "hygiene", "workflows"), True)
-    required.update({job: dispatch_flag(outputs, job) for job in COMPONENT_INPUTS})
-    package = dispatch_flag(outputs, "package")
-    native_platforms = dispatch_flag(outputs, "native_platforms")
-    deny = dispatch_flag(outputs, "deny")
-    if (package or native_platforms or deny) and not required["rust"]:
-        raise ValueError("package, native_platforms, and deny require the full Rust workflow")
-
+    required.update({job: dispatch_flag(outputs, job) for job in ("web", "site")})
+    rust = {name: dispatch_flag(outputs, name) for name in RUST_INPUTS}
     image_mode = outputs.get("image")
     if image_mode not in ("none", "prebuilt", "source"):
         raise ValueError(f"image: expected 'none', 'prebuilt', or 'source', got {image_mode!r}")
     required["image"] = image_mode == "source"
-    required["rust"] |= image_mode == "prebuilt"
+    rust["image"] = image_mode == "prebuilt"
+    required["rust"] = any(rust.values())
+    if draft:
+        print("Draft pull request: heavy checks are skipped until ready for review")
+        if any(required[job] for job in ("rust", "web", "site", "image")):
+            raise ValueError("Draft pull request selected a heavy check")
+
     result = verify_results(needs, required)
-    if required["rust"] and result == 0:
-        # Compare the job outcome against the original decision, even if the caller
-        # passed the wrong reusable-workflow input and its internal gate succeeded.
-        actual_deny = needs["rust"].get("outputs", {}).get("deny_result")
-        expected_deny = "success" if deny else "skipped"
-        print(f"Rust workflow deny: {actual_deny} (expected {expected_deny})")
-        return int(actual_deny != expected_deny)
+    if required["rust"] and not result:
+        # Verify actual nested outcomes against the original routing, not the caller's inputs.
+        observed = needs["rust"].get("outputs", {}).get("observed")
+        if not observed:
+            raise ValueError("Missing Rust workflow results")
+        return verify_rust_checks(json.loads(observed), rust)
     return result
 
 
 def verify_rust_checks(needs, decisions):
-    run_rust = dispatch_flag(decisions, "RUN_RUST")
-    required = dict.fromkeys(("checks", "rust", "cli-linux", "worker"), run_rust)
-    required["build-linux"] = True
-    required["package"] = dispatch_flag(decisions, "RUN_PACKAGE")
-    required["cli-platforms"] = dispatch_flag(decisions, "NATIVE_PLATFORMS")
-    required["deny"] = dispatch_flag(decisions, "RUN_DENY")
-    required["image"] = dispatch_flag(decisions, "SMOKE_IMAGE")
-    if (required["package"] or required["cli-platforms"] or required["deny"]) and not run_rust:
-        raise ValueError("RUN_PACKAGE, NATIVE_PLATFORMS, and RUN_DENY require RUN_RUST")
-    return verify_results(needs, required)
+    suites = ()
+    if decisions["server"]:
+        suites = (*SERVER_PG_SUITES, "cli-e2e")
+    else:
+        if decisions["cli"]:
+            suites += ("cli-e2e",)
+        if decisions["pwa"]:
+            suites += ("pwa",)
+    required = {job: decisions[job] for job in ("checks", "worker", "package", "deny", "image")}
+    required |= {
+        "cli-linux": decisions["cli"],
+        "cli-platforms": decisions["native_platforms"],
+        "pg": bool(suites),
+        "build-linux": bool(suites) or decisions["worker"] or decisions["image"],
+    }
+    result = verify_results(needs, required)
+    if result or not suites:
+        return result
+    matrix = json.loads(needs["build-linux"].get("outputs", {}).get("matrix") or "{}")
+    expected = {"include": [
+        {"suite": suite, "versity": suite == SERVER_PG_SUITES[0], "interop": suite == SERVER_PG_SUITES[1]}
+        for suite in suites
+    ]}
+    if matrix != expected:
+        print(f"PostgreSQL matrix: {matrix} (expected {expected})")
+        return 1
+    return 0
 
 
 def main():
@@ -220,18 +259,25 @@ def main():
             print(resolve_base(event, base) or "")
             return 0
         case ["paths", event, base]:
+            draft = dispatch_flag(os.environ, "DRAFT_PR")
             resolved = resolve_base(event, base)
             paths = changed_paths(resolved) if resolved is not None else set()
-            checks = select_checks(paths, event, run_all=resolved is None,
-                                   large_source_changed=large_package_source_changed(paths))
+            checks = select_checks(paths, event, run_all=resolved is None, draft=draft,
+                                   large_source_changed=not draft and large_package_source_changed(paths))
             for job, required in checks.items():
                 value = str(required).lower() if isinstance(required, bool) else required
                 print(f"{job}={value}")
             return 0
         case ["verify"]:
-            return verify_checks(json.loads(os.environ["CI_NEEDS"]))
+            return verify_checks(json.loads(os.environ["CI_NEEDS"]), draft=dispatch_flag(os.environ, "DRAFT_PR"))
         case ["verify-rust"]:
-            return verify_rust_checks(json.loads(os.environ["CI_NEEDS"]), os.environ)
+            decisions = {name: dispatch_flag(os.environ, name.upper()) for name in (*RUST_INPUTS, "image")}
+            needs = json.loads(os.environ["CI_NEEDS"])
+            result = verify_rust_checks(needs, decisions)
+            if not result and (output := os.environ.get("GITHUB_OUTPUT")):
+                with open(output, "a", encoding="utf-8") as stream:
+                    print(f"observed={json.dumps(needs, separators=(',', ':'))}", file=stream)
+            return result
         case _:
             sys.exit("usage: ci-gate.py {base|paths} EVENT BASE | {verify|verify-rust}")
 
