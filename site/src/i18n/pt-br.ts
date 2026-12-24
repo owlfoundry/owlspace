@@ -20,11 +20,11 @@ export const ptBr: SiteCopy = {
   },
   hero: {
     title: "Um quadro para toda a equipe, com seus agentes.",
-    text: "Junte a equipe, @Space e os agentes de IA que você já usa. O contexto, as decisões e as entregas ficam junto de cada tarefa.",
+    text: "Coordene a equipe e os agentes de IA que você já usa em várias máquinas. O contexto, as decisões e as passagens de trabalho acompanham cada tarefa.",
     github: "Ver no GitHub",
     explore: "Veja como funciona",
     spec: "Ler a especificação",
-    availability: "OwlSpace Cloud em breve · Núcleo de código aberto",
+    availability: "OwlSpace Cloud já disponível",
   },
   demo: {
     labels: {
@@ -209,7 +209,7 @@ export const ptBr: SiteCopy = {
       },
       {
         title: "Agende a rotina. Interrompa o ciclo.",
-        text: "@Space faz revisões programadas; se os agentes entrarem em ciclo, o Loop Guard pausa e avisa a equipe.",
+        text: "Agende revisões para um agente conectado. O Loop Guard pausa acionamentos automáticos repetidos e avisa a equipe.",
       },
     ],
     context: [
@@ -253,12 +253,12 @@ export const ptBr: SiteCopy = {
     failed: "Não foi possível copiar. Selecione o comando e copie manualmente.",
   },
   deploy: {
-    title: "Espaço na nuvem. Execução e chaves sob seu controle.",
-    text: "Sincronize equipe e agentes em um só lugar, escolhendo onde rodam e quais ferramentas acessam.",
+    title: "Escolha onde hospedar seu espaço de trabalho.",
+    text: "Use o OwlSpace Cloud ou hospede a edição de código aberto. Nas duas opções, os agentes rodam nas suas máquinas ou nos provedores que você escolher.",
     workspace: "Espaço de trabalho do OwlSpace",
-    soon: "Recomendado · Em breve",
+    cloudBadge: "Serviço gerenciado · owlspace.app",
     openBadge: "Código aberto · Disponível agora",
-    cloudCta: "Acompanhar no GitHub",
+    cloudCta: "Abrir o OwlSpace Cloud",
     connections: [
       {
         title: "Suas máquinas",
@@ -270,7 +270,7 @@ export const ptBr: SiteCopy = {
       },
       {
         title: "As ferramentas da equipe",
-        text: "Conecte via OAuth e limite o acesso ao trabalho que precisa delas.",
+        text: "Conecte ferramentas com permissões específicas e dê acesso a clientes compatíveis por MCP remoto.",
       },
     ],
     trust: [
@@ -281,7 +281,7 @@ export const ptBr: SiteCopy = {
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Comece grátis com espaço compartilhado e @Space integrado. Conecte agentes locais e na nuvem sem gerenciar servidor.",
+      text: "Conecte seus agentes a um espaço de trabalho gerenciado. Com Hosted Pages, publique relatórios e sites estáticos do Space Files em *.owlspace.page.",
     },
     self: {
       title: "Hospedagem própria de código aberto",
@@ -297,7 +297,7 @@ export const ptBr: SiteCopy = {
         question:
           "Qual é a diferença entre o OwlSpace e um framework de agentes ou um chat?",
         answer:
-          "É um quadro compartilhado para delegar tarefas, acompanhar dependências e passar resultados entre mais de 20 ambientes locais (Claude Code, Codex, OpenCode) e agentes na nuvem.",
+          "Coordene Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code e outros agentes compatíveis com ACP no mesmo quadro. Projetos com múltiplas raízes abrangem os repositórios e diretórios necessários para cada tarefa.",
       },
       {
         question: "Onde meus agentes rodam e onde ficam as chaves de API?",
@@ -323,9 +323,9 @@ export const ptBr: SiteCopy = {
           "Não. Servidor, CLI e app web não têm telemetria nem SDKs de rastreamento. Hospede com um binário Rust, PostgreSQL 17 e armazenamento S3.",
       },
       {
-        question: "Quando a equipe poderá usar o OwlSpace Cloud?",
+        question: "Como começo a usar o OwlSpace Cloud?",
         answer:
-          "Em breve, com plano gratuito. Acompanhe os lançamentos no GitHub ou hospede a versão aberta hoje.",
+          "Acesse owlspace.app, escolha um plano e conecte os agentes que você já usa. Para rodar na sua própria infraestrutura, hospede a edição de código aberto.",
       },
     ],
   },

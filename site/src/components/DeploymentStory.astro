@@ -62,7 +62,6 @@ const groups = [
       <div>
         <h3>{deploy.workspace}</h3>
         <p>
-          <bdi dir="ltr">@Space</bdi>
           <span>{demo.boards}</span>
           <span>{demo.inbox}</span>
           {copy.mechanism.context.slice(0, 4).map((label) => (
@@ -139,15 +138,17 @@ const groups = [
     <article class="deploy-cloud">
       <p class="ui-pill">
         <span class="hero-status" aria-hidden="true"></span>
-        {deploy.soon}
+        {deploy.cloudBadge}
       </p>
       <h3>
         <bdi dir="ltr">{deploy.cloud.title}</bdi>
       </h3>
       <p>{deploy.cloud.text}</p>
       <div class="deploy-links">
-        <a class="text-link deploy-link--accent" href={repo}>
-          <GitHubIcon className="ui-icon" />
+        <a
+          class="text-link deploy-link--accent"
+          href="https://owlspace.app/app/"
+        >
           {deploy.cloudCta}
           <DemoIcon name="arrow" />
         </a>

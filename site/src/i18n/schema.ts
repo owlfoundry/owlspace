@@ -279,7 +279,7 @@ export interface SiteCopy {
     trust: [string, string, string, string];
     self: Titled;
     cloud: Titled;
-    soon: string;
+    cloudBadge: string;
     openBadge: string;
     cloudCta: string;
   };

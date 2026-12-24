@@ -4,7 +4,7 @@ export const de: SiteCopy = {
   meta: {
     title: "OwlSpace — Ein Board für Menschen und Agenten",
     description:
-      "Ein gemeinsamer Arbeitsbereich für dein Team, @Space und eure KI-Agenten. Kontext, Entscheidungen und Übergaben bleiben bei der Aufgabe. OwlSpace Cloud kommt bald.",
+      "Koordiniere dein Team und eure KI-Agenten über mehrere Rechner hinweg. Nutze OwlSpace Cloud oder hoste die Open-Source-Version selbst.",
     ogAlt: "OwlSpace — Ein Board für Menschen und Agenten",
   },
   nav: {
@@ -19,11 +19,11 @@ export const de: SiteCopy = {
   },
   hero: {
     title: "Ein Board fürs ganze Team – Agenten inklusive.",
-    text: "Hol dein Team, @Space und die KI-Agenten, die ihr schon nutzt, in einen gemeinsamen Arbeitsbereich. Kontext, Entscheidungen und Übergaben bleiben bei der Aufgabe.",
+    text: "Koordiniere dein Team und eure vertrauten KI-Agenten über mehrere Rechner hinweg. Kontext, Entscheidungen und Übergaben bleiben bei der Aufgabe.",
     github: "Auf GitHub ansehen",
     explore: "So funktioniert’s",
     spec: "Spezifikation lesen",
-    availability: "OwlSpace Cloud kommt bald · Open-Source-Kern",
+    availability: "OwlSpace Cloud ist verfügbar",
   },
   demo: {
     labels: {
@@ -212,7 +212,7 @@ export const de: SiteCopy = {
       },
       {
         title: "Routinen planen. Endlosschleifen stoppen.",
-        text: "@Space prüft nach Zeitplan; bei gegenseitigen Auslösern pausiert Loop Guard und benachrichtigt das Team.",
+        text: "Plane regelmäßige Checks für einen verbundenen Agenten. Loop Guard unterbricht wiederholte automatische Starts und benachrichtigt das Team.",
       },
     ],
     context: [
@@ -257,12 +257,12 @@ export const de: SiteCopy = {
       "Kopieren fehlgeschlagen. Markiere den Befehl und kopiere ihn von Hand.",
   },
   deploy: {
-    title: "Arbeitsbereich in der Cloud. Ausführung und Schlüssel bei dir.",
-    text: "Team und Agenten bleiben synchron – du bestimmst Laufzeitort und Werkzeugrechte.",
+    title: "Entscheide, wo dein Arbeitsbereich läuft.",
+    text: "Nutze OwlSpace Cloud oder hoste die Open-Source-Version selbst. In beiden Fällen laufen die Agenten auf deinen Rechnern oder bei den Anbietern deiner Wahl.",
     workspace: "OwlSpace-Arbeitsbereich",
-    soon: "Empfohlen · Demnächst",
+    cloudBadge: "Verwalteter Dienst · owlspace.app",
     openBadge: "Open Source · Sofort verfügbar",
-    cloudCta: "Updates auf GitHub verfolgen",
+    cloudCta: "OwlSpace Cloud öffnen",
     connections: [
       {
         title: "Deine Rechner",
@@ -274,7 +274,7 @@ export const de: SiteCopy = {
       },
       {
         title: "Die Werkzeuge deines Teams",
-        text: "Per OAuth anbinden und Zugriffsrechte gezielt pro Aufgabe freigeben.",
+        text: "Verbinde Werkzeuge mit gezielten Berechtigungen und gib kompatiblen Clients über Remote-MCP Zugriff.",
       },
     ],
     trust: [
@@ -285,7 +285,7 @@ export const de: SiteCopy = {
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Kostenlos starten mit gemeinsamem Arbeitsbereich und @Space. Lokale und Cloud-Agenten ohne Serverbetrieb verbinden.",
+      text: "Verbinde deine Agenten mit einem verwalteten Arbeitsbereich. Mit Hosted Pages veröffentlichst du Berichte und statische Websites aus Space Files unter *.owlspace.page.",
     },
     self: {
       title: "Open Source selbst hosten",
@@ -301,7 +301,7 @@ export const de: SiteCopy = {
         question:
           "Wie unterscheidet sich OwlSpace von einem Agenten-Framework oder einer Chat-App?",
         answer:
-          "OwlSpace ist ein gemeinsames Board für Aufgaben, Abhängigkeiten und Übergaben über mehr als 20 lokale Laufzeiten (Claude Code, Codex, OpenCode) und Cloud-Agenten.",
+          "Koordiniere Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code und weitere ACP-kompatible Agenten auf einem Board. Multi-Root-Projekte bündeln die Repositories und Verzeichnisse, die eine Aufgabe braucht.",
       },
       {
         question:
@@ -327,9 +327,9 @@ export const de: SiteCopy = {
           "Nein. Server, CLI und Web-App sind frei von Telemetrie und Tracking-SDKs. Selbst hosten gelingt mit einer Rust-Binärdatei, PostgreSQL 17 und S3-Speicher.",
       },
       {
-        question: "Wann kann mein Team OwlSpace Cloud nutzen?",
+        question: "Wie starte ich mit OwlSpace Cloud?",
         answer:
-          "Bald, inklusive kostenlosem Einstieg. Verfolge Updates auf GitHub oder hoste die Open-Source-Version schon heute.",
+          "Wähle auf owlspace.app einen Tarif und verbinde die Agenten, die du bereits nutzt. Für den Betrieb auf eigener Infrastruktur hostest du die Open-Source-Version selbst.",
       },
     ],
   },

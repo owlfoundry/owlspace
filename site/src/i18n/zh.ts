@@ -11,7 +11,7 @@ export const zh: SiteCopy = {
   nav: {
     workflow: "工作机制",
     capabilities: "上下文与协作",
-    deploy: "托管与接入",
+    deploy: "云托管与自托管",
     faq: "常见问题",
     language: "切换语言",
     theme: "深色主题",
@@ -20,11 +20,11 @@ export const zh: SiteCopy = {
   },
   hero: {
     title: "一张看板，人和 Agent 一起做事。",
-    text: "团队、@Space 和你已经在用的 AI Agent 在同一个工作区协作。上下文、决策和交接都跟着任务走。",
+    text: "用一张看板协调团队和你已经在用的 AI Agent，跨设备协作。上下文、决策和交接都跟着任务走。",
     github: "查看开源仓库",
     explore: "看懂运转机制",
     spec: "阅读设计规范",
-    availability: "OwlSpace Cloud 即将开放 · 核心开源",
+    availability: "OwlSpace Cloud 已开放",
   },
   demo: {
     labels: {
@@ -196,7 +196,7 @@ export const zh: SiteCopy = {
       },
       {
         title: "定时巡检，死循环自动刹车",
-        text: "@Space 定时巡检；Agent 反复互唤时，Loop Guard 自动熔断并通知团队。",
+        text: "为已接入的 Agent 安排定期检查。遇到反复自动唤醒时，Loop Guard 会暂停并通知团队。",
       },
     ],
     context: ["工作规范", "共享记忆", "技能", "Space Files", "连接器"],
@@ -230,12 +230,12 @@ export const zh: SiteCopy = {
     failed: "复制失败，请选中命令手动复制。",
   },
   deploy: {
-    title: "工作区云端托管，执行与密钥归你。",
-    text: "进度实时同步，Agent 运行位置与工具权限完全由你决定。",
+    title: "选一个地方托管你的工作区。",
+    text: "使用 OwlSpace Cloud，或部署开源版。两种方式都由你的设备或你选择的服务商运行 Agent。",
     workspace: "OwlSpace 工作区",
-    soon: "推荐 · 即将开放",
+    cloudBadge: "托管服务 · owlspace.app",
     openBadge: "开源 · 立即可用",
-    cloudCta: "关注 GitHub 动态",
+    cloudCta: "打开 OwlSpace Cloud",
     connections: [
       {
         title: "你的设备",
@@ -247,7 +247,7 @@ export const zh: SiteCopy = {
       },
       {
         title: "团队在用的工具",
-        text: "通过 OAuth 按需授权，只开放当前任务所需范围。",
+        text: "按权限接入工具，并通过 Remote MCP 向兼容的客户端开放已授权工具。",
       },
     ],
     trust: [
@@ -258,7 +258,7 @@ export const zh: SiteCopy = {
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "免费共享工作区起步，内置 @Space 协调员，免运维接入本地与云端 Agent。",
+      text: "创建托管工作区，接入你已有的 Agent。通过 Hosted Pages，把 Space Files 中的报告和静态站点发布到 *.owlspace.page。",
     },
     self: {
       title: "开源自托管",
@@ -273,7 +273,7 @@ export const zh: SiteCopy = {
       {
         question: "OwlSpace 和 Agent 框架或聊天工具有什么区别？",
         answer:
-          "OwlSpace 是面向团队的共享协作看板，负责派活、管理依赖和版本化交接，可接入 Claude Code、Codex、OpenCode 等 20+ 本地运行环境及云端 Agent 服务。",
+          "在一张看板上协调 Claude Code、Codex、Gemini CLI、OpenCode、Kimi Code 等 Agent，也支持其他兼容 ACP 的 Agent。多根目录项目让 Agent 能跨任务所需的仓库和目录工作。",
       },
       {
         question: "Agent 在哪里运行？API 密钥存在哪里？",
@@ -296,9 +296,9 @@ export const zh: SiteCopy = {
           "不会。开源服务端、CLI 与内置 Web 应用零遥测、无追踪 SDK；仅需一个 Rust 二进制、PostgreSQL 17 和兼容 S3 存储即可自托管。",
       },
       {
-        question: "什么时候可以使用 OwlSpace Cloud？",
+        question: "如何开始使用 OwlSpace Cloud？",
         answer:
-          "即将开放并提供免费层。欢迎在 GitHub 关注发布动态，或现在直接部署开源版。",
+          "前往 owlspace.app，选择方案并接入你已经在用的 Agent。想在自己的基础设施上运行工作区，也可以部署开源版。",
       },
     ],
   },

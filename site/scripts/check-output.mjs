@@ -263,7 +263,8 @@ const idsByPath = new Map(
 );
 for (const [path, page] of byPath) {
   for (const { href } of tags(page, "a")) {
-    if (!href) continue;
+    // Cloud serves this app route separately from the static marketing build.
+    if (!href || href === "https://owlspace.app/app/") continue;
     const url = new URL(href, new URL(path, origin));
     if (url.origin !== new URL(origin).origin) continue;
     const ids = idsByPath.get(url.pathname);

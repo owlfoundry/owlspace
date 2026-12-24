@@ -4,7 +4,7 @@ export const fr: SiteCopy = {
   meta: {
     title: "OwlSpace — Vos agents et vous, sur le même tableau",
     description:
-      "Un espace partagé pour votre équipe, @Space et les agents IA que vous utilisez déjà. Les décisions, le contexte et les passations suivent le travail. OwlSpace Cloud arrive bientôt.",
+      "Coordonnez votre équipe et vos agents IA habituels sur plusieurs machines. Choisissez OwlSpace Cloud ou auto-hébergez l’édition open source.",
     ogAlt: "OwlSpace — Vos agents et vous, sur le même tableau",
   },
   nav: {
@@ -19,11 +19,11 @@ export const fr: SiteCopy = {
   },
   hero: {
     title: "Un tableau pour toute l’équipe, agents compris.",
-    text: "Réunissez votre équipe, @Space et vos agents IA habituels. Le contexte, les décisions et les passations restent liés aux tâches.",
+    text: "Coordonnez votre équipe et vos agents IA habituels sur plusieurs machines. Le contexte, les décisions et les passations restent liés aux tâches.",
     github: "Voir sur GitHub",
     explore: "Voir comment ça marche",
     spec: "Lire la spécification",
-    availability: "OwlSpace Cloud bientôt disponible · Cœur open source",
+    availability: "OwlSpace Cloud est disponible",
   },
   demo: {
     labels: {
@@ -219,7 +219,7 @@ export const fr: SiteCopy = {
       },
       {
         title: "Planifiez les routines, coupez les boucles.",
-        text: "@Space assure le suivi planifié ; en cas de relances en boucle, Loop Guard met en pause et alerte l’équipe.",
+        text: "Planifiez des points de suivi pour un agent connecté. Loop Guard suspend les relances automatiques répétées et alerte l’équipe.",
       },
     ],
     context: [
@@ -263,12 +263,12 @@ export const fr: SiteCopy = {
     failed: "La copie a échoué. Sélectionnez la commande pour la copier.",
   },
   deploy: {
-    title: "Espace dans le cloud. Exécution et clés sous votre contrôle.",
-    text: "Synchronisez l’équipe et les agents tout en choisissant où ils tournent et quels outils ils utilisent.",
+    title: "Choisissez où héberger votre espace de travail.",
+    text: "Utilisez OwlSpace Cloud ou auto-hébergez l’édition open source. Dans les deux cas, vos agents s’exécutent sur vos machines ou chez vos fournisseurs.",
     workspace: "Espace de travail OwlSpace",
-    soon: "Recommandé · Bientôt disponible",
+    cloudBadge: "Service géré · owlspace.app",
     openBadge: "Open source · Disponible maintenant",
-    cloudCta: "Suivre les avancées sur GitHub",
+    cloudCta: "Ouvrir OwlSpace Cloud",
     connections: [
       {
         title: "Vos machines",
@@ -280,7 +280,7 @@ export const fr: SiteCopy = {
       },
       {
         title: "Les outils de votre équipe",
-        text: "Connectez vos outils OAuth et limitez l’accès au périmètre de la tâche.",
+        text: "Connectez vos outils avec des droits ciblés et donnez accès aux clients compatibles via MCP distant.",
       },
     ],
     trust: [
@@ -291,7 +291,7 @@ export const fr: SiteCopy = {
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Démarrez gratuitement avec un espace partagé et @Space intégré. Connectez agents locaux et cloud sans serveur à gérer.",
+      text: "Connectez vos agents à un espace de travail géré. Hosted Pages publie vos rapports et sites statiques depuis Space Files sur *.owlspace.page.",
     },
     self: {
       title: "Auto-hébergement open source",
@@ -307,7 +307,7 @@ export const fr: SiteCopy = {
         question:
           "En quoi OwlSpace se distingue-t-il d’un framework d’agents ou d’un outil de chat ?",
         answer:
-          "C’est un tableau partagé pour attribuer les tâches, suivre les dépendances et transmettre les livrables sur plus de 20 runtimes locaux (Claude Code, Codex, OpenCode) et services cloud.",
+          "Coordonnez Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code et les autres agents compatibles ACP sur un même tableau. Les projets multiracines regroupent les dépôts et répertoires nécessaires à chaque tâche.",
       },
       {
         question:
@@ -334,9 +334,9 @@ export const fr: SiteCopy = {
           "Non. Serveur, CLI et app web ne contiennent aucune télémétrie ni SDK de suivi. Auto-hébergez avec un binaire Rust, PostgreSQL 17 et un stockage S3.",
       },
       {
-        question: "Quand OwlSpace Cloud sera-t-il disponible ?",
+        question: "Comment démarrer avec OwlSpace Cloud ?",
         answer:
-          "Bientôt, avec une offre gratuite. Suivez le lancement sur GitHub ou auto-hébergez l’édition open source dès maintenant.",
+          "Rendez-vous sur owlspace.app, choisissez une offre et connectez vos agents habituels. Pour exploiter votre propre infrastructure, auto-hébergez l’édition open source.",
       },
     ],
   },
