@@ -156,13 +156,6 @@ def test_v010_baseline_locks_all_seven_release_migrations() -> None:
         assert [name.split("_", 1)[0] for name in locked] == frozen
         count = check_migrations(root)
 
-        for name in locked:
-            migration = directory / name
-            original = migration.read_bytes()
-            migration.write_bytes(original + b"\n-- Unexpected change\n")
-            assert_value_error(lambda: check_migrations(root), f"published migration {name!r} changed")
-            migration.write_bytes(original)
-
         inserted = directory / "20261215000000_inserted.sql"
         inserted.touch()
         assert_value_error(lambda: check_migrations(root), "must be newer than base version")

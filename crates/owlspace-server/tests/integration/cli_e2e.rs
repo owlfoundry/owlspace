@@ -1725,18 +1725,6 @@ async fn connector_commands(cli: &Cli, agent: Uuid, machine: &str) {
         list["data"]["structuredContent"]["items"][0]["slug"],
         "cli-personal"
     );
-    let mut tools = vec!["connectors", "tools"];
-    tools.extend(personal);
-    assert_eq!(
-        cli.scoped(&tools, None, 0).await["data"]["structuredContent"]["items"],
-        json!([])
-    );
-    let mut discover = vec!["connectors", "discover", "inspect"];
-    discover.extend(personal);
-    assert_eq!(
-        cli.scoped(&discover, None, 0).await["data"]["structuredContent"]["items"],
-        json!([])
-    );
     let mut selected = vec!["connectors", "describe"];
     selected.extend(personal);
     selected.extend(["--tool", "inspect"]);

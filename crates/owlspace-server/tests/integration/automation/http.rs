@@ -376,15 +376,14 @@ async fn event_trigger_routes_round_trip_revision_and_history() {
     assert_eq!(listing, json!([]));
 }
 
-#[tokio::test]
-async fn standard_builder_enforces_trigger_cap_with_canonical_conflict() {
+async fn standard_builder_enforces_trigger_cap(
+    f: &Fixture,
+    url: String,
+    reader: Credential<'_>,
+    agent: Uuid,
+) {
     use owlspace_server::{ServerBuilder, ServerConfig};
 
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let f = fixture(url.clone(), pool).await;
-    let flow = target(&f).await;
     let app = ServerBuilder::single_organization(ServerConfig {
         database_url: Some(crate::common::auth::secret(url)),
         max_active_event_triggers: Some(1),
@@ -394,10 +393,8 @@ async fn standard_builder_enforces_trigger_cap_with_canonical_conflict() {
     .await
     .unwrap()
     .router;
-    let browser = login(&f.app, "owner@example.test", PASSWORD).await.0;
-    let reader = Credential::Browser(&browser);
-    let route = format!("{}/event-triggers", root(&f, BROWSER));
-    let body = json!({"name":"Trigger", "event_type":"card.created", "instructions":"Review", "target_agent_ids":[flow.agent_id]});
+    let route = format!("{}/event-triggers", root(f, BROWSER));
+    let body = json!({"name":"Trigger", "event_type":"card.created", "instructions":"Review", "target_agent_ids":[agent]});
     expect(
         json_request(
             &app,
@@ -593,14 +590,15 @@ async fn trigger_history_pages_only_visible_runs_with_a_stable_tie_breaker() {
 }
 
 #[tokio::test]
-async fn schedule_cap_returns_canonical_conflict() {
+async fn standard_and_extension_automation_caps_return_canonical_conflicts() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    let (f, _) = server_fixture_with_quota(url, pool, None, Limits).await;
+    let (f, _) = server_fixture_with_quota(url.clone(), pool, None, Limits).await;
     let flow = target(&f).await;
     let owner = login(&f.app, "owner@example.test", PASSWORD).await.0;
     let browser = Credential::Browser(&owner);
+    standard_builder_enforces_trigger_cap(&f, url, browser, flow.agent_id).await;
     let path = format!("{}/schedules", root(&f, BROWSER));
     edit(
         &f,

@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use clap::{Args, Subcommand, ValueEnum};
 use owlspace_client::{
     ClientError, ConnectorListOptions, ConnectorToolDetail, ConnectorToolQuery,
-    ConnectorToolResult, ConnectorToolSelector,
+    ConnectorToolResult, ConnectorToolSelector, WorkspaceClient,
 };
 use owlspace_types::{
     connectors::{ConnectorFilter, ConnectorScope},
@@ -226,6 +226,14 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
         Map::new()
     };
     let workspace = context.workspace(call, Authority::Workspace).await?;
+    with_workspace!(&workspace, client => execute(client, command, arguments).await)
+}
+
+async fn execute<C>(
+    client: &WorkspaceClient<C>,
+    command: Command,
+    arguments: Map<String, Value>,
+) -> Result {
     let result = match command {
         Command::List {
             scope,
@@ -239,19 +247,19 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
                 limit,
                 offset,
             };
-            with_workspace!(workspace, client => client.list_connectors(options).await)
+            client.list_connectors(options).await
         }
-        Command::Tools(browse) => {
-            with_workspace!(workspace, client => client.list_connector_tools(browse.query()).await)
-        }
+        Command::Tools(browse) => client.list_connector_tools(browse.query()).await,
         Command::Discover { query, browse } => {
-            with_workspace!(workspace, client => client.discover_connector_tools(&query, browse.query()).await)
+            client
+                .discover_connector_tools(&query, browse.query())
+                .await
         }
-        Command::Describe(select) => {
-            with_workspace!(workspace, client => client.describe_connector_tool(select.selector()).await)
-        }
+        Command::Describe(select) => client.describe_connector_tool(select.selector()).await,
         Command::Call(select) => {
-            with_workspace!(workspace, client => client.call_connector_tool(select.selector(), arguments).await)
+            client
+                .call_connector_tool(select.selector(), arguments)
+                .await
         }
     };
     let result = match result {
@@ -271,6 +279,65 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tools_and_discover_send_scoped_reads_and_preserve_empty_results() {
+        use axum::{Json, Router, routing::post};
+        use clap::Parser as _;
+        use owlspace_client::{AgentCredential, OwlSpaceClient};
+        use serde_json::json;
+        use tokio::net::TcpListener;
+
+        let org = Uuid::new_v4();
+        let ws = Uuid::new_v4();
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route("/api/mcp", post(move |Json(body): Json<Value>| async move {
+            let reply = Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{"content":[],"structuredContent":{"items":[]}}}));
+            send.send(body).unwrap();
+            reply
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = OwlSpaceClient::new(&origin).unwrap().workspace_agent(
+            org,
+            ws,
+            AgentCredential::new("owls_agent_fixture").unwrap(),
+        );
+        for (subcommand, search, tool) in [
+            ("tools", None, "connectors.list_connector_tools"),
+            (
+                "discover",
+                Some("inspect"),
+                "connectors.discover_connector_tools",
+            ),
+        ] {
+            let argv = ["owlspace", "connectors", subcommand]
+                .into_iter()
+                .chain(search)
+                .chain(["--scope", "personal", "--connector", "cli-personal"]);
+            let cli = crate::Cli::try_parse_from(argv).unwrap();
+            let crate::Command::Connectors(command) = cli.command else {
+                panic!("expected a Connectors command");
+            };
+            let result = execute(&client, command, Map::new())
+                .await
+                .unwrap_or_else(|error| panic!("{}", error.message));
+            assert_eq!(result["structuredContent"]["items"], json!([]));
+            let request = receive.try_recv().unwrap();
+            assert_eq!(request["method"], "tools/call");
+            assert_eq!(request["params"]["name"], "call_read_tool");
+            let arguments = &request["params"]["arguments"];
+            assert_eq!(arguments["tool"], tool);
+            assert_eq!(arguments["workspace_id"], json!(ws));
+            let filter = &arguments["arguments"];
+            assert_eq!(filter["scope"], "personal");
+            assert_eq!(filter["connector"], "cli-personal");
+            assert_eq!(filter["query"].as_str(), search);
+        }
+        assert!(receive.try_recv().is_err());
+        server.abort();
+    }
 
     #[test]
     fn accepts_exactly_one_bounded_json_object() {

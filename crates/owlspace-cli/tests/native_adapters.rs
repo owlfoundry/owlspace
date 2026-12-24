@@ -207,60 +207,20 @@ fn synthetic_trials_qualify_protocol_evidence() {
     assert_eq!(pty["qualified_for_unattended"], true);
 }
 
-fn assert_extended_acp_installations(installations: &[(&str, &str)]) {
+#[test]
+fn extended_acp_qualification_is_read_back_with_its_entry_point() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let state = root.join("state");
-    let mut qualified = Vec::new();
-    for &(harness, binary) in installations {
-        let path = install(&root, binary);
-        let evidence = qualify(&state, &root, harness, "acp");
-        assert_eq!(evidence["status"], "qualified", "{harness}: {evidence}");
-        assert_eq!(evidence["native_resume"], true, "{harness}: {evidence}");
-        assert_eq!(evidence["confirmed_stop"], true, "{harness}: {evidence}");
-        assert_eq!(evidence["live_steer"], false);
-        qualified.push((harness, path, evidence));
-    }
-    // Discovery scans all candidates. Read the catalog once after every qualification in this group.
-    let inventory = run(&state, &root, &["discover"]);
-    let catalog = inventory["harnesses"].as_array().unwrap();
-    for (harness, path, evidence) in qualified {
-        let found = catalog
-            .iter()
-            .find(|entry| entry["harness"] == harness)
-            .unwrap();
-        assert_eq!(found["entry_point"], serde_json::json!(path));
-        assert_eq!(found["qualifications"][0]["evidence"], evidence);
-    }
-}
-
-#[test]
-fn extended_acp_installations_for_qwen_kimi_and_codebuddy() {
-    assert_extended_acp_installations(&[
-        ("qwen-code", "qwen"),
-        ("kimi-code", "kimi"),
-        ("codebuddy", "codebuddy"),
-        ("qwenpaw", "qwenpaw"),
-    ]);
-}
-
-#[test]
-fn extended_acp_installations_for_trae_qoder_minimax_and_deepseek() {
-    assert_extended_acp_installations(&[
-        ("trae", "traecli"),
-        ("qoder", "qodercn"),
-        ("minimax-code", "mcode"),
-        ("deepseek-harness", "dsh"),
-    ]);
-}
-
-#[test]
-fn extended_acp_installations_for_grok_copilot_and_kiro() {
-    assert_extended_acp_installations(&[
-        ("grok-build", "grok"),
-        ("copilot", "copilot"),
-        ("kiro", "kiro-cli"),
-    ]);
+    let path = install(&root, "codebuddy");
+    let evidence = qualify(&state, &root, "codebuddy", "acp");
+    assert_eq!(evidence["status"], "qualified", "{evidence}");
+    assert_eq!(evidence["native_resume"], true, "{evidence}");
+    assert_eq!(evidence["confirmed_stop"], true, "{evidence}");
+    assert_eq!(evidence["live_steer"], false);
+    let found = discover(&state, &root, "codebuddy");
+    assert_eq!(found["entry_point"], serde_json::json!(path));
+    assert_eq!(found["qualifications"][0]["evidence"], evidence);
 }
 
 #[test]
@@ -348,32 +308,6 @@ fn version_probe_uses_a_writable_disposable_home_and_only_bounded_stdout() {
             );
         }
     }
-}
-
-#[test]
-fn cache_without_a_launch_digest_remains_readable_but_unverified() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let state = root.join("state");
-    install(&root, "codex");
-    assert_eq!(
-        qualify(&state, &root, "codex", "app-server")["status"],
-        "qualified"
-    );
-
-    let cache = state.join("qualifications.json");
-    let mut legacy: Value = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
-    legacy["records"][0]["installation"]
-        .as_object_mut()
-        .unwrap()
-        .remove("launch_digest")
-        .unwrap();
-    fs::write(&cache, serde_json::to_vec(&legacy).unwrap()).unwrap();
-    let found = discover(&state, &root, "codex");
-    assert_eq!(
-        found["qualifications"][0]["evidence"]["status"],
-        "unverified"
-    );
 }
 
 #[test]

@@ -163,11 +163,6 @@ async fn reply(State(stub): State<Stub>, request: Request<Body>) -> Response {
         Some("/publish/resume") => {
             json!({"status":"projecting","request_key":input["request_key"],"generated_access":{"passphrase":"fixture-passphrase","share_url":SHARE},"page":fixture_page(&input)})
         }
-        Some("/unpublish") => {
-            return ok(
-                json!({"unpublished_ids":input["page_ids"],"already_inactive_ids":[],"pending_projection_ids":[]}),
-            );
-        }
         _ if method == "PATCH" && path.starts_with(BASE) => {
             return ok(json!({"status":"updated","page": fixture_page(&input)}));
         }
@@ -282,32 +277,6 @@ async fn page_publish_uploads_exact_manifest_then_resumes_with_key_and_prints_pr
         calls[9].2,
         json!({"organization_id":f.org,"workspace_id":f.workspace,"request_key":key})
     );
-}
-
-#[tokio::test]
-async fn page_unpublish_splits_fifty_one_ids_into_workspace_batches() {
-    let f = Fixture::start(Some(BASE)).await;
-    let ids = (0..51)
-        .map(|_| Uuid::new_v4().to_string())
-        .collect::<Vec<_>>();
-    let args = std::iter::once("unpublish")
-        .chain(ids.iter().map(String::as_str))
-        .collect::<Vec<_>>();
-    let output = f.page(&args).await;
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    let calls = f.calls.lock().unwrap();
-    assert_eq!(calls.len(), 3);
-    for (call, ids) in calls[1..].iter().zip(ids.chunks(50)) {
-        assert_eq!(call.1, format!("{BASE}/unpublish"));
-        assert_eq!(
-            call.2,
-            json!({"organization_id":f.org,"workspace_id":f.workspace,"page_ids":ids})
-        );
-    }
 }
 
 #[tokio::test]

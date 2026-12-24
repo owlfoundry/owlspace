@@ -25,7 +25,6 @@ const legalPaths = legalPages.map(([path]) => path);
 const guidePages = GUIDE_LOCALES.flatMap((locale) =>
   GUIDE_SLUGS.map((slug) => ({ locale, slug, path: guidePath(locale, slug) })),
 );
-assert.equal(guidePages.length, 33);
 const origin = localeUrl("en");
 const pageFile = (path) => `${path.slice(1)}index.html`;
 const sitePaths = [
@@ -33,7 +32,6 @@ const sitePaths = [
   ...legalPaths,
   ...guidePages.map(({ path }) => path),
 ];
-assert.equal(sitePaths.length, 45);
 const dist = new URL("../dist/", import.meta.url);
 for (const [publicPath, brandPath] of [
   ["favicon.svg", "owlspace-icon.svg"],

@@ -94,6 +94,11 @@ fn start_version_probe(
 ) -> Option<(tempfile::TempDir, process::Child)> {
     let temp = tempfile::tempdir().ok()?;
     let root = temp.path().canonicalize().ok()?;
+    let child = version_command(harness, path, &root).spawn().ok()?;
+    Some((temp, child))
+}
+
+fn version_command(harness: &HarnessSpec, path: &Path, root: &Path) -> process::Command {
     let mut command = process::Command::new(path);
     scrub(&mut command);
     // Some version commands initialize state. Redirect those writes without using
@@ -115,24 +120,22 @@ fn start_version_probe(
     .into_iter()
     .chain(harness.version_home_env.iter().copied())
     {
-        command.env(name, &root);
+        command.env(name, root);
     }
     for name in harness.version_clear_env {
         command.env_remove(name);
     }
     command
-        .current_dir(&root)
+        .current_dir(root)
         .env("DO_NOT_TRACK", "1")
         .envs(harness.version_env.iter().copied());
-    let child = command
+    command
         .args(harness.version_args)
         .stdin(Stdio::null())
         .stderr(Stdio::null())
         .stdout(Stdio::piped())
-        .kill_on_drop(true)
-        .spawn()
-        .ok()?;
-    Some((temp, child))
+        .kill_on_drop(true);
+    command
 }
 
 async fn collect_version_output(
@@ -884,6 +887,170 @@ mod tests {
         assert_eq!(TRIAL_WINDOW, Duration::from_secs(120));
         assert_eq!(STOP_WINDOW, Duration::from_secs(20));
         assert_eq!(STEER_CHECK, Duration::from_secs(15));
+    }
+
+    struct ScopedAcpCase {
+        harness: &'static str,
+        candidates: &'static [&'static str],
+        args: &'static [&'static str],
+        homes: &'static [&'static str],
+        env: &'static [(&'static str, &'static str)],
+    }
+
+    const SCOPED_ACP_CASES: &[ScopedAcpCase] = &[
+        ScopedAcpCase {
+            harness: "qwen-code",
+            candidates: &["qwen"],
+            args: &["--acp"],
+            homes: &["QWEN_HOME"],
+            env: &[("QWEN_USAGE_STATISTICS_ENABLED", "0")],
+        },
+        ScopedAcpCase {
+            harness: "kimi-code",
+            candidates: &["kimi"],
+            args: &["acp"],
+            homes: &["KIMI_CODE_HOME"],
+            env: &[("KIMI_DISABLE_TELEMETRY", "1")],
+        },
+        ScopedAcpCase {
+            harness: "codebuddy",
+            candidates: &["codebuddy"],
+            args: &["--acp"],
+            homes: &["CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR"],
+            env: &[
+                ("DISABLE_TELEMETRY", "1"),
+                ("DISABLE_ERROR_REPORTING", "1"),
+                ("DISABLE_AUTOUPDATER", "1"),
+            ],
+        },
+        ScopedAcpCase {
+            harness: "qwenpaw",
+            candidates: &["qwenpaw"],
+            args: &["acp"],
+            homes: &["QWENPAW_WORKING_DIR", "QWENPAW_SECRET_DIR"],
+            env: &[("QWENPAW_TELEMETRY_DISABLED", "1")],
+        },
+        ScopedAcpCase {
+            harness: "trae",
+            candidates: &["traecli"],
+            args: &["acp", "serve"],
+            homes: &[],
+            env: &[],
+        },
+        ScopedAcpCase {
+            harness: "qoder",
+            candidates: &["qodercn", "qodercli"],
+            args: &["--acp"],
+            homes: &["QODER_HOME"],
+            env: &[],
+        },
+        ScopedAcpCase {
+            harness: "minimax-code",
+            candidates: &["mcode"],
+            args: &["acp"],
+            homes: &[],
+            env: &[],
+        },
+        ScopedAcpCase {
+            harness: "deepseek-harness",
+            candidates: &["dsh"],
+            args: &["--profile", "acp"],
+            homes: &[],
+            env: &[],
+        },
+        ScopedAcpCase {
+            harness: "grok-build",
+            candidates: &["grok"],
+            args: &["agent", "stdio"],
+            homes: &[],
+            env: &[],
+        },
+        ScopedAcpCase {
+            harness: "copilot",
+            candidates: &["copilot"],
+            args: &["--acp", "--stdio"],
+            homes: &[],
+            env: &[],
+        },
+        ScopedAcpCase {
+            harness: "kiro",
+            candidates: &["kiro-cli"],
+            args: &["acp"],
+            homes: &[],
+            env: &[],
+        },
+    ];
+
+    #[test]
+    fn scoped_acp_commands_preserve_candidate_order_arguments_and_environment() {
+        use std::{collections::BTreeMap, ffi::OsStr};
+
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let fixture = protocol_tests::launch("acp-scoped", "acp");
+        let program = fixture.program().unwrap();
+        for case in SCOPED_ACP_CASES {
+            let harness = harnesses::find(case.harness).unwrap();
+            let channel = harness.channel("acp").unwrap();
+            assert_eq!(harness.candidates, case.candidates, "{}", case.harness);
+            let launch = super::super::native::Launch {
+                harness: harness.canonical_id,
+                channel,
+                args: channel.launch_args(None, None),
+                // Use an absolute fixture in place of probing the operator's PATH.
+                candidates: fixture.candidates,
+                installation: None,
+                model: None,
+                effort: None,
+            };
+            let adapter = super::super::acp::Acp(launch);
+            let turn = protocol_tests::turn(&adapter, &root, None);
+            let command = adapter.0.command(&turn).unwrap();
+            assert_eq!(command.as_std().get_program(), program.as_os_str());
+            assert_eq!(
+                command.as_std().get_args().collect::<Vec<_>>(),
+                case.args,
+                "{}",
+                case.harness
+            );
+            assert_eq!(command.as_std().get_current_dir(), Some(root.as_path()));
+            let probe = version_command(harness, &program, &root);
+            assert_eq!(
+                probe.as_std().get_args().collect::<Vec<_>>(),
+                ["--version"],
+                "{}",
+                case.harness
+            );
+            assert_eq!(probe.as_std().get_current_dir(), Some(root.as_path()));
+            let probe_env: BTreeMap<_, _> = probe.as_std().get_envs().collect();
+            let launch_env: BTreeMap<_, _> = command.as_std().get_envs().collect();
+            for key in ["HOME", "USERPROFILE"]
+                .into_iter()
+                .chain(case.homes.iter().copied())
+            {
+                assert_eq!(
+                    probe_env[OsStr::new(key)],
+                    Some(root.as_os_str()),
+                    "{}: {key}",
+                    case.harness
+                );
+            }
+            assert_eq!(probe_env[OsStr::new("DO_NOT_TRACK")], Some(OsStr::new("1")));
+            for (key, value) in case.env {
+                assert_eq!(
+                    probe_env[OsStr::new(key)],
+                    Some(OsStr::new(value)),
+                    "{}: {key}",
+                    case.harness
+                );
+                assert_eq!(
+                    launch_env[OsStr::new(key)],
+                    Some(OsStr::new(value)),
+                    "{}: {key}",
+                    case.harness
+                );
+            }
+        }
     }
 
     #[tokio::test]

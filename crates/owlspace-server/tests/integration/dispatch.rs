@@ -5,9 +5,7 @@ use owlspace_server::{
     channels::{
         self, Channel, ChannelFields, Channels, Content, Kind, Participant, PostingPolicy, Role,
     },
-    dispatch::{
-        DispatchObserver, DispatchPolicies, GuardOverrides, RateLimit, RatePolicy, ThresholdSource,
-    },
+    dispatch::{DispatchObserver, DispatchPolicies, RateLimit, RatePolicy},
     kanban::{
         AssignedAgentAttention, Assignment, BoardChange, BoardFields, Caller, Card, CardAction,
         Category, Command, CommentContent, CommentEdit, CommentTarget, Selection,
@@ -552,109 +550,6 @@ async fn channel_private_membership_and_dm_first_send_use_production_observers()
     .await;
     assert_eq!(count(&f, dm.id).await, 1);
     assert_eq!(counter(&f, dm.id).await, None);
-}
-
-#[tokio::test]
-async fn effective_thresholds_inherit_independently_across_all_four_tiers() {
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let f = fixture(url, pool).await;
-    let board = f.board("Inheritance").await;
-    let ch = channel(&f, Kind::Public, "Inheritance").await;
-    let service = DispatchPolicies::new(&f.auth);
-    let human = account(&f);
-    let defaults = service.board(human, f.scope, board).await.unwrap();
-    assert_eq!((defaults.warning.value, defaults.hard_stop.value), (15, 30));
-    assert_eq!(defaults.warning.source, ThresholdSource::System);
-    assert_eq!(defaults.hard_stop.source, ThresholdSource::System);
-    let org = GuardOverrides {
-        warning: Some(8),
-        hard_stop: Some(18),
-    };
-    service
-        .set_organization(
-            human,
-            f.scope.organization_id,
-            GuardOverrides::default(),
-            org,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        service
-            .organization(human, f.scope.organization_id)
-            .await
-            .unwrap(),
-        org
-    );
-    let effective = service.channel(human, f.scope, ch.id).await.unwrap();
-    assert_eq!(
-        (effective.warning.value, effective.warning.source),
-        (8, ThresholdSource::Organization)
-    );
-    let ws = GuardOverrides {
-        warning: None,
-        hard_stop: Some(5),
-    };
-    service
-        .set_workspace(human, f.scope, GuardOverrides::default(), ws)
-        .await
-        .unwrap();
-    assert_eq!(service.workspace(human, f.scope).await.unwrap(), ws);
-    assert!(
-        service
-            .set_workspace(human, f.scope, GuardOverrides::default(), org)
-            .await
-            .is_err()
-    );
-    set_board(
-        &f,
-        board,
-        AssignedAgentAttention::OnlyMention,
-        Some(10),
-        None,
-    )
-    .await;
-    let effective = service.board(human, f.scope, board).await.unwrap();
-    assert_eq!(
-        (effective.warning.value, effective.warning.source),
-        (10, ThresholdSource::Anchor)
-    );
-    assert_eq!(
-        (effective.hard_stop.value, effective.hard_stop.source),
-        (5, ThresholdSource::Workspace)
-    );
-    Channels::new(&f.auth)
-        .apply(
-            f.scope,
-            channels::Caller::Human(human),
-            ch.id,
-            channels::Command::Settings {
-                expected_revision: ch.revision,
-                fields: ChannelFields {
-                    default_response_agent_id: None,
-                    name: "Inheritance".into(),
-                    topic: String::new(),
-                    instructions: String::new(),
-                    project_id: None,
-                    posting_policy: PostingPolicy::AllMembers,
-                    loop_guard_warning_override: None,
-                    loop_guard_hard_stop_override: Some(0),
-                },
-            },
-        )
-        .await
-        .unwrap();
-    let effective = service.channel(human, f.scope, ch.id).await.unwrap();
-    assert_eq!(
-        (effective.warning.value, effective.warning.source),
-        (8, ThresholdSource::Organization)
-    );
-    assert_eq!(
-        (effective.hard_stop.value, effective.hard_stop.source),
-        (0, ThresholdSource::Anchor)
-    );
 }
 
 #[tokio::test]

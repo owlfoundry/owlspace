@@ -17,7 +17,7 @@ use rmcp::{
     model::{
         CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities,
         ClientJsonRpcMessage, ClientRequest, ContentBlock, Implementation, InitializeRequestParams,
-        JsonObject, PaginatedRequestParams, ProtocolVersion, ServerJsonRpcMessage,
+        JsonObject, PaginatedRequestParams, ProtocolVersion, ServerJsonRpcMessage, Tool,
     },
     service::{RunningService, ServiceError},
     transport::{
@@ -361,6 +361,41 @@ pub(super) fn contains_nul(value: &Value) -> bool {
     any_json_text(value, &|text| text.contains('\0'))
 }
 
+fn catalog_tool(tool: Tool, names: &mut HashSet<String>) -> Result<CatalogTool, Failure> {
+    let name = tool.name.into_owned();
+    let description = tool
+        .description
+        .map_or_default(std::borrow::Cow::into_owned);
+    if name.is_empty()
+        || name.len() > 256
+        || name.chars().any(char::is_control)
+        || description.contains('\0')
+        || !names.insert(name.clone())
+    {
+        return Err(Failure::Catalog);
+    }
+    let input_schema = Value::Object((*tool.input_schema).clone());
+    let encoded = serde_json::to_vec(&input_schema).map_err(|_| Failure::Response)?;
+    let annotations = tool
+        .annotations
+        .map(serde_json::to_value)
+        .transpose()
+        .map_err(|_| Failure::Response)?;
+    if encoded.len() > MAX_SCHEMA
+        || contains_nul(&input_schema)
+        || annotations.as_ref().is_some_and(contains_nul)
+    {
+        return Err(Failure::Catalog);
+    }
+    Ok(CatalogTool {
+        name,
+        description,
+        input_schema,
+        annotations,
+        schema_bytes: i32::try_from(encoded.len()).map_err(|_| Failure::Catalog)?,
+    })
+}
+
 pub(super) async fn refresh_catalog(
     client: &Client,
     target: &Prepared,
@@ -404,38 +439,7 @@ pub(super) async fn refresh_catalog(
                 return Err(Failure::Catalog);
             }
             for tool in page.tools {
-                let name = tool.name.into_owned();
-                let description = tool
-                    .description
-                    .map_or_default(std::borrow::Cow::into_owned);
-                if name.is_empty()
-                    || name.len() > 256
-                    || name.chars().any(char::is_control)
-                    || description.contains('\0')
-                    || !names.insert(name.clone())
-                {
-                    return Err(Failure::Catalog);
-                }
-                let input_schema = Value::Object((*tool.input_schema).clone());
-                let encoded = serde_json::to_vec(&input_schema).map_err(|_| Failure::Response)?;
-                let annotations = tool
-                    .annotations
-                    .map(serde_json::to_value)
-                    .transpose()
-                    .map_err(|_| Failure::Response)?;
-                if encoded.len() > MAX_SCHEMA
-                    || contains_nul(&input_schema)
-                    || annotations.as_ref().is_some_and(contains_nul)
-                {
-                    return Err(Failure::Catalog);
-                }
-                tools.push(CatalogTool {
-                    name,
-                    description,
-                    input_schema,
-                    annotations,
-                    schema_bytes: i32::try_from(encoded.len()).map_err(|_| Failure::Catalog)?,
-                });
+                tools.push(catalog_tool(tool, &mut names)?);
             }
             let Some(next) = page.next_cursor else { break };
             if cursors.len() == MAX_TOOLS || !cursors.insert(next.clone()) {
@@ -560,6 +564,34 @@ pub(super) async fn call_tool(
                 submitted,
                 outcome_unknown: submitted && !matches!(failure, Failure::Rejected),
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalog_rejects_nul_in_nested_schema_keys_values_and_annotations() {
+        let clean = json!({"name":"fixture", "inputSchema":{"type":"object"}});
+        let decode =
+            |value| catalog_tool(serde_json::from_value(value).unwrap(), &mut HashSet::new());
+        assert!(decode(clean.clone()).is_ok());
+        for (field, invalid) in [
+            (
+                "inputSchema",
+                json!({"properties":{"nested\0key":{"type":"string"}}}),
+            ),
+            (
+                "inputSchema",
+                json!({"allOf":[{"description":"nested\0value"}]}),
+            ),
+            ("annotations", json!({"title":"annotation\0title"})),
+        ] {
+            let mut value = clean.clone();
+            value[field] = invalid;
+            assert!(matches!(decode(value), Err(Failure::Catalog)), "{field}");
         }
     }
 }

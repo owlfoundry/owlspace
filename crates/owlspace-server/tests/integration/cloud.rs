@@ -848,71 +848,6 @@ pub(super) async fn verified_agent(
 }
 
 #[tokio::test]
-async fn cloud_key_only_change_cannot_retarget_an_unsettled_run() {
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let (f, owner) = fixture(&url, &pool, |builder| {
-        builder.with_cloud_agent_driver(Catalogs {
-            verifies: true,
-            kind: CloudProviderKind::A13nService,
-        })
-    })
-    .await;
-    let (machine, id, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
-    let run = Uuid::new_v4();
-    insert_run(&f, machine, id, run, 1).await;
-    let path = format!("{}/cloud/connections/{machine}", org(&f));
-    let binding = bind_path(&f, id);
-    let before = expect(
-        call(&f.app, Method::GET, &binding, Value::Null, Some(&owner)).await,
-        S::OK,
-    )
-    .await;
-    let revision: i64 = sqlx::query_scalar(
-        "SELECT configuration_revision FROM cloud_service_connections WHERE machine_id=$1",
-    )
-    .bind(machine)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    for (key, status) in [
-        ("different-provider-key", S::CONFLICT),
-        ("secret-provider-key", S::OK),
-    ] {
-        expect(
-            call(
-                &f.app,
-                Method::PATCH,
-                &path,
-                json!({"api_key": key}),
-                Some(&owner),
-            )
-            .await,
-            status,
-        )
-        .await;
-    }
-    let after = expect(
-        call(&f.app, Method::GET, &binding, Value::Null, Some(&owner)).await,
-        S::OK,
-    )
-    .await;
-    assert_eq!(after, before);
-    assert!(after["verified_at"].is_string());
-    let unchanged: (i64, bool) = sqlx::query_as(
-        "SELECT configuration_revision,catalog_json IS NOT NULL
-        FROM cloud_service_connections WHERE machine_id=$1",
-    )
-    .bind(machine)
-    .fetch_one(&pool)
-    .await
-    .unwrap();
-    assert_eq!(unchanged, (revision, true));
-    assert!(stop_requested(&f, run).await.is_none());
-}
-
-#[tokio::test]
 async fn cloud_key_only_change_disables_an_idle_binding() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -978,6 +913,10 @@ async fn cloud_key_only_change_disables_an_idle_binding() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise the same verified connection before and after the run settles"
+)]
 async fn cloud_connection_retarget_invalidates_verification_but_preserves_the_credential() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -989,27 +928,67 @@ async fn cloud_connection_retarget_invalidates_verification_but_preserves_the_cr
         })
     })
     .await;
-    let machine = connection(&f, &owner, "a13n_service").await;
-    let (id, credential) = agent(&f, &owner, machine).await;
-    refresh(&f, &owner, machine).await;
+    let (machine, id, credential) =
+        verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
     let binding = bind_path(&f, id);
-    expect(
-        call(&f.app, Method::PUT, &binding, a13n_binding(), Some(&owner)).await,
-        S::OK,
-    )
-    .await;
     sqlx::query("INSERT INTO cloud_skill_mappings (organization_id,machine_id,provider_kind,content_digest,remote_id)
         VALUES ($1,$2,'a13n_service','digest','skill_from_old_tenant')")
         .bind(f.scope.organization_id).bind(machine).execute(&pool).await.unwrap();
     let run = Uuid::new_v4();
     insert_run(&f, machine, id, run, 1).await;
     let path = format!("{}/cloud/connections/{machine}", org(&f));
+    let before = expect(
+        call(&f.app, Method::GET, &binding, Value::Null, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    let revision: i64 = sqlx::query_scalar(
+        "SELECT configuration_revision FROM cloud_service_connections WHERE machine_id=$1",
+    )
+    .bind(machine)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (key, status) in [
+        ("different-provider-key", S::CONFLICT),
+        ("secret-provider-key", S::OK),
+    ] {
+        expect(
+            call(
+                &f.app,
+                Method::PATCH,
+                &path,
+                json!({"api_key": key}),
+                Some(&owner),
+            )
+            .await,
+            status,
+        )
+        .await;
+    }
     let settings = json!({"base_url":"https://new.example.test","api_key":"new-provider-key"});
     expect(
         call(&f.app, Method::PATCH, &path, settings.clone(), Some(&owner)).await,
         S::CONFLICT,
     )
     .await;
+    let after = expect(
+        call(&f.app, Method::GET, &binding, Value::Null, Some(&owner)).await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(after, before);
+    assert!(after["verified_at"].is_string());
+    let unchanged: (i64, bool) = sqlx::query_as(
+        "SELECT configuration_revision,catalog_json IS NOT NULL
+        FROM cloud_service_connections WHERE machine_id=$1",
+    )
+    .bind(machine)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(unchanged, (revision, true));
+    assert!(stop_requested(&f, run).await.is_none());
     sqlx::query("UPDATE cloud_delivery_runs SET state='succeeded' WHERE delivery_id=$1")
         .bind(run)
         .execute(&pool)

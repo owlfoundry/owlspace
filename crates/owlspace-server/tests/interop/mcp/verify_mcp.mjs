@@ -121,7 +121,7 @@ async function verifyModern(endpoint, label) {
             'skill://coordinate-card/SKILL.md',
             'skill://discuss-and-share/SKILL.md',
         ]);
-        let verified = 0;
+        const verified = [];
         for (const entry of listing.skills) {
             const result = await skills.get(entry.uri);
             assert.deepEqual(result.skill, entry);
@@ -133,12 +133,16 @@ async function verifyModern(endpoint, label) {
                 assert(fetched.verified);
                 assert.equal(fetched.bytes.length, file.size);
                 assert.equal(`sha256:${createHash('sha256').update(fetched.bytes).digest('hex')}`, file.digest);
-                verified++;
+                verified.push(file.uri);
             }
         }
-        assert.equal(verified, 3);
+        assert.deepEqual(verified.sort(), [
+            'skill://coordinate-card/SKILL.md',
+            'skill://coordinate-card/references/workflow.md',
+            'skill://discuss-and-share/SKILL.md',
+        ]);
         assertStateless(events);
-        console.log(`${label} 2026-07-28: discover, tools/read/write, wake ${wake ?? 'stripped'}, resources, and ${verified} verified Skill files`);
+        console.log(`${label} 2026-07-28: discover, tools/read/write, wake ${wake ?? 'stripped'}, resources, and ${verified.length} verified Skill files`);
     } finally {
         await client.close();
     }

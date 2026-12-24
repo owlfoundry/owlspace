@@ -22,13 +22,9 @@ import {
   clearRuntimeAuthorityCache,
   queryAuthorityScope,
 } from "../src/api/runtime-authority.ts";
-import {
-  workspaceEventQuery,
-  workspaceVisibilityRefresh,
-} from "../src/api/realtime-policy.ts";
+import { workspaceVisibilityRefresh } from "../src/api/realtime-policy.ts";
 import { startWorkspaceSocket } from "../src/api/workspace-socket.ts";
 import { workspaceKey } from "../src/api/workspace-cache.ts";
-import { translator } from "../src/i18n/translate.ts";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import { createTestDom } from "./test-dom.mjs";
 
@@ -291,30 +287,6 @@ test("personal quota parsing enforces non-negative integers, prevents overflow, 
   assert.equal(memberDiffersFromOrgDefault(0, null), true);
   assert.equal(memberDiffersFromOrgDefault(1024, 1024), false);
   assert.equal(memberDiffersFromOrgDefault(2048, 1024), true);
-});
-
-test("workspace WS hints do not invalidate org/personal files or org usage, while org authority changes evict them", () => {
-  const client = new QueryClient();
-  const scope = { org: orgId, workspace: wsActiveId };
-  const wsFilesKey = workspaceKey(scope, "files", "space");
-  const orgKey = spaceDriveQueryKey({ scope: "organization", org: orgId });
-  const personalKey = spaceDriveQueryKey({ scope: "personal", org: orgId });
-  const personalUsageKey = ["personal-file-usage", orgId];
-  const orgUsageKey = ["organization-usage", orgId];
-
-  // Normal workspace WS hint affects Workspace Space Files only, never Org/Personal drives or Org usage.
-  assert.equal(workspaceEventQuery(wsFilesKey, scope, "workspace"), true);
-  for (const key of [orgKey, personalKey, personalUsageKey, orgUsageKey]) {
-    assert.deepEqual(queryAuthorityScope(key), { org: orgId });
-    assert.equal(workspaceEventQuery(key, scope, "workspace"), false);
-    client.setQueryData(key, { sentinel: true });
-  }
-
-  // Real organization role/authority change still evicts all org/personal file and usage caches.
-  clearRuntimeAuthorityCache(client, [{ org: orgId }]);
-  for (const key of [orgKey, personalKey, personalUsageKey, orgUsageKey]) {
-    assert.equal(client.getQueryData(key), undefined);
-  }
 });
 
 test("promote and quota API helpers send exact OpenAPI routes and payloads", async (t) => {
@@ -923,47 +895,7 @@ test("Files SSR hides Personal drive for viewers and shows read-only Organizatio
   queryClient.clear();
 });
 
-test("scoped Space Files, quota validation, and Usage & limits copy is localized in English and Chinese", () => {
-  const en = translator("en");
-  const zh = translator("zh");
-  const keys = [
-    "settings.orgLimits",
-    "files.scopeWorkspace",
-    "files.scopeOrganization",
-    "files.scopePersonal",
-    "files.promoteSpaceFile",
-    "files.personalPromotion",
-    "storage.sectionTitle",
-    "storage.defaultPersonalTitle",
-    "storage.membersTitle",
-    "storage.useOrgDefault",
-    "validation.defaultQuotaValue",
-    "validation.memberQuotaValue",
-    "members.demoteViewerPersonalWarning",
-  ];
-  for (const key of keys) {
-    assert.notEqual(en(key), zh(key), key);
-  }
-  assert.equal(en("settings.limits"), "Run limits");
-  assert.equal(en("settings.orgLimits"), "Usage & limits");
-  assert.equal(zh("settings.limits"), "运行限制");
-  assert.equal(zh("settings.orgLimits"), "用量与限制");
-  assert.notEqual(
-    en("validation.defaultQuotaValue"),
-    en("validation.memberQuotaValue"),
-  );
-  assert.notEqual(
-    zh("validation.defaultQuotaValue"),
-    zh("validation.memberQuotaValue"),
-  );
-  assert.match(
-    zh("members.removeOrganizationMemberPersonalDetail", { name: "Alice" }),
-    /个人网盘/,
-  );
-  assert.match(zh("members.demoteViewerPersonalWarning"), /个人网盘/);
-});
-
-test("workspace socket refreshes org/personal files on recovery and organization hints, not routine workspace hints", async (t) => {
+test("workspace socket refreshes org/personal files on recovery and organization hints, not routine hints, and org authority loss evicts the caches", async (t) => {
   const { Event, EventTarget } = globalThis;
   const timers = new Map();
   let timerSeq = 0;
@@ -984,7 +916,7 @@ test("workspace socket refreshes org/personal files on recovery and organization
   });
   const client = new QueryClient();
   const scope = { org: orgId, workspace: wsActiveId };
-  const wsFilesKey = workspaceKey(scope, "files");
+  const wsFilesKey = workspaceKey(scope, "files", "space");
   const orgFilesKey = spaceDriveQueryKey({ scope: "organization", org: orgId });
   const personalFilesKey = spaceDriveQueryKey({
     scope: "personal",
@@ -1109,6 +1041,16 @@ test("workspace socket refreshes org/personal files on recovery and organization
   assert.equal(client.getQueryState(wsFilesKey).isInvalidated, true);
   for (const key of orgScopedKeys) {
     assert.equal(client.getQueryState(key).isInvalidated, true, String(key));
+  }
+
+  // Authority changes must remove all four query entries, not just refetch them.
+  for (const key of orgScopedKeys) {
+    assert.deepEqual(queryAuthorityScope(key), { org: orgId });
+    assert.deepEqual(client.getQueryData(key), { fresh: true });
+  }
+  clearRuntimeAuthorityCache(client, [{ org: orgId }]);
+  for (const key of orgScopedKeys) {
+    assert.equal(client.getQueryState(key), undefined, String(key));
   }
 });
 

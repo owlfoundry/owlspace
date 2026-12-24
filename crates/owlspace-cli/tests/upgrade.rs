@@ -1,6 +1,6 @@
 //! Real executable and release-archive fixtures; no live release service is needed.
 
-use std::{fs, io::Write as _, path::Path, time::Duration};
+use std::{fs, path::Path, sync::OnceLock, time::Duration};
 
 use owlspace_cli::{daemon::ipc, state::StateHome};
 use semver::Version;
@@ -35,7 +35,7 @@ const EXE: &str = if cfg!(windows) {
 const BUILT: &str = env!("CARGO_BIN_EXE_owlspace");
 
 #[test]
-fn compiled_binary_verifies_existing_state_read_only_without_credentials_or_network() {
+fn compiled_binary_verifies_existing_state_read_only_without_credentials() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap().join("unused-state");
     let version = fixture::output(BUILT, COMMAND_DEADLINE, |command| {
@@ -70,44 +70,70 @@ fn compiled_binary_verifies_existing_state_read_only_without_credentials_or_netw
 }
 
 #[cfg(unix)]
-fn compress(path: &Path) -> Vec<u8> {
+fn compress(image: &[u8]) -> Vec<u8> {
     let encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
     let mut archive = tar::Builder::new(encoder);
-    let image = fs::File::open(path).unwrap();
     let mut header = tar::Header::new_ustar();
     header.set_entry_type(tar::EntryType::Regular);
     header.set_mode(0o755);
-    header.set_size(image.metadata().unwrap().len());
+    header.set_size(image.len() as u64);
     archive.append_data(&mut header, EXE, image).unwrap();
     archive.into_inner().unwrap().finish().unwrap()
 }
 
 #[cfg(windows)]
-fn compress(path: &Path) -> Vec<u8> {
-    use std::io;
+fn compress(image: &[u8]) -> Vec<u8> {
+    use std::io::{self, Write as _};
     use zip::{CompressionMethod, ZipWriter, write::SimpleFileOptions};
     let mut archive = ZipWriter::new(io::Cursor::new(Vec::new()));
     let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
     archive.start_file(EXE, opts).unwrap();
-    io::copy(&mut fs::File::open(path).unwrap(), &mut archive).unwrap();
+    archive.write_all(image).unwrap();
     archive.finish().unwrap().into_inner()
 }
 
-fn install_downgraded_binary(install: &Path) -> Vec<u8> {
-    fs::copy(BUILT, install).unwrap();
-    // Downgrade the version string of the disposable installed copy only. Use
-    // equal-length ASCII so both executable formats remain intact and runnable.
-    let candidate = fs::read(BUILT).unwrap();
-    let mut previous = candidate.clone();
-    let replacements: Vec<_> = previous
-        .windows(9)
-        .enumerate()
-        .filter_map(|(i, bytes)| (bytes == b"0.0.0-dev").then_some(i))
-        .collect();
-    assert_ne!(replacements, [] as [usize; 0]);
-    for i in replacements {
-        previous[i..i + 9].copy_from_slice(b"0.0.0-aaa");
+struct BuiltImage {
+    bytes: Vec<u8>,
+    version_offsets: Vec<usize>,
+}
+
+impl BuiltImage {
+    const VERSION: &'static [u8] = b"0.0.0-dev";
+
+    fn shared() -> &'static Self {
+        static IMAGE: OnceLock<BuiltImage> = OnceLock::new();
+        IMAGE.get_or_init(|| {
+            let bytes = fs::read(BUILT).unwrap();
+            let version_offsets: Vec<_> = bytes
+                .windows(Self::VERSION.len())
+                .enumerate()
+                .filter_map(|(offset, bytes)| (bytes == Self::VERSION).then_some(offset))
+                .collect();
+            assert_ne!(
+                version_offsets,
+                [] as [usize; 0],
+                "the built CLI contains no version marker"
+            );
+            Self {
+                bytes,
+                version_offsets,
+            }
+        })
     }
+
+    fn with_version(&self, version: &[u8]) -> Vec<u8> {
+        // Equal-length ASCII keeps both executable formats intact and runnable.
+        assert_eq!(version.len(), Self::VERSION.len());
+        let mut bytes = self.bytes.clone();
+        for &offset in &self.version_offsets {
+            bytes[offset..offset + version.len()].copy_from_slice(version);
+        }
+        bytes
+    }
+}
+
+fn install_downgraded_binary(image: &BuiltImage, install: &Path) {
+    let mut previous = image.with_version(b"0.0.0-aaa");
     let skill = include_bytes!("../skills/owlspace/SKILL.md");
     let offset = previous
         .windows(skill.len())
@@ -116,10 +142,8 @@ fn install_downgraded_binary(install: &Path) -> Vec<u8> {
     // Give the running updater different embedded guidance from its replacement.
     // Updating with the previous image would install the wrong bytes.
     previous[offset..offset + skill.len()].fill(b'X');
-    fs::File::create(install)
-        .unwrap()
-        .write_all(&previous)
-        .unwrap();
+    fs::write(install, &previous).unwrap();
+    fs::set_permissions(install, fs::metadata(BUILT).unwrap().permissions()).unwrap();
     #[cfg(target_os = "macos")]
     assert!(
         fixture::output("/usr/bin/codesign", COMMAND_DEADLINE, |command| {
@@ -128,7 +152,6 @@ fn install_downgraded_binary(install: &Path) -> Vec<u8> {
         .status
         .success()
     );
-    candidate
 }
 
 #[cfg(unix)]
@@ -282,8 +305,9 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
     let assets = seed_integration_drift(&state);
     let version = Version::parse(env!("CARGO_PKG_VERSION")).unwrap();
     assert_eq!(version.to_string(), "0.0.0-dev");
-    let exchange = release_exchange(&version, compress(Path::new(BUILT)));
-    let candidate = install_downgraded_binary(&install);
+    let image = BuiltImage::shared();
+    let exchange = release_exchange(&version, compress(&image.bytes));
+    install_downgraded_binary(image, &install);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mut command = Command::new(&install);
     command
@@ -306,7 +330,7 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
     );
     assert_eq!(report["data"]["state"], "upgraded");
     assert_eq!(report["data"]["service_restarted"], false);
-    assert_eq!(fs::read(&install).unwrap(), candidate);
+    assert_eq!(fs::read(&install).unwrap(), image.bytes);
     #[cfg(unix)]
     verify_integration_after_upgrade(&install, &state, &assets);
     let home = StateHome::read_only(state).unwrap();
@@ -541,21 +565,10 @@ esac
     async fn automatic_upgrade_restarts_the_replacement_or_the_old_image_before_promotion() {
         let scratch = tempfile::tempdir().unwrap();
         let base = scratch.path().canonicalize().unwrap();
-        let candidate_path = base.join("stable");
-        let current = fs::read(BUILT).unwrap();
-        let mut candidate = current.clone();
+        let image = BuiltImage::shared();
         let version = Version::parse("100.0.100").unwrap();
-        let offsets: Vec<_> = candidate
-            .windows(9)
-            .enumerate()
-            .filter_map(|(index, bytes)| (bytes == b"0.0.0-dev").then_some(index))
-            .collect();
-        assert_ne!(offsets, [] as [usize; 0]);
-        for index in offsets {
-            candidate[index..index + 9].copy_from_slice(version.to_string().as_bytes());
-        }
-        fs::write(&candidate_path, &candidate).unwrap();
-        let exchange = release_exchange(&version, compress(&candidate_path));
+        let candidate = image.with_version(version.to_string().as_bytes());
+        let exchange = release_exchange(&version, compress(&candidate));
         for corrupt in [true, false] {
             let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
             let fixture = ManagedFixture::new(
@@ -588,7 +601,7 @@ esac
             let journal = fixture.home.upgrade().unwrap().unwrap();
             assert!(journal.interrupted_swap.is_none());
             if corrupt {
-                assert_eq!(fs::read(&fixture.exe).unwrap(), current);
+                assert_eq!(fs::read(&fixture.exe).unwrap(), image.bytes);
                 assert_eq!(journal.failed_version.as_ref(), Some(&version));
                 let again = drive_upgrade(fixture.worker(), &listener, &exchange[..2]).await;
                 let report: Value = serde_json::from_slice(&again.stdout).unwrap();

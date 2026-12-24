@@ -125,8 +125,11 @@ async fn startup_bootstraps_from_password_file_and_never_reads_it_again() {
 
 #[tokio::test]
 async fn setup_api_is_independent_of_the_spa_mount() {
-    for base in ["/", "/app/"] {
-        let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+    for (base, organization, workspace, expected) in [
+        ("/", " ", "\t", ("OwlSpace", "OwlSpace")),
+        ("/app/", "  Acme  ", "  Research  ", ("Acme", "Research")),
+    ] {
+        let Some((_db, url, pool)) = common::postgres_migrated().await else {
             return;
         };
         let (app, _) = build(ServerConfig {
@@ -136,7 +139,9 @@ async fn setup_api_is_independent_of_the_spa_mount() {
         })
         .await;
         let page = format!("{base}setup");
-        let input = registration("setup@example.test");
+        let mut input = registration("setup@example.test");
+        input["organization_name"] = json!(organization);
+        input["workspace_name"] = json!(workspace);
         for method in [Method::GET, Method::POST] {
             expect(
                 call(&app, method, &page, input.clone(), None).await,
@@ -164,6 +169,10 @@ async fn setup_api_is_independent_of_the_spa_mount() {
         )
         .await;
         expect(call(&app, Method::POST, api, input, None).await, S::CREATED).await;
+        assert_eq!(
+            initial_names(&pool).await,
+            (expected.0.into(), expected.1.into())
+        );
         expect(
             call(&app, Method::GET, api, Value::Null, None).await,
             S::NOT_FOUND,
@@ -181,37 +190,6 @@ async fn initial_names(pool: &PgPool) -> (String, String) {
     .fetch_one(pool)
     .await
     .unwrap()
-}
-
-#[tokio::test]
-async fn setup_names_the_fixed_organization_and_default_workspace() {
-    for (organization, workspace, expected) in [
-        (None, None, ("OwlSpace", "OwlSpace")),
-        (Some(" "), Some("\t"), ("OwlSpace", "OwlSpace")),
-        (Some("  Acme  "), Some(" "), ("Acme", "Acme")),
-        (Some("Acme"), Some("  Research  "), ("Acme", "Research")),
-    ] {
-        let Some((_db, url, pool)) = common::postgres_migrated().await else {
-            return;
-        };
-        let (app, _) = build(ServerConfig {
-            database_url: Some(secret(url)),
-            ..ServerConfig::default()
-        })
-        .await;
-        let mut input = registration("setup@example.test");
-        if let Some(name) = organization {
-            input["organization_name"] = json!(name);
-        }
-        if let Some(name) = workspace {
-            input["workspace_name"] = json!(name);
-        }
-        anonymous_post(&app, "/setup", input, S::CREATED).await;
-        assert_eq!(
-            initial_names(&pool).await,
-            (expected.0.into(), expected.1.into())
-        );
-    }
 }
 
 #[tokio::test]
@@ -235,7 +213,8 @@ async fn setup_rejects_a_nul_in_organization_name_without_consuming_first_boot()
     .await
     .unwrap();
     assert_eq!(remaining, (0, 0, 0));
-    input["organization_name"] = json!("Valid team");
+    input["organization_name"] = json!("  Valid team  ");
+    input["workspace_name"] = json!(" ");
     anonymous_post(&app, "/setup", input, S::CREATED).await;
     assert_eq!(
         initial_names(&pool).await,
@@ -280,6 +259,10 @@ async fn setup_invite_and_password_lifecycle() {
     let mut statuses = [a.status(), b.status()];
     statuses.sort_unstable();
     assert_eq!(statuses, [S::CREATED, S::NOT_FOUND]);
+    assert_eq!(
+        initial_names(&pool).await,
+        ("OwlSpace".into(), "OwlSpace".into())
+    );
     expect(
         call(&app, Method::POST, "/api/browser/setup", Value::Null, None).await,
         S::NOT_FOUND,

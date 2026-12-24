@@ -7,29 +7,33 @@ import { formatBytes } from "../src/api/format.ts";
 import { draftLocked } from "../src/components/ui/draft-lock.ts";
 import { commandPaletteShortcut } from "../src/shell/keyboard.ts";
 
-test("copy returns failure when the browser has no clipboard", async () => {
-  assert.equal(await copyText({}, "owlspace"), false);
-});
+test("clipboard copy rejects unavailable writes and preserves the receiver and exact command", async () => {
+  for (const [label, clipboard] of [
+    ["missing clipboard", undefined],
+    [
+      "synchronous throw",
+      {
+        writeText() {
+          throw new Error("Clipboard unavailable");
+        },
+      },
+    ],
+    [
+      "rejected write",
+      {
+        async writeText() {
+          throw new Error("Clipboard denied");
+        },
+      },
+    ],
+  ]) {
+    assert.equal(
+      await copyText(clipboard ? { clipboard } : {}, "owlspace"),
+      false,
+      label,
+    );
+  }
 
-test("copy returns failure when the clipboard throws synchronously", async () => {
-  const clipboard = {
-    writeText() {
-      throw new Error("Clipboard unavailable");
-    },
-  };
-  assert.equal(await copyText({ clipboard }, "owlspace"), false);
-});
-
-test("copy returns failure when the browser rejects the write", async () => {
-  const clipboard = {
-    writeText: async () => {
-      throw new Error("Clipboard denied");
-    },
-  };
-  assert.equal(await copyText({ clipboard }, "owlspace"), false);
-});
-
-test("copy writes the exact command and preserves the clipboard receiver", async () => {
   const clipboard = {
     async writeText(text) {
       assert.equal(this, clipboard);
@@ -125,7 +129,9 @@ test("the preload recovery signal notifies listeners once without canceling Vite
 test("byte counts use explicit locale and maintain binary units", () => {
   for (const locale of ["en", "zh"]) {
     assert.equal(formatBytes(0, locale), "0 B");
+    assert.equal(formatBytes(30, locale), "30 B");
     assert.equal(formatBytes(1536, locale), "1.5 KiB");
+    assert.equal(formatBytes(1024 ** 3, locale), "1 GiB");
     assert.equal(formatBytes(1024 ** 4, locale), "1 TiB");
     assert.equal(formatBytes(1024 ** 6, locale), "1,024 PiB");
   }

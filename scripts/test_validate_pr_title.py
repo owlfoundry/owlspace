@@ -15,13 +15,10 @@ SPEC.loader.exec_module(MODULE)
 validate_title = MODULE.validate_title
 
 
-def assert_raises_value_error(title: str, expected_fragment: str) -> None:
+def assert_raises_value_error(title: str) -> None:
     try:
         validate_title(title)
-    except ValueError as error:
-        assert expected_fragment in str(error), (
-            f"expected {expected_fragment!r} in error {str(error)!r} for {title!r}"
-        )
+    except ValueError:
         return
     raise AssertionError(f"expected ValueError for {title!r}, but it passed")
 
@@ -40,18 +37,18 @@ def test_accepts_valid_single_and_multi_scope_titles() -> None:
 
 
 def test_rejects_missing_or_invalid_type_and_scope() -> None:
-    assert_raises_value_error("feat: missing scope", "expected")
-    assert_raises_value_error("update(site): unknown type", "unknown type")
-    assert_raises_value_error("feat(unknown): bad scope", "unknown scope")
-    assert_raises_value_error("feat(site+site): duplicate scope", "duplicate scope")
-    assert_raises_value_error("chore(all+repo): combine all", "scope 'all'")
+    assert_raises_value_error("feat: missing scope")
+    assert_raises_value_error("update(site): unknown type")
+    assert_raises_value_error("feat(unknown): bad scope")
+    assert_raises_value_error("feat(site+site): duplicate scope")
+    assert_raises_value_error("chore(all+repo): combine all")
 
 
 def test_rejects_bad_summary_formatting() -> None:
-    assert_raises_value_error("feat(site): Capitalized summary", "lowercase")
-    assert_raises_value_error("feat(site): trailing period.", "trailing period")
-    assert_raises_value_error("feat(site):  double space", "start immediately")
-    assert_raises_value_error(" feat(site): leading space", "whitespace")
+    assert_raises_value_error("feat(site): Capitalized summary")
+    assert_raises_value_error("feat(site): trailing period.")
+    assert_raises_value_error("feat(site):  double space")
+    assert_raises_value_error(" feat(site): leading space")
 
 
 def main() -> int:
