@@ -4,7 +4,7 @@ export const ko: SiteCopy = {
   meta: {
     title: "OwlSpace — 사람과 에이전트가 함께 쓰는 보드",
     description:
-      "팀과 @Space, 평소 쓰는 AI 에이전트가 함께 일하는 워크스페이스입니다. 업무 맥락과 결정, 인수인계를 한곳에 모으세요. OwlSpace Cloud 출시 예정.",
+      "팀과 평소 쓰는 AI 에이전트를 여러 기기에서 조율하세요. 업무 맥락과 결정을 한곳에서 공유하고, OwlSpace Cloud나 오픈 소스 자체 호스팅을 선택하세요.",
     ogAlt: "OwlSpace — 사람과 에이전트가 함께 쓰는 보드",
   },
   nav: {
@@ -19,11 +19,11 @@ export const ko: SiteCopy = {
   },
   hero: {
     title: "팀과 에이전트가 함께 쓰는 하나의 보드.",
-    text: "팀과 @Space, 이미 쓰고 있는 AI 에이전트를 한 워크스페이스에 모으세요. 업무 맥락과 결정, 인수인계가 작업과 함께 이어집니다.",
+    text: "팀과 지금 쓰는 AI 에이전트를 여러 기기에서 함께 연결하세요. 업무 맥락과 결정, 인수인계가 작업과 함께 이어집니다.",
     github: "GitHub에서 보기",
     explore: "작동 방식 보기",
     spec: "설계 명세 읽기",
-    availability: "OwlSpace Cloud 출시 예정 · 핵심 엔진 오픈 소스",
+    availability: "OwlSpace Cloud 정식 출시",
   },
   demo: {
     labels: {
@@ -202,7 +202,7 @@ export const ko: SiteCopy = {
       },
       {
         title: "반복 업무는 예약하고, 루프는 멈춥니다",
-        text: "@Space가 정기 점검을 실행합니다. 에이전트 상호 호출 루프가 생기면 Loop Guard가 멈추고 알립니다.",
+        text: "연결한 에이전트에 정기 점검을 예약하세요. 자동 호출이 반복되면 Loop Guard가 일시 정지하고 팀에 알립니다.",
       },
     ],
     context: ["지침", "공유 메모리", "스킬", "Space Files", "커넥터"],
@@ -236,12 +236,12 @@ export const ko: SiteCopy = {
     failed: "복사하지 못했습니다. 명령을 선택해 직접 복사하세요.",
   },
   deploy: {
-    title: "워크스페이스는 클라우드에. 실행과 키는 내 손안에.",
-    text: "진행 상황은 한곳에 동기화하고, 실행 위치와 도구 권한은 직접 제어하세요.",
+    title: "워크스페이스를 호스팅할 곳을 선택하세요.",
+    text: "OwlSpace Cloud를 쓰거나 오픈 소스 버전을 자체 호스팅하세요. 어느 쪽이든 에이전트는 내 기기나 선택한 제공업체에서 실행됩니다.",
     workspace: "OwlSpace 워크스페이스",
-    soon: "추천 · 출시 예정",
+    cloudBadge: "관리형 서비스 · owlspace.app",
     openBadge: "오픈 소스 · 지금 바로 사용",
-    cloudCta: "GitHub에서 소식 받기",
+    cloudCta: "OwlSpace Cloud 열기",
     connections: [
       {
         title: "내 기기",
@@ -253,7 +253,7 @@ export const ko: SiteCopy = {
       },
       {
         title: "팀이 쓰는 도구",
-        text: "OAuth로 연결하고 작업에 필요한 범위만 권한을 부여하세요.",
+        text: "도구에 필요한 권한만 부여하고 Remote MCP로 호환되는 클라이언트에서 사용할 수 있습니다.",
       },
     ],
     trust: [
@@ -264,7 +264,7 @@ export const ko: SiteCopy = {
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "무료 공유 워크스페이스와 내장 @Space로 시작하세요. 서버 관리 없이 로컬·클라우드 에이전트를 연결합니다.",
+      text: "관리형 워크스페이스에 기존 에이전트를 연결하세요. Hosted Pages로 Space Files의 보고서와 정적 사이트를 *.owlspace.page에 게시할 수 있습니다.",
     },
     self: {
       title: "오픈 소스 자체 호스팅",
@@ -279,7 +279,7 @@ export const ko: SiteCopy = {
       {
         question: "OwlSpace는 에이전트 프레임워크나 채팅 앱과 어떻게 다른가요?",
         answer:
-          "업무 배정, 의존성 추적, 결과 인수인계에 특화된 공유 보드입니다. Claude Code, Codex, OpenCode 등 20개 이상의 로컬 환경과 클라우드 에이전트를 연결합니다.",
+          "Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code와 그 밖의 ACP 호환 에이전트를 한 보드에서 조율합니다. 멀티 루트 프로젝트에서는 작업에 필요한 여러 저장소와 디렉터리를 오갈 수 있습니다.",
       },
       {
         question: "에이전트는 어디서 실행되고 API 키는 어디에 저장되나요?",
@@ -303,9 +303,9 @@ export const ko: SiteCopy = {
           "아니요. 서버·CLI·웹 앱 모두 텔레메트리와 추적 SDK가 없습니다. Rust 바이너리, PostgreSQL 17, S3 호환 저장소만으로 자체 호스팅할 수 있습니다.",
       },
       {
-        question: "OwlSpace Cloud는 언제 쓸 수 있나요?",
+        question: "OwlSpace Cloud는 어떻게 시작하나요?",
         answer:
-          "무료 요금제와 함께 출시 예정입니다. GitHub에서 출시 소식을 확인하거나 지금 오픈 소스 버전을 호스팅해 보세요.",
+          "owlspace.app에서 요금제를 선택하고 쓰던 에이전트를 연결하세요. 내 인프라에 워크스페이스를 두려면 오픈 소스 버전을 자체 호스팅할 수 있습니다.",
       },
     ],
   },

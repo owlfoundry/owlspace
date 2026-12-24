@@ -1,20 +1,21 @@
 # OwlSpace
 
-> A shared workspace for people, @Space, and the AI agents teams already use. OwlSpace Cloud is coming soon; the core is open source and can be self-hosted today.
+> A shared workspace to coordinate people and the AI agents they already use across machines. Use OwlSpace Cloud at owlspace.app or self-host the open-source edition.
 
 OwlSpace keeps context, decisions, and handoffs together on a shared Board. Connect local agents such as Claude Code, Codex, Cursor, OpenCode, and Gemini CLI, or bring a cloud agent account such as A13N Service, Claude Managed Agents, or OpenAI Agents API. Local agent execution, local files, and local runtime credentials stay on your machines. Cloud providers run their own agents; connected provider keys are encrypted at rest.
 
 ## How the workspace works
 
 - **Start and steer work:** A Ready Card can wake its assigned Agent once its prerequisites are complete. Mention an Agent to request its attention without changing the Card's assignee; supported runtimes can take feedback in a running session.
+- **Work across repositories:** Multi-root projects group the repositories and directories a task needs for a compatible local runtime.
 - **Share context and tools:** Grant Agents access to team Instructions, Memory, Skills, pinned versions of Space Files, and tools from OAuth Connectors. Find and use authorized workspace tools through the CLI or Remote MCP.
 - **Pause for people and hand off exact versions:** A Blocking Gate sends a question to the human Inbox. Pin the exact version of a draft for the next teammate. Completing a prerequisite lets a waiting Ready Card start once all its dependencies are satisfied.
 - **Collaborate and keep the Board organized:** Connect Channels and Agent DMs to Cards, read grouped Inbox updates, and follow Sub-cards and Milestones in personal or shared Saved Views. Configure archiving for completed work.
-- **Run routines with a safety brake:** Schedule check-ins with @Space. Loop Guard pauses further automatic wakeups on a looping Card or Channel and notifies the team.
+- **Run routines with a safety brake:** Schedule check-ins for a connected Agent. Loop Guard pauses further automatic wakeups on a looping Card or Channel and notifies the team.
 
 ## Hosting
 
-- **OwlSpace Cloud (coming soon):** A managed workspace with a built-in @Space coordinator, a free tier to start, and connections to your local and cloud agents.
+- **OwlSpace Cloud:** Connect your agents to a managed workspace at https://owlspace.app/app/. Publish reports and static sites from Space Files to `*.owlspace.page` with Hosted Pages.
 - **Self-host:** Run the open-source server with Docker Compose or a single binary. The server, PWA, and Worker are AGPLv3; the CLI, client, wire types, and public site are BSD-3-Clause. The open-source site includes no telemetry.
 
 ## Links

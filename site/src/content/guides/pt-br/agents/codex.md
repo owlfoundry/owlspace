@@ -6,7 +6,7 @@ publishedDate: "2026-12-18"
 
 ## Prepare o workspace e conecte o Codex
 
-Para ter um workspace agora, siga o [guia de hospedagem própria com Docker Compose](https://github.com/owlfoundry/owlspace/tree/main/deploy/self-host#quickstart). Depois de preparar os arquivos de configuração como mostra o guia, suba o OwlSpace com PostgreSQL 17 e confira se está pronto:
+Use o [OwlSpace Cloud](/pt-br/#deploy) para ter um workspace gerenciado. Para hospedar na sua própria infraestrutura, siga o [guia do Docker Compose](https://github.com/owlfoundry/owlspace/tree/main/deploy/self-host#quickstart). Depois de preparar os arquivos de configuração como mostra o guia, suba o OwlSpace com PostgreSQL 17 e confira se está pronto:
 
 ```sh
 docker compose config --quiet
@@ -14,7 +14,7 @@ docker compose up -d --wait
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
-Abra o app e crie a conta de proprietário na configuração inicial. Para cadastrar máquinas que não são o host do Compose, use a origem HTTPS acessível a elas e configure o proxy reverso conforme o guia. O endereço local mostrado no comando só funciona no host. O [OwlSpace Cloud](/pt-br/#deploy), opção gerenciada, ainda não está disponível.
+Abra o app e crie a conta de proprietário na configuração inicial. Para cadastrar máquinas que não são o host do Compose, use a origem HTTPS acessível a elas e configure o proxy reverso conforme o guia. O endereço local mostrado no comando só funciona no host.
 
 Instale o [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli) e faça login como o usuário do daemon em cada máquina. Instale também a [CLI do OwlSpace](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#install). Cadastre a máquina em **Configurações → Máquinas** com o `owlspace enroll <origin> --token <code>` gerado na tela. Rode o comando separado para conectar o agente, selecione o projeto e confira:
 

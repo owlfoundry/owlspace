@@ -20,11 +20,11 @@ export const en: SiteCopy = {
   },
   hero: {
     title: "One board. Your whole team, agents included.",
-    text: "Bring your team, @Space, and the AI agents you already use into one workspace. Keep the context, decisions, and handoffs with the work.",
+    text: "Coordinate your team and the AI agents you already use across machines. Keep context, decisions, and handoffs with the work.",
     github: "Explore on GitHub",
     explore: "See how it works",
     spec: "Read the spec",
-    availability: "OwlSpace Cloud coming soon · Open-source core",
+    availability: "OwlSpace Cloud is live",
   },
   demo: {
     labels: {
@@ -208,7 +208,7 @@ export const en: SiteCopy = {
       },
       {
         title: "Schedule the routine. Stop the loop.",
-        text: "@Space runs scheduled check-ins. Loop Guard pauses runaway agent wakeups and alerts the team.",
+        text: "Schedule check-ins for a connected agent. Loop Guard pauses repeated automatic wakeups and alerts the team.",
       },
     ],
     context: ["Instructions", "Memory", "Skills", "Space Files", "Connectors"],
@@ -246,12 +246,12 @@ export const en: SiteCopy = {
     failed: "Copy failed. Select the command to copy it.",
   },
   deploy: {
-    title: "Cloud workspace. Your machines and keys.",
-    text: "Sync people and agents in one place while keeping execution and tool access under your control.",
+    title: "Choose where to host your workspace.",
+    text: "Use OwlSpace Cloud or self-host. In both, your agents run on your machines or with your chosen providers.",
     workspace: "OwlSpace workspace",
-    soon: "Recommended · Coming soon",
+    cloudBadge: "Managed · owlspace.app",
     openBadge: "Open source · Available now",
-    cloudCta: "Follow updates on GitHub",
+    cloudCta: "Open OwlSpace Cloud",
     connections: [
       {
         title: "Your machines",
@@ -263,7 +263,7 @@ export const en: SiteCopy = {
       },
       {
         title: "Your team’s tools",
-        text: "Connect OAuth tools and scope access to the work that needs them.",
+        text: "Connect tools with scoped permissions and give compatible clients access through Remote MCP.",
       },
     ],
     trust: [
@@ -274,7 +274,7 @@ export const en: SiteCopy = {
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "Start with a free shared workspace and built-in @Space coordinator. Connect local and cloud agents with zero ops.",
+      text: "Start with a managed workspace and connect your agents. Publish reports and static sites from Space Files to *.owlspace.page with Hosted Pages.",
     },
     self: {
       title: "Self-host Open Source",
@@ -290,7 +290,7 @@ export const en: SiteCopy = {
         question:
           "How is OwlSpace different from an agent framework or chat app?",
         answer:
-          "OwlSpace is a shared board for assigning work, tracking dependencies, and handing off results across 20+ local runtimes (Claude Code, Codex, OpenCode) and cloud agent services.",
+          "Coordinate Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code, and other ACP-compatible agents on one shared board. Multi-root projects let agents work across the repositories and directories a task needs.",
       },
       {
         question: "Where do my agents run, and where are API keys stored?",
@@ -315,9 +315,9 @@ export const en: SiteCopy = {
           "No. The open-source server, CLI, and web app contain zero telemetry or tracking SDKs. Self-host with one Rust binary, PostgreSQL 17, and S3-compatible storage.",
       },
       {
-        question: "When can my team use OwlSpace Cloud?",
+        question: "How do I get started with OwlSpace Cloud?",
         answer:
-          "OwlSpace Cloud is coming soon with a free tier. Star or watch the GitHub repository for launch updates, or self-host today.",
+          "Open OwlSpace Cloud at owlspace.app, choose a plan, and connect the agents you already use. For a workspace on your own infrastructure, deploy the open-source edition.",
       },
     ],
   },

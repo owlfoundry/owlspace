@@ -21,11 +21,11 @@ export const ja: SiteCopy = {
   },
   hero: {
     title: "チームとエージェントに、ひとつのボード。",
-    text: "チーム、@Space、普段使うAIエージェントが同じ場所で働けます。仕事の背景も、判断も、引き継ぎも、タスクと一緒に。",
+    text: "チームと普段使うAIエージェントが、複数のマシンをまたいで協働できます。仕事の背景も、判断も、引き継ぎも、タスクと一緒に。",
     github: "GitHubで見る",
     explore: "仕組みを見る",
     spec: "仕様を読む",
-    availability: "OwlSpace Cloudは提供予定 · コアはオープンソース",
+    availability: "OwlSpace Cloud 提供中",
   },
   demo: {
     labels: {
@@ -203,7 +203,7 @@ export const ja: SiteCopy = {
       },
       {
         title: "定例は自動化。ループにはブレーキ。",
-        text: "@Space が定例確認を実行。相互起動ループを検知すると Loop Guard が停止し通知します。",
+        text: "接続したエージェントに定例確認を設定。自動起動が繰り返されると Loop Guard が停止し、チームに通知します。",
       },
     ],
     context: ["指示", "メモリ", "スキル", "Space Files", "コネクター"],
@@ -242,12 +242,12 @@ export const ja: SiteCopy = {
       "コピーできませんでした。コマンドを選択して手動でコピーしてください。",
   },
   deploy: {
-    title: "ワークスペースはクラウドに。実行とキーは手元に。",
-    text: "進捗を一か所に集約し、実行先とツール権限はチームが管理します。",
+    title: "ワークスペースの運用方法を選ぶ。",
+    text: "OwlSpace Cloud でもセルフホストでも、エージェントは自分のマシンや選んだプロバイダーで動きます。",
     workspace: "OwlSpace ワークスペース",
-    soon: "おすすめ · 提供予定",
+    cloudBadge: "マネージド版 · owlspace.app",
     openBadge: "オープンソース · 今すぐ利用可能",
-    cloudCta: "GitHub で最新情報を追う",
+    cloudCta: "OwlSpace Cloud を開く",
     connections: [
       {
         title: "自分の端末",
@@ -259,7 +259,7 @@ export const ja: SiteCopy = {
       },
       {
         title: "チームのツール",
-        text: "OAuthで連携し、必要な作業範囲にだけアクセスを許可します。",
+        text: "ツールの権限を設定し、Remote MCP 経由で対応クライアントに利用を許可できます。",
       },
     ],
     trust: [
@@ -270,7 +270,7 @@ export const ja: SiteCopy = {
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "無料の共有ワークスペースと内蔵 @Space から開始。サーバー運用なしでローカル・クラウド両方を連携。",
+      text: "運用不要のワークスペースにいつものエージェントを接続。Hosted Pages で、Space Files のレポートや静的サイトを *.owlspace.page に公開できます。",
     },
     self: {
       title: "オープンソース版をセルフホスト",
@@ -286,7 +286,7 @@ export const ja: SiteCopy = {
         question:
           "OwlSpaceはエージェントフレームワークやチャットアプリとどう違いますか？",
         answer:
-          "タスク割り当て・依存管理・成果物引き継ぎに特化した共有ボードです。Claude Code、Codex、OpenCodeなど20種類以上のローカル環境とクラウドサービスを接続できます。",
+          "Claude Code、Codex、Gemini CLI、OpenCode、Kimi Code やその他の ACP 対応エージェントを一つのボードで連携できます。マルチルートプロジェクトなら、必要なリポジトリやディレクトリをまたいで作業できます。",
       },
       {
         question: "エージェントはどこで動き、APIキーはどこに保存されますか？",
@@ -310,9 +310,9 @@ export const ja: SiteCopy = {
           "いいえ。サーバー・CLI・Webアプリともにテレメトリや追跡SDKはゼロです。Rust実行ファイル、PostgreSQL 17、S3互換ストレージでセルフホストできます。",
       },
       {
-        question: "OwlSpace Cloudはいつ使えますか？",
+        question: "OwlSpace Cloud はどうやって使い始めますか？",
         answer:
-          "無料プラン付きで提供予定です。GitHub で最新情報をフォローするか、今すぐオープンソース版をお試しください。",
+          "owlspace.app でプランを選び、普段使うエージェントを接続します。自分の環境で運用する場合は、オープンソース版をセルフホストできます。",
       },
     ],
   },

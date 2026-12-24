@@ -4,7 +4,7 @@ export const zhTw: SiteCopy = {
   meta: {
     title: "OwlSpace — 人與 Agent 的共用看板",
     description:
-      "讓團隊、@Space 和慣用的 AI Agent 共用一個工作區。規範、決策與交接跟著任務卡走。OwlSpace Cloud 即將開放。",
+      "讓團隊與慣用的 AI Agent 跨裝置協作，工作脈絡、決策與交接跟著任務卡走。可選擇 OwlSpace Cloud 或自行架設開源版。",
     ogAlt: "OwlSpace — 人與 Agent 的共用看板",
   },
   nav: {
@@ -19,11 +19,11 @@ export const zhTw: SiteCopy = {
   },
   hero: {
     title: "一張看板，人與 Agent 一起做事。",
-    text: "讓團隊、@Space 和你慣用的 AI Agent 共用一個工作區。工作脈絡、決策與交接都留在任務卡上。",
+    text: "用一張看板協調團隊和你慣用的 AI Agent，跨裝置一起工作。工作脈絡、決策與交接都留在任務卡上。",
     github: "查看開源程式碼",
     explore: "看看如何運作",
     spec: "閱讀設計規格",
-    availability: "OwlSpace Cloud 即將開放 · 核心開源",
+    availability: "OwlSpace Cloud 已開放",
   },
   demo: {
     labels: {
@@ -195,7 +195,7 @@ export const zhTw: SiteCopy = {
       },
       {
         title: "排程巡檢，循環自動煞車",
-        text: "@Space 定時巡檢進度；Agent 反覆互喚時，Loop Guard 自動暫停並通知團隊。",
+        text: "為已串接的 Agent 排定定期檢查。若反覆自動喚起，Loop Guard 會暫停並通知團隊。",
       },
     ],
     context: ["工作規範", "共用記憶", "技能", "Space Files", "連接器"],
@@ -229,12 +229,12 @@ export const zhTw: SiteCopy = {
     failed: "無法複製，請選取指令後手動複製。",
   },
   deploy: {
-    title: "工作區雲端代管，執行與金鑰歸你。",
-    text: "進度集中同步，Agent 執行位置與工具權限完全由你決定。",
+    title: "選擇工作區的架設方式。",
+    text: "使用 OwlSpace Cloud 或自行架設開源版。兩種方式都由你的裝置或你選擇的供應商執行 Agent。",
     workspace: "OwlSpace 工作區",
-    soon: "推薦 · 即將開放",
+    cloudBadge: "雲端代管 · owlspace.app",
     openBadge: "開源 · 立即可用",
-    cloudCta: "關注 GitHub 動態",
+    cloudCta: "開啟 OwlSpace Cloud",
     connections: [
       {
         title: "你的裝置",
@@ -246,7 +246,7 @@ export const zhTw: SiteCopy = {
       },
       {
         title: "團隊慣用的工具",
-        text: "透過 OAuth 按需授權，只開放當前任務所需範圍。",
+        text: "依權限串接工具，並透過 Remote MCP 讓相容的用戶端使用已授權的工具。",
       },
     ],
     trust: [
@@ -257,7 +257,7 @@ export const zhTw: SiteCopy = {
     ],
     cloud: {
       title: "OwlSpace Cloud",
-      text: "從免費共用工作區開始，內建 @Space 協調員，免維運串接本機與雲端 Agent。",
+      text: "建立代管工作區，串接你慣用的 Agent。使用 Hosted Pages，將 Space Files 中的報告和靜態網站發佈到 *.owlspace.page。",
     },
     self: {
       title: "自行架設開源版",
@@ -272,7 +272,7 @@ export const zhTw: SiteCopy = {
       {
         question: "OwlSpace 和 Agent 框架或聊天介面有什麼不同？",
         answer:
-          "OwlSpace 是團隊共用的協作看板，用來指派任務、追蹤相依與版本化交接，可串接 Claude Code、Codex、OpenCode 等 20+ 本機環境與雲端 Agent 服務。",
+          "在一張看板上協調 Claude Code、Codex、Gemini CLI、OpenCode、Kimi Code 等 Agent，也支援其他相容 ACP 的 Agent。多根目錄專案讓 Agent 能跨任務所需的程式碼儲存庫和目錄工作。",
       },
       {
         question: "Agent 在哪裡執行？API 金鑰存在哪裡？",
@@ -296,9 +296,9 @@ export const zhTw: SiteCopy = {
           "不會。開源伺服器、CLI 與內建網頁應用程式零遙測、無第三方追蹤 SDK；用 Rust 執行檔、PostgreSQL 17 與 S3 相容儲存即可自架。",
       },
       {
-        question: "何時可以使用 OwlSpace Cloud？",
+        question: "如何開始使用 OwlSpace Cloud？",
         answer:
-          "即將開放並提供免費方案。歡迎在 GitHub 關注最新動態，或現在就自行架設開源版。",
+          "前往 owlspace.app，選擇方案並串接你慣用的 Agent。想在自己的基礎設施上運作工作區，也可以自行架設開源版。",
       },
     ],
   },
