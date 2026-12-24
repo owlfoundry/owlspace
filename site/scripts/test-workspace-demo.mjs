@@ -135,9 +135,12 @@ test("Inbox rows toggle independently, including the open Blocking Gate", () => 
 
 test("surface switching, inbox triage, and card deep links stay synchronized", () => {
   const gate = scenarioReducer(initialScenario, { type: "jump", step: 2 });
-  const inInbox = scenarioReducer(gate, { type: "navigate", view: "inbox" });
+  const playing = scenarioReducer(gate, { type: "resume" });
+  assert.equal(playing.playing, true);
+  const inInbox = scenarioReducer(playing, { type: "navigate", view: "inbox" });
   assert.equal(inInbox.view, "inbox");
   assert.equal(inInbox.playing, false);
+  assert.equal(scenarioReducer(inInbox, { type: "tick" }), inInbox);
   assert.equal(scenarioInboxIds(inInbox).length, 4);
   assert.equal(scenarioInboxBadge(inInbox).hasGate, true);
 
@@ -173,6 +176,7 @@ test("surface switching, inbox triage, and card deep links stay synchronized", (
   });
   assert.equal(opened.view, "board");
   assert.equal(opened.selected, "onboarding");
+  assert.equal(scenarioReducer(opened, { type: "tick" }), opened);
 
   // Resuming autoplay from DM returns cleanly to the Board.
   const inDm = scenarioReducer(opened, { type: "navigate", view: "dm" });
