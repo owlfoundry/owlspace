@@ -251,6 +251,7 @@ impl ProfileState {
         &self,
         slot: Uuid,
     ) -> StateResult<(RuntimeAccountProvider, PathBuf)> {
+        self.profile()?;
         let root = self.dir.join(ROOT);
         let home = root.join(slot.to_string());
         if !self.runtime_accounts_enabled()?
@@ -406,6 +407,7 @@ impl ProfileState {
             return Err(StateError::InvalidState);
         }
         let _lock = self.lock()?;
+        self.profile()?;
         let slot = self.resolve_runtime_account_slot(key)?;
         let account = self.runtime_account(slot)?;
         let path = account.home.join(IDENTITY);

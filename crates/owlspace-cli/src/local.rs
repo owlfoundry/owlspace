@@ -639,7 +639,9 @@ pub(super) async fn config(context: &mut Context<'_>, command: Config) -> Result
         }
         Config::Export { force } => {
             context.announce("Export local Agent configuration");
-            profile.state.export_local_agents(force)?;
+            profile
+                .state
+                .export_local_agents_pinned(profile.identity.installation_id, force)?;
             let reload = daemon_command::request_reload(&home, &profile.alias).await;
             Ok(
                 json!({"profile": profile.alias.as_str(), "file": "agents.local.toml", "daemon_reload": reload}),

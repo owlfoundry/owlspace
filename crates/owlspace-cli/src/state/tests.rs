@@ -285,7 +285,7 @@ fn file_lock_distinguishes_contention_and_io_and_never_unlinks() {
     let (_temp, home) = home();
     let path = home.root.join(".state.lock");
     let lock = home.lock().unwrap();
-    assert!(matches!(home.lock(), Err(StateError::Locked)));
+    assert!(matches!(home.try_lock(), Err(StateError::Locked)));
     drop(lock);
     assert!(path.is_file());
     assert!(home.lock().is_ok());
@@ -521,6 +521,32 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
             }],
         }],
     }
+}
+
+#[test]
+fn runtime_config_export_is_fenced_to_the_selected_installation() {
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let alias = "test-profile".parse().unwrap();
+    home.remove_profile(&alias, INSTALLATION, true).unwrap();
+    assert!(matches!(
+        state.export_local_agents_pinned(INSTALLATION, true),
+        Err(StateError::ProfileMissing)
+    ));
+    let mut replacement = profile_value(CredentialBackend::File);
+    replacement.installation_id = Uuid::new_v4();
+    storage::save(
+        &state.dir.join("profile.toml"),
+        Format::Toml,
+        &replacement,
+        false,
+    )
+    .unwrap();
+    assert!(matches!(
+        state.export_local_agents_pinned(INSTALLATION, true),
+        Err(StateError::InvalidState)
+    ));
+    assert!(state.local_agents().unwrap().is_none());
 }
 
 #[test]
@@ -1450,7 +1476,7 @@ async fn enrollment_checks_pending_journals_before_inspect_and_again_before_rede
 }
 
 #[test]
-fn active_profile_selection_serializes_with_removal() {
+fn profile_removal_excludes_contention_and_clears_selection() {
     let (_temp, home) = home();
     let alias = "test-profile".parse().unwrap();
     assert!(matches!(
@@ -1459,10 +1485,6 @@ fn active_profile_selection_serializes_with_removal() {
     ));
     let _profile = write_profile(&home, CredentialBackend::File);
     let root_lock = home.lock().unwrap();
-    assert!(matches!(
-        home.set_active_profile(Some(&alias)),
-        Err(StateError::Locked)
-    ));
     assert!(matches!(
         home.remove_profile(&alias, INSTALLATION, false),
         Err(StateError::Locked)
@@ -1536,9 +1558,17 @@ async fn purge_serializes_with_enrollment_reservation_and_in_flight_redemption()
         result = &mut enrollment => panic!("enrollment returned before redemption: {result:?}"),
         () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("enrollment did not reach redemption"),
     }
-    // The root lock was released before redeem, but the profile remains fenced.
-    let root_lock = home.lock().unwrap();
-    drop(root_lock);
+    // Redemption holds neither state lock, but the enrollment operation remains fenced.
+    drop(home.try_lock().unwrap());
+    drop(home.profile_path(&alias).try_lock().unwrap());
+    assert!(matches!(
+        home.recover_enrollment(&alias),
+        Err(StateError::Locked)
+    ));
+    assert!(matches!(
+        home.discard_uncommitted_enrollment(&alias, MACHINE),
+        Err(StateError::Locked)
+    ));
     assert!(
         matches!(guard.prepare_purge(), Err(StateError::PurgeProfile { alias: blocked, source })
         if blocked == alias && matches!(*source, StateError::Locked))
@@ -1556,6 +1586,80 @@ async fn purge_serializes_with_enrollment_reservation_and_in_flight_redemption()
         if blocked == alias && matches!(*source, StateError::PendingEnrollment { .. }))
     );
     assert!(journal.exists());
+}
+
+#[tokio::test]
+async fn project_report_releases_state_lock_and_preserves_a_concurrent_legacy_edit() {
+    let (_temp, home) = home();
+    let alias = "test-profile".parse().unwrap();
+    let state = write_profile(&home, CredentialBackend::File);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let machine = owlspace_client::OwlSpaceClient::new(&origin)
+        .unwrap()
+        .machine(owlspace_client::MachineCredential::new("machine-credential").unwrap());
+    let (received, entered) = tokio::sync::oneshot::channel();
+    let (finish, resume) = tokio::sync::oneshot::channel();
+    let server = thread::spawn(move || {
+        let (mut request, _) = listener.accept().unwrap();
+        let (route, body) = read_mock_request(&mut request);
+        assert_eq!(route, "PUT /api/machine/project-directories HTTP/1.1");
+        assert_eq!(body["directories"][0]["name"], "fixture");
+        received.send(()).unwrap();
+        resume.blocking_recv().unwrap();
+        write!(
+            request,
+            "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+    });
+    let report = state.update_projects(&machine, INSTALLATION, |projects| {
+        projects.push(LocalProject {
+            workspace_id: None,
+            directory: owlspace_types::fleet::ProjectDirectory {
+                name: "fixture".into(),
+                path: "/fixture".into(),
+            },
+        });
+        Ok(())
+    });
+    tokio::pin!(report);
+    tokio::select! {
+        result = &mut report => panic!("project report returned before PUT: {result:?}"),
+        entered = entered => entered.unwrap(),
+        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("project report did not reach PUT"),
+    }
+    drop(state.try_lock().unwrap());
+    state.set_runtime_accounts(true).unwrap();
+    assert!(matches!(
+        state
+            .stage_projects(INSTALLATION, |_| panic!("concurrent edit ran"))
+            .await,
+        Err::<(), _>(StateError::Locked)
+    ));
+    assert!(matches!(
+        home.remove_profile(&alias, INSTALLATION, false),
+        Err(StateError::Locked)
+    ));
+    // Simulate a previously started CLI which only takes the old state lock.
+    {
+        let _state = state.try_lock().unwrap();
+        storage::save(
+            &state.dir.join("projects.json"),
+            Format::Json,
+            &json!({"projects": [{"name": "legacy", "path": "/legacy"}]}),
+            true,
+        )
+        .unwrap();
+    }
+    finish.send(()).unwrap();
+    assert!(matches!(
+        report.await,
+        Err(StateError::ProjectReportCommitted)
+    ));
+    server.join().unwrap();
+    assert_eq!(state.projects().unwrap()[0].directory.name, "legacy");
+    assert!(state.runtime_accounts_enabled().unwrap());
 }
 
 #[test]

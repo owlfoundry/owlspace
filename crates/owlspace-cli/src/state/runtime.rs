@@ -224,7 +224,21 @@ impl ProfileState {
     /// # Errors
     /// Returns an existing-file error without force and rejects unsafe or incompatible state.
     pub fn export_local_agents(&self, force: bool) -> StateResult<()> {
+        self.export_local_agents_pinned(self.profile()?.installation_id, force)
+    }
+
+    /// Export overrides only for the installation selected by the caller.
+    /// # Errors
+    /// Rejects a removed or rebound profile, or a failure to save the local template.
+    pub fn export_local_agents_pinned(
+        &self,
+        installation_id: Uuid,
+        force: bool,
+    ) -> StateResult<()> {
         let _lock = self.lock()?;
+        if self.profile()?.installation_id != installation_id {
+            return Err(StateError::InvalidState);
+        }
         if force {
             self.local_agents()?;
         }
