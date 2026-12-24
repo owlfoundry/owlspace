@@ -72,7 +72,7 @@ impl RuntimeAccountProvider {
 
 #[test]
 fn account_provider_keys_match_wire_names_and_canonical_harnesses() {
-    use RuntimeAccountProvider as Provider;
+    use {RuntimeAccountProvider as Provider, RuntimeLoginProvider as Login};
 
     for (provider, key, harness) in [
         (Provider::Codex, "codex", "codex"),
@@ -91,7 +91,13 @@ fn account_provider_keys_match_wire_names_and_canonical_harnesses() {
         assert_eq!(provider.key(), key);
         assert_eq!(provider.harness(), harness);
         assert_eq!(serde_json::to_value(provider).unwrap(), key);
-        if let Some(login) = RuntimeLoginProvider::for_account(provider) {
+        let expected_login = match provider {
+            Provider::Codex => Some(Login::Codex),
+            Provider::KimiCode => Some(Login::KimiCode),
+            _ => None,
+        };
+        assert_eq!(Login::for_account(provider), expected_login, "{key}");
+        if let Some(login) = expected_login {
             assert_eq!(login.account(), provider);
             assert_eq!(login.key(), key);
             assert_eq!(login.harness(), harness);

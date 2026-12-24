@@ -643,12 +643,17 @@ async fn download_refuses_a_parent_symlink_before_requesting_a_capability() {
     let link = root.join("link");
     std::os::unix::fs::symlink(outside.path(), &link).unwrap();
     let target = link.join("output");
-    let client = agent("http://127.0.0.1:1");
-    assert!(matches!(
-        client.pull_space_file(&version(), &target, true).await,
-        Err(ClientError::UnsafeFilePath)
-    ));
-    assert!(!outside.path().join("output").exists());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let client = agent(&format!("http://{}", listener.local_addr().unwrap()));
+    let version = version();
+    let result = socket_io(
+        "unsafe destination rejected before requesting a download capability",
+        client.pull_space_file(&version, &target, true),
+    )
+    .await;
+    assert!(matches!(result, Err(ClientError::UnsafeFilePath)));
+    assert!(outside.path().read_dir().unwrap().next().is_none());
+    assert_no_connection(listener);
 }
 
 #[tokio::test]

@@ -1,6 +1,7 @@
 /* global Request, Response */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
+import { setImmediate } from "node:timers/promises";
 import { test } from "node:test";
 
 // Use actual Worker code with an in-memory platform boundary. The local Gateway
@@ -32,7 +33,7 @@ const request = (deadline) =>
     body: JSON.stringify({ deadline }),
   });
 
-function app(running) {
+function app(running, probeReady = () => new Response(null, { status: 200 })) {
   const calls = [];
   const container = {
     running,
@@ -51,10 +52,9 @@ function app(running) {
       assert.equal(port, 8080);
       return {
         fetch: async (input) => {
-          calls.push([
-            "request",
-            typeof input === "string" ? input : input.url,
-          ]);
+          const url = typeof input === "string" ? input : input.url;
+          calls.push(["request", url]);
+          if (url === "http://container/readyz") return probeReady();
           return new Response(null, { status: 200 });
         },
       };
@@ -86,18 +86,26 @@ test("a running container restores its original interceptor and idle timeout in 
 });
 
 test("a stopped container installs its interceptor before starting and waits for Core readiness", async () => {
-  const { object, calls } = app(false);
+  const ready = Promise.withResolvers();
+  const { object, calls } = app(false, () => ready.promise);
   assert.equal(object.keepAlive(), false);
   assert.deepEqual(calls, []);
-  const response = await object.fetch(
-    new Request("https://gateway.test/api/file"),
-  );
-  assert.equal(response.status, 200);
-  assert.deepEqual(calls, [
+  const request = object.fetch(new Request("https://gateway.test/api/file"));
+  const beforeReady = [
     ["intercept", "core-wake.internal", { id }],
     ["start"],
     ["idle", 120_000],
     ["request", "http://container/readyz"],
+  ];
+  try {
+    await setImmediate();
+    assert.deepEqual(calls, beforeReady);
+  } finally {
+    ready.resolve(new Response(null, { status: 200 }));
+  }
+  assert.equal((await request).status, 200);
+  assert.deepEqual(calls, [
+    ...beforeReady,
     ["request", "http://container/api/file"],
   ]);
 });

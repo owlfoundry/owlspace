@@ -81,6 +81,7 @@ async function coreFixture(t) {
   const server = createServer(async (req, res) => {
     const url = new URL(req.url, "http://fixture");
     const path = url.pathname;
+    state.requests.push({ path, headers: req.headers });
     if (path.startsWith("/internal/") && req.headers.authorization !== bearer)
       return respond(res, 401);
     if (path === "/internal/ws/auth" || path === "/internal/ws/event") {
@@ -162,7 +163,6 @@ async function coreFixture(t) {
       });
     }
     if (path === "/healthz") return respond(res, 200, { status: "ok" });
-    state.requests.push({ path, headers: req.headers });
     if (path === "/api/mcp") {
       if (req.method !== "POST") {
         res.writeHead(405, { allow: "POST" });
@@ -881,10 +881,7 @@ for (const mode of ["rust", "wrangler"]) {
       );
       assert.deepEqual(JSON.parse(tagged.inbox.shift()), { scope: "inbox" });
       assert.deepEqual(browser.inbox, []);
-      const machineEventCount = () =>
-        state.events.filter((item) => item.event.type === "machine_frame")
-          .length;
-      const beforeBrowserFrame = machineEventCount();
+      const beforeBrowserFrame = state.requests.length;
       browser.socket.send(
         JSON.stringify({ type: "binding_ack", binding_version: 123 }),
       );
@@ -893,7 +890,7 @@ for (const mode of ["rust", "wrangler"]) {
         () => browser.inbox.shift() === "pong",
         "Browser local keepalive",
       );
-      assert.equal(machineEventCount(), beforeBrowserFrame);
+      assert.deepEqual(state.requests.slice(beforeBrowserFrame), []);
       const taggedClosed = once(tagged.socket, "close");
       await result(await command(privateAddress, "kick", taggedCarrier), 200, {
         delivered: 1,

@@ -1007,16 +1007,30 @@ mod tests {
         let parameters = paths["/api/browser/oauth/consent"]["get"]["parameters"]
             .as_array()
             .unwrap();
-        assert_eq!(parameters.len(), 8);
-        for p in parameters {
-            let optional = matches!(p["name"].as_str().unwrap(), "scope" | "state");
-            assert_eq!(
-                p["required"].as_bool().unwrap_or(false),
-                !optional,
-                "{}",
-                p["name"]
-            );
-        }
+        let mut parameters: Vec<_> = parameters
+            .iter()
+            .map(|p| {
+                (
+                    p["name"].as_str().unwrap(),
+                    p["in"].as_str().unwrap(),
+                    p["required"].as_bool().unwrap_or(false),
+                )
+            })
+            .collect();
+        parameters.sort_unstable();
+        assert_eq!(
+            parameters,
+            [
+                ("client_id", "query", true),
+                ("code_challenge", "query", true),
+                ("code_challenge_method", "query", true),
+                ("redirect_uri", "query", true),
+                ("resource", "query", true),
+                ("response_type", "query", true),
+                ("scope", "query", false),
+                ("state", "query", false),
+            ]
+        );
         assert_eq!(
             paths["/api/browser/auth/session"]["get"]["responses"]["200"]["content"]["application/json"]
                 ["schema"]["$ref"],
