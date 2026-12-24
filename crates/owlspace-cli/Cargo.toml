@@ -69,6 +69,7 @@ process-wrap = { version = "=11.1.0", default-features = false, features = ["tok
 keyring = { version = "3.6.3", default-features = false, features = ["windows-native"] }
 
 [target.'cfg(windows)'.dependencies]
+winapi-util = "0.1.11"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(unix)'.dependencies]

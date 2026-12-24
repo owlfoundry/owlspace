@@ -798,6 +798,10 @@ impl StateHome {
     }
 
     fn lock(&self) -> StateResult<Lock> {
+        storage::lock_state(&self.root.join(".state.lock"))
+    }
+
+    fn try_lock(&self) -> StateResult<Lock> {
         storage::lock(&self.root.join(".state.lock"))
     }
 
@@ -1000,6 +1004,10 @@ impl ProfileState {
     }
 
     fn lock(&self) -> StateResult<Lock> {
+        storage::lock_state(&self.dir.join(".state.lock"))
+    }
+
+    fn try_lock(&self) -> StateResult<Lock> {
         storage::lock(&self.dir.join(".state.lock"))
     }
 }

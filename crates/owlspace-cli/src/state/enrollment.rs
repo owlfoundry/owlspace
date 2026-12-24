@@ -162,7 +162,10 @@ impl StateHome {
             options.automatic_alias,
         )?;
         storage::private_dir(&state.dir)?;
-        let _profile_lock = state.lock()?;
+        // Root state -> enrollment operation -> profile state. The fail-fast
+        // operation lock stays held across redemption; neither state lock does.
+        let _operation = state.try_lock_enrollment()?;
+        let profile_lock = state.lock()?;
         if state.active_profile()?.is_some() {
             return Err(StateError::AliasCollision);
         }
@@ -201,9 +204,10 @@ impl StateHome {
         };
         journal.attempted_codes.insert(fingerprint);
         storage::save(&state.dir.join(JOURNAL), Format::Json, &journal, repairing)?;
+        drop(profile_lock);
         drop(root_lock);
         state
-            .redeem_and_save(&client, &journal.intended, code, repairing)
+            .redeem_and_save(&client, &journal, code, repairing)
             .await?;
         Ok(state)
     }
@@ -221,6 +225,7 @@ impl StateHome {
         if !storage::directory_exists(&state.dir)? {
             return Err(StateError::ProfileMissing);
         }
+        let _operation = state.try_lock_enrollment()?;
         let _lock = state.lock()?;
         if state.active_profile()?.is_some() {
             return Err(StateError::AliasCollision);
@@ -270,6 +275,7 @@ impl StateHome {
         if !storage::directory_exists(&state.dir)? {
             return Err(StateError::ProfileMissing);
         }
+        let _operation = state.try_lock_enrollment()?;
         let _lock = state.lock()?;
         if state.active_profile()?.is_some() {
             if state.pending_enrollment()?.is_some() {
@@ -367,13 +373,21 @@ fn check_recovery(
 }
 
 impl ProfileState {
+    pub(super) fn try_lock_enrollment(&self) -> StateResult<super::Lock> {
+        storage::lock(&self.dir.join("enrollment.lock"))
+    }
+
     async fn redeem_and_save(
         &self,
         client: &OwlSpaceClient,
-        profile: &Profile,
+        journal: &EnrollmentJournal,
         code: &Secret,
         repairing: bool,
     ) -> StateResult<()> {
+        let profile = &journal.intended;
+        let uncertain = || StateError::EnrollmentUncertain {
+            machine_id: profile.machine_id,
+        };
         let issued = client
             .redeem_enrollment(&EnrollmentRedemption {
                 code: code.expose().into(),
@@ -383,15 +397,28 @@ impl ProfileState {
                 name: profile.name.clone(),
             })
             .await;
+        if matches!(
+            issued,
+            Err(ClientError::Transport | ClientError::UnknownCommit | ClientError::HttpStatus(_))
+        ) {
+            return Err(uncertain());
+        }
+        let _profile_lock = self.lock().map_err(|_| uncertain())?;
+        // Guard against a different journal or activation, even if another CLI
+        // version did not take the operation lock.
+        if self.active_profile().map_err(|_| uncertain())?.is_some()
+            || !self
+                .pending_enrollment()
+                .map_err(|_| uncertain())?
+                .is_some_and(|pending| {
+                    pending.intended.installation_id == profile.installation_id
+                        && pending.attempted_codes == journal.attempted_codes
+                })
+        {
+            return Err(uncertain());
+        }
         let issued = match issued {
             Ok(issued) => issued,
-            Err(
-                ClientError::Transport | ClientError::UnknownCommit | ClientError::HttpStatus(_),
-            ) => {
-                return Err(StateError::EnrollmentUncertain {
-                    machine_id: profile.machine_id,
-                });
-            }
             Err(error) => {
                 if !repairing {
                     storage::remove(&self.dir.join(JOURNAL))?;
@@ -402,9 +429,7 @@ impl ProfileState {
         if issued.organization_id != profile.organization_id
             || issued.machine_id != profile.machine_id
         {
-            return Err(StateError::EnrollmentUncertain {
-                machine_id: profile.machine_id,
-            });
+            return Err(uncertain());
         }
         let save = || -> StateResult<()> {
             owlspace_client::MachineCredential::new(&issued.credential)?;
@@ -412,9 +437,7 @@ impl ProfileState {
                 .put_locked(CredentialIdentity::Machine, Secret::new(issued.credential))?;
             self.commit_profile(profile)
         };
-        save().map_err(|_| StateError::EnrollmentUncertain {
-            machine_id: profile.machine_id,
-        })
+        save().map_err(|_| uncertain())
     }
 
     fn pending_enrollment(&self) -> StateResult<Option<EnrollmentJournal>> {

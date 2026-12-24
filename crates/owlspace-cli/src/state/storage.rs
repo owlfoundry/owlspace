@@ -2,6 +2,8 @@ use std::{
     fs::{self, File, Metadata, OpenOptions, TryLockError},
     io::{self, Read, Write},
     path::{Component, Path, PathBuf},
+    thread,
+    time::{Duration, Instant},
 };
 
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -178,7 +180,98 @@ fn lock_releases_even_if_the_open_file_description_is_still_shared() {
     drop(reacquired);
 }
 
+#[test]
+fn contended_state_lock_retries_after_holder_releases() {
+    use std::sync::mpsc;
+
+    let dir = tempfile::tempdir().unwrap();
+    let home = super::StateHome::open(dir.path().canonicalize().unwrap().join("state")).unwrap();
+    let path = home.root().join(".state.lock");
+    let held = lock(&path).unwrap();
+    let contender = open_lock(&path).unwrap();
+    let (blocked, observed) = mpsc::channel();
+    let (released, retry) = mpsc::channel();
+    thread::scope(|scope| {
+        let path = &path;
+        let waiter = scope.spawn(move || {
+            acquire(path, contender, || {
+                blocked.send(()).unwrap();
+                retry.recv_timeout(Duration::from_secs(5)).unwrap();
+                true
+            })
+            .unwrap()
+        });
+        observed.recv_timeout(Duration::from_secs(5)).unwrap();
+        assert!(matches!(lock(path), Err(StateError::Locked)));
+        drop(held);
+        released.send(()).unwrap();
+        let acquired = waiter.join().unwrap();
+        assert!(matches!(lock(path), Err(StateError::Locked)));
+        drop(acquired);
+    });
+}
+
+#[test]
+fn state_lock_reports_contention_at_the_deadline() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = super::StateHome::open(dir.path().canonicalize().unwrap().join("state")).unwrap();
+    let path = home.root().join(".state.lock");
+    let _held = lock(&path).unwrap();
+    let contender = open_lock(&path).unwrap();
+    let timeout = Duration::from_millis(20);
+    let start = Instant::now();
+    assert!(matches!(
+        lock_state_for(&path, contender, timeout),
+        Err(StateError::Locked)
+    ));
+    assert!(start.elapsed() >= timeout);
+}
+
+#[cfg(unix)]
+#[test]
+fn retried_lock_rejects_a_replaced_inode() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = super::StateHome::open(dir.path().canonicalize().unwrap().join("state")).unwrap();
+    let path = home.root().join(".state.lock");
+    let mut held = Some(lock(&path).unwrap());
+    let contender = open_lock(&path).unwrap();
+    let mut replacement = None;
+    let result = acquire(&path, contender, || {
+        fs::remove_file(&path).unwrap();
+        replacement = Some(lock(&path).unwrap());
+        drop(held.take().unwrap());
+        true
+    });
+    assert!(matches!(result, Err(StateError::UnsafePath)));
+    assert!(matches!(lock(&path), Err(StateError::Locked)));
+    drop(replacement.unwrap());
+}
+
+/// Acquire an operation lock without retrying contention.
 pub(super) fn lock(path: &Path) -> StateResult<Lock> {
+    acquire(path, open_lock(path)?, || false)
+}
+
+/// Serialize local state updates while bounding contention with another process.
+pub(super) fn lock_state(path: &Path) -> StateResult<Lock> {
+    lock_state_for(path, open_lock(path)?, Duration::from_secs(2))
+}
+
+fn lock_state_for(path: &Path, file: File, timeout: Duration) -> StateResult<Lock> {
+    let deadline = Instant::now() + timeout;
+    let mut delay = Duration::from_millis(5);
+    acquire(path, file, || {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return false;
+        }
+        thread::sleep(delay.min(remaining));
+        delay = (delay * 2).min(Duration::from_millis(50));
+        true
+    })
+}
+
+fn open_lock(path: &Path) -> StateResult<File> {
     check_parent(path)?;
     let previous = inspect(path)?;
     if previous
@@ -194,11 +287,46 @@ pub(super) fn lock(path: &Path) -> StateResult<Lock> {
         .truncate(false)
         .open(path)?;
     verify_file(path, &inspect(path)?.ok_or(StateError::UnsafePath)?, &file)?;
-    match file.try_lock() {
-        Ok(()) => Ok(Lock { held: file }),
-        Err(TryLockError::WouldBlock) => Err(StateError::Locked),
-        Err(TryLockError::Error(error)) => Err(error.into()),
+    Ok(file)
+}
+
+fn acquire(path: &Path, file: File, mut retry: impl FnMut() -> bool) -> StateResult<Lock> {
+    let mut retried = false;
+    loop {
+        match file.try_lock() {
+            Ok(()) => {
+                let lock = Lock { held: file };
+                if retried {
+                    verify_retried_lock(path, &lock.held)?;
+                }
+                return Ok(lock);
+            }
+            Err(TryLockError::WouldBlock) if retry() => retried = true,
+            Err(TryLockError::WouldBlock) => return Err(StateError::Locked),
+            Err(TryLockError::Error(error)) => return Err(error.into()),
+        }
     }
+}
+
+fn verify_retried_lock(path: &Path, file: &File) -> StateResult<()> {
+    // Cleanup or external changes may have removed the original lock file while
+    // this handle was waiting. Never serialize writers on a detached file.
+    check_parent(path)?;
+    verify_file(path, &inspect(path)?.ok_or(StateError::UnsafePath)?, file)?;
+    #[cfg(windows)]
+    {
+        use winapi_util::file::information;
+
+        let current = options().read(true).open(path)?;
+        let current = information(&current)?;
+        let opened = information(file)?;
+        if (current.volume_serial_number(), current.file_index())
+            != (opened.volume_serial_number(), opened.file_index())
+        {
+            return Err(StateError::UnsafePath);
+        }
+    }
+    Ok(())
 }
 
 /// Read-only lock on an existing cache, held while a harness can read it.

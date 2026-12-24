@@ -32,7 +32,7 @@ struct RemovalMarker {
     operation_id: Uuid,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct LocalProject {
     pub workspace_id: Option<Uuid>,
     #[serde(flatten)]
@@ -124,6 +124,8 @@ struct PurgeCandidate {
     state: ProfileState,
     profile: Option<Profile>,
     _lock: Lock,
+    _enrollment: Lock,
+    _project_report: Lock,
 }
 
 impl DaemonStartupGuard {
@@ -132,14 +134,17 @@ impl DaemonStartupGuard {
     /// Rejects a pending enrollment, an unreadable/unsettled profile, or lock contention.
     pub fn prepare_purge(&self) -> StateResult<PreparedPurge<'_>> {
         let home = &self.home;
-        let root_lock = home.lock()?;
-        // Hold profile locks through cleanup: enrollment finishes under its profile lock
-        // after releasing the root lock, and other local commands also take profile locks.
+        let root_lock = home.try_lock()?;
+        // This explicit exclusive operation keeps preflight valid through service
+        // deregistration and cleanup. All acquisitions are fail-fast: root state,
+        // then each profile's enrollment operation, project report, and state.
         let mut candidates = Vec::new();
         for alias in home.purge_candidates()? {
             let state = home.profile_path(&alias);
             let inspected = (|| {
-                let lock = state.lock()?;
+                let enrollment = state.try_lock_enrollment()?;
+                let project_report = state.try_lock_project_report()?;
+                let lock = state.try_lock()?;
                 if let Some(profile) = home.purge_pending_enrollment(&alias)? {
                     return Err(StateError::PendingEnrollment {
                         alias: alias.clone(),
@@ -152,14 +157,17 @@ impl DaemonStartupGuard {
                 if profile.is_none() {
                     state.check_retired_profile()?;
                 }
-                Ok((lock, profile))
+                Ok((lock, enrollment, project_report, profile))
             })();
-            let (lock, profile) = inspected.map_err(|error| purge_profile_error(&alias, error))?;
+            let (lock, enrollment, project_report, profile) =
+                inspected.map_err(|error| purge_profile_error(&alias, error))?;
             candidates.push(PurgeCandidate {
                 alias,
                 state,
                 profile,
                 _lock: lock,
+                _enrollment: enrollment,
+                _project_report: project_report,
             });
         }
         Ok(PreparedPurge {
@@ -234,9 +242,12 @@ impl StateHome {
         purge_data: bool,
         operation_id: Option<Uuid>,
     ) -> StateResult<Profile> {
-        let _root_lock = self.lock()?;
+        // Use the same fail-fast order as purge before validating the installation.
+        let _root_lock = self.try_lock()?;
         let state = self.profile(alias)?;
-        let _profile_lock = state.lock()?;
+        let _enrollment = state.try_lock_enrollment()?;
+        let _project_report = state.try_lock_project_report()?;
+        let _profile_lock = state.try_lock()?;
         let profile = state.profile()?;
         if profile.installation_id != installation_id
             || (operation_id.is_some() && state.drain_owner(installation_id)? != operation_id)
@@ -419,13 +430,19 @@ impl ProfileState {
         installation_id: Uuid,
         change: impl FnOnce(&mut Vec<LocalProject>) -> Result<T, StateError>,
     ) -> StateResult<T> {
-        let _lock = self.lock()?;
+        // Both edit paths take the fail-fast report lock before profile state.
+        // Keep edits and removal serialized while allowing unrelated state writes
+        // during the complete inventory PUT.
+        let _report = self.try_lock_project_report()?;
+        let lock = self.lock()?;
         if self.profile()?.installation_id != installation_id {
             return Err(StateError::InvalidState);
         }
         let mut projects = self.projects()?;
+        let previous = machine.map(|_| projects.clone());
         let output = change(&mut projects)?;
-        if let Some(machine) = machine {
+        let _lock = if let Some((machine, previous)) = machine.zip(previous) {
+            drop(lock);
             let directories = projects
                 .iter()
                 .map(|project| project.directory.clone())
@@ -433,7 +450,23 @@ impl ProfileState {
             machine
                 .put_project_directories(&ProjectDirectories { directories })
                 .await?;
-        }
+            let lock = self
+                .lock()
+                .map_err(|_| StateError::ProjectReportCommitted)?;
+            // Older CLIs may edit the index without the report lock. Do not
+            // overwrite their committed local change with this older snapshot.
+            if self.profile().map(|profile| profile.installation_id).ok() != Some(installation_id)
+                || self
+                    .projects()
+                    .map_err(|_| StateError::ProjectReportCommitted)?
+                    != previous
+            {
+                return Err(StateError::ProjectReportCommitted);
+            }
+            lock
+        } else {
+            lock
+        };
         storage::save(
             &self.dir.join(PROJECTS),
             Format::Json,
@@ -448,5 +481,9 @@ impl ProfileState {
             }
         })?;
         Ok(output)
+    }
+
+    fn try_lock_project_report(&self) -> StateResult<Lock> {
+        storage::lock(&self.dir.join("project-report.lock"))
     }
 }
