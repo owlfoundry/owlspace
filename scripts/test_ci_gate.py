@@ -11,6 +11,7 @@ import runpy
 import subprocess
 import sys
 import tempfile
+import tomllib
 from unittest.mock import patch
 
 
@@ -20,6 +21,10 @@ RUST_FLAGS = ("checks", "pwa", "server", "cli", "worker", "package", "native_pla
 OUTER_JOBS = ("changes", "hygiene", "workflows", "rust", "web", "site", "image")
 RUST_JOBS = ("checks", "package", "build-linux", "pg", "cli-linux", "worker", "cli-platforms", "deny", "image")
 SERVER_SUITES = ("server-pg-s3", "server-pg-interop", "server-pg", "cli-e2e")
+PLATFORM_CODE = re.compile(
+    r"\bcfg(?:\s*!|_attr)?\s*\([^\]]*\b(?:unix|windows|target_\w+)\b"
+    r"|\b(?:std\s*::\s*os\b|os\s*::|env\s*::\s*consts\b|consts\s*::\s*\{?\s*(?:OS|FAMILY|ARCH)\b)"
+)
 
 
 def dispatch(*jobs, image="none"):
@@ -39,12 +44,15 @@ def test_path_dispatch():
         (("crates/owlspace-server/web/src/App.tsx",), ("web", "pwa"), "prebuilt"),
         (("crates/owlspace-server/web/scripts/generate-contracts.mjs",
           "crates/owlspace-server/web/src/generated/browser-api.ts"), ("web", "pwa", "checks"), "prebuilt"),
-        (("deploy/cloudflare/worker/scripts/generate-contracts.mjs", "deploy/cloudflare/worker/src/generated/internal-api.ts"),
-         ("worker", "checks"), "none"),
-        (("crates/owlspace-server/web/package.json", "crates/owlspace-server/web/vite.config.ts",
-          "crates/owlspace-server/web/public/icons/app.svg"), ("web", "pwa", "package"), "prebuilt"),
-        (("README.md", "LICENSE", "LICENSE-BSD-3-Clause", ".gitignore", "scripts/release/prepare_release.py",
+        (("crates/owlspace-server/web/package.json", "crates/owlspace-server/web/pnpm-lock.yaml"),
+         ("web", "pwa", "checks", "package"), "prebuilt"),
+        (("deploy/cloudflare/worker/scripts/generate-contracts.mjs", "deploy/cloudflare/worker/src/generated/internal-api.ts",
+          "deploy/cloudflare/worker/package.json", "deploy/cloudflare/worker/pnpm-lock.yaml"), ("worker", "checks"), "none"),
+        (("crates/owlspace-server/web/vite.config.ts", "crates/owlspace-server/web/public/icons/app.svg"),
+         ("web", "pwa", "package"), "prebuilt"),
+        (("README.md", "LICENSE-BSD-3-Clause", ".gitignore", "scripts/release/prepare_release.py",
           ".github/workflows/release.yml"), ("package",), "none"),
+        (("LICENSE",), ("package",), "prebuilt"),
         (("crates/owlspace-cli/src/shortcuts.rs", "crates/owlspace-client/src/transport.rs"), ("cli", "checks"), "none"),
         (("crates/owlspace-cli/skills/owlspace/SKILL.md",), ("cli", "checks", "package"), "none"),
         (("crates/owlspace-cli/src/state/storage.rs", "crates/owlspace-cli/src/daemon/ipc.rs",
@@ -52,6 +60,8 @@ def test_path_dispatch():
           "crates/owlspace-cli/tests/native_adapters.rs", "crates/owlspace-client/src/new_module.rs",
           "crates/owlspace-cli/src/pages.rs"), ("cli", "checks", "native_platforms"), "none"),
         (("crates/owlspace-client/Cargo.toml",), ("cli", "checks", "native_platforms", "package", "deny"), "none"),
+        (("crates/owlspace-cli/tests/fixtures/process.rs",), ("cli", "server", "checks", "worker", "native_platforms"),
+         "prebuilt"),
         (("crates/owlspace-server/src/lib.rs", "crates/owlspace-server/migrations/20261207113000_core.sql",
           "crates/owlspace-server/skills/discuss-and-share/SKILL.md", "crates/owlspace-server/build.rs"),
          ("server", "checks", "worker", "package"), "prebuilt"),
@@ -103,17 +113,66 @@ def test_known_surfaces_select_the_union_of_applicable_checks():
         assert ci["select_checks"](paths, "push") == dispatch(*jobs), paths
 
 
+def target_dependencies(manifest):
+    return {
+        name.replace("-", "_")
+        for target in manifest.get("target", {}).values()
+        for section in ("dependencies", "build-dependencies", "dev-dependencies")
+        for name in target.get(section, {})
+    }
+
+
+def platform_dependency_uses(dependencies):
+    if not dependencies:
+        return None
+    names = "|".join(re.escape(name) for name in sorted(dependencies))
+    return re.compile(rf"\b(?:{names})\s*::|\b(?:use|extern\s+crate)\s+[^;]*\b(?:{names})\b")
+
+
+def test_platform_guard_detects_target_checks_and_dependencies():
+    for source in ("#[cfg(unix)]", "#[cfg_attr(target_os = \"macos\", ignore)]", "cfg!(windows)",
+                   "cfg!(not(target_arch = \"aarch64\"))", "use std::os::unix::net;",
+                   "std::env::consts::OS", "use std::env::consts::{FAMILY, ARCH};"):
+        assert PLATFORM_CODE.search(source), source
+    assert not PLATFORM_CODE.search("#[cfg(test)]\nuse std::env::var;")
+    manifest = tomllib.loads('''
+[dependencies]
+serde = "1"
+[target.'cfg(unix)'.dependencies]
+os-wrapper = { package = "rustix", version = "1" }
+[target.x86_64-pc-windows-msvc.dev-dependencies]
+winapi-util = "0.1"
+''')
+    assert target_dependencies(manifest) == {"os_wrapper", "winapi_util"}
+    dependency_use = platform_dependency_uses(target_dependencies(manifest))
+    for source in ("os_wrapper::fs::stat(path)", "use {serde, winapi_util};", "extern crate os_wrapper as os;"):
+        assert dependency_use.search(source), source
+    assert not dependency_use.search("use serde::Serialize;\nlet os_wrapper = value;")
+
+
 def test_portable_rust_has_no_platform_branches():
-    root = SCRIPT.parent.parent
-    platform = re.compile(r"\bcfg(?:_attr)?\s*\([^\]]*\b(?:unix|windows|target_\w+)\b|\bos\s*::")
-    for path in sorted(ci["PORTABLE_RUST"]):
-        assert not platform.search((root / path).read_text()), f"Platform-specific source must run both OS jobs: {path}"
-        for event in ("pull_request", "push"):
-            assert ci["select_checks"]({path}, event) == dispatch("checks", "cli"), path
-    types_sources = sorted((root / "crates/owlspace-types").rglob("*.rs"))
+    crates = SCRIPT.parent.parent / "crates"
+    types = crates / "owlspace-types"
+    assert not target_dependencies(tomllib.loads((types / "Cargo.toml").read_text())), (
+        "Shared DTO crate must not declare target-specific dependencies"
+    )
+    types_sources = sorted(types.rglob("*.rs"))
     assert types_sources, "Expected Rust sources for the shared DTO crate"
     for path in types_sources:
-        assert not platform.search(path.read_text()), f"Shared DTO crate must stay platform-independent: {path}"
+        assert not PLATFORM_CODE.search(path.read_text()), f"Shared DTO crate must stay platform-independent: {path}"
+
+    dependencies = set().union(*(
+        target_dependencies(tomllib.loads((crates / crate / "Cargo.toml").read_text()))
+        for crate in ("owlspace-cli", "owlspace-client")
+    ))
+    dependency_use = platform_dependency_uses(dependencies)
+    for path in sorted(ci["PORTABLE_RUST"]):
+        source = (crates.parent / path).read_text()
+        assert not PLATFORM_CODE.search(source) and not (dependency_use and dependency_use.search(source)), (
+            f"Platform-specific source must run both OS jobs: {path}"
+        )
+        for event in ("pull_request", "push"):
+            assert ci["select_checks"]({path}, event) == dispatch("checks", "cli"), path
 
 
 def test_git_diff_keeps_both_sides_of_cross_component_renames():
@@ -341,6 +400,7 @@ if __name__ == "__main__":
     test_path_dispatch()
     test_unknown_and_workspace_inputs_run_all_checks()
     test_known_surfaces_select_the_union_of_applicable_checks()
+    test_platform_guard_detects_target_checks_and_dependencies()
     test_portable_rust_has_no_platform_branches()
     test_git_diff_keeps_both_sides_of_cross_component_renames()
     test_dispatch_uses_git_blob_sizes_for_package_source()

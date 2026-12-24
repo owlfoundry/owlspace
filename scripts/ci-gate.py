@@ -10,7 +10,7 @@ import sys
 
 
 SOURCE_IMAGE_INPUTS = ("Dockerfile*", ".dockerignore", "scripts/docker/*")
-PREBUILT_IMAGE_INPUTS = ("deploy/self-host/*", ".github/workflows/images.yml", ".github/workflows/image-smoke.yml")
+PREBUILT_IMAGE_INPUTS = ("LICENSE", "deploy/self-host/*", ".github/workflows/images.yml", ".github/workflows/image-smoke.yml")
 COMPONENT_INPUTS = {
     "web": ("crates/owlspace-server/web/*", ".github/workflows/web.yml"),
     "cli": ("crates/owlspace-cli/*", "crates/owlspace-client/*"),
@@ -23,7 +23,7 @@ PACKAGE_ONLY_INPUTS = ("README.md", "LICENSE*", ".gitignore", "scripts/release/*
 CONTRACT_INPUTS = tuple(
     f"{root}/{path}"
     for root in ("crates/owlspace-server/web", "deploy/cloudflare/worker")
-    for path in ("scripts/generate-contracts.mjs", "src/generated/*")
+    for path in ("scripts/generate-contracts.mjs", "src/generated/*", "package.json", "pnpm-lock.yaml")
 )
 HYGIENE_INPUTS = (
     "spec/*", "AGENTS.md", "CLAUDE.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "DESIGN.md", "DEVELOPMENT.md",
@@ -126,6 +126,8 @@ def select_checks(paths, event, run_all=False, *, draft=False, large_source_chan
     types_changed = bool(by_component["types"])
     for job in ("server", "cli", "web"):
         checks[job] = run_all or types_changed or bool(by_component[job])
+    # Server test binaries also include this fixture from the CLI crate.
+    checks["server"] |= "crates/owlspace-cli/tests/fixtures/process.rs" in paths
     checks["worker"] = checks["server"] or bool(by_component["worker"])
     checks["site"] = run_all or bool(by_component["site"])
     checks["checks"] = checks["server"] or checks["cli"] or any(matches(path, CONTRACT_INPUTS) for path in paths)
