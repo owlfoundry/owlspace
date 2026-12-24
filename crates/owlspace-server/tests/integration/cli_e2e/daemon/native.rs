@@ -18,7 +18,7 @@ const CLAUDE: Channel = Channel {
     binary: "claude",
     id: "headless-stream",
 };
-const CODEX: Channel = Channel {
+pub(super) const CODEX: Channel = Channel {
     harness: "codex",
     binary: "codex",
     id: "app-server",
@@ -157,7 +157,7 @@ async fn finish_dm(
     let (claim, _, _) = h.running(delivery).await;
     let attempt = h.attempt(delivery, 1);
     assert_eq!(attempt["fence"]["claim_generation"], json!(claim));
-    assert_eq!(attempt["plan"]["cwd"], json!(project));
+    assert_eq!(attempt["plan"]["pin"]["cwd"], json!(project));
     assert!(attempt["invocation_ref"]["id"].is_string());
     fs::write(project.join(".fixture-release"), "").unwrap();
     h.succeeded(delivery).await;

@@ -123,8 +123,8 @@ export function rememberedReturn() {
 
 export function workspacePath(
   tenancy: Tenancy,
-  org: Org,
-  workspace: Workspace,
+  org: Pick<Org, "organization_id">,
+  workspace: Pick<Workspace, "workspace_id">,
   section?: Section,
 ) {
   const prefix =
@@ -134,8 +134,8 @@ export function workspacePath(
 
 export function settingsPath(
   tenancy: Tenancy,
-  org: Org,
-  workspace: Workspace,
+  org: Pick<Org, "organization_id">,
+  workspace: Pick<Workspace, "workspace_id">,
   page?: SettingPage<"workspace">,
 ) {
   const base = workspacePath(tenancy, org, workspace, "settings");
@@ -157,7 +157,7 @@ export function personalSettingsPath(
 
 export function organizationSettingsPath(
   tenancy: Tenancy,
-  org: Org,
+  org: Pick<Org, "organization_id">,
   page?: SettingPage<"organization">,
 ) {
   const base =
@@ -297,6 +297,12 @@ export function settingsQuery(
   if (page === "automation") {
     if (tab === "schedules" || tab === "triggers") clean.set("tab", tab);
     if (source.get("show") === "triggers") clean.set("show", "triggers");
+  }
+  if (!switching && page === "projects") {
+    for (const key of ["project", "machine"]) {
+      const id = source.get(key);
+      if (id && uuid.test(id)) clean.set(key, id);
+    }
   }
   if (!switching && (page === "machines" || page === "dispatch-groups")) {
     const machineId = source.get("machine");

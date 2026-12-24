@@ -265,6 +265,8 @@ pub(crate) fn retryable_reason(reason: Option<&str>) -> bool {
                 | "claim_deadline_expired"
                 | "delivery_deadline_expired"
                 | "executor_failed"
+                | "project_roots_unavailable"
+                | "multi_root_unsupported"
         )
     )
 }
@@ -423,7 +425,8 @@ pub(crate) async fn channel_activities(
     )
     SELECT d.target_agent_id AS agent_id,d.id AS delivery_id,d.is_live AS live,
         CASE WHEN NOT d.is_live AND d.reason IN ('execution_lease_expired','claim_deadline_expired',
-            'delivery_deadline_expired','executor_failed','executor_refused','business_skip_disabled',
+            'delivery_deadline_expired','executor_failed','executor_refused','project_roots_unavailable',
+            'multi_root_unsupported','business_skip_disabled',
             'business_skip_insufficient_capacity','business_skip_capacity_contended') THEN d.reason END AS reason,
         cr.last_error AS intervention,d.updated_at
     FROM selected d {CLOUD_INTERVENTION_JOIN} WHERE d.is_live OR (d.source_valid AND d.state='failed' AND NOT EXISTS (

@@ -504,8 +504,8 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
             workspace_id: WORKSPACE,
             workspace_name: "Test".into(),
             default_agent_id: Some(AGENT),
-            default_project: None,
-            project_mappings: vec![],
+            default_project_id: None,
+            projects: Vec::new(),
             agents: vec![MachineBindingAgent {
                 agent_id: AGENT,
                 name: "Test Agent".into(),
@@ -590,7 +590,7 @@ fn ledger_preserves_attempt_generation_and_current_carrier() {
         attempt_generation: 2,
         ..one
     };
-    let receipt = || Attempt::receipt(AGENT, RoutePin::Greenfield, "2026-12-12T20:00:00Z".into());
+    let receipt = || Attempt::receipt(AGENT, "2026-12-12T20:00:00Z".into());
     let fence = |attempt_generation, carrier_epoch| DeliveryClaimFence {
         attempt_generation,
         claim_generation: INSTALLATION,
@@ -937,11 +937,7 @@ async fn graceful_daemon_stop_preserves_a_receipt_without_a_claim() {
         .update_ledger(|ledger| {
             ledger.record_receipt(
                 key,
-                Attempt::receipt(
-                    AGENT,
-                    RoutePin::Greenfield,
-                    "2030-01-01T00:00:00Z".to_owned(),
-                ),
+                Attempt::receipt(AGENT, "2030-01-01T00:00:00Z".to_owned()),
             )
         })
         .unwrap();
@@ -980,10 +976,8 @@ async fn upgrade_stop_defers_active_claim_but_preserves_pending_receipts() {
     profile
         .update_ledger(|ledger| {
             for key in [key, pending] {
-                ledger.record_receipt(
-                    key,
-                    Attempt::receipt(AGENT, RoutePin::Greenfield, "2030-01-01T00:00:00Z".into()),
-                )?;
+                ledger
+                    .record_receipt(key, Attempt::receipt(AGENT, "2030-01-01T00:00:00Z".into()))?;
             }
             ledger.record_claim(
                 key,
@@ -1039,10 +1033,7 @@ async fn upgrade_stop_cannot_cross_an_unresolved_claim_request() {
     };
     profile
         .update_ledger(|ledger| {
-            ledger.record_receipt(
-                key,
-                Attempt::receipt(AGENT, RoutePin::Greenfield, "2030-01-01T00:00:00Z".into()),
-            )?;
+            ledger.record_receipt(key, Attempt::receipt(AGENT, "2030-01-01T00:00:00Z".into()))?;
             ledger.set_evidence(key, Evidence::ClaimUnknown)
         })
         .unwrap();
@@ -1075,10 +1066,7 @@ async fn corrupt_profile_blocks_graceful_drain_and_force_preserves_its_claim() {
     };
     profile
         .update_ledger(|ledger| {
-            ledger.record_receipt(
-                key,
-                Attempt::receipt(AGENT, RoutePin::Greenfield, "2030-01-01T00:00:00Z".into()),
-            )?;
+            ledger.record_receipt(key, Attempt::receipt(AGENT, "2030-01-01T00:00:00Z".into()))?;
             ledger.record_claim(
                 key,
                 DeliveryClaimFence {

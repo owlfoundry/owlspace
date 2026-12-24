@@ -93,6 +93,8 @@ pub enum WakeupRefusalReason {
     Capacity,
     Draining,
     Incompatible,
+    ProjectRootsUnavailable,
+    MultiRootUnsupported,
     Deferred,
 }
 
@@ -103,6 +105,8 @@ pub enum GatewayMachineFrame {
     BindingsChanged { binding_version: i64 },
     Wakeup(Box<WakeupOffer>),
 }
+
+pub const WAKEUP_WIRE_VERSION: u32 = 2;
 
 /// Credential-free admission envelope. Authorized input is fetched after claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -136,9 +140,8 @@ pub enum WakeupRoute {
     Greenfield,
     Project {
         project_id: Uuid,
-        name: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        mapping: Option<String>,
+        /// Minimum Machine binding version required to resolve the complete root set.
+        binding_version: i64,
     },
 }
 

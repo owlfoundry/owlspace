@@ -6,10 +6,8 @@ import { useState } from "react";
 import { api, ensureOk, required, type Schema } from "../../api/session";
 import { readable } from "../../api/workspace";
 import { WorkspaceHeading } from "../Workspace";
-import {
-  workspaceMachineOptions,
-  type ProjectScope,
-} from "../../components/ProjectPicker";
+import { workspaceMachineOptions } from "../../api/projects";
+import type { Scope as ProjectScope } from "../../api/workspace-cache";
 import { ConfirmAction } from "../../components/ui/Operations";
 import {
   Button,

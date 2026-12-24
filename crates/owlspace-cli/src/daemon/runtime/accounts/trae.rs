@@ -50,7 +50,7 @@ async fn inspect(program: PathBuf, cwd: PathBuf) -> io::Result<([u8; 32], Runtim
         "acp",
     ]);
     let mut rpc = Rpc::new(Stdio::spawn(command)?, false);
-    initialize(&mut rpc).await?;
+    initialize(&mut rpc, false).await?;
     let config = read(
         &mut rpc,
         "config/read",

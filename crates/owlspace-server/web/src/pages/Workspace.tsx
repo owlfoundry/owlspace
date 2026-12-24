@@ -40,7 +40,6 @@ import {
 import { GuardPolicy } from "../components/LoopGuard";
 import { readable } from "../api/workspace";
 import { ChannelCreationPolicy } from "./discussions/Settings";
-import { ProjectPicker } from "../components/ProjectPicker";
 import {
   OrganizationNameFields,
   organizationNames,
@@ -301,11 +300,6 @@ export function WorkspaceSettings({
     (draftAccess ?? workspace.default_access) !== workspace.default_access;
   useNavigationDraft(page === "general" && !readOnly && basicsDirty);
   useNavigationLock(rename.pending);
-  const canEditProjects =
-    active &&
-    !org.suspended &&
-    org.role !== "viewer" &&
-    workspace.effective_role !== "viewer";
   return (
     <div className="settings-stack">
       <WorkspaceHeading
@@ -392,14 +386,6 @@ export function WorkspaceSettings({
             scope={path}
             canWrite={workspaceCapabilities(org, workspace).workspaceWrite}
           />
-          <SettingsCard title={t("fleet.projects")}>
-            <ProjectPicker
-              scope={path}
-              label={t("fleet.projectDefault")}
-              canSelect={canEditProjects}
-              canManageProjects={canEditProjects}
-            />
-          </SettingsCard>
           <ChannelCreationPolicy scope={path} editable={!readOnly} />
           <SettingsCard title={t("workspace.lifecycle")}>
             <SettingRow

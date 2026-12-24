@@ -3,12 +3,12 @@ use crate::{
     auth_openapi::{endpoint, json_endpoint},
     fleet::{
         AgentConnectCodeIssued, AgentConnectExchange, AgentCredentialIssued, AgentRegistration,
-        AgentRegistrationRequest, DefaultAgentSelection, DefaultProjectSelection,
-        EnrollmentApproval, EnrollmentInspection, EnrollmentIssued, EnrollmentRedemption,
-        EnrollmentRequest, Instructions, MachineBindingSnapshot, MachineCredentialIssued,
-        MachineProjectDirectories, MachineRegistration, ProjectDirectories, ProjectMapping,
-        ReportRuntimeState, SetAgentRuntimeConfig, WorkspaceMachine, WorkspaceProject,
-        WorkspaceProjectName, WorkspaceProjects,
+        AgentRegistrationRequest, CreateWorkspaceProject, DefaultAgentSelection,
+        DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
+        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingSnapshot,
+        MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
+        ProjectDirectories, ProjectRootMappings, ReportRuntimeState, SetAgentRuntimeConfig,
+        UpdateWorkspaceProject, WorkspaceMachine, WorkspaceProject, WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -135,15 +135,19 @@ pub(crate) fn get_project_directories() {}
 #[allow(dead_code)]
 pub(crate) fn list_workspace_projects() {}
 json_endpoint!(create_project, post "/api/browser/organizations/{org}/workspaces/{workspace}/projects", 201 "Workspace project created" => WorkspaceProject,
-    request_body (content = WorkspaceProjectName),
+    request_body (content = CreateWorkspaceProject),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(update_project, put "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}", 200 "Workspace project definition updated" => WorkspaceProject,
+    request_body (content = UpdateWorkspaceProject),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("project" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(set_default_project, put "/api/browser/organizations/{org}/workspaces/{workspace}/default-project", 204 "Workspace default project updated",
     request_body (content = DefaultProjectSelection),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(set_project_mapping, put "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}", 204 "Project mapping on this Machine updated",
-    request_body (content = ProjectMapping),
+    request_body (content = ProjectRootMappings),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("project" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(inspect_enrollment, post "/api/machine/enrollments/inspect", 200 "Approved Organization, Machine kind and Workspace attachments" => EnrollmentApproval,

@@ -9,10 +9,13 @@ use uuid::Uuid;
 use crate::harnesses::{AcpDialect, ChannelSpec};
 
 use super::{
-    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
-    STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome,
+    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, MultiRootSupport, PinnedTurn,
+    RuntimeAdapter, STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome,
     accounts::{kimi, observed, opencode, qwen, trae},
-    native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
+    native::{
+        Driver, Launch, MultiRootUnsupported, STOP_GRACE, explicit, intervention, invalid,
+        required_str,
+    },
     rpc::{InteractiveRequestDeclined, Rpc, result, server_request},
     setup_timeout,
     stdio::Stdio,
@@ -55,7 +58,12 @@ impl RuntimeAdapter for Acp {
         self.0.program().map(|program| (provider, program))
     }
 
-    fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
+    fn start(&self, mut turn: PinnedTurn) -> io::Result<ActiveInvocation> {
+        if !turn.additional_dirs.is_empty()
+            && self.multi_root_support() == MultiRootSupport::NewOnly
+        {
+            turn.input.resume_thread = None;
+        }
         let mut command = self.0.command(&turn)?;
         let mut grok_socket = None;
         if let Some(account) = &turn.account {
@@ -115,6 +123,14 @@ impl RuntimeAdapter for Acp {
         Ok(active)
     }
 
+    fn multi_root_support(&self) -> MultiRootSupport {
+        if self.0.harness == "kimi-code" {
+            MultiRootSupport::NewOnly
+        } else {
+            MultiRootSupport::Resume
+        }
+    }
+
     fn reconcile(&self, _: &InvocationRef, _: Uuid) -> SteerResult {
         SteerResult::Unknown
     }
@@ -155,6 +171,24 @@ fn select_option<'a>(session: &'a Value, category: &str) -> Option<&'a Value> {
         .find(|option| option["category"] == category && option["type"] == "select")
 }
 
+fn project_directories(initialized: &Value, turn: &PinnedTurn) -> io::Result<Option<Value>> {
+    if turn.additional_dirs.is_empty() {
+        return Ok(None);
+    }
+    let capabilities = &initialized["agentCapabilities"]["sessionCapabilities"];
+    let reports_kimi = initialized["agentInfo"]["name"]
+        .as_str()
+        .is_some_and(|name| {
+            name.eq_ignore_ascii_case("Kimi Code CLI") || name.eq_ignore_ascii_case("kimi-cli")
+        });
+    if !capabilities["additionalDirectories"].is_object()
+        || (reports_kimi && turn.input.resume_thread.is_some())
+    {
+        return Err(MultiRootUnsupported::error());
+    }
+    Ok(Some(json!(turn.additional_dirs)))
+}
+
 async fn setup(
     rpc: &mut Rpc,
     turn: &PinnedTurn,
@@ -182,6 +216,9 @@ async fn setup(
     };
     let method = session_method(&initialized, turn.input.resume_thread.is_some())?;
     let mut params = json!({"cwd":turn.cwd.to_str().ok_or_else(invalid)?,"mcpServers":[]});
+    if let Some(directories) = project_directories(&initialized, turn)? {
+        params["additionalDirectories"] = directories;
+    }
     if channel.allow_remote_http_mcp
         && initialized["agentCapabilities"]["mcpCapabilities"]["http"] == true
         && let Some(remote) = &turn.remote_mcp
@@ -265,11 +302,9 @@ async fn own(
     effort: Option<String>,
     usage_evidence: Option<UsageEvidence>,
 ) {
+    let sink = turn.observed_usage.as_ref();
     let qwen_sample = matches!(usage_evidence, Some(UsageEvidence::Qwen(None)))
-        && turn
-            .observed_usage
-            .as_ref()
-            .is_some_and(observed::Sink::begin);
+        && sink.is_some_and(observed::Sink::begin);
     let start = async {
         let verified = if let (Some(UsageEvidence::Kimi(program)), Some(account)) =
             (&usage_evidence, &turn.account)
@@ -356,6 +391,9 @@ async fn own(
         }
         Some(Ok(Err(error))) if matches!(error.get_ref(), Some(source) if source.is::<InteractiveRequestDeclined>()) => {
             intervention(INTERACTIVE_DECLINED)
+        }
+        Some(Ok(Err(error))) if MultiRootUnsupported::matches(&error) => {
+            MultiRootUnsupported::outcome()
         }
         None => TurnOutcome::Interrupted,
         _ => intervention("acp_session_unavailable"),

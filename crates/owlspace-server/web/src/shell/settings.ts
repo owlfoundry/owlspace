@@ -47,6 +47,7 @@ export const settingsRegistry = {
     ["agent-context", "settings.agentContext", "sliders", runtimeReader],
     ["automation", "settings.automation", "clock", member],
     ["connectors", "settings.connectors", "link", always],
+    ["projects", "settings.projects", "folder", always],
     ["webhooks", "settings.webhooks", "globe", admin],
     ["limits", "settings.limits", "gauge", admin],
   ],

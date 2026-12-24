@@ -790,7 +790,7 @@ async fn trigger_http_notify_and_route_and_grant_supersession() {
         (original, "Alpha", "/alpha", 1_i32),
         (project, "Beta", "/beta", 2),
     ] {
-        sqlx::query("INSERT INTO workspace_projects (organization_id,workspace_id,id,name) VALUES ($1,$2,$3,$4)")
+        sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,$4, $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
             .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(id).bind(name).execute(&f.pool).await.unwrap();
         sqlx::query("INSERT INTO machine_project_directories (organization_id,machine_id,name,path,slot) VALUES ($1,$2,$3,$4,$5)")
             .bind(f.scope.organization_id).bind(machine).bind(name).bind(path).bind(slot).execute(&f.pool).await.unwrap();

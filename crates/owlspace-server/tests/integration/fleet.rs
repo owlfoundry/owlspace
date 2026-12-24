@@ -1,5 +1,6 @@
 mod connect_codes;
 pub(super) mod gateway;
+mod projects;
 mod runtime_accounts;
 
 use crate::common::{self, auth as browser};
@@ -1272,7 +1273,9 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         S::CREATED,
     )
     .await;
-    let project = id(&project, "project_id");
+    let root_id = id(&project, "primary_root_id");
+    let project_definition = project;
+    let project = id(&project_definition, "project_id");
     expect(
         call(
             &f.app,
@@ -1291,7 +1294,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
             &f.app,
             Method::PUT,
             &mapping,
-            json!({"path":"/forged"}),
+            json!({"roots":[{"root_id":root_id,"path":"/forged"}]}),
             Some(&f.owner),
         )
         .await,
@@ -1304,7 +1307,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
                 &f.app,
                 Method::PUT,
                 &mapping,
-                json!({"path":root}),
+                json!({"roots":[{"root_id":root_id,"path":root}]}),
                 Some(&f.owner),
             )
             .await,
@@ -1328,7 +1331,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     let view = expect(directory_response, S::OK).await;
     assert_eq!(
         view["mappings"],
-        json!([{"project_id":project,"path":root}])
+        json!([{"project_id":project,"root_id":root_id,"path":root}])
     );
     let projects = expect(
         call(
@@ -1343,10 +1346,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     )
     .await;
     assert_eq!(projects["default_project_id"], json!(project));
-    assert_eq!(
-        projects["projects"],
-        json!([{"project_id":project,"name":"hello"}])
-    );
+    assert_eq!(projects["projects"], json!([project_definition]));
     let agent = expect(
         call(
             &f.app,
@@ -1373,24 +1373,24 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     )
     .await;
     let current = snapshot(&f, &token).await;
-    assert_eq!(current["binding_version"], 5);
+    assert_eq!(current["binding_version"], 6);
+    assert_eq!(current["bindings"][0]["default_project_id"], json!(project));
     assert_eq!(
-        current["bindings"][0]["default_project"]["project_id"],
-        json!(project)
+        current["bindings"][0]["projects"][0]["mappings"][root_id.to_string()],
+        root
     );
-    assert_eq!(current["bindings"][0]["project_mappings"][0]["path"], root);
     let state = || {
         sqlx::query_as::<_, (i64, i64, Option<OffsetDateTime>)>("SELECT binding_version, acked_binding_version, binding_retry_at FROM machines WHERE (organization_id, id) = ($1,$2)")
         .bind(f.scope.organization_id).bind(machine).fetch_one(&pool)
     };
     let carrier = open_machine(&f.app, f.scope.workspace_id, &token).await;
     let original_deadline = state().await.unwrap().2.unwrap();
-    for (version, status) in [(1, S::NO_CONTENT), (0, S::NO_CONTENT), (6, S::FORBIDDEN)] {
+    for (version, status) in [(1, S::NO_CONTENT), (0, S::NO_CONTENT), (7, S::FORBIDDEN)] {
         expect(acknowledge(&f.app, &carrier, json!(version)).await, status).await;
     }
-    assert_eq!(state().await.unwrap(), (5, 1, Some(original_deadline)));
-    expect(acknowledge(&f.app, &carrier, json!(5)).await, S::NO_CONTENT).await;
-    assert_eq!(state().await.unwrap(), (5, 5, None));
+    assert_eq!(state().await.unwrap(), (6, 1, Some(original_deadline)));
+    expect(acknowledge(&f.app, &carrier, json!(6)).await, S::NO_CONTENT).await;
+    assert_eq!(state().await.unwrap(), (6, 6, None));
 
     let mut tx = pool.begin().await.unwrap();
     let team = Authority::new(TenancyMode::MultiOrganization)
@@ -1445,7 +1445,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     )
     .await;
     let latest = snapshot(&f, &token).await;
-    assert_eq!(latest["binding_version"], 6);
+    assert_eq!(latest["binding_version"], 7);
     assert_eq!(latest["bindings"][0]["default_agent_id"], Value::Null);
 }
 
@@ -1830,6 +1830,7 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
         S::CREATED,
     )
     .await;
+    let root_id = id(&project, "primary_root_id");
     let project = id(&project, "project_id");
     let mapping = format!("{}/projects/{project}/machines/{machine}", ws(scope));
     expect(
@@ -1837,7 +1838,7 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
             &f.app,
             Method::PUT,
             &mapping,
-            json!({"path": root}),
+            json!({"roots":[{"root_id":root_id,"path":root}]}),
             Some(&member.owner),
         )
         .await,
@@ -1845,7 +1846,8 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
     )
     .await;
     assert_eq!(
-        snapshot(&f, &machine_token).await["bindings"][0]["project_mappings"][0]["path"],
+        snapshot(&f, &machine_token).await["bindings"][0]["projects"][0]["mappings"]
+            [root_id.to_string()],
         root
     );
 
@@ -1893,7 +1895,7 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
             &f.app,
             Method::PUT,
             &mapping,
-            json!({"path": root}),
+            json!({"roots":[{"root_id":root_id,"path":root}]}),
             Some(&member.owner),
         )
         .await,

@@ -340,7 +340,7 @@ impl DispatchObserver {
             guard::notice(tx, authz, scope, input.anchor, reason, source, effects).await?;
             return Ok(ReservationResult::Suppressed);
         }
-        let route = reservation_route(tx, scope, &target, input.project).await?;
+        let route = route::reservation(target.managed, input.project);
         let id = insert_reservation(tx, scope, &input, &target, route, now, None).await?;
         if let (Some(policy), Some(counter)) = (policy, counter) {
             for (emit, reason) in counter.admit(tx, scope, policy).await? {
@@ -383,26 +383,6 @@ async fn coalesce(
                 .bind(card).bind(channel).bind(input.latest_id).bind(input.latest_seq).bind(epoch)
                 .bind(kind).bind(actor_account).bind(actor_principal).bind(input.authorizer.account).bind(input.authorizer.principal)
                 .bind(input.correlation).bind(input.causation).fetch_optional(&mut **tx).await
-}
-
-async fn reservation_route(
-    tx: &mut Transaction<'_, Postgres>,
-    scope: WorkspaceScope,
-    target: &Agent,
-    project: Option<Uuid>,
-) -> Result<(&'static str, Option<Uuid>), sqlx::Error> {
-    if target.managed {
-        return Ok(("managed", None));
-    }
-    let project = route::project_for_machine(tx, scope, target.machine_id, project).await?;
-    Ok((
-        if project.is_some() {
-            "project"
-        } else {
-            "greenfield"
-        },
-        project,
-    ))
 }
 
 struct RetryReservation {

@@ -245,7 +245,7 @@ export interface components {
             workspace_id: string;
         };
         /** @enum {string} */
-        WakeupRefusalReason: "capacity" | "draining" | "incompatible" | "deferred";
+        WakeupRefusalReason: "capacity" | "draining" | "incompatible" | "project_roots_unavailable" | "multi_root_unsupported" | "deferred";
         WakeupRoute: {
             /** @enum {string} */
             mode: "managed";
@@ -253,10 +253,13 @@ export interface components {
             /** @enum {string} */
             mode: "greenfield";
         } | {
-            mapping?: string | null;
+            /**
+             * Format: int64
+             * @description Minimum Machine binding version required to resolve the complete root set.
+             */
+            binding_version: number;
             /** @enum {string} */
             mode: "project";
-            name: string;
             /** Format: uuid */
             project_id: string;
         };

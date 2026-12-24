@@ -30,6 +30,10 @@ import {
 import type { PromoteOrg } from "../../api/space-files-model";
 import { accessLost, readable } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
+import {
+  isProjectFailure,
+  ProjectFailure,
+} from "../../components/ProjectFailure";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import { formatBytes } from "../../api/format";
 import {
@@ -343,12 +347,14 @@ function Compose({
 function AgentActivity({
   activity,
   path,
+  project,
   people,
   canRetry,
   onError,
 }: {
   activity: Schema<"ChannelAgentActivity">;
   path: DiscussionPath;
+  project: string | null | undefined;
   people: People;
   canRetry: boolean;
   onError: (_error: unknown) => void;
@@ -356,9 +362,10 @@ function AgentActivity({
   const { t } = useLocale();
   const action = useAction();
   const request = useRef<string | undefined>(undefined);
-  const name =
-    people.agents.find((agent) => agent.agent_id === activity.agent_id)?.name ??
-    t("discussions.agent");
+  const agent = people.agents.find(
+    (entry) => entry.agent_id === activity.agent_id,
+  );
+  const name = agent?.name ?? t("discussions.agent");
   const reason = activity.intervention_reason ?? activity.reason;
   const skipped = reason?.startsWith("business_skip_");
   return (
@@ -380,9 +387,17 @@ function AgentActivity({
           </Pill>
           {activity.status === "failed" &&
             reason &&
-            !activity.intervention_reason && (
+            !activity.intervention_reason &&
+            (isProjectFailure(reason) ? (
+              <ProjectFailure
+                scope={path}
+                reason={reason}
+                project={project}
+                machine={agent?.machine_id}
+              />
+            ) : (
               <span>{codeLabel(t, reason)}</span>
-            )}
+            ))}
         </div>
         {canRetry && activity.retryable && (
           <Button
@@ -744,17 +759,20 @@ export function Timeline({
             canSelect
             canManageProjects={canWrite}
             onSelect={async (project_id) => {
-              required(
-                await api.PATCH(channelApi, {
-                  params: { path },
-                  body: {
-                    action: "set_project",
-                    expected_revision: channel.revision,
-                    project_id,
-                  },
-                }),
-              );
-              await refreshDiscussions(path);
+              try {
+                required(
+                  await api.PATCH(channelApi, {
+                    params: { path },
+                    body: {
+                      action: "set_project",
+                      expected_revision: channel.revision,
+                      project_id,
+                    },
+                  }),
+                );
+              } finally {
+                await refreshDiscussions(path);
+              }
             }}
           />
         </Dialog>
@@ -906,6 +924,7 @@ export function Timeline({
                   key={activity.delivery_id}
                   activity={activity}
                   path={path}
+                  project={channel.project_id}
                   people={people}
                   canRetry={canWrite && canSend && !readOnly}
                   onError={onError}

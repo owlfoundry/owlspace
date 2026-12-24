@@ -40,9 +40,7 @@ test("Automation guides require an eligible target; unavailable targets keep the
   const { client, render, load } = await settings(t);
   const { Automation } = await load("pages/Automation.tsx");
   const { workspaceKey } = await load("api/workspace.ts");
-  const { workspaceMachineOptions } = await load(
-    "components/ProjectPicker.tsx",
-  );
+  const { workspaceMachineOptions } = await load("api/projects.ts");
   const { machineAgentsOptions } = await load("api/boards.ts");
   const props = { org, workspace, tenancy: "single_organization" };
   const agents = machineAgentsOptions(scope, "local").queryKey;

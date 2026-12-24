@@ -570,13 +570,17 @@ export function ChannelSettings({
             selection={channel.project_id ?? null}
             canSelect={!action.pending}
             canManageProjects={canManageProjects}
-            onSelect={(project_id) =>
-              update({
-                action: "set_project",
-                expected_revision: channel.revision,
-                project_id,
-              })
-            }
+            onSelect={async (project_id) => {
+              try {
+                await request({
+                  action: "set_project",
+                  expected_revision: channel.revision,
+                  project_id,
+                });
+              } finally {
+                await refreshDiscussions(path);
+              }
+            }}
           />
           <Memberships path={path} channel={channel} people={people} />
           {!channel.is_default && (

@@ -131,16 +131,7 @@ pub(super) async fn claim(
 ) -> Result<Json<dto::DeliveryClaim>, DeliveryError> {
     let result = ctx
         .dispatch
-        .claim_from_carrier(
-            &ctx.bearer,
-            ctx.attempt(body.attempt_generation),
-            (
-                body.applied_binding_version,
-                body.runtime_account_slot,
-                body.runtime_account_generation,
-            ),
-            body.carrier_epoch,
-        )
+        .claim_from_carrier(&ctx.bearer, ctx.attempt(body.attempt_generation), &body)
         .await?;
     Ok(Json(match result {
         dispatch::Claim::Held { lease, input } => dto::DeliveryClaim::Held {
@@ -219,6 +210,8 @@ pub(super) async fn complete(
     let outcome = match body.outcome {
         dto::DeliveryOutcome::Succeeded => CompletionOutcome::Succeeded,
         dto::DeliveryOutcome::Failed => CompletionOutcome::Failed,
+        dto::DeliveryOutcome::ProjectRootsUnavailable => CompletionOutcome::ProjectRootsUnavailable,
+        dto::DeliveryOutcome::MultiRootUnsupported => CompletionOutcome::MultiRootUnsupported,
     };
     let completion = ctx
         .dispatch
@@ -233,6 +226,10 @@ pub(super) async fn complete(
         outcome: match completion.outcome {
             CompletionOutcome::Succeeded => dto::DeliveryOutcome::Succeeded,
             CompletionOutcome::Failed => dto::DeliveryOutcome::Failed,
+            CompletionOutcome::ProjectRootsUnavailable => {
+                dto::DeliveryOutcome::ProjectRootsUnavailable
+            }
+            CompletionOutcome::MultiRootUnsupported => dto::DeliveryOutcome::MultiRootUnsupported,
             CompletionOutcome::BusinessSkip(_) => return Err(DeliveryError::NotFound),
         },
         gate_id: completion.gate_id,

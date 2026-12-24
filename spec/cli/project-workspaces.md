@@ -1,6 +1,6 @@
 # Local project workspaces
 
-The daemon reports local project directories for its Machine. The PWA uses that list to select projects on Workspaces, Boards, Cards, public and private Channels, and Agent DMs. A Machine without a matching directory can start work in a visible greenfield directory.
+A Workspace project names one or more logical folders. One folder is Primary; it supplies the working directory. Additional folders enter the same native session through the [runtime adapter](runtime-adapters.md#local-execution). A Machine reports its local inventory independently of the logical projects.
 
 ## Discover and report projects
 
@@ -8,7 +8,7 @@ On startup and reload, the daemon discovers local projects from the Codex `[proj
 
 Discovery checks directories up to eight levels below each scan root and inspects at most 16,384 entries across sources. Skip symlinks, reparse points, oversized metadata files, and unsupported formats. Leave prompts, transcripts, and credentials unread. Canonicalize and deduplicate paths, prefer manual entries, and publish at most 2,048 `{name, path}` entries. Each exact path is at most 2,048 UTF-8 bytes. Once published, send a new report when that normalized set changes.
 
-A workspace-scoped project read exposes paths only for Machines the caller is authorized to view in that Workspace. Project paths are Machine-local metadata, not Shared Files or permission to read a file.
+Only the [per-Machine Fleet projection](../09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping) exposes local paths. A path is routing metadata, not a Space File or permission to read a file.
 
 ## Select or generate a project
 
@@ -17,7 +17,11 @@ Select the first configured choice for the anchor:
 - Card: **Card override → Board selection → Workspace default → greenfield**.
 - Channel or Agent DM: **Channel selection → Workspace default → greenfield**.
 
-On the target Machine use the explicitly mapped path, or the unique available directory with the matching project name. The PWA can set the mapping when an authorized user selects a directory and can disambiguate duplicate names by path. If the highest-priority project is missing, ambiguous, or unavailable on the target Machine, use greenfield. Do not switch to a different logical project from a lower-priority setting.
+Each root has a stable ID, a unique display name within the project, and a frozen match name taken from the source Machine's report. Existing projects keep their pre-upgrade name as the match name when renamed. Multiple roots can share a match name.
+
+Resolve each root on the target Machine using the same rules in Core and the daemon. An explicit mapping takes priority and is stale when its exact path is absent from the current report. A stale mapping never falls back to automatic matching. Without a mapping, one reported path with the match name is a match, several are ambiguous, and none is missing. If multiple roots resolve to one canonical path, mark every conflicting root as duplicate.
+
+An offer retains the selected project ID regardless of local availability. A single-root project can use greenfield if its root is unavailable; a multi-root project requires every root on the target Machine. No lower-precedence project substitutes. An unavailable root set or unsupported runtime settles the attempt with a [dedicated reason](../09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping). An authorized human fixes the mapping and retries or explicitly chooses a different eligible Agent.
 
 ### Greenfield directories
 
@@ -25,4 +29,8 @@ On the target Machine use the explicitly mapped path, or the unique available di
 
 ## Run in the selected project
 
-Before acknowledging receipt, resolve and record the actual directory. Recheck that directory and the authorized route before claim and launch; a stale route settles the receipt without silently changing directories. The selected directory is the subprocess working directory. Parallel turns can use the same directory within runtime capacity. The OS user and the harness's own tool policy determine host access.
+Before acknowledging receipt, pin the canonical working directory. For a selected project, also pin the project ID, Primary root ID, and complete root-ID-to-canonical-path set. A single-root fallback retains both IDs, with a greenfield working directory and no resolved roots. Recheck the authorized route and pin before claim, launch, restart recovery, and live steer. Each reported path must still resolve to the exact directory; duplicate canonical paths invalidate the pin. If a multi-root pin becomes unavailable after receipt, the daemon uses the normal claim fences to report `project_roots_unavailable` without invoking the runtime.
+
+Resume and live steer require the same complete pin. Changing the project, Primary, resolved folder set, or working directory starts a fresh session. A rename, presentation order change, or mapping on another Machine leaves the session eligible for reuse. The local receipt ledger and thread map use schema version 2 for all records and reject other versions.
+
+Parallel turns can share the same pinned directory set within runtime capacity. The OS user and the harness's tool policy determine host access.

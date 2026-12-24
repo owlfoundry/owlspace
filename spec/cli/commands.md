@@ -27,6 +27,8 @@ For native account registration or removal on an enrolled Machine, use [`owlspac
 
 For one-line Agent setup, run `owlspace integrate connect --machine <id> --workspace <id> --agent <id> --token <code>`. The Machine UUID selects its enrolled local profile before any network request. If more than one profile matches, pass `--profile` to select a matching alias. Without `--machine` or `--profile`, Agent and PAT setup can use the active or uniquely selected profile. Enrollment reports its chosen alias in `scope.profile`. One-time codes may also be read from stdin. Long-lived Agent Credentials use the protected input paths described in [runtime adapters](runtime-adapters.md).
 
+`project list`, `project add`, and `project remove` manage the Machine's reported inventory. Create and edit logical root sets and explicit per-Machine mappings in Workspace Settings → Projects.
+
 ## Daily collaboration
 
 Use atomic commands when scripting explicit IDs, request fields, revisions, and idempotency keys. `whoami`, `directory`, `board`, `column`, `card`, `label`, `milestone`, `view`, `workspace-project`, `channel`, `inbox`, `schedule`, and `trigger` expose the [Machine collaboration API](../09-http-ws-cli-and-mcp-contracts.md#machine-identity-and-collaboration). Use each command's `--help` for fields and revision requirements. The local `project` command group manages Machine directory reporting; `workspace-project` manages logical Workspace projects. Use `fs attachments` to page visible attachment metadata by owner kind.
@@ -85,7 +87,7 @@ Use `owlspace --profile <name> --workspace <id> --agent <id> delivery input --de
 | Profile and credential   | Selected profile is loaded and its Machine credential is available and, if probed, accepted by Core | Unlock the credential store or repair the selected enrollment.                                                                                                        |
 | Binding and carrier      | Current authorized binding and an open carrier for the selected Workspace                           | Attach the Workspace, reload, or inspect the carrier error. After account restoration, [reload or restart the daemon](profiles-and-daemon.md#binding-reconciliation). |
 | Adapter and Agent        | Detected adapter supports the selected purpose and the Agent has the intended scoped credential     | Provision the registered Agent credential or resolve adapter configuration.                                                                                           |
-| Capacity and route       | A runtime slot is available and the selected project resolves                                       | Wait for capacity; show greenfield if no project maps.                                                                                                                |
+| Capacity and route       | A runtime slot is available and the selected project resolves                                       | Wait for capacity; fix unresolved multi-root mappings before retrying. Single-root work may use greenfield.                                                           |
 
 Each layer reports `state`, stable `reason`, `observed_at` (or no observation), and `next_action`. Distinguish unknown, stale, offline, denied, and busy. Gateway pong verifies only carrier transport. `ready_to_receive` describes observed prerequisites at a point in time; Core still checks the dispatch authorizer, Card eligibility, and live grants when work arrives.
 

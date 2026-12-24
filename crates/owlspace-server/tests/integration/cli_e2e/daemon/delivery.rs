@@ -570,7 +570,7 @@ async fn pg17_cli_daemon_card_work_renews_and_steers_exact_attention_input() {
     assert_eq!(launch["inherited_owlspace"], json!(["OWLSPACE_HOME"]));
     assert!(launch["turn"]["input"]["description_preview"].is_string());
     let receipt = h.attempt(work, 1);
-    assert_eq!(receipt["plan"]["cwd"], launch["cwd"]);
+    assert_eq!(receipt["plan"]["pin"]["cwd"], launch["cwd"]);
     assert_eq!(receipt["fence"]["claim_generation"], json!(claim));
     let attention = h.attention(card).await;
     let steer = h.entry("steer", attention, 0).await;
@@ -605,11 +605,32 @@ async fn pg17_cli_daemon_card_attention_stops_and_resumes_same_work_fence() {
     let Some(h) = Harness::load(false).await else {
         return;
     };
+    let directory = h.project_fallback().await;
     let card = h.card().await;
     let (daemon, _) = h.start(0).await;
     let work = h.dispatch(card, "interrupted-work").await;
     let first = h.entry("turn", work, 0).await;
     let (claim, _, _) = h.running(work).await;
+    assert_eq!(first["cwd"], json!(directory));
+    let snapshot = |s| serde_json::to_value(s).unwrap();
+    let before = snapshot(h.machine.get_bindings().await.unwrap());
+    let project = &before["bindings"][0]["projects"][0];
+    let project_id = uuid(&project["project_id"]);
+    assert_eq!(
+        before["bindings"][0]["default_project_id"],
+        json!(project_id)
+    );
+    let renamed = h
+        .browser(
+            Method::PUT,
+            &format!("/projects/{project_id}"),
+            json!({"name": "Renamed default", "expected_revision": 1,
+                "roots": [{"root_id": project["primary_root_id"], "primary": true}]}),
+            StatusCode::OK,
+        )
+        .await;
+    assert_eq!(renamed["name"], "Renamed default");
+    assert_eq!(snapshot(h.machine.get_bindings().await.unwrap()), before);
     let attention = h.attention(card).await;
     let resumed = h.entry("turn", work, 1).await;
     h.succeeded(attention).await;
@@ -762,7 +783,7 @@ async fn pg17_cli_daemon_unanchored_automation_pins_the_schedule_run() {
         .join(run.to_string());
     assert_eq!(entry["cwd"], json!(cwd));
     assert_eq!(entry["turn"]["input"]["schedule_run_id"], json!(run));
-    assert_eq!(h.attempt(delivery, 1)["plan"]["cwd"], entry["cwd"]);
+    assert_eq!(h.attempt(delivery, 1)["plan"]["pin"]["cwd"], entry["cwd"]);
     h.release(delivery);
     h.succeeded(delivery).await;
     let state: String = sqlx::query_scalar("SELECT state FROM schedule_runs WHERE id=$1")
@@ -798,7 +819,7 @@ async fn pg17_cli_daemon_reconciles_receipt_and_replays_terminal_operation_after
     h.traffic.pause_complete.store(true, Ordering::Relaxed);
     let (mut second, epoch) = h.start(epoch).await;
     let launch = h.entry("turn", delivery, 0).await;
-    assert_eq!(launch["cwd"], pinned["plan"]["cwd"]);
+    assert_eq!(launch["cwd"], pinned["plan"]["pin"]["cwd"]);
     h.release(delivery);
     let operation = eventually(async || {
         let record = h.attempt(delivery, 1);
@@ -812,6 +833,193 @@ async fn pg17_cli_daemon_reconciles_receipt_and_replays_terminal_operation_after
     let (third, _) = h.start(epoch).await;
     assert_eq!(h.succeeded(delivery).await, operation);
     assert_eq!(h.entries("turn", delivery).len(), 1);
+    h.stop(third).await;
+}
+
+#[tokio::test]
+async fn pg17_cli_daemon_reoffers_a_single_root_receipt_after_restart_when_the_folder_disappears() {
+    let Some(h) = Harness::load(false).await else {
+        return;
+    };
+    let directory = h.project_fallback().await;
+    h.traffic.pause_claim.store(true, Ordering::Relaxed);
+    let (mut first, epoch) = h.start(0).await;
+    let delivery = h
+        .dispatch(h.card().await, "single-root-changed-after-receipt")
+        .await;
+    eventually(async || {
+        h.run_jobs().await;
+        let receipted: bool = sqlx::query_scalar(
+            "SELECT state='receipted' AND claim_generation IS NULL FROM deliveries WHERE id=$1",
+        )
+        .bind(delivery)
+        .fetch_one(&h.f.pool)
+        .await
+        .unwrap();
+        (receipted && h.traffic.claims.load(Ordering::Relaxed) > 0).then_some(())
+    })
+    .await;
+    let first_attempt = h.attempt(delivery, 1);
+    let deadline = first_attempt["claim_by"].as_str().unwrap();
+    let first_pin = &first_attempt["plan"]["pin"];
+    assert_eq!(first_pin["cwd"], json!(directory));
+    assert_eq!(first_pin["project"]["roots"].as_object().unwrap().len(), 1);
+    first.kill().await.unwrap();
+    fs::remove_dir(&directory).unwrap();
+    h.traffic.pause_claim.store(false, Ordering::Relaxed);
+    let (daemon, _) = h.start(epoch).await;
+    let turn = h.entry("turn", delivery, 0).await;
+    let attempt: i64 = sqlx::query_scalar(
+        "SELECT attempt_generation FROM deliveries WHERE id=$1 AND state='claimed'",
+    )
+    .bind(delivery)
+    .fetch_one(&h.f.pool)
+    .await
+    .unwrap();
+    assert_eq!(attempt, 2);
+    let new_attempt = h.attempt(delivery, attempt);
+    assert_eq!(new_attempt["claim_by"], deadline);
+    let new_pin = &new_attempt["plan"]["pin"];
+    for id in ["project_id", "primary_root_id"] {
+        assert_eq!(new_pin["project"][id], first_pin["project"][id]);
+    }
+    assert_eq!(new_pin["project"]["roots"], json!({}));
+    assert_eq!(
+        turn["cwd"],
+        json!(
+            h.sandbox
+                .join("opt/owlspace")
+                .join(h.cli.workspace.to_string())
+        )
+    );
+    assert_eq!(turn["cwd"], new_pin["cwd"]);
+    assert_eq!(
+        h.running(delivery).await.2.as_deref(),
+        Some("greenfield_fallback")
+    );
+    assert_eq!(&h.attempt(delivery, 1)["plan"]["pin"], first_pin);
+    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
+    h.release(delivery);
+    h.succeeded(delivery).await;
+    h.stop(daemon).await;
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "follow the same fenced attempt across three daemon processes"
+)]
+async fn pg17_cli_daemon_reports_removed_additional_root_from_a_restarted_receipt() {
+    let Some(h) = Harness::load_with(false, Some(native::CODEX)).await else {
+        return;
+    };
+    let primary = h.sandbox.join("frontend");
+    let additional = h.sandbox.join("backend");
+    for directory in [&primary, &additional] {
+        fs::create_dir(directory).unwrap();
+        h.cli
+            .scoped(&["project", "add", directory.to_str().unwrap()], None, 0)
+            .await;
+    }
+    let machine = h.machine.get_bindings().await.unwrap().machine_id;
+    h.traffic.pause_claim.store(true, Ordering::Relaxed);
+    let (mut first, epoch) = h.start(0).await;
+    eventually(async || {
+        let count = h
+            .browser(
+                Method::GET,
+                &format!("/machines/{machine}/project-directories"),
+                Value::Null,
+                StatusCode::OK,
+            )
+            .await["directories"]
+            .as_array()
+            .unwrap()
+            .len();
+        (count >= 2).then_some(())
+    })
+    .await;
+    let project = h
+        .browser(
+            Method::POST,
+            "/projects",
+            json!({
+                "name": "Restart fixture", "machine_id": machine, "roots": [
+                    {"path": primary, "primary": true}, {"path": additional, "primary": false}
+                ]
+            }),
+            StatusCode::CREATED,
+        )
+        .await;
+    h.browser(
+        Method::PUT,
+        "/default-project",
+        json!({"default_project_id": project["project_id"]}),
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    let card = h.card().await;
+    let delivery = h.dispatch(card, "remove-extra-after-receipt").await;
+    eventually(async || {
+        h.run_jobs().await;
+        let receipt: bool = sqlx::query_scalar(
+            "SELECT state='receipted' AND claim_generation IS NULL FROM deliveries WHERE id=$1",
+        )
+        .bind(delivery)
+        .fetch_one(&h.f.pool)
+        .await
+        .unwrap();
+        (receipt && h.traffic.claims.load(Ordering::Relaxed) > 0).then_some(())
+    })
+    .await;
+    let pinned = h.attempt(delivery, 1);
+    assert_eq!(pinned["plan"]["pin"]["cwd"], json!(primary));
+    assert_eq!(
+        pinned["plan"]["pin"]["project"]["roots"]
+            .as_object()
+            .unwrap()
+            .len(),
+        2
+    );
+    first.kill().await.unwrap();
+    fs::remove_dir(&additional).unwrap();
+    h.traffic.pause_claim.store(false, Ordering::Relaxed);
+    h.traffic.pause_complete.store(true, Ordering::Relaxed);
+    let (mut second, epoch) = h.start(epoch).await;
+    let operation = eventually(async || {
+        let attempt = h.attempt(delivery, 1);
+        (attempt["pending_outcome"]["outcome"] == "project_roots_unavailable"
+            && h.traffic.completions.load(Ordering::Relaxed) > 0)
+            .then(|| uuid(&attempt["pending_outcome"]["operation_id"]))
+    })
+    .await;
+    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
+    second.kill().await.unwrap();
+    // Restoring the directory does not convert the fenced failure into a turn.
+    fs::create_dir(&additional).unwrap();
+    h.traffic.pause_complete.store(false, Ordering::Relaxed);
+    let (third, _) = h.start(epoch).await;
+    eventually(async || {
+        h.run_jobs().await;
+        let observed: (String, Option<String>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
+            "SELECT state,reason,claim_generation,terminal_operation_id FROM deliveries WHERE id=$1",
+        ).bind(delivery).fetch_one(&h.f.pool).await.unwrap();
+        (observed.0 == "failed").then(|| {
+            assert_eq!(observed.1.as_deref(), Some("project_roots_unavailable"));
+            assert!(observed.2.is_some());
+            assert_eq!(observed.3, Some(operation));
+        })
+    }).await;
+    let card =
+        serde_json::to_value(h.pat.get_card(&card.to_string(), None).await.unwrap()).unwrap();
+    assert_eq!(card["blocking_gate"]["reason"], "project_roots_unavailable");
+    assert_eq!(card["blocking_gate"]["system_opened"], false);
+    assert_eq!(
+        card["blocking_gate"]["opened_by_principal_id"],
+        json!(h.agent)
+    );
+    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
+    assert!(!h.profile_dir().join("threads.json").exists());
     h.stop(third).await;
 }
 
@@ -974,13 +1182,17 @@ async fn pg17_cli_daemon_refuses_receipt_at_durable_ledger_capacity() {
         return;
     };
     let other_workspace = Uuid::new_v4();
-    let receipts: serde_json::Map<String, Value> = (1..=128).map(|id| (
-        Uuid::from_u128(id).to_string(),
-        json!({"attempts":{"1":{"agent_id":h.agent,"pin":{"kind":"greenfield"},"claim_by":"2026-01-01T00:00:00Z"}}}),
-    )).collect();
+    let receipts: serde_json::Map<String, Value> = (1..=128)
+        .map(|id| {
+            (
+                Uuid::from_u128(id).to_string(),
+                json!({"attempts":{"1":{"agent_id":h.agent,"claim_by":"2026-01-01T00:00:00Z"}}}),
+            )
+        })
+        .collect();
     let path = h.profile_dir().join("ledger.json");
     let bytes = serde_json::to_vec(
-        &json!({"schema_version":1,"workspaces":{other_workspace.to_string(): receipts}}),
+        &json!({"schema_version":2,"workspaces":{other_workspace.to_string(): receipts}}),
     )
     .unwrap();
     fs::OpenOptions::new()

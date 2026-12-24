@@ -1,247 +1,189 @@
-import { ValidationError } from "../i18n/validation-error.ts";
 import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
-import { api, ensureOk, required, type Schema } from "../api/session";
+import { api, ensureOk, type Schema } from "../api/session";
+import {
+  folderCountLabel,
+  projectCreation,
+  projectsOptions,
+  refreshProjects,
+  rootAlias,
+} from "../api/projects";
+import type { Scope } from "../api/workspace-cache";
+import { ProjectDirectorySource } from "./ProjectDirectorySource";
 import {
   Button,
+  Combobox,
   Dialog,
-  EmptyState,
   ErrorState,
   Field,
-  Input,
-  Pill,
-  Skeleton,
-  Combobox,
-  Option,
   Icon,
+  Input,
+  Option,
+  Skeleton,
 } from "./ui";
-import { field, useAction } from "./ui/action";
+import { isRevisionConflict, useAction } from "./ui/action";
 
-export type ProjectScope = { org: string; workspace: string };
-export function workspaceMachineOptions(scope: ProjectScope) {
-  return {
-    queryKey: ["workspace-machines", scope.org, scope.workspace],
-    meta: { clearOnAccessLoss: true },
-    queryFn: async ({ signal }: { signal: AbortSignal }) =>
-      required(
-        await api.GET(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/machines",
-          { params: { path: scope }, signal },
-        ),
-      ),
-  };
-}
-
-type Project = Schema<"WorkspaceProject">;
-type PickerProps = {
-  scope: ProjectScope;
-  label: string;
-  emptyLabel?: string;
-  /** Omit selection to read/change the Workspace default. Other anchors own their selection. */
-  selection?: string | null;
-  onSelect?: (_project: string | null) => Promise<void>;
-  canSelect: boolean;
-  canManageProjects: boolean;
-};
-
-function MachineDirectory({
-  scope,
-  machine,
-  project,
-  canMap,
-}: {
-  scope: ProjectScope;
-  machine: Schema<"MachineRegistration">;
-  project: Project | undefined;
-  canMap: boolean;
-}) {
-  const { t } = useLocale();
-  const path = { ...scope, machine: machine.machine_id };
-  const directories = useQuery({
-    queryKey: ["machine-directories", path.org, path.workspace, path.machine],
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories",
-          { params: { path }, signal },
-        ),
-      ),
-  });
-  const save = useAction();
-  const data = directories.data;
-  const mapping = data?.mappings.find(
-    (entry) => entry.project_id === project?.project_id,
-  )?.path;
-  const matches =
-    project && data
-      ? data.directories.filter((dir) =>
-          mapping ? dir.path === mapping : dir.name === project.name,
-        )
-      : [];
-  const resolved = matches.length === 1 ? matches[0] : undefined;
-  return (
-    <li className="operation-card project-machine">
-      <div className="row spread operation-wrap">
-        <strong>{machine.name}</strong>
-        {data && (
-          <Pill tone={resolved ? "neutral" : "warning"}>
-            {resolved
-              ? mapping
-                ? t("projectPicker.explicitMapping")
-                : t("projectPicker.automaticMatch")
-              : t("projectPicker.defaultWorkingDirectory")}
-          </Pill>
-        )}
-      </div>
-      {directories.isPending && (
-        <Skeleton label={t("projectPicker.loadingReportedDirectories")} />
-      )}
-      <ErrorState
-        error={directories.error}
-        again={() => void directories.refetch()}
-      />
-      {data && (
-        <>
-          {resolved ? (
-            <code className="path-value" dir="ltr">
-              {resolved.path}
-            </code>
-          ) : (
-            <p className="muted">
-              {mapping
-                ? t("projectPicker.theMappedPathIsNoLongerReported")
-                : matches.length > 1
-                  ? t("projectPicker.moreThanOneDirectoryUsesThisProject")
-                  : project
-                    ? t("projectPicker.noReportedDirectoryMatchesThisProject")
-                    : t("projectPicker.noProjectSelectedForThisPreview")}{" "}
-              {t("projectPicker.runsUseTheDefaultWorkingDirectory")}
-            </p>
-          )}
-          {data.directories.length > 0 && (
-            <details className="operation-details">
-              <summary>
-                {t("projectPicker.reportedDirectories")}{" "}
-                {data.directories.length}
-              </summary>
-              <ul className="directory-list">
-                {data.directories.map((dir) => (
-                  <li key={dir.path}>
-                    <span>{dir.name}</span>
-                    <code dir="ltr">{dir.path}</code>
-                  </li>
-                ))}
-              </ul>
-            </details>
-          )}
-          {canMap && project && (data.directories.length > 0 || mapping) && (
-            <Field
-              label={t("project.overrideNamed", { machine: machine.name })}
-            >
-              <Combobox
-                value={mapping ?? ""}
-                disabled={save.pending}
-                onValueChange={(nextValue) => {
-                  const selected = nextValue;
-                  void save.run(async () => {
-                    ensureOk(
-                      (
-                        await api.PUT(
-                          "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}",
-                          {
-                            params: {
-                              path: { ...path, project: project.project_id },
-                            },
-                            body: { path: selected || null },
-                          },
-                        )
-                      ).response,
-                    );
-                    await directories.refetch();
-                  });
-                }}
-              >
-                <Option value="">
-                  {t("projectPicker.matchByProjectName")}
-                </Option>
-                {mapping &&
-                  !data.directories.some((dir) => dir.path === mapping) && (
-                    <Option value={mapping} disabled>
-                      {t("projectPicker.unavailable")} {mapping}
-                    </Option>
-                  )}
-                {data.directories.map((dir) => (
-                  <Option
-                    key={dir.path}
-                    value={dir.path}
-                    icon={<Icon name="folder" />}
-                  >
-                    {dir.name} · {dir.path}
-                  </Option>
-                ))}
-              </Combobox>
-            </Field>
-          )}
-          <ErrorState error={save.error} />
-        </>
-      )}
-    </li>
-  );
-}
-
-function CreateProject({
+export function ProjectCreation({
   scope,
   close,
-  created,
+  useProject,
 }: {
-  scope: ProjectScope;
+  scope: Scope;
   close: () => void;
-  created: () => void;
+  useProject?: (_id: string) => Promise<void>;
 }) {
   const { t } = useLocale();
   const action = useAction();
+  const [submitProject] = useState(() => projectCreation(scope));
+  const [saved, setSaved] = useState<Schema<"WorkspaceProject">>();
+  const [machine, setMachine] = useState("");
+  const [roots, setRoots] = useState<
+    (Schema<"ProjectDirectory"> & { alias: string })[]
+  >([]);
+  const [customName, setCustomName] = useState<string>();
+  const [primary, setPrimary] = useState("");
+  const name = customName ?? roots[0]?.name ?? "";
+  const primaryPath = roots.some(({ path }) => path === primary)
+    ? primary
+    : roots[0]?.path;
   return (
     <Dialog
       open
-      title={t("projectPicker.createWorkspaceProject")}
-      close={() => {
-        if (!action.pending) close();
-      }}
+      title={t("projectPicker.newProject")}
+      close={close}
+      dismissible={!action.pending}
     >
       <form
-        className="stack"
+        className="stack project-form"
         onSubmit={(event) => {
           event.preventDefault();
-          const name = field(new FormData(event.currentTarget), "name").trim();
           void action.run(async () => {
-            if (!name) throw new ValidationError("validation.projectName");
-            required(
-              await api.POST(
-                "/api/browser/organizations/{org}/workspaces/{workspace}/projects",
-                { params: { path: scope }, body: { name } },
-              ),
+            if (!saved && (!name.trim() || !machine || !roots.length)) return;
+            await submitProject(
+              {
+                name: name.trim(),
+                machine_id: machine,
+                roots: roots.map(({ path, alias }) => ({
+                  path,
+                  logical_name: alias,
+                  primary: path === primaryPath,
+                })),
+              },
+              setSaved,
+              useProject,
             );
-            created();
             close();
           });
         }}
       >
-        <Field
-          label={t("projectPicker.projectName")}
-          hint={t("projectPicker.useTheSameNameAsAMachine")}
-        >
-          <Input
-            name="name"
-            maxLength={128}
-            disabled={action.pending}
-            required
-          />
-        </Field>
-        <ErrorState error={action.error} />
-        <Button variant="primary" type="submit" disabled={action.pending}>
-          {t("projectPicker.createProject")}
-        </Button>
+        {saved ? (
+          <p role="status">
+            {t("projectPicker.createdNotApplied", { name: saved.name })}
+          </p>
+        ) : (
+          <>
+            <ProjectDirectorySource
+              scope={scope}
+              machine={machine}
+              setMachine={(id) => {
+                setMachine(id);
+                setRoots([]);
+                setPrimary("");
+              }}
+              selected={new Set(roots.map(({ path }) => path))}
+              toggle={(directory) =>
+                setRoots((previous) =>
+                  previous.some(({ path }) => path === directory.path)
+                    ? previous.filter(({ path }) => path !== directory.path)
+                    : [
+                        ...previous,
+                        {
+                          ...directory,
+                          alias: rootAlias(
+                            directory.name,
+                            previous.map(({ alias }) => alias),
+                          ),
+                        },
+                      ],
+                )
+              }
+              disabled={action.pending}
+            />
+            {roots.length > 0 && (
+              <Field label={t("projectPicker.projectName")}>
+                <Input
+                  controlSize="full"
+                  maxLength={128}
+                  value={name}
+                  required
+                  onChange={(event) => setCustomName(event.target.value)}
+                  disabled={action.pending}
+                />
+              </Field>
+            )}
+            {roots.length > 1 && (
+              <fieldset
+                className="project-primary-list"
+                disabled={action.pending}
+              >
+                <legend>{t("projectPicker.primaryFolder")}</legend>
+                {roots.map(({ path, alias }) => (
+                  <label key={path} className="project-role-row">
+                    <input
+                      type="radio"
+                      name="primary"
+                      aria-label={t("projectPicker.primaryNamed", {
+                        name: alias,
+                      })}
+                      checked={path === primaryPath}
+                      onChange={() => setPrimary(path)}
+                    />
+                    <bdi>{alias}</bdi>
+                    <span className="muted">
+                      {t(
+                        path === primaryPath
+                          ? "projectPicker.primary"
+                          : "projectPicker.additional",
+                      )}
+                    </span>
+                  </label>
+                ))}
+              </fieldset>
+            )}
+          </>
+        )}
+        {saved && isRevisionConflict(action.error) ? (
+          <div role="alert" className="error">
+            {t("projectPicker.selectionChanged")}
+          </div>
+        ) : (
+          <ErrorState error={action.error} />
+        )}
+        <div className="row spread operation-wrap">
+          {!saved && roots.length > 0 && (
+            <small className="muted" aria-live="polite">
+              {folderCountLabel(t, roots.length)}
+            </small>
+          )}
+          <Button
+            variant="primary"
+            type="submit"
+            disabled={
+              action.pending || (!saved && (!name.trim() || !roots.length))
+            }
+          >
+            {t(
+              action.pending
+                ? "projectPicker.saving"
+                : saved
+                  ? "projectPicker.useSavedProject"
+                  : useProject
+                    ? "projectPicker.createAndUse"
+                    : "projectPicker.createProject",
+            )}
+          </Button>
+        </div>
       </form>
     </Dialog>
   );
@@ -255,125 +197,93 @@ export function ProjectPicker({
   onSelect,
   canSelect,
   canManageProjects,
-}: PickerProps) {
+  allowCreate = true,
+}: {
+  scope: Scope;
+  label: string;
+  emptyLabel?: string;
+  /** Omit selection to read/change the Workspace default. Other anchors own their selection. */
+  selection?: string | null;
+  onSelect?: (_project: string | null) => Promise<void>;
+  canSelect: boolean;
+  canManageProjects: boolean;
+  allowCreate?: boolean;
+}) {
   const { t } = useLocale();
-  const projects = useQuery({
-    queryKey: ["workspace-projects", scope.org, scope.workspace],
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/projects",
-          { params: { path: scope }, signal },
-        ),
-      ),
-  });
-  const machines = useQuery(workspaceMachineOptions(scope));
-  const localMachines = machines.data?.filter(
-    (machine) => machine.kind === "local_daemon",
-  );
+  const projects = useQuery(projectsOptions(scope));
   const [create, setCreate] = useState(false);
   const save = useAction();
   const projectId =
     selection !== undefined ? selection : projects.data?.default_project_id;
   const project = projects.data?.projects.find(
-    (candidate) => candidate.project_id === projectId,
+    (entry) => entry.project_id === projectId,
   );
+  async function select(id: string | null) {
+    if (onSelect) await onSelect(id);
+    else {
+      ensureOk(
+        (
+          await api.PUT(
+            "/api/browser/organizations/{org}/workspaces/{workspace}/default-project",
+            {
+              params: { path: scope },
+              body: { default_project_id: id },
+            },
+          )
+        ).response,
+      );
+      await refreshProjects(scope);
+    }
+  }
   return (
     <div className="stack project-picker">
-      {projects.isPending ? (
+      {projects.isPending && (
         <Skeleton label={t("projectPicker.loadingWorkspaceProjects")} />
-      ) : (
-        projects.data && (
-          <div className="row operation-wrap project-controls">
-            <Field label={label}>
-              <Combobox
-                value={projectId ?? ""}
-                disabled={!canSelect || save.pending}
-                onValueChange={(nextValue) => {
-                  const id = nextValue || null;
-                  void save.run(async () => {
-                    if (onSelect) await onSelect(id);
-                    else {
-                      ensureOk(
-                        (
-                          await api.PUT(
-                            "/api/browser/organizations/{org}/workspaces/{workspace}/default-project",
-                            {
-                              params: { path: scope },
-                              body: { default_project_id: id },
-                            },
-                          )
-                        ).response,
-                      );
-                      await projects.refetch();
-                    }
-                  });
-                }}
-              >
-                <Option value="">{emptyLabel ?? t("project.none")}</Option>
-                {projectId && !project && (
-                  <Option value={projectId} disabled>
-                    {t("projectPicker.projectUnavailable")}
-                  </Option>
-                )}
-                {projects.data.projects.map((entry) => (
-                  <Option key={entry.project_id} value={entry.project_id}>
-                    {entry.name}
-                  </Option>
-                ))}
-              </Combobox>
-            </Field>
-            {canManageProjects && (
-              <Button onClick={() => setCreate(true)}>
-                {t("projectPicker.newProject")}
-              </Button>
-            )}
-          </div>
-        )
+      )}
+      {!projects.isError && projects.data && (
+        <div className="row operation-wrap project-controls">
+          <Field label={label}>
+            <Combobox
+              value={projectId ?? ""}
+              disabled={!canSelect || save.pending}
+              onValueChange={(id) => void save.run(() => select(id || null))}
+            >
+              <Option value="">{emptyLabel ?? t("project.none")}</Option>
+              {projectId && !project && (
+                <Option value={projectId} disabled>
+                  {t("projectPicker.projectUnavailable")}
+                </Option>
+              )}
+              {projects.data.projects.map(({ project_id, name, roots }) => (
+                <Option
+                  key={project_id}
+                  value={project_id}
+                  icon={<Icon name="folder" />}
+                >
+                  {roots && roots.length > 1
+                    ? `${name} · ${folderCountLabel(t, roots.length)}`
+                    : name}
+                </Option>
+              ))}
+            </Combobox>
+          </Field>
+          {allowCreate && canManageProjects && canSelect && (
+            <Button onClick={() => setCreate(true)} disabled={save.pending}>
+              {t("projectPicker.newProject")}
+            </Button>
+          )}
+        </div>
       )}
       <ErrorState
         error={projects.error}
         again={() => void projects.refetch()}
       />
       <ErrorState error={save.error} />
-      <div className="project-directory-intro">
-        <h3>{t("projectPicker.machineDirectories")}</h3>
-        <p className="muted">
-          {t("projectPicker.pathsLiveOnTheMachineAddOr")}{" "}
-          <code>owlspace project add</code>.
-        </p>
-      </div>
-      {machines.isPending && (
-        <Skeleton label={t("projectPicker.loadingAttachedMachines")} />
-      )}
-      <ErrorState
-        error={machines.error}
-        again={() => void machines.refetch()}
-      />
-      {localMachines?.length === 0 && (
-        <EmptyState
-          variant="section"
-          title={t("projectPicker.noLocalMachinesAreAttached")}
-        />
-      )}
-      {!!localMachines?.length && (
-        <ul className="operation-list">
-          {localMachines.map((machine) => (
-            <MachineDirectory
-              key={`${machine.machine_id}:${projectId ?? "none"}`}
-              scope={scope}
-              machine={machine}
-              project={project}
-              canMap={canManageProjects}
-            />
-          ))}
-        </ul>
-      )}
       {create && (
-        <CreateProject
+        <ProjectCreation
           scope={scope}
           close={() => setCreate(false)}
-          created={() => void projects.refetch()}
+          useProject={select}
         />
       )}
     </div>

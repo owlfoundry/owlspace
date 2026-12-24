@@ -15,7 +15,7 @@ use super::{
     Agent, Anchor, Dispatch, DispatchObserver, Initiator, Input, PRODUCTION, Reservation,
     RetryReservation, guard, input, insert_reservation,
     lifecycle::{DeliveryError, Result},
-    reservation_route, retryable_reason,
+    retryable_reason,
     store::{self, Delivery, Key},
 };
 
@@ -180,7 +180,7 @@ impl DispatchObserver {
             return Err(DeliveryError::RateLimited);
         }
         let project = super::route::channel_project(tx, scope, channel.project_id).await?;
-        let route = reservation_route(tx, scope, &target, project).await?;
+        let route = super::route::reservation(target.managed, project);
         let actor = Initiator::Human {
             account: caller.account_id,
             principal: None,

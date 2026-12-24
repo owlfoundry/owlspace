@@ -1,4 +1,4 @@
-use owlspace_types::dispatch::{DeliveryAccountPin, RouteResolution};
+use owlspace_types::dispatch::{ClaimDelivery, DeliveryAccountPin, RouteResolution};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -19,6 +19,14 @@ use super::{
 };
 
 pub(super) const RUN_LEASE: Duration = Duration::minutes(5);
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct ClaimBinding {
+    version: i64,
+    account_slot: Option<Uuid>,
+    account_generation: Option<i64>,
+    project_pin_changed: bool,
+}
 
 #[derive(Debug, thiserror::Error)]
 pub enum DeliveryError {
@@ -98,6 +106,8 @@ pub enum Refusal {
     Capacity,
     Draining,
     Incompatible,
+    ProjectRootsUnavailable,
+    MultiRootUnsupported,
     Deferred(AttentionBlocker),
 }
 
@@ -149,7 +159,20 @@ pub enum Reconciliation {
 pub enum CompletionOutcome {
     Succeeded,
     Failed,
+    ProjectRootsUnavailable,
+    MultiRootUnsupported,
     BusinessSkip(BusinessSkipReason),
+}
+
+impl CompletionOutcome {
+    const fn failure_reason(self) -> Option<&'static str> {
+        match self {
+            Self::Failed => Some("executor_failed"),
+            Self::ProjectRootsUnavailable => Some("project_roots_unavailable"),
+            Self::MultiRootUnsupported => Some("multi_root_unsupported"),
+            _ => None,
+        }
+    }
 }
 
 /// A managed execution ended without doing work for a business reason.
@@ -235,16 +258,22 @@ impl Dispatch {
         refusal: Option<Refusal>,
     ) -> Result<TransportDisposition> {
         let key = fence.attempt.key();
-        let (mut tx, d) = store::lock(&self.auth, key, false)
-            .await?
-            .ok_or(DeliveryError::NotFound)?;
+        let (mut tx, d, admission) = store::lock_with_policy(
+            &self.auth,
+            key,
+            false,
+            Policy::Replay { check_write: false },
+        )
+        .await?
+        .ok_or(DeliveryError::NotFound)?;
         if d.machine_id != fence.machine_id
             || d.attempt_generation != fence.attempt.attempt_generation
         {
             return Err(DeliveryError::Stale);
         }
         store::check_carrier(&mut tx, key, &d, fence.carrier_epoch).await?;
-        self.set_transport(tx, key, d, refusal, false).await
+        self.set_transport(tx, key, d, refusal, false, admission.replay_ttl)
+            .await
     }
 
     pub(super) async fn managed_transport(
@@ -255,7 +284,7 @@ impl Dispatch {
         cloud_offer: Option<&super::Offer>,
     ) -> Result<TransportDisposition> {
         let key = attempt.key();
-        let (mut tx, d, _) = self.agent_tx(caller, key, Policy::Read).await?;
+        let (mut tx, d, admission) = self.agent_tx(caller, key, Policy::Read).await?;
         if d.attempt_generation != attempt.attempt_generation
             || !store::authority(&self.auth, &mut tx, key, &d).await?
         {
@@ -274,7 +303,8 @@ impl Dispatch {
                 return Ok(TransportDisposition::AlreadyAccepted);
             }
         }
-        self.set_transport(tx, key, d, refusal, false).await
+        self.set_transport(tx, key, d, refusal, false, admission.replay_ttl)
+            .await
     }
 
     async fn set_transport(
@@ -284,6 +314,7 @@ impl Dispatch {
         d: Delivery,
         refusal: Option<Refusal>,
         deferred_after_receipt: bool,
+        replay_ttl: std::result::Result<Duration, AuthorityError>,
     ) -> Result<TransportDisposition> {
         if d.state == "claimed" || (d.state == "receipted" && !deferred_after_receipt) {
             return Ok(TransportDisposition::AlreadyAccepted);
@@ -293,6 +324,28 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         let s = key.scope;
+        if let Some(reason) = match refusal {
+            Some(Refusal::ProjectRootsUnavailable) => Some("project_roots_unavailable"),
+            Some(Refusal::MultiRootUnsupported) => Some("multi_root_unsupported"),
+            _ => None,
+        } {
+            let Some(project) = d.project_id.filter(|_| d.local()) else {
+                return Err(DeliveryError::Stale);
+            };
+            if !super::route::project_is_multi(&mut tx, s, project).await? {
+                return Err(DeliveryError::Stale);
+            }
+            let anchor = self
+                .live_anchor(&mut tx, key, &d, true)
+                .await?
+                .ok_or(DeliveryError::Stale)?;
+            let (_, effects) = self
+                .fail(&mut tx, key, &d, &anchor, reason, (None, replay_ttl))
+                .await?;
+            tx.commit().await?;
+            self.committed_effects(s, now, effects).await;
+            return Ok(TransportDisposition::Refused);
+        }
         if refusal.is_some() {
             crate::cloud_agents::stop_deliveries(&mut tx, s, &[key.id]).await?;
         }
@@ -326,7 +379,9 @@ impl Dispatch {
                     Refusal::Capacity => "capacity",
                     Refusal::Draining => "draining",
                     Refusal::Incompatible => "incompatible",
-                    Refusal::Deferred(_) => unreachable!(),
+                    Refusal::Deferred(_)
+                    | Refusal::ProjectRootsUnavailable
+                    | Refusal::MultiRootUnsupported => unreachable!(),
                 };
                 let retry = now + Duration::seconds(5);
                 sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,
@@ -353,7 +408,10 @@ impl Dispatch {
         self.claim_as(
             Executor::Agent(bearer),
             attempt,
-            applied_binding_version.map(|version| (version, None, None)),
+            applied_binding_version.map(|version| ClaimBinding {
+                version,
+                ..ClaimBinding::default()
+            }),
             None,
         )
         .await
@@ -363,14 +421,18 @@ impl Dispatch {
         &self,
         bearer: &str,
         attempt: AttemptFence,
-        applied_binding_version: (i64, Option<Uuid>, Option<i64>),
-        carrier_epoch: i64,
+        request: &ClaimDelivery,
     ) -> Result<Claim> {
         self.claim_as(
             Executor::Agent(bearer),
             attempt,
-            Some(applied_binding_version),
-            Some(carrier_epoch),
+            Some(ClaimBinding {
+                version: request.applied_binding_version,
+                account_slot: request.runtime_account_slot,
+                account_generation: request.runtime_account_generation,
+                project_pin_changed: request.project_pin_changed,
+            }),
+            Some(request.carrier_epoch),
         )
         .await
     }
@@ -379,7 +441,7 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
-        applied: Option<(i64, Option<Uuid>, Option<i64>)>,
+        applied: Option<ClaimBinding>,
         expected_epoch: Option<i64>,
     ) -> Result<Claim> {
         match self
@@ -399,7 +461,7 @@ impl Dispatch {
         &self,
         caller: Executor<'_>,
         attempt: AttemptFence,
-        applied: Option<(i64, Option<Uuid>, Option<i64>)>,
+        applied: Option<ClaimBinding>,
         expected_epoch: Option<i64>,
         worker: Option<Worker<'_>>,
     ) -> Result<Option<ClaimedDelivery>> {
@@ -452,7 +514,7 @@ impl Dispatch {
             self.committed(Some(now));
             return Err(DeliveryError::Stale);
         };
-        if !store::route_matches(&mut tx, k, &d, &anchor).await? {
+        if !store::route_matches(&d, &anchor) {
             store::terminal(&mut tx, k, "superseded", "project_route_changed").await?;
             self.refresh_route(&mut tx, k, &d).await?;
             tx.commit().await?;
@@ -461,6 +523,30 @@ impl Dispatch {
         }
         let carrier_epoch = transport_fence(&mut tx, k, &d, caller).await?;
         let runtime_account = check_binding(&mut tx, k, &d, applied).await?;
+        if applied.is_some_and(|binding| binding.project_pin_changed) {
+            let Some(project) = d.project_id.filter(|_| d.local()) else {
+                return Err(DeliveryError::Stale);
+            };
+            if super::route::project_is_multi(&mut tx, k.scope, project).await? {
+                return Err(DeliveryError::Stale);
+            }
+            // Pending is not claimable. Drain advances the generation on the same ID
+            // and preserves the deadline so a changed local pin cannot extend admission.
+            sqlx::query(
+                "UPDATE deliveries SET state='pending',receipted_at=NULL,
+                attempt_lease_until=NULL,retry_at=$4,updated_at=$4
+                WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+            )
+            .bind(k.scope.organization_id)
+            .bind(k.scope.workspace_id)
+            .bind(k.id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+            tx.commit().await?;
+            self.committed(Some(now));
+            return Err(DeliveryError::RoutingStale);
+        }
         if let Some(Worker::Byo(worker)) = worker
             && !crate::cloud_agents::fence_pending_claim(&mut tx, attempt, worker).await?
         {
@@ -502,6 +588,7 @@ impl Dispatch {
                             claim_generation,
                         })),
                         true,
+                        admission.replay_ttl,
                     )
                     .await?;
                     return Err(DeliveryError::Stale);
@@ -766,11 +853,12 @@ impl Dispatch {
                 .await;
         }
         let k = fence.attempt.key();
+        let failure_reason = outcome.failure_reason();
         let (mut tx, d, admission) = self
             .agent_tx(
                 caller,
                 k,
-                if outcome == CompletionOutcome::Failed {
+                if failure_reason.is_some() {
                     Policy::Replay { check_write: true }
                 } else {
                     Policy::Write
@@ -796,8 +884,15 @@ impl Dispatch {
         hash.update(fence.attempt.attempt_generation.to_be_bytes());
         hash.update(fence.claim_generation.as_bytes());
         hash.update(match outcome {
-            CompletionOutcome::Succeeded => b"succeeded".as_slice(),
-            CompletionOutcome::Failed => b"failed".as_slice(),
+            CompletionOutcome::Succeeded => "succeeded",
+            CompletionOutcome::Failed => "failed",
+            CompletionOutcome::ProjectRootsUnavailable
+            | CompletionOutcome::MultiRootUnsupported => {
+                if !d.local() {
+                    return Err(DeliveryError::Stale);
+                }
+                failure_reason.expect("project failure reason")
+            }
             CompletionOutcome::BusinessSkip(_) => unreachable!("business skips settle separately"),
         });
         let hash = hash.finalize();
@@ -819,13 +914,13 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         admission.write?;
-        let (gate_id, effects) = if outcome == CompletionOutcome::Failed {
+        let (gate_id, effects) = if let Some(reason) = failure_reason {
             self.fail(
                 &mut tx,
                 k,
                 &d,
                 &anchor,
-                "executor_failed",
+                reason,
                 (Some(d.target_agent_id), admission.replay_ttl),
             )
             .await?
@@ -1373,7 +1468,7 @@ async fn check_binding(
     tx: &mut Transaction<'_, Postgres>,
     k: Key,
     d: &Delivery,
-    applied: Option<(i64, Option<Uuid>, Option<i64>)>,
+    applied: Option<ClaimBinding>,
 ) -> Result<Option<DeliveryAccountPin>> {
     if !d.local() {
         return Ok(None);
@@ -1388,13 +1483,19 @@ async fn check_binding(
          WHERE (m.organization_id, m.id, a.workspace_id, a.id) = ($1, $2, $3, $4)",
     ).bind(k.scope.organization_id).bind(d.machine_id).bind(k.scope.workspace_id).bind(d.target_agent_id)
       .fetch_one(&mut **tx).await?;
-    let Some((version, actual, applied_generation)) = applied else {
+    let Some(ClaimBinding {
+        version,
+        account_slot,
+        account_generation,
+        ..
+    }) = applied
+    else {
         return Err(DeliveryError::BindingStale { current });
     };
-    if (version, actual) != (current, desired) {
+    if (version, account_slot) != (current, desired) {
         return Err(DeliveryError::BindingStale { current });
     }
-    if managed && (!registered || applied_generation != Some(generation)) {
+    if managed && (!registered || account_generation != Some(generation)) {
         return Err(DeliveryError::RuntimeAccountBlocked);
     }
     let pin = DeliveryAccountPin {

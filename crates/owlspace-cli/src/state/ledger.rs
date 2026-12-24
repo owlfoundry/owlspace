@@ -15,6 +15,7 @@ use super::{
 
 const MAX_UNRESOLVED_LEDGER_RECORDS: usize = 128;
 const SETTLED_REPLAY_WINDOW: Duration = Duration::hours(24);
+const EXECUTION_SCHEMA: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 pub struct AttemptKey {
@@ -24,13 +25,21 @@ pub struct AttemptKey {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum RoutePin {
-    Greenfield,
-    Project {
-        project_id: Uuid,
-        directory: PathBuf,
-    },
+pub(crate) struct RoutePin {
+    pub cwd: PathBuf,
+    pub project: Option<ProjectPin>,
+}
+
+impl RoutePin {
+    pub(crate) fn is_multi_root(&self) -> bool {
+        self.project.as_ref().is_some_and(|pin| pin.roots.len() > 1)
+    }
+
+    pub(crate) fn greenfield_fallback(&self) -> bool {
+        self.project
+            .as_ref()
+            .is_some_and(|pin| pin.roots.is_empty())
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -59,10 +68,25 @@ pub(crate) struct InvocationRef {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+pub(crate) struct ProjectPin {
+    pub project_id: Uuid,
+    pub primary_root_id: Uuid,
+    /// The resolved roots; empty only for a single-root Greenfield fallback.
+    pub roots: BTreeMap<Uuid, PathBuf>,
+}
+
+impl ProjectPin {
+    pub(crate) fn additional_dirs(&self) -> impl Iterator<Item = &PathBuf> {
+        self.roots
+            .iter()
+            .filter_map(|(id, path)| (*id != self.primary_root_id).then_some(path))
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct AttemptPlan {
     pub offer: WakeupOffer,
-    pub cwd: PathBuf,
-    pub greenfield_fallback: bool,
+    pub pin: RoutePin,
     pub applied_binding_version: i64,
     pub adapter: String,
     pub channel: String,
@@ -72,16 +96,23 @@ pub(crate) struct AttemptPlan {
     pub account: super::AccountSelection,
 }
 
+impl AttemptPlan {
+    pub(crate) fn same_session_workspace(&self, other: &Self) -> bool {
+        self.pin == other.pin
+    }
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 pub struct Attempt {
     pub agent_id: Uuid,
-    pub pin: RoutePin,
     /// The RFC3339 deadline from the original offer, preserved across redelivery.
     pub claim_by: String,
     #[serde(default)]
     pub(crate) plan: Option<AttemptPlan>,
     #[serde(default)]
     pub(crate) evidence: Evidence,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) claim_for_project_failure: bool,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub(crate) lease_until: Option<time::OffsetDateTime>,
     #[serde(default)]
@@ -104,13 +135,13 @@ pub struct Attempt {
 
 impl Attempt {
     #[must_use]
-    pub fn receipt(agent_id: Uuid, pin: RoutePin, claim_by: String) -> Self {
+    pub fn receipt(agent_id: Uuid, claim_by: String) -> Self {
         Self {
             agent_id,
-            pin,
             claim_by,
             plan: None,
             evidence: Evidence::ReceiptPersisted,
+            claim_for_project_failure: false,
             lease_until: None,
             invocation_ref: None,
             native_input_id: None,
@@ -204,17 +235,17 @@ impl DeliveryLedger {
         Ok(())
     }
 
-    pub(crate) fn update_binding_version(
+    pub(crate) fn record_claim_intent(
         &mut self,
         key: AttemptKey,
         version: i64,
+        project_failure: bool,
     ) -> StateResult<()> {
-        let plan = self
-            .open_attempt(key)?
-            .plan
-            .as_mut()
-            .ok_or(StateError::AttemptMismatch)?;
+        let attempt = self.open_attempt(key)?;
+        let plan = attempt.plan.as_mut().ok_or(StateError::AttemptMismatch)?;
         plan.applied_binding_version = version;
+        attempt.evidence = Evidence::ClaimUnknown;
+        attempt.claim_for_project_failure |= project_failure;
         Ok(())
     }
 
@@ -329,7 +360,8 @@ impl DeliveryLedger {
             .and_then(|record| record.attempts.get(&key.attempt_generation))
         {
             return if prior.agent_id == attempt.agent_id
-                && prior.pin == attempt.pin
+                && prior.plan.as_ref().map(|plan| &plan.pin)
+                    == attempt.plan.as_ref().map(|plan| &plan.pin)
                 && prior.claim_by == attempt.claim_by
             {
                 Ok(false)
@@ -521,7 +553,7 @@ pub(crate) struct CurrentThread {
     pub runtime_identity: String,
     #[serde(default)]
     pub account: super::AccountSelection,
-    pub project_dir: PathBuf,
+    pub pin: RoutePin,
     pub native_thread_id: String,
 }
 
@@ -542,7 +574,7 @@ impl ThreadMap {
                     && !plan.runtime_identity.is_empty()
                     && entry.runtime_identity == plan.runtime_identity
                     && entry.account == plan.account
-                    && entry.project_dir == plan.cwd
+                    && entry.pin == plan.pin
             })
             .map(|entry| entry.native_thread_id.as_str())
             .filter(|id| !id.is_empty())
@@ -563,7 +595,12 @@ impl ProfileState {
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn ledger(&self) -> StateResult<DeliveryLedger> {
-        Ok(storage::load(&self.dir.join("ledger.json"), Format::Json)?.unwrap_or_default())
+        Ok(storage::load_versioned(
+            &self.dir.join("ledger.json"),
+            Format::Json,
+            EXECUTION_SCHEMA,
+        )?
+        .unwrap_or_default())
     }
 
     /// Commit a typed ledger change under the profile lock.
@@ -577,7 +614,13 @@ impl ProfileState {
         let mut ledger = self.ledger()?;
         let result = update(&mut ledger)?;
         ledger.prune_settled(OffsetDateTime::now_utc());
-        storage::save(&self.dir.join("ledger.json"), Format::Json, &ledger, true)?;
+        storage::save_versioned(
+            &self.dir.join("ledger.json"),
+            Format::Json,
+            &ledger,
+            true,
+            EXECUTION_SCHEMA,
+        )?;
         Ok(result)
     }
 
@@ -585,7 +628,12 @@ impl ProfileState {
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn threads(&self) -> StateResult<ThreadMap> {
-        Ok(storage::load(&self.dir.join("threads.json"), Format::Json)?.unwrap_or_default())
+        Ok(storage::load_versioned(
+            &self.dir.join("threads.json"),
+            Format::Json,
+            EXECUTION_SCHEMA,
+        )?
+        .unwrap_or_default())
     }
 
     /// Commit a typed thread map change under the profile lock.
@@ -598,7 +646,13 @@ impl ProfileState {
         let _lock = self.lock()?;
         let mut threads = self.threads()?;
         let result = update(&mut threads)?;
-        storage::save(&self.dir.join("threads.json"), Format::Json, &threads, true)?;
+        storage::save_versioned(
+            &self.dir.join("threads.json"),
+            Format::Json,
+            &threads,
+            true,
+            EXECUTION_SCHEMA,
+        )?;
         Ok(result)
     }
 }
@@ -625,7 +679,7 @@ mod recovery_tests {
         };
         let plan = AttemptPlan {
             offer: WakeupOffer {
-                wire_version: 1,
+                wire_version: owlspace_types::ws::WAKEUP_WIRE_VERSION,
                 delivery_id: key.delivery_id,
                 attempt_generation: key.attempt_generation,
                 workspace_id: key.workspace_id,
@@ -640,8 +694,10 @@ mod recovery_tests {
                 automation_run_id: None,
                 route: WakeupRoute::Greenfield,
             },
-            cwd: PathBuf::from("project"),
-            greenfield_fallback: false,
+            pin: RoutePin {
+                cwd: PathBuf::from("project"),
+                project: None,
+            },
             applied_binding_version: 11,
             adapter: "custom".into(),
             channel: "exec".into(),
@@ -655,11 +711,7 @@ mod recovery_tests {
     fn all_recovery_evidence_and_fences_round_trip() {
         let (key, scope, plan) = card_plan();
         let mut ledger = DeliveryLedger::default();
-        let mut attempt = Attempt::receipt(
-            scope.agent_id,
-            RoutePin::Greenfield,
-            "1970-01-01T00:00:40Z".into(),
-        );
+        let mut attempt = Attempt::receipt(scope.agent_id, "1970-01-01T00:00:40Z".into());
         attempt.plan = Some(plan.clone());
         ledger.record_receipt(key, attempt).unwrap();
         assert_eq!(
@@ -721,13 +773,7 @@ mod recovery_tests {
     fn durable_capacity_preserves_unresolved_records_and_exact_duplicate_receipts() {
         let (mut key, scope, _) = card_plan();
         let mut ledger = DeliveryLedger::default();
-        let receipt = || {
-            Attempt::receipt(
-                scope.agent_id,
-                RoutePin::Greenfield,
-                "1970-01-01T00:00:40Z".into(),
-            )
-        };
+        let receipt = || Attempt::receipt(scope.agent_id, "1970-01-01T00:00:40Z".into());
         for index in 1..=MAX_UNRESOLVED_LEDGER_RECORDS {
             key.delivery_id = Uuid::from_u128(index as u128);
             ledger.record_receipt(key, receipt()).unwrap();
@@ -774,11 +820,7 @@ mod recovery_tests {
             ledger
                 .record_receipt(
                     key,
-                    Attempt::receipt(
-                        scope.agent_id,
-                        RoutePin::Greenfield,
-                        "1970-01-01T00:00:40Z".into(),
-                    ),
+                    Attempt::receipt(scope.agent_id, "1970-01-01T00:00:40Z".into()),
                 )
                 .unwrap();
             if key == open {
@@ -827,6 +869,113 @@ mod recovery_tests {
     }
 
     #[test]
+    fn project_pin_controls_resume_and_steer_for_single_and_multiple_roots() {
+        let (key, scope, mut plan) = card_plan();
+        let primary = Uuid::new_v4();
+        let additional = Uuid::new_v4();
+        let project_id = Uuid::new_v4();
+        plan.offer.route = WakeupRoute::Project {
+            project_id,
+            binding_version: 11,
+        };
+        for multiple in [false, true] {
+            let mut roots = BTreeMap::from([(primary, plan.pin.cwd.clone())]);
+            if multiple {
+                roots.insert(additional, PathBuf::from("other"));
+            }
+            plan.pin.project = Some(ProjectPin {
+                project_id,
+                primary_root_id: primary,
+                roots,
+            });
+            let mut map = ThreadMap::default();
+            let thread = CurrentThread {
+                scope,
+                adapter: plan.adapter.clone(),
+                channel: plan.channel.clone(),
+                runtime_identity: plan.runtime_identity.clone(),
+                account: plan.account,
+                pin: plan.pin.clone(),
+                native_thread_id: "existing".into(),
+            };
+            map.bind(serde_json::from_value(serde_json::to_value(&thread).unwrap()).unwrap());
+            assert_eq!(map.current(scope, &plan), Some("existing"));
+            for change in 0..4 {
+                let mut incoming = plan.clone();
+                let pin = incoming.pin.project.as_mut().unwrap();
+                match change {
+                    0 => pin.project_id = Uuid::new_v4(),
+                    1 => pin.primary_root_id = Uuid::new_v4(),
+                    2 if multiple => {
+                        pin.roots.remove(&additional);
+                    }
+                    2 => {
+                        pin.roots.clear();
+                    }
+                    _ => incoming.pin.project = None,
+                }
+                assert!(!plan.same_session_workspace(&incoming));
+                assert_eq!(map.current(scope, &incoming), None);
+            }
+            assert!(plan.same_session_workspace(&plan.clone()));
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let profile = ProfileState {
+            dir: temp.path().canonicalize().unwrap().join("profile"),
+        };
+        storage::private_dir(&profile.dir).unwrap();
+        profile
+            .update_ledger(|ledger| {
+                let mut attempt = Attempt::receipt(scope.agent_id, String::new());
+                attempt.plan = Some(plan.clone());
+                ledger.record_receipt(key, attempt)?;
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(
+            profile.ledger().unwrap().attempt(key).unwrap().plan,
+            Some(plan)
+        );
+    }
+
+    #[test]
+    fn execution_files_always_use_the_current_schema() {
+        let temp = tempfile::tempdir().unwrap();
+        let profile = ProfileState {
+            dir: temp.path().canonicalize().unwrap().join("profile"),
+        };
+        storage::private_dir(&profile.dir).unwrap();
+        profile.update_threads(|_| Ok(())).unwrap();
+        profile.update_ledger(|_| Ok(())).unwrap();
+        for name in ["threads.json", "ledger.json"] {
+            let file = profile.dir.join(name);
+            assert!(matches!(
+                storage::load::<serde_json::Value>(&file, Format::Json),
+                Err(StateError::FutureSchema {
+                    version: EXECUTION_SCHEMA
+                })
+            ));
+            storage::save_versioned(&file, Format::Json, &serde_json::json!({}), true, 1).unwrap();
+            assert!(matches!(
+                storage::load_versioned::<serde_json::Value>(&file, Format::Json, EXECUTION_SCHEMA),
+                Err(StateError::InvalidState)
+            ));
+            storage::save_versioned(
+                &file,
+                Format::Json,
+                &serde_json::json!({}),
+                true,
+                EXECUTION_SCHEMA + 1,
+            )
+            .unwrap();
+            assert!(
+                matches!(storage::load_versioned::<serde_json::Value>(&file, Format::Json, EXECUTION_SCHEMA), Err(StateError::FutureSchema { version }) if version == EXECUTION_SCHEMA + 1)
+            );
+        }
+    }
+
+    #[test]
     fn current_card_binding_ignores_workflow_movement() {
         let (_, card, mut plan) = card_plan();
         let channel_id = Uuid::new_v4();
@@ -837,7 +986,7 @@ mod recovery_tests {
             channel: plan.channel.clone(),
             runtime_identity: plan.runtime_identity.clone(),
             account: crate::state::AccountSelection::default(),
-            project_dir: plan.cwd.clone(),
+            pin: plan.pin.clone(),
             native_thread_id: "card-thread".into(),
         };
         map.bind(thread.clone());
@@ -847,7 +996,7 @@ mod recovery_tests {
         plan.offer.purpose = DeliveryPurpose::Attention;
         assert_eq!(map.current(card, &plan), Some("card-thread"));
         let mut changed = plan.clone();
-        changed.cwd.push("other");
+        changed.pin.cwd.push("other");
         assert_eq!(map.current(card, &changed), None);
         changed = plan.clone();
         changed.adapter = "other".into();

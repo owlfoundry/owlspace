@@ -131,8 +131,13 @@ pub(super) fn isolated(command: &mut Command, home: &Path) {
         ]);
 }
 
-pub(super) async fn initialize(rpc: &mut Rpc) -> io::Result<()> {
-    let id = rpc.request("initialize", json!({"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")},"capabilities":null})).await?;
+pub(super) async fn initialize(rpc: &mut Rpc, experimental: bool) -> io::Result<()> {
+    let capabilities = if experimental {
+        json!({"experimentalApi":true})
+    } else {
+        Value::Null
+    };
+    let id = rpc.request("initialize", json!({"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")},"capabilities":capabilities})).await?;
     let initialized = rpc.reply(id, |_| None).await?;
     if !initialized["userAgent"].is_string() {
         return Err(invalid());
@@ -292,7 +297,7 @@ async fn inspect(
 ) -> io::Result<(String, RuntimeUsage)> {
     time::timeout(PROBE, async {
         let mut rpc = app_server(program, home)?;
-        initialize(&mut rpc).await?;
+        initialize(&mut rpc, false).await?;
         let id = fingerprint(&mut rpc).await?;
         let usage = if include_usage {
             time::timeout(Duration::from_secs(3), async {
@@ -349,7 +354,7 @@ async fn inspect_default_codex(program: &Path, with_usage: bool) -> io::Result<N
 
 async fn probe_default_codex(rpc: &mut Rpc) -> io::Result<NativeObservation> {
     let (account, requires_auth) = time::timeout(PROBE, async {
-        initialize(rpc).await?;
+        initialize(rpc, false).await?;
         let id = rpc
             .request("config/read", json!({"includeLayers":false}))
             .await?;
@@ -417,7 +422,7 @@ async fn authenticate_codex(
 ) -> io::Result<String> {
     let mut rpc = app_server(program, home)?;
     let response = time::timeout(PROBE, async {
-        initialize(&mut rpc).await?;
+        initialize(&mut rpc, false).await?;
         let id = rpc
             .request("account/login/start", json!({"type":"chatgptDeviceCode"}))
             .await?;

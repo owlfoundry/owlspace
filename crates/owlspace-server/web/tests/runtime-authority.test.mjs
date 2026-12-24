@@ -89,7 +89,7 @@ test("Org admin demotion cancels stale Runtime queries and disables binding read
     "/src/pages/fleet/Agents.tsx",
   );
   const { workspaceMachineOptions } = await vite.ssrLoadModule(
-    "/src/components/ProjectPicker.tsx",
+    "/src/api/projects.ts",
   );
   const { hookKey } = await vite.ssrLoadModule("/src/pages/webhooks/model.ts");
   const { cardsOptions } = await vite.ssrLoadModule("/src/api/boards.ts");

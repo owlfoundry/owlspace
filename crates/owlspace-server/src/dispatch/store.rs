@@ -137,16 +137,6 @@ pub(super) async fn read_snapshot(
     Ok(row.map(|row| (tx, row)))
 }
 
-pub(super) async fn lock(
-    auth: &AuthService,
-    key: Key,
-    skip: bool,
-) -> Result<Option<(Transaction<'_, Postgres>, Delivery)>> {
-    Ok(lock_with_policy(auth, key, skip, Policy::Read)
-        .await?
-        .map(|(tx, row, _)| (tx, row)))
-}
-
 type Locked<'a> = (Transaction<'a, Postgres>, Delivery, AdmissionPolicy);
 
 #[expect(
@@ -775,15 +765,8 @@ pub(super) async fn source_live(
         .await?)
 }
 
-pub(super) async fn route_matches(
-    tx: &mut Transaction<'_, Postgres>,
-    key: Key,
-    d: &Delivery,
-    anchor: &AnchorState,
-) -> Result<bool> {
-    Ok(!d.local()
-        || super::route::project_for_machine(tx, key.scope, d.machine_id, anchor.project).await?
-            == d.project_id)
+pub(super) fn route_matches(d: &Delivery, anchor: &AnchorState) -> bool {
+    !d.local() || anchor.project == d.project_id
 }
 
 pub(super) async fn fence(

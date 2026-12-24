@@ -363,15 +363,20 @@ pub struct ProjectDirectories {
     pub directories: Vec<ProjectDirectory>,
 }
 
+mod projects;
+pub use projects::*;
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineProjectDirectories {
     pub directories: Vec<ProjectDirectory>,
     pub mappings: Vec<MachineProjectMapping>,
+    pub projects: Vec<MachineProjectStatus>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineProjectMapping {
     pub project_id: Uuid,
+    pub root_id: Uuid,
     pub path: String,
 }
 
@@ -392,6 +397,9 @@ pub struct WorkspaceProjectName {
 pub struct WorkspaceProject {
     pub project_id: Uuid,
     pub name: String,
+    pub revision: i64,
+    pub primary_root_id: Uuid,
+    pub roots: Vec<ProjectRoot>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -402,16 +410,17 @@ pub struct DefaultProjectSelection {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
-pub struct ProjectMapping {
-    /// A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping.
-    #[schema(max_length = 2048)]
-    pub path: Option<String>,
+pub struct ProjectRootMappings {
+    pub roots: Vec<ProjectRootMapping>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
-pub struct MappedProject {
-    pub project: WorkspaceProject,
-    pub path: String,
+#[serde(deny_unknown_fields)]
+pub struct ProjectRootMapping {
+    pub root_id: Uuid,
+    /// A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping.
+    #[schema(max_length = 2048)]
+    pub path: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -419,8 +428,8 @@ pub struct MachineBinding {
     pub workspace_id: Uuid,
     pub workspace_name: String,
     pub default_agent_id: Option<Uuid>,
-    pub default_project: Option<WorkspaceProject>,
-    pub project_mappings: Vec<MappedProject>,
+    pub default_project_id: Option<Uuid>,
+    pub projects: Vec<BoundProject>,
     #[serde(default)]
     pub agents: Vec<MachineBindingAgent>,
 }

@@ -617,8 +617,11 @@ export function BoardSettings({
           canSelect={canWrite}
           canManageProjects={canWrite}
           onSelect={async (id) => {
-            await patchBoard(scope, board, { project_id: id });
-            await refresh();
+            try {
+              await patchBoard(scope, board, { project_id: id });
+            } finally {
+              await refresh();
+            }
           }}
         />
       </details>

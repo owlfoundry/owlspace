@@ -20,6 +20,7 @@ mod test_process;
 
 #[path = "../../../tests/fixtures/build.rs"]
 mod fixture;
+mod multi_root;
 
 #[test]
 fn production_adapter_windows() {
@@ -87,6 +88,7 @@ pub(super) fn turn(
         account: None,
         observed_usage: None,
         cwd: cwd.canonicalize().unwrap(),
+        additional_dirs: Vec::new(),
         state_root: None,
         invocation: InvocationRef { id: Uuid::new_v4() },
         runtime_identity: adapter.probe().unwrap(),
@@ -466,6 +468,19 @@ async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
     };
 
     let root = tempfile::tempdir().unwrap();
+    let (cwd, additional_dirs) = if mode.starts_with("acp-a13n-roots-") {
+        let primary = root.path().join("frontend");
+        let additional = root.path().join("backend");
+        for path in [&primary, &additional] {
+            fs::create_dir(path).unwrap();
+        }
+        (
+            primary.canonicalize().unwrap(),
+            vec![additional.canonicalize().unwrap()],
+        )
+    } else {
+        (root.path().to_owned(), Vec::new())
+    };
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let origin = format!("http://{}", listener.local_addr().unwrap());
     let mcp_url = if same_origin {
@@ -473,7 +488,7 @@ async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
     } else {
         "https://other-origin.invalid/api/mcp".to_owned()
     };
-    fs::write(root.path().join(".fixture-mcp-url"), &mcp_url).unwrap();
+    fs::write(cwd.join(".fixture-mcp-url"), &mcp_url).unwrap();
     let accepted = Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let count = accepted.clone();
     let (settled_tx, mut settled_rx) = oneshot::channel();
@@ -508,7 +523,8 @@ async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
         ).as_bytes()).await.unwrap();
     });
     let adapter = acp(harness, mode);
-    let mut pinned = turn(&adapter, root.path(), None);
+    let mut pinned = turn(&adapter, &cwd, None);
+    pinned.additional_dirs = additional_dirs;
     let credentials = crate::state::tests::testing_credentials(pinned.cwd.join("owlspace-state"));
     credentials
         .put(
@@ -524,8 +540,13 @@ async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
         credentials,
     });
     let mut active = adapter.start(pinned).unwrap();
-    adopted(&mut active, harness == "a13n-harness-ui").await;
-    settled(&mut active, DeliveryOutcome::Succeeded).await;
+    if mode == "acp-a13n-roots-unadvertised" {
+        settled(&mut active, DeliveryOutcome::MultiRootUnsupported).await;
+        assert!(cwd.join("acp-capabilities-sent").is_file());
+    } else {
+        adopted(&mut active, harness == "a13n-harness-ui").await;
+        settled(&mut active, DeliveryOutcome::Succeeded).await;
+    }
     let _ = settled_tx.send(());
     time::timeout(Duration::from_secs(2), core)
         .await
@@ -533,8 +554,11 @@ async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
         .unwrap();
     assert_eq!(
         accepted.load(std::sync::atomic::Ordering::Relaxed),
-        usize::from(harness == "opencode"),
-        "unexpected HTTP MCP capabilities connection from {harness}"
+        usize::from(matches!(
+            mode,
+            "acp-http" | "acp-http-rejected" | "acp-a13n-roots-http"
+        )),
+        "unexpected HTTP MCP capabilities connection from {harness} ({mode})"
     );
 }
 
@@ -542,6 +566,17 @@ async fn acp_mcp_trial(harness: &str, mode: &str, same_origin: bool) {
 async fn acp_negotiates_only_same_origin_http_mcp() {
     acp_mcp_trial("opencode", "acp-http", true).await;
     acp_mcp_trial("opencode", "acp-http-rejected", false).await;
+}
+
+#[tokio::test]
+async fn a13n_acp_negotiates_additional_directories_and_authenticated_http_mcp() {
+    for mode in [
+        "acp-a13n-roots-http",
+        "acp-a13n-roots-no-http",
+        "acp-a13n-roots-unadvertised",
+    ] {
+        acp_mcp_trial("a13n-harness-ui", mode, true).await;
+    }
 }
 
 macro_rules! acp_without_http_mcp {
@@ -556,7 +591,6 @@ macro_rules! acp_without_http_mcp {
 }
 
 acp_without_http_mcp! {
-    acp_a13n_does_not_offer_http_mcp: "a13n-harness-ui", "acp-a13n";
     acp_qwen_code_does_not_offer_http_mcp: "qwen-code", "acp-scoped";
     acp_kimi_code_does_not_offer_http_mcp: "kimi-code", "acp-scoped";
     acp_codebuddy_does_not_offer_http_mcp: "codebuddy", "acp-scoped";

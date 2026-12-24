@@ -784,9 +784,9 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
                     .bindings
                     .into_iter()
                     .filter(|binding| workspace.is_none_or(|id| id == binding.workspace_id))
-                    .flat_map(|binding| binding.project_mappings)
-                    .filter(|mapping| mapping.project.project_id == id)
-                    .map(|mapping| mapping.path)
+                    .flat_map(|binding| binding.projects)
+                    .filter(|project| project.project_id == id)
+                    .flat_map(|project| project.mappings.into_values())
                     .collect()
             } else {
                 BTreeSet::from([project])

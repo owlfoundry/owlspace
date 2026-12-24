@@ -1,6 +1,8 @@
 use std::collections::BTreeMap;
 
-use owlspace_types::fleet::{AgentRuntimeConfig, MachineBindingSnapshot, RuntimeConfigSource};
+use owlspace_types::fleet::{
+    AgentRuntimeConfig, BoundProject, MachineBindingSnapshot, RuntimeConfigSource,
+};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -69,8 +71,7 @@ impl BindingConfig {
 pub struct WorkspaceRoute {
     pub default_agent_id: Option<Uuid>,
     pub default_project_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub project_mappings: BTreeMap<Uuid, String>,
+    pub projects: Vec<BoundProject>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -176,15 +177,8 @@ impl ProfileState {
                 binding.workspace_id,
                 WorkspaceRoute {
                     default_agent_id: binding.default_agent_id,
-                    default_project_id: binding
-                        .default_project
-                        .as_ref()
-                        .map(|project| project.project_id),
-                    project_mappings: binding
-                        .project_mappings
-                        .iter()
-                        .map(|m| (m.project.project_id, m.path.clone()))
-                        .collect(),
+                    default_project_id: binding.default_project_id,
+                    projects: binding.projects.clone(),
                 },
             );
             let agents = configs.workspaces.entry(binding.workspace_id).or_default();

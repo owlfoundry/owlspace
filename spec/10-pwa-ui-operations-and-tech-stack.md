@@ -34,11 +34,11 @@ Build Vite with relative asset paths (`base: './'`) so one prebuilt `web/dist` a
 
 Work and Settings share an inset sheet, a single `48px` page header, a notice row, and an independently scrollable view. The Work rail pins Workspace, Organization, and Personal settings below work navigation. The Settings rail groups Back, Search, scope identity, navigation, and links to the other scopes. Below `960px`, the sheet is full bleed, and the shared header opens the corresponding rail in a drawer. Search and the command palette label results by scope.
 
-| Scope        | Pages                                                                                      |
-| ------------ | ------------------------------------------------------------------------------------------ |
-| Personal     | Profile, Credentials, For Agents, Connectors                                               |
-| Workspace    | General, Members, Dispatch groups, Agent context, Automation, Connectors, Webhooks, Limits |
-| Organization | General, Workspaces, Members, Machines, Agent context, Connectors, Webhooks, Limits        |
+| Scope        | Pages                                                                                                |
+| ------------ | ---------------------------------------------------------------------------------------------------- |
+| Personal     | Profile, Credentials, For Agents, Connectors                                                         |
+| Workspace    | General, Members, Dispatch groups, Agent context, Automation, Connectors, Projects, Webhooks, Limits |
+| Organization | General, Workspaces, Members, Machines, Agent context, Connectors, Webhooks, Limits                  |
 
 Personal Context and Connectors belong to the account in an Organization. For Agents names the readable Workspace used for its inheritance preview when one is available. Profile and Credentials remain reachable without a Workspace. Workspace settings keep Workspace selection visible; multi-Organization deployments also offer the applicable Organization switcher. Page visibility uses the current session's scope and role. Workspace viewers can read Connectors; Dispatch groups requires `ManagePolicy`. Organization members can open Machines to manage their local registrations and read authorized summaries. Cloud connection management is for Organization administrators.
 
@@ -82,7 +82,11 @@ The publish dialog shows progress until the operation is published or projecting
 
 ### Local projects and fleet setup
 
-Show authorized Machine directories by project name and local path. Offer a project picker for Workspaces, Boards, Cards, authorized public and private Channels, and Agent DMs, select the unique name match automatically, and allow explicit per-Machine mapping when needed. When no available project matches, show that the run uses its greenfield directory. Use the [local project rules](cli/project-workspaces.md#select-or-generate-a-project). Manual directory registration stays in the CLI.
+The compact project picker shows the project name and a folder count for multi-root projects. Use it on the Workspace default, Boards, Cards, authorized Channels, and Agent DMs. New project creation selects an attached local Machine, searches and selects its reported folders, suggests a name from the first selection, and lets the user choose a Primary among multiple folders. Distinct logical names disambiguate same-named selections without adding parent paths. Create and use commits the project first; if binding the anchor fails, retain its ID and retry only the binding.
+
+Workspace Settings → Projects shows the ordered logical roots and Primary. Writers can rename projects, add or remove roots, change the Primary, and apply mappings for an authorized Machine. The Machine panel shows matched, mapped, missing, ambiguous, stale, and duplicate roots. An empty Machine list links to Machines setup; an empty inventory points to `owlspace project add <directory>` and `scan_roots`. Keep paths within the authorized Machine surface and wrap long paths without moving actions off-screen.
+
+Use root IDs for mapping edits regardless of folder count. Show single-root greenfield fallback separately from multi-root failure. The Blocking Gate and Channel or Agent DM activity explain the path-free reason, link unavailable roots to the authorized Machine mapping view, and guide users to retry after repair or explicitly choose an eligible Agent. Use the [local project resolution contract](cli/project-workspaces.md#select-or-generate-a-project).
 
 Organization → Machines enrolls a Local Machine with a copyable one-line command and shows its reported runtimes and Workspace attachments. The user can enroll independently or start with a target Workspace from Workspace → Agents. The owner confirms attachment before registering an Agent in that Workspace. Detaching removes that Workspace's Agents on the Machine, their credentials, and dispatch grants. Local harnesses run as the OS user.
 

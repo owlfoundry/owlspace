@@ -1,22 +1,24 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use owlspace_types::fleet::{
-    MAX_PROJECT_PATH_BYTES, MachineProjectDirectories, MachineProjectMapping, ProjectDirectories,
-    ProjectDirectory, WorkspaceProject, WorkspaceProjects,
+    MAX_PROJECT_PATH_BYTES, MachineProjectDirectories, MachineProjectMapping, MachineProjectStatus,
+    ProjectDirectories, ProjectDirectory, ProjectRoot, WorkspaceProject, WorkspaceProjects,
+    resolve_project_roots,
 };
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{Machine, attached, bump_bindings, check_text, lock_machine};
+use super::check_text;
 use crate::{
-    auth::{AuthError, AuthService, Caller, Result, VerifiedSession, feed},
+    auth::{AuthError, AuthService, Result, VerifiedSession, feed},
     authority::{
         AuthorizedHuman, InviteScope, OrgRole, WorkspaceAction, WorkspaceScope,
-        records::{AuditActor, AuditOutcome, audit},
+        records::{AuditOutcome, audit},
     },
-    events::{self, WorkspaceEventInput},
 };
+
+mod write;
 
 fn check_project_path(path: &str) -> Result<()> {
     if path.len() > MAX_PROJECT_PATH_BYTES {
@@ -71,23 +73,42 @@ impl AuthService {
     ) -> Result<(MachineProjectDirectories, String)> {
         let (mut tx, admission) = feed::read(self, session, scope).await?;
         self.fleet_read(&mut tx, session, scope, id).await?;
-        let rows: Vec<(String, String)> = sqlx::query_as(
-            "SELECT name, path FROM machine_project_directories
-            WHERE (organization_id, machine_id) = ($1, $2) ORDER BY name, path",
-        )
-        .bind(scope.organization_id)
-        .bind(id)
-        .fetch_all(&mut *tx)
-        .await?;
-        let mappings: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT project_id, path FROM workspace_project_machines
-            WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) ORDER BY project_id",
+        let directories = reported_directories(&mut tx, scope.organization_id, id).await?;
+        let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
+            "SELECT project_id, root_id, path FROM workspace_project_machines
+            WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) ORDER BY project_id, root_id",
         )
         .bind(scope.organization_id)
         .bind(scope.workspace_id)
         .bind(id)
         .fetch_all(&mut *tx)
         .await?;
+        let mut by_project = HashMap::<_, HashMap<_, _>>::new();
+        let mappings = rows
+            .into_iter()
+            .map(|(project_id, root_id, path)| {
+                by_project
+                    .entry(project_id)
+                    .or_default()
+                    .insert(root_id, path.clone());
+                MachineProjectMapping {
+                    project_id,
+                    root_id,
+                    path,
+                }
+            })
+            .collect();
+        let projects = project_definitions(&mut tx, scope, None)
+            .await?
+            .into_iter()
+            .map(|project| {
+                let mappings = by_project.remove(&project.project_id).unwrap_or_default();
+                MachineProjectStatus {
+                    project_id: project.project_id,
+                    roots: resolve_project_roots(&project.roots, &mappings, &directories),
+                }
+            })
+            .collect();
         let cursor = replay
             .snapshot_cursor(
                 &mut tx,
@@ -100,14 +121,9 @@ impl AuthService {
         tx.commit().await?;
         Ok((
             MachineProjectDirectories {
-                directories: rows
-                    .into_iter()
-                    .map(|(name, path)| ProjectDirectory { name, path })
-                    .collect(),
-                mappings: mappings
-                    .into_iter()
-                    .map(|(project_id, path)| MachineProjectMapping { project_id, path })
-                    .collect(),
+                directories,
+                mappings,
+                projects,
             },
             cursor,
         ))
@@ -124,102 +140,6 @@ impl AuthService {
             .await?;
         self.lock_write_workspace(tx, caller, scope, WorkspaceAction::Write)
             .await
-    }
-
-    pub(super) async fn create_project(
-        &self,
-        caller: Caller<'_>,
-        scope: WorkspaceScope,
-        name: &str,
-    ) -> Result<WorkspaceProject> {
-        let name = name.trim();
-        check_text(name, 128, false)?;
-        let mut tx = self.begin().await?;
-        let actor = match caller {
-            Caller::Session(session) => {
-                let human = self
-                    .fence_organization(&mut tx, session, scope.organization_id, OrgRole::Member)
-                    .await?;
-                AuditActor::Human(
-                    self.lock_write_workspace(&mut tx, human, scope, WorkspaceAction::Write)
-                        .await?,
-                )
-            }
-            Caller::Delegated(bearer, surface) => AuditActor::Human(
-                self.authorize_bearer(&mut tx, bearer, surface, scope, WorkspaceAction::Write)
-                    .await?,
-            ),
-            Caller::Agent(bearer) => AuditActor::Agent(
-                self.authorize_agent(&mut tx, bearer, scope, WorkspaceAction::Write)
-                    .await?
-                    .principal_id,
-            ),
-            Caller::Human(_) | Caller::Managed(_) => return Err(AuthError::Unauthorized),
-        };
-        let replay_ttl = self
-            .authority()
-            .workspace_replay_ttl(&mut tx, scope)
-            .await?;
-        let project_id = Uuid::new_v4();
-        let inserted = sqlx::query(
-            "INSERT INTO workspace_projects (organization_id, workspace_id, id, name)
-            VALUES ($1, $2, $3, $4) ON CONFLICT (organization_id, workspace_id, name) DO NOTHING",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .bind(project_id)
-        .bind(name)
-        .execute(&mut *tx)
-        .await?
-        .rows_affected();
-        if inserted == 0 {
-            return Err(AuthError::Conflict);
-        }
-        let audit_event_id = audit(
-            &mut tx,
-            InviteScope::Workspace(scope),
-            actor,
-            project_id,
-            AuditOutcome::Fleet("workspace.project.create"),
-        )
-        .await?;
-        let project = WorkspaceProject {
-            project_id,
-            name: name.to_owned(),
-        };
-        let occurred_at = OffsetDateTime::now_utc();
-        let entry = events::append_with_wake(
-            &mut tx,
-            scope,
-            WorkspaceEventInput {
-                event_id: Uuid::new_v4(),
-                event_type: "project.created".into(),
-                resource_kind: "project".into(),
-                resource_id: project_id,
-                resource_revision: None,
-                actor_kind: if let AuditActor::Agent(_) = actor {
-                    "agent"
-                } else {
-                    "human"
-                }
-                .into(),
-                actor_id: match actor {
-                    AuditActor::Human(human) => Some(human.account_id),
-                    AuditActor::Agent(id) => Some(id),
-                    AuditActor::System => None,
-                },
-                audit_event_id: Some(audit_event_id),
-                correlation_id: None,
-                causation_id: None,
-                payload: serde_json::to_value(&project).map_err(|_| AuthError::Internal)?,
-                occurred_at,
-            },
-            occurred_at + replay_ttl,
-        )
-        .await?;
-        tx.commit().await?;
-        events::ReplayEffects::one(None, entry).committed(scope);
-        Ok(project)
     }
 
     pub(super) async fn workspace_projects(
@@ -254,19 +174,8 @@ impl AuthService {
         .bind(scope.workspace_id)
         .fetch_one(&mut *db)
         .await?;
-        let rows: Vec<(Uuid, String)> = sqlx::query_as(
-            "SELECT id, name FROM workspace_projects
-            WHERE (organization_id, workspace_id) = ($1, $2) ORDER BY name, id",
-        )
-        .bind(scope.organization_id)
-        .bind(scope.workspace_id)
-        .fetch_all(&mut *db)
-        .await?;
         Ok(WorkspaceProjects {
-            projects: rows
-                .into_iter()
-                .map(|(project_id, name)| WorkspaceProject { project_id, name })
-                .collect(),
+            projects: project_definitions(db, scope, None).await?,
             default_project_id,
         })
     }
@@ -295,13 +204,16 @@ impl AuthService {
             != 0;
         let mut wake = None;
         if changed {
-            crate::dispatch::supersede_routes(
+            wake = crate::authority::bump_workspace_bindings(&mut tx, scope).await?;
+            if crate::dispatch::supersede_routes(
                 &mut tx,
                 scope,
                 crate::dispatch::RouteChange::Workspace,
             )
-            .await?;
-            wake = crate::authority::bump_workspace_bindings(&mut tx, scope).await?;
+            .await?
+            {
+                wake = Some(OffsetDateTime::now_utc());
+            }
             audit(
                 &mut tx,
                 InviteScope::Workspace(scope),
@@ -314,63 +226,6 @@ impl AuthService {
         tx.commit().await?;
         Ok(wake)
     }
-
-    pub(super) async fn set_mapping(
-        &self,
-        session: &VerifiedSession,
-        scope: WorkspaceScope,
-        machine: Machine,
-        project: Uuid,
-        path: Option<&str>,
-    ) -> Result<Option<OffsetDateTime>> {
-        let mut tx = self.begin().await?;
-        let actor = self.project_mutation(&mut tx, session, scope).await?;
-        attached(&mut tx, scope, machine.id).await?;
-        self.authority
-            .authorizer()
-            .check_dispatch_group(&mut tx, scope, actor.principal_id, machine.id)
-            .await?;
-        check_project(&mut tx, scope, project).await?;
-        lock_machine(&mut tx, machine).await?;
-        let query = if let Some(path) = path {
-            check_project_path(path)?;
-            let reported: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM machine_project_directories WHERE (organization_id, machine_id, path) = ($1, $2, $3))")
-                .bind(scope.organization_id).bind(machine.id).bind(path).fetch_one(&mut *tx).await?;
-            if !reported { return Err(AuthError::Invalid); }
-            sqlx::query("INSERT INTO workspace_project_machines (organization_id, workspace_id, machine_id, project_id, path)
-                VALUES ($1, $2, $3, $4, $5) ON CONFLICT (organization_id, workspace_id, project_id, machine_id)
-                DO UPDATE SET path = EXCLUDED.path WHERE workspace_project_machines.path IS DISTINCT FROM EXCLUDED.path")
-        } else {
-            sqlx::query("DELETE FROM workspace_project_machines WHERE (organization_id, workspace_id, machine_id, project_id) = ($1, $2, $3, $4)")
-        }.bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(project);
-        let query = if let Some(path) = path {
-            query.bind(path)
-        } else {
-            query
-        };
-        let changed = query.execute(&mut *tx).await?.rows_affected() != 0;
-        let wake = if changed {
-            crate::dispatch::supersede_routes(
-                &mut tx,
-                scope,
-                crate::dispatch::RouteChange::Machine(machine.id),
-            )
-            .await?;
-            audit(
-                &mut tx,
-                InviteScope::Workspace(scope),
-                actor,
-                project,
-                AuditOutcome::Fleet("workspace.project_mapping.set"),
-            )
-            .await?;
-            Some(bump_bindings(&mut tx, machine).await?)
-        } else {
-            None
-        };
-        tx.commit().await?;
-        Ok(wake)
-    }
 }
 
 async fn check_project(db: &mut PgConnection, scope: WorkspaceScope, id: Uuid) -> Result<()> {
@@ -380,4 +235,53 @@ async fn check_project(db: &mut PgConnection, scope: WorkspaceScope, id: Uuid) -
         return Err(AuthError::NotFound);
     }
     Ok(())
+}
+
+async fn reported_directories(
+    db: &mut PgConnection,
+    organization: Uuid,
+    machine: Uuid,
+) -> Result<Vec<ProjectDirectory>> {
+    let rows: Vec<(String, String)> = sqlx::query_as(
+        "SELECT name, path FROM machine_project_directories
+        WHERE (organization_id, machine_id) = ($1, $2) ORDER BY name, path",
+    )
+    .bind(organization)
+    .bind(machine)
+    .fetch_all(db)
+    .await?;
+    Ok(rows
+        .into_iter()
+        .map(|(name, path)| ProjectDirectory { name, path })
+        .collect())
+}
+
+type ProjectRow = (Uuid, String, i64, Uuid, Json<Vec<ProjectRoot>>);
+
+async fn project_definitions(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    id: Option<Uuid>,
+) -> Result<Vec<WorkspaceProject>> {
+    let rows: Vec<ProjectRow> = sqlx::query_as(
+        "SELECT p.id, p.name, p.revision, p.primary_root_id,
+            jsonb_agg(jsonb_build_object('root_id', r.id, 'logical_name', r.logical_name,
+                'match_name', r.match_name) ORDER BY r.position, r.id)
+        FROM workspace_projects p JOIN workspace_project_roots r
+          ON (r.organization_id, r.workspace_id, r.project_id) = (p.organization_id, p.workspace_id, p.id)
+        WHERE (p.organization_id, p.workspace_id) = ($1, $2) AND ($3::uuid IS NULL OR p.id = $3)
+        GROUP BY p.organization_id, p.workspace_id, p.id ORDER BY p.name, p.id",
+    ).bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_all(db).await?;
+    Ok(rows
+        .into_iter()
+        .map(
+            |(project_id, name, revision, primary_root_id, Json(roots))| WorkspaceProject {
+                project_id,
+                name,
+                revision,
+                primary_root_id,
+                roots,
+            },
+        )
+        .collect())
 }

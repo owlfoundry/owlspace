@@ -35,10 +35,11 @@ pub use credentials::{
 };
 pub use enrollment::EnrollmentOptions;
 pub use ledger::{
-    Attempt, AttemptKey, DeliveryLedger, InvocationIntent, PendingOutcome, RoutePin, ThreadMap,
+    Attempt, AttemptKey, DeliveryLedger, InvocationIntent, PendingOutcome, ThreadMap,
 };
 pub(crate) use ledger::{
-    AttemptPlan, CurrentThread, Evidence, InvocationRef, ScopeKey, ThreadScope,
+    AttemptPlan, CurrentThread, Evidence, InvocationRef, ProjectPin, RoutePin, ScopeKey,
+    ThreadScope,
 };
 pub use profiles::{LocalProject, MAX_PROJECT_DIRECTORIES, PreparedPurge};
 pub(crate) use runtime::AccountSelection;

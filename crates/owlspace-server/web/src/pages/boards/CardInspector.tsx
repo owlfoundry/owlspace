@@ -38,6 +38,10 @@ import {
   type Scope,
 } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
+import {
+  isProjectFailure,
+  ProjectFailure,
+} from "../../components/ProjectFailure";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import {
   Button,
@@ -93,6 +97,7 @@ const satisfied = (card: CardSnapshot, cards: Card[]) =>
   );
 function Gate({
   card,
+  board,
   cards,
   writable,
   columns,
@@ -196,6 +201,13 @@ function Gate({
     (column) => column.category === selected && column.is_default_for_category,
   )?.name;
   const stale = revision !== undefined && revision !== card.revision;
+  const agentOpened =
+    !gate.opened_by_account_id && !!gate.opened_by_principal_id;
+  const projectFailure =
+    (gate.system_opened || agentOpened) && isProjectFailure(gate.reason);
+  const executor = gate.system_opened
+    ? card.execution_agent_id
+    : gate.opened_by_principal_id;
   return (
     <section
       ref={ref}
@@ -208,7 +220,19 @@ function Gate({
         <StatusIcon kind="blocked" />
         <strong>{t("card.decision")}</strong>
       </div>
-      <p>{gate.reason}</p>
+      {projectFailure ? (
+        <ProjectFailure
+          scope={scope}
+          reason={gate.reason}
+          project={card.project_id ?? board.project_id}
+          machine={
+            people.agents.find(({ agent_id }) => agent_id === executor)
+              ?.machine_id
+          }
+        />
+      ) : (
+        <p>{gate.reason}</p>
+      )}
       {(openedBy || owners.length > 0) && (
         <div className="row collab-wrap">
           {openedBy && (

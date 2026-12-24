@@ -166,7 +166,7 @@ async fn pass_one(
         tx.commit().await?;
         return Ok(Attempt::Performed(1));
     };
-    if d.state != "claimed" && !store::route_matches(&mut tx, k, &d, &anchor).await? {
+    if d.state != "claimed" && !store::route_matches(&d, &anchor) {
         store::terminal(&mut tx, k, "superseded", "project_route_changed").await?;
         dispatch.refresh_route(&mut tx, k, &d).await?;
         tx.commit().await?;
@@ -222,7 +222,7 @@ async fn pass_one(
     tx.commit().await?;
     drop(lane);
     let offer = Offer {
-        wire_version: 1,
+        wire_version: owlspace_types::ws::WAKEUP_WIRE_VERSION,
         delivery_id: k.id,
         attempt_generation: generation,
         workspace_id: k.scope.workspace_id,
@@ -372,14 +372,16 @@ async fn route(tx: &mut Transaction<'_, Postgres>, k: Key, d: &Delivery) -> Resu
     let Some(project_id) = d.project_id else {
         return Ok(OfferRoute::Greenfield);
     };
-    let (name,mapping)=sqlx::query_as("SELECT p.name,m.path FROM workspace_projects p LEFT JOIN workspace_project_machines m
-        ON (m.organization_id,m.workspace_id,m.project_id,m.machine_id)=(p.organization_id,p.workspace_id,p.id,$4)
-        WHERE (p.organization_id,p.workspace_id,p.id)=($1,$2,$3)")
-        .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(project_id).bind(d.machine_id).fetch_one(&mut **tx).await?;
+    let binding_version = sqlx::query_scalar(
+        "SELECT binding_version FROM machines WHERE (organization_id,id)=($1,$2)",
+    )
+    .bind(k.scope.organization_id)
+    .bind(d.machine_id)
+    .fetch_one(&mut **tx)
+    .await?;
     Ok(OfferRoute::Project {
         project_id,
-        name,
-        mapping,
+        binding_version,
     })
 }
 
@@ -419,7 +421,7 @@ async fn settle(
         tx.commit().await?;
         return Ok(());
     };
-    if store::route_matches(&mut tx, k, &d, &anchor).await? {
+    if store::route_matches(&d, &anchor) {
         let result = if let Some(epoch) = epoch
             && result != GatewayAttempt::Gone
             && store::carrier(&mut tx, k.scope, d.machine_id)

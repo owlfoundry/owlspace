@@ -37,6 +37,7 @@ const RUNTIME_ACCOUNTS_VERSION: i64 = 20_261_219_000_001;
 const RUNTIME_ACCOUNT_POLICY_VERSION: i64 = 20_261_220_000_001;
 const AGENT_CONVERSATIONS_VERSION: i64 = 20_261_221_000_001;
 const MANAGED_PRINCIPALS_VERSION: i64 = 20_261_222_000_001;
+const MULTI_ROOT_PROJECTS_VERSION: i64 = 20_261_223_110_407;
 const ACCOUNT_ACCESS_REVISION_VERSION: i64 = 20_261_223_000_001;
 const PROVIDER_SESSION_RENEWAL_VERSION: i64 = 20_261_220_000_002;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
@@ -155,6 +156,112 @@ async fn appended_migration_preserves_core_history_for_rolling_verification() {
         .unwrap();
     assert_eq!(rows, 0);
     migrations::verify(&admin).await.unwrap();
+}
+
+#[tokio::test]
+async fn project_root_migration_rekeys_legacy_mappings_and_backfills_unmapped_projects() {
+    let Some((_db, url, pool)) = postgres_empty().await else {
+        return;
+    };
+    Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version < MULTI_ROOT_PROJECTS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    let (org, space, owner, machine, mapped, unmapped) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Owner')")
+        .bind(owner)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO organizations (id,kind,name,default_workspace_id) VALUES ($1,'team','Upgrade',$2)").bind(org).bind(space).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Upgrade')")
+        .bind(org)
+        .bind(space)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO organization_members (organization_id,account_id,role) VALUES ($1,$2,'owner')",
+    )
+    .bind(org)
+    .bind(owner)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO machines (organization_id,id,owner_account_id,installation_id,kind,name) VALUES ($1,$2,$3,$2,'local_daemon','Local')").bind(org).bind(machine).bind(owner).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO workspace_machines (organization_id,workspace_id,machine_id) VALUES ($1,$2,$3)").bind(org).bind(space).bind(machine).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO workspace_projects (organization_id,workspace_id,id,name) VALUES ($1,$2,$3,'Original Name'),($1,$2,$4,'Unmapped')").bind(org).bind(space).bind(mapped).bind(unmapped).execute(&mut *tx).await.unwrap();
+    sqlx::query("UPDATE workspaces SET default_project_id=$3 WHERE (organization_id,id)=($1,$2)")
+        .bind(org)
+        .bind(space)
+        .bind(mapped)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO workspace_project_machines (organization_id,workspace_id,project_id,machine_id,path) VALUES ($1,$2,$3,$4,'/legacy/different-basename')").bind(org).bind(space).bind(mapped).bind(machine).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    migrations::apply(&inline(&url)).await.unwrap();
+    let roots: Vec<(Uuid, Uuid, String, String, i64)> = sqlx::query_as(
+        "SELECT p.id,p.primary_root_id,r.logical_name,r.match_name,p.revision FROM workspace_projects p JOIN workspace_project_roots r
+           ON (p.organization_id,p.workspace_id,p.id,p.primary_root_id)=(r.organization_id,r.workspace_id,r.project_id,r.id) ORDER BY p.name",
+    ).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        roots,
+        [
+            (
+                mapped,
+                mapped,
+                "Original Name".into(),
+                "Original Name".into(),
+                1
+            ),
+            (unmapped, unmapped, "Unmapped".into(), "Unmapped".into(), 1),
+        ]
+    );
+    let default: Uuid = sqlx::query_scalar("SELECT default_project_id FROM workspaces WHERE id=$1")
+        .bind(space)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(default, mapped);
+
+    // The rekeyed mapping can be stale, but a committed project cannot lose its primary.
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("DELETE FROM workspace_project_roots WHERE id=$1")
+        .bind(mapped)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    assert!(
+        tx.commit()
+            .await
+            .unwrap_err()
+            .as_database_error()
+            .unwrap()
+            .is_foreign_key_violation()
+    );
+    let row: (Uuid, String) =
+        sqlx::query_as("SELECT root_id,path FROM workspace_project_machines WHERE project_id=$1")
+            .bind(mapped)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(row, (mapped, "/legacy/different-basename".into()));
 }
 
 #[tokio::test]
@@ -577,6 +684,7 @@ async fn assert_full_history(pool: &PgPool) {
             AGENT_CONVERSATIONS_VERSION,
             MANAGED_PRINCIPALS_VERSION,
             ACCOUNT_ACCESS_REVISION_VERSION,
+            MULTI_ROOT_PROJECTS_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -611,6 +719,7 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "agents",
         "agent_connect_codes",
         "machine_project_directories",
+        "workspace_project_roots",
         "machine_runtime_observations",
         "machine_runtime_slots",
         "machine_runtime_accounts",
