@@ -169,7 +169,7 @@ def test_portable_rust_has_no_platform_branches():
     for path in sorted(ci["PORTABLE_RUST"]):
         source = (crates.parent / path).read_text()
         assert not PLATFORM_CODE.search(source) and not (dependency_use and dependency_use.search(source)), (
-            f"Platform-specific source must run both OS jobs: {path}"
+            f"Platform-specific source must select the native platform matrix: {path}"
         )
         for event in ("pull_request", "push"):
             assert ci["select_checks"]({path}, event) == dispatch("checks", "cli"), path

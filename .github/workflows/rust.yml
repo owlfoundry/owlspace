@@ -354,7 +354,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest]
+        # Hosted macOS arm64 is paused due to runner capacity; dedicated Mac hosts and release.yml cover macOS.
+        os: [windows-latest]
     env:
       CARGO_PROFILE_TEST_DEBUG: "0"
     steps:

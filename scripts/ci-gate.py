@@ -34,7 +34,7 @@ HYGIENE_INPUTS = (
     "scripts/check_migrations.py", "scripts/test_check_migrations.py", "scripts/test_ci_gate.py",
     "scripts/validate-pr-title.py", "scripts/test_validate_pr_title.py", "dev/*",
 )
-# Exact reviewed Rust modules; new files and platform boundaries keep both OS jobs.
+# Reviewed portable Rust modules; new files and platform boundaries select the native platform matrix.
 PORTABLE_RUST = frozenset(
     f"crates/owlspace-{crate}/src/{module}.rs"
     for crate, modules in (

@@ -58,4 +58,6 @@ Share expensive read-only inputs and give each test isolated mutable state. Wait
 
 Keep [CI dispatch](spec/10-pwa-ui-operations-and-tech-stack.md#repository-ci-dispatch) scoped to the union of known component inputs. Unknown paths and workspace-wide inputs select the full matrix. A draft PR gets light checks; readiness runs the selected component checks. Keep `owlspace-types` and reviewed portable CLI and Client sources independent of platform code and target-specific dependencies. Run `make test-scripts` to verify dispatch, gate outcomes, and the portability guard.
 
+Repository CI runs native tests on Linux and Windows. While GitHub-hosted `macos-latest` is paused, run the macOS native suite on dedicated Apple Silicon hardware (`cargo test --locked --lib --bins --tests -p owlspace-types -p owlspace-client -p owlspace-cli`). The Release workflow retains its macOS builds and installer smoke tests.
+
 When changing shard composition or test runtime, compare equivalent coverage on the same runner with the same parallelism. Check both the slowest shard and total runtime, and update `scripts/ci-server-test-times.tsv` from measured test durations. Report missing infrastructure separately from passing tests.
