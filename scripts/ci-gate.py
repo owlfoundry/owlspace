@@ -20,6 +20,11 @@ COMPONENT_INPUTS = {
     "site": ("site/*", ".github/workflows/site*.yml"),
 }
 PACKAGE_ONLY_INPUTS = ("README.md", "LICENSE*", ".gitignore", "scripts/release/*", ".github/workflows/release.yml")
+CONTRACT_INPUTS = tuple(
+    f"{root}/{path}"
+    for root in ("crates/owlspace-server/web", "deploy/cloudflare/worker")
+    for path in ("scripts/generate-contracts.mjs", "src/generated/*")
+)
 HYGIENE_INPUTS = (
     "spec/*", "AGENTS.md", "CLAUDE.md", "CODE_OF_CONDUCT.md", "CONTRIBUTING.md", "DESIGN.md", "DEVELOPMENT.md",
     "SECURITY.md", ".agents/*", ".claude/*", ".github/ISSUE_TEMPLATE/*", ".github/assets/*",
@@ -123,7 +128,7 @@ def select_checks(paths, event, run_all=False, *, draft=False, large_source_chan
         checks[job] = run_all or types_changed or bool(by_component[job])
     checks["worker"] = checks["server"] or bool(by_component["worker"])
     checks["site"] = run_all or bool(by_component["site"])
-    checks["checks"] = checks["server"] or checks["cli"]
+    checks["checks"] = checks["server"] or checks["cli"] or any(matches(path, CONTRACT_INPUTS) for path in paths)
     # The Server shards already include the embedded PWA tests.
     checks["pwa"] = not checks["server"] and any(
         not path.startswith("crates/owlspace-server/web/tests/") for path in by_component["web"]
