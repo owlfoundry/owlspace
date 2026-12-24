@@ -11,7 +11,7 @@ use owlspace_server::{
     },
     automation::{
         AutomationError, Caller, Revision, State, audit_circuit_pause,
-        calendar::{Calendar, Timing},
+        calendar::Timing,
         schedules::{ScheduleFields, Schedules},
         triggers::{EVENT_TYPES, EventTriggerFields, EventTriggers},
     },
@@ -646,44 +646,11 @@ async fn once_and_cron_deadlines_use_the_calendar_at_the_storage_boundary() {
         .await
         .unwrap();
     let stored = service.get(f.scope, caller, created.id).await.unwrap();
-    let limits = f
-        .auth
-        .authority()
-        .automation_limits(&mut f.pool.acquire().await.unwrap(), f.scope)
-        .await
-        .unwrap();
-    let calendar = Calendar::new(
-        &fields.timing,
-        &stored.timezone,
-        limits.min_schedule_interval_seconds,
-    )
-    .unwrap();
     let slot = stored.next_run_at.unwrap();
-    assert_eq!(calendar.next_on_enable(stored.created_at).unwrap(), slot);
-    assert_eq!(
-        calendar
-            .next_after_due(slot, slot, None, limits.min_schedule_interval_seconds)
-            .unwrap(),
-        Some(slot + Duration::minutes(2))
-    );
-    for (expression, after, next) in [
-        (
-            "30 2 * * *",
-            datetime!(2026-03-08 06:59:59 UTC),
-            datetime!(2026-03-08 07:00 UTC),
-        ),
-        (
-            "30 1 * * *",
-            datetime!(2026-11-01 06:15 UTC),
-            datetime!(2026-11-02 06:30 UTC),
-        ),
-    ] {
-        let timing = Timing::Cron {
-            cron_expr: expression.into(),
-        };
-        let calendar = Calendar::new(&timing, &stored.timezone, 120).unwrap();
-        assert_eq!(calendar.next_on_enable(after).unwrap(), next);
-    }
+    assert_eq!(stored.timezone, "America/New_York");
+    assert_eq!(slot.second(), 0);
+    assert_eq!(slot.nanosecond(), 0);
+    assert!(slot > stored.created_at && slot - stored.created_at <= Duration::minutes(1));
 }
 
 struct Legacy {

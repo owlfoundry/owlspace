@@ -524,6 +524,30 @@ async fn loop_guard_http_authorizes_cas_projection_and_idempotent_resume() {
             false
         );
     }
+    // The two thresholds inherit independently even with an explicit anchor warning.
+    let before = expect(
+        request(Method::GET, &board_path, Value::Null, &owner).await,
+        S::OK,
+    )
+    .await;
+    let board_update = json!({"action":"update","expected_revision":before["revision"],"name":"Policy Board","loop_guard_warning_override":6,"loop_guard_hard_stop_override":null});
+    let expected = guard(6, "board", 7, "workspace");
+    assert_eq!(
+        expect(
+            request(Method::PATCH, &board_path, board_update, &owner).await,
+            S::OK
+        )
+        .await["effective_loop_guard"],
+        expected
+    );
+    assert_eq!(
+        expect(
+            request(Method::GET, &board_path, Value::Null, &owner).await,
+            S::OK
+        )
+        .await["effective_loop_guard"],
+        expected
+    );
     sqlx::query(
         "UPDATE organization_members SET active=false WHERE account_id=$1 AND organization_id=$2",
     )

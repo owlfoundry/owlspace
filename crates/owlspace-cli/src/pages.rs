@@ -561,3 +561,65 @@ impl LocalSource {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use axum::{
+        Json, Router,
+        extract::OriginalUri,
+        routing::{get, post},
+    };
+    use owlspace_client::{AgentCredential, OwlSpaceClient};
+    use std::sync::{Arc, Mutex};
+    use tokio::net::TcpListener;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn unpublish_posts_fifty_then_one_in_original_workspace_order() {
+        let org = Uuid::new_v4();
+        let workspace = Uuid::new_v4();
+        let ids: Vec<_> = (0..51).map(|_| Uuid::new_v4()).collect();
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let requests = calls.clone();
+        let router = Router::new()
+            .route("/api/machine/capabilities", get(|| async {
+                Json(json!({
+                    "tenancy_mode":"single_organization", "auth_local_password":true,
+                    "auth_owlauth":false,
+                    "api_capabilities":[{"id":"hosted_pages","base_path":"/api/test/pages"}],
+                }))
+            }))
+            .route("/api/test/pages/unpublish", post(move |OriginalUri(uri): OriginalUri, Json(body): Json<serde_json::Value>| async move {
+                let response = Json(json!({
+                    "unpublished_ids":body["page_ids"], "already_inactive_ids":[], "pending_projection_ids":[],
+                }));
+                requests.lock().unwrap().push((uri, body));
+                response
+            }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let client = OwlSpaceClient::new(&origin).unwrap().workspace_agent(
+            org,
+            workspace,
+            AgentCredential::new("owls_agent_fixture").unwrap(),
+        );
+        let pages = client.hosted_pages().await.unwrap();
+        let result = unpublish(&pages, &ids)
+            .await
+            .unwrap_or_else(|error| panic!("{}", error.message));
+        assert_eq!(result["unpublished_ids"], json!(ids));
+        server.abort();
+
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 2);
+        for ((uri, body), batch) in calls.iter().zip([&ids[..50], &ids[50..]]) {
+            assert_eq!(uri.path(), "/api/test/pages/unpublish");
+            assert_eq!(
+                *body,
+                json!({"organization_id":org, "workspace_id":workspace, "page_ids":batch})
+            );
+        }
+    }
+}

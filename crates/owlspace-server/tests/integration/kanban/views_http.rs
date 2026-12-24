@@ -747,18 +747,7 @@ async fn card_lists_apply_typed_filters_and_exact_anchors_without_changing_bare_
     assert!(unbound["parent_card_id"].is_null() && unbound["milestone_id"].is_null());
     assert_eq!(unbound["label_ids"], json!([]));
     assert_eq!(unbound["priority"], "urgent");
-}
 
-#[tokio::test]
-async fn card_lists_accept_maximum_completion_window_inline_and_as_a_saved_default() {
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let f = fixture(url, pool).await;
-    let browser = f.owner_browser().await;
-    let owner = Credential::Browser(&browser);
-    let b = f.root(BROWSER);
-    let board = f.board("Completion window").await;
     let card = f
         .create(super::human(f.owner), board, "Terminal card")
         .await;
@@ -769,13 +758,18 @@ async fn card_lists_accept_maximum_completion_window_inline_and_as_a_saved_defau
         .await
         .unwrap();
     let days = i32::MAX;
-    let cards = format!("{b}/boards/{board}/cards");
-    assert_eq!(
-        card_ids(&get(&f, owner, &format!("{cards}?view_id=default")).await),
-        Vec::<Uuid>::new()
+    assert!(
+        !card_ids(&get(&f, owner, &format!("{cards}?view_id=default")).await).contains(&card.id)
     );
     assert_eq!(
-        card_ids(&get(&f, owner, &format!("{cards}?completed_within_days={days}")).await),
+        card_ids(
+            &get(
+                &f,
+                owner,
+                &format!("{cards}?completed_within_days={days}&categories=cancelled")
+            )
+            .await
+        ),
         [card.id]
     );
 
@@ -786,7 +780,10 @@ async fn card_lists_accept_maximum_completion_window_inline_and_as_a_saved_defau
         view(
             "shared",
             Some(board),
-            definition(json!({"completed_within_days":days}), json!({})),
+            definition(
+                json!({"completed_within_days":days,"categories":["cancelled"]}),
+                json!({}),
+            ),
         ),
     )
     .await;

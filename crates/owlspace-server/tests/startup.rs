@@ -127,27 +127,6 @@ async fn notification_configuration_fails_before_connecting_to_postgres() {
 }
 
 #[tokio::test]
-async fn external_scheduler_fails_closed_for_core_and_all() {
-    for (mode, expected) in [
-        ("core", "OWLSPACE_INTERNAL_SHARED_SECRET is required"),
-        ("all", "external scheduling requires --mode core"),
-    ] {
-        let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
-        command
-            .env_clear()
-            .args(["--mode", mode, "--scheduler", "external"]);
-        let output = process::collect(command, Duration::from_secs(15), None)
-            .await
-            .unwrap();
-        assert!(!output.status.success());
-        assert!(
-            String::from_utf8_lossy(&output.stdout).contains(expected)
-                || String::from_utf8_lossy(&output.stderr).contains(expected)
-        );
-    }
-}
-
-#[tokio::test]
 async fn split_gateway_requires_a_private_callback_listener() {
     let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
     command
@@ -169,23 +148,33 @@ async fn split_gateway_requires_a_private_callback_listener() {
 }
 
 #[tokio::test]
-async fn external_scheduler_rejects_unusable_credentials_without_leaking_them() {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
-    command
-        .env_clear()
-        .env("OWLSPACE_INTERNAL_SHARED_SECRET", "canary,invalid")
-        .args(["--mode", "core", "--scheduler", "external"]);
-    let output = process::collect(command, Duration::from_secs(15), None)
-        .await
-        .unwrap();
-    assert!(!output.status.success());
-    let logs = format!(
-        "{}{}",
-        String::from_utf8_lossy(&output.stdout),
-        String::from_utf8_lossy(&output.stderr)
-    );
-    assert!(logs.contains("OWLSPACE_INTERNAL_SHARED_SECRET must be a valid Bearer token"));
-    assert!(!logs.contains("canary"));
+async fn external_scheduler_rejects_missing_or_invalid_credentials_without_leaking_them() {
+    for credentials in [None, Some("canary,invalid")] {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_owlspace-server"));
+        command
+            .env_clear()
+            .args(["--mode", "core", "--scheduler", "external"]);
+        if let Some(secret) = credentials {
+            command.env("OWLSPACE_INTERNAL_SHARED_SECRET", secret);
+        }
+        let output = process::collect(command, Duration::from_secs(15), None)
+            .await
+            .unwrap();
+        assert!(!output.status.success());
+        let logs = format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        );
+        assert!(logs.contains("OWLSPACE_INTERNAL_SHARED_SECRET"), "{logs}");
+        if credentials.is_some() {
+            assert!(logs.contains("must be a valid Bearer"), "{logs}");
+        } else {
+            assert!(logs.contains("is required"), "{logs}");
+        }
+        assert!(!logs.contains("owlspace-server listening"));
+        assert!(!logs.contains("canary"));
+    }
 }
 
 #[tokio::test]

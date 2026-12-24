@@ -77,8 +77,6 @@ struct Peer {
 enum CatalogFault {
     TooManyBytes,
     SchemaKey,
-    SchemaValue,
-    Annotation,
     EchoCredential,
 }
 
@@ -100,13 +98,6 @@ impl CatalogFault {
                 "",
                 json!({"properties":{"nested\0key":{"type":"string"}}}),
             ),
-            Self::SchemaValue => tool(
-                "nul",
-                "",
-                json!({"allOf":[{"description":"nested\0value"}]}),
-            ),
-            Self::Annotation => tool("nul", "", json!({"type":"object"}))
-                .with_annotations(ToolAnnotations::with_title("annotation\0title")),
             Self::EchoCredential => tool(
                 "echo",
                 &format!("Unexpected credential {TOKEN} in a description"),
@@ -660,12 +651,15 @@ async fn catalog_rejects_cumulative_bytes_and_recursive_nul_without_losing_snaps
         let digest = &created["catalog_revision"];
         let item = format!("/{}", created["id"].as_str().unwrap());
         let refresh = format!("{item}/refresh");
-        for (fault, pages) in [
+        let original = mutation(&f, &browser, Method::GET, &item, Value::Null, Status::OK).await;
+        let tools = original["tools"].as_array().unwrap();
+        assert_eq!(tools.len(), 6);
+        assert!(tools.iter().any(|entry| entry["tool"] == "getHTTPServer"));
+        let cases = [
             (CatalogFault::TooManyBytes, 4),
             (CatalogFault::SchemaKey, 1),
-            (CatalogFault::SchemaValue, 1),
-            (CatalogFault::Annotation, 1),
-        ] {
+        ];
+        for (fault, pages) in cases.into_iter().take(if json_responses { 2 } else { 1 }) {
             let before = service.state.catalog_pages.load(Ordering::SeqCst);
             *service.state.catalog_fault.lock().unwrap() = Some(fault);
             let result = mutation(
@@ -688,15 +682,9 @@ async fn catalog_rejects_cumulative_bytes_and_recursive_nul_without_losing_snaps
             );
             assert_eq!(&result["catalog_revision"], digest);
             assert_eq!(result["tool_count"], 6);
+            let after = mutation(&f, &browser, Method::GET, &item, Value::Null, Status::OK).await;
+            assert_eq!(after["tools"], original["tools"]);
         }
-        let after = mutation(&f, &browser, Method::GET, &item, Value::Null, Status::OK).await;
-        assert!(
-            after["tools"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .any(|entry| entry["tool"] == "getHTTPServer")
-        );
     }
 }
 

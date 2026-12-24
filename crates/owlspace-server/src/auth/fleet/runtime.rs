@@ -246,3 +246,54 @@ fn normalize_identifier(value: &mut String, max: usize, extra: &[u8]) -> Result<
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn runtime_config_validates_identifier_fields_and_concurrency_bounds() {
+        for value in [
+            json!({"harness":" "}),
+            json!({"harness":"x".repeat(65)}),
+            json!({"channel":"/bin/sh"}),
+            json!({"harness":"opencode/acp"}),
+            json!({"reasoning_effort":"high\n"}),
+            json!({"max_concurrent_turns":0}),
+            json!({"max_concurrent_turns":257}),
+        ] {
+            let mut input = serde_json::from_value(value.clone()).unwrap();
+            assert!(
+                matches!(normalize_config(&mut input), Err(AuthError::Invalid)),
+                "{value}"
+            );
+        }
+        let mut valid = serde_json::from_value(json!({"harness":" opencode ", "channel":" acp ", "reasoning_effort":" high ", "max_concurrent_turns":256})).unwrap();
+        normalize_config(&mut valid).unwrap();
+        assert_eq!(valid.harness.as_deref(), Some("opencode"));
+        assert_eq!(valid.channel.as_deref(), Some("acp"));
+        assert_eq!(valid.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(valid.max_concurrent_turns, Some(256));
+    }
+
+    #[test]
+    fn runtime_report_validates_inventory_and_unique_agent_keys() {
+        let agent = |id: Uuid| json!({"workspace_id":Uuid::nil(),"agent_id":id,"effective":{},"config_source":"local_override"});
+        let harness = |name: &str, channels| json!({"harness":name,"available_channels":channels,"version":"1.2.3+local"});
+        for input in [
+            json!({"harnesses":[harness("codex",vec!["path/like"])],"agents":[]}),
+            json!({"harnesses":[harness("codex",vec!["app_server";65])],"agents":[]}),
+            json!({"harnesses":vec![harness("codex",vec![]);1025],"agents":[]}),
+            json!({"harnesses":[],"agents":(0..2049).map(|_| agent(Uuid::new_v4())).collect::<Vec<_>>()}),
+            json!({"harnesses":[],"agents":[agent(Uuid::nil()),agent(Uuid::nil())]}),
+            json!({"harnesses":[harness(&"x".repeat(65),vec![])],"agents":[]}),
+        ] {
+            let mut report: ReportRuntimeState = serde_json::from_value(input).unwrap();
+            assert!(matches!(
+                normalize_report(&mut report),
+                Err(AuthError::Invalid)
+            ));
+        }
+    }
+}

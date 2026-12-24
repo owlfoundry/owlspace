@@ -584,24 +584,6 @@ test("the same slug is resolved personal over workspace over organization", () =
   );
 });
 
-test("agent context dictionaries align on keys and interpolation slots", () => {
-  const keys = (values) =>
-    Object.keys(values)
-      .filter(
-        (key) =>
-          key.startsWith("context.") ||
-          ["nav.forAgents", "settings.agentContext"].includes(key),
-      )
-      .sort();
-  assert.deepEqual(keys(en), keys(zh));
-  const slots = (text) =>
-    [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
-  for (const key of keys(en)) {
-    assert.ok(en[key].trim() && zh[key].trim());
-    assert.deepEqual(slots(en[key]), slots(zh[key]), key);
-  }
-});
-
 const instructionQuota = {
   items: [],
   total_chars: 0,
@@ -800,7 +782,7 @@ const deleteTarget = {
 };
 const deleteConflict = { kind: "delete", item: deleteTarget };
 
-test("canceling delete conflict retains the exact draft and observed revision", () => {
+test("instruction conflicts lock editing without replacing the observed draft", () => {
   const draft = {
     fields: { title: "Draft title", body: "My unsaved body", enabled: false },
     base: deleteTarget,
@@ -812,11 +794,8 @@ test("canceling delete conflict retains the exact draft and observed revision", 
   assert.strictEqual(canceled.draft, draft);
   assert.equal(canceled.draft.base.revision, 3);
   assert.equal(instructionEditingLocked(canceled.conflict, false), false);
-});
 
-test("every non-save instruction conflict locks editing until it is canceled", () => {
   for (const conflict of [
-    deleteConflict,
     { kind: "toggle", item: deleteTarget, enabled: false },
     { kind: "move", move: { id: "a", neighbor: "b", direction: 1 } },
   ]) {

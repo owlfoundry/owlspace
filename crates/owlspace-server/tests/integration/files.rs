@@ -2006,6 +2006,22 @@ async fn local_stage_has_one_writer_and_cancel_removes_payload_after_refunding_q
     assert_eq!((reserved, stage_held, gc), (1, false, false));
 }
 
+async fn cancel_with_obstructed_local_stage(
+    files: &SpaceFiles,
+    fixture: &Fixture,
+    root: &std::path::Path,
+    intent: &UploadIntent,
+) -> std::path::PathBuf {
+    // A directory at this key prevents deletion without writing the declared payload.
+    let obstruction = root.join(&intent.stage_key);
+    tokio::fs::create_dir(&obstruction).await.unwrap();
+    files
+        .cancel_upload_intent(fixture.caller(), fixture.scope, intent.intent_id)
+        .await
+        .unwrap();
+    obstruction
+}
+
 #[tokio::test]
 async fn local_chat_upload_reserves_both_stage_and_candidate() {
     const MIB: i64 = 1024 * 1024;
@@ -2037,14 +2053,7 @@ async fn local_chat_upload_reserves_both_stage_and_candidate() {
         )
     };
     let cancelled = reserve_space("cancelled", 384 * MIB).await.unwrap();
-    // Keep the cancelled stage charged to physical capacity, without writing its declared size.
-    tokio::fs::create_dir(root.path().join(&cancelled.stage_key))
-        .await
-        .unwrap();
-    files
-        .cancel_upload_intent(f.caller(), f.scope, cancelled.intent_id)
-        .await
-        .unwrap();
+    cancel_with_obstructed_local_stage(&files, &f, root.path(), &cancelled).await;
     reserve_space("pending", 300 * MIB).await.unwrap();
     let reserve_chat = |operation, size| {
         files.create_chat_upload_intent(
@@ -2102,12 +2111,7 @@ async fn local_staging_cap_counts_cancelled_payloads_until_delete_succeeds() {
         )
     };
     let intent = create("first").await.unwrap();
-    let obstruction = root.path().join(&intent.stage_key);
-    tokio::fs::create_dir(&obstruction).await.unwrap(); // A non-file at this key causes deletion to fail.
-    files
-        .cancel_upload_intent(f.caller(), f.scope, intent.intent_id)
-        .await
-        .unwrap();
+    let obstruction = cancel_with_obstructed_local_stage(&files, &f, root.path(), &intent).await;
     let held: (i64,bool,bool) = sqlx::query_as("SELECT u.space_files_reserved_bytes,i.local_stage_reserved,i.local_copy_reserved
         FROM upload_intents i JOIN workspace_usage u USING (organization_id,workspace_id) WHERE i.intent_id=$1")
         .bind(intent.intent_id).fetch_one(&pool).await.unwrap();

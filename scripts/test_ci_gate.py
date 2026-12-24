@@ -224,7 +224,18 @@ def run_verifier(command, needs, **decisions):
                           env={**os.environ, "CI_NEEDS": json.dumps(needs), **decisions})
 
 
+def assert_invalid(verify, diagnostic):
+    with redirect_stdout(StringIO()):
+        try:
+            verify()
+        except ValueError as error:
+            assert diagnostic in str(error), error
+        else:
+            raise AssertionError(f"expected invalid input: {diagnostic}")
+
+
 def test_outer_verifier():
+    verify = ci["verify_checks"]
     for outputs, passing in (
         (dispatch(), ()),
         (dispatch(image="prebuilt"), ("rust",)),
@@ -242,9 +253,10 @@ def test_outer_verifier():
             for wrong in ({}, *({"deny_result": value} for value in ("success", "skipped", "failure", "cancelled")
                                 if value != deny_result)):
                 rejected = needs | {"rust": {"result": "success", "outputs": wrong}}
-                result = run_verifier("verify", rejected)
-                assert result.returncode == 1 and "Rust workflow deny:" in result.stdout, result
-        assert_wrong_results_rejected(ci["verify_checks"], needs)
+                with redirect_stdout(StringIO()) as output:
+                    assert verify(rejected) == 1, rejected
+                assert "Rust workflow deny:" in output.getvalue(), rejected
+        assert_wrong_results_rejected(verify, needs)
 
     # The raw dispatch outputs must be validated even when GitHub has treated
     # a missing or malformed value as false in a job condition or input.
@@ -252,21 +264,24 @@ def test_outer_verifier():
                           ("changes", "hygiene", "workflows"))
     outputs = {job: str(value).lower() for job, value in dispatch().items()}
     needs["changes"]["outputs"] = outputs
+    assert run_verifier("verify", needs).returncode == 0
+    assert run_verifier("verify", needs | {"hygiene": {"result": "failure"}}).returncode == 1
     for job in outputs:
         for invalid in (None, "", "invalid", False):
             needs["changes"]["outputs"] = outputs | {job: invalid} if invalid is not None else {
                 key: value for key, value in outputs.items() if key != job
             }
-            result = run_verifier("verify", needs)
-            assert result.returncode == 1 and f"CI Gate: {job}:" in result.stderr, (job, invalid, result)
+            assert_invalid(lambda: verify(needs), f"{job}:")
     for job in ("package", "native_platforms", "deny"):
         # The prebuilt-only Rust call is insufficient for these components.
         needs["changes"]["outputs"] = outputs | {job: "true", "image": "prebuilt"}
-        result = run_verifier("verify", needs)
-        assert result.returncode == 1 and "require the full Rust workflow" in result.stderr, result
+        assert_invalid(lambda: verify(needs), "require the full Rust workflow")
+    invalid = run_verifier("verify", needs, CI_NEEDS="{")
+    assert invalid.returncode == 1 and invalid.stderr.startswith("CI Gate:"), invalid
 
 
 def test_inner_verifier():
+    verify = ci["verify_rust_checks"]
     rust_jobs = ("checks", "rust", "cli-linux", "worker")
     for flags, passing in (
         (("false", "false", "false", "false", "true"), ("image",)),  # Prebuilt-only: keep build-linux.
@@ -280,22 +295,21 @@ def test_inner_verifier():
                              flags, strict=True))
         needs = needs_results((*rust_jobs, "package", "build-linux", "cli-platforms", "deny", "image"),
                               ("build-linux", *passing))
-        assert_wrong_results_rejected(lambda results: ci["verify_rust_checks"](results, decisions), needs)
+        assert_wrong_results_rejected(lambda results: verify(results, decisions), needs)
     assert run_verifier("verify-rust", needs, **decisions).returncode == 0
+    failed = run_verifier("verify-rust", needs | {"rust": {"result": "failure"}}, **decisions)
+    assert failed.returncode == 1, failed
     for job in ("RUN_PACKAGE", "NATIVE_PLATFORMS", "RUN_DENY"):
         flags = dict.fromkeys(decisions, "false") | {job: "true", "SMOKE_IMAGE": "true"}
-        result = run_verifier("verify-rust", needs, **flags)
-        assert result.returncode == 1 and "require RUN_RUST" in result.stderr, result
+        assert_invalid(lambda: verify(needs, flags), "require RUN_RUST")
 
-    with patch.dict(os.environ):
-        for job in decisions:
-            os.environ.pop(job, None)
-            args = {key: value for key, value in decisions.items() if key != job}
-            for invalid in (None, "", "0"):
-                if invalid is not None:
-                    args[job] = invalid
-                result = run_verifier("verify-rust", needs, **args)
-                assert result.returncode == 1 and f"CI Gate: {job}:" in result.stderr, (job, invalid, result)
+    for job in decisions:
+        args = {key: value for key, value in decisions.items() if key != job}
+        for invalid in (None, "", "0"):
+            flags = args if invalid is None else args | {job: invalid}
+            assert_invalid(lambda: verify(needs, flags), f"{job}:")
+    invalid = run_verifier("verify-rust", needs, **(decisions | {"RUN_RUST": "0"}))
+    assert invalid.returncode == 1 and "CI Gate: RUN_RUST:" in invalid.stderr, invalid
 
 
 def test_full_dispatch_through_both_verifiers():

@@ -31,7 +31,7 @@ test("locale translators substitute localized context in the selected catalog", 
   }
 });
 
-test("settings and runtime states have distinct localized scope and action copy", () => {
+test("settings, runtime and storage states have distinct localized scope and action copy", () => {
   for (const locale of ["en", "zh"]) {
     const t = translator(locale);
     assert.equal(
@@ -57,6 +57,44 @@ test("settings and runtime states have distinct localized scope and action copy"
     );
   }
   assert.equal(translator("zh")("runtime.noAgentsYet"), "尚无 Agent");
+
+  const en = translator("en");
+  const zh = translator("zh");
+  const keys = [
+    "settings.orgLimits",
+    "files.scopeWorkspace",
+    "files.scopeOrganization",
+    "files.scopePersonal",
+    "files.promoteSpaceFile",
+    "files.personalPromotion",
+    "storage.sectionTitle",
+    "storage.defaultPersonalTitle",
+    "storage.membersTitle",
+    "storage.useOrgDefault",
+    "validation.defaultQuotaValue",
+    "validation.memberQuotaValue",
+    "members.demoteViewerPersonalWarning",
+  ];
+  for (const key of keys) {
+    assert.notEqual(en(key), zh(key), key);
+  }
+  assert.equal(en("settings.limits"), "Run limits");
+  assert.equal(en("settings.orgLimits"), "Usage & limits");
+  assert.equal(zh("settings.limits"), "运行限制");
+  assert.equal(zh("settings.orgLimits"), "用量与限制");
+  assert.notEqual(
+    en("validation.defaultQuotaValue"),
+    en("validation.memberQuotaValue"),
+  );
+  assert.notEqual(
+    zh("validation.defaultQuotaValue"),
+    zh("validation.memberQuotaValue"),
+  );
+  assert.match(
+    zh("members.removeOrganizationMemberPersonalDetail", { name: "Alice" }),
+    /个人网盘/,
+  );
+  assert.match(zh("members.demoteViewerPersonalWarning"), /个人网盘/);
 });
 
 test("Agent roster and DM actions localize readiness, history, and dynamic Details labels", () => {

@@ -105,3 +105,49 @@ impl StateHome {
         storage::save(&self.root.join(FILE), Format::Json, &qualifications, true)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn v1_cache_without_launch_digest_remains_readable_but_cannot_qualify() {
+        let temp = tempfile::tempdir().unwrap();
+        let dir = temp.path().canonicalize().unwrap();
+        let home = StateHome::open(dir.join("state")).unwrap();
+        let binary = dir.join("codex");
+        fs::write(&binary, b"fixture binary").unwrap();
+        let fingerprint = BinaryFingerprint::read(&binary, "9.8.7".into()).unwrap();
+        let evidence = Qualification {
+            native_resume: true,
+            confirmed_stop: true,
+            qualified_for_unattended: true,
+            ..Qualification::default()
+        };
+        let legacy = serde_json::json!({"records": [{
+            "installation": {
+                "harness": "codex", "channel": "app-server",
+                "binary_canonical_path": binary, "binary_fingerprint": fingerprint,
+            },
+            "evidence": evidence,
+            "qualified_at": SystemTime::UNIX_EPOCH,
+        }]});
+        storage::private_dir(&home.root).unwrap();
+        storage::save(&home.root.join(FILE), Format::Json, &legacy, true).unwrap();
+
+        let cache = home.qualifications().unwrap();
+        assert_eq!(cache.records.len(), 1);
+        assert_eq!(cache.records[0].evidence, evidence);
+        assert_eq!(cache.records[0].installation.launch_digest, "");
+        let current = Installation {
+            launch_digest: crate::harnesses::find("codex")
+                .unwrap()
+                .channel("app-server")
+                .unwrap()
+                .launch_digest(),
+            ..cache.records[0].installation.clone()
+        };
+        assert!(current.binary_fingerprint.matches_file(&binary));
+        assert!(cache.lookup(&current).is_none());
+    }
+}

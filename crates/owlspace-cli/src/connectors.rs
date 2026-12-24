@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use clap::{Args, Subcommand, ValueEnum};
 use owlspace_client::{
     ClientError, ConnectorListOptions, ConnectorToolDetail, ConnectorToolQuery,
-    ConnectorToolResult, ConnectorToolSelector,
+    ConnectorToolResult, ConnectorToolSelector, WorkspaceClient,
 };
 use owlspace_types::{
     connectors::{ConnectorFilter, ConnectorScope},
@@ -106,6 +106,18 @@ impl Browse {
             limit: self.limit,
             offset: self.offset,
             delivery_id: self.delivery,
+        }
+    }
+
+    async fn request<C>(
+        &self,
+        client: &WorkspaceClient<C>,
+        search: Option<&str>,
+    ) -> std::result::Result<ConnectorToolResult, ClientError> {
+        if let Some(search) = search {
+            client.discover_connector_tools(search, self.query()).await
+        } else {
+            client.list_connector_tools(self.query()).await
         }
     }
 }
@@ -242,10 +254,10 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
             with_workspace!(workspace, client => client.list_connectors(options).await)
         }
         Command::Tools(browse) => {
-            with_workspace!(workspace, client => client.list_connector_tools(browse.query()).await)
+            with_workspace!(workspace, client => browse.request(&client, None).await)
         }
         Command::Discover { query, browse } => {
-            with_workspace!(workspace, client => client.discover_connector_tools(&query, browse.query()).await)
+            with_workspace!(workspace, client => browse.request(&client, Some(&query)).await)
         }
         Command::Describe(select) => {
             with_workspace!(workspace, client => client.describe_connector_tool(select.selector()).await)
@@ -271,6 +283,61 @@ pub(super) async fn run(context: &mut Context<'_>, command: Command) -> Result {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn tools_and_discover_send_scoped_reads_and_preserve_empty_results() {
+        use axum::{Json, Router, routing::post};
+        use owlspace_client::{AgentCredential, OwlSpaceClient};
+        use serde_json::json;
+        use tokio::net::TcpListener;
+
+        let org = Uuid::new_v4();
+        let ws = Uuid::new_v4();
+        let (send, mut receive) = tokio::sync::mpsc::unbounded_channel();
+        let app = Router::new().route("/api/mcp", post(move |Json(body): Json<Value>| async move {
+            let reply = Json(json!({"jsonrpc":"2.0","id":body["id"],"result":{"content":[],"structuredContent":{"items":[]}}}));
+            send.send(body).unwrap();
+            reply
+        }));
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let client = OwlSpaceClient::new(&origin).unwrap().workspace_agent(
+            org,
+            ws,
+            AgentCredential::new("owls_agent_fixture").unwrap(),
+        );
+        let browse = Browse {
+            scope: Filter::Personal,
+            connector: Some("cli-personal".into()),
+            detail: Detail::Auto,
+            limit: None,
+            offset: 0,
+            delivery: None,
+        };
+        for (search, tool) in [
+            (None, "connectors.list_connector_tools"),
+            (Some("inspect"), "connectors.discover_connector_tools"),
+        ] {
+            let result = browse.request(&client, search).await.unwrap();
+            assert_eq!(
+                finish(result).ok().unwrap()["structuredContent"]["items"],
+                json!([])
+            );
+            let request = receive.try_recv().unwrap();
+            assert_eq!(request["method"], "tools/call");
+            assert_eq!(request["params"]["name"], "call_read_tool");
+            let arguments = &request["params"]["arguments"];
+            assert_eq!(arguments["tool"], tool);
+            assert_eq!(arguments["workspace_id"], json!(ws));
+            let filter = &arguments["arguments"];
+            assert_eq!(filter["scope"], "personal");
+            assert_eq!(filter["connector"], "cli-personal");
+            assert_eq!(filter["query"].as_str(), search);
+        }
+        assert!(receive.try_recv().is_err());
+        server.abort();
+    }
 
     #[test]
     fn accepts_exactly_one_bounded_json_object() {

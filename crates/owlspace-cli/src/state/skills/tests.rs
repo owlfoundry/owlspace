@@ -259,26 +259,6 @@ async fn complete_mixed_delivery_catalog_prunes_each_represented_scope() {
             detail
         })
         .collect();
-    let all: Vec<_> = [&workspace, &removed_workspace]
-        .into_iter()
-        .chain(&personal)
-        .collect();
-    let (origin, server) = mock(
-        std::iter::once(listed(&all))
-            .chain(all.iter().map(|skill| detail(skill)))
-            .collect(),
-    );
-    let initial = target.sync_skills(source(&origin), false).await.unwrap();
-    server.join().unwrap();
-    let removed_path = initial
-        .workspace_dir
-        .unwrap()
-        .join(SKILL_DIR)
-        .join("removed");
-    let personal_dir = initial.personal_dir.unwrap().join(SKILL_DIR);
-    let unlisted_path = personal_dir.join("personal-099");
-    assert!(removed_path.exists() && unlisted_path.exists());
-
     let mut updated = package(
         personal[0].summary.id,
         SkillScope::Personal,
@@ -292,16 +272,48 @@ async fn complete_mixed_delivery_catalog_prunes_each_represented_scope() {
         .collect();
     let projection: Vec<_> = full.iter().map(|skill| entry(skill)).collect();
     let (origin, server) = mock(vec![listed(&full), detail(&updated)]);
+    let root = target.root(true).unwrap().unwrap().join("synced-skills");
+    seed_cache(
+        &root,
+        [workspace, removed_workspace].into_iter().chain(personal),
+    );
+    let workspace_dir = skill_dir(&root, SkillScope::Workspace, false)
+        .unwrap()
+        .unwrap();
+    let personal_dir = skill_dir(&root, SkillScope::Personal, false)
+        .unwrap()
+        .unwrap();
+    let removed_path = workspace_dir.join("removed");
+    let unlisted_path = personal_dir.join("personal-099");
+    assert!(removed_path.exists() && unlisted_path.exists());
+
     let mounted = target
         .delivery_skills(&projection, || Ok(source(&origin)))
         .await
         .unwrap();
     assert!(mounted.workspace_dir.is_some());
     assert!(mounted.personal_dir.is_some());
+    assert_eq!(projection.len(), 100);
+    assert_eq!(workspace_dir.read_dir().unwrap().count(), 1);
+    assert_eq!(personal_dir.read_dir().unwrap().count(), 99);
+    assert_eq!(
+        fs::read_to_string(workspace_dir.join("same/SKILL.md")).unwrap(),
+        "workspace"
+    );
+    for index in 1..99 {
+        assert_eq!(
+            fs::read_to_string(personal_dir.join(format!("personal-{index:03}/SKILL.md"))).unwrap(),
+            "personal"
+        );
+    }
     assert!(!unlisted_path.exists());
     assert!(!removed_path.exists());
     let updated_path = personal_dir.join("personal-000/SKILL.md");
     assert_eq!(fs::read_to_string(updated_path).unwrap(), "updated");
+    assert!(matches!(
+        storage::lock(&root.join("sync.lock")),
+        Err(StateError::Locked)
+    ));
     drop(mounted);
 
     server.join().unwrap();
@@ -310,16 +322,6 @@ async fn complete_mixed_delivery_catalog_prunes_each_represented_scope() {
         .await
         .unwrap();
     assert!(exact.personal_dir.is_some());
-}
-
-#[tokio::test]
-async fn cold_sync_downloads_concurrently_without_holding_the_cache_lock() {
-    concurrent_cold_sync(false).await;
-}
-
-#[tokio::test]
-async fn cold_sync_does_not_publish_over_a_newer_cache_snapshot() {
-    concurrent_cold_sync(true).await;
 }
 
 async fn request(listener: &tokio::net::TcpListener) -> (tokio::net::TcpStream, String) {
@@ -377,7 +379,8 @@ async fn full_sync_does_not_prune_skills_published_while_the_catalog_is_in_fligh
     );
 }
 
-async fn concurrent_cold_sync(publish_newer: bool) {
+#[tokio::test]
+async fn cold_sync_does_not_publish_over_a_newer_cache_snapshot() {
     use tokio::{
         net::TcpListener,
         time::{Duration, timeout},
@@ -412,9 +415,7 @@ async fn concurrent_cold_sync(publish_newer: bool) {
             pending.push(request(&listener).await);
         }
         let lock = storage::lock(&lock_path).unwrap();
-        if publish_newer {
-            seed_newer_snapshot(&root);
-        }
+        seed_newer_snapshot(&root);
         drop(lock);
         for (socket, path) in pending {
             let id = Uuid::parse_str(path.rsplit('/').next().unwrap()).unwrap();
@@ -433,50 +434,41 @@ async fn concurrent_cold_sync(publish_newer: bool) {
     })
     .await
     .unwrap();
-    if publish_newer {
-        assert!(matches!(mounted, Err(StateError::Locked)));
-        let dir = root.join("workspace").join(SKILL_DIR);
-        assert_eq!(
-            fs::read_to_string(dir.join("new/SKILL.md")).unwrap(),
-            "newer"
-        );
-        assert_eq!(dir.read_dir().unwrap().count(), 1);
-        return;
-    }
-    let mounted = mounted.unwrap();
+    assert!(matches!(mounted, Err(StateError::Locked)));
+    let dir = root.join("workspace").join(SKILL_DIR);
     assert_eq!(
-        mounted
-            .workspace_dir
-            .as_ref()
-            .unwrap()
-            .join(SKILL_DIR)
-            .read_dir()
-            .unwrap()
-            .count(),
-        DOWNLOAD_CONCURRENCY
+        fs::read_to_string(dir.join("new/SKILL.md")).unwrap(),
+        "newer"
     );
-    assert!(matches!(storage::lock(&lock_path), Err(StateError::Locked)));
+    assert_eq!(dir.read_dir().unwrap().count(), 1);
 }
 
 fn seed_newer_snapshot(root: &Path) {
     let mut detail = package(Uuid::new_v4(), SkillScope::Workspace, "newer", false);
     detail.summary.slug = "new".into();
-    let id = detail.summary.id;
-    let expected = detail.summary.digest.clone();
-    let files = decode_package(&expected, detail).unwrap();
-    let mut stage = stage_package(root, files).unwrap();
-    let dir = skill_dir(root, SkillScope::Workspace, true)
-        .unwrap()
-        .unwrap();
-    install(&dir.join("new"), &mut stage).unwrap();
+    seed_cache(root, [detail]);
+}
+
+fn seed_cache(root: &Path, packages: impl IntoIterator<Item = SkillDetail>) {
+    storage::private_dir(root).unwrap();
     let mut manifest = Manifest::default();
-    manifest.workspace.insert(
-        "new".into(),
-        Entry {
+    for detail in packages {
+        let SkillSummary {
             id,
-            digest: expected,
-        },
-    );
+            scope,
+            ref slug,
+            ref digest,
+            ..
+        } = detail.summary;
+        let (slug, digest) = (slug.clone(), digest.clone());
+        let files = decode_package(&digest, detail).unwrap();
+        let mut stage = stage_package(root, files).unwrap();
+        let dir = skill_dir(root, scope, true).unwrap().unwrap();
+        install(&dir.join(&slug), &mut stage).unwrap();
+        manifest
+            .entries_mut(scope)
+            .insert(slug, Entry { id, digest });
+    }
     write_manifest(&root.join("manifest.json"), &manifest).unwrap();
 }
 

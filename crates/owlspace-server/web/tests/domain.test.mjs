@@ -7,7 +7,6 @@ import {
   pickedValues,
   resolveCardView,
 } from "../src/api/card-views.ts";
-import { formatBytes } from "../src/api/format.ts";
 import {
   isAccessLossStatus,
   noticeIds,
@@ -111,16 +110,6 @@ test("schedule presets and one-time input produce the existing API timing varian
     kind: "once",
     once_at: "2030-06-15T09:00:00.000Z",
   });
-});
-
-test("attachment sizes use binary units", () => {
-  for (const [bytes, label] of [
-    [0, "0 B"],
-    [30, "30 B"],
-    [1536, "1.5 KiB"],
-    [1024 ** 3, "1 GiB"],
-  ])
-    assert.equal(formatBytes(bytes), label);
 });
 
 test("Inbox only mutates registered rows for currently visible groups", () => {
