@@ -991,9 +991,13 @@ impl Operation<'_, '_> {
             for id in &prior.mentioned_account_ids {
                 new_humans.remove(id);
             }
-            for id in &prior.mentioned_agent_ids {
-                new_agents.remove(id);
-            }
+            let removed = prior
+                .mentioned_agent_ids
+                .iter()
+                .copied()
+                .filter(|agent| !new_agents.remove(agent))
+                .collect::<Vec<_>>();
+            crate::dispatch::detach_comment_mentions(self.tx, scope, card.id, id, &removed).await?;
         }
         Ok(Prepared {
             id,

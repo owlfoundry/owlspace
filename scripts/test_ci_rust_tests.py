@@ -31,6 +31,7 @@ def test_partition():
     assert Counter(test for group in groups.values() for test in group) == Counter(inventory)
     assert set(groups) == {row["suite"] for row in ci["matrix"]()["include"]} | {ci["NATIVE"]}
     assert all(groups[suite] for suite in ci["SHARDS"])
+    assert max(load.values()) - min(load.values()) <= 3.0
     assert ci["VERSITY"] <= {row[3] for row in groups["server-pg-s3"]}
     assert {ci["MCP"], notification} <= {row[3] for row in groups["server-pg-interop"]}
     assert [row[3] for row in groups[ci["CLI"]]] == ["cli_e2e::test"]

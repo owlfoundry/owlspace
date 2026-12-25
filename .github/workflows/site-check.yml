@@ -53,6 +53,9 @@ jobs:
       - name: Build site
         run: pnpm build
 
+      - name: Test Cloud assembly
+        run: node --test scripts/test-cloud-assembly.mjs
+
       - name: Validate Cloudflare Worker bundle
         run: pnpm check:worker
 

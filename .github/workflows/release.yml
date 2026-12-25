@@ -403,6 +403,8 @@ jobs:
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     environment: release
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
     permissions:
       contents: read
       id-token: write
@@ -415,11 +417,10 @@ jobs:
       - name: Install Rust toolchain
         run: rustup show active-toolchain
 
-      - name: Restore Cargo release cache
+      - name: Cache Cargo publish verification builds
         uses: Swatinem/rust-cache@v2
         with:
-          shared-key: owlspace-release-x86_64-unknown-linux-gnu
-          save-if: "false"
+          shared-key: owlspace-publish-dev-x86_64-unknown-linux-gnu
 
       - name: Apply release version to manifests and Cargo.lock
         env:

@@ -10,6 +10,9 @@ pub const MAX_INSTRUCTION_CHARS: usize = 32_000;
 
 /// Maximum UTF-8 byte length of a Machine project path.
 pub const MAX_PROJECT_PATH_BYTES: usize = 2048;
+pub const MAX_PROJECT_DIRECTORIES: usize = 2048;
+/// JSON request-body limit for a complete Machine directory report.
+pub const MAX_PROJECT_REPORT_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -450,7 +453,55 @@ pub struct MachineBindingAgent {
     pub runtime_account_eligible: bool,
 }
 
+/// Fixed-size summary used to fence a complete paginated binding read.
 #[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineBindingManifest {
+    pub organization_id: Uuid,
+    pub machine_id: Uuid,
+    pub binding_version: i64,
+    pub workspace_count: i64,
+}
+
+#[derive(Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct MachineBindingPageQuery {
+    pub binding_version: i64,
+    /// Omit for the first page; pass back the prior page's opaque cursor verbatim.
+    pub cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct MachineBindingPage {
+    pub binding_version: i64,
+    pub entries: Vec<MachineBindingEntry>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum MachineBindingEntry {
+    Workspace {
+        workspace_id: Uuid,
+        name: String,
+        default_agent_id: Option<Uuid>,
+        default_project_id: Option<Uuid>,
+    },
+    Agent {
+        workspace_id: Uuid,
+        agent: MachineBindingAgent,
+    },
+    ProjectRoot {
+        workspace_id: Uuid,
+        project_id: Uuid,
+        primary_root_id: Uuid,
+        position: i16,
+        root: ProjectRoot,
+        path: Option<String>,
+    },
+}
+
+/// An assembled snapshot local to the consumer; it is not an endpoint response.
+#[derive(Serialize, Deserialize)]
 pub struct MachineBindingSnapshot {
     pub organization_id: Uuid,
     pub machine_id: Uuid,

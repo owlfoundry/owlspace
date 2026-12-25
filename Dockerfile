@@ -40,6 +40,13 @@ FROM binary-${OWLSPACE_BINARY_SOURCE} AS binary
 # The runtime must support binaries built on Ubuntu 24.04 in CI.
 FROM debian:trixie-slim AS runtime
 
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates curl tini \
+    && rm -rf /var/lib/apt/lists/* \
+    && groupadd --gid 10001 owlspace \
+    && useradd --uid 10001 --gid owlspace --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin owlspace \
+    && install -d -o owlspace -g owlspace -m 0750 /var/lib/owlspace
+
 ARG OWLSPACE_VERSION=dev
 ARG VCS_REF=unknown
 ARG SOURCE_URL=https://github.com/owlfoundry/owlspace
@@ -51,13 +58,6 @@ LABEL org.opencontainers.image.title="OwlSpace" \
       org.opencontainers.image.version="${OWLSPACE_VERSION}" \
       org.opencontainers.image.revision="${VCS_REF}" \
       org.opencontainers.image.licenses="AGPL-3.0-only"
-
-RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates curl tini \
-    && rm -rf /var/lib/apt/lists/* \
-    && groupadd --gid 10001 owlspace \
-    && useradd --uid 10001 --gid owlspace --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin owlspace \
-    && install -d -o owlspace -g owlspace -m 0750 /var/lib/owlspace
 
 COPY --from=binary --chown=owlspace:owlspace /out/owlspace-server /usr/local/bin/owlspace-server
 COPY --chown=owlspace:owlspace LICENSE /usr/share/licenses/owlspace/LICENSE

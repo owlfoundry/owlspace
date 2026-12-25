@@ -584,6 +584,22 @@ impl AuthService {
         Ok(wake)
     }
 
+    /// Check Workspace Write eligibility on the supplied read-only snapshot, including
+    /// the Agent's current Write grant and its owner's authority.
+    /// Use [`Self::authorize_agent`] for mutations.
+    ///
+    /// # Errors
+    /// Rejects stale credentials or insufficient current scope or authority.
+    pub async fn agent_workspace_write_eligibility(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        scope: WorkspaceScope,
+    ) -> Result<AgentAuthority> {
+        self.agent_identity(tx, bearer, scope, WorkspaceAction::Write)
+            .await
+    }
+
     /// Admit a Workspace-scoped Agent credential and intersect its recorded grant with
     /// the current authority of its owner. The caller applies resource-specific checks
     /// and executes the operation on the same transaction. Use [`Self::begin_read`] for

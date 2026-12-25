@@ -1,9 +1,9 @@
 use std::collections::{HashMap, HashSet};
 
 use owlspace_types::fleet::{
-    MAX_PROJECT_PATH_BYTES, MachineProjectDirectories, MachineProjectMapping, MachineProjectStatus,
-    ProjectDirectories, ProjectDirectory, ProjectRoot, WorkspaceProject, WorkspaceProjects,
-    resolve_project_roots,
+    MAX_PROJECT_DIRECTORIES, MAX_PROJECT_PATH_BYTES, MachineProjectDirectories,
+    MachineProjectMapping, MachineProjectStatus, ProjectDirectories, ProjectDirectory, ProjectRoot,
+    WorkspaceProject, WorkspaceProjects, resolve_project_roots,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
@@ -35,7 +35,7 @@ impl AuthService {
     ) -> Result<()> {
         // Exact paths are opaque OS-local routing metadata. Duplicate names are legitimate;
         // a path can occur only once and must not be normalized to a different local path.
-        if input.directories.len() > 2048 {
+        if input.directories.len() > MAX_PROJECT_DIRECTORIES {
             return Err(AuthError::Invalid);
         }
         let mut names = Vec::with_capacity(input.directories.len());

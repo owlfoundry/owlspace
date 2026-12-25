@@ -45,7 +45,7 @@ use crate::{
 const ALIAS: &str = "cli-e2e";
 const IO_TIMEOUT: Duration = Duration::from_secs(5);
 
-struct Running(JoinHandle<()>);
+pub(super) struct Running(JoinHandle<()>);
 
 impl Drop for Running {
     fn drop(&mut self) {
@@ -53,7 +53,7 @@ impl Drop for Running {
     }
 }
 
-async fn serve(router: Router) -> (String, Running) {
+pub(super) async fn serve(router: Router) -> (String, Running) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let task = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });

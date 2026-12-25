@@ -247,18 +247,11 @@ async fn machine(f: &Fixture, kind: &str, workspaces: &[Uuid]) -> (Uuid, String)
 }
 
 async fn snapshot(f: &Fixture, token: &str) -> Value {
-    expect(
-        transport(
-            &f.app,
-            Method::GET,
-            &format!("{M}/bindings"),
-            Value::Null,
-            Some(token),
-        )
-        .await,
-        S::OK,
-    )
-    .await
+    let (url, _server) = crate::cli_e2e::serve(f.app.clone()).await;
+    let machine = owlspace_client::OwlSpaceClient::new(&url)
+        .unwrap()
+        .machine(owlspace_client::MachineCredential::new(token).unwrap());
+    serde_json::to_value(machine.get_bindings().await.unwrap()).unwrap()
 }
 
 async fn additional_workspace(f: &Fixture, name: &str, access: DefaultAccess) -> WorkspaceScope {
@@ -3882,11 +3875,23 @@ async fn machine_project_directories_round_trip_large_inventory_on_the_baseline(
             Some(&token),
         )
     };
-    // Both lists have valid fields and counts. Only the second exceeds 2 MiB.
-    let expected = directories(&"x".repeat(720));
+    let expected = directories(&"x".repeat(1100));
+    assert!(json!({"directories":expected}).to_string().len() > 2 * 1024 * 1024);
     expect(report(&expected).await, S::NO_CONTENT).await;
+
+    // A valid replacement inventory padded beyond the shared wire budget is rejected.
+    let mut oversized = json!({"directories":directories("different")}).to_string();
+    let limit = owlspace_types::fleet::MAX_PROJECT_REPORT_BYTES;
+    oversized.extend(std::iter::repeat_n(' ', limit + 1 - oversized.len()));
+    let request = Request::builder()
+        .method(Method::PUT)
+        .uri(&report_path)
+        .header(header::AUTHORIZATION, format!("Bearer {token}"))
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(oversized))
+        .unwrap();
     assert_eq!(
-        report(&directories(&"x".repeat(1100))).await.status(),
+        f.app.clone().oneshot(request).await.unwrap().status(),
         S::PAYLOAD_TOO_LARGE
     );
     let response = call(
@@ -3898,7 +3903,7 @@ async fn machine_project_directories_round_trip_large_inventory_on_the_baseline(
     )
     .await;
     assert_eq!(response.status(), S::OK);
-    let bytes = axum::body::to_bytes(response.into_body(), 2 * 1024 * 1024)
+    let bytes = axum::body::to_bytes(response.into_body(), limit)
         .await
         .unwrap();
     let actual: Value = serde_json::from_slice(&bytes).unwrap();

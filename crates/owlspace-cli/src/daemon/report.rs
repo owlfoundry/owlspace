@@ -1,7 +1,7 @@
 use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 use std::time::Duration;
 
-use owlspace_client::MachineClient;
+use owlspace_client::{ClientError, MachineClient};
 use owlspace_types::fleet::{
     AgentRuntimeConfig, MachineBindingSnapshot, ProjectDirectories, ProjectDirectory,
     ReportAgentRuntimeState, ReportRuntimeState, normalize_runtime_model_id,
@@ -296,7 +296,7 @@ pub(super) async fn publish(
     mut reports: watch::Receiver<Option<std::sync::Arc<Report>>>,
     revoked: watch::Sender<bool>,
 ) {
-    let mut sent_directories = None;
+    let mut settled_directories = None;
     while reports.changed().await.is_ok() {
         let Some(report) = reports.borrow_and_update().clone() else {
             continue;
@@ -306,7 +306,7 @@ pub(super) async fn publish(
         let mut delay = Duration::from_secs(1);
         loop {
             // Try both independently: a transient runtime error must not starve directory reporting.
-            let directory_result = if sent_directories.as_ref() == Some(&report.directories) {
+            let directory_result = if settled_directories.as_ref() == Some(&report.directories) {
                 Ok(())
             } else {
                 let result = machine
@@ -316,7 +316,17 @@ pub(super) async fn publish(
                     .await;
                 // A failed response can follow a committed PUT. In that case even the
                 // previously published set may need to be sent again after a reload.
-                sent_directories = result.is_ok().then(|| report.directories.clone());
+                let result = match result {
+                    Err(ClientError::HttpStatus(status)) if status.as_u16() == 413 => {
+                        eprintln!(
+                            "owlspace daemon: project directory report rejected (HTTP 413, {} directories); reduce project scan roots or raise the ingress request-body limit, then reload",
+                            report.directories.len()
+                        );
+                        Ok(())
+                    }
+                    result => result,
+                };
+                settled_directories = result.is_ok().then(|| report.directories.clone());
                 result
             };
             if directory_result.as_ref().is_err_and(unauthorized) {
@@ -517,4 +527,69 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
         report.runtime[1].agents[0].config_source,
         RuntimeConfigSource::RemoteDesired
     );
+}
+
+#[tokio::test]
+async fn directory_report_does_not_retry_413_until_the_inventory_changes() {
+    use axum::{Router, http::StatusCode, routing::put};
+    use owlspace_client::{MachineCredential, OwlSpaceClient};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let directory_requests = Arc::new(AtomicUsize::new(0));
+    let count = directory_requests.clone();
+    let (runtime_sent, mut runtime_received) = tokio::sync::mpsc::unbounded_channel();
+    let router = Router::new()
+        .route(
+            "/api/machine/project-directories",
+            put(move || async move {
+                if count.fetch_add(1, Ordering::SeqCst) == 0 {
+                    StatusCode::PAYLOAD_TOO_LARGE
+                } else {
+                    StatusCode::NO_CONTENT
+                }
+            }),
+        )
+        .route(
+            "/api/machine/runtime-state",
+            put(move || async move {
+                runtime_sent.send(()).unwrap();
+                StatusCode::NO_CONTENT
+            }),
+        );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let machine = OwlSpaceClient::new(&format!("http://{}", listener.local_addr().unwrap()))
+        .unwrap()
+        .machine(MachineCredential::new("fixture").unwrap());
+    let server = tokio::spawn(async { axum::serve(listener, router).await.unwrap() });
+    let (sender, receiver) = watch::channel(None);
+    let (revoked, _) = watch::channel(false);
+    let reporter = tokio::spawn(publish(machine, receiver, revoked));
+    for (path, expected_requests) in [("/large", 1), ("/large", 1), ("/smaller", 2)] {
+        sender.send_replace(Some(Arc::new(Report {
+            runtime: vec![ReportRuntimeState {
+                agents: Vec::new(),
+                harnesses: Vec::new(),
+            }],
+            binding_version: 1,
+            native_candidates: std::collections::BTreeMap::new(),
+            codex_targets: Vec::new(),
+            shared_targets: std::collections::BTreeMap::new(),
+            directories: vec![ProjectDirectory {
+                name: "project".into(),
+                path: path.into(),
+            }],
+            unavailable: 0,
+        })));
+        time::timeout(Duration::from_secs(2), runtime_received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(directory_requests.load(Ordering::SeqCst), expected_requests);
+    }
+    drop(sender);
+    reporter.await.unwrap();
+    server.abort();
 }

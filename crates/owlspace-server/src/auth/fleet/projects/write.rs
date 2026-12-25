@@ -8,7 +8,7 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
-use super::{check_project_path, project_definitions, reported_directories};
+use super::{check_project_path, project_definitions};
 use crate::auth::fleet::{
     Machine, MachineKindExt, bump_bindings, check_text, denied, lock_machine,
 };
@@ -96,7 +96,9 @@ impl AuthService {
                     .collect();
                 validate_roots(&roots)?;
                 let wake = bump_workspace_bindings(&mut tx, scope).await?;
-                let directories = load_source_directories(&mut tx, scope, [machine]).await?;
+                let directories =
+                    load_source_directories(&mut tx, scope, [machine], root_sources(&roots))
+                        .await?;
                 (definition_for(roots, &[], &directories)?, wake)
             }
             _ => return Err(AuthError::Invalid),
@@ -176,7 +178,8 @@ impl AuthService {
         } else {
             None
         };
-        let directories = load_source_directories(&mut tx, scope, sources).await?;
+        let directories =
+            load_source_directories(&mut tx, scope, sources, root_sources(&input.roots)).await?;
         let definition = definition_for(input.roots, &current.roots, &directories)?;
         if current.name == name && current.roots == definition.roots && !structural {
             tx.commit().await?;
@@ -255,8 +258,10 @@ impl AuthService {
         if patches.is_empty() || patches.len() > known.len() {
             return Err(AuthError::Invalid);
         }
-        let mut directories = load_source_directories(&mut tx, scope, [machine.id]).await?;
-        let reported = directories.remove(&machine.id).ok_or(AuthError::Internal)?;
+        let paths = patches
+            .iter()
+            .filter_map(|patch| patch.path.as_deref().map(|path| (machine.id, path)));
+        let reported = load_source_directories(&mut tx, scope, [machine.id], paths).await?;
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
             "SELECT root_id, path FROM workspace_project_machines
             WHERE (organization_id, workspace_id, machine_id, project_id) = ($1, $2, $3, $4)",
@@ -278,7 +283,10 @@ impl AuthService {
             }
             if let Some(path) = patch.path {
                 check_project_path(&path)?;
-                if !reported.contains_key(&path) {
+                if !reported
+                    .get(&machine.id)
+                    .is_some_and(|paths| paths.contains_key(&path))
+                {
                     return Err(AuthError::Invalid);
                 }
                 if current.get(&id) != Some(&path) {
@@ -447,29 +455,44 @@ fn validate_roots(roots: &[UpdateProjectRoot]) -> Result<BTreeSet<Uuid>> {
 
 type Inventory = BTreeMap<Uuid, HashMap<String, String>>;
 
+fn root_sources(roots: &[UpdateProjectRoot]) -> impl Iterator<Item = (Uuid, &str)> {
+    roots
+        .iter()
+        .filter_map(|root| root.machine_id.zip(root.path.as_deref()))
+}
+
 // Machine credentials fence inventory replacement on the same Machine row.
-async fn load_source_directories(
+async fn load_source_directories<'a>(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     machines: impl IntoIterator<Item = Uuid>,
+    sources: impl Iterator<Item = (Uuid, &'a str)>,
 ) -> Result<Inventory> {
-    let mut sources = BTreeMap::new();
     for machine in machines {
         if lock_machine(db, machine_key(scope, machine)).await?.kind
             != MachineKind::LocalDaemon.as_str()
         {
             return Err(denied());
         }
-        let directories = reported_directories(db, scope.organization_id, machine).await?;
-        sources.insert(
-            machine,
-            directories
-                .into_iter()
-                .map(|dir| (dir.path, dir.name))
-                .collect(),
-        );
     }
-    Ok(sources)
+    let (machines, paths): (Vec<_>, Vec<_>) = sources.unzip();
+    let mut inventory = Inventory::new();
+    if machines.is_empty() {
+        return Ok(inventory);
+    }
+    let rows: Vec<(Uuid, String, String)> = sqlx::query_as(
+        "SELECT d.machine_id,d.path,d.name FROM unnest($2::uuid[],$3::text[]) AS source(machine_id,path)
+         JOIN machine_project_directories d ON (d.organization_id,d.machine_id,d.path)=($1,source.machine_id,source.path)",
+    )
+    .bind(scope.organization_id)
+    .bind(machines)
+    .bind(paths)
+    .fetch_all(db)
+    .await?;
+    for (machine, path, name) in rows {
+        inventory.entry(machine).or_default().insert(path, name);
+    }
+    Ok(inventory)
 }
 
 fn definition_for(

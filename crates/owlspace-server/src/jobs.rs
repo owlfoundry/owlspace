@@ -152,10 +152,30 @@ pub trait DueJobHook: Send + Sync + 'static {
     fn run<'a>(&'a self, pool: &'a PgPool, max_batch_size: u32) -> JobFuture<'a, DueJobOutcome>;
 }
 
+/// Result of one committed maintenance batch.
+#[derive(Default)]
+pub struct MaintenanceHookResult {
+    pub processed: u64,
+    pub continuation: MaintenanceContinuation,
+}
+
+/// Whether the current maintenance window has more work for this hook.
+#[derive(Default)]
+pub enum MaintenanceContinuation {
+    #[default]
+    Complete,
+    More,
+    RetryAt(OffsetDateTime),
+}
+
 /// Bounded low-frequency extension maintenance.
 pub trait MaintenanceHook: Send + Sync + 'static {
     /// Run this maintenance hook with the shared Core pool, outside Core-held transactions.
-    fn run<'a>(&'a self, pool: &'a PgPool, max_batch_size: u32) -> JobFuture<'a, u64>;
+    fn run<'a>(
+        &'a self,
+        pool: &'a PgPool,
+        max_batch_size: u32,
+    ) -> JobFuture<'a, MaintenanceHookResult>;
 }
 
 /// Execute shared job passes with the Core pool and registered extensions.

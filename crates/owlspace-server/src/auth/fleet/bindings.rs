@@ -1,7 +1,7 @@
 use owlspace_types::fleet::{
-    AgentRegistration, AgentRuntimeConfig, DeliveryPurpose, Instructions, MachineBinding,
-    MachineBindingSnapshot, MachineKind, MachineRegistration, ObservedAgentRuntimeState,
-    WorkspaceMachine,
+    AgentRegistration, AgentRuntimeConfig, DeliveryPurpose, Instructions, MachineBindingEntry,
+    MachineBindingManifest, MachineBindingPage, MachineKind, MachineRegistration,
+    ObservedAgentRuntimeState, WorkspaceMachine,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
@@ -19,6 +19,25 @@ use crate::{
         records::{AuditOutcome, audit},
     },
 };
+
+type BindingRow = (Uuid, i16, Uuid, Uuid, Json<MachineBindingEntry>);
+type BindingCursor = (Option<Uuid>, i16, Uuid, Uuid);
+
+fn parse_binding_cursor(cursor: Option<&str>) -> Result<BindingCursor> {
+    let Some(cursor) = cursor else {
+        return Ok((None, 0, Uuid::nil(), Uuid::nil()));
+    };
+    let mut fields = cursor.split(':');
+    let mut part = || fields.next().ok_or(AuthError::Invalid);
+    let workspace = part()?.parse().map_err(|_| AuthError::Invalid)?;
+    let kind = part()?.parse().map_err(|_| AuthError::Invalid)?;
+    let id = part()?.parse().map_err(|_| AuthError::Invalid)?;
+    let root = part()?.parse().map_err(|_| AuthError::Invalid)?;
+    if !matches!(kind, 0..=2) || fields.next().is_some() {
+        return Err(AuthError::Invalid);
+    }
+    Ok((Some(workspace), kind, id, root))
+}
 
 type WorkspaceMachineRow = (
     String,
@@ -247,44 +266,106 @@ impl AuthService {
         Ok(())
     }
 
-    pub(super) async fn binding_snapshot(&self, bearer: &str) -> Result<MachineBindingSnapshot> {
+    pub(super) async fn binding_manifest(&self, bearer: &str) -> Result<MachineBindingManifest> {
         let mut tx = self.begin_read().await?;
         let machine = self.read_machine_credential(&mut tx, bearer).await?;
-        let (binding_version, Json(bindings)): (i64, Json<Vec<MachineBinding>>) = sqlx::query_as("SELECT m.binding_version,
-            COALESCE((SELECT jsonb_agg(jsonb_build_object(
-                'workspace_id', b.workspace_id, 'workspace_name', w.name, 'default_agent_id', b.default_agent_id,
-                'default_project_id', w.default_project_id,
-                'projects', CASE WHEN m.kind = 'local_daemon' THEN COALESCE((
-                    SELECT jsonb_agg(jsonb_build_object('project_id', mp.id, 'primary_root_id', mp.primary_root_id,
-                        'roots', (SELECT jsonb_agg(jsonb_build_object('root_id', r.id,
-                            'logical_name', r.logical_name, 'match_name', r.match_name) ORDER BY r.position, r.id)
-                            FROM workspace_project_roots r WHERE (r.organization_id, r.workspace_id, r.project_id)
-                                = (mp.organization_id, mp.workspace_id, mp.id)),
-                        'mappings', COALESCE((SELECT jsonb_object_agg(mm.root_id, mm.path) FROM workspace_project_machines mm
-                            WHERE (mm.organization_id, mm.workspace_id, mm.project_id, mm.machine_id)
-                                = (mp.organization_id, mp.workspace_id, mp.id, b.machine_id)), '{}'::jsonb)) ORDER BY mp.id)
-                    FROM workspace_projects mp WHERE (mp.organization_id, mp.workspace_id) = (b.organization_id, b.workspace_id)), '[]'::jsonb) ELSE '[]'::jsonb END,
-                'agents', COALESCE((SELECT jsonb_agg(jsonb_build_object(
-                    'agent_id', a.id, 'name', a.name, 'desired_runtime_config', a.desired_runtime_config,
-                    'desired_runtime_account', a.desired_runtime_account, 'runtime_account_generation', a.runtime_account_generation,
-                    'runtime_account_policy_revision', CASE WHEN a.allowed_runtime_accounts IS NOT NULL THEN a.runtime_account_policy_revision END,
-                    'runtime_account_eligible', EXISTS (SELECT 1 FROM agent_credentials c WHERE c.revoked_at IS NULL AND
-                        (c.organization_id, c.workspace_id, c.agent_id, c.credential_version)
-                          = (a.organization_id, a.workspace_id, a.id, a.credential_version))) ORDER BY a.id)
-                    FROM agents a WHERE (a.organization_id, a.workspace_id, a.machine_id) =
-                        (b.organization_id, b.workspace_id, b.machine_id) AND a.removed_at IS NULL), '[]'::jsonb)
-                ) ORDER BY b.workspace_id)
-                FROM workspace_machines b
-                JOIN workspaces w ON (w.organization_id, w.id) = (b.organization_id, b.workspace_id)
-                WHERE (b.organization_id, b.machine_id) = (m.organization_id, m.id) AND b.detached_at IS NULL AND w.status <> 'deleted'), '[]'::jsonb)
-            FROM machines m WHERE (m.organization_id, m.id) = ($1, $2)")
-            .bind(machine.organization_id).bind(machine.id).fetch_one(&mut *tx).await?;
+        let (binding_version, workspace_count) = sqlx::query_as(
+            "SELECT m.binding_version, (SELECT count(*) FROM workspace_machines b
+                JOIN workspaces w ON (w.organization_id,w.id)=(b.organization_id,b.workspace_id)
+                WHERE (b.organization_id,b.machine_id)=(m.organization_id,m.id)
+                    AND b.detached_at IS NULL AND w.status<>'deleted')
+             FROM machines m WHERE (m.organization_id,m.id)=($1,$2)",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .fetch_one(&mut *tx)
+        .await?;
         tx.commit().await?;
-        Ok(MachineBindingSnapshot {
+        Ok(MachineBindingManifest {
             organization_id: machine.organization_id,
             machine_id: machine.id,
             binding_version,
-            bindings,
+            workspace_count,
+        })
+    }
+
+    pub(super) async fn binding_page(
+        &self,
+        bearer: &str,
+        version: i64,
+        cursor: Option<&str>,
+    ) -> Result<MachineBindingPage> {
+        const LIMIT: usize = 128;
+        let (workspace, kind, id, root) = parse_binding_cursor(cursor)?;
+        let mut tx = self.begin_read().await?;
+        let machine = self.read_machine_credential(&mut tx, bearer).await?;
+        let (current, machine_kind): (i64, String) = sqlx::query_as(
+            "SELECT binding_version, kind FROM machines WHERE (organization_id,id)=($1,$2)",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .fetch_one(&mut *tx)
+        .await?;
+        if current != version {
+            return Err(AuthError::Conflict);
+        }
+        let rows: Vec<BindingRow> = sqlx::query_as(
+            "WITH bindings AS NOT MATERIALIZED (
+                SELECT b.*, w.name, w.default_project_id FROM workspace_machines b
+                JOIN workspaces w ON (w.organization_id,w.id)=(b.organization_id,b.workspace_id)
+                WHERE (b.organization_id,b.machine_id)=($1,$2) AND b.detached_at IS NULL AND w.status<>'deleted'
+            ), page AS (
+                (SELECT b.workspace_id, 0::smallint AS kind, '00000000-0000-0000-0000-000000000000'::uuid AS id, '00000000-0000-0000-0000-000000000000'::uuid AS root,
+                    jsonb_build_object('kind','workspace','workspace_id',b.workspace_id,
+                      'name',b.name,'default_agent_id',b.default_agent_id,'default_project_id',b.default_project_id) AS entry
+                 FROM bindings b
+                 WHERE $3::uuid IS NULL OR (b.workspace_id,0) > ($3,$4::smallint)
+                 ORDER BY b.workspace_id LIMIT $8)
+                UNION ALL
+                (SELECT a.workspace_id, 1::smallint, a.id, '00000000-0000-0000-0000-000000000000'::uuid,
+                    jsonb_build_object('kind','agent','workspace_id',a.workspace_id,'agent',jsonb_build_object(
+                        'agent_id',a.id,'name',a.name,'desired_runtime_config',a.desired_runtime_config,
+                        'desired_runtime_account',a.desired_runtime_account,'runtime_account_generation',a.runtime_account_generation,
+                        'runtime_account_policy_revision',CASE WHEN a.allowed_runtime_accounts IS NOT NULL THEN a.runtime_account_policy_revision END,
+                        'runtime_account_eligible',EXISTS (SELECT 1 FROM agent_credentials c WHERE c.revoked_at IS NULL AND
+                            (c.organization_id,c.workspace_id,c.agent_id,c.credential_version) =
+                            (a.organization_id,a.workspace_id,a.id,a.credential_version))))
+                 FROM bindings b JOIN agents a USING (organization_id,workspace_id,machine_id)
+                 WHERE a.removed_at IS NULL AND ($3 IS NULL OR (a.workspace_id,1,a.id) > ($3,$4,$5::uuid))
+                 ORDER BY a.workspace_id,a.id LIMIT $8)
+                UNION ALL
+                (SELECT r.workspace_id, 2::smallint, r.project_id, r.id,
+                    jsonb_build_object('kind','project_root','workspace_id',r.workspace_id,'project_id',r.project_id,
+                        'primary_root_id',p.primary_root_id,'position',r.position,'path',mm.path,
+                        'root',jsonb_build_object('root_id',r.id,'logical_name',r.logical_name,'match_name',r.match_name))
+                 FROM bindings b JOIN workspace_project_roots r USING (organization_id,workspace_id)
+                 JOIN workspace_projects p ON (p.organization_id,p.workspace_id,p.id)=(r.organization_id,r.workspace_id,r.project_id)
+                 LEFT JOIN workspace_project_machines mm
+                    ON (mm.organization_id,mm.workspace_id,mm.project_id,mm.machine_id,mm.root_id)
+                     = (r.organization_id,r.workspace_id,r.project_id,b.machine_id,r.id)
+                 WHERE $7 AND ($3 IS NULL OR (r.workspace_id,2,r.project_id,r.id) > ($3,$4,$5,$6::uuid))
+                 ORDER BY r.workspace_id,r.project_id,r.id LIMIT $8)
+            ) SELECT * FROM page ORDER BY workspace_id,kind,id,root LIMIT $8",
+        )
+        .bind(machine.organization_id)
+        .bind(machine.id)
+        .bind(workspace)
+        .bind(kind)
+        .bind(id)
+        .bind(root)
+        .bind(machine_kind == MachineKind::LocalDaemon.as_str())
+        .bind(i64::try_from(LIMIT + 1).unwrap())
+        .fetch_all(&mut *tx)
+        .await?;
+        tx.commit().await?;
+        let next_cursor = (rows.len() > LIMIT).then(|| {
+            let (workspace, kind, id, root, _) = &rows[LIMIT - 1];
+            format!("{workspace}:{kind}:{id}:{root}")
+        });
+        Ok(MachineBindingPage {
+            binding_version: version,
+            entries: rows.into_iter().take(LIMIT).map(|row| row.4.0).collect(),
+            next_cursor,
         })
     }
 

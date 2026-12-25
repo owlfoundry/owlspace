@@ -34,7 +34,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header, request::Parts},
+    http::{StatusCode, header},
     middleware,
     routing::get,
 };
@@ -44,7 +44,7 @@ use owlspace_types::{
     ExtensionSurface, HealthResponse, MachineCapabilitiesResponse, TenancyMode,
 };
 use serde::Deserialize;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tower_http::trace::TraceLayer;
 
 pub use channels::ViewerPostingRateLimit;
@@ -117,27 +117,32 @@ pub struct BrowserCapabilities {
     pub notices: Option<Vec<DeploymentNotice>>,
 }
 
-/// Deployment extension capability discovery. Machine requests call only
-/// [`Self::api_capabilities`] and never evaluate UI descriptors.
+/// An active account authenticated by Core on the capability snapshot.
+#[derive(Clone, Copy)]
+pub struct BrowserCapabilityCaller {
+    pub account_id: uuid::Uuid,
+    pub must_change_password: bool,
+}
+
+/// Deployment extension capability discovery. Machine requests only use the
+/// public API descriptors returned by [`Self::api_capabilities`].
 pub trait CapabilitiesProvider: Send + Sync + 'static {
     /// Return public, neutral descriptors of mounted extension APIs.
     fn api_capabilities(&self) -> Vec<ApiCapability> {
         Vec::new()
     }
 
-    /// Return UI descriptors for the Browser caller. A wrapper must verify
-    /// caller authority before exposing a scoped descriptor. Unauthenticated
-    /// callers may receive only public surfaces and notices.
+    /// Resolve UI descriptors on Core's repeatable-read, read-only snapshot.
+    /// Return scoped data only for an eligible caller. Core authenticates the
+    /// session once and supplies no credentials or request headers to the provider.
     fn browser_capabilities<'a>(
         &'a self,
-        _request: &'a Parts,
+        _caller: Option<BrowserCapabilityCaller>,
+        _db: &'a mut PgConnection,
     ) -> Pin<Box<dyn Future<Output = BrowserCapabilities> + Send + 'a>> {
         Box::pin(std::future::ready(BrowserCapabilities::default()))
     }
 }
-
-struct OssCapabilities;
-impl CapabilitiesProvider for OssCapabilities {}
 
 /// Extra readiness condition evaluated against the existing Core runtime pool.
 pub trait ReadinessCheck: Send + Sync + 'static {
@@ -145,11 +150,24 @@ pub trait ReadinessCheck: Send + Sync + 'static {
     fn check<'a>(&'a self, pool: &'a PgPool) -> Pin<Box<dyn Future<Output = bool> + Send + 'a>>;
 }
 
+type ExtensionFactory = Box<dyn FnOnce(ExtensionContext) -> ExtensionFuture + Send>;
+type ExtensionFuture = Pin<Box<dyn Future<Output = Result<CoreExtension, MigrationError>> + Send>>;
+
+/// A deployment extension assembled on the verified Core pool before serving begins.
+#[derive(Default)]
+pub struct CoreExtension {
+    pub routes: Router,
+    pub capabilities: Option<Arc<dyn CapabilitiesProvider>>,
+    pub due_hooks: Vec<Arc<dyn DueJobHook>>,
+    pub maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
+    pub mcp: Option<Arc<dyn McpExtensionProvider>>,
+}
+
 /// Compose Core and Gateway adapters for an explicitly selected tenancy model.
 pub struct ServerBuilder {
     config: ServerConfig,
     tenancy_mode: TenancyMode,
-    capabilities: Arc<dyn CapabilitiesProvider>,
+    capabilities: Option<Arc<dyn CapabilitiesProvider>>,
     readiness_checks: Vec<Arc<dyn ReadinessCheck>>,
     due_hooks: Vec<Arc<dyn DueJobHook>>,
     maintenance_hooks: Vec<Arc<dyn MaintenanceHook>>,
@@ -158,6 +176,7 @@ pub struct ServerBuilder {
     viewer_posting_rate_limit: Option<ViewerPostingRateLimit>,
     delivery_instructions: Option<Arc<dyn DeliveryInstructionsProvider>>,
     cloud_drivers: cloud_agents::CloudDriverRegistry,
+    extension_factory: Option<ExtensionFactory>,
     extension_routes: Vec<Box<dyn FnOnce(ExtensionContext) -> Router + Send>>,
     mcp_extension: Option<Arc<dyn McpExtensionProvider>>,
     test_composio: Option<connectors::composio::Endpoints>,
@@ -192,7 +211,7 @@ impl ServerBuilder {
         Self {
             config,
             tenancy_mode,
-            capabilities: Arc::new(OssCapabilities),
+            capabilities: None,
             readiness_checks: Vec::new(),
             due_hooks: Vec::new(),
             maintenance_hooks: Vec::new(),
@@ -201,6 +220,7 @@ impl ServerBuilder {
             viewer_posting_rate_limit: None,
             delivery_instructions: None,
             cloud_drivers,
+            extension_factory: None,
             extension_routes: Vec::new(),
             mcp_extension: None,
             test_composio: None,
@@ -238,7 +258,7 @@ impl ServerBuilder {
     /// Supply deployment-specific descriptors for Browser and Machine discovery.
     #[must_use]
     pub fn with_capabilities_provider(mut self, provider: impl CapabilitiesProvider) -> Self {
-        self.capabilities = Arc::new(provider);
+        self.capabilities = Some(Arc::new(provider));
         self
     }
 
@@ -288,6 +308,20 @@ impl ServerBuilder {
     #[must_use]
     pub fn with_maintenance_hook(mut self, hook: impl MaintenanceHook) -> Self {
         self.maintenance_hooks.push(Arc::new(hook));
+        self
+    }
+
+    /// Assemble the deployment extension from the verified Core pool and narrow service
+    /// handles. Return an error here to fail startup; readiness probes are observational.
+    #[must_use]
+    pub fn with_extension_factory<F>(
+        mut self,
+        factory: impl FnOnce(ExtensionContext) -> F + Send + 'static,
+    ) -> Self
+    where
+        F: Future<Output = Result<CoreExtension, MigrationError>> + Send + 'static,
+    {
+        self.extension_factory = Some(Box::new(move |services| Box::pin(factory(services))));
         self
     }
 
@@ -507,7 +541,7 @@ impl ServerBuilder {
                 tenancy_mode: self.tenancy_mode,
                 auth_local_password: config.auth_local_password_enabled,
                 auth_owlauth: config.auth_owlauth_enabled,
-                api_capabilities: self.capabilities.api_capabilities(),
+                api_capabilities: Vec::new(),
             },
             auth_local_signup: config.auth_local_signup_enabled,
             space_files_enabled: false,
@@ -515,7 +549,8 @@ impl ServerBuilder {
             web_push_vapid_public_key: None,
             webhook_key: None,
             mcp_url: None,
-            capabilities: self.capabilities,
+            capabilities: None,
+            browser_auth: None,
             readiness_checks: self.readiness_checks,
         };
         if config.mode == ServerMode::Gateway {
@@ -550,12 +585,30 @@ impl ServerBuilder {
         auth.web_push_enabled = notifications.push.is_some();
         auth.webhook_key = state.webhook_key.clone();
         auth.carrier_gateway = callbacks.clone();
-        auth.bootstrap_env(&config).await?;
         let scheduler_wake = jobs::WakeCoordinator::default();
         if config.scheduler == SchedulerMode::Internal {
             auth.scheduler_wake = Some(scheduler_wake.clone());
         }
+        let extension_services = |auth: &AuthService| ExtensionContext {
+            pool: pool.clone(),
+            auth: auth.clone(),
+            files: files.clone(),
+            wake: scheduler_wake.clone(),
+        };
+        let mut extension = match self.extension_factory {
+            Some(factory) => factory(extension_services(&auth)).await?,
+            None => CoreExtension::default(),
+        };
+        state.capabilities = extension.capabilities.or(self.capabilities);
+        if let Some(provider) = &state.capabilities {
+            state.deployment.api_capabilities = provider.api_capabilities();
+            state.browser_auth = Some(Arc::new(auth.clone()));
+        }
+        auth.bootstrap_env(&config).await?;
         let mut due_hooks = self.due_hooks;
+        due_hooks.append(&mut extension.due_hooks);
+        let mut maintenance_hooks = self.maintenance_hooks;
+        maintenance_hooks.append(&mut extension.maintenance_hooks);
         let runtime = Arc::new(cloud_agents::CloudAgentRuntime::new(
             pool.clone(),
             dispatch::Dispatch::new(auth.clone()),
@@ -568,7 +621,7 @@ impl ServerBuilder {
             dispatch::Dispatch::new(auth.clone()),
             callbacks,
             due_hooks,
-            self.maintenance_hooks,
+            maintenance_hooks,
         )
         .with_files(files.clone())
         .with_notifications(notifications.push, notifications.webhook);
@@ -576,25 +629,19 @@ impl ServerBuilder {
             .clone()
             .unwrap_or_else(|| SecretValue::new(uuid::Uuid::new_v4().to_string()));
         state.mcp_url = Some(auth.mcp_resource());
-        let mut extensions = ExtensionContext {
-            mcp: None,
-            auth: auth.clone(),
-            files: files.clone(),
-            jobs: jobs.clone(),
-            wake: scheduler_wake.clone(),
-        };
         let mcp = AgentMcp::new(
-            &extensions,
-            config.scheduler == SchedulerMode::Internal,
+            &jobs,
+            files.as_ref(),
+            (config.scheduler == SchedulerMode::Internal).then_some(&scheduler_wake),
             &signing_secret,
-            self.mcp_extension,
+            extension.mcp.or(self.mcp_extension),
         )?;
-        extensions.mcp = Some(mcp.clone());
         let mut core_api = auth
             .routes(&signing_secret, jobs.clone(), files.as_ref())?
-            .merge(mcp::routes(&mcp, &config.public_origin, secret.as_ref()));
+            .merge(mcp::routes(&mcp, &config.public_origin, secret.as_ref()))
+            .merge(extension.routes);
         for extension in self.extension_routes {
-            core_api = core_api.merge(extension(extensions.clone()));
+            core_api = core_api.merge(extension(extension_services(&auth)));
         }
         if let Some(secret) = &secret {
             core_api = core_api.merge(auth::ws::routes(auth, secret, callback_url, jobs.clone()));
@@ -675,11 +722,10 @@ fn build_gateway(
 /// Core services available to a trusted deployment route adapter.
 #[derive(Clone)]
 pub struct ExtensionContext {
-    /// Same Core instance as the Remote MCP transport.
-    pub mcp: Option<AgentMcp>,
+    /// The verified serving pool; this is the same pool used by Core.
+    pub pool: PgPool,
     pub auth: AuthService,
     pub files: Option<SpaceFiles>,
-    pub jobs: JobRunner,
     /// Process-local wake. External schedulers consume response or job outcome deadlines.
     pub wake: jobs::WakeCoordinator,
 }
@@ -803,7 +849,8 @@ struct AppState {
     web_push_vapid_public_key: Option<String>,
     webhook_key: Option<Arc<notifications::webhooks::EncryptionKey>>,
     mcp_url: Option<String>,
-    capabilities: Arc<dyn CapabilitiesProvider>,
+    capabilities: Option<Arc<dyn CapabilitiesProvider>>,
+    browser_auth: Option<Arc<AuthService>>,
     readiness_checks: Vec<Arc<dyn ReadinessCheck>>,
 }
 
@@ -897,8 +944,18 @@ async fn browser_capabilities(
     [(header::HeaderName, &'static str); 1],
     Json<CapabilitiesResponse>,
 ) {
-    let (parts, _) = request.into_parts();
-    let browser = state.capabilities.browser_capabilities(&parts).await;
+    let browser = match (&state.capabilities, &state.browser_auth) {
+        (Some(provider), Some(auth)) => match auth.begin_read().await {
+            Ok(mut snapshot) => {
+                let caller = auth
+                    .capability_caller(&mut snapshot, request.headers())
+                    .await;
+                provider.browser_capabilities(caller, &mut snapshot).await
+            }
+            Err(_) => BrowserCapabilities::default(),
+        },
+        _ => BrowserCapabilities::default(),
+    };
     (
         [(header::CACHE_CONTROL, "private, no-store")],
         Json(CapabilitiesResponse {

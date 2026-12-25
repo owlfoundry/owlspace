@@ -156,6 +156,37 @@ impl AuthService {
         })
     }
 
+    pub(crate) async fn capability_caller(
+        &self,
+        db: &mut PgConnection,
+        headers: &HeaderMap,
+    ) -> Option<crate::BrowserCapabilityCaller> {
+        let session = self.authenticate_on(db, headers).await.ok()?;
+        Some(crate::BrowserCapabilityCaller {
+            account_id: session.account_id,
+            must_change_password: session.must_change_password,
+        })
+    }
+
+    /// Check current Workspace Write eligibility on the supplied read-only snapshot.
+    /// Use [`Self::fence_workspace_write`] for mutations.
+    ///
+    /// # Errors
+    /// Rejects stale sessions or insufficient Workspace authority.
+    pub async fn browser_workspace_write_eligibility(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+    ) -> Result<AuthorizedHuman> {
+        let caller = self.recheck_caller(tx, session).await?;
+        Ok(self
+            .authority
+            .authorizer()
+            .workspace(tx, caller, scope, WorkspaceAction::Write)
+            .await?)
+    }
+
     pub(crate) async fn check_carrier_session(
         &self,
         db: &mut PgConnection,

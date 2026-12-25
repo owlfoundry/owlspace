@@ -515,6 +515,31 @@ async fn supersede_card(
     Ok(changed)
 }
 
+pub(crate) async fn detach_comment_mentions(
+    tx: &mut Transaction<'_, Postgres>,
+    scope: WorkspaceScope,
+    card: Uuid,
+    comment: Uuid,
+    removed: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    if !removed.is_empty() {
+        sqlx::query(
+            "UPDATE deliveries SET source_detached=true
+            WHERE (organization_id,workspace_id,card_id,source_id)=($1,$2,$3,$4)
+              AND source_kind='card_comment' AND input_kind='explicit_mention'
+              AND target_agent_id=ANY($5) AND state<>'claimed' AND NOT source_detached",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(card)
+        .bind(comment)
+        .bind(removed)
+        .execute(&mut **tx)
+        .await?;
+    }
+    Ok(())
+}
+
 async fn detach_prior_targets(
     tx: &mut Transaction<'_, Postgres>,
     delta: &ChannelDelta<'_>,
