@@ -1693,3 +1693,114 @@ async fn maintenance_hook_continues_full_batches_and_resumes_busy_work_on_replac
     replacement.run_maintenance(Some(3)).await.unwrap();
     assert_eq!(calls.load(Ordering::SeqCst), 4);
 }
+
+#[tokio::test]
+async fn maintenance_discards_removed_hooks_before_scheduling_the_next_wake() {
+    use owlspace_server::jobs::MaintenanceContinuation;
+
+    struct RetryAt(OffsetDateTime);
+    impl MaintenanceHook for RetryAt {
+        fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
+            Box::pin(std::future::ready(Ok(MaintenanceHookResult {
+                processed: 0,
+                continuation: MaintenanceContinuation::RetryAt(self.0),
+            })))
+        }
+    }
+
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+    let later = now + time::Duration::hours(1);
+    let sooner = now + time::Duration::minutes(1);
+    let jobs = ServerBuilder::single_organization(config(url.clone()))
+        .with_maintenance_hook(RetryAt(later))
+        .with_maintenance_hook(RetryAt(sooner))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    assert_eq!(
+        jobs.run_maintenance(None).await.unwrap().next_wake_at,
+        Some(sooner)
+    );
+    drop(jobs);
+
+    // Elapse the removed hook's retry without waiting for wall time.
+    let past = now - time::Duration::seconds(1);
+    sqlx::query("UPDATE maintenance_pass SET ready_at=$1, extension_retries=$2")
+        .bind(past)
+        .bind(sqlx::types::Json(std::collections::BTreeMap::from([
+            (0, later),
+            (1, past),
+        ])))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let replacement = ServerBuilder::single_organization(config(url))
+        .with_maintenance_hook(RetryAt(later))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    for _ in 0..2 {
+        let outcome = replacement.run_maintenance(None).await.unwrap();
+        assert_eq!(outcome.processed, 0);
+        assert_eq!(outcome.next_wake_at, Some(later));
+    }
+    let removed_pending: bool =
+        sqlx::query_scalar("SELECT extension_retries ? '1' FROM maintenance_pass")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!removed_pending);
+}
+
+#[tokio::test]
+async fn maintenance_times_out_one_hook_and_runs_the_next() {
+    struct SlowHook;
+    impl MaintenanceHook for SlowHook {
+        fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                Ok(MaintenanceHookResult {
+                    processed: 100,
+                    ..MaintenanceHookResult::default()
+                })
+            })
+        }
+    }
+
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    setup_jobs(&pool).await;
+    let future = OffsetDateTime::now_utc() + time::Duration::minutes(1);
+    let jobs = ServerBuilder::single_organization(config(url))
+        .with_maintenance_hook(SlowHook)
+        .with_maintenance_hook(EnqueueOnMaintenance(future))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    let before = OffsetDateTime::now_utc();
+    let result = jobs.run_maintenance(None).await.unwrap();
+    assert_eq!(result.processed, 1, "only the later hook completes");
+    let (wake, pending): (OffsetDateTime, bool) =
+        sqlx::query_as("SELECT ready_at, extension_retries ? '0' FROM maintenance_pass")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let backoff = time::Duration::seconds(30);
+    assert!(wake >= before + backoff);
+    assert!(wake <= OffsetDateTime::now_utc() + backoff);
+    assert!(pending, "the slow hook gets a durable retry");
+    assert_eq!(
+        jobs.run_maintenance(None).await.unwrap().next_wake_at,
+        Some(wake)
+    );
+}

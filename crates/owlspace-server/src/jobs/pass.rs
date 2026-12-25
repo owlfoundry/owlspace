@@ -265,19 +265,14 @@ impl Pass {
         let now = OffsetDateTime::now_utc();
         self.extension_retries
             .iter()
-            .filter(|&(&index, &at)| (index.cast_unsigned() as usize) < hooks && at <= now)
+            .filter(|&(_, &at)| at <= now)
             .min_by_key(|&(_, at)| at)
             .map(|(&index, _)| index)
     }
 
     fn runnable(&self, hooks: usize) -> i32 {
         // Let the extension phase clear itself when all indexed hooks are gone.
-        if self.extension_due(hooks).is_none()
-            && self
-                .extension_retries
-                .keys()
-                .any(|&index| (index.cast_unsigned() as usize) < hooks)
-        {
+        if self.extension_due(hooks).is_none() && !self.extension_retries.is_empty() {
             self.remaining_kinds & !EXTENSIONS_MASK
         } else {
             self.remaining_kinds
@@ -371,13 +366,15 @@ impl Pass {
             next_extension=CASE WHEN remaining_kinds=0 THEN 0 ELSE next_extension END,
             replay_organization_id=CASE WHEN remaining_kinds<>0 THEN replay_organization_id END,
             replay_workspace_id=CASE WHEN remaining_kinds<>0 THEN replay_workspace_id END,
-            ready_at=COALESCE($3,statement_timestamp()+$2*interval '1 second'),lease_token=NULL,lease_until=NULL
+            ready_at=COALESCE($3,statement_timestamp()+$2*interval '1 second'),extension_retries=$4,
+            lease_token=NULL,lease_until=NULL
          WHERE singleton AND lease_token=$1 AND lease_until>clock_timestamp()
          RETURNING CASE WHEN cutoff_at IS NOT NULL THEN ready_at END",
         )
         .bind(self.lease_token)
         .bind(f64::from(delay))
         .bind(extension_wake)
+        .bind(&self.extension_retries)
         .fetch_optional(pool)
         .await?
         .flatten())
@@ -438,13 +435,18 @@ async fn slice(
         });
     };
 
+    let hooks = jobs.maintenance_hooks.len();
+    // A replacement with fewer hooks must not schedule another wake for a removed hook.
+    pass.extension_retries
+        .retain(|&index, _| (index.cast_unsigned() as usize) < hooks);
+
     let mut outcome = DueJobOutcome::default();
     let mut stalled = 0;
     let mut failure = None;
     let mut first_busy_replay = None;
     let mut busy = false;
     for _ in 0..MAX_BATCHES {
-        let runnable = pass.runnable(jobs.maintenance_hooks.len()) & !stalled;
+        let runnable = pass.runnable(hooks) & !stalled;
         if runnable == 0 {
             break;
         }
@@ -590,8 +592,7 @@ async fn slice(
     } else {
         0
     };
-    let extension_wake = (pass.remaining_kinds == EXTENSIONS_MASK
-        && pass.runnable(jobs.maintenance_hooks.len()) == 0)
+    let extension_wake = (pass.remaining_kinds == EXTENSIONS_MASK && pass.runnable(hooks) == 0)
         .then(|| pass.extension_retries.values().min().copied())
         .flatten();
     let wake = pass.release(pool, delay, extension_wake).await?;
@@ -691,7 +692,7 @@ async fn extension_batch(
     let hook = &jobs.maintenance_hooks[index.cast_unsigned() as usize];
     let now = OffsetDateTime::now_utc();
     let result = timeout_at(
-        deadline - Duration::from_millis(100),
+        (Instant::now() + Duration::from_millis(500)).min(deadline - Duration::from_millis(100)),
         hook.run(pool, limit.min(100)),
     )
     .await;

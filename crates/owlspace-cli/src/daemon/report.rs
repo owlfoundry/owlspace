@@ -319,7 +319,7 @@ pub(super) async fn publish(
                 let result = match result {
                     Err(ClientError::HttpStatus(status)) if status.as_u16() == 413 => {
                         eprintln!(
-                            "owlspace daemon: project directory report rejected (HTTP 413, {} directories); reduce project scan roots or raise the ingress request-body limit, then reload",
+                            "owlspace daemon: project directory report rejected (HTTP 413, {} directories); reduce project scan roots and reload, or raise the ingress request-body limit and restart the daemon to resend an unchanged inventory",
                             report.directories.len()
                         );
                         Ok(())
