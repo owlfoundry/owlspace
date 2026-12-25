@@ -316,6 +316,28 @@ function AvailableWorkspaces({
   );
 }
 
+function Startup({ title, quiet }: { title: string; quiet: boolean }) {
+  const [inGrace, setInGrace] = useState(quiet);
+  useEffect(() => {
+    if (!inGrace) return;
+    if (!quiet) {
+      setInGrace(false);
+      return;
+    }
+    const timer = setTimeout(() => setInGrace(false), 250);
+    return () => clearTimeout(timer);
+  }, [inGrace, quiet]);
+  return quiet && inGrace ? (
+    <p className="sr-only" role="status">
+      {title}
+    </p>
+  ) : (
+    <AuthFrame title={title}>
+      <Skeleton />
+    </AuthFrame>
+  );
+}
+
 function Experience() {
   const { t } = useLocale();
   const session = useSession();
@@ -361,21 +383,13 @@ function Experience() {
     );
     // Avoid flashing the startup card on return to a warm login. The session
     // and capabilities still decide whether the login can be shown.
-    if (
+    const quiet =
       !knownAccount &&
       (where.pathname === "/" || where.pathname === "/login") &&
-      readOwlAuthConfig()
-    )
-      return (
-        <p className="sr-only" role="status">
-          {title}
-        </p>
-      );
-    return (
-      <AuthFrame title={title}>
-        <Skeleton />
-      </AuthFrame>
-    );
+      session.fetchStatus !== "paused" &&
+      capabilities.fetchStatus !== "paused" &&
+      readOwlAuthConfig() !== undefined;
+    return <Startup title={title} quiet={quiet} />;
   }
   if (
     session.data?.must_change_password &&

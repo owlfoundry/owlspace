@@ -90,7 +90,10 @@ for (const enabled of [false, true]) {
   });
 }
 
-test("public config storage rejects malformed input and persists only provider metadata", async (t) => {
+test("public config storage expires and purges entries that cannot seed discovery", async (t) => {
+  const start = 1_800_000_000_000;
+  let now = start;
+  t.mock.method(Date, "now", () => now);
   let entry;
   const { vite } = await lifecycleHarness(t, {
     sessionStorage: {
@@ -98,23 +101,55 @@ test("public config storage rejects malformed input and persists only provider m
       setItem: (_key, value) => {
         entry = value;
       },
+      removeItem: () => {
+        entry = undefined;
+      },
     },
   });
   const { cacheOwlAuthConfig, readOwlAuthConfig } = await vite.ssrLoadModule(
     "/src/api/owlauth-config-cache.ts",
   );
-  for (const value of [
-    "{",
-    "null",
-    '{"providers":[{"key":"gh"}], "email_proof_modes": []}',
+  const envelope = (config, cachedAt = start) =>
+    JSON.stringify({ cachedAt, config });
+  const withKey = (key) => ({
+    ...cached,
+    providers: [{ ...cached.providers[0], key }],
+  });
+  for (const [reason, value] of [
+    ["invalid JSON", "{"],
+    ["empty envelope", "null"],
+    ["legacy format without timestamp", JSON.stringify(cached)],
+    ["malformed config", envelope({ providers: [{}], email_proof_modes: [] })],
+    [
+      "nonfinite timestamp",
+      `{"cachedAt":1e999,"config":${JSON.stringify(cached)}}`,
+    ],
+    ["future timestamp", envelope(cached, start + 1)],
+    ["unknown timestamp type", envelope(cached, String(start))],
+    ...["", "g h", "gh\n", "猫", "a".repeat(65)].map((key) => [
+      `invalid provider key ${JSON.stringify(key)}`,
+      envelope(withKey(key)),
+    ]),
   ]) {
     entry = value;
-    assert.equal(readOwlAuthConfig(), undefined);
+    assert.equal(readOwlAuthConfig(), undefined, reason);
+    assert.equal(entry, undefined, `${reason}: purge the entry`);
   }
+
+  const config = withKey(`A0._-${"a".repeat(59)}`);
   cacheOwlAuthConfig({
-    ...cached,
-    providers: [{ ...cached.providers[0], extra: "ignored" }],
+    ...config,
+    providers: [{ ...config.providers[0], extra: "ignored" }],
     extra: "ignored",
   });
-  assert.deepEqual(JSON.parse(entry), cached);
+  assert.deepEqual(JSON.parse(entry), { cachedAt: start, config });
+  now += 10 * 60_000 - 1;
+  assert.deepEqual(readOwlAuthConfig(), config);
+  now++;
+  assert.equal(readOwlAuthConfig(), undefined);
+  assert.equal(entry, undefined);
+
+  cacheOwlAuthConfig(config);
+  cacheOwlAuthConfig(withKey("g h"));
+  assert.equal(entry, undefined, "an invalid refresh clears the seed");
 });
