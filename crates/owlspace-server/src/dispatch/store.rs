@@ -32,6 +32,7 @@ pub(super) struct Delivery {
     pub source_kind: Option<String>,
     pub source_id: Option<Uuid>,
     pub source_revision: Option<i64>,
+    pub source_detached: bool,
     pub latest_input_id: Option<Uuid>,
     pub latest_input_seq: Option<i64>,
     pub actor_kind: String,
@@ -752,6 +753,9 @@ pub(super) async fn source_live(
         .bind(key.id)
         .fetch_one(&mut **tx)
         .await?);
+    }
+    if d.source_detached {
+        return Ok(false);
     }
     let sql = "SELECT EXISTS (SELECT 1 FROM card_comments WHERE (organization_id,workspace_id,id,card_id)=($1,$2,$3,$4)
            AND deleted_at IS NULL AND $5=ANY(mentioned_agent_ids))";

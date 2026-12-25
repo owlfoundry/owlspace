@@ -5,10 +5,11 @@ use crate::{
         AgentConnectCodeIssued, AgentConnectExchange, AgentCredentialIssued, AgentRegistration,
         AgentRegistrationRequest, CreateWorkspaceProject, DefaultAgentSelection,
         DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
-        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingSnapshot,
-        MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
-        ProjectDirectories, ProjectRootMappings, ReportRuntimeState, SetAgentRuntimeConfig,
-        UpdateWorkspaceProject, WorkspaceMachine, WorkspaceProject, WorkspaceProjects,
+        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingManifest,
+        MachineBindingPage, MachineBindingPageQuery, MachineCredentialIssued,
+        MachineProjectDirectories, MachineRegistration, ProjectDirectories, ProjectRootMappings,
+        ReportRuntimeState, SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachine,
+        WorkspaceProject, WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -158,8 +159,16 @@ json_endpoint!(exchange_agent_connect_code, post "/api/machine/organizations/{or
     request_body (content = AgentConnectExchange),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("machine_bearer" = [])));
-json_endpoint!(binding_snapshot, get "/api/machine/bindings", 200 "Versioned authoritative Machine bindings" => MachineBindingSnapshot,
+json_endpoint!(binding_manifest, get "/api/machine/bindings", 200 "Current binding version and workspace count" => MachineBindingManifest,
     security(("machine_bearer" = [])));
+#[utoipa::path(get, path = "/api/machine/bindings/pages", operation_id = "binding_page",
+    params(MachineBindingPageQuery), security(("machine_bearer" = [])),
+    responses((status = 200, description = "Bounded page of Workspace, Agent, and project root bindings", body = MachineBindingPage,
+        headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 409, description = "Binding version changed; restart at the manifest", body = AuthFailure),
+        (status = "default", description = "Authentication or action failed", body = AuthFailure)))]
+#[allow(dead_code)]
+fn binding_page() {}
 endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Machine directory list replaced",
     request_body (content = ProjectDirectories),
     security(("machine_bearer" = [])));

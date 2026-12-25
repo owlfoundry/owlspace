@@ -30,6 +30,7 @@ pub(crate) use status::{
 pub use tool_caller::ManagedToolCaller;
 pub(crate) use tool_caller::ToolAccess;
 mod observe;
+pub(crate) use observe::detach_comment_mentions;
 mod policy;
 mod retry;
 mod route;

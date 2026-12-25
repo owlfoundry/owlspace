@@ -19,6 +19,23 @@ pub enum BearerSurface {
 }
 
 impl AuthService {
+    /// Check Workspace Write eligibility on the supplied read-only snapshot, including
+    /// the live delegated credential's Workspace scope and the account's authority.
+    /// Use [`Self::authorize_bearer`] for mutations.
+    ///
+    /// # Errors
+    /// Rejects stale credentials or insufficient current scope or authority.
+    pub async fn bearer_workspace_write_eligibility(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        bearer: &str,
+        surface: BearerSurface,
+        scope: WorkspaceScope,
+    ) -> Result<AuthorizedHuman> {
+        self.delegated_identity(tx, bearer, surface, scope, WorkspaceAction::Write)
+            .await
+    }
+
     /// Admits a delegated Bearer credential and fences writes on the service transaction.
     ///
     /// # Errors

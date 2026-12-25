@@ -100,8 +100,11 @@ pub(crate) async fn fifo_page(
     macro_rules! select {
         ($seek:literal, $limit:literal) => {
             concat!(
-                "SELECT workspace_id, id, created_at, size_bytes FROM attachments
-            WHERE organization_id = $1 AND deleted_at IS NULL ",
+                "SELECT a.workspace_id, a.id, a.created_at, a.size_bytes FROM attachments a
+            WHERE a.organization_id = $1 AND a.deleted_at IS NULL
+              AND EXISTS (SELECT 1 FROM workspaces w
+                  WHERE (w.organization_id, w.id) = (a.organization_id, a.workspace_id)
+                    AND w.status <> 'deleted') ",
                 $seek,
                 " ORDER BY created_at, id, workspace_id LIMIT ",
                 $limit

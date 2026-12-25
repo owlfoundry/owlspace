@@ -13,11 +13,12 @@ use std::{
 use axum::{
     Router,
     body::{Body, to_bytes},
-    http::{Request, StatusCode, header, request::Parts},
+    http::{Request, StatusCode, header},
 };
 use owlspace_server::{
-    BrowserCapabilities, CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR, CapabilitiesProvider,
-    MigrationMode, ReadinessCheck, ServerBuilder, ServerConfig, ServerMode,
+    BrowserCapabilities, BrowserCapabilityCaller, CORE_MIGRATION_LOCK_KEY, CORE_MIGRATOR,
+    CapabilitiesProvider, CoreExtension, MigrationMode, ReadinessCheck, ServerBuilder,
+    ServerConfig, ServerMode,
     config::{OwlAuthConfig, SecretSource, SecretValue},
     migrations::{self, MigrationError},
 };
@@ -38,6 +39,8 @@ const RUNTIME_ACCOUNT_POLICY_VERSION: i64 = 20_261_220_000_001;
 const AGENT_CONVERSATIONS_VERSION: i64 = 20_261_221_000_001;
 const MANAGED_PRINCIPALS_VERSION: i64 = 20_261_222_000_001;
 const MULTI_ROOT_PROJECTS_VERSION: i64 = 20_261_223_110_407;
+const NOTIFICATION_UNREAD_URGENCY_VERSION: i64 = 20_261_225_000_001;
+const MAINTENANCE_EXTENSION_RETRIES_VERSION: i64 = 20_261_225_000_002;
 const ACCOUNT_ACCESS_REVISION_VERSION: i64 = 20_261_223_000_001;
 const PROVIDER_SESSION_RENEWAL_VERSION: i64 = 20_261_220_000_002;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
@@ -630,11 +633,8 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
     );
     let mut browser = json_body(browser).await;
     let map = browser.as_object_mut().unwrap();
-    assert_eq!(map.remove("surfaces").unwrap()[0]["surface_id"], "example");
-    assert_eq!(
-        map.remove("notices").unwrap()[0]["notice_id"],
-        "example-notice"
-    );
+    assert_eq!(map.remove("surfaces"), Some(json!([])));
+    assert!(!map.contains_key("notices"));
     assert_eq!(map.remove("auth_local_signup").unwrap(), json!(false));
     assert_eq!(map.remove("space_files_enabled").unwrap(), json!(false));
     assert_eq!(browser, shared);
@@ -685,6 +685,8 @@ async fn assert_full_history(pool: &PgPool) {
             MANAGED_PRINCIPALS_VERSION,
             ACCOUNT_ACCESS_REVISION_VERSION,
             MULTI_ROOT_PROJECTS_VERSION,
+            NOTIFICATION_UNREAD_URGENCY_VERSION,
+            MAINTENANCE_EXTENSION_RETRIES_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -1031,30 +1033,38 @@ impl CapabilitiesProvider for ExtensionCapabilities {
 
     fn browser_capabilities<'a>(
         &'a self,
-        request: &'a Parts,
+        caller: Option<BrowserCapabilityCaller>,
+        db: &'a mut PgConnection,
     ) -> Pin<Box<dyn Future<Output = BrowserCapabilities> + Send + 'a>> {
-        assert_eq!(request.uri.path(), "/api/browser/capabilities");
-        let browser = if request.headers.contains_key("x-test-caller") {
-            BrowserCapabilities {
-                surfaces: vec![ExtensionSurface {
-                    surface_id: "example".into(),
-                    scope: SurfaceScope::Workspace,
-                    slot: "nav".into(),
-                    label: "Example".into(),
-                    href: "/example".into(),
-                }],
-                notices: Some(vec![DeploymentNotice {
-                    notice_id: "example-notice".into(),
-                    severity: "info".into(),
-                    message: "Example".into(),
-                    href: None,
-                    dismissible: true,
-                }]),
+        Box::pin(async move {
+            assert_eq!(
+                sqlx::query_scalar::<_, String>("SHOW transaction_read_only")
+                    .fetch_one(db)
+                    .await
+                    .unwrap(),
+                "on"
+            );
+            if caller.is_some_and(|caller| !caller.must_change_password) {
+                BrowserCapabilities {
+                    surfaces: vec![ExtensionSurface {
+                        surface_id: "example".into(),
+                        scope: SurfaceScope::Workspace,
+                        slot: "nav".into(),
+                        label: "Example".into(),
+                        href: "/example".into(),
+                    }],
+                    notices: Some(vec![DeploymentNotice {
+                        notice_id: "example-notice".into(),
+                        severity: "info".into(),
+                        message: "Example".into(),
+                        href: None,
+                        dismissible: true,
+                    }]),
+                }
+            } else {
+                BrowserCapabilities::default()
             }
-        } else {
-            BrowserCapabilities::default()
-        };
-        Box::pin(std::future::ready(browser))
+        })
     }
 }
 
@@ -1165,4 +1175,146 @@ async fn agent_conversations_upgrade_preserves_old_channels_and_messages() {
         AND c.default_response_agent_id IS NULL AND c.default_response_revision IS NULL
         AND m.default_response_revision IS NULL AND m.reply_to_message_id IS NULL").fetch_one(&pool).await.unwrap();
     assert_eq!(count, 1);
+}
+
+#[tokio::test]
+async fn extension_factory_uses_verified_pool_and_capability_discovery_does_not_lock_account() {
+    use axum::http::Method;
+    use common::auth::{PASSWORD, call, login};
+    use owlspace_server::jobs::{JobFuture, MaintenanceHook, MaintenanceHookResult};
+
+    struct PoolHook(Arc<PgPool>);
+    impl MaintenanceHook for PoolHook {
+        fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
+            Box::pin(async move {
+                sqlx::query("SELECT 1").execute(self.0.as_ref()).await?;
+                Ok(MaintenanceHookResult::default())
+            })
+        }
+    }
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (report_pool, receive_pool) = tokio::sync::oneshot::channel();
+    let app = ServerBuilder::single_organization(ServerConfig {
+        mode: ServerMode::All,
+        database_url: Some(inline(&url)),
+        auth_local_password_enabled: true,
+        bootstrap_admin_email: Some("capabilities@example.test".into()),
+        bootstrap_admin_password: Some(inline(PASSWORD)),
+        ..ServerConfig::default()
+    })
+    .with_extension_factory(|context| async move {
+        migrations::verify(&context.pool).await?;
+        let pool = Arc::new(context.pool);
+        report_pool.send(Arc::downgrade(&pool)).unwrap();
+        Ok(CoreExtension {
+            capabilities: Some(Arc::new(ExtensionCapabilities)),
+            maintenance_hooks: vec![Arc::new(PoolHook(pool))],
+            ..CoreExtension::default()
+        })
+    })
+    .build()
+    .await
+    .unwrap();
+    let weak = receive_pool.await.unwrap();
+    assert!(weak.upgrade().is_some());
+    let (session, body) = login(&app, "capabilities@example.test", PASSWORD).await;
+    let account = Uuid::parse_str(body["account_id"].as_str().unwrap()).unwrap();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE")
+        .bind(account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    let discover = |browser| {
+        call(
+            &app,
+            Method::GET,
+            "/api/browser/capabilities",
+            Value::Null,
+            browser,
+        )
+    };
+    let response = tokio::time::timeout(Duration::from_secs(2), discover(Some(&session)))
+        .await
+        .expect("a read snapshot must not wait on the account writer");
+    let browser = json_body(response).await;
+    assert_eq!(browser["surfaces"][0]["surface_id"], "example");
+    assert_eq!(browser["notices"][0]["notice_id"], "example-notice");
+    tx.rollback().await.unwrap();
+    sqlx::query("UPDATE bff_sessions SET revoked_at=clock_timestamp() WHERE account_id=$1")
+        .bind(account)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let revoked = json_body(discover(Some(&session)).await).await;
+    assert_eq!(revoked["surfaces"], json!([]));
+    assert!(revoked.get("notices").is_none());
+    drop(app);
+    assert!(
+        weak.upgrade().is_none(),
+        "router and hook must not retain a cycle"
+    );
+}
+
+#[tokio::test]
+async fn push_urgency_index_installs_and_matches_the_top_unread_query_on_pg17() {
+    const INDEX: &str = "notifications_unread_anchor_urgency_idx";
+    let Some((_db, _url, empty)) = postgres_empty().await else {
+        return;
+    };
+    CORE_MIGRATOR.run(&empty).await.unwrap();
+    let installed: bool = sqlx::query_scalar("SELECT to_regclass($1) IS NOT NULL")
+        .bind(INDEX)
+        .fetch_one(&empty)
+        .await
+        .unwrap();
+    assert!(installed);
+
+    let (_db, url, upgrade) = postgres_empty().await.unwrap();
+    let previous = Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= MULTI_ROOT_PROJECTS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    );
+    previous.run(&upgrade).await.unwrap();
+    sqlx::raw_sql("BEGIN;
+        INSERT INTO accounts (id,display_name) VALUES ('00000000-0000-0000-0000-000000000001','Owner');
+        INSERT INTO organizations (id,kind,name,default_workspace_id)
+            VALUES ('00000000-0000-0000-0000-000000000002','team','Upgrade','00000000-0000-0000-0000-000000000003');
+        INSERT INTO workspaces (organization_id,id,name) SELECT id,default_workspace_id,'Existing' FROM organizations;
+        INSERT INTO notifications (id,organization_id,workspace_id,recipient_account_id,category,reason,anchor_kind,anchor_id,source_kind,source_id,read_at)
+            SELECT gen_random_uuid(),w.organization_id,w.id,'00000000-0000-0000-0000-000000000001',
+                CASE n WHEN 1 THEN 'mention' WHEN 2 THEN 'needs_action' ELSE 'update' END,
+                'test','card',w.id,'test',gen_random_uuid(),CASE WHEN n>100 THEN clock_timestamp() END
+            FROM workspaces w CROSS JOIN generate_series(1,10000) n;
+        COMMIT;").execute(&upgrade).await.unwrap();
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_full_history(&upgrade).await;
+    sqlx::query("ANALYZE notifications")
+        .execute(&upgrade)
+        .await
+        .unwrap();
+    let explain: Vec<String> = sqlx::query_scalar("EXPLAIN (ANALYZE, COSTS OFF)
+        SELECT u.category FROM (VALUES (
+            '00000000-0000-0000-0000-000000000002'::uuid,
+            '00000000-0000-0000-0000-000000000003'::uuid,
+            '00000000-0000-0000-0000-000000000001'::uuid, 'card'::text,
+            '00000000-0000-0000-0000-000000000003'::uuid
+        )) AS k(org,workspace,account,kind,anchor) LEFT JOIN LATERAL (
+            SELECT n.category FROM notifications n
+            WHERE (n.organization_id,n.workspace_id,n.recipient_account_id,n.anchor_kind,n.anchor_id)
+                = (k.org,k.workspace,k.account,k.kind,k.anchor)
+                AND n.read_at IS NULL AND n.archived_at IS NULL AND n.resolved_at IS NULL
+            ORDER BY CASE n.category WHEN 'needs_action' THEN 4 WHEN 'mention' THEN 3 WHEN 'system' THEN 2 ELSE 1 END DESC
+            LIMIT 1
+        ) u ON true").fetch_all(&upgrade).await.unwrap();
+    let explain = explain.join("\n");
+    println!("{explain}");
+    assert!(explain.contains(INDEX), "{explain}");
+    assert!(!explain.contains("Sort"), "{explain}");
 }

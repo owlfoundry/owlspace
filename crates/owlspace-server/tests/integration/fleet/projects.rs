@@ -51,11 +51,12 @@ async fn browser_project_writes_accept_the_full_root_count() {
         S::NO_CONTENT,
     )
     .await;
+    let long_prefix = "p".repeat(1100);
     let directories: Vec<_> = (0..2048)
         .map(|id| {
             json!({
                 "name": format!("folder-{id:04}"),
-                "path": format!("/fixture/reported-project/folder-{id:04}")
+                "path": format!("/{long_prefix}/folder-{id:04}")
             })
         })
         .collect();
@@ -89,6 +90,7 @@ async fn browser_project_writes_accept_the_full_root_count() {
     let project = id(&created, "project_id");
     let roots = created["roots"].as_array().unwrap();
     assert_eq!(roots.len(), directories.len());
+    assert_fenced_project_pages(&f, &token, source, project, roots, &directories).await;
     let update = json!({"name": "Renamed catalog", "expected_revision": created["revision"], "roots": roots.iter()
         .enumerate().map(|(index, root)| json!({"root_id": root["root_id"], "primary": index == 0})).collect::<Vec<_>>()});
     let updated = call_browser(Method::PUT, format!("{endpoint}/{project}"), update).await;
@@ -330,4 +332,85 @@ async fn multi_root_projects_commit_atomically_and_keep_machine_paths_private() 
             assert!(!payload.contains(secret));
         }
     }
+}
+
+async fn assert_fenced_project_pages(
+    f: &Fixture,
+    token: &str,
+    id: Uuid,
+    project: Uuid,
+    roots: &[Value],
+    directories: &[Value],
+) {
+    use axum::{
+        extract::{Request, State},
+        middleware::{self, Next},
+    };
+    use owlspace_client::{MachineCredential, OwlSpaceClient};
+    use owlspace_types::fleet::MachineBindingPageQuery;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let reads = Arc::new(AtomicUsize::new(0));
+    let mut scope = f.auth.begin_read().await.unwrap();
+    let version_before: i64 =
+        sqlx::query_scalar("SELECT binding_version FROM machines WHERE id=$1")
+            .bind(id)
+            .fetch_one(&mut *scope)
+            .await
+            .unwrap();
+    scope.commit().await.unwrap();
+    let app = f.app.clone().layer(middleware::from_fn_with_state(
+        (f.auth.clone(), reads.clone()),
+        move |State((auth, reads)): State<(AuthService, Arc<AtomicUsize>)>,
+              request: Request,
+              next: Next| async move {
+            let page = request.uri().path() == "/api/machine/bindings/pages";
+            let response = next.run(request).await;
+            if page && reads.fetch_add(1, Ordering::SeqCst) == 0 {
+                let mut tx = auth.begin().await.unwrap();
+                sqlx::query("UPDATE machines SET binding_version=binding_version+1 WHERE id=$1")
+                    .bind(id)
+                    .execute(&mut *tx)
+                    .await
+                    .unwrap();
+                tx.commit().await.unwrap();
+            }
+            response
+        },
+    ));
+    let (url, _server) = crate::cli_e2e::serve(app).await;
+    let client = OwlSpaceClient::new(&url)
+        .unwrap()
+        .machine(MachineCredential::new(token).unwrap());
+    let result = client.get_bindings().await.unwrap();
+    assert_eq!(result.binding_version, version_before + 1);
+    assert!(reads.load(Ordering::SeqCst) > 2);
+    let binding = result
+        .bindings
+        .into_iter()
+        .find(|row| row.workspace_id == f.scope.workspace_id)
+        .unwrap();
+    let project = binding
+        .projects
+        .into_iter()
+        .find(|row| row.project_id == project)
+        .unwrap();
+    assert_eq!(project.roots.len(), roots.len());
+    for ((root, expected), directory) in project.roots.iter().zip(roots).zip(directories) {
+        assert_eq!(root.root_id.to_string(), expected["root_id"]);
+        assert_eq!(project.mappings[&root.root_id], directory["path"]);
+    }
+    let stale = client
+        .get_binding_page(&MachineBindingPageQuery {
+            binding_version: version_before,
+            cursor: None,
+        })
+        .await;
+    assert!(matches!(
+        stale,
+        Err(owlspace_client::ClientError::Conflict(_))
+    ));
 }

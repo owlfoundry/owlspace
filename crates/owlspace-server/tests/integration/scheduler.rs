@@ -12,7 +12,9 @@ use common::postgres_migrated;
 use owlspace_server::{
     BuiltServer, NEXT_WAKE_AT_HEADER, SchedulerMode, ServerBuilder, ServerConfig, ServerMode,
     config::{SecretSource, SecretValue},
-    jobs::{DueJobHook, DueJobOutcome, JobError, JobFuture, MaintenanceHook},
+    jobs::{
+        DueJobHook, DueJobOutcome, JobError, JobFuture, MaintenanceHook, MaintenanceHookResult,
+    },
     record_next_wake_at,
 };
 use serde_json::{Value, json};
@@ -229,19 +231,31 @@ impl DueJobHook for FailingHook {
     }
 }
 
-impl MaintenanceHook for FailingHook {
-    fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, u64> {
-        Box::pin(async { Err(JobError::HookFailed) })
+#[derive(Default)]
+struct FailOnce(std::sync::atomic::AtomicBool);
+
+impl MaintenanceHook for FailOnce {
+    fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
+        Box::pin(async {
+            if self.0.swap(true, std::sync::atomic::Ordering::Relaxed) {
+                Ok(MaintenanceHookResult::default())
+            } else {
+                Err(JobError::HookFailed)
+            }
+        })
     }
 }
 
 struct EnqueueOnMaintenance(OffsetDateTime);
 
 impl MaintenanceHook for EnqueueOnMaintenance {
-    fn run<'a>(&'a self, pool: &'a PgPool, _: u32) -> JobFuture<'a, u64> {
+    fn run<'a>(&'a self, pool: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
         Box::pin(async move {
             insert_job(pool, self.0).await?;
-            Ok(1)
+            Ok(MaintenanceHookResult {
+                processed: 1,
+                ..MaintenanceHookResult::default()
+            })
         })
     }
 }
@@ -266,7 +280,7 @@ async fn maintenance_isolates_hook_errors_and_sweeps_new_due_work() {
     let app = ServerBuilder::single_organization(config(url))
         .with_due_job_hook(FailingHook)
         .with_due_job_hook(TestJobs(Some(passes)))
-        .with_maintenance_hook(FailingHook)
+        .with_maintenance_hook(FailOnce::default())
         .with_maintenance_hook(EnqueueOnMaintenance(future))
         .build_server()
         .await
@@ -298,8 +312,12 @@ async fn maintenance_isolates_hook_errors_and_sweeps_new_due_work() {
         )
     );
 
-    // A Core pruning failure reaches the caller with the wake of the maintenance
-    // hook that committed, without executing the independent due hook.
+    // The failed hook retries in the same window; the successful hook is not rerun.
+    elapse_extension_retry(&pool).await;
+    assert_eq!(jobs.run_maintenance(Some(3)).await.unwrap().processed, 0);
+
+    // A Core pruning failure reaches the caller with the maintenance retry wake,
+    // without executing the independent due hook.
     sqlx::query("ALTER TABLE invites RENAME TO unavailable_invites")
         .execute(&pool)
         .await
@@ -499,6 +517,21 @@ pub(super) async fn next_maintenance_window(pool: &PgPool) {
         1,
         "previous maintenance window drained"
     );
+}
+
+async fn elapse_extension_retry(pool: &PgPool) {
+    let result = sqlx::query(
+        "UPDATE maintenance_pass SET ready_at=clock_timestamp(), extension_retries=$1
+         WHERE extension_retries ? '0'",
+    )
+    .bind(sqlx::types::Json(std::collections::BTreeMap::from([(
+        0,
+        OffsetDateTime::now_utc() - time::Duration::seconds(1),
+    )])))
+    .execute(pool)
+    .await
+    .unwrap();
+    assert_eq!(result.rows_affected(), 1, "first hook has a pending retry");
 }
 
 pub(super) async fn ready_maintenance_retry(pool: &PgPool) {
@@ -856,15 +889,15 @@ struct GatedMaintenance {
 }
 
 impl MaintenanceHook for GatedMaintenance {
-    fn run<'a>(&'a self, pool: &'a PgPool, _: u32) -> JobFuture<'a, u64> {
+    fn run<'a>(&'a self, pool: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
         Box::pin(async move {
             let mut shutdown = self.shutdown.clone();
             tokio::select! {
                 () = self.start.notified() => {
                     insert_job(pool, self.future).await?;
-                    Ok(1)
+                    Ok(MaintenanceHookResult { processed: 1, ..MaintenanceHookResult::default() })
                 }
-                _ = shutdown.changed() => Ok(0),
+                _ = shutdown.changed() => Ok(MaintenanceHookResult::default()),
             }
         })
     }
@@ -1582,4 +1615,192 @@ async fn maintenance_keeps_workspace_tombstone_and_drains_aged_business_rows_in_
         .bind(home).bind(deleted.workspace_id).fetch_one(&pool).await.unwrap();
     assert_eq!(kept.0, 3);
     assert!(kept.1 >= 1);
+}
+
+#[tokio::test]
+async fn maintenance_hook_continues_full_batches_and_resumes_busy_work_on_replacement() {
+    use owlspace_server::jobs::MaintenanceContinuation;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    struct Hook {
+        calls: Arc<AtomicUsize>,
+        retry_at: OffsetDateTime,
+    }
+    impl MaintenanceHook for Hook {
+        fn run<'a>(&'a self, _: &'a PgPool, batch: u32) -> JobFuture<'a, MaintenanceHookResult> {
+            Box::pin(async move {
+                let (processed, continuation) = match self.calls.fetch_add(1, Ordering::SeqCst) {
+                    0 | 1 => (u64::from(batch), MaintenanceContinuation::More),
+                    2 => (0, MaintenanceContinuation::RetryAt(self.retry_at)),
+                    3 => (1, MaintenanceContinuation::Complete),
+                    _ => panic!("the hook already completed this window"),
+                };
+                Ok(MaintenanceHookResult {
+                    processed,
+                    continuation,
+                })
+            })
+        }
+    }
+
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let calls = Arc::new(AtomicUsize::new(0));
+    let retry_at = (OffsetDateTime::now_utc() + time::Duration::minutes(1))
+        .replace_nanosecond(0)
+        .unwrap();
+    let build = || {
+        ServerBuilder::single_organization(config(url.clone()))
+            .with_maintenance_hook(Hook {
+                calls: calls.clone(),
+                retry_at,
+            })
+            .build_server()
+    };
+    let jobs = build().await.unwrap().jobs.unwrap();
+    assert_eq!(jobs.run_maintenance(Some(3)).await.unwrap().processed, 6);
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        3,
+        "two full batches and a busy result"
+    );
+    let scheduled: OffsetDateTime = sqlx::query_scalar("SELECT ready_at FROM maintenance_pass")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    assert_eq!(scheduled, retry_at);
+    drop(jobs);
+    let replacement = build().await.unwrap().jobs.unwrap();
+    assert_eq!(
+        replacement
+            .run_maintenance(Some(3))
+            .await
+            .unwrap()
+            .next_wake_at,
+        Some(retry_at)
+    );
+    assert_eq!(calls.load(Ordering::SeqCst), 3);
+    elapse_extension_retry(&pool).await;
+    assert_eq!(
+        replacement
+            .run_maintenance(Some(3))
+            .await
+            .unwrap()
+            .processed,
+        1
+    );
+    replacement.run_maintenance(Some(3)).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 4);
+}
+
+#[tokio::test]
+async fn maintenance_discards_removed_hooks_before_scheduling_the_next_wake() {
+    use owlspace_server::jobs::MaintenanceContinuation;
+
+    struct RetryAt(OffsetDateTime);
+    impl MaintenanceHook for RetryAt {
+        fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
+            Box::pin(std::future::ready(Ok(MaintenanceHookResult {
+                processed: 0,
+                continuation: MaintenanceContinuation::RetryAt(self.0),
+            })))
+        }
+    }
+
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+    let later = now + time::Duration::hours(1);
+    let sooner = now + time::Duration::minutes(1);
+    let jobs = ServerBuilder::single_organization(config(url.clone()))
+        .with_maintenance_hook(RetryAt(later))
+        .with_maintenance_hook(RetryAt(sooner))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    assert_eq!(
+        jobs.run_maintenance(None).await.unwrap().next_wake_at,
+        Some(sooner)
+    );
+    drop(jobs);
+
+    // Elapse the removed hook's retry without waiting for wall time.
+    let past = now - time::Duration::seconds(1);
+    sqlx::query("UPDATE maintenance_pass SET ready_at=$1, extension_retries=$2")
+        .bind(past)
+        .bind(sqlx::types::Json(std::collections::BTreeMap::from([
+            (0, later),
+            (1, past),
+        ])))
+        .execute(&pool)
+        .await
+        .unwrap();
+    let replacement = ServerBuilder::single_organization(config(url))
+        .with_maintenance_hook(RetryAt(later))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    for _ in 0..2 {
+        let outcome = replacement.run_maintenance(None).await.unwrap();
+        assert_eq!(outcome.processed, 0);
+        assert_eq!(outcome.next_wake_at, Some(later));
+    }
+    let removed_pending: bool =
+        sqlx::query_scalar("SELECT extension_retries ? '1' FROM maintenance_pass")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(!removed_pending);
+}
+
+#[tokio::test]
+async fn maintenance_times_out_one_hook_and_runs_the_next() {
+    struct SlowHook;
+    impl MaintenanceHook for SlowHook {
+        fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
+            Box::pin(async {
+                tokio::time::sleep(Duration::from_millis(750)).await;
+                Ok(MaintenanceHookResult {
+                    processed: 100,
+                    ..MaintenanceHookResult::default()
+                })
+            })
+        }
+    }
+
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    setup_jobs(&pool).await;
+    let future = OffsetDateTime::now_utc() + time::Duration::minutes(1);
+    let jobs = ServerBuilder::single_organization(config(url))
+        .with_maintenance_hook(SlowHook)
+        .with_maintenance_hook(EnqueueOnMaintenance(future))
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    let before = OffsetDateTime::now_utc();
+    let result = jobs.run_maintenance(None).await.unwrap();
+    assert_eq!(result.processed, 1, "only the later hook completes");
+    let (wake, pending): (OffsetDateTime, bool) =
+        sqlx::query_as("SELECT ready_at, extension_retries ? '0' FROM maintenance_pass")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    let backoff = time::Duration::seconds(30);
+    assert!(wake >= before + backoff);
+    assert!(wake <= OffsetDateTime::now_utc() + backoff);
+    assert!(pending, "the slow hook gets a durable retry");
+    assert_eq!(
+        jobs.run_maintenance(None).await.unwrap().next_wake_at,
+        Some(wake)
+    );
 }

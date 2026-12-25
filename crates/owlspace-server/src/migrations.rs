@@ -43,6 +43,9 @@ pub enum MigrationError {
     /// An embedded or downstream MCP registration is invalid.
     #[error("invalid MCP catalog: {0}")]
     McpCatalog(String),
+    /// A deployment extension failed its build-time verification.
+    #[error("Core extension startup failed: {0}")]
+    Extension(&'static str),
     /// A required database setting was missing, empty, or unreadable.
     #[error(transparent)]
     Config(#[from] ConfigError),

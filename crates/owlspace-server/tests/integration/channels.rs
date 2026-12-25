@@ -2679,3 +2679,96 @@ async fn organization_fifo_evicts_hidden_attachments_and_serializes_cross_worksp
     files.reconcile_usage(right.scope).await.unwrap();
     assert_eq!((left.chat_bytes().await, right.chat_bytes().await), (4, 4));
 }
+
+#[tokio::test]
+async fn organization_fifo_skips_deleted_workspace_until_chat_gc() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let root = tempfile::tempdir().unwrap();
+    let active = server_fixture(
+        url,
+        pool,
+        None,
+        Some(PayloadStorage::Local(root.path().into())),
+        FileLimits {
+            chat_files_pool_bytes: 8,
+            max_chat_file_size_bytes: 7,
+            ..FileLimits::default()
+        },
+        "/",
+    )
+    .await;
+    let mut tx = active.auth.begin().await.unwrap();
+    let scope = active
+        .auth
+        .authority()
+        .create_workspace(
+            &mut tx,
+            human(active.owner),
+            active.scope.organization_id,
+            "Disposable workspace",
+            DefaultAccess::Write,
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let deleted = Fixture {
+        app: active.app.clone(),
+        pool: active.pool.clone(),
+        auth: active.auth.clone(),
+        jobs: active.jobs.clone(),
+        files: active.files.clone(),
+        scope,
+        owner: active.owner,
+    };
+    let private = deleted
+        .create(deleted.owner, Kind::Private, "Oldest payload")
+        .await
+        .id;
+    let (_, old) = deleted
+        .post_file(deleted.owner, private, "deleted-oldest", b"old!")
+        .await;
+    let public = active
+        .create(active.owner, Kind::Public, "Surviving channel")
+        .await
+        .id;
+    let board = active.board().await;
+    let card = active
+        .card(active.owner, board, "Surviving Card", (None, None))
+        .await
+        .unwrap();
+    let (_, first) = active
+        .post_file(active.owner, public, "first", b"one!")
+        .await;
+    let mut tx = active.auth.begin().await.unwrap();
+    active
+        .auth
+        .authority()
+        .set_workspace_lifecycle(
+            &mut tx,
+            human(active.owner),
+            scope,
+            owlspace_server::authority::WorkspaceLifecycle::Delete,
+        )
+        .await
+        .unwrap()
+        .commit(tx, active.auth.authority())
+        .await
+        .unwrap();
+    assert_eq!(deleted.chat_bytes().await, 0);
+    assert!(!deleted.file_state(old).await.1);
+
+    let (_, second) = active
+        .post_file(active.owner, public, "second", b"second")
+        .await;
+    assert!(active.file_state(first).await.1);
+    assert!(!active.file_state(second).await.1);
+    let third = active
+        .comment_file(active.owner, &card, "third", b"third")
+        .await;
+    assert!(active.file_state(second).await.1);
+    assert!(!active.file_state(third).await.1);
+    assert!(!deleted.file_state(old).await.1);
+    assert_eq!(active.chat_bytes().await, 5);
+}

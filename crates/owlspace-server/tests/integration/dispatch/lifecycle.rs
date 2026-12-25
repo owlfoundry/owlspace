@@ -4969,3 +4969,79 @@ async fn create_dispatch_group(
     .await;
     group
 }
+
+#[tokio::test]
+async fn restored_card_comment_mention_cannot_claim_the_previous_offer() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    open_carrier(&f, target.agent_id, &gateway, false).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let board = f.board("Comment mention epochs").await;
+    let card = f.create(human(f.owner), board, "Source Card").await;
+    let caller = human(f.owner);
+    let first = comment(
+        &f,
+        caller,
+        on(&card),
+        "First mention",
+        Some(target.agent_id),
+    )
+    .await;
+    let delivery = |revision| {
+        sqlx::query_scalar::<_, Uuid>("SELECT id FROM deliveries WHERE source_kind='card_comment' AND source_id=$1 AND source_revision=$2")
+            .bind(first.id).bind(revision).fetch_one(&f.pool)
+    };
+    let old = delivery(first.revision).await.unwrap();
+    jobs.run_due_jobs(None).await.unwrap();
+    let old_offer = from_offer(&f, old).await;
+    let edit = |revision| CommentTarget::Edit {
+        card_id: card.id,
+        comment: rev(first.id, revision),
+    };
+    let retained = comment(
+        &f,
+        caller,
+        edit(first.revision),
+        "Edit with same mention",
+        Some(target.agent_id),
+    )
+    .await;
+    assert!(matches!(
+        jobs.dispatch()
+            .reconcile(&target.credential, old_offer.attempt)
+            .await
+            .unwrap(),
+        Reconciliation::Claimable
+    ));
+    let removed = comment(&f, caller, edit(retained.revision), "Remove mention", None).await;
+    let restored = comment(
+        &f,
+        caller,
+        edit(removed.revision),
+        "Restore mention",
+        Some(target.agent_id),
+    )
+    .await;
+    let current = delivery(restored.revision).await.unwrap();
+    assert_ne!(old, current);
+    assert!(matches!(
+        jobs.dispatch()
+            .claim(&target.credential, old_offer.attempt, None)
+            .await,
+        Err(DeliveryError::Stale)
+    ));
+    assert_eq!(row(&f, old).await.0, "superseded");
+    jobs.run_due_jobs(None).await.unwrap();
+    let offer = from_offer(&f, current).await;
+    assert!(matches!(
+        jobs.dispatch()
+            .claim(&target.credential, offer.attempt, None)
+            .await
+            .unwrap(),
+        Claim::Held { .. }
+    ));
+}

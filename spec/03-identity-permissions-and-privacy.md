@@ -212,6 +212,8 @@ OAuth authorization uses the same Authorizer ceilings, scope intersection, live 
 
 ## Collaboration identity and personal state
 
+Trusted Core extensions can check current Workspace Write eligibility on a read-only snapshot. The check intersects live Workspace authority with the presented credential grant: Scoped PAT Workspace scope or Agent Write permission. Browser checks revalidate the session within the same snapshot. Eligibility authorizes a read projection; extension writes recheck live authority under the existing mutation fences and apply deployment write policy.
+
 `whoami` evaluates the bearer and current authority together. An Agent receives its live registration, owner, Machine, Workspace, and effective capabilities. A Human receives the Organization role and the intersection of the credential grant and live Authorizer admissions. Archived Workspaces remain readable when admitted; suspended Organizations retain authorized reads and deny work writes. Deleted or inaccessible Workspaces are omitted. The identity and collaboration directory projections contain no credentials, email addresses, Machine paths, or Group topology.
 
 Workspace Read admits the collaboration directory. `can_dispatch` applies the current Machine dispatch grants, target owner ceiling, and credential eligibility. Presence uses current carriers or managed runtime observations as advisory context, separate from dispatch authorization.

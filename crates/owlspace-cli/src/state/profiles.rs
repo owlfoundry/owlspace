@@ -24,7 +24,7 @@ const PROFILE_DATA: &[&str] = &[
 ];
 
 /// Maximum number of project directories in one Machine report.
-pub const MAX_PROJECT_DIRECTORIES: usize = 2048;
+pub use owlspace_types::fleet::MAX_PROJECT_DIRECTORIES;
 
 #[derive(Deserialize, Serialize)]
 struct RemovalMarker {

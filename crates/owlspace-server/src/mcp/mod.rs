@@ -56,7 +56,6 @@ use tower::ServiceExt as _;
 use url::{Position, Url};
 
 use crate::{
-    ExtensionContext,
     auth::{AuthError, AuthService, CursorCodec, MCP_PATH, McpCaller, parse_bearer},
     config::SecretValue,
     files::SpaceFiles,
@@ -533,22 +532,20 @@ impl Call {
 
 impl AgentMcp {
     pub(crate) fn new(
-        extension: &ExtensionContext,
-        internal_scheduler: bool,
+        jobs: &JobRunner,
+        files: Option<&SpaceFiles>,
+        wake: Option<&WakeCoordinator>,
         signing_secret: &SecretValue,
         provider: Option<Arc<dyn catalog::McpExtensionProvider>>,
     ) -> Result<Self, crate::migrations::MigrationError> {
         let downloads = crate::auth::files::DownloadSigner::new(signing_secret);
-        let feed = crate::auth::feed::Feed::new(signing_secret, extension.jobs.clone());
-        let collaboration =
-            extension
-                .auth
-                .collaboration_routes(extension.files.as_ref(), &downloads, feed);
+        let feed = crate::auth::feed::Feed::new(signing_secret, jobs.clone());
+        let collaboration = jobs.auth().collaboration_routes(files, &downloads, feed);
         Ok(Self {
             server: Arc::new(Server {
-                auth: extension.auth.clone(),
-                jobs: extension.jobs.clone(),
-                files: extension.files.clone(),
+                auth: jobs.auth().clone(),
+                jobs: jobs.clone(),
+                files: files.cloned(),
                 downloads,
                 collaboration,
                 cursor: CursorCodec::new(signing_secret, b"owlspace/mcp-cursors/v1", 8192),
@@ -556,7 +553,7 @@ impl AgentMcp {
                     catalog::Catalog::new(provider)
                         .map_err(crate::migrations::MigrationError::McpCatalog)?,
                 ),
-                wake: internal_scheduler.then(|| extension.wake.clone()),
+                wake: wake.cloned(),
             }),
             permits: Arc::new(Semaphore::new(MAX_IN_FLIGHT)),
             connector_requests: Arc::new(Semaphore::new(MAX_CONNECTOR_REQUESTS)),

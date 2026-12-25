@@ -1,6 +1,6 @@
 use axum::{
     Extension, Json, Router,
-    extract::{DefaultBodyLimit, Path, State, rejection::JsonRejection},
+    extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
@@ -225,6 +225,7 @@ impl AuthService {
             .route("/api/machine/enrollments/inspect", post(inspect_enrollment))
             .route("/api/machine/enrollments/redeem", post(redeem_enrollment))
             .route("/api/machine/bindings", get(bindings))
+            .route("/api/machine/bindings/pages", get(binding_page))
             .route("/api/machine/runtime-accounts", put(report_runtime_accounts).layer(DefaultBodyLimit::max(128 * 1024)))
             .route("/api/machine/runtime-logins/claim", post(claim_runtime_login))
             .route("/api/machine/runtime-logins/{operation}", put(update_runtime_login).layer(DefaultBodyLimit::max(1024)))
@@ -236,7 +237,7 @@ impl AuthService {
             )
             .route(
                 "/api/machine/project-directories",
-                put(publish_directories).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
+                put(publish_directories).layer(DefaultBodyLimit::max(owlspace_types::fleet::MAX_PROJECT_REPORT_BYTES)),
             )
             .route(
                 "/api/machine/organizations/{org}/workspaces/{workspace}/instructions",
@@ -732,7 +733,23 @@ async fn bindings(
     State(service): State<AuthService>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse> {
-    Ok(Json(service.binding_snapshot(bearer(&headers)?).await?))
+    Ok(Json(service.binding_manifest(bearer(&headers)?).await?))
+}
+
+async fn binding_page(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Query(query): Query<owlspace_types::fleet::MachineBindingPageQuery>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service
+            .binding_page(
+                bearer(&headers)?,
+                query.binding_version,
+                query.cursor.as_deref(),
+            )
+            .await?,
+    ))
 }
 
 async fn publish_directories(

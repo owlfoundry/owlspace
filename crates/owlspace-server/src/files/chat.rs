@@ -97,6 +97,7 @@ pub trait ChatOwner: Send + Sync {
         owner_operation: &'a str,
     ) -> FileFuture<'a, usize>;
     /// Read one bounded Organization FIFO page across both discussion owner types.
+    /// Deleted Workspaces have already released their usage and await asynchronous cleanup.
     fn fifo_page<'a>(
         &'a self,
         db: &'a mut PgConnection,

@@ -1,6 +1,6 @@
 //! Durable, resumable maintenance. The lease owns a slice, not a database connection.
 
-use std::time::Duration;
+use std::{collections::BTreeMap, time::Duration};
 
 use sqlx::{AssertSqlSafe, PgPool};
 use time::OffsetDateTime;
@@ -13,7 +13,7 @@ use crate::{
     kanban::KanbanError,
 };
 
-use super::{DueJobOutcome, JobError, JobRunner, maintenance};
+use super::{DueJobOutcome, JobError, JobRunner, MaintenanceContinuation, maintenance};
 
 pub(super) const WINDOW: Duration = Duration::from_hours(6);
 const SLICE: Duration = Duration::from_secs(12);
@@ -30,6 +30,14 @@ const VIEWER_POSTING_MASK: i32 = {
 const AUTOMATION_MASK: i32 = {
     let mut index = 0;
     while !matches!(KINDS[index], Kind::Automation) {
+        index += 1;
+    }
+    1 << index
+};
+
+const EXTENSIONS_MASK: i32 = {
+    let mut index = 0;
+    while !matches!(KINDS[index], Kind::Extensions) {
         index += 1;
     }
     1 << index
@@ -190,7 +198,7 @@ pub(super) struct Batch {
     pub(super) oldest_expiry: Option<OffsetDateTime>,
     pub(super) automation: Option<AutomationCursor>,
     pub(super) archive: Option<ArchiveCursor>,
-    pub(super) next_extension: Option<i32>,
+    pub(super) extension: Option<(i32, Option<OffsetDateTime>)>,
     pub(super) audit: Option<AuditCursor>,
 }
 
@@ -238,6 +246,7 @@ struct Pass {
     next_kind: i16,
     remaining_kinds: i32,
     next_extension: i32,
+    extension_retries: sqlx::types::Json<BTreeMap<i32, OffsetDateTime>>,
     lease_token: Uuid,
     replay_organization_id: Option<Uuid>,
     replay_workspace_id: Option<Uuid>,
@@ -248,6 +257,28 @@ struct Pass {
 }
 
 impl Pass {
+    fn extension_due(&self, hooks: usize) -> Option<i32> {
+        let index = self.next_extension.cast_unsigned() as usize;
+        if index < hooks {
+            return Some(self.next_extension);
+        }
+        let now = OffsetDateTime::now_utc();
+        self.extension_retries
+            .iter()
+            .filter(|&(_, &at)| at <= now)
+            .min_by_key(|&(_, at)| at)
+            .map(|(&index, _)| index)
+    }
+
+    fn runnable(&self, hooks: usize) -> i32 {
+        // Let the extension phase clear itself when all indexed hooks are gone.
+        if self.extension_due(hooks).is_none() && !self.extension_retries.is_empty() {
+            self.remaining_kinds & !EXTENSIONS_MASK
+        } else {
+            self.remaining_kinds
+        }
+    }
+
     async fn claim(
         pool: &PgPool,
         start_window: Option<Duration>,
@@ -277,6 +308,7 @@ impl Pass {
             remaining_kinds=CASE WHEN new_window THEN $2 ELSE remaining_kinds & $2 END,
             next_kind=CASE WHEN new_window THEN 0 ELSE next_kind END,
             next_extension=CASE WHEN new_window THEN 0 ELSE next_extension END,
+            extension_retries=CASE WHEN new_window THEN '{}'::jsonb ELSE extension_retries END,
             replay_organization_id=CASE WHEN NOT new_window THEN replay_organization_id END,
             replay_workspace_id=CASE WHEN NOT new_window THEN replay_workspace_id END,
             audit_cursor=CASE WHEN new_window THEN '{\"after\":null,\"revisit\":false}'::jsonb ELSE audit_cursor END,
@@ -288,7 +320,7 @@ impl Pass {
             automation_cursor=CASE WHEN new_window THEN '{\"after\":null,\"revisit\":false}'::jsonb ELSE automation_cursor END,
             lease_token=gen_random_uuid(),lease_until=statement_timestamp()+$3*interval '1 second'
          FROM eligible WHERE singleton
-         RETURNING cutoff_at,next_kind,remaining_kinds,next_extension,lease_token,replay_organization_id,replay_workspace_id,
+         RETURNING cutoff_at,next_kind,remaining_kinds,next_extension,extension_retries,lease_token,replay_organization_id,replay_workspace_id,
             archive_completed_at,archive_organization_id,archive_workspace_id,archive_card_id,archive_revisit,automation_cursor,audit_cursor",
     ).bind(seconds).bind(mask).bind(f64::from(LEASE_SECONDS)).fetch_optional(pool).await
     }
@@ -298,7 +330,7 @@ impl Pass {
             "UPDATE maintenance_pass SET next_kind=$2,remaining_kinds=$3,
                 replay_organization_id=$4,replay_workspace_id=$5,
                 archive_completed_at=$6,archive_organization_id=$7,archive_workspace_id=$8,
-                archive_card_id=$9,archive_revisit=$10,next_extension=$11,automation_cursor=$12,audit_cursor=$13
+                archive_card_id=$9,archive_revisit=$10,next_extension=$11,automation_cursor=$12,audit_cursor=$13,extension_retries=$14
              WHERE singleton AND lease_token=$1 AND lease_until>clock_timestamp()",
         )
         .bind(self.lease_token)
@@ -314,13 +346,19 @@ impl Pass {
         .bind(self.next_extension)
         .bind(self.automation_cursor)
         .bind(self.audit_cursor)
+        .bind(&self.extension_retries)
         .execute(pool)
         .await?
         .rows_affected()
             == 1)
     }
 
-    async fn release(&self, pool: &PgPool, delay: i32) -> sqlx::Result<Option<OffsetDateTime>> {
+    async fn release(
+        &self,
+        pool: &PgPool,
+        delay: i32,
+        extension_wake: Option<OffsetDateTime>,
+    ) -> sqlx::Result<Option<OffsetDateTime>> {
         Ok(sqlx::query_scalar(
             "UPDATE maintenance_pass SET
             cutoff_at=CASE WHEN remaining_kinds<>0 THEN cutoff_at END,
@@ -328,12 +366,15 @@ impl Pass {
             next_extension=CASE WHEN remaining_kinds=0 THEN 0 ELSE next_extension END,
             replay_organization_id=CASE WHEN remaining_kinds<>0 THEN replay_organization_id END,
             replay_workspace_id=CASE WHEN remaining_kinds<>0 THEN replay_workspace_id END,
-            ready_at=statement_timestamp()+$2*interval '1 second',lease_token=NULL,lease_until=NULL
+            ready_at=COALESCE($3,statement_timestamp()+$2*interval '1 second'),extension_retries=$4,
+            lease_token=NULL,lease_until=NULL
          WHERE singleton AND lease_token=$1 AND lease_until>clock_timestamp()
          RETURNING CASE WHEN cutoff_at IS NOT NULL THEN ready_at END",
         )
         .bind(self.lease_token)
         .bind(f64::from(delay))
+        .bind(extension_wake)
+        .bind(&self.extension_retries)
         .fetch_optional(pool)
         .await?
         .flatten())
@@ -394,18 +435,24 @@ async fn slice(
         });
     };
 
+    let hooks = jobs.maintenance_hooks.len();
+    // A replacement with fewer hooks must not schedule another wake for a removed hook.
+    pass.extension_retries
+        .retain(|&index, _| (index.cast_unsigned() as usize) < hooks);
+
     let mut outcome = DueJobOutcome::default();
     let mut stalled = 0;
     let mut failure = None;
     let mut first_busy_replay = None;
     let mut busy = false;
     for _ in 0..MAX_BATCHES {
-        if pass.remaining_kinds == 0 || pass.remaining_kinds & !stalled == 0 {
+        let runnable = pass.runnable(hooks) & !stalled;
+        if runnable == 0 {
             break;
         }
         let index = (0..KINDS.len())
             .map(|offset| (usize::from(pass.next_kind.cast_unsigned()) + offset) % KINDS.len())
-            .find(|index| pass.remaining_kinds & !stalled & (1 << index) != 0)
+            .find(|index| runnable & (1 << index) != 0)
             .expect("non-empty maintenance mask");
         let kind = KINDS[index];
         // Leave time to save the cursor and release the lease. A slow/locked phase
@@ -520,8 +567,15 @@ async fn slice(
         if let Some(archive) = batch.archive {
             pass.archive = archive;
         }
-        if let Some(cursor) = batch.next_extension {
-            pass.next_extension = cursor;
+        if let Some((hook, retry_at)) = batch.extension {
+            if hook == pass.next_extension {
+                pass.next_extension += 1;
+            }
+            if let Some(retry_at) = retry_at {
+                pass.extension_retries.insert(hook, retry_at);
+            } else {
+                pass.extension_retries.remove(&hook);
+            }
         }
         pass.next_kind =
             i16::try_from((index + 1) % KINDS.len()).expect("maintenance kinds fit smallint");
@@ -538,7 +592,10 @@ async fn slice(
     } else {
         0
     };
-    let wake = pass.release(pool, delay).await?;
+    let extension_wake = (pass.remaining_kinds == EXTENSIONS_MASK && pass.runnable(hooks) == 0)
+        .then(|| pass.extension_retries.values().min().copied())
+        .flatten();
+    let wake = pass.release(pool, delay, extension_wake).await?;
     if let Some(wake) = wake {
         outcome.arm_earlier(wake);
     }
@@ -616,37 +673,63 @@ async fn run_batch(
             Some(files) => maintenance::files(files, cutoff, limit.min(20)).await?,
             None => Batch::default(),
         },
-        Kind::Extensions => {
-            let index = pass.next_extension.cast_unsigned() as usize;
-            let Some(hook) = jobs.maintenance_hooks.get(index) else {
-                return Ok(Batch::default());
-            };
-            // The legacy hook contract is one bounded invocation per hook and window.
-            let processed = match tokio::time::timeout(
-                Duration::from_millis(500),
-                hook.run(pool, limit.min(100)),
-            )
-            .await
-            {
-                Ok(Ok(count)) => count,
-                Ok(Err(error)) => {
-                    tracing::warn!(hook_index = index, %error, "maintenance hook failed");
-                    0
-                }
-                Err(_) => {
-                    tracing::warn!(hook_index = index, "maintenance hook timed out");
-                    0
-                }
-            };
-            Batch {
-                processed,
-                more_possible: index + 1 < jobs.maintenance_hooks.len(),
-                next_extension: Some(pass.next_extension + 1),
-                ..Batch::default()
-            }
-        }
+        Kind::Extensions => return extension_batch(jobs, pass, limit, deadline).await,
     };
     Ok(batch)
+}
+
+async fn extension_batch(
+    jobs: &JobRunner,
+    pass: &Pass,
+    limit: u32,
+    deadline: Instant,
+) -> Result<Batch, JobError> {
+    let pool = &jobs.pool;
+    let len = jobs.maintenance_hooks.len();
+    let Some(index) = pass.extension_due(len) else {
+        return Ok(Batch::default());
+    };
+    let hook = &jobs.maintenance_hooks[index.cast_unsigned() as usize];
+    let now = OffsetDateTime::now_utc();
+    let result = timeout_at(
+        (Instant::now() + Duration::from_millis(500)).min(deadline - Duration::from_millis(100)),
+        hook.run(pool, limit.min(100)),
+    )
+    .await;
+    let (processed, retry_at) = match result {
+        Ok(Ok(result)) => (
+            result.processed,
+            match result.continuation {
+                MaintenanceContinuation::Complete => None,
+                MaintenanceContinuation::More if result.processed > 0 => Some(now),
+                MaintenanceContinuation::More => Some(now + time::Duration::seconds(2)),
+                MaintenanceContinuation::RetryAt(at) => {
+                    Some(at.max(now + time::Duration::seconds(2)))
+                }
+            },
+        ),
+        Ok(Err(error)) => {
+            tracing::warn!(hook_index = index, %error, "maintenance hook failed");
+            (0, Some(now + time::Duration::seconds(30)))
+        }
+        Err(_) => {
+            tracing::warn!(hook_index = index, "maintenance hook timed out");
+            (0, Some(now + time::Duration::seconds(30)))
+        }
+    };
+    Ok(Batch {
+        processed,
+        more_possible: retry_at.is_some()
+            || ((pass.next_extension + i32::from(index == pass.next_extension)).cast_unsigned()
+                as usize)
+                < len
+            || pass
+                .extension_retries
+                .keys()
+                .any(|&pending| pending != index),
+        extension: Some((index, retry_at)),
+        ..Batch::default()
+    })
 }
 
 // Bound scanned candidates separately from locks acquired: a locked final row is not
