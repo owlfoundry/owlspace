@@ -29,6 +29,7 @@ import {
   markSetupComplete,
   reloadSession,
   required,
+  useOwlAuthConfig,
   useSetup,
   type Schema,
 } from "../api/session";
@@ -51,46 +52,61 @@ import {
 import { field, useAction } from "../components/ui/action";
 import { isInvitation, safeReturn, rememberReturn } from "../routes";
 
+const hasLandingPage = new URL(appUrl("")).pathname !== "/";
+
 export function AuthFrame({
   title,
   detail,
   children,
   kicker,
   wide = false,
+  bareSignIn = false,
 }: {
   title: string;
   detail?: string | undefined;
   children: ReactNode;
   kicker?: string;
   wide?: boolean;
+  bareSignIn?: boolean;
 }) {
+  const { t, locale } = useLocale();
   return (
     <main className="entry">
-      <div className="entry-center">
+      <div className="entry-bar compact-controls">
+        {hasLandingPage && (
+          <a className="entry-back" href={locale === "zh" ? "/zh/" : "/"}>
+            <span aria-hidden="true">←</span> {t("auth.backToSite")}
+          </a>
+        )}
+        <div className="entry-controls">
+          <LanguagePicker />
+          <ThemePicker compact />
+        </div>
+      </div>
+      <div
+        className={bareSignIn ? "entry-center entry-sign-in" : "entry-center"}
+      >
         <header className="entry-brand">
           <img
             src={appUrl("favicon.svg")}
-            alt="OwlSpace"
-            width="40"
-            height="40"
+            alt=""
+            width={bareSignIn ? 44 : 40}
+            height={bareSignIn ? 44 : 40}
           />
           {kicker && <p className="eyebrow">{kicker}</p>}
           <h1>{title}</h1>
           {detail && <p className="lead">{detail}</p>}
         </header>
-        <section
-          className={wide ? "entry-card entry-card--wide" : "entry-card"}
-        >
-          {children}
-        </section>
+        {bareSignIn ? (
+          children
+        ) : (
+          <section
+            className={wide ? "entry-card entry-card--wide" : "entry-card"}
+          >
+            {children}
+          </section>
+        )}
       </div>
-      <footer className="entry-footer">
-        <div className="row">
-          <Icon name="globe" />
-          <LanguagePicker />
-        </div>
-        <ThemePicker compact />
-      </footer>
     </main>
   );
 }
@@ -191,6 +207,16 @@ function ProviderMark({ brand }: { brand: ReturnType<typeof providerBrand> }) {
   return <Icon name="lock" />;
 }
 
+const lastProviderKey = "owlspace.last_auth_provider";
+
+function readLastProvider() {
+  try {
+    return localStorage.getItem(lastProviderKey);
+  } catch {
+    return null;
+  }
+}
+
 export function SignInMethods({
   modes,
   returnTo,
@@ -206,85 +232,102 @@ export function SignInMethods({
 }) {
   const { t, locale } = useLocale();
   const action = useAction();
-  const discovery = useQuery({
-    queryKey: ["owlauth-config"],
-    enabled: modes.auth_owlauth,
-    queryFn: async ({ signal }) =>
-      required(await api.GET("/api/browser/auth/owlauth/config", { signal })),
-  });
+  const discovery = useOwlAuthConfig(modes.auth_owlauth);
+  const [lastProvider] = useState(readLastProvider);
+  const [continuing, setContinuing] = useState<string | undefined | null>(null);
   const choices = owlAuthChoices(
     discovery.isError ? undefined : discovery.data,
   );
-  const direct = (key?: string) =>
+  const primary =
+    choices.providers.find(({ key }) => key === lastProvider)?.key ??
+    choices.providers[0]?.key;
+  const direct = (key?: string) => {
+    if (continuing !== null) return;
     void action.run(async () => {
-      const invite = returnTo && isInvitation(returnTo);
-      const target =
-        returnTo && (invite || consent) ? new URL(appUrl(returnTo)) : null;
-      const result = required(
-        await api.POST("/api/browser/auth/owlauth/login", {
-          body: owlAuthLoginBody(target, key, languageTag(locale)),
-        }),
-      );
-      rememberReturn(invite || consent ? null : returnTo);
-      const hosted = new URL(result.hosted_url);
-      if (hosted.protocol !== "https:" && hosted.protocol !== "http:")
-        throw new ValidationError("validation.loginAddress");
-      location.assign(hosted.href);
+      setContinuing(key);
+      if (key !== undefined) {
+        try {
+          localStorage.setItem(lastProviderKey, key);
+        } catch {
+          // Sign-in works without remembering a provider.
+        }
+      }
+      try {
+        const invite = returnTo && isInvitation(returnTo);
+        const target =
+          returnTo && (invite || consent) ? new URL(appUrl(returnTo)) : null;
+        const result = required(
+          await api.POST("/api/browser/auth/owlauth/login", {
+            body: owlAuthLoginBody(target, key, languageTag(locale)),
+          }),
+        );
+        rememberReturn(invite || consent ? null : returnTo);
+        const hosted = new URL(result.hosted_url);
+        if (hosted.protocol !== "https:" && hosted.protocol !== "http:")
+          throw new ValidationError("validation.loginAddress");
+        location.assign(hosted.href);
+      } catch (error) {
+        setContinuing(null);
+        throw error;
+      }
     });
+  };
+  function method(label: string, icon: ReactNode, key?: string, name?: string) {
+    const pending = continuing === key;
+    return (
+      <Button
+        className="auth-provider"
+        key={key === undefined ? "hosted" : `provider:${key}`}
+        variant={key === primary ? "primary" : "secondary"}
+        disabled={continuing !== null}
+        pending={pending}
+        icon={icon}
+        onClick={() => direct(key)}
+      >
+        <span className="auth-provider-label">
+          {pending
+            ? name
+              ? t("auth.continuingToProvider", { provider: name })
+              : t("auth.continuing")
+            : label}
+        </span>
+        {!pending && key === lastProvider && (
+          <small className="auth-provider-last-used">
+            {t("auth.lastUsed")}
+          </small>
+        )}
+      </Button>
+    );
+  }
   return (
     <div className="sign-in-methods">
       {modes.auth_owlauth && (
         <div className="auth-provider-list">
-          {discovery.isPending && !discovery.isError ? (
+          {discovery.isPending ? (
             <Skeleton />
           ) : (
             <>
-              {choices.providers.map(({ key, brand, name }) => (
-                <Button
-                  className="auth-provider"
-                  key={key}
-                  disabled={action.pending}
-                  icon={<ProviderMark brand={brand} />}
-                  onClick={() => direct(key)}
-                >
-                  <span>
-                    {t("auth.providerSignIn", {
-                      provider:
-                        brand === "feishu" && name.toLowerCase() === "feishu"
-                          ? t("auth.feishu")
-                          : name,
-                    })}
-                  </span>
-                </Button>
-              ))}
-              {choices.hasEmail && (
-                <Button
-                  className="auth-provider"
-                  disabled={action.pending}
-                  icon={<Icon name="mail" />}
-                  onClick={() => direct()}
-                >
-                  <span>
-                    {t("auth.continueEmail")}
-                    {modes.auth_local_password && (
-                      <small className="muted">
-                        {" "}
-                        · {t("auth.passwordless")}
-                      </small>
-                    )}
-                  </span>
-                </Button>
-              )}
-              {choices.useHostedFallback && (
-                <Button
-                  className="auth-provider"
-                  disabled={action.pending}
-                  icon={<Icon name="lock" />}
-                  onClick={() => direct()}
-                >
-                  <span>{t("auth.continueOwlAuth")}</span>
-                </Button>
-              )}
+              {choices.providers.map(({ key, brand, name }) => {
+                const provider =
+                  brand === "feishu" && name.toLowerCase() === "feishu"
+                    ? t("auth.feishu")
+                    : name;
+                return method(
+                  t("auth.providerSignIn", { provider }),
+                  <ProviderMark brand={brand} />,
+                  key,
+                  provider,
+                );
+              })}
+              {choices.hasEmail &&
+                method(
+                  modes.auth_local_password
+                    ? `${t("auth.continueEmail")} · ${t("auth.passwordless")}`
+                    : t("auth.continueEmail"),
+                  <Icon name="mail" />,
+                )}
+              {choices.useHostedFallback &&
+                method(t("auth.continueOwlAuth"), <Icon name="lock" />)}
             </>
           )}
           <ErrorState error={action.error} />
@@ -339,8 +382,16 @@ export function Login({
   const navigate = useNavigate();
   const setup = useSetup();
   const returnTo = safeReturn(location.state?.returnTo);
+  const bareSignIn =
+    capabilities.auth_owlauth &&
+    !capabilities.auth_local_password &&
+    !setup.data;
   return (
-    <AuthFrame title={t("auth.signInToOwlSpace")}>
+    <AuthFrame
+      title={t("auth.signInToOwlSpace")}
+      detail={bareSignIn ? t("auth.signInDetail") : undefined}
+      bareSignIn={bareSignIn}
+    >
       {location.state?.confirmation && (
         <p className="confirmation" role="status">
           {String(location.state.confirmation)}
@@ -370,6 +421,17 @@ export function Login({
           {t("auth.noAccount")}{" "}
           <Link to="/signup">{t("auth.createAccount")}</Link>
         </p>
+      )}
+      {bareSignIn && (
+        <footer className="entry-trust">
+          <p>{t("auth.trust")}</p>
+          {hasLandingPage && (
+            <div className="entry-legal">
+              <a href="/terms/">{t("auth.terms")}</a>
+              <a href="/privacy/">{t("auth.privacy")}</a>
+            </div>
+          )}
+        </footer>
       )}
     </AuthFrame>
   );

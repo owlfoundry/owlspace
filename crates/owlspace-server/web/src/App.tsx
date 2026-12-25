@@ -1,6 +1,7 @@
 import { useLocale } from "./i18n/provider";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router";
+import { readOwlAuthConfig } from "./api/owlauth-config-cache";
 import {
   useCapabilities,
   useSession,
@@ -349,20 +350,33 @@ function Experience() {
         />
       </AuthFrame>
     );
-  if (session.isPending || capabilities.isPending)
+  if (session.isPending || capabilities.isPending) {
+    const knownAccount =
+      !!session.data ||
+      document.cookie
+        .split(";")
+        .some((entry) => entry.trim() === "owlspace_logged_in=1");
+    const title = t(
+      knownAccount ? "app.checkingYourSession" : "app.openingOwlspace",
+    );
+    // Avoid flashing the startup card on return to a warm login. The session
+    // and capabilities still decide whether the login can be shown.
+    if (
+      !knownAccount &&
+      (where.pathname === "/" || where.pathname === "/login") &&
+      readOwlAuthConfig()
+    )
+      return (
+        <p className="sr-only" role="status">
+          {title}
+        </p>
+      );
     return (
-      <AuthFrame
-        title={
-          document.cookie
-            .split(";")
-            .some((entry) => entry.trim() === "owlspace_logged_in=1")
-            ? t("app.checkingYourSession")
-            : t("app.openingOwlspace")
-        }
-      >
+      <AuthFrame title={title}>
         <Skeleton />
       </AuthFrame>
     );
+  }
   if (
     session.data?.must_change_password &&
     !where.pathname.startsWith("/reset-password")

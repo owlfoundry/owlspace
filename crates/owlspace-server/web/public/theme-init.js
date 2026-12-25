@@ -1,7 +1,9 @@
 (() => {
   let preference;
   try {
-    preference = localStorage.getItem("owlspace.theme");
+    preference =
+      localStorage.getItem("owlspace.theme") ??
+      localStorage.getItem("owlspace-theme");
   } catch {
     // System preference still works when storage is disabled.
   }

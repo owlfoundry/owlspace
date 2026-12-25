@@ -12,6 +12,7 @@ import { Icon, SegmentedControl } from "./components/ui";
 
 type Theme = "system" | "light" | "dark";
 const storageKey = "owlspace.theme";
+const siteStorageKey = "owlspace-theme";
 const ThemeContext = createContext<{
   theme: Theme;
   choose: (_theme: Theme) => void;
@@ -19,7 +20,8 @@ const ThemeContext = createContext<{
 
 function read(): Theme {
   try {
-    const stored = localStorage.getItem(storageKey);
+    const stored =
+      localStorage.getItem(storageKey) ?? localStorage.getItem(siteStorageKey);
     if (stored === "light" || stored === "dark") return stored;
   } catch {
     /* The system setting still works without storage. */
@@ -47,7 +49,8 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
     };
     apply();
     const sync = (event: StorageEvent) => {
-      if (event.key === storageKey) setTheme(read());
+      if (event.key === storageKey || event.key === siteStorageKey)
+        setTheme(read());
     };
     width.addEventListener("change", apply);
     media.addEventListener("change", apply);
