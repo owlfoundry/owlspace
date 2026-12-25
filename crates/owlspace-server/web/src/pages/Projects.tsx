@@ -18,6 +18,7 @@ import type { Scope } from "../api/workspace-cache";
 import { ProjectDirectorySource } from "../components/ProjectDirectorySource";
 import { ProjectCreation, ProjectPicker } from "../components/ProjectPicker";
 import {
+  Radio,
   Button,
   Combobox,
   Dialog,
@@ -265,8 +266,7 @@ function EditProject({
               {roots.length > 1 && (
                 <>
                   <label className="project-role-row">
-                    <input
-                      type="radio"
+                    <Radio
                       name="primary"
                       checked={root.key === primaryKey}
                       onChange={() => setPrimary(root.key)}
@@ -274,7 +274,7 @@ function EditProject({
                         name: root.name,
                       })}
                     />
-                    <span>
+                    <span className="project-root-role">
                       {t(
                         root.key === primaryKey
                           ? "projectPicker.primary"

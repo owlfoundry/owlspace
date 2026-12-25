@@ -318,7 +318,9 @@ function AvailableWorkspaces({
 function Experience() {
   const { t } = useLocale();
   const session = useSession();
-  const capabilities = useCapabilities(!!session.data);
+  const capabilities = useCapabilities(
+    session.data === undefined ? undefined : session.data !== null,
+  );
   const where = useLocation();
   const signedOutCallback =
     session.data === null &&
@@ -337,10 +339,12 @@ function Experience() {
         detail={t("app.owlspaceCouldnTVerifyYourSessionOr")}
       >
         <ErrorState
-          error={session.error ?? capabilities.error}
+          error={
+            session.data === undefined ? session.error : capabilities.error
+          }
           again={() => {
-            void session.refetch();
-            void capabilities.refetch();
+            if (session.data === undefined) void session.refetch();
+            else void capabilities.refetch();
           }}
         />
       </AuthFrame>

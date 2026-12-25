@@ -1,3 +1,4 @@
+import { Tooltip } from "../../components/ui/Tooltip";
 import { codeLabel } from "../../i18n/labels";
 import { historyEntries } from "../../api/channel-history";
 import { channelHistoryOptions } from "../../api/discussion-queries";
@@ -712,7 +713,9 @@ export function Timeline({
             </strong>
             {channel.kind === "dm" && <AgentLabel />}
             {channel.topic && (
-              <small title={channel.topic}>{channel.topic}</small>
+              <Tooltip text={channel.topic}>
+                <small tabIndex={0}>{channel.topic}</small>
+              </Tooltip>
             )}
           </span>
         }
@@ -722,7 +725,7 @@ export function Timeline({
             size="sm"
             variant="quiet"
             disabled={readCursor.pending}
-            title={t("chat.markRead")}
+            tooltip={t("chat.markRead")}
             aria-label={t("chat.markRead")}
             icon={<Icon name="check" />}
             onClick={readCursor.markRead}

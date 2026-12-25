@@ -57,7 +57,6 @@ export function SettingsCrossLinks({
         state={state}
         onClick={close}
         className="nav-link"
-        title={t(scopeLabels[scope])}
       >
         <Icon name={scope === "organization" ? "building" : "settings"} />
         <span>{t(scopeLabels[scope])}</span>
@@ -94,7 +93,6 @@ export function SettingsNav({
           state={state}
           onClick={close}
           className="nav-link"
-          title={t(label)}
           data-current-section={target.page === page || undefined}
         >
           <Icon name={icon} />

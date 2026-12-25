@@ -1,3 +1,4 @@
+import { Tooltip } from "./Tooltip";
 import { useLocale } from "../../i18n/provider";
 import { useEffect, useRef, useState } from "react";
 import { formatBytes } from "../../api/format";
@@ -179,7 +180,7 @@ export function InlineFileTrigger({
         size="sm"
         disabled={disabled}
         aria-label={label ?? t("filePicker.addAttachments")}
-        title={label ?? t("filePicker.addAttachments")}
+        tooltip={text ? undefined : (label ?? t("filePicker.addAttachments"))}
         icon={<Icon name="attachment" />}
         onClick={() => input.current?.click()}
       >
@@ -201,18 +202,18 @@ export function AttachmentChips({
   return attachments.length > 0 ? (
     <div className="picker-chips">
       {attachments.map((attachment) => (
-        <button
-          className="picker-chip"
-          key={attachment.key}
-          type="button"
-          disabled={disabled}
-          title={attachment.detail}
-          aria-label={t("common.removeNamed", { name: attachment.name })}
-          onClick={attachment.remove}
-        >
-          <span>{attachment.name}</span>
-          <Icon name="close" />
-        </button>
+        <Tooltip text={attachment.detail} describe key={attachment.key}>
+          <button
+            className="picker-chip"
+            type="button"
+            disabled={disabled}
+            aria-label={t("common.removeNamed", { name: attachment.name })}
+            onClick={attachment.remove}
+          >
+            <span>{attachment.name}</span>
+            <Icon name="close" />
+          </button>
+        </Tooltip>
       ))}
     </div>
   ) : null;

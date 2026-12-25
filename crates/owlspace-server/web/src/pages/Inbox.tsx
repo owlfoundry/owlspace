@@ -462,7 +462,7 @@ function AnchorGroup({
               variant="quiet"
               size="sm"
               aria-label={t("inbox.markRead")}
-              title={t("inbox.markRead")}
+              tooltip={t("inbox.markRead")}
               icon={<Icon name="check" />}
               disabled={pending}
               onClick={() => change("read", readableRows)}
@@ -474,7 +474,9 @@ function AnchorGroup({
             aria-label={t(
               group.done ? "inbox.reopenShown" : "inbox.doneWithShown",
             )}
-            title={t(group.done ? "inbox.reopenShown" : "inbox.doneWithShown")}
+            tooltip={t(
+              group.done ? "inbox.reopenShown" : "inbox.doneWithShown",
+            )}
             icon={<Icon name={group.done ? "up" : "close"} />}
             disabled={pending}
             onClick={() => change(group.done ? "reopen" : "done", rows)}
@@ -484,7 +486,7 @@ function AnchorGroup({
               variant="quiet"
               size="sm"
               aria-label={t(expanded ? "inbox.collapse" : "inbox.expand")}
-              title={t(expanded ? "inbox.collapse" : "inbox.expand")}
+              tooltip={t(expanded ? "inbox.collapse" : "inbox.expand")}
               aria-expanded={expanded}
               icon={<Icon name={expanded ? "up" : "chevron"} />}
               onClick={toggle}

@@ -1,3 +1,4 @@
+import { Tooltip } from "../../components/ui/Tooltip";
 import { ListPage } from "../../components/layout/PageLayout";
 import { WorkBar } from "../../shell/WorkBar";
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
@@ -234,10 +235,12 @@ export function WorkspaceCards({
               return (
                 <tr key={entry.id}>
                   <td className="workspace-card-status-cell">
-                    <span className="workspace-card-status" title={category}>
-                      <StatusIcon kind={entry.category} />
-                      <span className="sr-only">{category}</span>
-                    </span>
+                    <Tooltip text={category}>
+                      <span className="workspace-card-status" tabIndex={0}>
+                        <StatusIcon kind={entry.category} />
+                        <span className="sr-only">{category}</span>
+                      </span>
+                    </Tooltip>
                   </td>
                   <td className="workspace-card-priority">
                     <PriorityBadge priority={entry.priority} compact />
@@ -287,32 +290,39 @@ export function WorkspaceCards({
                     )}
                   </td>
                   <td className="workspace-card-owners">
-                    <div className="row" title={assigneeNames || undefined}>
-                      {!ids ? (
-                        <span
-                          className="muted"
-                          title={
-                            detail?.isPending ? t("common.loading") : undefined
-                          }
-                        >
-                          …
-                        </span>
-                      ) : !assignees.length ? (
-                        <span className="muted">—</span>
-                      ) : null}
-                      {assignees
-                        .slice(0, 2)
-                        .map(({ principal_id, display_name }) => (
-                          <Avatar
-                            key={principal_id}
-                            name={display_name}
-                            size="sm"
-                          />
-                        ))}
-                      {assignees.length > 2 && (
-                        <small>+{assignees.length - 2}</small>
-                      )}
-                    </div>
+                    <Tooltip text={assigneeNames || undefined} describe>
+                      <div
+                        className="row"
+                        tabIndex={assigneeNames ? 0 : undefined}
+                      >
+                        {!ids ? (
+                          <span
+                            className="muted"
+                            aria-label={
+                              detail?.isPending
+                                ? t("common.loading")
+                                : undefined
+                            }
+                          >
+                            …
+                          </span>
+                        ) : !assignees.length ? (
+                          <span className="muted">—</span>
+                        ) : null}
+                        {assignees
+                          .slice(0, 2)
+                          .map(({ principal_id, display_name }) => (
+                            <Avatar
+                              key={principal_id}
+                              name={display_name}
+                              size="sm"
+                            />
+                          ))}
+                        {assignees.length > 2 && (
+                          <small>+{assignees.length - 2}</small>
+                        )}
+                      </div>
+                    </Tooltip>
                   </td>
                   <td className="workspace-card-labels">
                     <div className="row">

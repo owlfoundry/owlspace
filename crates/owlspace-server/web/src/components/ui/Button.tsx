@@ -1,4 +1,5 @@
 import type { ComponentPropsWithRef, ReactNode } from "react";
+import { Tooltip } from "./Tooltip";
 
 export function Button({
   variant = "secondary",
@@ -8,6 +9,7 @@ export function Button({
   disabled,
   children,
   className = "",
+  tooltip,
   ...props
 }: ComponentPropsWithRef<"button"> & {
   variant?:
@@ -15,8 +17,9 @@ export function Button({
   size?: "sm" | "md";
   icon?: ReactNode;
   pending?: boolean;
+  tooltip?: string | undefined;
 }) {
-  return (
+  const button = (
     <button
       type="button"
       {...props}
@@ -28,4 +31,5 @@ export function Button({
       {children}
     </button>
   );
+  return tooltip ? <Tooltip text={tooltip}>{button}</Tooltip> : button;
 }

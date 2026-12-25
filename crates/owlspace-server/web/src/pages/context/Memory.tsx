@@ -1,3 +1,4 @@
+import { Tooltip } from "../../components/ui/Tooltip";
 import { readable } from "../../api/workspace";
 import { ValidationError } from "../../i18n/validation-error";
 import { useCallback, useEffect, useRef, useState } from "react";
@@ -219,36 +220,43 @@ function MemoryWorkbench(props: ModuleProps) {
             )
             .map(({ path }) => (
               <li key={path}>
-                <button
-                  type="button"
-                  aria-current={
-                    selection?.kind === "file" && selection.path === path
-                      ? "true"
-                      : undefined
-                  }
-                  disabled={lock.pending}
-                  onClick={() => {
-                    if (selection?.path !== path || selection.kind !== "file")
-                      select({ kind: "file", path });
-                  }}
-                >
-                  <Icon name="file" />
-                  <span className="context-list-copy">
-                    <strong>{path}</strong>
-                    {path === indexPath && (
-                      <Badge
-                        title={t("context.memoryInjection", {
+                <Tooltip
+                  text={
+                    path === indexPath
+                      ? t("context.memoryInjection", {
                           size: formatBytes(memoryLimits.injected, locale),
                           count: memoryLimits.summaries,
-                        })}
-                      >
-                        {t("context.autoInject", {
-                          size: formatBytes(memoryLimits.injected, locale),
-                        })}
-                      </Badge>
-                    )}
-                  </span>
-                </button>
+                        })
+                      : undefined
+                  }
+                  describe
+                >
+                  <button
+                    type="button"
+                    aria-current={
+                      selection?.kind === "file" && selection.path === path
+                        ? "true"
+                        : undefined
+                    }
+                    disabled={lock.pending}
+                    onClick={() => {
+                      if (selection?.path !== path || selection.kind !== "file")
+                        select({ kind: "file", path });
+                    }}
+                  >
+                    <Icon name="file" />
+                    <span className="context-list-copy">
+                      <strong>{path}</strong>
+                      {path === indexPath && (
+                        <Badge>
+                          {t("context.autoInject", {
+                            size: formatBytes(memoryLimits.injected, locale),
+                          })}
+                        </Badge>
+                      )}
+                    </span>
+                  </button>
+                </Tooltip>
               </li>
             ))}
         </ul>

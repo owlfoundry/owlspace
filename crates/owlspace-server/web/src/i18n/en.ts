@@ -1427,6 +1427,18 @@ export const en = {
   "timingPicker.cronExpression": "Cron expression",
   "timingPicker.minuteHourDayMonthWeekday":
     "Minute, hour, day, month, weekday.",
+  "datePicker.chooseDate": "Choose date",
+  "datePicker.chooseDateTime": "Choose date and time",
+  "datePicker.previousMonth": "Previous month",
+  "datePicker.nextMonth": "Next month",
+  "datePicker.localTime": "Local time (24-hour)",
+  "datePicker.utcTime": "UTC time (24-hour)",
+  "datePicker.hour": "Hour",
+  "datePicker.minute": "Minute",
+  "datePicker.apply": "Apply",
+  "datePicker.clear": "Clear",
+  "datePicker.dateRequired": "Choose a date.",
+  "datePicker.dateTimeRequired": "Choose a date and time.",
   "timingPicker.runAtUtc": "Run at (UTC)",
   "triggerDialog.runForAnyDestinationOrOneSpecific":
     "Run for any destination or one specific column.",

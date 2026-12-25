@@ -1,3 +1,4 @@
+import { Tooltip } from "./Tooltip";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { useLayoutEffect, useRef, type FormEvent, type ReactNode } from "react";
@@ -261,12 +262,14 @@ export function Time({
 }) {
   const { locale } = useLocale();
   return value ? (
-    <time dateTime={value} title={value}>
-      {formatDate(locale, value, {
-        dateStyle: "medium",
-        timeStyle: "short",
-      })}
-    </time>
+    <Tooltip text={value} describe>
+      <time dateTime={value} tabIndex={0}>
+        {formatDate(locale, value, {
+          dateStyle: "medium",
+          timeStyle: "short",
+        })}
+      </time>
+    </Tooltip>
   ) : (
     <>{fallback}</>
   );

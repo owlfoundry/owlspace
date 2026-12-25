@@ -407,7 +407,7 @@ function InstructionEditor({ target, canWrite, lock }: ModuleProps) {
                             variant="quiet"
                             className="context-instruction-arrow"
                             aria-label={label}
-                            title={label}
+                            tooltip={label}
                             data-up={direction === -1 || undefined}
                             disabled={!neighbor || blocked || !!draft}
                             onClick={() =>

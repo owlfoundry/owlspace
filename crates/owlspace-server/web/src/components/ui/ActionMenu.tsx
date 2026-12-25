@@ -16,7 +16,7 @@ export function ActionMenu({
         size="sm"
         variant="quiet"
         aria-label={label}
-        title={label}
+        tooltip={label}
         popoverTarget={id}
       >
         ⋯

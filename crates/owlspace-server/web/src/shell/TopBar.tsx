@@ -65,7 +65,7 @@ export function TopBar({
             size="sm"
             aria-label={t("nav.searchPages")}
             aria-haspopup="dialog"
-            title={t("nav.openPalette")}
+            tooltip={t("nav.openPalette")}
             icon={<Icon name="search" />}
             onClick={onSearch}
           />
@@ -77,7 +77,7 @@ export function TopBar({
             aria-label={t("appShell.expandSidebar")}
             aria-controls="work-sidebar"
             aria-expanded={false}
-            title={t("appShell.expandSidebar")}
+            tooltip={t("appShell.expandSidebar")}
             icon={<Icon name="sidebar" />}
             onClick={onExpand}
           />

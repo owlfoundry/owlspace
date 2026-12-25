@@ -1,3 +1,4 @@
+import { Tooltip } from "../components/ui/Tooltip";
 import { useWindowControlsOverlay } from "../platform/window-mode";
 import { DesktopNavigation, WindowTitlebar } from "./WindowChrome";
 import { TopBarFrame } from "./TopBar";
@@ -241,9 +242,11 @@ export function SettingsShell({
               onValueChange={switchOrganization}
             />
           ) : target.scope !== "workspace" ? (
-            <bdi className="settings-static-name" title={identityOrg.name}>
-              {identityOrg.name}
-            </bdi>
+            <Tooltip text={identityOrg.name}>
+              <bdi className="settings-static-name" tabIndex={0}>
+                {identityOrg.name}
+              </bdi>
+            </Tooltip>
           ) : null}
         </div>
       )}
@@ -333,7 +336,6 @@ export function SettingsShell({
               to={back}
               ref={desktopBack}
               aria-label={backLabel}
-              title={backLabel}
             >
               <Icon name="back" />
               <span>{t("settings.backShort")}</span>

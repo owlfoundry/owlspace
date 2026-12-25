@@ -97,18 +97,8 @@ export const visibleInherited = (layer: ContextLayer, workspaceRead: boolean) =>
     (value) => value !== "workspace" || workspaceRead,
   );
 
-export function Badge({
-  children,
-  title,
-}: {
-  children: ReactNode;
-  title?: string;
-}) {
-  return (
-    <span className="context-badge" title={title}>
-      {children}
-    </span>
-  );
+export function Badge({ children }: { children: ReactNode }) {
+  return <span className="context-badge">{children}</span>;
 }
 
 export function QueryState({

@@ -1,3 +1,4 @@
+import { Tooltip } from "../../components/ui/Tooltip";
 import { codeLabel } from "../../i18n/labels";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
@@ -73,18 +74,20 @@ export function Execution({
         </>
       )}
       {observation && (
-        <span
-          className="meta-pill"
-          title={
+        <Tooltip
+          text={
             observation.observed_at
               ? t("card.observedAt", {
                   time: formatDate(locale, observation.observed_at),
                 })
               : undefined
           }
+          describe
         >
-          {t("cardPresentation.task")} {codeLabel(t, observation.status)}
-        </span>
+          <span className="meta-pill" tabIndex={0}>
+            {t("cardPresentation.task")} {codeLabel(t, observation.status)}
+          </span>
+        </Tooltip>
       )}
       {full && observation && (
         <small className="muted">

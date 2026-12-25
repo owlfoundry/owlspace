@@ -334,25 +334,31 @@ label.scope-choice {
   min-inline-size: 0;
   overflow-wrap: anywhere;
 }
-.project-role-row input[type="radio"] {
-  accent-color: var(--owl-accent);
-  flex: none;
-}
 .project-role-row > .muted {
   margin-inline-start: auto;
   font-size: 12px;
 }
 .project-edit-root {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
-  gap: 4px 8px;
+  gap: 8px;
   border-block-start: 1px solid var(--owl-border);
   padding-block: 8px;
 }
-.project-edit-root > .control {
-  min-inline-size: 0;
-  flex: 1 1 144px;
+.project-edit-root:has(.project-root-role) {
+  grid-template-columns: minmax(0, 1fr) 6.5rem max-content;
+}
+.project-root-role {
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  background: var(--owl-surface-subtle);
+  color: var(--owl-muted);
+  font-size: 12px;
+}
+.project-role-row:has(.radio:checked) .project-root-role {
+  background: var(--owl-surface-selected);
+  color: var(--owl-ink);
 }
 .project-settings .settings-card-content {
   display: grid;
@@ -619,15 +625,6 @@ dialog[data-dialog-kind="agent-inspector"][open] {
   align-items: center;
   gap: 8px;
   min-inline-size: 0;
-}
-
-.runtime-account-check input,
-.runtime-account-choice input {
-  margin: 0;
-  flex: none;
-  inline-size: 16px;
-  block-size: 16px;
-  accent-color: var(--owl-accent);
 }
 
 .runtime-account-warning {
