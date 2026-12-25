@@ -23,6 +23,6 @@ updatedDate: "2026-12-23"
 
 ## 部署你的第一个工作区
 
-除了即开即用的 OwlSpace Cloud，你也可以通过[单容器组合式 Docker Compose 快速上手指南](https://github.com/owlfoundry/owlspace/tree/main/deploy/self-host#quickstart)自托管：Web 应用、Gateway 与 Core 运行在同一进程内，搭配 PostgreSQL 17 与本地持久化磁盘卷保存文件载荷。完成首次启动引导后，配置可从其他设备访问的 HTTPS 域名即可注册远程机器。
+除了即开即用的 OwlSpace Cloud，你也可以通过[组合式 Docker Compose 快速上手指南](https://github.com/owlfoundry/owlspace/tree/main/deploy/self-host#quickstart)自托管：Web 应用、Gateway 与 Core 运行在同一进程内，搭配 PostgreSQL 17 与本地持久化磁盘卷保存文件载荷。完成首次启动引导后，配置可从其他设备访问的 HTTPS 域名即可注册远程机器。
 
 如果你希望在不断开 Gateway WebSocket 连接的前提下独立滚动升级 Core，可采用搭配共享 S3 兼容对象存储的 [Gateway 与 Core 分离部署方案](https://github.com/owlfoundry/owlspace/tree/main/deploy/self-host#split-gateway-and-core)。
