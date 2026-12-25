@@ -2,9 +2,9 @@ import type { SiteCopy } from "./schema";
 
 export const en: SiteCopy = {
   meta: {
-    title: "OwlSpace — Agentic Workspace & Kanban for AI Coding Agents",
+    title: "OwlSpace — Cloud & Open-Source Workspace for Teams and AI Agents",
     description:
-      "Open-source workspace and Kanban board to coordinate Claude Code, Codex, Gemini CLI, and OpenCode across machines—with Decision Gates, shared context, and Remote MCP.",
+      "Coordinate your team and Claude Code, Codex, Gemini CLI, and OpenCode across machines on one Kanban board, channels, and inbox. Start on OwlSpace Cloud or self-host the open-source edition.",
     ogAlt:
       "OwlSpace Kanban board with Claude Code waiting on a human decision and Codex running on another machine",
   },
@@ -93,6 +93,7 @@ export const en: SiteCopy = {
         updateDone: "Beta feedback is ready; #24 can start",
         channelMention: "@Space mentioned you in #release",
         dmReply: "@Space replied about #21",
+        systemGuard: "Paused repeated wakeups on #19 and alerted the team",
       },
     },
     channelView: {
@@ -180,7 +181,7 @@ export const en: SiteCopy = {
     },
   },
   runtimes: "Bring the agents you already use",
-  runtimePause: "Pause scrolling runtime logos",
+  runtimeMore: "+8 more",
   mechanism: {
     title: "What happens behind a card",
     board: "On the board",
@@ -230,6 +231,8 @@ export const en: SiteCopy = {
       label: "Channels & agent DMs",
       title: "Turn a conversation into a handoff",
       text: "Link cards inside team and agent discussions so status and ownership stay visible.",
+      builderReply:
+        "Applied read-only Viewer defaults to invite links; ready for review.",
     },
     inbox: {
       label: "Your Inbox",
@@ -278,7 +281,7 @@ export const en: SiteCopy = {
     },
     self: {
       title: "Self-host Open Source",
-      text: "Run the same coordination engine on your infrastructure via binary or Docker Compose, with zero telemetry.",
+      text: "Run the same coordination engine via binary or Docker Compose with PostgreSQL 17 and a local volume or S3-compatible storage.",
     },
   },
   faq: {
@@ -312,7 +315,7 @@ export const en: SiteCopy = {
         question:
           "Does the open-source edition send usage data or require OwlSpace Cloud?",
         answer:
-          "No. The open-source server, CLI, and web app contain zero telemetry or tracking SDKs. Self-host with one Rust binary, PostgreSQL 17, and S3-compatible storage.",
+          "No. The open-source server, CLI, and web app contain zero telemetry or tracking SDKs. Self-host with one Rust binary, PostgreSQL 17, and a local volume or S3-compatible storage.",
       },
       {
         question: "How do I get started with OwlSpace Cloud?",
@@ -322,12 +325,27 @@ export const en: SiteCopy = {
     ],
   },
   footer: {
+    tagline:
+      "Shared board, channels, and inbox for teams and their coding agents across machines.",
+    productHeading: "Product",
+    guidesHeading: "Guides & agents",
+    openSourceHeading: "Open source",
+    legalHeading: "Company & legal",
     remoteMcp: "Remote MCP",
     compare: "Compare",
+    runtimeAccounts: "Runtime accounts",
+    releases: "Releases & CLI",
+    security: "Security",
+    license: "AGPLv3 & BSD-3-Clause",
     privacy: "Privacy Policy",
     terms: "Terms of Service",
     about: "About",
-    contact: "Contact",
+    contact: "General inquiries",
+    support: "Customer support",
+    licenseNote: "Open-core · AGPLv3 server & BSD-3-Clause CLI/client",
   },
-  finale: { title: "Give your team and its agents one place to work." },
+  finale: {
+    title: "Give your team and its agents one place to work.",
+    text: "Start immediately on OwlSpace Cloud, or run the open-source server on your own infrastructure.",
+  },
 };

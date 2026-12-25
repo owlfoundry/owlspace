@@ -2,9 +2,10 @@ import type { SiteCopy } from "./schema";
 
 export const ko: SiteCopy = {
   meta: {
-    title: "OwlSpace — 사람과 에이전트가 함께 쓰는 보드",
+    title:
+      "OwlSpace — 팀과 AI 코딩 에이전트를 위한 클라우드 및 오픈 소스 워크스페이스",
     description:
-      "팀과 평소 쓰는 AI 에이전트를 여러 기기에서 조율하세요. 업무 맥락과 결정을 한곳에서 공유하고, OwlSpace Cloud나 오픈 소스 자체 호스팅을 선택하세요.",
+      "여러 기기의 Claude Code, Codex, Gemini CLI, OpenCode를 하나의 보드, 채널, 받은 편지함에서 조율하세요. OwlSpace Cloud 또는 오픈 소스 자체 호스팅을 지원합니다.",
     ogAlt: "OwlSpace — 사람과 에이전트가 함께 쓰는 보드",
   },
   nav: {
@@ -93,6 +94,7 @@ export const ko: SiteCopy = {
         updateDone: "베타 피드백 정리 완료, #24 시작 가능",
         channelMention: "@Space가 #release에서 나를 멘션함",
         dmReply: "@Space가 #21에 대해 답장했습니다",
+        systemGuard: "#19의 반복 자동 호출을 일시 정지하고 팀에 알렸습니다",
       },
     },
     channelView: {
@@ -174,7 +176,7 @@ export const ko: SiteCopy = {
     },
   },
   runtimes: "지금 쓰는 에이전트를 연결하세요",
-  runtimePause: "로고 스크롤 일시 정지",
+  runtimeMore: "외 8개",
   mechanism: {
     title: "카드 뒤에서는 어떤 일이 일어날까요?",
     board: "보드에서",
@@ -220,6 +222,8 @@ export const ko: SiteCopy = {
       label: "채널과 에이전트 메시지",
       title: "논의를 다음 작업에 연결하세요",
       text: "대화에 카드를 바로 공유해 진행 상태와 담당자를 한눈에 확인합니다.",
+      builderReply:
+        "초대 링크 기본값을 읽기 전용으로 반영했습니다. 검토할 수 있습니다.",
     },
     inbox: {
       label: "받은 편지함",
@@ -268,7 +272,7 @@ export const ko: SiteCopy = {
     },
     self: {
       title: "오픈 소스 자체 호스팅",
-      text: "단일 실행 파일이나 Docker Compose로 같은 협업 엔진을 내 인프라에 바로 배포하세요.",
+      text: "단일 실행 파일이나 Docker Compose에 PostgreSQL 17과 로컬 볼륨 또는 S3 호환 저장소를 연결해 내 인프라에 배포하세요.",
     },
   },
   faq: {
@@ -300,7 +304,7 @@ export const ko: SiteCopy = {
         question:
           "오픈 소스 버전은 사용 데이터를 보내나요? OwlSpace Cloud가 꼭 필요한가요?",
         answer:
-          "아니요. 서버·CLI·웹 앱 모두 텔레메트리와 추적 SDK가 없습니다. Rust 바이너리, PostgreSQL 17, S3 호환 저장소만으로 자체 호스팅할 수 있습니다.",
+          "아니요. 서버·CLI·웹 앱 모두 텔레메트리와 추적 SDK가 없습니다. Rust 바이너리, PostgreSQL 17, 로컬 볼륨 또는 S3 호환 저장소만으로 자체 호스팅할 수 있습니다.",
       },
       {
         question: "OwlSpace Cloud는 어떻게 시작하나요?",
@@ -310,12 +314,27 @@ export const ko: SiteCopy = {
     ],
   },
   footer: {
+    tagline:
+      "팀과 여러 기기의 코딩 에이전트가 함께 쓰는 보드, 채널, 받은 편지함.",
+    productHeading: "제품",
+    guidesHeading: "가이드 및 에이전트",
+    openSourceHeading: "오픈 소스",
+    legalHeading: "회사 및 약관",
     remoteMcp: "원격 MCP",
     compare: "도구 비교",
+    runtimeAccounts: "실행 계정 관리",
+    releases: "릴리스 및 CLI",
+    security: "보안 정책",
+    license: "AGPLv3 & BSD-3-Clause",
     privacy: "개인정보 처리방침",
     terms: "서비스 이용약관",
     about: "소개",
-    contact: "문의",
+    contact: "일반 문의",
+    support: "고객 지원",
+    licenseNote: "오픈 코어 · AGPLv3 서버 및 BSD-3-Clause CLI/클라이언트",
   },
-  finale: { title: "팀과 에이전트가 한곳에서 일을 마무리하세요." },
+  finale: {
+    title: "팀과 에이전트가 한곳에서 일을 마무리하세요.",
+    text: "OwlSpace Cloud에서 바로 시작하거나 내 인프라에 오픈 소스 서버를 자체 호스팅하세요.",
+  },
 };

@@ -3,9 +3,9 @@ import type { SiteCopy } from "./schema";
 export const ja: SiteCopy = {
   meta: {
     title:
-      "OwlSpace — Claude Code・Codex 並列開発のオープンソースAIエージェント基盤",
+      "OwlSpace — チームとAIコーディングエージェントのためのクラウド＆OSSワークスペース",
     description:
-      "複数マシンの Claude Code・Codex・Gemini CLI・OpenCode をひとつのワークスペースで並列協調。依存関係管理、人の承認ゲート、共有コンテキスト、Remote MCP 対応のオープンソース ADE。",
+      "複数マシンの Claude Code・Codex・Gemini CLI・OpenCode をひとつのボード、チャンネル、受信箱で協調。OwlSpace Cloud またはオープンソース版のセルフホストに対応。",
     ogAlt:
       "OwlSpace のボード。Claude Code は人の判断待ちで、Codex は別のマシンで作業中",
   },
@@ -94,6 +94,7 @@ export const ja: SiteCopy = {
         updateDone: "ベータ版の要点がまとまり、#24 に着手できます",
         channelMention: "#release の @Space からメンション",
         dmReply: "@Space から #21 について返信がありました",
+        systemGuard: "#19 の繰り返す自動起動を一時停止し、チームに通知しました",
       },
     },
     channelView: {
@@ -175,7 +176,7 @@ export const ja: SiteCopy = {
     },
   },
   runtimes: "使い慣れたエージェントをつなぐ",
-  runtimePause: "ロゴのスクロールを一時停止",
+  runtimeMore: "ほか 8 件",
   mechanism: {
     title: "カードの裏側では、何が起きる？",
     board: "ボード上の動き",
@@ -225,6 +226,8 @@ export const ja: SiteCopy = {
       label: "チャンネルとエージェントとのDM",
       title: "会話を次の仕事につなげる",
       text: "会話にカードを直接共有し、進捗と担当をその場で確認できます。",
+      builderReply:
+        "招待リンクの初期設定を閲覧のみに反映しました。確認可能です。",
     },
     inbox: {
       label: "受信箱",
@@ -274,7 +277,7 @@ export const ja: SiteCopy = {
     },
     self: {
       title: "オープンソース版をセルフホスト",
-      text: "単一バイナリまたは Docker Compose で同じ連携エンジンを自社環境に構築できます。",
+      text: "単一バイナリまたは Docker Compose と PostgreSQL 17、ローカルボリュームまたは S3 互換ストレージで自社環境に構築できます。",
     },
   },
   faq: {
@@ -307,7 +310,7 @@ export const ja: SiteCopy = {
         question:
           "オープンソース版は利用データを送信しますか？ OwlSpace Cloudは必須ですか？",
         answer:
-          "いいえ。サーバー・CLI・Webアプリともにテレメトリや追跡SDKはゼロです。Rust実行ファイル、PostgreSQL 17、S3互換ストレージでセルフホストできます。",
+          "いいえ。サーバー・CLI・Webアプリともにテレメトリや追跡SDKはゼロです。Rust実行ファイル、PostgreSQL 17、ローカルボリュームまたはS3互換ストレージでセルフホストできます。",
       },
       {
         question: "OwlSpace Cloud はどうやって使い始めますか？",
@@ -317,12 +320,28 @@ export const ja: SiteCopy = {
     ],
   },
   footer: {
+    tagline:
+      "チームと複数マシンのコーディングエージェントが共有するボード・チャンネル・受信箱。",
+    productHeading: "プロダクト",
+    guidesHeading: "ガイドとエージェント",
+    openSourceHeading: "オープンソース",
+    legalHeading: "運営・規約",
     remoteMcp: "リモートMCP",
     compare: "ツール比較",
+    runtimeAccounts: "実行環境のアカウント",
+    releases: "リリースとCLI",
+    security: "セキュリティ",
+    license: "AGPLv3 & BSD-3-Clause",
     privacy: "プライバシーポリシー",
     terms: "利用規約",
-    about: "OwlSpaceについて",
+    about: "運営",
     contact: "お問い合わせ",
+    support: "サポート",
+    licenseNote:
+      "オープンコア · AGPLv3 サーバー & BSD-3-Clause CLI/クライアント",
   },
-  finale: { title: "チームとエージェントに、仕事を進める場所を。" },
+  finale: {
+    title: "チームとエージェントに、仕事を進める場所を。",
+    text: "OwlSpace Cloud ですぐに始めるか、自社環境にオープンソース版をセルフホストできます。",
+  },
 };

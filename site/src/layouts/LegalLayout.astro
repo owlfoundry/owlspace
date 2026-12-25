@@ -2,6 +2,7 @@
 import { HeaderControls } from "../components/HeaderControls";
 import { GitHubIcon } from "../components/Icons";
 import SiteFooter from "../components/SiteFooter.astro";
+import { buttonClass } from "../components/ui/Primitives";
 import { en } from "../i18n/en";
 import "../styles/legal.css";
 import BaseLayout from "./BaseLayout.astro";
@@ -52,11 +53,18 @@ const legalLinks = [
           <HeaderControls {...headerProps} />
         </div>
         <a
-          class="site-button header-cta"
+          class={buttonClass("quiet", "header-github")}
           href="https://github.com/owlfoundry/owlspace"
+          aria-label="GitHub"
         >
           <GitHubIcon className="ui-icon" />
-          GitHub
+        </a>
+        <a
+          class="site-button header-cta"
+          href="https://owlspace.app/app/"
+          data-cloud-cta="header"
+        >
+          <span data-cloud-cta-label>{en.nav.cta}</span>
         </a>
       </div>
     </div>

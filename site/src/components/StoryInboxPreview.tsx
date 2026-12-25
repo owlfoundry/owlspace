@@ -9,11 +9,12 @@ export type StoryInboxProps = {
   demo: SiteCopy["demo"];
 };
 
-type StoryInboxKey = "decision" | "mention" | "update";
+type StoryInboxKey = "decision" | "mention" | "update" | "system";
 
 export function StoryInboxPreview({ demo }: StoryInboxProps) {
   const [done, setDone] = useState<StoryInboxKey[]>([]);
-  const remaining = 3 - done.length;
+  const remaining = 4 - done.length;
+  const { categories, items } = demo.inboxView;
 
   function toggle(key: StoryInboxKey) {
     setDone((current) =>
@@ -54,13 +55,16 @@ export function StoryInboxPreview({ demo }: StoryInboxProps) {
               <StatusIcon kind="blocked" />
             </span>
             <span>
-              <strong>
-                <bdi dir="ltr">{demoCards.onboarding.id}</bdi>{" "}
-                {demo.cards.onboarding.title}
-              </strong>
-              <span className="swatch-pill" data-swatch="amber">
-                {demo.gate.label}
+              <span className="story-inbox-title">
+                <strong>
+                  <bdi dir="ltr">{demoCards.onboarding.id}</bdi>{" "}
+                  {demo.cards.onboarding.title}
+                </strong>
+                <span className="swatch-pill" data-swatch="amber">
+                  {categories.action}
+                </span>
               </span>
+              <small>{items.actionReady}</small>
             </span>
           </a>
           <button
@@ -79,10 +83,15 @@ export function StoryInboxPreview({ demo }: StoryInboxProps) {
               @
             </span>
             <span>
-              <strong>
-                <bdi dir="ltr">#release</bdi>
-              </strong>
-              <small>{demo.inboxView.items.channelMention}</small>
+              <span className="story-inbox-title">
+                <strong>
+                  <bdi dir="ltr">#release</bdi>
+                </strong>
+                <span className="swatch-pill" data-swatch="blue">
+                  {categories.mention}
+                </span>
+              </span>
+              <small>{items.channelMention}</small>
             </span>
           </a>
           <button
@@ -101,11 +110,16 @@ export function StoryInboxPreview({ demo }: StoryInboxProps) {
               <StatusIcon kind="done" />
             </span>
             <span>
-              <strong>
-                <bdi dir="ltr">{demoCards.release.id}</bdi>{" "}
-                {demo.cards.release.title}
-              </strong>
-              <small>{demo.inboxView.items.updateWorking}</small>
+              <span className="story-inbox-title">
+                <strong>
+                  <bdi dir="ltr">{demoCards.release.id}</bdi>{" "}
+                  {demo.cards.release.title}
+                </strong>
+                <span className="swatch-pill" data-swatch="teal">
+                  {categories.update}
+                </span>
+              </span>
+              <small>{items.updateWorking}</small>
             </span>
           </div>
           <button
@@ -114,6 +128,33 @@ export function StoryInboxPreview({ demo }: StoryInboxProps) {
             aria-pressed={done.includes("update")}
             aria-label={`${demo.inboxView.markDone}: ${demo.cards.release.title}`}
             onClick={() => toggle("update")}
+          >
+            <CheckIcon className="ui-icon" />
+          </button>
+        </li>
+        <li className={done.includes("system") ? "is-done" : undefined}>
+          <div className="story-inbox-row">
+            <span className="story-row-icon">
+              <DemoIcon name="shield" />
+            </span>
+            <span>
+              <span className="story-inbox-title">
+                <strong>
+                  <bdi dir="ltr">Loop Guard</bdi>
+                </strong>
+                <span className="swatch-pill" data-swatch="slate">
+                  {categories.system}
+                </span>
+              </span>
+              <small>{items.systemGuard}</small>
+            </span>
+          </div>
+          <button
+            type="button"
+            className="story-inbox-check"
+            aria-pressed={done.includes("system")}
+            aria-label={`${demo.inboxView.markDone}: Loop Guard`}
+            onClick={() => toggle("system")}
           >
             <CheckIcon className="ui-icon" />
           </button>

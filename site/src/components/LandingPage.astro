@@ -19,6 +19,7 @@ interface Props {
 const { locale, copy } = Astro.props;
 const repo = "https://github.com/owlfoundry/owlspace";
 const spec = `${repo}/tree/main/spec`;
+const cloudApp = "https://owlspace.app/app/";
 const home = localeMeta(locale).prefix;
 const mechanismProps = { copy: copy.mechanism, demo: copy.demo };
 const headerProps = {
@@ -26,36 +27,27 @@ const headerProps = {
   theme: copy.nav.theme,
   language: copy.nav.language,
 };
-const runtimes = [
+type RuntimeEntry = readonly [name: string, icon: string, adaptive?: boolean];
+const coreRuntimes: readonly RuntimeEntry[] = [
   ["Claude Code", "claude-color"],
   ["Codex", "codex-color"],
+  ["Cursor", "cursor", true],
+  ["Gemini CLI", "gemini-color"],
   ["OpenCode", "opencode", true],
+  ["Antigravity", "antigravity-color"],
+  ["Claude Managed Agents", "anthropic", true],
+  ["OpenAI Agents API", "openai", true],
+];
+const extraRuntimes: readonly RuntimeEntry[] = [
   ["Kimi Code", "kimi-color", true],
   ["Qwen Code", "qwen-color"],
   ["OpenClaw", "openclaw-color"],
-  ["Antigravity", "antigravity-color"],
   ["Agent Foundation", "agent-foundation"],
-  ["Gemini CLI", "gemini-color"],
-  ["Cursor", "cursor", true],
   ["Windsurf", "windsurf", true],
   ["Cline", "cline", true],
   ["GitHub Copilot", "githubcopilot", true],
   ["A13N Service", "agent-foundation"],
-  ["Claude Managed Agents", "anthropic", true],
-  ["OpenAI Agents API", "openai", true],
-] as const;
-const closingAgents = {
-  left: [
-    ["Gemini CLI", "gemini-color", 3],
-    ["OpenClaw", "openclaw-color", 2],
-    ["Claude Code", "claude-color", 1],
-  ],
-  right: [
-    ["Codex", "codex-color", 1],
-    ["Antigravity", "antigravity-color", 2],
-    ["Qwen Code", "qwen-color", 3],
-  ],
-} as const;
+];
 ---
 
 <BaseLayout isLanding {locale} {copy}>
@@ -72,7 +64,9 @@ const closingAgents = {
         <a href="#mechanism">{copy.nav.workflow}</a>
         <a href="#capabilities">{copy.nav.capabilities}</a>
         <a href="#deploy">{copy.nav.deploy}</a>
-        <a href="#faq">{copy.nav.faq}</a>
+        <a href="#faq" data-cloud-nav="faq">
+          {copy.nav.faq}
+        </a>
       </nav>
       <div class="header-actions">
         <div data-owl-header data-props={JSON.stringify(headerProps)}>
@@ -85,8 +79,12 @@ const closingAgents = {
         >
           <GitHubIcon className="ui-icon" />
         </a>
-        <a href="#deploy" class="site-button header-cta">
-          {copy.nav.cta}
+        <a
+          href={cloudApp}
+          class="site-button header-cta"
+          data-cloud-cta="header"
+        >
+          <span data-cloud-cta-label>{copy.nav.cta}</span>
         </a>
       </div>
     </div>
@@ -95,9 +93,9 @@ const closingAgents = {
     <section class="hero" aria-labelledby="hero-title">
       <div class="wide-shell hero-intro">
         <div class="hero-emblem">
-          <a class="hero-chip" href="#deploy">
+          <a class="hero-chip" href={cloudApp} data-cloud-link="availability">
             <span class="hero-status" aria-hidden="true"></span>
-            {copy.hero.availability}
+            <span>{copy.hero.availability}</span>
             <DemoIcon name="arrow" />
           </a>
         </div>
@@ -106,8 +104,12 @@ const closingAgents = {
         </h1>
         <p class="hero-lede">{copy.hero.text}</p>
         <div class="hero-actions">
-          <a class="site-button site-button--large" href="#mechanism">
-            {copy.hero.explore}
+          <a
+            class="site-button site-button--large"
+            href={cloudApp}
+            data-cloud-cta="hero"
+          >
+            <span data-cloud-cta-label>{copy.deploy.cloudCta}</span>
             <DemoIcon name="arrow" />
           </a>
           <a
@@ -115,8 +117,9 @@ const closingAgents = {
             href={repo}
           >
             <GitHubIcon className="ui-icon" />
-            {copy.hero.github}
+            <span>{copy.hero.github}</span>
           </a>
+          <span class="hero-secondary-links" data-cloud-hero-links></span>
         </div>
       </div>
       <div
@@ -127,45 +130,41 @@ const closingAgents = {
         <InteractiveWorkspace demo={copy.demo} />
       </div>
       <div class="wide-shell runtime-row">
-        <p>{copy.runtimes}</p>
-        <label class="runtime-pause">
-          <input type="checkbox" aria-label={copy.runtimePause} />
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 16 16"
-            class="ui-icon"
-            fill="none"
-            stroke="currentColor"
-            stroke-linecap="round"
-            stroke-linejoin="round"
-            stroke-width="1.5"
-          >
-            <path class="runtime-pause-icon" d="M6 4v8m4-8v8" />
-            <path class="runtime-play-icon" d="m6 4 6 4-6 4z" />
-          </svg>
-        </label>
-        <div class="runtime-window">
-          <div class="runtime-track">
-            {[false, true].map((duplicate) => (
-              <ul
-                class="runtime-list"
-                aria-hidden={duplicate ? "true" : undefined}
-              >
-                {runtimes.map(([name, icon, adaptive]) => (
-                  <li>
-                    <img
-                      class:list={[adaptive && "runtime-icon--adaptive"]}
-                      src={`/runtimes/${icon}.svg`}
-                      alt=""
-                      width="20"
-                      height="20"
-                    />
-                    <bdi dir="ltr">{name}</bdi>
-                  </li>
-                ))}
-              </ul>
+        <p class="runtime-kicker">{copy.runtimes}</p>
+        <div class="runtime-strip">
+          <ul class="runtime-list">
+            {coreRuntimes.map(([name, icon, adaptive]) => (
+              <li>
+                <img
+                  class:list={[adaptive && "runtime-icon--adaptive"]}
+                  src={`/runtimes/${icon}.svg`}
+                  alt=""
+                  width="16"
+                  height="16"
+                />
+                <bdi dir="ltr">{name}</bdi>
+              </li>
             ))}
-          </div>
+          </ul>
+          <details class="runtime-more">
+            <summary>
+              <bdi>{copy.runtimeMore}</bdi>
+            </summary>
+            <ul class="runtime-list runtime-list--more">
+              {extraRuntimes.map(([name, icon, adaptive]) => (
+                <li>
+                  <img
+                    class:list={[adaptive && "runtime-icon--adaptive"]}
+                    src={`/runtimes/${icon}.svg`}
+                    alt=""
+                    width="16"
+                    height="16"
+                  />
+                  <bdi dir="ltr">{name}</bdi>
+                </li>
+              ))}
+            </ul>
+          </details>
         </div>
       </div>
     </section>
@@ -217,51 +216,47 @@ const closingAgents = {
         </div>
       </div>
     </section>
-    <section class="wide-shell finale" data-reveal>
-      <div class="finale-inner dark-stage">
-        <div class="finale-constellation" aria-hidden="true" dir="ltr">
-          <div class="finale-rail">
-            <span class="finale-pulse finale-pulse--left"></span>
-            <span class="finale-pulse finale-pulse--right"></span>
+    <section class="finale" aria-labelledby="finale-title" data-reveal>
+      <div class="wide-shell finale-ledger">
+        <div class="finale-copy">
+          <div class="finale-brand-head">
+            <img src="/favicon.svg" width="28" height="28" alt="" />
+            <p class="eyebrow">
+              <span aria-hidden="true">06</span>
+              <bdi>OwlSpace</bdi>
+            </p>
           </div>
-          <div class="finale-wing finale-wing--left">
-            {closingAgents.left.map(([name, icon, tier]) => (
-              <span class="finale-agent" data-tier={tier} title={name}>
-                <img
-                  src={`/runtimes/${icon}.svg`}
-                  width="22"
-                  height="22"
-                  alt=""
-                />
-              </span>
-            ))}
-          </div>
-          <div class="finale-emblem">
-            <img src="/favicon.svg" width="48" height="48" alt="" />
-          </div>
-          <div class="finale-wing finale-wing--right">
-            {closingAgents.right.map(([name, icon, tier]) => (
-              <span class="finale-agent" data-tier={tier} title={name}>
-                <img
-                  src={`/runtimes/${icon}.svg`}
-                  width="22"
-                  height="22"
-                  alt=""
-                />
-              </span>
-            ))}
-          </div>
+          <h2 id="finale-title" class="display-title">
+            {copy.finale.title}
+          </h2>
+          <p class="finale-text">{copy.finale.text}</p>
         </div>
-        <h2 class="display-title">{copy.finale.title}</h2>
-        <div class="hero-actions">
-          <a class="site-button site-button--large" href="#deploy">
-            {copy.nav.cta}
-            <DemoIcon name="arrow" />
-          </a>
-          <a class="text-link" href={repo}>
-            <GitHubIcon className="ui-icon" />
-            {copy.hero.github}
-          </a>
+        <div class="finale-panel">
+          <div class="finale-actions">
+            <a
+              class="site-button site-button--large"
+              href={cloudApp}
+              data-cloud-cta="finale"
+            >
+              <span data-cloud-cta-label>{copy.deploy.cloudCta}</span>
+              <DemoIcon name="arrow" />
+            </a>
+            <a
+              class="site-button site-button--large site-button--secondary"
+              href={repo}
+            >
+              <GitHubIcon className="ui-icon" />
+              <span>{copy.hero.github}</span>
+            </a>
+          </div>
+          <ul class="finale-proof">
+            {copy.deploy.trust.slice(0, 3).map((item) => (
+              <li>
+                <DemoIcon name="check" />
+                <span>{item}</span>
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
     </section>

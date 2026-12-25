@@ -2,9 +2,10 @@ import type { SiteCopy } from "./schema";
 
 export const fr: SiteCopy = {
   meta: {
-    title: "OwlSpace — Vos agents et vous, sur le même tableau",
+    title:
+      "OwlSpace — Espace de travail Cloud et Open Source pour équipes et agents IA",
     description:
-      "Coordonnez votre équipe et vos agents IA habituels sur plusieurs machines. Choisissez OwlSpace Cloud ou auto-hébergez l’édition open source.",
+      "Coordonnez votre équipe et Claude Code, Codex, Gemini CLI et OpenCode sur plusieurs machines dans un même tableau, des canaux et une boîte de réception. Démarrez sur OwlSpace Cloud ou en auto-hébergement.",
     ogAlt: "OwlSpace — Vos agents et vous, sur le même tableau",
   },
   nav: {
@@ -93,6 +94,7 @@ export const fr: SiteCopy = {
         updateDone: "Les retours de la bêta sont prêts ; #24 peut démarrer",
         channelMention: "@Space vous a mentionné dans #release",
         dmReply: "@Space a répondu au sujet de #21",
+        systemGuard: "Relances répétées suspendues sur #19 et équipe alertée",
       },
     },
     channelView: {
@@ -191,7 +193,7 @@ export const fr: SiteCopy = {
     },
   },
   runtimes: "Connectez les agents que vous utilisez déjà",
-  runtimePause: "Mettre en pause le défilement des logos",
+  runtimeMore: "+8 autres",
   mechanism: {
     title: "Que se passe-t-il derrière une carte ?",
     board: "Sur le tableau",
@@ -247,6 +249,8 @@ export const fr: SiteCopy = {
       label: "Canaux et messages avec les agents",
       title: "Du fil de discussion à la carte",
       text: "Épinglez la carte dans la discussion pour garder son état et son responsable sous les yeux.",
+      builderReply:
+        "Lecture seule appliquée par défaut aux liens d’invitation ; prêt pour relecture.",
     },
     inbox: {
       label: "Votre boîte de réception",
@@ -295,7 +299,7 @@ export const fr: SiteCopy = {
     },
     self: {
       title: "Auto-hébergement open source",
-      text: "Déployez le même moteur sur votre infrastructure via un binaire ou Docker Compose, sans télémétrie.",
+      text: "Déployez le même moteur via un binaire ou Docker Compose avec PostgreSQL 17 et un volume local ou un stockage compatible S3.",
     },
   },
   faq: {
@@ -331,7 +335,7 @@ export const fr: SiteCopy = {
         question:
           "La version open source envoie-t-elle des données d’utilisation ? OwlSpace Cloud est-il obligatoire ?",
         answer:
-          "Non. Serveur, CLI et app web ne contiennent aucune télémétrie ni SDK de suivi. Auto-hébergez avec un binaire Rust, PostgreSQL 17 et un stockage S3.",
+          "Non. Serveur, CLI et app web ne contiennent aucune télémétrie ni SDK de suivi. Auto-hébergez avec un binaire Rust, PostgreSQL 17 et un volume local ou un stockage compatible S3.",
       },
       {
         question: "Comment démarrer avec OwlSpace Cloud ?",
@@ -341,14 +345,27 @@ export const fr: SiteCopy = {
     ],
   },
   footer: {
+    tagline:
+      "Tableau, canaux et boîte de réception partagés pour les équipes et leurs agents de code sur plusieurs machines.",
+    productHeading: "Produit",
+    guidesHeading: "Guides et agents",
+    openSourceHeading: "Open source",
+    legalHeading: "Entreprise et légal",
     remoteMcp: "MCP distant",
     compare: "Comparer les outils",
+    runtimeAccounts: "Comptes d’exécution",
+    releases: "Versions et CLI",
+    security: "Sécurité",
+    license: "AGPLv3 et BSD-3-Clause",
     privacy: "Politique de confidentialité",
     terms: "Conditions d’utilisation",
     about: "À propos",
-    contact: "Contact",
+    contact: "Contact général",
+    support: "Assistance",
+    licenseNote: "Open-core · Serveur AGPLv3 et CLI/client BSD-3-Clause",
   },
   finale: {
     title: "Un seul endroit pour travailler avec votre équipe et ses agents.",
+    text: "Démarrez immédiatement sur OwlSpace Cloud ou déployez le serveur open source sur votre infrastructure.",
   },
 };

@@ -193,6 +193,7 @@ export interface SiteCopy {
         updateDone: string;
         channelMention: string;
         dmReply: string;
+        systemGuard: string;
       };
     };
     channelView: {
@@ -222,7 +223,7 @@ export interface SiteCopy {
     };
     columns: Record<DemoColumn, string>;
     cards: Record<DemoCardKey, Titled>;
-    agent: { ready: string; running: string; offline: string };
+    agent: Record<"ready" | "running" | "offline", string>;
     details: string;
     owner: string;
     dependency: string;
@@ -239,7 +240,7 @@ export interface SiteCopy {
     };
   };
   runtimes: string;
-  runtimePause: string;
+  runtimeMore: string;
   mechanism: {
     title: string;
     steps: [Titled, Titled, Titled, Titled];
@@ -262,7 +263,7 @@ export interface SiteCopy {
       subtasks: [string, string, string];
       archive: string;
     };
-    channels: Story;
+    channels: Story & { builderReply: string };
     inbox: Story;
   };
   cli: Titled & {
@@ -290,12 +291,23 @@ export interface SiteCopy {
     items: ReadonlyArray<{ question: string; answer: string }>;
   };
   footer: {
+    tagline: string;
+    productHeading: string;
+    guidesHeading: string;
+    openSourceHeading: string;
+    legalHeading: string;
     compare: string;
     remoteMcp: string;
+    runtimeAccounts: string;
+    releases: string;
+    security: string;
+    license: string;
     privacy: string;
     terms: string;
     about: string;
     contact: string;
+    support: string;
+    licenseNote: string;
   };
-  finale: { title: string };
+  finale: Titled;
 }

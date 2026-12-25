@@ -118,11 +118,7 @@ const groups = [
       <h3>{copy.cli.title}</h3>
       <p>{copy.cli.text}</p>
     </div>
-    <div
-      class="cli-stage dark-stage"
-      data-owl-cli
-      data-props={JSON.stringify(copy.cli)}
-    >
+    <div class="cli-stage" data-owl-cli data-props={JSON.stringify(copy.cli)}>
       <CliShowcase cli={copy.cli} />
     </div>
     <ul class="trust-strip">
@@ -148,8 +144,9 @@ const groups = [
         <a
           class="text-link deploy-link--accent"
           href="https://owlspace.app/app/"
+          data-cloud-cta="deploy"
         >
-          {deploy.cloudCta}
+          <span data-cloud-cta-label>{deploy.cloudCta}</span>
           <DemoIcon name="arrow" />
         </a>
       </div>

@@ -10,9 +10,11 @@ import {
   scenarioAgent,
   scenarioCardColumn,
   scenarioColumns,
+  scenarioConversationThreads,
   scenarioInboxBadge,
   scenarioInboxIds,
   scenarioInboxItems,
+  scenarioLinkedThread,
   scenarioReducer,
   scenarioRuntime,
 } from "../src/components/workspace-demo.ts";
@@ -220,4 +222,157 @@ test("saved views keep the linked onboarding Card while showing different work",
     showSubcards: true,
     showArchive: false,
   });
+});
+
+test("card inspector linked conversation row shares exact state, quote, and round-trip cardKey with target conversation", () => {
+  const assertConsistentLink = (state) => {
+    const linked = scenarioLinkedThread(state);
+    assert.ok(linked, `expected linked thread for ${state.selected}`);
+    assert.equal(linked.card, state.selected);
+    const targetThreads = scenarioConversationThreads(state, linked.view);
+    const matching = targetThreads.find(
+      (thread) => thread.card === linked.card,
+    );
+    assert.ok(matching, `expected thread in ${linked.view} for ${linked.card}`);
+    assert.ok(
+      matching.messages.some(
+        (msg) => msg.speaker === linked.speaker && msg.quote === linked.quote,
+      ),
+    );
+  };
+
+  assert.equal(scenarioInboxBadge(initialScenario).count, 3);
+  assert.deepEqual(scenarioLinkedThread(initialScenario), {
+    view: "channel",
+    card: "onboarding",
+    speaker: "maya",
+    quote: "channelInviteProposal",
+  });
+  assertConsistentLink(initialScenario);
+
+  // Completed brand card (#12) has no conversation and never borrows #21.
+  const brand = scenarioReducer(initialScenario, {
+    type: "select",
+    card: "brand",
+  });
+  assert.equal(scenarioLinkedThread(brand), null);
+
+  // Unfinished feedback (#15) has no premature "ready" thread; unfinished release (#24) shows working summary and round-trips back to #24.
+  const feedbackBefore = scenarioReducer(initialScenario, {
+    type: "select",
+    card: "feedback",
+  });
+  assert.equal(scenarioLinkedThread(feedbackBefore), null);
+
+  const releaseBefore = scenarioReducer(initialScenario, {
+    type: "select",
+    card: "release",
+  });
+  assert.deepEqual(scenarioLinkedThread(releaseBefore), {
+    view: "channel",
+    card: "release",
+    speaker: "space",
+    quote: "channelReleaseWorking",
+  });
+  assertConsistentLink(releaseBefore);
+  const inChannelFromRelease = scenarioReducer(releaseBefore, {
+    type: "navigate",
+    view: "channel",
+  });
+  assert.ok(
+    !scenarioConversationThreads(inChannelFromRelease, "channel").some((t) =>
+      t.messages.some((m) => m.quote === "channelReleaseReady"),
+    ),
+  );
+  const backToRelease = scenarioReducer(inChannelFromRelease, {
+    type: "select",
+    card: "release",
+  });
+  assert.equal(backToRelease.view, "board");
+  assert.equal(backToRelease.selected, "release");
+
+  const beat1 = scenarioReducer(initialScenario, { type: "tick" });
+  assert.deepEqual(scenarioLinkedThread(beat1), {
+    view: "channel",
+    card: "onboarding",
+    speaker: "space",
+    quote: "channelInviteLinked",
+  });
+  assertConsistentLink(beat1);
+
+  const beat2 = scenarioReducer(beat1, { type: "tick" });
+  assert.equal(scenarioInboxBadge(beat2).count, 4);
+  assert.deepEqual(scenarioLinkedThread(beat2), {
+    view: "channel",
+    card: "onboarding",
+    speaker: "space",
+    quote: "channelInviteLinked",
+  });
+
+  const approved = scenarioReducer(beat2, { type: "approve" });
+  assert.equal(scenarioInboxBadge(approved).count, 3);
+  assert.deepEqual(scenarioLinkedThread(approved), {
+    view: "channel",
+    card: "onboarding",
+    speaker: "maya",
+    quote: "channelInviteApproved",
+  });
+  assertConsistentLink(approved);
+
+  // Once feedback finishes, #15 and #24 each expose their own #release thread and card backlink.
+  const finished = scenarioReducer(approved, { type: "finish" });
+  const feedbackAfter = scenarioReducer(finished, {
+    type: "select",
+    card: "feedback",
+  });
+  assert.deepEqual(scenarioLinkedThread(feedbackAfter), {
+    view: "channel",
+    card: "feedback",
+    speaker: "space",
+    quote: "channelFeedbackPinned",
+  });
+  assertConsistentLink(feedbackAfter);
+
+  const releaseAfter = scenarioReducer(finished, {
+    type: "select",
+    card: "release",
+  });
+  assert.deepEqual(scenarioLinkedThread(releaseAfter), {
+    view: "channel",
+    card: "release",
+    speaker: "space",
+    quote: "channelReleaseReady",
+  });
+  assertConsistentLink(releaseAfter);
+
+  // Non-#21 DM round-trip: #19 (polish) has no DM before assignment; once assigned, jumping to @Space DM exposes #19's message and returns to #19.
+  const polishUnassigned = scenarioReducer(approved, {
+    type: "select",
+    card: "polish",
+  });
+  assert.equal(scenarioLinkedThread(polishUnassigned), null);
+
+  const polishAssigned = scenarioReducer(polishUnassigned, { type: "assign" });
+  const polishLink = scenarioLinkedThread(polishAssigned);
+  assert.deepEqual(polishLink, {
+    view: "dm",
+    card: "polish",
+    speaker: "space",
+    quote: "dmPolishAssigned",
+  });
+  assertConsistentLink(polishAssigned);
+  const inDmFromPolish = scenarioReducer(polishAssigned, {
+    type: "navigate",
+    view: polishLink.view,
+  });
+  const dmPolishThread = scenarioConversationThreads(inDmFromPolish, "dm").find(
+    (thread) => thread.card === "polish",
+  );
+  assert.ok(dmPolishThread);
+  const backToPolish = scenarioReducer(inDmFromPolish, {
+    type: "select",
+    card: dmPolishThread.card,
+  });
+  assert.equal(backToPolish.view, "board");
+  assert.equal(backToPolish.selected, "polish");
 });

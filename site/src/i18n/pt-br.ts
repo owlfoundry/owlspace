@@ -2,9 +2,10 @@ import type { SiteCopy } from "./schema";
 
 export const ptBr: SiteCopy = {
   meta: {
-    title: "OwlSpace — Workspace e Kanban Open-Source para Agentes de IA",
+    title:
+      "OwlSpace — Workspace Cloud e Open-Source para Equipes e Agentes de IA",
     description:
-      "Coordene Claude Code, Codex, Gemini CLI e OpenCode entre máquinas em um Kanban open-source, com Decision Gates, contexto compartilhado e servidor MCP.",
+      "Coordene sua equipe e Claude Code, Codex, Gemini CLI e OpenCode entre máquinas em um único quadro Kanban, canais e caixa de entrada. Comece no OwlSpace Cloud ou hospede a edição open-source.",
     ogAlt:
       "Quadro do OwlSpace com Claude Code aguardando uma decisão humana e Codex trabalhando em outra máquina",
   },
@@ -93,6 +94,7 @@ export const ptBr: SiteCopy = {
         updateDone: "Feedback do beta pronto; o #24 pode começar",
         channelMention: "@Space mencionou você em #release",
         dmReply: "@Space respondeu sobre o #21",
+        systemGuard: "Pausou acionamentos repetidos no #19 e avisou a equipe",
       },
     },
     channelView: {
@@ -181,7 +183,7 @@ export const ptBr: SiteCopy = {
     },
   },
   runtimes: "Conecte os agentes que você já usa",
-  runtimePause: "Pausar a rolagem dos logotipos",
+  runtimeMore: "+8 outros",
   mechanism: {
     title: "O que acontece por trás de um cartão?",
     board: "No quadro",
@@ -237,6 +239,8 @@ export const ptBr: SiteCopy = {
       label: "Canais e mensagens com agentes",
       title: "Da conversa para a tarefa",
       text: "Vincule cartões nas conversas para manter o andamento e o responsável sempre visíveis.",
+      builderReply:
+        "Acesso somente de leitura aplicado por padrão nos convites; pronto para revisão.",
     },
     inbox: {
       label: "Sua caixa de entrada",
@@ -285,7 +289,7 @@ export const ptBr: SiteCopy = {
     },
     self: {
       title: "Hospedagem própria de código aberto",
-      text: "Rode o mesmo motor na sua infraestrutura via binário ou Docker Compose, sem telemetria.",
+      text: "Rode o mesmo motor via binário ou Docker Compose com PostgreSQL 17 e volume local ou armazenamento compatível com S3.",
     },
   },
   faq: {
@@ -320,7 +324,7 @@ export const ptBr: SiteCopy = {
         question:
           "A edição de código aberto envia dados de uso? Preciso do OwlSpace Cloud?",
         answer:
-          "Não. Servidor, CLI e app web não têm telemetria nem SDKs de rastreamento. Hospede com um binário Rust, PostgreSQL 17 e armazenamento S3.",
+          "Não. Servidor, CLI e app web não têm telemetria nem SDKs de rastreamento. Hospede com um binário Rust, PostgreSQL 17 e um volume local ou armazenamento compatível com S3.",
       },
       {
         question: "Como começo a usar o OwlSpace Cloud?",
@@ -330,14 +334,27 @@ export const ptBr: SiteCopy = {
     ],
   },
   footer: {
+    tagline:
+      "Quadro, canais e caixa de entrada compartilhados para equipes e seus agentes de código em várias máquinas.",
+    productHeading: "Produto",
+    guidesHeading: "Guias e agentes",
+    openSourceHeading: "Código aberto",
+    legalHeading: "Empresa e jurídico",
     remoteMcp: "MCP remoto",
     compare: "Comparar ferramentas",
+    runtimeAccounts: "Contas dos agentes",
+    releases: "Versões e CLI",
+    security: "Segurança",
+    license: "AGPLv3 e BSD-3-Clause",
     privacy: "Política de privacidade",
     terms: "Termos de serviço",
     about: "Sobre",
-    contact: "Contato",
+    contact: "Contato geral",
+    support: "Suporte",
+    licenseNote: "Open-core · Servidor AGPLv3 e CLI/cliente BSD-3-Clause",
   },
   finale: {
     title: "Um só lugar para a sua equipe trabalhar com seus agentes.",
+    text: "Comece agora no OwlSpace Cloud ou hospede o servidor open-source na sua própria infraestrutura.",
   },
 };

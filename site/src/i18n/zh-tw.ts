@@ -2,9 +2,9 @@ import type { SiteCopy } from "./schema";
 
 export const zhTw: SiteCopy = {
   meta: {
-    title: "OwlSpace — 人與 Agent 的共用看板",
+    title: "OwlSpace — 面向團隊與 AI Agent 的雲端及開源協作工作區",
     description:
-      "讓團隊與慣用的 AI Agent 跨裝置協作，工作脈絡、決策與交接跟著任務卡走。可選擇 OwlSpace Cloud 或自行架設開源版。",
+      "在同一張看板、頻道與收件匣跨裝置協調團隊及 Claude Code、Codex、Gemini CLI、OpenCode。可選擇 OwlSpace Cloud 或自行架設開源版。",
     ogAlt: "OwlSpace — 人與 Agent 的共用看板",
   },
   nav: {
@@ -92,6 +92,7 @@ export const zhTw: SiteCopy = {
         updateDone: "測試回饋已整理，可以開始 #24",
         channelMention: "@Space 在 #release 標註了你",
         dmReply: "@Space 回覆了關於 #21 的訊息",
+        systemGuard: "已暫停 #19 的重複自動喚起並通知團隊",
       },
     },
     channelView: {
@@ -167,7 +168,7 @@ export const zhTw: SiteCopy = {
     },
   },
   runtimes: "接上你平常在用的 Agent",
-  runtimePause: "暫停標誌捲動",
+  runtimeMore: "另外 8 款",
   mechanism: {
     title: "一張任務卡背後，發生了什麼？",
     board: "看板上",
@@ -213,6 +214,7 @@ export const zhTw: SiteCopy = {
       label: "頻道與 Agent 私訊",
       title: "把討論接到任務上",
       text: "將任務卡直接貼進團隊或 Agent 對話，進度與負責人一目瞭然。",
+      builderReply: "已將邀請連結預設套用為唯讀檢視權限，隨時可檢視。",
     },
     inbox: {
       label: "收件匣",
@@ -261,7 +263,7 @@ export const zhTw: SiteCopy = {
     },
     self: {
       title: "自行架設開源版",
-      text: "透過單一執行檔或 Docker Compose 部署同款協作引擎，完全掌控基礎設施。",
+      text: "透過單一執行檔或 Docker Compose 搭配 PostgreSQL 17 與本機磁碟區或 S3 相容儲存部署同款協作引擎。",
     },
   },
   faq: {
@@ -293,7 +295,7 @@ export const zhTw: SiteCopy = {
         question:
           "開放原始碼版本會傳送使用資料嗎？一定要用 OwlSpace Cloud 嗎？",
         answer:
-          "不會。開源伺服器、CLI 與內建網頁應用程式零遙測、無第三方追蹤 SDK；用 Rust 執行檔、PostgreSQL 17 與 S3 相容儲存即可自架。",
+          "不會。開源伺服器、CLI 與內建網頁應用程式零遙測、無第三方追蹤 SDK；用 Rust 執行檔、PostgreSQL 17 與本機磁碟區或 S3 相容儲存即可自架。",
       },
       {
         question: "如何開始使用 OwlSpace Cloud？",
@@ -303,12 +305,26 @@ export const zhTw: SiteCopy = {
     ],
   },
   footer: {
+    tagline: "讓團隊與跨裝置 Coding Agent 共用同一張看板、頻道與收件匣。",
+    productHeading: "產品",
+    guidesHeading: "指南與 Agent",
+    openSourceHeading: "開源生態",
+    legalHeading: "團隊與法務",
     remoteMcp: "遠端 MCP",
     compare: "工具比較",
+    runtimeAccounts: "執行帳號管理",
+    releases: "版本與 CLI",
+    security: "安全政策",
+    license: "AGPLv3 與 BSD-3-Clause",
     privacy: "隱私權政策",
     terms: "服務條款",
     about: "關於",
-    contact: "聯絡我們",
+    contact: "洽詢與聯絡",
+    support: "客戶支援",
+    licenseNote: "開放核心 · AGPLv3 伺服器與 BSD-3-Clause CLI/用戶端",
   },
-  finale: { title: "讓團隊和 Agent 在同一個地方把工作做好。" },
+  finale: {
+    title: "讓團隊和 Agent 在同一個地方把工作做好。",
+    text: "立即啟用 OwlSpace Cloud 代管工作區，或在自有基礎設施架設開源版本。",
+  },
 };

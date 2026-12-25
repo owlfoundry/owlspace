@@ -302,6 +302,8 @@ function assertFooterGuides(page, locale) {
     "compare",
     "agents/claude-code",
     "agents/codex",
+    "agents/opencode",
+    "agents/gemini-cli",
     "remote-mcp",
     "runtime-accounts",
   ]) {
@@ -418,15 +420,35 @@ for (const code of LOCALES) {
   assertFooterGuides(page, code);
   for (const href of [
     prefix,
+    `${prefix}#mechanism`,
+    `${prefix}#capabilities`,
+    `${prefix}#deploy`,
+    `${prefix}#faq`,
+    "https://owlspace.app/app/",
     "https://owlfoundry.org",
     "https://github.com/owlfoundry/owlspace",
     "https://discord.gg/b2B6SgHyxb",
     "https://x.com/owlspace_app",
     "https://github.com/owlfoundry/owlspace/tree/main/spec",
+    "https://github.com/owlfoundry/owlspace/releases",
+    "https://github.com/owlfoundry/owlspace/blob/main/SECURITY.md",
+    "https://github.com/owlfoundry/owlspace/blob/main/LICENSE",
     "mailto:hello@owlspace.app",
+    "mailto:support@owlspace.app",
     ...legalPaths,
   ])
     assert.ok(footerLinks.includes(href), `${code}: footer link ${href}`);
+  assert.ok(
+    !footerLinks.some((href) => href?.includes("sales@owlspace.app")),
+    `${code}: no unconfigured sales mailbox`,
+  );
+  if (code !== "en") {
+    assert.doesNotMatch(
+      read(pageFile(prefix)),
+      />Runtime accounts</,
+      `${code}: localized runtimeAccounts label`,
+    );
+  }
 
   assert.ok(languageLinks, `${code}: header language list`);
   for (const locale of LOCALES)
