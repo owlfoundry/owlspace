@@ -1,9 +1,11 @@
-.wide-shell {
+:root {
   --section-gap: clamp(80px, 9vw, 128px);
   --block-gap: clamp(40px, 4.6vw, 64px);
   --head-gap: clamp(28px, 3.6vw, 44px);
   --grid-gap: clamp(28px, 4.2vw, 60px);
   --split-pad: clamp(24px, 3.4vw, 44px);
+}
+.wide-shell {
   margin-inline: auto;
   inline-size: min(calc(100% - 2 * var(--site-gutter)), 1280px);
 }
@@ -216,13 +218,10 @@
 
 /* Static 8-core runtime row + native <details> disclosure for +8 runtimes */
 .runtime-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px 18px;
+  display: grid;
+  gap: 8px;
   margin-block-start: 16px;
-  padding-block: 12px 4px;
+  padding-block: 10px 4px;
 }
 .runtime-kicker {
   margin: 0;
@@ -234,15 +233,14 @@
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
-  flex: 1;
-  justify-content: end;
+  justify-content: start;
+  gap: 6px;
 }
 .runtime-list {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 6px 8px;
+  gap: 6px;
   margin: 0;
   padding: 0;
   list-style: none;
@@ -250,14 +248,14 @@
 .runtime-list li {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  min-block-size: 30px;
-  padding: 4px 10px;
+  gap: 5.5px;
+  min-block-size: 28px;
+  padding: 4px 8.5px;
   border: 1px solid var(--owl-border);
   border-radius: var(--radius-sm);
   background: var(--owl-surface);
   color: var(--owl-muted);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 540;
   white-space: nowrap;
 }
@@ -271,14 +269,15 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  min-block-size: 30px;
-  padding: 4px 10px;
+  min-block-size: 28px;
+  padding: 4px 9px;
   border: 1px solid var(--owl-control-border);
   border-radius: var(--radius-sm);
   background: var(--site-surface-soft);
   color: var(--owl-ink);
-  font-size: 12px;
+  font-size: 11.5px;
   font-weight: 580;
+  white-space: nowrap;
   cursor: pointer;
   list-style: none;
   user-select: none;
@@ -295,8 +294,8 @@
 }
 .runtime-list--more {
   flex-basis: 100%;
-  justify-content: end;
-  padding-block-start: 4px;
+  justify-content: start;
+  padding-block-start: 2px;
 }
 
 .workspace-demo {
@@ -629,29 +628,6 @@
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
-}
-.detail-inbox-link {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  inline-size: 100%;
-  min-block-size: 30px;
-  padding: 4px 10px;
-  border: 1px solid var(--owl-warning-border);
-  border-radius: var(--radius-sm);
-  background: var(--owl-warning-soft);
-  color: var(--owl-warning);
-  font-size: 11.5px;
-  font-weight: 620;
-  text-align: start;
-  cursor: pointer;
-}
-.detail-inbox-link:hover {
-  border-color: var(--owl-warning);
-}
-.detail-inbox-link .ui-icon {
-  inline-size: 13px;
-  block-size: 13px;
 }
 .detail-action {
   margin-block-start: 12px;
@@ -1038,14 +1014,6 @@
   .workspace-detail {
     border-inline-start: 0;
     border-block-start: 1px solid var(--owl-border);
-  }
-  .runtime-row {
-    align-items: start;
-    flex-direction: column;
-  }
-  .runtime-strip,
-  .runtime-list--more {
-    justify-content: start;
   }
 }
 

@@ -195,65 +195,129 @@ export function scenarioInboxBadge(state: Scenario) {
   };
 }
 
-export type LinkedThreadState =
-  | {
-      view: "channel";
-      speaker: "maya" | "nora" | "space";
-      kind: "channel0" | "channel1" | "channel2" | "approved" | "working";
-      showInboxGate: boolean;
-    }
-  | {
-      view: "dm";
-      kind: "dm0" | "dm1" | "polishAssigned";
-      showInboxGate: false;
-    };
+export type DemoSpeaker = "maya" | "space" | "you";
+export type DemoQuoteKey =
+  | "channelInviteProposal"
+  | "channelInviteLinked"
+  | "channelInviteApproved"
+  | "channelFeedbackPinned"
+  | "channelReleaseWorking"
+  | "channelReleaseReady"
+  | "dmOnboardingQueued"
+  | "dmOnboardingWaiting"
+  | "dmOnboardingResumed"
+  | "dmInviteReply"
+  | "dmPolishAssigned";
 
-export function scenarioLinkedThread(state: Scenario): LinkedThreadState {
-  switch (state.selected) {
-    case "onboarding":
-      if (state.step === 0) {
-        return {
-          view: "channel",
-          speaker: "maya",
-          kind: "channel0",
-          showInboxGate: false,
-        };
-      }
-      if (state.step >= 3) {
-        return {
-          view: "channel",
-          speaker: "maya",
-          kind: "approved",
-          showInboxGate: false,
-        };
-      }
-      return {
-        view: "channel",
-        speaker: "space",
-        kind: "channel1",
-        showInboxGate: state.step === 2,
-      };
-    case "feedback":
-    case "release":
-      return {
-        view: "channel",
-        speaker: "nora",
-        kind: state.feedbackDone ? "channel2" : "working",
-        showInboxGate: false,
-      };
-    case "polish":
-      return {
+export type ConversationMessage = {
+  speaker: DemoSpeaker;
+  quote: DemoQuoteKey;
+};
+
+export type ConversationThread = {
+  view: "channel" | "dm";
+  card: DemoCardKey;
+  messages: readonly ConversationMessage[];
+};
+
+export type LinkedThreadState = {
+  view: "channel" | "dm";
+  card: DemoCardKey;
+  speaker: Exclude<DemoSpeaker, "you">;
+  quote: DemoQuoteKey;
+};
+
+export function scenarioConversationThreads(
+  state: Scenario,
+  view: "channel" | "dm",
+): readonly ConversationThread[] {
+  if (view === "dm") {
+    return [
+      {
         view: "dm",
-        kind: state.polishAssigned ? "polishAssigned" : "dm1",
-        showInboxGate: false,
-      };
-    case "brand":
-      return {
-        view: "dm",
-        kind: "dm0",
-        showInboxGate: false,
-      };
+        card: "onboarding",
+        messages: [
+          {
+            speaker: "space",
+            quote:
+              state.step === 2
+                ? "dmOnboardingWaiting"
+                : state.step >= 3
+                  ? "dmOnboardingResumed"
+                  : "dmOnboardingQueued",
+          },
+          { speaker: "you", quote: "dmInviteReply" },
+        ],
+      },
+      ...(state.polishAssigned
+        ? ([
+            {
+              view: "dm",
+              card: "polish",
+              messages: [{ speaker: "space", quote: "dmPolishAssigned" }],
+            },
+          ] as const)
+        : []),
+    ];
   }
+  return [
+    {
+      view: "channel",
+      card: "onboarding",
+      messages: [
+        { speaker: "maya", quote: "channelInviteProposal" },
+        ...(state.step >= 1
+          ? ([{ speaker: "space", quote: "channelInviteLinked" }] as const)
+          : []),
+        ...(state.step >= 3
+          ? ([{ speaker: "maya", quote: "channelInviteApproved" }] as const)
+          : []),
+      ],
+    },
+    ...(state.feedbackDone
+      ? ([
+          {
+            view: "channel",
+            card: "feedback",
+            messages: [{ speaker: "space", quote: "channelFeedbackPinned" }],
+          },
+        ] as const)
+      : []),
+    {
+      view: "channel",
+      card: "release",
+      messages: [
+        {
+          speaker: "space",
+          quote: state.feedbackDone
+            ? "channelReleaseReady"
+            : "channelReleaseWorking",
+        },
+      ],
+    },
+  ];
+}
+
+export function scenarioLinkedThread(
+  state: Scenario,
+): LinkedThreadState | null {
+  const targetView = state.selected === "polish" ? "dm" : "channel";
+  const thread = scenarioConversationThreads(state, targetView).find(
+    (entry) => entry.card === state.selected,
+  );
+  if (!thread) return null;
+  for (let index = thread.messages.length - 1; index >= 0; index -= 1) {
+    const message = thread.messages[index]!;
+    if (message.speaker !== "you") {
+      return {
+        view: thread.view,
+        card: thread.card,
+        speaker: message.speaker,
+        quote: message.quote,
+      };
+    }
+  }
+  return null;
 }
 
 export function scenarioAgent(state: Scenario, card: DemoCardKey) {

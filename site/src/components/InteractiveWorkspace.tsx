@@ -32,6 +32,7 @@ import {
   initialScenario,
   scenarioAgent,
   scenarioColumns,
+  scenarioConversationThreads,
   scenarioInboxBadge,
   scenarioInboxItems,
   scenarioLinkedThread,
@@ -39,6 +40,8 @@ import {
   steps,
   releaseVersion,
   type DemoInboxId,
+  type DemoQuoteKey,
+  type DemoSpeaker,
   type DemoView,
   type ScenarioAction,
 } from "./workspace-demo";
@@ -66,9 +69,12 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   const root = useRef<HTMLElement>(null);
   const board = useRef<HTMLDivElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
+  const viewHeading = useRef<HTMLHeadingElement>(null);
+  const surfaceView = useRef<HTMLElement>(null);
   const cursor = useRef<HTMLSpanElement>(null);
   const cursorPoint = useRef<{ x: number; y: number } | null>(null);
   const pendingFocus = useRef(false);
+  const pendingSurfaceFocus = useRef(false);
   const revealCard = useRef(false);
   const rects = useRef(new Map<string, DOMRect>());
   const [announcement, setAnnouncement] = useState("");
@@ -292,6 +298,28 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     };
   }, [cursorTarget]);
 
+  useLayoutEffect(() => {
+    if (!pendingSurfaceFocus.current || view === "board") return;
+    pendingSurfaceFocus.current = false;
+    const title = viewHeading.current;
+    const panel = surfaceView.current;
+    (title ?? panel)?.focus({ preventScroll: true });
+    const anchor = title ?? panel;
+    if (!anchor || !panel) return;
+    const header = document.querySelector<HTMLElement>(
+      "[data-owl-site-header]",
+    );
+    const topInset = (header?.getBoundingClientRect().height ?? 62) + 12;
+    const anchorRect = anchor.getBoundingClientRect();
+    const panelRect = panel.getBoundingClientRect();
+    if (anchorRect.top < topInset || panelRect.top > window.innerHeight - 120) {
+      window.scrollTo({
+        top: Math.max(0, window.scrollY + anchorRect.top - topInset),
+        behavior: "instant",
+      });
+    }
+  }, [view]);
+
   useEffect(() => {
     if (!reduced) return;
     for (const animation of root.current?.getAnimations({ subtree: true }) ??
@@ -301,8 +329,17 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   }, [reduced]);
 
   function focusDetail() {
-    heading.current?.focus({ preventScroll: true });
-    heading.current?.scrollIntoView({ block: "nearest" });
+    const target = heading.current;
+    if (!target) return;
+    target.focus({ preventScroll: true });
+    const header = document.querySelector<HTMLElement>(
+      "[data-owl-site-header]",
+    );
+    const topInset = (header?.getBoundingClientRect().height ?? 62) + 12;
+    const rect = target.getBoundingClientRect();
+    if (rect.top < topInset || rect.bottom > window.innerHeight) {
+      target.scrollIntoView({ block: "nearest", behavior: "instant" });
+    }
   }
 
   function selectCard(key: DemoCardKey) {
@@ -344,25 +381,57 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     apply({ type: "navigate", view: nextView });
   }
 
+  function openSurface(nextView: Exclude<DemoView, "board">) {
+    pendingSurfaceFocus.current = true;
+    navigate(nextView);
+  }
+
   function inboxAction(id: DemoInboxId) {
-    if (id === "channelMention") navigate("channel");
-    else if (id === "dmReply") navigate("dm");
+    if (id === "channelMention") openSurface("channel");
+    else if (id === "dmReply") openSurface("dm");
     else selectCard(id === "gate" ? "onboarding" : "release");
+  }
+
+  function quoteText(quote: DemoQuoteKey): string {
+    switch (quote) {
+      case "channelInviteProposal":
+        return demo.channelView.messages[0];
+      case "channelInviteLinked":
+        return demo.channelView.messages[1];
+      case "channelInviteApproved":
+        return demo.gate.approved;
+      case "channelFeedbackPinned":
+        return inboxCopy.items.updateDone;
+      case "channelReleaseWorking":
+        return inboxCopy.items.updateWorking;
+      case "channelReleaseReady":
+        return demo.channelView.messages[2];
+      case "dmOnboardingQueued":
+        return copy.assigned;
+      case "dmOnboardingWaiting":
+        return demo.dmView.messages[0];
+      case "dmOnboardingResumed":
+        return copy.resumed;
+      case "dmInviteReply":
+        return demo.dmView.messages[1];
+      case "dmPolishAssigned":
+        return copy.polishAssigned;
+    }
+  }
+
+  function renderSpeaker(speaker: DemoSpeaker) {
+    if (speaker === "space")
+      return <DemoAgent demo={demo} agent="space" state="ready" />;
+    if (speaker === "you")
+      return (
+        <Avatar mark={demo.dmView.you.slice(0, 1)} name={demo.dmView.you} />
+      );
+    return <DemoPerson demo={demo} person={speaker} />;
   }
 
   const inboxBadge = scenarioInboxBadge(state);
   const inboxCopy = demo.inboxView;
   const linked = scenarioLinkedThread(state);
-  const linkedQuote = {
-    channel0: demo.channelView.messages[0],
-    channel1: demo.channelView.messages[1],
-    channel2: demo.channelView.messages[2],
-    approved: demo.gate.approved,
-    working: inboxCopy.items.updateWorking,
-    dm0: demo.dmView.messages[0],
-    dm1: demo.dmView.messages[1],
-    polishAssigned: copy.polishAssigned,
-  }[linked.kind];
   const inboxItems = [
     {
       id: "gate",
@@ -398,17 +467,10 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
     state.doneInbox.includes(id),
   );
   const conversation = view === "dm" ? demo.dmView : demo.channelView;
-  const senders =
-    view === "dm"
-      ? [
-          <DemoAgent demo={demo} agent="space" state="ready" />,
-          <Avatar mark={demo.dmView.you.slice(0, 1)} name={demo.dmView.you} />,
-        ]
-      : [
-          <DemoPerson demo={demo} person="maya" />,
-          <DemoAgent demo={demo} agent="space" state="ready" />,
-          <DemoPerson demo={demo} person="nora" />,
-        ];
+  const conversationThreads =
+    view === "dm" || view === "channel"
+      ? scenarioConversationThreads(state, view)
+      : [];
 
   return (
     <section
@@ -573,7 +635,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                       }
                     />
                   )}
-                  <h2 id={viewTitleId}>
+                  <h2 id={viewTitleId} ref={viewHeading} tabIndex={-1}>
                     {view === "dm" || view === "channel" ? (
                       <bdi dir="ltr">{viewTitle}</bdi>
                     ) : (
@@ -917,42 +979,51 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   {copy.assign} <bdi dir="ltr">Builder</bdi>
                 </Button>
               )}
-              <div className="detail-linked">
-                <button
-                  type="button"
-                  className="detail-thread-link"
-                  onClick={() => navigate(linked.view)}
-                >
-                  <span className="detail-thread-head">
-                    {linked.view === "dm" ? (
-                      <>
-                        <span
-                          className="presence-dot presence-dot--online"
-                          aria-hidden="true"
-                        />
-                        <bdi dir="ltr">@Space</bdi>
-                      </>
-                    ) : (
-                      <>
-                        <DemoIcon name="hash" />
-                        <bdi dir="ltr">release</bdi>
-                        <span aria-hidden="true">·</span>
-                        {linked.speaker === "space" ? (
+              {linked && (
+                <div className="detail-linked">
+                  <button
+                    type="button"
+                    className="detail-thread-link"
+                    data-linked-card={linked.card}
+                    onClick={() => openSurface(linked.view)}
+                  >
+                    <span className="detail-thread-head">
+                      {linked.view === "dm" ? (
+                        <>
+                          <span
+                            className="presence-dot presence-dot--online"
+                            aria-hidden="true"
+                          />
                           <bdi dir="ltr">@Space</bdi>
-                        ) : (
-                          <span>{demo.people[linked.speaker]}</span>
-                        )}
-                      </>
-                    )}
-                    <DemoIcon name="arrow" />
-                  </span>
-                  <p className="detail-thread-quote">{linkedQuote}</p>
-                </button>
-              </div>
+                        </>
+                      ) : (
+                        <>
+                          <DemoIcon name="hash" />
+                          <bdi dir="ltr">release</bdi>
+                          <span aria-hidden="true">·</span>
+                          {linked.speaker === "space" ? (
+                            <bdi dir="ltr">@Space</bdi>
+                          ) : (
+                            <span>{demo.people[linked.speaker]}</span>
+                          )}
+                        </>
+                      )}
+                      <DemoIcon name="arrow" />
+                    </span>
+                    <p className="detail-thread-quote">
+                      {quoteText(linked.quote)}
+                    </p>
+                  </button>
+                </div>
+              )}
             </aside>
           </div>
         ) : view === "inbox" ? (
-          <section className="workspace-view" aria-labelledby={viewTitleId}>
+          <section
+            className="workspace-view"
+            aria-labelledby={viewTitleId}
+            ref={surfaceView}
+          >
             <div className="inbox-list">
               {inboxItems.map((entry) => {
                 if (!visibleInboxItems.includes(entry.id)) return null;
@@ -999,29 +1070,40 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
           <section
             className="workspace-view conversation-view"
             aria-labelledby={viewTitleId}
+            ref={surfaceView}
           >
             <p className="conversation-context">
               {view === "dm" ? demo.dmView.newContext : demo.channelView.topic}
             </p>
             <div className="conversation-messages">
-              {conversation.messages.map((message, index) => (
-                <div className="conversation-message" key={message}>
-                  {senders[index]}
-                  <p>{message}</p>
+              {conversationThreads.map((thread) => (
+                <div
+                  className="conversation-thread"
+                  key={thread.card}
+                  data-thread-card={thread.card}
+                  data-active={thread.card === selected || undefined}
+                >
+                  {thread.messages.map((entry) => (
+                    <div className="conversation-message" key={entry.quote}>
+                      {renderSpeaker(entry.speaker)}
+                      <p>{quoteText(entry.quote)}</p>
+                    </div>
+                  ))}
+                  <button
+                    type="button"
+                    className="conversation-card-link"
+                    data-card-link={thread.card}
+                    onClick={() => selectCard(thread.card)}
+                  >
+                    <DemoIcon name="link" />
+                    <bdi className="ui-id" dir="ltr">
+                      {items[thread.card].id}
+                    </bdi>
+                    <span aria-hidden="true">·</span>
+                    <span>{demo.cards[thread.card].title}</span>
+                  </button>
                 </div>
               ))}
-              <button
-                type="button"
-                className="conversation-card-link"
-                onClick={() => selectCard("onboarding")}
-              >
-                <DemoIcon name="link" />
-                <bdi className="ui-id" dir="ltr">
-                  {items.onboarding.id}
-                </bdi>
-                <span aria-hidden="true">·</span>
-                <span>{demo.cards.onboarding.title}</span>
-              </button>
             </div>
             <p className="conversation-composer">
               <DemoIcon name="chat" />
