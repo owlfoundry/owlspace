@@ -1,10 +1,16 @@
 import { ValidationError } from "../i18n/validation-error.ts";
-import { QueryCache, QueryClient, useQuery } from "@tanstack/react-query";
+import {
+  QueryCache,
+  QueryClient,
+  queryOptions,
+  useQuery,
+} from "@tanstack/react-query";
 import type { Middleware } from "openapi-fetch";
 import { useEffect, useSyncExternalStore } from "react";
 
 import type { components } from "../generated/browser-api";
 
+import { cacheOwlAuthConfig, readOwlAuthConfig } from "./owlauth-config-cache";
 import { completeSetup, setupQueryKey } from "./setup-cache";
 import { createBrowserClient } from "./client";
 import { renewalDelay, watchSessionActivity } from "./session-activity";
@@ -370,14 +376,37 @@ export function useSession() {
   return query;
 }
 
+const owlAuthConfigQuery = queryOptions({
+  queryKey: ["owlauth-config"],
+  initialData: readOwlAuthConfig,
+  initialDataUpdatedAt: 0,
+  queryFn: async ({ signal }) => {
+    const config = required(
+      await api.GET("/api/browser/auth/owlauth/config", { signal }),
+    );
+    if (!signal.aborted) cacheOwlAuthConfig(config);
+    return config;
+  },
+});
+
+export function useOwlAuthConfig(enabled: boolean) {
+  return useQuery({ ...owlAuthConfigQuery, enabled });
+}
+
 export function useCapabilities(authenticated: boolean | undefined) {
   const current = useIdentityEpoch();
   return useQuery({
     queryKey: ["capabilities", current, authenticated],
     // Deployment extensions can depend on the caller. Wait for a known session, including null.
     enabled: authenticated !== undefined,
-    queryFn: async ({ signal }) =>
-      required(await api.GET("/api/browser/capabilities", { signal })),
+    queryFn: async ({ signal }) => {
+      const capabilities = required(
+        await api.GET("/api/browser/capabilities", { signal }),
+      );
+      if (capabilities.auth_owlauth && !signal.aborted)
+        void queryClient.prefetchQuery(owlAuthConfigQuery);
+      return capabilities;
+    },
   });
 }
 

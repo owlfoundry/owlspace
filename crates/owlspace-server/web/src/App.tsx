@@ -1,6 +1,7 @@
 import { useLocale } from "./i18n/provider";
 import { lazy, Suspense, useEffect, useState } from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router";
+import { readOwlAuthConfig } from "./api/owlauth-config-cache";
 import {
   useCapabilities,
   useSession,
@@ -315,6 +316,28 @@ function AvailableWorkspaces({
   );
 }
 
+function Startup({ title, quiet }: { title: string; quiet: boolean }) {
+  const [inGrace, setInGrace] = useState(quiet);
+  useEffect(() => {
+    if (!inGrace) return;
+    if (!quiet) {
+      setInGrace(false);
+      return;
+    }
+    const timer = setTimeout(() => setInGrace(false), 250);
+    return () => clearTimeout(timer);
+  }, [inGrace, quiet]);
+  return quiet && inGrace ? (
+    <p className="sr-only" role="status">
+      {title}
+    </p>
+  ) : (
+    <AuthFrame title={title}>
+      <Skeleton />
+    </AuthFrame>
+  );
+}
+
 function Experience() {
   const { t } = useLocale();
   const session = useSession();
@@ -349,20 +372,25 @@ function Experience() {
         />
       </AuthFrame>
     );
-  if (session.isPending || capabilities.isPending)
-    return (
-      <AuthFrame
-        title={
-          document.cookie
-            .split(";")
-            .some((entry) => entry.trim() === "owlspace_logged_in=1")
-            ? t("app.checkingYourSession")
-            : t("app.openingOwlspace")
-        }
-      >
-        <Skeleton />
-      </AuthFrame>
+  if (session.isPending || capabilities.isPending) {
+    const knownAccount =
+      !!session.data ||
+      document.cookie
+        .split(";")
+        .some((entry) => entry.trim() === "owlspace_logged_in=1");
+    const title = t(
+      knownAccount ? "app.checkingYourSession" : "app.openingOwlspace",
     );
+    // Avoid flashing the startup card on return to a warm login. The session
+    // and capabilities still decide whether the login can be shown.
+    const quiet =
+      !knownAccount &&
+      (where.pathname === "/" || where.pathname === "/login") &&
+      session.fetchStatus !== "paused" &&
+      capabilities.fetchStatus !== "paused" &&
+      readOwlAuthConfig() !== undefined;
+    return <Startup title={title} quiet={quiet} />;
+  }
   if (
     session.data?.must_change_password &&
     !where.pathname.startsWith("/reset-password")

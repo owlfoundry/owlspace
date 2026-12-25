@@ -20,7 +20,11 @@ let preferenceMemory: LocalePreference | undefined;
 function initialPreference(): LocalePreference {
   try {
     const value = localStorage.getItem(key);
-    return value === "en" || value === "zh" ? value : "system";
+    if (value !== null)
+      return value === "en" || value === "zh" ? value : "system";
+    const site = localStorage.getItem("owlspace-locale");
+    if (site === "zh" || site === "zh-tw") return "zh";
+    return site === "en" ? "en" : "system";
   } catch {
     return preferenceMemory ?? "system";
   }
@@ -85,8 +89,7 @@ export function LocaleProvider({ children }: { children: ReactNode }) {
         setPreference: (next) => {
           preferenceMemory = next;
           try {
-            if (next === "system") localStorage.removeItem(key);
-            else localStorage.setItem(key, next);
+            localStorage.setItem(key, next);
           } catch {
             /* The active tab keeps its selection in memory. */
           }
