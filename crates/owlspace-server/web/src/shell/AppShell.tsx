@@ -473,7 +473,7 @@ export function AppShell({
             aria-label={t("appShell.collapseSidebar")}
             aria-controls="work-sidebar"
             aria-expanded={true}
-            title={t("appShell.collapseSidebar")}
+            tooltip={t("appShell.collapseSidebar")}
             icon={<Icon name="sidebar" />}
             onClick={() => toggleSidebar(true)}
           />

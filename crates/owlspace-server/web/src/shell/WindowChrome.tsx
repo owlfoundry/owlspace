@@ -40,7 +40,7 @@ export function DesktopNavigation({ locked }: { locked: boolean }) {
           variant="quiet"
           size="sm"
           aria-label={t(`window.${direction}`)}
-          title={t(`window.${direction}`)}
+          tooltip={t(`window.${direction}`)}
           disabled={locked || !history[direction]}
           icon={<Icon name="back" />}
           onClick={() => traverse(direction)}

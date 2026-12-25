@@ -12,6 +12,7 @@ import {
 import type { Scope } from "../api/workspace-cache";
 import { ProjectDirectorySource } from "./ProjectDirectorySource";
 import {
+  Radio,
   Button,
   Combobox,
   Dialog,
@@ -130,8 +131,7 @@ export function ProjectCreation({
                 <legend>{t("projectPicker.primaryFolder")}</legend>
                 {roots.map(({ path, alias }) => (
                   <label key={path} className="project-role-row">
-                    <input
-                      type="radio"
+                    <Radio
                       name="primary"
                       aria-label={t("projectPicker.primaryNamed", {
                         name: alias,

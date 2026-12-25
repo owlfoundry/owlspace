@@ -127,7 +127,7 @@ export function useDiscussionFormatting(
         variant="quiet"
         className="discussion-editor-button discussion-format-toggle"
         aria-label={label}
-        title={label}
+        tooltip={label}
         aria-expanded={open}
         aria-controls={id}
         disabled={locked}
@@ -156,7 +156,7 @@ export function useDiscussionFormatting(
                   className="discussion-editor-button"
                   aria-label={nameLabel}
                   aria-keyshortcuts={shortcut}
-                  title={nameLabel}
+                  tooltip={nameLabel}
                   disabled={locked}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => apply(name)}

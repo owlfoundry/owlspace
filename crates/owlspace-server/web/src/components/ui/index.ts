@@ -11,3 +11,6 @@ export * from "./FilePicker";
 export * from "./Composer";
 export * from "./Signals";
 export * from "./Checkbox";
+export * from "./Radio";
+export * from "./DatePicker";
+export * from "./Tooltip";

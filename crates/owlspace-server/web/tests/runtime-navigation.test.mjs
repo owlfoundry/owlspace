@@ -432,9 +432,10 @@ test("rendered rail under /app has only the current scope's authorized pages and
       );
       assert.match(
         rail,
-        /aria-label="Search" aria-haspopup="dialog" title="Open command palette"/,
+        /aria-label="Search" aria-haspopup="dialog"[^>]*>[\s\S]*?<\/button><span[^>]*class="tooltip"[^>]*>Open command palette<\/span>/,
       );
-      assert.match(rail, /aria-label="Back to Studio" title="Back to Studio"/);
+      assert.match(rail, /aria-label="Back to Studio"/);
+      assert.doesNotMatch(rail, /\stitle=/);
       assert.ok(hrefs(rail).includes(`/app${work}/boards?view=review#card`));
       assert.match(html, /href="#workspace-content"[^>]*>Skip to content/);
       assert.match(main, /id="workspace-content" tabindex="-1"/);

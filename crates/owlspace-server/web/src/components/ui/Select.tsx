@@ -1,3 +1,4 @@
+import { Tooltip } from "./Tooltip";
 import { isComposingKey } from "./ime";
 import { useLocale } from "../../i18n/provider";
 import {
@@ -83,6 +84,7 @@ type Common = {
   controlSize?: ControlSize;
   footer?: ReactNode;
   triggerContent?: ReactNode;
+  triggerTooltip?: string | undefined;
   pending?: boolean;
   addLabel?: string;
 };
@@ -230,6 +232,7 @@ function Picker({
   loadOptions,
   triggerLabel,
   triggerContent,
+  triggerTooltip,
   pending,
   addLabel,
   required,
@@ -431,50 +434,53 @@ function Picker({
           })}
         </div>
       )}
-      <button
-        ref={trigger}
-        className="control picker-trigger"
-        type="button"
-        disabled={disabled}
-        aria-label={
-          explicitLabel ? `${explicitLabel}: ${visibleLabel}` : undefined
-        }
-        aria-labelledby={labelledBy}
-        aria-describedby={describedBy}
-        aria-haspopup="listbox"
-        aria-expanded={menuOpen}
-        aria-controls={menuOpen ? `${id}-list` : undefined}
-        aria-invalid={invalid || undefined}
-        onClick={() => (menuOpen ? close() : show())}
-        onKeyDown={(event) => {
-          if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-            event.preventDefault();
-            show(event.key === "ArrowUp");
-          }
-        }}
-      >
-        {triggerContent === undefined && (selectedIcon ?? icon)}
-        <span id={`${id}-value`} className="picker-trigger-value">
-          {triggerContent ?? selectedPresentation ?? visibleLabel}
-        </span>
-        <Icon name="chevron" className="picker-chevron" />
-      </button>
-      {addLabel && (
+      <Tooltip text={triggerTooltip} describe>
         <button
+          ref={trigger}
+          className="control picker-trigger"
           type="button"
-          className="picker-add"
-          aria-label={addLabel}
-          title={addLabel}
+          disabled={disabled}
+          aria-label={
+            explicitLabel ? `${explicitLabel}: ${visibleLabel}` : undefined
+          }
+          aria-labelledby={labelledBy}
+          aria-describedby={describedBy}
           aria-haspopup="listbox"
           aria-expanded={menuOpen}
           aria-controls={menuOpen ? `${id}-list` : undefined}
-          disabled={disabled}
-          onClick={(event) =>
-            menuOpen ? close() : show(false, event.currentTarget)
-          }
+          aria-invalid={invalid || undefined}
+          onClick={() => (menuOpen ? close() : show())}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+              event.preventDefault();
+              show(event.key === "ArrowUp");
+            }
+          }}
         >
-          <Icon name="plus" />
+          {triggerContent === undefined && (selectedIcon ?? icon)}
+          <span id={`${id}-value`} className="picker-trigger-value">
+            {triggerContent ?? selectedPresentation ?? visibleLabel}
+          </span>
+          <Icon name="chevron" className="picker-chevron" />
         </button>
+      </Tooltip>
+      {addLabel && (
+        <Tooltip text={addLabel}>
+          <button
+            type="button"
+            className="picker-add"
+            aria-label={addLabel}
+            aria-haspopup="listbox"
+            aria-expanded={menuOpen}
+            aria-controls={menuOpen ? `${id}-list` : undefined}
+            disabled={disabled}
+            onClick={(event) =>
+              menuOpen ? close() : show(false, event.currentTarget)
+            }
+          >
+            <Icon name="plus" />
+          </button>
+        </Tooltip>
       )}
       {carrier?.(trigger)}
       {invalid && (

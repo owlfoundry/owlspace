@@ -1,3 +1,4 @@
+import { Tooltip } from "../components/ui/Tooltip";
 import { desktopQuery, modifierLabel } from "../platform/platform";
 import { useEffect, type RefObject } from "react";
 import { Icon, Kbd } from "../components/ui";
@@ -7,18 +8,19 @@ export function SidebarSearch({ onClick }: { onClick: () => void }) {
   const { t } = useLocale();
   const shortcut = `${modifierLabel()} K`;
   return (
-    <button
-      className="search-trigger"
-      type="button"
-      aria-label={t("nav.search")}
-      aria-haspopup="dialog"
-      title={t("nav.openPalette")}
-      onClick={onClick}
-    >
-      <Icon name="search" />
-      <span>{t("nav.search")}</span>
-      <Kbd>{shortcut}</Kbd>
-    </button>
+    <Tooltip text={t("nav.openPalette")}>
+      <button
+        className="search-trigger"
+        type="button"
+        aria-label={t("nav.search")}
+        aria-haspopup="dialog"
+        onClick={onClick}
+      >
+        <Icon name="search" />
+        <span>{t("nav.search")}</span>
+        <Kbd>{shortcut}</Kbd>
+      </button>
+    </Tooltip>
   );
 }
 

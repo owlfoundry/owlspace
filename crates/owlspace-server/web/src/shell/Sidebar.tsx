@@ -1,3 +1,4 @@
+import { Tooltip } from "../components/ui/Tooltip";
 import { runtimeReader } from "./settings";
 import { codeLabel } from "../i18n/labels";
 import { sectionLabels } from "./TopBar";
@@ -121,7 +122,6 @@ export function Sidebar({
           end
           className="nav-link"
           data-current-section={section === next || undefined}
-          title={label ?? t(sectionLabels[next])}
           to={to(next)}
           onClick={close}
         >
@@ -147,15 +147,16 @@ export function Sidebar({
         }
         action={
           canCreate && (
-            <NavLink
-              className="nav-add"
-              to={`${to(view)}?new=1`}
-              onClick={close}
-              aria-label={t(direct ? "chat.openDm" : "chat.createChannel")}
-              title={t(direct ? "chat.openDm" : "chat.createChannel")}
-            >
-              <Icon name="plus" />
-            </NavLink>
+            <Tooltip text={t(direct ? "chat.openDm" : "chat.createChannel")}>
+              <NavLink
+                className="nav-add"
+                to={`${to(view)}?new=1`}
+                onClick={close}
+                aria-label={t(direct ? "chat.openDm" : "chat.createChannel")}
+              >
+                <Icon name="plus" />
+              </NavLink>
+            </Tooltip>
           )
         }
       >
@@ -169,68 +170,71 @@ export function Sidebar({
               t,
             );
             return (
-              <NavLink
-                end
-                className={direct ? "nav-link nav-dm-link" : "nav-link"}
-                key={channel.id}
-                title={
+              <Tooltip
+                text={
                   channel.kind === "dm"
                     ? t("identity.agentName", { name: identity.name })
                     : identity.name
                 }
-                data-current-section={
-                  (section === view && activeChannel === channel.id) ||
-                  undefined
-                }
-                to={`${to(view)}/${channel.id}`}
-                onClick={close}
+                key={channel.id}
               >
-                {direct ? (
-                  <span className="nav-avatar">
-                    {channel.kind === "dm" ? (
-                      <AgentBadge
-                        name={identity.name}
-                        status={identity.presence}
-                      />
-                    ) : (
-                      <Avatar name={identity.name} />
-                    )}
-                    {channel.kind === "human_dm" &&
-                      (identity.presence === "online" ||
-                        identity.presence === "busy") && (
-                        <i
-                          className="presence-dot presence-dot--online"
-                          role="img"
-                          aria-label={codeLabel(t, identity.presence)}
+                <NavLink
+                  end
+                  className={direct ? "nav-link nav-dm-link" : "nav-link"}
+                  data-current-section={
+                    (section === view && activeChannel === channel.id) ||
+                    undefined
+                  }
+                  to={`${to(view)}/${channel.id}`}
+                  onClick={close}
+                >
+                  {direct ? (
+                    <span className="nav-avatar">
+                      {channel.kind === "dm" ? (
+                        <AgentBadge
+                          name={identity.name}
+                          status={identity.presence}
                         />
+                      ) : (
+                        <Avatar name={identity.name} />
                       )}
+                      {channel.kind === "human_dm" &&
+                        (identity.presence === "online" ||
+                          identity.presence === "busy") && (
+                          <i
+                            className="presence-dot presence-dot--online"
+                            role="img"
+                            aria-label={codeLabel(t, identity.presence)}
+                          />
+                        )}
+                    </span>
+                  ) : channel.kind === "private" ? (
+                    <Icon name="lock" />
+                  ) : (
+                    <NavIcon path={icon} />
+                  )}
+                  <span>
+                    <bdi>{identity.name}</bdi>
                   </span>
-                ) : channel.kind === "private" ? (
-                  <Icon name="lock" />
-                ) : (
-                  <NavIcon path={icon} />
-                )}
-                <span>
-                  <bdi>{identity.name}</bdi>
-                </span>
-                {channel.kind === "dm" && <AgentLabel />}
-                {channel.has_unread_mention ? (
-                  <bdi
-                    className="nav-cue"
-                    aria-label={t("common.unreadMention")}
-                  >
-                    @
-                  </bdi>
-                ) : (
-                  channel.has_unread && (
-                    <span
-                      className="nav-cue-dot"
-                      role="img"
-                      aria-label={t("common.unread")}
-                    />
-                  )
-                )}
-              </NavLink>
+                  {channel.kind === "dm" && <AgentLabel />}
+                  {channel.has_unread_mention ? (
+                    <bdi
+                      className="nav-cue"
+                      aria-label={t("common.unreadMention")}
+                    >
+                      @
+                    </bdi>
+                  ) : (
+                    channel.has_unread && (
+                      <span
+                        className="nav-cue-dot"
+                        role="img"
+                        aria-label={t("common.unread")}
+                      />
+                    )
+                  )}
+                </NavLink>
+              </Tooltip>
             );
           })}
       </NavigationGroup>
@@ -286,21 +290,22 @@ export function Sidebar({
             }
           >
             {boards.map((board) => (
-              <NavLink
-                end
-                className="nav-link"
-                data-current-section={
-                  (section === "boards" && activeBoard === board.id) ||
-                  undefined
-                }
-                to={`${to("boards")}/${board.id}`}
-                key={board.id}
-                title={board.name}
-                onClick={close}
-              >
-                <NavIcon path={navItem("boards")?.icon ?? ""} />
-                <span>{board.name}</span>
-              </NavLink>
+              <Tooltip text={board.name} key={board.id}>
+                <NavLink
+                  end
+                  className="nav-link"
+                  data-current-section={
+                    (section === "boards" && activeBoard === board.id) ||
+                    undefined
+                  }
+                  to={`${to("boards")}/${board.id}`}
+
+                  onClick={close}
+                >
+                  <NavIcon path={navItem("boards")?.icon ?? ""} />
+                  <span>{board.name}</span>
+                </NavLink>
+              </Tooltip>
             ))}
           </NavigationGroup>
           {discussionGroup(false)}
@@ -358,7 +363,6 @@ export function SidebarAccount({
             state={state}
             onClick={close}
             aria-label={t("settings.personal")}
-            title={t("settings.personal")}
           >
             <Avatar name={session.display_name} />
             <span>
@@ -386,7 +390,6 @@ export function SidebarAccount({
             variant="quiet"
             size="sm"
             aria-label={t("nav.signOut")}
-            title={t("nav.signOut")}
             pending={signingOut}
             icon={<Icon name="logout" />}
             onClick={onSignOut}

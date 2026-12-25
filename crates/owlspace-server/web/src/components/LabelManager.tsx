@@ -1,3 +1,4 @@
+import { Tooltip } from "./ui/Tooltip";
 import { labelDescriptionLimit, scalarCount } from "../api/text-limits";
 import { useQuery } from "@tanstack/react-query";
 import { useState, type FormEvent } from "react";
@@ -113,27 +114,26 @@ function EditLabel({
         <fieldset className="stack" disabled={action.pending}>
           <legend>{t("labels.color")}</legend>
           <div className="label-swatches">
-            {Object.entries(LABEL_SWATCHES).map(([swatch, hex]) => (
-              <label
-                key={swatch}
-                data-swatch={swatch}
-                title={t(
-                  `labels.color.${swatch as keyof typeof LABEL_SWATCHES}`,
-                )}
-              >
-                <input
-                  type="radio"
-                  name="label-color"
-                  aria-label={t(
-                    `labels.color.${swatch as keyof typeof LABEL_SWATCHES}`,
-                  )}
-                  value={hex}
-                  checked={color.toUpperCase() === hex}
-                  onChange={() => setColor(hex)}
-                />
-                <Icon name="check" />
-              </label>
-            ))}
+            {Object.entries(LABEL_SWATCHES).map(([swatch, hex]) => {
+              const colorName = t(
+                `labels.color.${swatch as keyof typeof LABEL_SWATCHES}`,
+              );
+              return (
+                <Tooltip key={swatch} text={colorName}>
+                  <label data-swatch={swatch}>
+                    <input
+                      type="radio"
+                      name="label-color"
+                      aria-label={colorName}
+                      value={hex}
+                      checked={color.toUpperCase() === hex}
+                      onChange={() => setColor(hex)}
+                    />
+                    <Icon name="check" />
+                  </label>
+                </Tooltip>
+              );
+            })}
           </div>
         </fieldset>
         <div className="row">

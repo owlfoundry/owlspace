@@ -1,3 +1,4 @@
+import { Tooltip } from "./Tooltip";
 import {
   useEffect,
   useRef,
@@ -124,35 +125,36 @@ export function SegmentedControl<T extends string>({
         />
       )}
       {options.map((option) => (
-        <button
-          type="button"
-          role="radio"
-          key={option.value}
-          aria-checked={selected === option.value}
-          tabIndex={
-            selected === option.value || (!selected && option.value === first)
-              ? 0
-              : -1
-          }
-          title={compact ? option.label : undefined}
-          disabled={disabled || option.disabled}
-          onClick={() => select(option.value)}
-          onFocus={({ currentTarget }) =>
-            currentTarget.scrollIntoView({
-              inline: "nearest",
-              block: "nearest",
-            })
-          }
-          onKeyDown={(event) => keyboard(event, option.value)}
-        >
-          {option.icon}
-          <span className={compact ? "sr-only" : undefined}>
-            {option.label}
-          </span>
-          {option.count !== undefined && (
-            <span className="segment-count">{option.count}</span>
-          )}
-        </button>
+        <Tooltip text={compact ? option.label : undefined} key={option.value}>
+          <button
+            type="button"
+            role="radio"
+
+            aria-checked={selected === option.value}
+            tabIndex={
+              selected === option.value || (!selected && option.value === first)
+                ? 0
+                : -1
+            }
+            disabled={disabled || option.disabled}
+            onClick={() => select(option.value)}
+            onFocus={({ currentTarget }) =>
+              currentTarget.scrollIntoView({
+                inline: "nearest",
+                block: "nearest",
+              })
+            }
+            onKeyDown={(event) => keyboard(event, option.value)}
+          >
+            {option.icon}
+            <span className={compact ? "sr-only" : undefined}>
+              {option.label}
+            </span>
+            {option.count !== undefined && (
+              <span className="segment-count">{option.count}</span>
+            )}
+          </button>
+        </Tooltip>
       ))}
     </div>
   );

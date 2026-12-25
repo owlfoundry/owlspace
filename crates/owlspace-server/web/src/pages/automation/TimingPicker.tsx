@@ -1,6 +1,7 @@
 import { useLocale } from "../../i18n/provider";
 import { useState } from "react";
 import {
+  DatePicker,
   Input,
   NumberStepper,
   SegmentedControl,
@@ -115,12 +116,14 @@ export function TimingPicker({
       )}
       {mode === "once" && (
         <SettingRow label={t("timingPicker.runAtUtc")}>
-          <Input
+          <DatePicker
             name="once"
-            type="datetime-local"
+            withTime
+            utc
             required
+            disabled={disabled}
             value={once}
-            onChange={({ currentTarget }) => setOnce(currentTarget.value)}
+            onValueChange={setOnce}
           />
         </SettingRow>
       )}

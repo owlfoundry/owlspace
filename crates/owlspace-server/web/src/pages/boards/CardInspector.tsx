@@ -1,3 +1,4 @@
+import { Tooltip } from "../../components/ui/Tooltip";
 import type { ReturnContext } from "./cardNavigation";
 import { useCardCommentUploads } from "./useCardCommentUploads";
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
@@ -408,18 +409,21 @@ function Properties({
     </span>
   );
   const allowedColumns = columns.filter((column) => canMove(card, column));
+  const assigneeNames =
+    assigned.length > 1
+      ? assigned.map(({ display_name }) => display_name).join(", ")
+      : undefined;
+  const multipleAssignees = assigneeNames ? (
+    <span className="property-avatars" tabIndex={writable ? undefined : 0}>
+      {assigned.slice(0, 3).map((person) => (
+        <Avatar key={person.principal_id} name={person.display_name} />
+      ))}
+      {assigned.length > 3 && <small>+{assigned.length - 3}</small>}
+    </span>
+  ) : undefined;
   const assignees =
-    assigned.length > 1 ? (
-      <span
-        className="property-avatars"
-        title={assigned.map(({ display_name }) => display_name).join(", ")}
-      >
-        {assigned.slice(0, 3).map((person) => (
-          <Avatar key={person.principal_id} name={person.display_name} />
-        ))}
-        {assigned.length > 3 && <small>+{assigned.length - 3}</small>}
-      </span>
-    ) : assigned[0] ? (
+    multipleAssignees ??
+    (assigned[0] ? (
       <span className="property-inline">
         <Avatar name={assigned[0].display_name} />
         {assigned[0].display_name}
@@ -430,7 +434,7 @@ function Properties({
           ? "cardInspector.noVisibleHumanAssignees"
           : "cardInspector.unassigned",
       )
-    );
+    ));
   const labelSummary = tags.length ? (
     <span className="property-tags">
       {tags.slice(0, 3).map((tag) => (
@@ -534,6 +538,7 @@ function Properties({
           <MultiSelect
             {...pick(t("card.assignees"))}
             triggerContent={assignees}
+            triggerTooltip={assigneeNames}
             addLabel={t("card.addAssignees")}
             values={assigned.map((person) => person.principal_id)}
             options={people.members.map((person) => ({
@@ -549,6 +554,10 @@ function Properties({
               assign([...others, ...humanIds], { kind: "keep" });
             }}
           />
+        ) : multipleAssignees ? (
+          <Tooltip text={assigneeNames} describe>
+            {multipleAssignees}
+          </Tooltip>
         ) : (
           assignees
         )}
@@ -1026,9 +1035,11 @@ export function CardInspector(model: Model) {
   return (
     <div className="inspector-inner">
       <header className="inspector-kicker" ref={title} tabIndex={-1}>
-        <bdi className="inspector-board-name" title={model.board.name}>
-          {model.board.name}
-        </bdi>
+        <Tooltip text={model.board.name}>
+          <bdi className="inspector-board-name" tabIndex={0}>
+            {model.board.name}
+          </bdi>
+        </Tooltip>
         <span aria-hidden="true">/</span>
         <CardNumber card={card} />
         <div className="inspector-actions">

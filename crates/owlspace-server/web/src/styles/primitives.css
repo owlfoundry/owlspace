@@ -90,12 +90,7 @@
 }
 .dialog-content
   :where(.field, .setting-row-control)
-  > input.control:is(
-    [type="number"],
-    [type="date"],
-    [type="time"],
-    [type="datetime-local"]
-  ):not([class*="control--"]) {
+  > input.control[type="number"]:not([class*="control--"]) {
   inline-size: min(100%, var(--owl-control-sm));
 }
 .dialog-content
@@ -1360,7 +1355,8 @@ dialog::backdrop {
   flex-direction: column;
 }
 
-.checkbox {
+.checkbox,
+.radio {
   appearance: none;
   inline-size: 17px;
   block-size: 17px;
@@ -1371,6 +1367,27 @@ dialog::backdrop {
   border-radius: 4px;
   background: var(--owl-surface);
   margin: 0;
+}
+.radio {
+  border-radius: 50%;
+}
+.radio:checked {
+  border-color: var(--owl-accent);
+}
+.radio:checked::before {
+  content: "";
+  inline-size: 9px;
+  block-size: 9px;
+  border-radius: 50%;
+  background: var(--owl-accent);
+}
+@media (forced-colors: active) {
+  .radio {
+    appearance: auto;
+  }
+  .radio:checked::before {
+    content: none;
+  }
 }
 .checkbox:checked {
   background: var(--owl-accent);
@@ -1385,7 +1402,8 @@ dialog::backdrop {
   border-width: 0 0 2px 2px;
   transform: translateY(-1px) rotate(-45deg);
 }
-.checkbox:disabled {
+.checkbox:disabled,
+.radio:disabled {
   opacity: 0.55;
 }
 .setting-row:has(.toggle-switch) {
@@ -1496,5 +1514,211 @@ dialog::backdrop {
 @media (width < 600px) {
   .label-swatches {
     grid-template-columns: repeat(5, minmax(0, 1fr));
+  }
+}
+
+.date-picker {
+  inline-size: min(100%, var(--owl-control-md));
+  min-inline-size: 0;
+}
+.setting-row-control:has(> .date-picker) {
+  inline-size: min(100%, var(--owl-control-md));
+}
+@media (width < 600px) {
+  .setting-row-control:has(> .date-picker),
+  .setting-row-control > .date-picker {
+    inline-size: 100%;
+  }
+}
+.date-picker-trigger {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  text-align: start;
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.date-picker-trigger .ui-icon {
+  flex: none;
+  color: var(--owl-muted);
+}
+.date-picker-trigger[data-empty] {
+  color: var(--owl-muted);
+}
+.date-picker-trigger[aria-invalid="true"],
+.date-picker-time input[aria-invalid="true"] {
+  border-color: var(--owl-danger);
+}
+.date-picker-error {
+  display: block;
+  margin-block-start: 4px;
+  color: var(--owl-danger);
+  font-size: 12px;
+}
+.date-picker-panel:popover-open {
+  position: fixed;
+  display: grid;
+  gap: 8px;
+  inline-size: min(344px, calc(100vw - 24px));
+  max-block-size: calc(var(--view-height) - 24px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+  background: var(--owl-surface);
+  color: var(--owl-ink);
+  box-shadow: var(--owl-elevation);
+  font-size: 14px;
+}
+@supports (position-area: block-end span-inline-start) {
+  .date-picker-panel:popover-open {
+    inset: auto;
+    position-area: block-end span-inline-start;
+    position-try-fallbacks:
+      flip-block,
+      flip-inline,
+      flip-block flip-inline,
+      --date-picker-viewport;
+    justify-self: end;
+    margin: 6px 0;
+  }
+  @position-try --date-picker-viewport {
+    position-area: none;
+    inset: var(--view-top) 0 var(--view-bottom);
+    margin: auto;
+    justify-self: center;
+    align-self: center;
+  }
+}
+.date-picker-header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  text-align: center;
+}
+.date-picker-header .button {
+  padding-inline: 8px;
+}
+.date-picker-prev {
+  rotate: 90deg;
+}
+.date-picker-next {
+  rotate: -90deg;
+}
+.date-picker-days {
+  display: grid;
+  grid-template-columns: repeat(7, minmax(0, 1fr));
+  gap: 2px;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.date-picker-days > span {
+  padding-block: 3px;
+  color: var(--owl-muted);
+  font-size: 12px;
+}
+.date-picker-days button {
+  min-block-size: 32px;
+  border: 1px solid transparent;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--owl-ink);
+  font: inherit;
+}
+.date-picker-days button[data-outside] {
+  color: var(--owl-subtle);
+}
+.date-picker-days button:hover {
+  background: var(--owl-surface-hover);
+}
+.date-picker-days button[aria-current="date"] {
+  border-color: var(--owl-control-border);
+}
+.date-picker-days button[aria-pressed="true"] {
+  border-color: var(--owl-accent);
+  background: var(--owl-accent);
+  color: var(--owl-accent-ink);
+}
+.date-picker-time {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.date-picker-time legend {
+  inline-size: 100%;
+  margin-block-end: 6px;
+  padding: 8px 0 0;
+  border-block-start: 1px solid var(--owl-border);
+  font-weight: 560;
+}
+.date-picker-time label {
+  display: grid;
+  gap: 4px;
+  color: var(--owl-muted);
+  font-size: 12px;
+}
+.date-picker-time input {
+  font-size: 16px;
+  font-variant-numeric: tabular-nums;
+}
+.date-picker-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.date-picker-actions .button:only-child {
+  margin-inline-start: auto;
+}
+@media (pointer: coarse) {
+  .date-picker-trigger,
+  .date-picker-days button {
+    min-block-size: 44px;
+  }
+}
+
+.tooltip:popover-open {
+  position: fixed;
+  inline-size: max-content;
+  max-inline-size: min(220px, calc(50vw + 8px));
+  margin: 5px 0;
+  padding: 5px 8px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-sm);
+  background: var(--owl-ink);
+  color: var(--owl-surface);
+  box-shadow: var(--owl-elevation);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+@supports (position-area: block-start center) {
+  .tooltip:popover-open {
+    inset: auto;
+    position-area: block-start center;
+    position-try-fallbacks:
+      flip-block,
+      --tooltip-start,
+      --tooltip-end,
+      --tooltip-start flip-block,
+      --tooltip-end flip-block;
+    position-visibility: anchors-visible;
+    justify-self: center;
+  }
+  @position-try --tooltip-start {
+    position-area: block-start span-inline-end;
+    justify-self: start;
+  }
+  @position-try --tooltip-end {
+    position-area: block-start span-inline-start;
+    justify-self: end;
   }
 }

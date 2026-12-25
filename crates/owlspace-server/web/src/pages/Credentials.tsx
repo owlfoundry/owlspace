@@ -28,6 +28,7 @@ import {
   ErrorState,
   Field,
   Icon,
+  DatePicker,
   Input,
   Pill,
   SegmentedControl,
@@ -206,7 +207,7 @@ function IssueCredential({
                   : t("credentials.expiresOptional")
               }
             >
-              <Input controlSize="md" name="expires" type="datetime-local" />
+              <DatePicker name="expires" withTime />
             </Field>
             <ScopeFields
               choices={choices}

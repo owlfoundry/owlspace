@@ -370,10 +370,12 @@ export function useSession() {
   return query;
 }
 
-export function useCapabilities(authenticated: boolean) {
+export function useCapabilities(authenticated: boolean | undefined) {
   const current = useIdentityEpoch();
   return useQuery({
     queryKey: ["capabilities", current, authenticated],
+    // Deployment extensions can depend on the caller. Wait for a known session, including null.
+    enabled: authenticated !== undefined,
     queryFn: async ({ signal }) =>
       required(await api.GET("/api/browser/capabilities", { signal })),
   });

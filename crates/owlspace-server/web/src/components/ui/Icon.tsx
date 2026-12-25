@@ -11,6 +11,7 @@ const shapes = {
       <path d="M2 13v-1a4 4 0 0 1 8 0v1m1-10a2.25 2.25 0 0 1 0 4.3m.7 2a3.7 3.7 0 0 1 2.3 3V13" />
     </>
   ),
+  calendar: <path d="M2.5 3.5h11v10h-11zM5.5 2v3m5-3v3m-8 2h11" />,
   clock: (
     <>
       <circle cx="8" cy="8" r="5.5" />

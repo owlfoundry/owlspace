@@ -1,6 +1,12 @@
 import { useEffect, useId, useRef, useState } from "react";
 import type { Schema } from "../../api/session";
-import { Button, ErrorState, FormActions } from "../../components/ui";
+import {
+  Checkbox,
+  Radio,
+  Button,
+  ErrorState,
+  FormActions,
+} from "../../components/ui";
 import { isRevisionConflict, useAction } from "../../components/ui/action";
 import {
   useNavigationDraft,
@@ -284,8 +290,7 @@ export function RuntimeAccountPolicy({
                         }
                       >
                         <label className="runtime-account-check">
-                          <input
-                            type="checkbox"
+                          <Checkbox
                             checked={index >= 0}
                             disabled={action.pending || conflict}
                             aria-label={t("runtimeAccounts.allow", {
@@ -443,7 +448,7 @@ function AccountOption({
   return (
     <div className="runtime-account-option">
       <label className="runtime-account-choice">
-        <input type="radio" name={group} checked={checked} onChange={select} />
+        <Radio name={group} checked={checked} onChange={select} />
         <bdi>{label}</bdi>
       </label>
       <OptionUsage label={label} usage={usage} />

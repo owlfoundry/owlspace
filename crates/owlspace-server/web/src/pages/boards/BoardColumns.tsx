@@ -1,3 +1,4 @@
+import { Tooltip } from "../../components/ui/Tooltip";
 import { CanvasPage, ListPage } from "../../components/layout/PageLayout";
 import { cardTitleLimit, scalarCount } from "../../api/text-limits";
 import { ValidationError } from "../../i18n/validation-error";
@@ -134,42 +135,44 @@ function CardFace({
       }}
       onDragEnd={() => dragging(null)}
     >
-      <Link
-        className="board-card-link"
-        id={`board-card-${card.id}`}
-        to={href}
-        onClick={(event) => {
-          if (
-            event.metaKey ||
-            event.ctrlKey ||
-            event.altKey ||
-            event.shiftKey ||
-            event.button !== 0
-          )
-            return;
-          // The browser link remains canonical for opening in a new tab.
-          event.preventDefault();
-          open(card.id, returnTo());
-        }}
+      <Tooltip
+        text={assignees.map(({ display_name }) => display_name).join(", ")}
+        describe
       >
-        <span className="board-card-top">
-          <CardNumber card={card} />
-          {card.priority !== "none" && (
-            <PriorityBadge compact priority={card.priority} />
-          )}
-        </span>
-        <strong>{card.title}</strong>
-        {assignees[0] && (
-          <span
-            className="board-card-people"
-            title={assignees.map(({ display_name }) => display_name).join(", ")}
-          >
-            <Avatar name={assignees[0].display_name} />
-            <bdi>{assignees[0].display_name}</bdi>
-            {assignees.length > 1 && <small>+{assignees.length - 1}</small>}
+        <Link
+          className="board-card-link"
+          id={`board-card-${card.id}`}
+          to={href}
+          onClick={(event) => {
+            if (
+              event.metaKey ||
+              event.ctrlKey ||
+              event.altKey ||
+              event.shiftKey ||
+              event.button !== 0
+            )
+              return;
+            // The browser link remains canonical for opening in a new tab.
+            event.preventDefault();
+            open(card.id, returnTo());
+          }}
+        >
+          <span className="board-card-top">
+            <CardNumber card={card} />
+            {card.priority !== "none" && (
+              <PriorityBadge compact priority={card.priority} />
+            )}
           </span>
-        )}
-      </Link>
+          <strong>{card.title}</strong>
+          {assignees[0] && (
+            <span className="board-card-people">
+              <Avatar name={assignees[0].display_name} />
+              <bdi>{assignees[0].display_name}</bdi>
+              {assignees.length > 1 && <small>+{assignees.length - 1}</small>}
+            </span>
+          )}
+        </Link>
+      </Tooltip>
       {snapshot?.blocking_gate ? (
         <div className="gate-cue">
           <StatusIcon kind="blocked" /> {t("card.decision")}

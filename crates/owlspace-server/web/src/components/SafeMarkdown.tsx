@@ -1,3 +1,4 @@
+import { Tooltip } from "./ui/Tooltip";
 import { Children, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import { Link } from "react-router";
@@ -19,14 +20,15 @@ export function SafeMarkdown({
 }) {
   const chip = (card: Linked, hash = "") =>
     cardLink ? (
-      <Link
-        className="inline-card-link"
-        to={`${cardLink(card.card_id)}${hash}`}
-        state={cardLinkState}
-        title={card.title}
-      >
-        <bdi dir="ltr">#{card.card_number}</bdi>
-      </Link>
+      <Tooltip text={card.title} describe>
+        <Link
+          className="inline-card-link"
+          to={`${cardLink(card.card_id)}${hash}`}
+          state={cardLinkState}
+        >
+          <bdi dir="ltr">#{card.card_number}</bdi>
+        </Link>
+      </Tooltip>
     ) : null;
   function fromHref(value: string) {
     try {

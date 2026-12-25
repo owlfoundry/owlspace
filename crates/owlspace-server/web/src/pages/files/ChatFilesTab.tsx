@@ -246,7 +246,7 @@ export function AttachmentRow({
               size="sm"
               variant="quiet"
               aria-label={t("common.download")}
-              title={t("common.download")}
+              tooltip={t("common.download")}
               icon={<Icon name="download" />}
               onClick={() =>
                 void action.run(() => downloadAttachment(scope, file.id))
