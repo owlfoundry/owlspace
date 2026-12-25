@@ -34,6 +34,7 @@ import {
   scenarioColumns,
   scenarioInboxBadge,
   scenarioInboxItems,
+  scenarioLinkedThread,
   scenarioReducer,
   steps,
   releaseVersion,
@@ -351,6 +352,17 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
 
   const inboxBadge = scenarioInboxBadge(state);
   const inboxCopy = demo.inboxView;
+  const linked = scenarioLinkedThread(state);
+  const linkedQuote = {
+    channel0: demo.channelView.messages[0],
+    channel1: demo.channelView.messages[1],
+    channel2: demo.channelView.messages[2],
+    approved: demo.gate.approved,
+    working: inboxCopy.items.updateWorking,
+    dm0: demo.dmView.messages[0],
+    dm1: demo.dmView.messages[1],
+    polishAssigned: copy.polishAssigned,
+  }[linked.kind];
   const inboxItems = [
     {
       id: "gate",
@@ -442,7 +454,11 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                 <DemoIcon name="inbox" />
                 <span>{demo.inbox}</span>
                 {inboxBadge.count > 0 && (
-                  <bdi className="inbox-count" dir="ltr">
+                  <bdi
+                    className="inbox-count"
+                    data-gate={inboxBadge.hasGate || undefined}
+                    dir="ltr"
+                  >
                     {inboxBadge.count}
                   </bdi>
                 )}
@@ -596,6 +612,61 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                 ) : undefined
               }
             />
+            <nav className="workspace-surface-tabs" aria-label={demo.workspace}>
+              <button
+                type="button"
+                className="surface-tab"
+                aria-current={view === "board" ? "page" : undefined}
+                onClick={() => navigate("board")}
+              >
+                <DemoIcon name="board" />
+                <span>{boardTitle}</span>
+              </button>
+              <button
+                type="button"
+                className="surface-tab"
+                aria-current={view === "inbox" ? "page" : undefined}
+                onClick={() => navigate("inbox")}
+              >
+                <DemoIcon name="inbox" />
+                <span>{demo.inbox}</span>
+                {inboxBadge.count > 0 && (
+                  <bdi
+                    className="inbox-count"
+                    data-gate={inboxBadge.hasGate || undefined}
+                    dir="ltr"
+                  >
+                    {inboxBadge.count}
+                  </bdi>
+                )}
+              </button>
+              <button
+                type="button"
+                className="surface-tab"
+                aria-current={view === "channel" ? "page" : undefined}
+                onClick={() => navigate("channel")}
+              >
+                <DemoIcon name="hash" />
+                <bdi dir="ltr">release</bdi>
+                {!state.channelRead && (
+                  <span className="nav-cue" aria-label="unread">
+                    @
+                  </span>
+                )}
+              </button>
+              <button
+                type="button"
+                className="surface-tab"
+                aria-current={view === "dm" ? "page" : undefined}
+                onClick={() => navigate("dm")}
+              >
+                <span
+                  className="presence-dot presence-dot--online"
+                  aria-hidden="true"
+                />
+                <bdi dir="ltr">@Space</bdi>
+              </button>
+            </nav>
             <div
               className="scenario-bar"
               data-beat={step}
@@ -825,41 +896,19 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                     </div>
                   )}
               </dl>
-              {selected === "onboarding" && (step === 1 || step >= 3) && (
-                <ol
-                  className="detail-activity"
-                  key={step === 1 ? "claim" : "approval"}
+              {selected === "feedback" && !feedbackDone && (
+                <Button
+                  className="detail-action"
+                  onClick={() =>
+                    act(
+                      "finish",
+                      `${demo.columns.done}. ${items.release.id}: ${copy.unlocked}`,
+                    )
+                  }
                 >
-                  <li>
-                    <StatusIcon kind="ready" />
-                    {step === 1 ? copy.assigned : demo.gate.approved}
-                  </li>
-                  <li>
-                    <StatusIcon kind="active" />
-                    {demo.gate.pickedUp}
-                  </li>
-                </ol>
+                  {copy.finish}
+                </Button>
               )}
-              {selected === "feedback" &&
-                (feedbackDone ? (
-                  <p className="detail-activity">
-                    <span>
-                      <bdi dir="ltr">{items.release.id}</bdi> · {copy.unlocked}
-                    </span>
-                  </p>
-                ) : (
-                  <Button
-                    className="detail-action"
-                    onClick={() =>
-                      act(
-                        "finish",
-                        `${demo.columns.done}. ${items.release.id}: ${copy.unlocked}`,
-                      )
-                    }
-                  >
-                    {copy.finish}
-                  </Button>
-                ))}
               {selected === "polish" && !polishAssigned && (
                 <Button
                   className="detail-action"
@@ -868,6 +917,38 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   {copy.assign} <bdi dir="ltr">Builder</bdi>
                 </Button>
               )}
+              <div className="detail-linked">
+                <button
+                  type="button"
+                  className="detail-thread-link"
+                  onClick={() => navigate(linked.view)}
+                >
+                  <span className="detail-thread-head">
+                    {linked.view === "dm" ? (
+                      <>
+                        <span
+                          className="presence-dot presence-dot--online"
+                          aria-hidden="true"
+                        />
+                        <bdi dir="ltr">@Space</bdi>
+                      </>
+                    ) : (
+                      <>
+                        <DemoIcon name="hash" />
+                        <bdi dir="ltr">release</bdi>
+                        <span aria-hidden="true">·</span>
+                        {linked.speaker === "space" ? (
+                          <bdi dir="ltr">@Space</bdi>
+                        ) : (
+                          <span>{demo.people[linked.speaker]}</span>
+                        )}
+                      </>
+                    )}
+                    <DemoIcon name="arrow" />
+                  </span>
+                  <p className="detail-thread-quote">{linkedQuote}</p>
+                </button>
+              </div>
             </aside>
           </div>
         ) : view === "inbox" ? (

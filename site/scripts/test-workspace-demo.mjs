@@ -13,6 +13,7 @@ import {
   scenarioInboxBadge,
   scenarioInboxIds,
   scenarioInboxItems,
+  scenarioLinkedThread,
   scenarioReducer,
   scenarioRuntime,
 } from "../src/components/workspace-demo.ts";
@@ -219,5 +220,54 @@ test("saved views keep the linked onboarding Card while showing different work",
     cards: ["onboarding"],
     showSubcards: true,
     showArchive: false,
+  });
+});
+
+test("card inspector linked conversation row tracks selected cards and Beat 2 Inbox gate", () => {
+  assert.equal(scenarioInboxBadge(initialScenario).count, 3);
+  assert.deepEqual(scenarioLinkedThread(initialScenario), {
+    view: "channel",
+    speaker: "maya",
+    kind: "channel0",
+    showInboxGate: false,
+  });
+
+  const beat1 = scenarioReducer(initialScenario, { type: "tick" });
+  assert.deepEqual(scenarioLinkedThread(beat1), {
+    view: "channel",
+    speaker: "space",
+    kind: "channel1",
+    showInboxGate: false,
+  });
+
+  const beat2 = scenarioReducer(beat1, { type: "tick" });
+  assert.equal(scenarioInboxBadge(beat2).count, 4);
+  assert.deepEqual(scenarioLinkedThread(beat2), {
+    view: "channel",
+    speaker: "space",
+    kind: "channel1",
+    showInboxGate: true,
+  });
+
+  const approved = scenarioReducer(beat2, { type: "approve" });
+  assert.equal(scenarioInboxBadge(approved).count, 3);
+  assert.deepEqual(scenarioLinkedThread(approved), {
+    view: "channel",
+    speaker: "maya",
+    kind: "approved",
+    showInboxGate: false,
+  });
+
+  const polish = scenarioReducer(approved, { type: "select", card: "polish" });
+  assert.deepEqual(scenarioLinkedThread(polish), {
+    view: "dm",
+    kind: "dm1",
+    showInboxGate: false,
+  });
+  const polishAssigned = scenarioReducer(polish, { type: "assign" });
+  assert.deepEqual(scenarioLinkedThread(polishAssigned), {
+    view: "dm",
+    kind: "polishAssigned",
+    showInboxGate: false,
   });
 });

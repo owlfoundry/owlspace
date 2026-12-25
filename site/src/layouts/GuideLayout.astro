@@ -5,7 +5,6 @@ import { getCopy, localeMeta } from "../i18n";
 import {
   guideAlternates,
   guidePath,
-  runtimeAccountsLabel,
   type GuideLocale,
   type GuideSlug,
 } from "../guides/routes";
@@ -74,7 +73,7 @@ const currentCrumb = {
   "agents/gemini-cli": "Gemini CLI",
   "agentic-development-environment": labels.ade,
   "remote-mcp": copy.footer.remoteMcp,
-  "runtime-accounts": runtimeAccountsLabel[locale],
+  "runtime-accounts": copy.footer.runtimeAccounts,
 }[slug];
 const breadcrumbs = [
   { path: home, label: "OwlSpace" },
@@ -122,6 +121,13 @@ const sections = headings.filter(({ depth }) => depth === 2);
         <div data-owl-header data-props={JSON.stringify(headerProps)}>
           <HeaderControls {...headerProps} />
         </div>
+        <a
+          href="https://owlspace.app/app/"
+          class="site-button header-cta"
+          data-cloud-cta="header"
+        >
+          <span data-cloud-cta-label>{copy.nav.cta}</span>
+        </a>
       </div>
     </div>
   </header>

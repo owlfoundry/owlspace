@@ -1,11 +1,6 @@
 ---
 import { localeMeta, type Locale, type SiteCopy } from "../i18n";
-import {
-  guideLocale,
-  guidePath,
-  runtimeAccountsLabel,
-  type GuideSlug,
-} from "../guides/routes";
+import { guideLocale, guidePath, type GuideSlug } from "../guides/routes";
 import CommunityLinks from "./CommunityLinks.astro";
 
 interface Props {
@@ -18,67 +13,166 @@ const { locale, copy, currentPath } = Astro.props;
 const home = localeMeta(locale).prefix;
 const editorialLocale = guideLocale(locale);
 const editorialLang = localeMeta(editorialLocale).hreflang;
+const crossLangGuides = editorialLocale !== locale;
+const crossLangLegal = locale !== "en";
 const guides: [GuideSlug, string][] = [
   ["compare", copy.footer.compare],
   ["agents/claude-code", "Claude Code"],
   ["agents/codex", "Codex"],
+  ["agents/opencode", "OpenCode"],
+  ["agents/gemini-cli", "Gemini CLI"],
   ["remote-mcp", copy.footer.remoteMcp],
-  ["runtime-accounts", runtimeAccountsLabel[editorialLocale]],
+  ["runtime-accounts", copy.footer.runtimeAccounts],
 ];
 const repo = "https://github.com/owlfoundry/owlspace";
 const spec = `${repo}/tree/main/spec`;
+const cloudApp = "https://owlspace.app/app/";
 ---
 
 <footer class="site-footer">
-  <div class="wide-shell footer-content">
-    <div class="footer-brand">
+  <div class="wide-shell footer-grid">
+    <div class="footer-brand-col">
       <a class="site-brand" href={home}>
-        <img src="/favicon.svg" width="23" height="23" alt="" />
+        <img src="/favicon.svg" width="24" height="24" alt="" />
         <bdi>OwlSpace</bdi>
       </a>
-      <a class="footer-foundry" href="https://owlfoundry.org">
-        <span>
-          {copy.footer.about} <bdi>OwlFoundry</bdi>
-        </span>
-      </a>
-    </div>
-    <nav class="footer-links">
+      <p class="footer-tagline">{copy.footer.tagline}</p>
       <CommunityLinks repo={repo} />
-      <a class="footer-spec" href={spec}>
-        {copy.hero.spec}
-      </a>
-      {guides.map(([slug, label]) => {
-        const href = guidePath(editorialLocale, slug);
-        return (
-          <a
-            class="footer-spec"
-            {href}
-            hreflang={editorialLang}
-            aria-current={currentPath === href ? "page" : undefined}
-          >
-            <bdi>{label}</bdi>
+    </div>
+    <nav class="footer-col" aria-labelledby="footer-col-product">
+      <p class="footer-heading" id="footer-col-product">
+        {copy.footer.productHeading}
+      </p>
+      <ul class="footer-list" data-cloud-footer-product>
+        <li>
+          <a href={`${home}#mechanism`}>{copy.nav.workflow}</a>
+        </li>
+        <li>
+          <a href={`${home}#capabilities`}>{copy.nav.capabilities}</a>
+        </li>
+        <li>
+          <a href={`${home}#deploy`}>{copy.nav.deploy}</a>
+        </li>
+        <li>
+          <a href={`${home}#faq`}>{copy.nav.faq}</a>
+        </li>
+        <li>
+          <a href={cloudApp} data-cloud-cta="footer">
+            <span data-cloud-cta-label>{copy.deploy.cloudCta}</span>
           </a>
-        );
-      })}
-      <a
-        class="footer-spec"
-        href="/privacy/"
-        hreflang="en"
-        aria-current={currentPath === "/privacy/" ? "page" : undefined}
-      >
-        {copy.footer.privacy}
-      </a>
-      <a
-        class="footer-spec"
-        href="/terms/"
-        hreflang="en"
-        aria-current={currentPath === "/terms/" ? "page" : undefined}
-      >
-        {copy.footer.terms}
-      </a>
-      <a class="footer-spec" href="mailto:hello@owlspace.app">
-        {copy.footer.contact}
-      </a>
+        </li>
+      </ul>
     </nav>
+    <nav class="footer-col" aria-labelledby="footer-col-guides">
+      <p class="footer-heading" id="footer-col-guides">
+        <span>{copy.footer.guidesHeading}</span>
+        {crossLangGuides && (
+          <span class="footer-lang-tag" dir="ltr">
+            EN
+          </span>
+        )}
+      </p>
+      <ul class="footer-list">
+        {guides.map(([slug, label]) => {
+          const href = guidePath(editorialLocale, slug);
+          return (
+            <li>
+              <a
+                {href}
+                hreflang={editorialLang}
+                aria-current={currentPath === href ? "page" : undefined}
+              >
+                <bdi>{label}</bdi>
+              </a>
+            </li>
+          );
+        })}
+      </ul>
+    </nav>
+    <nav class="footer-col" aria-labelledby="footer-col-oss">
+      <p class="footer-heading" id="footer-col-oss">
+        {copy.footer.openSourceHeading}
+      </p>
+      <ul class="footer-list">
+        <li>
+          <a href={repo}>
+            <bdi dir="ltr">GitHub</bdi>
+          </a>
+        </li>
+        <li>
+          <a href={spec}>{copy.hero.spec}</a>
+        </li>
+        <li>
+          <a href={`${repo}/releases`}>{copy.footer.releases}</a>
+        </li>
+        <li>
+          <a href={`${repo}/blob/main/SECURITY.md`}>{copy.footer.security}</a>
+        </li>
+        <li>
+          <a href={`${repo}/blob/main/LICENSE`}>{copy.footer.license}</a>
+        </li>
+      </ul>
+    </nav>
+    <nav class="footer-col" aria-labelledby="footer-col-legal">
+      <p class="footer-heading" id="footer-col-legal">
+        {copy.footer.legalHeading}
+      </p>
+      <ul class="footer-list">
+        <li>
+          <a href="https://owlfoundry.org">
+            <span>
+              {copy.footer.about} <bdi>OwlFoundry</bdi>
+            </span>
+          </a>
+        </li>
+        <li>
+          <a
+            href="/privacy/"
+            hreflang="en"
+            aria-current={currentPath === "/privacy/" ? "page" : undefined}
+          >
+            <span>{copy.footer.privacy}</span>
+            {crossLangLegal && (
+              <span class="footer-lang-tag" dir="ltr">
+                EN
+              </span>
+            )}
+          </a>
+        </li>
+        <li>
+          <a
+            href="/terms/"
+            hreflang="en"
+            aria-current={currentPath === "/terms/" ? "page" : undefined}
+          >
+            <span>{copy.footer.terms}</span>
+            {crossLangLegal && (
+              <span class="footer-lang-tag" dir="ltr">
+                EN
+              </span>
+            )}
+          </a>
+        </li>
+        <li>
+          <a href="mailto:hello@owlspace.app" aria-label={copy.footer.contact}>
+            <bdi dir="ltr">hello@owlspace.app</bdi>
+          </a>
+        </li>
+        <li>
+          <a
+            href="mailto:support@owlspace.app"
+            aria-label={copy.footer.support}
+          >
+            <bdi dir="ltr">support@owlspace.app</bdi>
+          </a>
+        </li>
+      </ul>
+    </nav>
+  </div>
+  <div class="wide-shell footer-bottom">
+    <span>
+      © <bdi>OwlFoundry</bdi> · <bdi>OwlSpace</bdi>
+    </span>
+    <span>{copy.footer.licenseNote}</span>
   </div>
 </footer>

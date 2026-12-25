@@ -94,7 +94,7 @@ export function MechanismStage({ demo, copy }: MechanismProps) {
 
   return (
     <div
-      className="mechanism-theater dark-stage"
+      className="mechanism-theater"
       data-mechanism-step={step}
       ref={root}
       onPointerEnter={(event) => {

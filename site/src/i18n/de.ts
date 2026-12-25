@@ -2,9 +2,9 @@ import type { SiteCopy } from "./schema";
 
 export const de: SiteCopy = {
   meta: {
-    title: "OwlSpace — Ein Board für Menschen und Agenten",
+    title: "OwlSpace — Cloud- & Open-Source-Workspace für Teams und KI-Agenten",
     description:
-      "Koordiniere dein Team und eure KI-Agenten über mehrere Rechner hinweg. Nutze OwlSpace Cloud oder hoste die Open-Source-Version selbst.",
+      "Koordiniere dein Team sowie Claude Code, Codex, Gemini CLI und OpenCode rechnerübergreifend auf einem Board mit Kanälen und Posteingang. Starte in OwlSpace Cloud oder per Self-Hosting.",
     ogAlt: "OwlSpace — Ein Board für Menschen und Agenten",
   },
   nav: {
@@ -93,6 +93,7 @@ export const de: SiteCopy = {
         updateDone: "Beta-Feedback ist bereit. #24 kann beginnen",
         channelMention: "@Space hat dich in #release erwähnt",
         dmReply: "@Space hat zu #21 geantwortet",
+        systemGuard: "Wiederholte Starts für #19 pausiert und Team informiert",
       },
     },
     channelView: {
@@ -184,7 +185,7 @@ export const de: SiteCopy = {
     },
   },
   runtimes: "Verbinde die Agenten, die du bereits nutzt",
-  runtimePause: "Logo-Laufband pausieren",
+  runtimeMore: "+8 weitere",
   mechanism: {
     title: "Was passiert hinter einer Karte?",
     board: "Auf dem Board",
@@ -240,6 +241,8 @@ export const de: SiteCopy = {
       label: "Kanäle und Chats mit Agenten",
       title: "Vom Gespräch zur Aufgabe",
       text: "Verlinke Karten direkt in Gesprächen, damit Stand und Zuständigkeit sofort klar sind.",
+      builderReply:
+        "Lesezugriff als Standard für Einladungslinks gesetzt; bereit zur Prüfung.",
     },
     inbox: {
       label: "Dein Posteingang",
@@ -289,7 +292,7 @@ export const de: SiteCopy = {
     },
     self: {
       title: "Open Source selbst hosten",
-      text: "Dieselbe Koordinations-Engine per Binärdatei oder Docker Compose auf deiner Infrastruktur, ganz ohne Telemetrie.",
+      text: "Dieselbe Koordinations-Engine per Binärdatei oder Docker Compose mit PostgreSQL 17 sowie lokalem Volume oder S3-kompatiblem Speicher.",
     },
   },
   faq: {
@@ -324,7 +327,7 @@ export const de: SiteCopy = {
         question:
           "Sendet die Open-Source-Version Nutzungsdaten? Ist OwlSpace Cloud Pflicht?",
         answer:
-          "Nein. Server, CLI und Web-App sind frei von Telemetrie und Tracking-SDKs. Selbst hosten gelingt mit einer Rust-Binärdatei, PostgreSQL 17 und S3-Speicher.",
+          "Nein. Server, CLI und Web-App sind frei von Telemetrie und Tracking-SDKs. Selbst hosten gelingt mit einer Rust-Binärdatei, PostgreSQL 17 sowie lokalem Volume oder S3-kompatiblem Speicher.",
       },
       {
         question: "Wie starte ich mit OwlSpace Cloud?",
@@ -334,14 +337,27 @@ export const de: SiteCopy = {
     ],
   },
   footer: {
+    tagline:
+      "Gemeinsames Board, Kanäle und Posteingang für Teams und ihre Coding-Agenten über mehrere Rechner.",
+    productHeading: "Produkt",
+    guidesHeading: "Anleitungen & Agenten",
+    openSourceHeading: "Open Source",
+    legalHeading: "Unternehmen & Rechtliches",
     remoteMcp: "Remote-MCP",
     compare: "Tools vergleichen",
+    runtimeAccounts: "Laufzeitkonten",
+    releases: "Releases & CLI",
+    security: "Sicherheit",
+    license: "AGPLv3 & BSD-3-Clause",
     privacy: "Datenschutzerklärung",
     terms: "Nutzungsbedingungen",
-    about: "Über OwlSpace",
-    contact: "Kontakt",
+    about: "Über",
+    contact: "Allgemeine Anfragen",
+    support: "Support",
+    licenseNote: "Open-Core · AGPLv3-Server & BSD-3-Clause-CLI/Client",
   },
   finale: {
     title: "Ein gemeinsamer Arbeitsplatz für dein Team und seine Agenten.",
+    text: "Starte sofort in OwlSpace Cloud oder betreibe den Open-Source-Server auf eigener Infrastruktur.",
   },
 };

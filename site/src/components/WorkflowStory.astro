@@ -92,6 +92,10 @@ const inboxProps = { demo };
             </span>
           </a>
         </div>
+        <div class="story-message">
+          <DemoAgent demo={demo} agent="builder" state="running" />
+          <p>{story.channels.builderReply}</p>
+        </div>
       </div>
     </div>
     <div class="story-column" data-reveal data-stagger="2">

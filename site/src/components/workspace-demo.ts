@@ -195,6 +195,67 @@ export function scenarioInboxBadge(state: Scenario) {
   };
 }
 
+export type LinkedThreadState =
+  | {
+      view: "channel";
+      speaker: "maya" | "nora" | "space";
+      kind: "channel0" | "channel1" | "channel2" | "approved" | "working";
+      showInboxGate: boolean;
+    }
+  | {
+      view: "dm";
+      kind: "dm0" | "dm1" | "polishAssigned";
+      showInboxGate: false;
+    };
+
+export function scenarioLinkedThread(state: Scenario): LinkedThreadState {
+  switch (state.selected) {
+    case "onboarding":
+      if (state.step === 0) {
+        return {
+          view: "channel",
+          speaker: "maya",
+          kind: "channel0",
+          showInboxGate: false,
+        };
+      }
+      if (state.step >= 3) {
+        return {
+          view: "channel",
+          speaker: "maya",
+          kind: "approved",
+          showInboxGate: false,
+        };
+      }
+      return {
+        view: "channel",
+        speaker: "space",
+        kind: "channel1",
+        showInboxGate: state.step === 2,
+      };
+    case "feedback":
+    case "release":
+      return {
+        view: "channel",
+        speaker: "nora",
+        kind: state.feedbackDone ? "channel2" : "working",
+        showInboxGate: false,
+      };
+    case "polish":
+      return {
+        view: "dm",
+        kind: state.polishAssigned ? "polishAssigned" : "dm1",
+        showInboxGate: false,
+      };
+    case "brand":
+      return {
+        view: "dm",
+        kind: "dm0",
+        showInboxGate: false,
+      };
+  }
+}
+
 export function scenarioAgent(state: Scenario, card: DemoCardKey) {
   if (card === "feedback") return "scout";
   if (
