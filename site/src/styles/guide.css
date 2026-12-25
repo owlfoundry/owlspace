@@ -114,7 +114,7 @@
   margin-block-start: 24px;
   font-size: 19px;
 }
-:root:lang(ja) .guide-prose :is(h2, h3) {
+:root:is(:lang(zh), :lang(ja), :lang(ko)) .guide-prose :is(h2, h3) {
   line-height: 1.3;
   letter-spacing: 0;
 }

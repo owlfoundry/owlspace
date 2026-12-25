@@ -1,6 +1,6 @@
 import { localeMeta, localeUrl, type Locale } from "../i18n/schema.ts";
 
-export const GUIDE_LOCALES = ["en", "ja", "pt-br"] as const;
+export const GUIDE_LOCALES = ["en", "zh", "ja", "pt-br"] as const;
 export type GuideLocale = (typeof GUIDE_LOCALES)[number];
 
 export const GUIDE_SLUGS = [
