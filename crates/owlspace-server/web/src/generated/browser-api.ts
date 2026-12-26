@@ -7041,7 +7041,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Redirects to the validated app path on success or to the login page with a static auth_error on failure; clears the pending handoff cookie */
+            /** @description Redirects to the validated app path on success or to login with a static auth_error on failure; clears the cookie when the pending handoff terminates or is unusable */
             303: {
                 headers: {
                     /** @description no-store */

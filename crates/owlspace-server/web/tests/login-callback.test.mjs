@@ -94,6 +94,8 @@ async function mountLogin(t, entry, { locale = "en", start, assign } = {}) {
 for (const [code, locale, expected] of [
   ["cancelled", "en", "Sign-in was cancelled. Choose a method to try again."],
   ["unavailable", "zh", "登录服务暂时不可用，请稍后重试。"],
+  ["expired", "en", "Sign-in timed out. Please try again."],
+  ["expired", "zh", "登录已超时，请重新登录。"],
   ["failed", "en", "We couldn’t complete sign-in. Please try again."],
   ["provider_error", "en", null],
 ]) {

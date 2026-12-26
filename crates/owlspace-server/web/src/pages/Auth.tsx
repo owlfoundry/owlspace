@@ -383,6 +383,8 @@ function callbackNotice(code: string | null) {
   switch (code) {
     case "cancelled":
       return "auth.callbackCancelled";
+    case "expired":
+      return "auth.callbackExpired";
     case "unavailable":
       return "auth.callbackUnavailable";
     case "failed":

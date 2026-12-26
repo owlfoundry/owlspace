@@ -842,6 +842,7 @@ export const en = {
   "auth.continuingToProvider": "Continuing to {provider}…",
   "auth.callbackCancelled":
     "Sign-in was cancelled. Choose a method to try again.",
+  "auth.callbackExpired": "Sign-in timed out. Please try again.",
   "auth.callbackUnavailable":
     "The sign-in service is temporarily unavailable. Try again in a moment.",
   "auth.callbackFailed": "We couldn’t complete sign-in. Please try again.",

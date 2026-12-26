@@ -146,7 +146,7 @@ fn owlauth_start() {}
     params(("state" = String, Query),
         ("handoff_code" = Option<String>, Query, description = "Successful handoff grant"),
         ("error" = Option<String>, Query, description = "Upstream error in place of a handoff grant")),
-    responses((status = 303, description = "Redirects to the validated app path on success or to the login page with a static auth_error on failure; clears the pending handoff cookie",
+    responses((status = 303, description = "Redirects to the validated app path on success or to login with a static auth_error on failure; clears the cookie when the pending handoff terminates or is unusable",
         headers(("Cache-Control" = String, description = "no-store"))),
         (status = 429, description = "Source rate limit exceeded", body = AuthFailure)))]
 #[allow(dead_code)]

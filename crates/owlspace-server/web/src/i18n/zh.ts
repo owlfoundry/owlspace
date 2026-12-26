@@ -784,6 +784,7 @@ export const zh = {
   "auth.lastUsed": "上次使用",
   "auth.continuingToProvider": "正在前往 {provider}…",
   "auth.callbackCancelled": "已取消登录。你可以重新选择登录方式。",
+  "auth.callbackExpired": "登录已超时，请重新登录。",
   "auth.callbackUnavailable": "登录服务暂时不可用，请稍后重试。",
   "auth.callbackFailed": "未能完成登录，请重试。",
   "auth.continuing": "正在继续…",
