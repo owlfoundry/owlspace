@@ -326,9 +326,10 @@ pub(crate) async fn save_maintenance_checkpoint<T>(
 /// Start a bounded unit only if it also leaves time to commit its cursor.
 pub(crate) fn maintenance_unit_deadline(deadline: Instant) -> Option<Instant> {
     let now = Instant::now();
-    let save_by = deadline - Duration::from_millis(500);
-    (save_by.saturating_duration_since(now) >= Duration::from_millis(700))
-        .then(|| (now + Duration::from_secs(2)).min(save_by))
+    let budget = deadline
+        .saturating_duration_since(now)
+        .saturating_sub(Duration::from_millis(500));
+    (budget >= Duration::from_millis(700)).then_some(now + budget)
 }
 
 #[derive(Clone, Copy, Default, sqlx::FromRow)]
@@ -360,7 +361,33 @@ struct Pass {
     automation_cursor: sqlx::types::Json<AutomationCursor>,
 }
 
+fn kind_is_pending(mask: i32, index: usize) -> bool {
+    index < KINDS.len() && mask & (1 << index) != 0
+}
+
 impl Pass {
+    fn discard_inactive_retries(&mut self, hooks: usize) -> bool {
+        let counts = (
+            self.kind_stalls.len(),
+            self.extension_retries.len(),
+            self.extension_stalls.len(),
+        );
+        let remaining = self.remaining_kinds;
+        self.kind_stalls
+            .retain(|&index, _| kind_is_pending(remaining, index));
+        let keep_hook = |&index: &i32| {
+            remaining & EXTENSIONS_MASK != 0 && (index.cast_unsigned() as usize) < hooks
+        };
+        self.extension_retries.retain(|index, _| keep_hook(index));
+        self.extension_stalls.retain(|index, _| keep_hook(index));
+        counts
+            != (
+                self.kind_stalls.len(),
+                self.extension_retries.len(),
+                self.extension_stalls.len(),
+            )
+    }
+
     fn extension_due(&self, hooks: usize) -> Option<i32> {
         let index = self.next_extension.cast_unsigned() as usize;
         if index < hooks {
@@ -378,7 +405,7 @@ impl Pass {
         let now = OffsetDateTime::now_utc();
         let mut mask = self.remaining_kinds;
         for (&index, stall) in self.kind_stalls.iter() {
-            if stall.retry_at > now {
+            if kind_is_pending(mask, index) && stall.retry_at > now {
                 mask &= !(1 << index);
             }
         }
@@ -394,9 +421,15 @@ impl Pass {
             return OffsetDateTime::now_utc();
         }
         self.kind_stalls
-            .values()
-            .map(|stall| stall.retry_at)
-            .chain(self.extension_retries.values().copied())
+            .iter()
+            .filter(|&(&index, _)| kind_is_pending(self.remaining_kinds, index))
+            .map(|(_, stall)| stall.retry_at)
+            .chain(
+                self.extension_retries
+                    .values()
+                    .copied()
+                    .filter(|_| self.remaining_kinds & EXTENSIONS_MASK != 0),
+            )
             .min()
             .unwrap_or(self.next_start_at)
             .min(self.next_start_at)
@@ -542,15 +575,8 @@ async fn slice(
     };
 
     let hooks = jobs.maintenance_hooks.len();
-    // A replacement with fewer hooks must not schedule another wake for a removed hook.
-    let retry_count = pass.extension_retries.len();
-    let stall_count = pass.extension_stalls.len();
-    pass.extension_retries
-        .retain(|&index, _| (index.cast_unsigned() as usize) < hooks);
-    pass.extension_stalls
-        .retain(|&index, _| (index.cast_unsigned() as usize) < hooks);
-
-    if retry_count != pass.extension_retries.len() || stall_count != pass.extension_stalls.len() {
+    // The effective mask can shrink after a rolling replacement or configuration change.
+    if pass.discard_inactive_retries(hooks) {
         pass.save(pool).await?;
     }
 
@@ -680,9 +706,9 @@ async fn slice(
                 tracing::warn!(maintenance_kind = kind.name(), consecutive_stalls = stall.consecutive_stalls,
                     retry_at = %stall.retry_at, "maintenance kind deferred");
                 pass.kind_stalls.insert(index, stall);
-            } else if !batch.blocked {
-                pass.kind_stalls.remove(&index);
             }
+            // A healthy intermediate page says nothing about blocked rows at the end
+            // of a revisited scan. Clear the stall history only when the kind completes.
         }
         if let Some(cursor) = batch.automation {
             pass.automation_cursor = sqlx::types::Json(cursor);

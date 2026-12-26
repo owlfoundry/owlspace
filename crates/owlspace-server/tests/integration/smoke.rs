@@ -44,6 +44,7 @@ const MULTI_ROOT_PROJECTS_VERSION: i64 = 20_261_223_110_407;
 const NOTIFICATION_UNREAD_URGENCY_VERSION: i64 = 20_261_225_000_001;
 const MAINTENANCE_EXTENSION_RETRIES_VERSION: i64 = 20_261_225_000_002;
 const MAINTENANCE_STALLS_VERSION: i64 = 20_261_226_143_445;
+const FILE_RETIREMENT_SCAN_VERSION: i64 = 20_261_226_161_036;
 const ACCOUNT_ACCESS_REVISION_VERSION: i64 = 20_261_223_000_001;
 const PROVIDER_SESSION_RENEWAL_VERSION: i64 = 20_261_220_000_002;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
@@ -694,6 +695,7 @@ async fn assert_full_history(pool: &PgPool) {
             NOTIFICATION_UNREAD_URGENCY_VERSION,
             MAINTENANCE_EXTENSION_RETRIES_VERSION,
             MAINTENANCE_STALLS_VERSION,
+            FILE_RETIREMENT_SCAN_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -1312,12 +1314,15 @@ async fn maintenance_stalls_upgrade_preserves_an_open_pass_and_existing_hook_ret
     assert_eq!(pass, (true, 262_144, retries, json!({}), json!({}), false));
     let queues: Vec<String> = sqlx::query_scalar(
         "SELECT queue FROM due_scan_cursors
-        WHERE queue IN ('carrier-expiry','notifications') AND generation=0 ORDER BY queue",
+        WHERE queue IN ('carrier-expiry','file-retirement','notifications') AND generation=0 ORDER BY queue",
     )
     .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(queues, ["carrier-expiry", "notifications"]);
+    assert_eq!(
+        queues,
+        ["carrier-expiry", "file-retirement", "notifications"]
+    );
 }
 
 #[tokio::test]

@@ -16,6 +16,7 @@ pub(crate) enum Queue {
     Trigger,
     FileIntent,
     FileBlob,
+    FileRetirement,
     CarrierExpiry,
     Notifications { push: bool, webhook: bool },
 }
@@ -49,6 +50,12 @@ impl Queue {
                 "status IN ('pending','publishing')",
             ),
             Self::FileBlob => ("blob_gc_jobs", "GREATEST(not_before,lease_until)", "true"),
+            Self::FileRetirement => (
+                "(SELECT organization_id,id AS workspace_id,id,deleted_at FROM workspaces
+                  WHERE status='deleted' AND files_retired_at IS NULL) retirement",
+                "deleted_at",
+                "true",
+            ),
             Self::CarrierExpiry => (
                 // The existing cursor stores its final tiebreaker as a UUID.
                 // The global carrier epoch maps losslessly to the low 64 bits.
@@ -90,6 +97,7 @@ impl Queue {
             Self::Trigger => "trigger",
             Self::FileIntent => "file-intent",
             Self::FileBlob => "file-blob",
+            Self::FileRetirement => "file-retirement",
             Self::CarrierExpiry => "carrier-expiry",
             Self::Notifications { .. } => "notifications",
         }

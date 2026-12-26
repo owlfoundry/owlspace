@@ -11,7 +11,7 @@ use crate::{
     authority::{AuthorityError, lock_busy},
     jobs::{
         JobError, maintenance_unit_deadline, save_maintenance_checkpoint,
-        scan::{Queue, Scan},
+        scan::{Attempt, Queue, Scan},
     },
 };
 
@@ -216,7 +216,7 @@ async fn queue_workspace_payloads(
     Ok(done)
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 #[allow(clippy::struct_field_names)] // SQL projection uses the physical column names.
 struct QueueNamespace {
     organization_id: Uuid,
@@ -283,9 +283,19 @@ impl SpaceFiles {
         deadline: Instant,
         processed: &mut u64,
     ) -> Result<Option<OffsetDateTime>> {
-        let mut busy = HashSet::new();
-        self.retire_workspace_payloads(i64::from(limit), &mut busy)
+        let retirement = Queue::FileRetirement
+            .scan(
+                &self.pool,
+                ",NULL::uuid AS owner_account_id",
+                1,
+                1,
+                deadline - FILE_PASS_BUDGET * 3 / 4,
+                |candidate: QueueNamespace| {
+                    self.retire_workspace_payloads(candidate, i64::from(limit))
+                },
+            )
             .await?;
+        let mut busy = HashSet::new();
         // Yield at a row boundary to checkpoint expiry before handing off to blob GC.
         let expiry_deadline = deadline - FILE_PASS_BUDGET / 2;
         self.expire_intents(limit, expiry_deadline, &mut busy, processed)
@@ -297,18 +307,24 @@ impl SpaceFiles {
         let next = sqlx::query_scalar(
             "WITH head AS (SELECT LEAST(
                 (SELECT MIN(expires_at) FROM upload_intents WHERE status IN ('pending', 'publishing')),
-                (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs),
-                (SELECT MIN(deleted_at) FROM workspaces WHERE status='deleted' AND files_retired_at IS NULL)
-            ) AS due_at) SELECT CASE WHEN $1 AND due_at <= statement_timestamp() THEN LEAST(
-                statement_timestamp() + $2 * interval '1 second',
-                (SELECT MIN(expires_at) FROM upload_intents WHERE status IN ('pending', 'publishing')
-                    AND expires_at > statement_timestamp()),
-                (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs
-                    WHERE GREATEST(not_before, lease_until) > statement_timestamp()),
-                (SELECT MIN(deleted_at) FROM workspaces WHERE status='deleted' AND files_retired_at IS NULL
-                    AND deleted_at > statement_timestamp())
-            ) ELSE due_at END FROM head",
-        ).bind(retry_busy).bind(FILE_RETRY.as_seconds_f64()).fetch_one(&self.pool).await?;
+                (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs)
+            ) AS due_at, (SELECT MIN(deleted_at) FROM workspaces
+                WHERE status='deleted' AND files_retired_at IS NULL) AS retirement_at)
+            SELECT LEAST(
+                CASE WHEN $1 AND due_at <= statement_timestamp() THEN LEAST(
+                    statement_timestamp() + $2 * interval '1 second',
+                    (SELECT MIN(expires_at) FROM upload_intents WHERE status IN ('pending', 'publishing')
+                        AND expires_at > statement_timestamp()),
+                    (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs
+                        WHERE GREATEST(not_before, lease_until) > statement_timestamp())
+                ) ELSE due_at END,
+                CASE WHEN $3 AND retirement_at <= statement_timestamp() THEN LEAST(
+                    statement_timestamp() + $2 * interval '1 second',
+                    (SELECT MIN(deleted_at) FROM workspaces WHERE status='deleted' AND files_retired_at IS NULL
+                        AND deleted_at > statement_timestamp())
+                ) ELSE retirement_at END
+            ) FROM head",
+        ).bind(retry_busy).bind(FILE_RETRY.as_seconds_f64()).bind(retirement.processed == 0).fetch_one(&self.pool).await?;
         Ok(next)
     }
 
@@ -480,42 +496,39 @@ impl SpaceFiles {
 
     async fn retire_workspace_payloads(
         &self,
+        candidate: QueueNamespace,
         limit: i64,
-        busy: &mut HashSet<FileNamespace>,
-    ) -> Result<()> {
-        let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT organization_id,id FROM workspaces WHERE status='deleted' AND files_retired_at IS NULL
-             ORDER BY deleted_at,organization_id,id LIMIT 32",
-        ).fetch_all(&self.pool).await?;
-        for (organization_id, workspace_id) in candidates {
-            let scope = WorkspaceScope {
-                organization_id,
-                workspace_id,
-            };
-            let result = async {
-                let mut tx = self.gc_transaction().await?;
-                lock_gc_org(&mut tx, organization_id, false).await?;
-                let pending = sqlx::query_scalar::<_, bool>("SELECT true FROM workspaces
-                    WHERE (organization_id,id)=($1,$2) AND status='deleted' AND files_retired_at IS NULL FOR UPDATE SKIP LOCKED")
-                    .bind(organization_id).bind(workspace_id).fetch_optional(&mut *tx).await?;
-                if pending.is_none() { return Ok(false); }
-                if queue_workspace_payloads(&mut tx, scope, limit).await? {
-                    sqlx::query("UPDATE workspaces SET files_retired_at=statement_timestamp() WHERE (organization_id,id)=($1,$2)")
-                        .bind(organization_id).bind(workspace_id).execute(&mut *tx).await?;
-                }
-                tx.commit().await?;
-                Ok(true)
-            }.await;
-            match result {
-                Ok(true) => break,
-                Ok(false) => (),
-                Err(FileError::Database(error)) if lock_busy(&error) => {
-                    busy.insert(scope.into());
-                }
-                Err(error) => return Err(error),
+    ) -> Result<Attempt> {
+        let organization_id = candidate.organization_id;
+        let workspace_id = candidate
+            .workspace_id
+            .expect("retirement queue is Workspace-scoped");
+        let scope = WorkspaceScope {
+            organization_id,
+            workspace_id,
+        };
+        let result = async {
+            let mut tx = self.gc_transaction().await?;
+            lock_gc_org(&mut tx, organization_id, false).await?;
+            let pending = sqlx::query_scalar::<_, bool>("SELECT true FROM workspaces
+                WHERE (organization_id,id)=($1,$2) AND status='deleted' AND files_retired_at IS NULL FOR UPDATE SKIP LOCKED")
+                .bind(organization_id).bind(workspace_id).fetch_optional(&mut *tx).await?;
+            if pending.is_none() {
+                // A skipped lock is indistinguishable from a concurrently retired row.
+                // The authoritative deadline query ignores rows that no longer need retirement.
+                return Ok(Attempt::Busy);
             }
+            if queue_workspace_payloads(&mut tx, scope, limit).await? {
+                sqlx::query("UPDATE workspaces SET files_retired_at=statement_timestamp() WHERE (organization_id,id)=($1,$2)")
+                    .bind(organization_id).bind(workspace_id).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+            Ok(Attempt::Performed(1))
+        }.await;
+        match result {
+            Err(FileError::Database(error)) if lock_busy(&error) => Ok(Attempt::Busy),
+            result => result,
         }
-        Ok(())
     }
 
     async fn expire_intents(

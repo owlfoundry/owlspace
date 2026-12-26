@@ -479,10 +479,14 @@ pub(super) async fn prune_automation(
     let mut busy_orgs = Vec::new();
     let mut busy_workspaces = Vec::new();
     for row in rows {
-        if result.processed >= u64::from(batch_size) || Instant::now() >= deadline {
+        if result.processed >= u64::from(batch_size) {
             result.more_possible = true;
             break;
         }
+        let Some(attempt_deadline) = maintenance_unit_deadline(deadline) else {
+            result.more_possible = true;
+            break;
+        };
         cursor.after = Some((
             row.terminal_at,
             row.organization_id,
@@ -490,6 +494,7 @@ pub(super) async fn prune_automation(
             row.id,
             row.kind,
         ));
+        result.advanced = true;
         if !row.unpinned {
             continue;
         }
@@ -501,7 +506,7 @@ pub(super) async fn prune_automation(
         }
         // Use the remaining batch budget, leaving the caller time to save progress.
         // Row lock contention is handled separately by NOWAIT and lock_timeout.
-        let attempt = timeout_at(deadline, async {
+        let attempt = timeout_at(attempt_deadline, async {
             // Read each policy at most once in the bounded page. Recheck under the
             // Organization and Workspace fences before an eligible deletion.
             let threshold = match policies.entry(key) {
@@ -543,7 +548,11 @@ pub(super) async fn prune_automation(
                     Some(result.oldest_expiry.map_or(expiry, |old| old.min(expiry)));
             }
             Ok(Ok(TerminalPrune::Ineligible)) => (),
-            Ok(Ok(TerminalPrune::Busy)) | Err(_) => result.blocked = true,
+            Ok(Ok(TerminalPrune::Busy)) => result.blocked = true,
+            Err(_) => {
+                result.blocked = true;
+                result.record_timeout();
+            }
             Ok(Err(JobError::Database(error))) if lock_busy(&error) => result.blocked = true,
             Ok(Err(error)) => return Err(error),
         }
@@ -552,6 +561,7 @@ pub(super) async fn prune_automation(
     if !result.more_possible {
         result.blocked = cursor.revisit;
         cursor = AutomationCursor::default();
+        result.advanced = false;
     }
     result.automation = Some(cursor);
     Ok(result)

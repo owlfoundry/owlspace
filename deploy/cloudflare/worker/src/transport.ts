@@ -116,7 +116,11 @@ function requestCore(env: GatewayEnv, request: Request): Promise<Response> {
   if (!env.CORE_APP)
     return Promise.resolve(new Response(null, { status: 503 }));
   const count = Math.max(1, env.CORE_REPLICA_COUNT ?? 1);
-  const prefix = env.CORE_REPLICA_PREFIX ?? "core";
+  const configuredPrefix = env.CORE_REPLICA_PREFIX?.trim();
+  const prefix =
+    configuredPrefix && /^[A-Za-z0-9_-]+$/.test(configuredPrefix)
+      ? configuredPrefix
+      : "core";
   const id = env.CORE_APP.idFromName(
     `${prefix}-${Math.floor(Math.random() * count)}`,
   );
@@ -265,6 +269,7 @@ type Retry = {
 type Schedule = Record<Operation, Retry> & {
   tickHint: number | null;
   tickRequestedAt: number | null;
+  maintenanceRequestedAt?: number | null;
 };
 const SCHEDULE_KEY = "schedule";
 const RETRY_MS = [30_000, 60_000, 180_000, 300_000];
@@ -273,6 +278,7 @@ const idle = (): Retry => ({ failures: 0, retryAt: null, activeUntil: null });
 const emptySchedule = (tickHint: number | null): Schedule => ({
   tickHint,
   tickRequestedAt: null,
+  maintenanceRequestedAt: null,
   tick: idle(),
   maintenance: idle(),
 });
@@ -281,12 +287,16 @@ function earlier(left: number | null, right: number | null): number | null {
   return left === null ? right : right === null ? left : Math.min(left, right);
 }
 
+function maintenanceDueAt(state: Schedule): number | null {
+  // A new cron request stays pending while a failed sweep backs off.
+  return state.maintenance.retryAt ?? state.maintenanceRequestedAt ?? null;
+}
+
 function nextAlarm(state: Schedule): number | null {
   const tick =
     state.tick.activeUntil ??
     earlier(earlier(state.tickHint, state.tickRequestedAt), state.tick.retryAt);
-  const maintenance =
-    state.maintenance.activeUntil ?? state.maintenance.retryAt;
+  const maintenance = state.maintenance.activeUntil ?? maintenanceDueAt(state);
   return earlier(tick, maintenance);
 }
 
@@ -327,7 +337,10 @@ export class CoreSchedulerDO extends DurableObject<GatewayEnv> {
       const state =
         (await storage.get<Schedule>(SCHEDULE_KEY)) ?? emptySchedule(existing);
       state.tickRequestedAt = earlier(state.tickRequestedAt, now);
-      state.maintenance.retryAt ??= now;
+      state.maintenanceRequestedAt = earlier(
+        state.maintenanceRequestedAt ?? null,
+        now,
+      );
       await storage.put(SCHEDULE_KEY, state);
       await armStorage(storage, existing, nextAlarm(state));
     });
@@ -347,14 +360,23 @@ export class CoreSchedulerDO extends DurableObject<GatewayEnv> {
       const operations = OPERATIONS.filter((operation) => {
         const { activeUntil, retryAt } = state[operation];
         if (activeUntil !== null) return activeUntil <= now;
-        return (
-          (operation === "tick" && (tickHintDue || tickRequestDue)) ||
-          (retryAt !== null && retryAt <= now)
-        );
+        if (operation === "tick" && (tickHintDue || tickRequestDue))
+          return true;
+        const at =
+          operation === "maintenance" ? maintenanceDueAt(state) : retryAt;
+        return at !== null && at <= now;
       });
       if (operations.includes("tick")) {
         if (tickHintDue) state.tickHint = null;
         if (tickRequestDue) state.tickRequestedAt = null;
+      }
+      const maintenanceRequest = state.maintenanceRequestedAt ?? null;
+      if (
+        operations.includes("maintenance") &&
+        maintenanceRequest !== null &&
+        maintenanceRequest <= now
+      ) {
+        state.maintenanceRequestedAt = null;
       }
       // Save the recovery alarm before external I/O. A concurrently queued hint
       // can suppress the platform's automatic retry of an interrupted alarm.

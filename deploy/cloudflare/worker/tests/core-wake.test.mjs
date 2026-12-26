@@ -328,6 +328,7 @@ test("cron persists due and maintenance separately, preserving a concurrent real
   assert.deepEqual(operations.sort(), ["maintenance", "tick"]);
   assert.equal(storage.getAlarm(), Date.now() + 10_000);
   t.mock.timers.setTime(storage.getAlarm());
+  await replacement().scheduleMaintenance();
   await storage.fire(replacement());
   assert.equal(operations.at(-1), "tick");
   pending.resolve(new Response(null, { status: 503 }));
@@ -336,6 +337,36 @@ test("cron persists due and maintenance separately, preserving a concurrent real
   t.mock.timers.setTime(storage.getAlarm());
   await storage.fire(replacement());
   assert.equal(operations.at(-1), "maintenance");
+  assert.equal(storage.getAlarm(), null);
+});
+
+test("a clean maintenance result cannot consume a later cron request", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const pending = Promise.withResolvers();
+  const operations = [];
+  const { storage, replacement } = fixtureScheduler((request) => {
+    const operation = new URL(request.url).pathname.split("/").at(-1);
+    operations.push(operation);
+    if (operation === "maintenance" && operations.length === 2)
+      return pending.promise;
+    return clean();
+  });
+  await replacement().scheduleMaintenance();
+  const running = replacement();
+  await storage.fire(running, false);
+  await running.ctx.background[0];
+  assert.deepEqual(operations, ["tick", "maintenance"]);
+
+  t.mock.timers.setTime(Date.now() + 10_000);
+  await replacement().scheduleMaintenance();
+  await storage.fire(replacement());
+  assert.deepEqual(operations, ["tick", "maintenance", "tick"]);
+  pending.resolve(clean());
+  await Promise.all(running.ctx.background);
+
+  assert.equal(storage.getAlarm(), Date.now());
+  await storage.fire(replacement());
+  assert.deepEqual(operations, ["tick", "maintenance", "tick", "maintenance"]);
   assert.equal(storage.getAlarm(), null);
 });
 
@@ -383,11 +414,18 @@ test("replica naming and placement apply only to requests through the container 
   const request = new Request("https://gateway.test/api/file?a=1");
   await coreFetch(env, request, false);
   await coreFetch(
-    { ...env, CORE_REPLICA_PREFIX: "replacement", CORE_LOCATION_HINT: "enam" },
+    {
+      ...env,
+      CORE_REPLICA_PREFIX: " replacement_2 ",
+      CORE_LOCATION_HINT: "enam",
+    },
     request,
     false,
   );
   await coreFetch({ ...env, CORE_LOCATION_HINT: "invalid" }, request, false);
+  for (const CORE_REPLICA_PREFIX of ["", "   ", "has space", "a/b"]) {
+    await coreFetch({ ...env, CORE_REPLICA_PREFIX }, request, false);
+  }
   t.mock.method(globalThis, "fetch", (request) => {
     assert.equal(request.url, "https://core.test/api/file?a=1");
     return new Response(null);
@@ -399,7 +437,8 @@ test("replica naming and placement apply only to requests through the container 
   );
   assert.deepEqual(calls, [
     ["core-2"],
-    ["replacement-2", { locationHint: "enam" }],
+    ["replacement_2-2", { locationHint: "enam" }],
     ["core-2"],
+    ...Array.from({ length: 4 }, () => ["core-2"]),
   ]);
 });

@@ -2391,3 +2391,103 @@ async fn file_gc_skips_busy_workspaces_and_visits_healthy_payloads() {
     lock.rollback().await.unwrap();
     assert_eq!(files.run_file_jobs(10).await.unwrap().processed, 1);
 }
+
+#[tokio::test]
+async fn file_retirement_defers_a_locked_workspace_and_preserves_earlier_file_wake() {
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(&pool, FileLimits::default()).await;
+    let root = tempfile::tempdir().unwrap();
+    let files = SpaceFiles::new(
+        pool.clone(),
+        f.authority.clone(),
+        ObjectStore::Local(root.path().into()),
+    );
+    let busy = f.workspace(&pool).await;
+    sqlx::query(
+        "UPDATE workspaces SET status='deleted',deleted_at=now()-interval '1 hour' WHERE id=$1",
+    )
+    .bind(busy.workspace_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(busy.workspace_id)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+
+    let before = OffsetDateTime::now_utc();
+    let retry = files.run_file_jobs(32).await.unwrap().next_wake_at.unwrap();
+    assert!(
+        (before + Duration::seconds(30)..=OffsetDateTime::now_utc() + Duration::seconds(30))
+            .contains(&retry)
+    );
+    let future: OffsetDateTime = sqlx::query_scalar(
+        "INSERT INTO blob_gc_jobs (storage_key,organization_id,workspace_id,not_before)
+         VALUES (gen_random_uuid()::text,$1,$2,clock_timestamp()+interval '20 seconds') RETURNING not_before",
+    ).bind(f.scope.organization_id).bind(f.scope.workspace_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        files.run_file_jobs(32).await.unwrap().next_wake_at,
+        Some(future)
+    );
+    held.rollback().await.unwrap();
+    assert_eq!(
+        files.run_file_jobs(32).await.unwrap().next_wake_at,
+        Some(future)
+    );
+    let retired: bool =
+        sqlx::query_scalar("SELECT files_retired_at IS NOT NULL FROM workspaces WHERE id=$1")
+            .bind(busy.workspace_id)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert!(retired);
+}
+
+#[tokio::test]
+async fn file_retirement_crosses_a_locked_prefix_of_thirty_two_workspaces() {
+    let Some((_db, _, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(&pool, FileLimits::default()).await;
+    let root = tempfile::tempdir().unwrap();
+    let files = SpaceFiles::new(
+        pool.clone(),
+        f.authority.clone(),
+        ObjectStore::Local(root.path().into()),
+    );
+    let ready = f.workspace(&pool).await;
+    sqlx::query(
+        "UPDATE workspaces SET status='deleted',deleted_at=now()-interval '1 hour' WHERE id=$1",
+    )
+    .bind(ready.workspace_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name,status,deleted_at)
+        SELECT $1,gen_random_uuid(),'Busy','deleted',now()-interval '2 hours' FROM generate_series(1,32)")
+        .bind(f.scope.organization_id).execute(&pool).await.unwrap();
+    let mut held = pool.begin().await.unwrap();
+    let locked = sqlx::query("SELECT id FROM workspaces WHERE organization_id=$1 AND status='deleted' AND id<>$2 FOR UPDATE")
+        .bind(f.scope.organization_id).bind(ready.workspace_id).fetch_all(&mut *held).await.unwrap();
+    assert_eq!(locked.len(), 32);
+
+    // The committed cursor lets the tail run even if a slow database needs a second pass.
+    for _ in 0..4 {
+        files.run_file_jobs(1).await.unwrap();
+        let retired: bool =
+            sqlx::query_scalar("SELECT files_retired_at IS NOT NULL FROM workspaces WHERE id=$1")
+                .bind(ready.workspace_id)
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        if retired {
+            held.rollback().await.unwrap();
+            return;
+        }
+    }
+    panic!("a busy prefix starved the next eligible Workspace");
+}

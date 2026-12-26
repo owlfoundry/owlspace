@@ -1051,6 +1051,15 @@ async fn maintenance_prunes_oldest_terminal_runs_across_workspaces_and_types() {
     assert_eq!(remaining, 0);
 }
 
+async fn duplicate_schedule_runs(pool: &sqlx::PgPool, run: Uuid, count: i32) {
+    sqlx::query("INSERT INTO schedule_runs (organization_id,workspace_id,id,schedule_id,schedule_revision,
+        scheduled_for,state,prompt,authorizer_account_id,correlation_id,terminal_at)
+        SELECT organization_id,workspace_id,gen_random_uuid(),schedule_id,schedule_revision,
+               scheduled_for+n*interval '1 second',state,prompt,authorizer_account_id,
+               gen_random_uuid(),terminal_at FROM schedule_runs CROSS JOIN generate_series(1,$2) AS s(n) WHERE id=$1")
+        .bind(run).bind(count).execute(pool).await.unwrap();
+}
+
 #[tokio::test]
 async fn automation_retention_rotates_past_busy_prefix_into_another_workspace() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -1075,18 +1084,7 @@ async fn automation_retention_rotates_past_busy_prefix_into_another_workspace() 
     tx.commit().await.unwrap();
     let (busy, _) = seed_expired_history(&f, f.scope, 45, 45).await;
     let (tail, _) = seed_expired_history(&f, healthy, 35, 35).await;
-    sqlx::query(
-        "INSERT INTO schedule_runs (organization_id,workspace_id,id,schedule_id,schedule_revision,
-         scheduled_for,state,prompt,authorizer_account_id,correlation_id,terminal_at)
-         SELECT organization_id,workspace_id,gen_random_uuid(),schedule_id,schedule_revision,
-                scheduled_for+n*interval '1 second',state,prompt,authorizer_account_id,
-                gen_random_uuid(),terminal_at
-         FROM schedule_runs CROSS JOIN generate_series(1,64) AS s(n) WHERE id=$1",
-    )
-    .bind(busy)
-    .execute(&f.pool)
-    .await
-    .unwrap();
+    duplicate_schedule_runs(&f.pool, busy, 64).await;
     let mut locked = f.pool.begin().await.unwrap();
     sqlx::query("SELECT id FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE")
         .bind(f.scope.organization_id)
@@ -1125,7 +1123,88 @@ async fn automation_retention_rotates_past_busy_prefix_into_another_workspace() 
     );
 }
 
-struct SlowRetentionPolicy;
+struct RetentionByOrganization(Uuid);
+
+impl QuotaPolicy for RetentionByOrganization {
+    fn limits<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        _: Uuid,
+    ) -> AuthorityFuture<'a, AuthorityLimits> {
+        Box::pin(std::future::ready(Ok(AuthorityLimits::default())))
+    }
+
+    fn automation_limits<'a>(
+        &'a self,
+        _: &'a mut PgConnection,
+        scope: WorkspaceScope,
+    ) -> AuthorityFuture<'a, AutomationLimits> {
+        let retention = if scope.organization_id == self.0 {
+            1
+        } else {
+            30
+        };
+        Box::pin(std::future::ready(Ok(AutomationLimits {
+            automation_run_retention_days: retention,
+            ..AutomationLimits::default()
+        })))
+    }
+}
+
+#[tokio::test]
+async fn automation_retention_advances_over_ineligible_pages_to_a_shorter_policy() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let tail = WorkspaceScope {
+        organization_id: Uuid::new_v4(),
+        workspace_id: Uuid::new_v4(),
+    };
+    let (f, _) = server_fixture_with_quota(
+        url,
+        pool,
+        None,
+        RetentionByOrganization(tail.organization_id),
+    )
+    .await;
+    let mut tx = f.pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO organizations (id,kind,name,default_workspace_id) VALUES ($1,'team','Short retention',$2)")
+        .bind(tail.organization_id).bind(tail.workspace_id).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Retention tail')")
+        .bind(tail.organization_id)
+        .bind(tail.workspace_id)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let (head, _) = seed_expired_history(&f, f.scope, 20, 20).await;
+    let (tail_schedule, tail_trigger) = seed_expired_history(&f, tail, 7, 7).await;
+    duplicate_schedule_runs(&f.pool, head, 320).await;
+
+    // No time is advanced: traversing an ineligible page must not enter stall backoff.
+    for _ in 0..4 {
+        if f.jobs
+            .run_maintenance(Some(50))
+            .await
+            .unwrap()
+            .next_wake_at
+            .is_none()
+        {
+            break;
+        }
+    }
+    let (preserved, tail_left): (i64, bool) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM schedule_runs WHERE organization_id=$1),
+         EXISTS(SELECT 1 FROM schedule_runs WHERE id=$2) OR EXISTS(SELECT 1 FROM trigger_runs WHERE id=$3)",
+    ).bind(f.scope.organization_id).bind(tail_schedule).bind(tail_trigger).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(preserved, 321);
+    assert!(
+        !tail_left,
+        "ineligible pages must not starve the shorter-retention Organization"
+    );
+}
+
+struct SlowRetentionPolicy(f64);
 
 impl QuotaPolicy for SlowRetentionPolicy {
     fn limits<'a>(
@@ -1142,7 +1221,10 @@ impl QuotaPolicy for SlowRetentionPolicy {
         _: WorkspaceScope,
     ) -> AuthorityFuture<'a, AutomationLimits> {
         Box::pin(async move {
-            sqlx::query("SELECT pg_sleep(0.3)").execute(db).await?;
+            sqlx::query("SELECT pg_sleep($1)")
+                .bind(self.0)
+                .execute(db)
+                .await?;
             Ok(AutomationLimits::default())
         })
     }
@@ -1153,11 +1235,41 @@ async fn retention_finishes_with_slow_postgres_policy_reads() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
-    let (f, _) = server_fixture_with_quota(url, pool, None, SlowRetentionPolicy).await;
+    let (f, _) = server_fixture_with_quota(url, pool, None, SlowRetentionPolicy(0.3)).await;
     seed_expired_history(&f, f.scope, 45, 46).await;
     let result = f.jobs.run_maintenance(Some(10)).await.unwrap();
     assert_eq!(result.processed, 2);
     assert_eq!(result.next_wake_at, None, "the fixed-cutoff pass closed");
+}
+
+#[tokio::test]
+async fn automation_retention_checkpoints_and_backs_off_on_a_policy_timeout() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (f, _) = server_fixture_with_quota(url, pool, None, SlowRetentionPolicy(6.0)).await;
+    let (head, _) = seed_expired_history(&f, f.scope, 45, 0).await;
+    duplicate_schedule_runs(&f.pool, head, 32).await;
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=clock_timestamp(), ready_at=clock_timestamp(),
+        next_start_at=clock_timestamp()+interval '6 hours', remaining_kinds=1<<17",
+    )
+    .execute(&f.pool)
+    .await
+    .unwrap();
+    let sweep = f.jobs.run_maintenance(Some(32)).await.unwrap();
+    let (stalls, cursor, ready_at): (i32, Value, OffsetDateTime) = sqlx::query_as(
+        "SELECT (kind_stalls->'17'->>'consecutive_stalls')::integer, automation_cursor, ready_at FROM maintenance_pass",
+    ).fetch_one(&f.pool).await.unwrap();
+    assert_eq!(sweep.processed, 0);
+    assert_eq!(stalls, 1);
+    assert!(
+        cursor["after"].is_array(),
+        "the attempted key was committed despite the timeout"
+    );
+    assert_eq!(cursor["revisit"], true);
+    assert_eq!(sweep.next_wake_at, Some(ready_at));
+    assert!(ready_at > OffsetDateTime::now_utc() + time::Duration::seconds(3));
 }
 
 #[tokio::test]

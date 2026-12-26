@@ -1280,7 +1280,7 @@ async fn files_checkpoint_a_scope_before_the_next_scope_returns() {
     sqlx::raw_sql(
         "CREATE FUNCTION delay_second_scope() RETURNS trigger LANGUAGE plpgsql AS $$
         BEGIN IF NEW.workspace_id='00000000-0000-0000-0000-000000000002'::uuid THEN
-            PERFORM pg_sleep(1.5);
+            PERFORM pg_sleep(2.15);
         END IF;
         RETURN NEW; END $$;
         CREATE TRIGGER delay_second_scope BEFORE UPDATE ON workspace_usage
@@ -1322,6 +1322,134 @@ async fn files_checkpoint_a_scope_before_the_next_scope_returns() {
     .expect("first scope was checkpointed while second was still running");
     assert!(!running.is_finished());
     running.await.unwrap().unwrap();
+    let second_usage: i64 =
+        sqlx::query_scalar("SELECT space_files_bytes FROM workspace_usage WHERE workspace_id=$1")
+            .bind(second)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        second_usage, 0,
+        "a 2.15-second scope fits within the batch budget"
+    );
+}
+
+#[tokio::test]
+async fn file_maintenance_keeps_the_backoff_ramp_across_healthy_pages() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (_, org, _) = seed_cleanup_organization(&pool).await;
+    let tail = Uuid::from_u128(u128::MAX);
+    sqlx::query(
+        "INSERT INTO workspaces (organization_id,id,name)
+        SELECT $1::uuid,gen_random_uuid(),'Healthy' FROM generate_series(1,24)
+        UNION ALL SELECT $1,$2,'Locked tail'",
+    )
+    .bind(org)
+    .bind(tail)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let jobs = ServerBuilder::single_organization(ServerConfig {
+        storage: Some(owlspace_server::config::PayloadStorage::Local(
+            storage.path().into(),
+        )),
+        ..config(url)
+    })
+    .build_server()
+    .await
+    .unwrap()
+    .jobs
+    .unwrap();
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=clock_timestamp(), ready_at=clock_timestamp(),
+        next_start_at=clock_timestamp()+interval '6 hours', remaining_kinds=1<<6",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(tail)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    for (stalls, seconds) in [(1, 5), (2, 30), (3, 180)] {
+        let before = OffsetDateTime::now_utc();
+        let outcome = jobs.run_maintenance(Some(20)).await.unwrap();
+        let (persisted, sqlx::types::Json(at)): (i32, sqlx::types::Json<OffsetDateTime>) =
+            sqlx::query_as(
+                "SELECT (kind_stalls->'6'->>'consecutive_stalls')::integer,
+                kind_stalls->'6'->'retry_at' FROM maintenance_pass",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let delay = time::Duration::seconds(seconds);
+        assert_eq!(
+            persisted, stalls,
+            "the healthy prefix cannot reset a prior tail stall"
+        );
+        assert!((before + delay..=OffsetDateTime::now_utc() + delay).contains(&at));
+        assert!((outcome.next_wake_at.unwrap() - at).abs() <= time::Duration::microseconds(1));
+        ready_maintenance_retry(&pool).await;
+    }
+    held.rollback().await.unwrap();
+    assert_eq!(
+        jobs.run_maintenance(Some(20)).await.unwrap().next_wake_at,
+        None
+    );
+    let remaining: (i32, Value) =
+        sqlx::query_as("SELECT remaining_kinds,kind_stalls FROM maintenance_pass")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, (0, json!({})));
+}
+
+#[tokio::test]
+async fn replacement_maintenance_ignores_retry_state_for_inactive_kinds() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let jobs = ServerBuilder::single_organization(config(url))
+        .with_maintenance_hook(FailOnce::default())
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+    let future = now + time::Duration::minutes(3);
+    let past = now - time::Duration::minutes(1);
+    let pending = json!({"0": {"consecutive_stalls": 3, "retry_at": future}});
+    let mut stale = pending.clone();
+    stale["6"] = json!({"consecutive_stalls": 1, "retry_at": past});
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=clock_timestamp(), ready_at=clock_timestamp(),
+        next_start_at=clock_timestamp()+interval '1 hour',remaining_kinds=1,
+        kind_stalls=$1,extension_retries=$2,extension_stalls='{\"0\":1}'",
+    )
+    .bind(stale)
+    .bind(json!({"0": past}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The old Core cleared Files and Extensions from the mask but did not know their stall state.
+    for _ in 0..2 {
+        let result = jobs.run_maintenance(None).await.unwrap();
+        assert_eq!(result.processed, 0);
+        assert_eq!(result.next_wake_at, Some(future));
+    }
+    let stored: (OffsetDateTime, Value, Value, Value) = sqlx::query_as(
+        "SELECT ready_at,kind_stalls,extension_retries,extension_stalls FROM maintenance_pass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (future, pending, json!({}), json!({})));
 }
 
 #[tokio::test]
