@@ -1,15 +1,13 @@
 use owlspace_types::fleet::{
     AgentRegistration, AgentRuntimeConfig, DeliveryPurpose, Instructions, MachineBindingEntry,
-    MachineBindingManifest, MachineBindingPage, MachineKind, MachineRegistration,
-    ObservedAgentRuntimeState, WorkspaceMachine,
+    MachineBindingManifest, MachineBindingPage, MachineKind, ObservedAgentRuntimeState,
+    WorkspaceMachine,
 };
-use sqlx::{PgConnection, Postgres, Transaction, types::Json};
+use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{
-    Machine, MachineKindExt, attached, bump_bindings, check_text, denied, machine_registrations,
-};
+use super::{Machine, MachineKindExt, attached, bump_bindings, check_text, denied};
 use crate::{
     auth::{AuthError, AuthService, BearerSurface, McpPrincipal, Result, VerifiedSession},
     authority::{
@@ -414,46 +412,6 @@ impl AuthService {
         Ok(())
     }
 
-    pub(super) async fn workspace_machines(
-        &self,
-        session: &VerifiedSession,
-        scope: WorkspaceScope,
-    ) -> Result<Vec<MachineRegistration>> {
-        let mut tx = self.begin_read().await?;
-        let caller = self.recheck_caller(&mut tx, session).await?;
-        let actor = self
-            .authority
-            .authorizer()
-            .workspace(&mut tx, caller, scope, WorkspaceAction::Read)
-            .await?;
-        let machines = machine_registrations(
-            &mut tx,
-            scope.organization_id,
-            caller,
-            actor.organization_role >= OrgRole::Admin,
-            Some(scope.workspace_id),
-            None,
-        )
-        .await?;
-        let mut visible = Vec::with_capacity(machines.len());
-        for machine in machines {
-            match self
-                .fleet_read_actor(&mut tx, scope, machine.machine_id, caller, actor)
-                .await
-            {
-                Ok(()) => visible.push(machine),
-                Err(AuthError::Authority(AuthorityError::Denied)) => (),
-                Err(error) => return Err(error),
-            }
-        }
-        tx.commit().await?;
-        Ok(visible)
-    }
-
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Load the authorized fleet snapshot before probing presence"
-    )]
     pub(super) async fn workspace_machine(
         &self,
         session: &VerifiedSession,
@@ -485,15 +443,9 @@ impl AuthService {
             Err(AuthorityError::Denied) => false,
             Err(error) => return Err(error.into()),
         };
-        let rows = sqlx::query_as::<_, AgentRegistrationRow>(
-            "SELECT a.id, a.name, to_jsonb(a.delivery_purposes) AS delivery_purposes,
-                    ((a.ownership_mode='workspace_shared' AND a.disabled_at IS NULL) OR EXISTS
-                    (SELECT 1 FROM agent_credentials c WHERE (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) =
-                     (a.organization_id, a.workspace_id, a.id, a.credential_version) AND c.revoked_at IS NULL)) AS credential_active,
-                    a.permissions @> ARRAY['read','write'] AS can_respond,
-                    a.desired_runtime_config, a.observed_runtime_state
-             FROM agents a
-             WHERE (a.organization_id, a.workspace_id, a.machine_id) = ($1, $2, $3) AND a.removed_at IS NULL AND ($4::uuid IS NULL OR a.id = $4) ORDER BY a.id")
+        let rows = sqlx::query_as::<_, AgentRegistrationRow>(AssertSqlSafe(format!(
+            "SELECT {AGENT_REGISTRATION_COLUMNS} FROM agents a
+             WHERE (a.organization_id, a.workspace_id, a.machine_id) = ($1, $2, $3) AND a.removed_at IS NULL AND ($4::uuid IS NULL OR a.id = $4) ORDER BY a.id")))
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(agent).fetch_all(&mut *tx).await?;
         let kind = MachineKind::from_text(&kind)?;
         let caller = self.recheck_caller(&mut tx, session).await?;
@@ -753,19 +705,27 @@ impl AuthService {
     }
 }
 
+pub(super) const AGENT_REGISTRATION_COLUMNS: &str = "a.id, a.name, to_jsonb(a.delivery_purposes) AS delivery_purposes,
+    ((a.ownership_mode='workspace_shared' AND a.disabled_at IS NULL) OR EXISTS
+        (SELECT 1 FROM agent_credentials credential
+         WHERE (credential.organization_id, credential.workspace_id, credential.agent_id, credential.credential_version) =
+              (a.organization_id, a.workspace_id, a.id, a.credential_version) AND credential.revoked_at IS NULL)) AS credential_active,
+    a.permissions @> ARRAY['read','write'] AS can_respond,
+    a.desired_runtime_config, a.observed_runtime_state";
+
 #[derive(sqlx::FromRow)]
-struct AgentRegistrationRow {
-    id: Uuid,
+pub(super) struct AgentRegistrationRow {
+    pub(super) id: Uuid,
     name: String,
     delivery_purposes: Json<Vec<DeliveryPurpose>>,
-    credential_active: bool,
-    can_respond: bool,
+    pub(super) credential_active: bool,
+    pub(super) can_respond: bool,
     desired_runtime_config: Option<Json<AgentRuntimeConfig>>,
     observed_runtime_state: Option<Json<ObservedAgentRuntimeState>>,
 }
 
 impl AgentRegistrationRow {
-    fn registration(
+    pub(super) fn registration(
         self,
         can_dispatch: bool,
         owner_can_write: bool,

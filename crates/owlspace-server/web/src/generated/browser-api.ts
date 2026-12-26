@@ -1332,6 +1332,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/agents": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["list_workspace_agents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/archive": {
         parameters: {
             query?: never;
@@ -3948,6 +3964,7 @@ export interface components {
             sub_cards_done: number;
             /** Format: int64 */
             sub_cards_total: number;
+            summary?: components["schemas"]["CardListSummary"] | null;
             task_status?: components["schemas"]["TaskObservation"] | null;
             /** Format: date-time */
             updated_at: string;
@@ -3987,6 +4004,18 @@ export interface components {
         };
         /** @enum {string} */
         CardLinkSource: "explicit" | "body_ref";
+        CardListSummary: {
+            assignee_principal_ids: string[];
+            /**
+             * Format: int64
+             * @description Number of comments on this Card, excluding deleted comments and links.
+             */
+            comment_count: number;
+            /** @description A prerequisite prevents progression under the Card workflow rules. */
+            dependency_blocked: boolean;
+            /** @description An unresolved blocking gate exists for this Card. */
+            has_open_gate: boolean;
+        };
         CardLocation: components["schemas"]["ColumnRevisions"] & {
             /** Format: uuid */
             board_id: string;
@@ -6125,6 +6154,7 @@ export interface components {
         SessionContext: {
             /** Format: uuid */
             account_id: string;
+            capabilities?: components["schemas"]["CapabilitiesResponse"] | null;
             csrf_token: string;
             display_name: string;
             email: string | null;
@@ -6626,6 +6656,11 @@ export interface components {
             name: string;
             provider_kind?: components["schemas"]["CloudProviderKind"] | null;
             workspace_scope?: components["schemas"]["CloudWorkspaceScope"] | null;
+        };
+        /** @description Browser fleet list entry for a visible attached Machine, including empty Machines. */
+        WorkspaceMachineAgents: {
+            agents: components["schemas"]["AgentRegistration"][];
+            machine: components["schemas"]["MachineRegistration"];
         };
         WorkspaceMembership: {
             /** Format: uuid */
@@ -10856,6 +10891,40 @@ export interface operations {
                     "application/json": components["schemas"]["Channel"];
                 };
             };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    list_workspace_agents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible attached Machines with their Agents, reader-scoped presence, and eligibility */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMachineAgents"][];
+                };
+            };
+            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;

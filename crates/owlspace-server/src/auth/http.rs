@@ -144,6 +144,7 @@ impl AuthService {
         secret: &crate::config::SecretValue,
         jobs: crate::jobs::JobRunner,
         files: Option<&crate::files::SpaceFiles>,
+        discovery: crate::BrowserDiscovery,
     ) -> Result<Router> {
         use super::files::{self as file_http, DownloadSigner, Surface};
         let download_signer = DownloadSigner::new(secret);
@@ -151,7 +152,9 @@ impl AuthService {
             .route("/auth/owlauth/config", get(owlauth_config))
             .route(
                 "/auth/session",
-                get(super::administration::read_session).delete(logout),
+                get(super::administration::read_session)
+                    .layer(Extension(discovery))
+                    .delete(logout),
             )
             .route("/auth/session/renew", post(renew_session))
             .merge(super::administration::routes(self.tenancy))

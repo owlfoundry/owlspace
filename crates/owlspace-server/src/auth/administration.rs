@@ -1,7 +1,7 @@
 //! Same-origin administration adapters for the Core authority services.
 
 use axum::{
-    Json, Router,
+    Extension, Json, Router,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
@@ -92,16 +92,12 @@ pub(super) fn routes(tenancy: TenancyMode) -> Router<AuthService> {
 
 pub(super) async fn read_session(
     State(auth): State<AuthService>,
+    Extension(discovery): Extension<crate::BrowserDiscovery>,
     headers: HeaderMap,
 ) -> Result<Json<dto::SessionContext>> {
     let mut tx = auth.begin_read().await?;
-    let session = auth.authenticate_on(&mut tx, &headers).await?;
+    let (session, profile) = auth.authenticate_with_row(&mut tx, &headers).await?;
     let account_id = session.account_id();
-    let (email, display_name) =
-        sqlx::query_as("SELECT email, display_name FROM accounts WHERE id = $1")
-            .bind(account_id)
-            .fetch_one(&mut *tx)
-            .await?;
     let organizations = if session.must_change_password {
         Vec::new()
     } else {
@@ -109,15 +105,19 @@ pub(super) async fn read_session(
             .session_organizations(&mut tx, account_id)
             .await?
     };
+    let capabilities = discovery
+        .resolve(Some(session.capability_caller()), &mut tx)
+        .await;
     tx.commit().await?;
     Ok(Json(dto::SessionContext {
         account_id,
         csrf_token: session.csrf_token().to_owned(),
         must_change_password: session.must_change_password,
         idle_renewal_available: session.idle_renewal_available(),
-        email,
-        display_name,
+        email: profile.email,
+        display_name: profile.display_name,
         organizations,
+        capabilities: Some(capabilities),
     }))
 }
 

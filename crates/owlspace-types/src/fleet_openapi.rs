@@ -9,7 +9,7 @@ use crate::{
         MachineBindingPage, MachineBindingPageQuery, MachineCredentialIssued,
         MachineProjectDirectories, MachineRegistration, ProjectDirectories, ProjectRootMappings,
         ReportRuntimeState, SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachine,
-        WorkspaceProject, WorkspaceProjects,
+        WorkspaceMachineAgents, WorkspaceProject, WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -58,6 +58,9 @@ endpoint!(set_default_agent, put "/api/browser/organizations/{org}/workspaces/{w
     request_body (content = DefaultAgentSelection),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(list_workspace_agents, get "/api/browser/organizations/{org}/workspaces/{workspace}/agents", 200 "Visible attached Machines with their Agents, reader-scoped presence, and eligibility" => [WorkspaceMachineAgents],
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
+    security(("browser_session" = [])));
 json_endpoint!(list_agents, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents", 200 "Workspace Machine Agents with reader-scoped transport presence and eligibility" => [AgentRegistration],
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [])));

@@ -51,6 +51,9 @@ pub struct SessionContext {
     pub email: Option<String>,
     pub display_name: String,
     pub organizations: Vec<SessionOrganization>,
+    /// Browser discovery for this session as returned by `GET /api/browser/capabilities`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capabilities: Option<crate::CapabilitiesResponse>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

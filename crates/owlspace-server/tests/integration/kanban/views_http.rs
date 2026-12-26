@@ -472,6 +472,88 @@ async fn viewer_private_defaults_and_me_use_the_live_actor_not_the_owner() {
 }
 
 #[tokio::test]
+async fn browser_card_summaries_count_live_comments_and_keep_scope_and_surface_boundaries() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let browser = f.owner_browser().await;
+    let owner = Credential::Browser(&browser);
+    let (viewer, _, principal) = f.viewer().await;
+    let viewer = Credential::Browser(&viewer);
+    let root = f.root(BROWSER);
+    let other = send(
+        &f.app,
+        owner,
+        Method::POST,
+        &format!(
+            "{BROWSER}/organizations/{}/workspaces",
+            f.scope.organization_id
+        ),
+        json!({"name":"Private cards","default_access":"none"}),
+        S::CREATED,
+    )
+    .await;
+    let mut private = f.clone();
+    private.scope.workspace_id = uid(&other["workspace_id"]);
+    let private_root = private.root(BROWSER);
+    let board = uid(&add_board(&private, owner, &private_root, "Private board").await["id"]);
+    let secret = uid(&add_card(&private, owner, &private_root, board, "Private card").await["id"]);
+    send(
+        &f.app,
+        viewer,
+        Method::GET,
+        &format!("{private_root}/cards"),
+        Value::Null,
+        S::FORBIDDEN,
+    )
+    .await;
+
+    let board = uid(&add_board(&f, owner, &root, "Visible board").await["id"]);
+    let first = add_card(&f, owner, &root, board, "Has metadata").await;
+    let first_id = uid(&first["id"]);
+    let second_id = uid(&add_card(&f, owner, &root, board, "No metadata").await["id"]);
+    send(&f.app, owner, Method::PUT, &format!("{root}/cards/{first_id}/assignees"),
+        json!({"expected_revision":first["revision"],"principal_ids":[principal],"execution":{"kind":"clear"}}), S::OK).await;
+    for (scope, id, count) in [(f.scope, first_id, 3_i32), (private.scope, secret, 5)] {
+        sqlx::query("INSERT INTO card_comments (organization_id,workspace_id,card_id,id,author_account_id,body,deleted_at)
+          SELECT $1,$2,$3,gen_random_uuid(),$4,'Comment',CASE WHEN i=1 THEN now() END FROM generate_series(1,$5) AS i")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(f.owner).bind(count).execute(&f.pool).await.unwrap();
+    }
+    sqlx::query("INSERT INTO blocking_gates (organization_id,workspace_id,card_id,id,opener_account_id,reason,resolver_account_id,resolved_at)
+      VALUES ($1,$2,$3,gen_random_uuid(),$5,'Open',NULL,NULL),($1,$2,$4,gen_random_uuid(),$5,'Resolved',$5,now())")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(first_id).bind(second_id).bind(f.owner).execute(&f.pool).await.unwrap();
+    let rows = get(&f, viewer, &format!("{root}/cards?sort_by=card_number")).await;
+    assert_eq!(card_ids(&rows), [first_id, second_id]);
+    assert_eq!(
+        rows[0]["summary"],
+        json!({"assignee_principal_ids":[principal],"has_open_gate":true,"dependency_blocked":false,"comment_count":2})
+    );
+    assert_eq!(
+        rows[1]["summary"],
+        json!({"assignee_principal_ids":[],"has_open_gate":false,"dependency_blocked":false,"comment_count":0})
+    );
+    let private_rows = get(&f, owner, &format!("{private_root}/cards")).await;
+    assert_eq!(card_ids(&private_rows), [secret]);
+    assert_eq!(private_rows[0]["summary"]["comment_count"], 4);
+    let pat = f.write_pat(&browser).await;
+    let machine = get(
+        &f,
+        Credential::Bearer(&pat),
+        &format!("{}/cards", f.root(MACHINE)),
+    )
+    .await;
+    assert_eq!(machine.as_array().unwrap().len(), 2);
+    assert!(
+        machine
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|card| card.get("summary").is_none())
+    );
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn card_lists_apply_typed_filters_and_exact_anchors_without_changing_bare_reads() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -522,8 +604,19 @@ async fn card_lists_apply_typed_filters_and_exact_anchors_without_changing_bare_
     // A durable timestamp fixture exercises age filtering without waiting for wall time.
     sqlx::query("UPDATE cards SET column_id=$2,completed_at=transaction_timestamp()-interval '15 days' WHERE id=$1")
         .bind(parent_id).bind(terminal.column.id).execute(&f.pool).await.unwrap();
-    let bare = card_ids(&get(&f, owner, &cards).await);
+    let listed = get(&f, owner, &cards).await;
+    let bare = card_ids(&listed);
     assert_eq!(bare.len(), 3);
+    assert_eq!(listed[2]["sub_cards_total"], 1);
+    assert_eq!(listed[2]["sub_cards_done"], 0);
+    let listed_child = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|card| card["id"] == json!(child_id))
+        .unwrap();
+    assert_eq!(listed_child["label_ids"], json!([label_id]));
+    assert_eq!(listed_child["summary"]["dependency_blocked"], false);
     assert_eq!(bare[2], parent_id);
     let workspace_bare = card_ids(&get(&f, owner, &format!("{b}/cards")).await);
     assert_eq!(
@@ -631,10 +724,9 @@ async fn card_lists_apply_typed_filters_and_exact_anchors_without_changing_bare_
         S::OK,
     )
     .await;
-    assert_eq!(
-        card_ids(&get(&f, owner, &format!("{cards}?dependency_state=blocked")).await),
-        [child_id]
-    );
+    let blocked = get(&f, owner, &format!("{cards}?dependency_state=blocked")).await;
+    assert_eq!(card_ids(&blocked), [child_id]);
+    assert_eq!(blocked[0]["summary"]["dependency_blocked"], true);
     assert_eq!(
         card_ids(
             &get(

@@ -176,8 +176,22 @@ pub struct Card {
     pub sub_cards_done: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub task_status: Option<crate::dispatch::TaskObservation>,
+    /// Present on Browser card lists so a row does not need a detail request.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub summary: Option<CardListSummary>,
     #[serde(flatten)]
     pub fields: CardFields,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct CardListSummary {
+    pub assignee_principal_ids: Vec<Uuid>,
+    /// An unresolved blocking gate exists for this Card.
+    pub has_open_gate: bool,
+    /// A prerequisite prevents progression under the Card workflow rules.
+    pub dependency_blocked: bool,
+    /// Number of comments on this Card, excluding deleted comments and links.
+    pub comment_count: i64,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

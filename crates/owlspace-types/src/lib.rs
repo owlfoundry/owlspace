@@ -664,6 +664,7 @@ mod openapi_paths {
         fleet_openapi::issue_enrollment,
         fleet_openapi::list_organization_machines,
         fleet_openapi::list_workspace_machines,
+        fleet_openapi::list_workspace_agents,
         fleet_openapi::get_machine,
         fleet_openapi::revoke_machine,
         fleet_openapi::get_binding,

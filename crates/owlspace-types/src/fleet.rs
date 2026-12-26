@@ -190,6 +190,13 @@ pub struct AgentRegistration {
     pub observed_runtime_state: Option<ObservedAgentRuntimeState>,
 }
 
+/// Browser fleet list entry for a visible attached Machine, including empty Machines.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct WorkspaceMachineAgents {
+    pub machine: MachineRegistration,
+    pub agents: Vec<AgentRegistration>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct WorkspaceMachine {
     pub provider_kind: Option<CloudProviderKind>,

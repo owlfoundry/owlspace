@@ -542,20 +542,26 @@ impl ServerBuilder {
         let secret = internal_secret(&config)?;
         let mut state = AppState {
             mode: config.mode,
-            deployment: DeploymentCapabilities {
-                tenancy_mode: self.tenancy_mode,
-                auth_local_password: config.auth_local_password_enabled,
-                auth_owlauth: config.auth_owlauth_enabled,
-                api_capabilities: Vec::new(),
+            browser: BrowserDiscovery {
+                base: CapabilitiesResponse {
+                    deployment: DeploymentCapabilities {
+                        tenancy_mode: self.tenancy_mode,
+                        auth_local_password: config.auth_local_password_enabled,
+                        auth_owlauth: config.auth_owlauth_enabled,
+                        api_capabilities: Vec::new(),
+                    },
+                    auth_local_signup: config.auth_local_signup_enabled,
+                    space_files_enabled: false,
+                    surfaces: Vec::new(),
+                    notices: None,
+                    web_push_vapid_public_key: None,
+                    cli_install: config.cli_install.clone(),
+                },
+                provider: None,
             },
-            auth_local_signup: config.auth_local_signup_enabled,
-            space_files_enabled: false,
             db: None,
-            web_push_vapid_public_key: None,
-            cli_install: config.cli_install.clone(),
             webhook_key: None,
             mcp_url: None,
-            capabilities: None,
             browser_auth: None,
             readiness_checks: self.readiness_checks,
         };
@@ -574,12 +580,12 @@ impl ServerBuilder {
             .webhook
             .as_ref()
             .map(|runner| runner.key.clone());
-        state.web_push_vapid_public_key = notifications.vapid_public_key;
+        state.browser.base.web_push_vapid_public_key = notifications.vapid_public_key;
         let (callback_url, callbacks) = core_callbacks(&config, secret.as_ref(), &sockets)?;
         let pool = core_pool(&config).await?;
         notifications::verify_webhook_setup(&pool, state.webhook_key.as_deref()).await?;
         let files = configured_files(&config, &pool, &self.authority).await?;
-        state.space_files_enabled = files.is_some();
+        state.browser.base.space_files_enabled = files.is_some();
         let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
         if let Some(endpoints) = self.test_composio {
             auth.connectors.composio = endpoints;
@@ -605,11 +611,11 @@ impl ServerBuilder {
             Some(factory) => factory(extension_services(&auth)).await?,
             None => CoreExtension::default(),
         };
-        state.capabilities = extension.capabilities.or(self.capabilities);
-        if let Some(provider) = &state.capabilities {
-            state.deployment.api_capabilities = provider.api_capabilities();
-            if state.cli_install.is_none() {
-                state.cli_install = provider.cli_install();
+        state.browser.provider = extension.capabilities.or(self.capabilities);
+        if let Some(provider) = &state.browser.provider {
+            state.browser.base.deployment.api_capabilities = provider.api_capabilities();
+            if state.browser.base.cli_install.is_none() {
+                state.browser.base.cli_install = provider.cli_install();
             }
             state.browser_auth = Some(Arc::new(auth.clone()));
         }
@@ -646,7 +652,12 @@ impl ServerBuilder {
             extension.mcp.or(self.mcp_extension),
         )?;
         let mut core_api = auth
-            .routes(&signing_secret, jobs.clone(), files.as_ref())?
+            .routes(
+                &signing_secret,
+                jobs.clone(),
+                files.as_ref(),
+                state.browser.clone(),
+            )?
             .merge(mcp::routes(&mcp, &config.public_origin, secret.as_ref()))
             .merge(extension.routes);
         for extension in self.extension_routes {
@@ -849,17 +860,34 @@ async fn core_pool(config: &ServerConfig) -> Result<PgPool, MigrationError> {
 }
 
 #[derive(Clone)]
+pub(crate) struct BrowserDiscovery {
+    base: CapabilitiesResponse,
+    provider: Option<Arc<dyn CapabilitiesProvider>>,
+}
+
+impl BrowserDiscovery {
+    pub(crate) async fn resolve(
+        &self,
+        caller: Option<BrowserCapabilityCaller>,
+        snapshot: &mut PgConnection,
+    ) -> CapabilitiesResponse {
+        let mut response = self.base.clone();
+        if let Some(provider) = &self.provider {
+            let extensions = provider.browser_capabilities(caller, snapshot).await;
+            response.surfaces = extensions.surfaces;
+            response.notices = extensions.notices;
+        }
+        response
+    }
+}
+
+#[derive(Clone)]
 struct AppState {
     mode: ServerMode,
-    deployment: DeploymentCapabilities,
-    auth_local_signup: bool,
-    space_files_enabled: bool,
+    browser: BrowserDiscovery,
     db: Option<PgPool>,
-    web_push_vapid_public_key: Option<String>,
-    cli_install: Option<CliInstall>,
     webhook_key: Option<Arc<notifications::webhooks::EncryptionKey>>,
     mcp_url: Option<String>,
-    capabilities: Option<Arc<dyn CapabilitiesProvider>>,
     browser_auth: Option<Arc<AuthService>>,
     readiness_checks: Vec<Arc<dyn ReadinessCheck>>,
 }
@@ -954,35 +982,25 @@ async fn browser_capabilities(
     [(header::HeaderName, &'static str); 1],
     Json<CapabilitiesResponse>,
 ) {
-    let browser = match (&state.capabilities, &state.browser_auth) {
-        (Some(provider), Some(auth)) => match auth.begin_read().await {
-            Ok(mut snapshot) => {
-                let caller = auth
-                    .capability_caller(&mut snapshot, request.headers())
-                    .await;
-                provider.browser_capabilities(caller, &mut snapshot).await
-            }
-            Err(_) => BrowserCapabilities::default(),
-        },
-        _ => BrowserCapabilities::default(),
+    let response = if let Some(auth) = &state.browser_auth
+        && let Ok(mut snapshot) = auth.begin_read().await
+    {
+        let caller = auth
+            .capability_caller(&mut snapshot, request.headers())
+            .await;
+        state.browser.resolve(caller, &mut snapshot).await
+    } else {
+        state.browser.base
     };
     (
         [(header::CACHE_CONTROL, "private, no-store")],
-        Json(CapabilitiesResponse {
-            deployment: state.deployment.clone(),
-            auth_local_signup: state.auth_local_signup,
-            space_files_enabled: state.space_files_enabled,
-            surfaces: browser.surfaces,
-            notices: browser.notices,
-            web_push_vapid_public_key: state.web_push_vapid_public_key,
-            cli_install: state.cli_install,
-        }),
+        Json(response),
     )
 }
 
 async fn machine_capabilities(State(state): State<AppState>) -> Json<MachineCapabilitiesResponse> {
     Json(MachineCapabilitiesResponse {
-        deployment: state.deployment.clone(),
+        deployment: state.browser.base.deployment,
         mcp_url: state.mcp_url.clone(),
     })
 }
