@@ -421,7 +421,7 @@ function Experience() {
   const authenticated =
     session.data === undefined ? undefined : session.data !== null;
   const capabilities = useCapabilities(authenticated);
-  useStandaloneForegroundRecovery(authenticated);
+  useStandaloneForegroundRecovery();
   const where = useLocation();
   const signedOutCallback =
     session.data === null &&

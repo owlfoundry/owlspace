@@ -30,12 +30,21 @@ export function startWorkspaceSocket(
   let urgentOnOpen = false;
   let lastSyncedAt: number | undefined;
   let lastRecoveryFailed = false;
-  let fullRecoveryInFlight = false;
+  let recoveryRunSeq = 0;
+  let activeFullSync:
+    | { runId: number; epoch: number; carrier: WebSocket | undefined }
+    | undefined;
   const hasOpenSocket = () =>
     Boolean(
       socket &&
       socketOpened &&
       (socket.readyState === undefined || socket.readyState === 1),
+    );
+  const hasInFlightFullSync = () =>
+    Boolean(
+      activeFullSync &&
+      activeFullSync.epoch === transportEpoch &&
+      activeFullSync.carrier === socket,
     );
   const isFreshOpenTransport = () =>
     hasOpenSocket() &&
@@ -46,24 +55,37 @@ export function startWorkspaceSocket(
   let catchUpFiles = false;
   let refreshOrg = false;
   const recover = coalesceRecovery(async () => {
-    if (stopped || lifecycle.phase === "quiesced") {
-      fullRecoveryInFlight = false;
-      return;
-    }
+    if (stopped || lifecycle.phase === "quiesced") return;
     const epoch = transportEpoch;
     const carrier = socket;
     const doFiles = catchUpFiles;
     const doOrg = refreshOrg;
     catchUpFiles = false;
     refreshOrg = false;
+    const isFullSync = doFiles && doOrg;
+    const runId = ++recoveryRunSeq;
+    if (isFullSync) {
+      activeFullSync = { runId, epoch, carrier };
+    }
     try {
       const hasWorkspace = await revalidate();
       if (stopped || epoch !== transportEpoch || carrier !== socket) return;
-      lastRecoveryFailed = false;
-      if (hasWorkspace) {
-        if (doFiles) void visibility.files();
-        void visibility.domains(doOrg ? "organization" : "workspace");
-        if (doFiles && doOrg) lastSyncedAt = now();
+      if (!hasWorkspace) {
+        lastRecoveryFailed = false;
+        return;
+      }
+      const [filesOk, domainsOk] = await Promise.all([
+        doFiles ? visibility.files() : true,
+        visibility.domains(doOrg ? "organization" : "workspace"),
+      ]);
+      if (stopped || epoch !== transportEpoch || carrier !== socket) return;
+      if (filesOk === false || domainsOk === false) {
+        lastRecoveryFailed = true;
+        return;
+      }
+      if (isFullSync) {
+        lastRecoveryFailed = false;
+        lastSyncedAt = now();
       }
     } catch {
       if (!stopped && epoch === transportEpoch && carrier === socket) {
@@ -71,13 +93,14 @@ export function startWorkspaceSocket(
       }
       /* Preserve the last authorized snapshot while offline. */
     } finally {
-      if (!catchUpFiles || !refreshOrg) fullRecoveryInFlight = false;
+      if (activeFullSync?.runId === runId) {
+        activeFullSync = undefined;
+      }
     }
   }, now);
   function recoverTransport(urgent = false) {
     catchUpFiles = true;
     refreshOrg = true;
-    fullRecoveryInFlight = true;
     void recover(urgent);
   }
   function connect() {
@@ -92,11 +115,11 @@ export function startWorkspaceSocket(
     current.onopen = () => {
       if (!isCurrent()) return;
       socketOpened = true;
-      const urgent = urgentOnOpen || attempt > 0;
       urgentOnOpen = false;
       attempt = 0;
       status(false);
-      recoverTransport(urgent);
+      // Every ws_open admission must complete an urgent post-open sync fence.
+      recoverTransport(true);
     };
     current.onmessage = ({ data }: MessageEvent<unknown>) => {
       if (!isCurrent() || typeof data !== "string") return;
@@ -109,11 +132,28 @@ export function startWorkspaceSocket(
           typeof hint.scope === "string"
         ) {
           if (hint.scope === "organization" || hint.scope === "workspace") {
+            catchUpFiles = true;
             if (hint.scope === "organization") refreshOrg = true;
-            void visibility.files();
             void recover(true);
-          } else if (hint.scope === "channels") void visibility.channels();
-          else void refresh(hint.scope);
+          } else if (hint.scope === "channels") {
+            void visibility.channels().then(
+              (ok) => {
+                if (isCurrent() && ok === false) lastRecoveryFailed = true;
+              },
+              () => {
+                if (isCurrent()) lastRecoveryFailed = true;
+              },
+            );
+          } else {
+            void refresh(hint.scope).then(
+              (ok) => {
+                if (isCurrent() && ok === false) lastRecoveryFailed = true;
+              },
+              () => {
+                if (isCurrent()) lastRecoveryFailed = true;
+              },
+            );
+          }
         }
       } catch {
         /* Transport heartbeats carry no invalidation. */
@@ -123,7 +163,6 @@ export function startWorkspaceSocket(
       if (!isCurrent()) return;
       socket = undefined;
       socketOpened = false;
-      fullRecoveryInFlight = false;
       transportEpoch++;
       if (lifecycle.phase !== "active") {
         urgentOnOpen = true;
@@ -144,7 +183,8 @@ export function startWorkspaceSocket(
       connect();
       return;
     }
-    if (!urgentOnOpen && !fullRecoveryInFlight && !isFreshOpenTransport()) {
+    if (!socketOpened) return;
+    if (!urgentOnOpen && !hasInFlightFullSync() && !isFreshOpenTransport()) {
       recoverTransport(true);
     }
   }
@@ -154,7 +194,6 @@ export function startWorkspaceSocket(
     const current = socket;
     socket = undefined;
     socketOpened = false;
-    fullRecoveryInFlight = false;
     if (current) {
       current.onopen = current.onclose = current.onmessage = null;
       current.close();
@@ -172,7 +211,12 @@ export function startWorkspaceSocket(
           urgentOnOpen = true;
         }
         connect();
-        if (!urgentOnOpen && !fullRecoveryInFlight && !isFreshOpenTransport()) {
+        if (!socketOpened) return;
+        if (
+          !urgentOnOpen &&
+          !hasInFlightFullSync() &&
+          !isFreshOpenTransport()
+        ) {
           recoverTransport(true);
         }
       }

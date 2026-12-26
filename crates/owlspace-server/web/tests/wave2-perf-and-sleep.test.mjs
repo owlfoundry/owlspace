@@ -1009,6 +1009,7 @@ test("real QueryClient + useWorkspaceSocket emits 0 HTTP requests on an 88ms tab
   let clock = 1_000_000;
   t.mock.method(Date, "now", () => clock);
   const dom = createTestDom();
+  dom.document.cookie = "";
   Object.assign(dom.window, {
     navigator: { onLine: true },
     location: new URL("https://owlspace.test/app/boards"),
@@ -1160,6 +1161,7 @@ test("real QueryClient + useWorkspaceSocket revalidates on stale (>= 60s) window
   let clock = 2_000_000;
   t.mock.method(Date, "now", () => clock);
   const dom = createTestDom();
+  dom.document.cookie = "";
   Object.assign(dom.window, {
     navigator: { onLine: true },
     location: new URL("https://owlspace.test/app/boards"),
@@ -1569,5 +1571,543 @@ test("cold-start locale chunk load failure renders static CSP-safe recovery UI w
     assert.match(dom.container.textContent, /重新加载 OwlSpace/);
   } finally {
     await act(() => root.unmount());
+  }
+});
+
+test("CONNECTING focus at 100ms + onopen at 250ms (including inside 750ms coalesce window) completes post-open fence and revalidates at 61s, 180s, and 600s", async () => {
+  const { Event, EventTarget } = globalThis;
+  const flushTicks = async () => {
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  };
+
+  for (const withPriorCompletedClose of [false, true]) {
+    let clock = 0;
+    let seq = 0;
+    const timers = new Map();
+    const host = Object.assign(new EventTarget(), {
+      document: Object.assign(new EventTarget(), {
+        visibilityState: "visible",
+      }),
+      navigator: { onLine: true },
+      location: new URL("https://owlspace.test/app/boards"),
+      matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
+      setTimeout(callback, delay) {
+        const id = ++seq;
+        timers.set(id, { callback, time: clock + delay });
+        return id;
+      },
+      clearTimeout: (id) => timers.delete(id),
+    });
+
+    const sockets = [];
+    let revalidations = 0;
+    let domainRefreshes = 0;
+    const stop = startWorkspaceSocket(
+      wid,
+      {
+        revalidate: async () => {
+          revalidations += 1;
+          return true;
+        },
+        status: () => {},
+        refresh: async () => {},
+        observe: () => ({
+          files: async () => true,
+          domains: async () => {
+            domainRefreshes += 1;
+            return true;
+          },
+          channels: async () => true,
+        }),
+      },
+      host,
+      (url) => {
+        const socket = {
+          url,
+          readyState: 0,
+          close() {
+            this.readyState = 3;
+            this.onclose?.();
+          },
+        };
+        sockets.push(socket);
+        return socket;
+      },
+      () => clock,
+    );
+
+    if (withPriorCompletedClose) {
+      // Simulate an initial disconnect at 50ms whose recovery completes inside the 750ms window,
+      // followed by reconnect at 100ms in CONNECTING + another focus during CONNECTING.
+      clock = 50;
+      sockets[0].readyState = 3;
+      sockets[0].onclose();
+      await flushTicks();
+      assert.equal(revalidations, 1);
+      assert.equal(domainRefreshes, 1);
+
+      clock = 100;
+      host.dispatchEvent(new Event("focus"));
+      assert.equal(sockets.length, 2);
+      assert.equal(sockets[1].readyState, 0);
+      host.dispatchEvent(new Event("focus"));
+      await flushTicks();
+      assert.equal(
+        revalidations,
+        1,
+        "CONNECTING focus must defer to upcoming onopen",
+      );
+
+      clock = 250;
+      sockets[1].readyState = 1;
+      sockets[1].onopen();
+      await flushTicks();
+      assert.equal(
+        revalidations,
+        2,
+        "250ms onopen must execute post-open fence even inside 750ms coalesce window",
+      );
+      assert.equal(domainRefreshes, 2);
+    } else {
+      // Cold-start CONNECTING receives focus at 100ms, then opens at 250ms.
+      clock = 100;
+      host.dispatchEvent(new Event("focus"));
+      await flushTicks();
+      assert.equal(
+        revalidations,
+        0,
+        "cold-start CONNECTING focus defers to onopen",
+      );
+
+      clock = 250;
+      sockets[0].readyState = 1;
+      sockets[0].onopen();
+      await flushTicks();
+      assert.equal(revalidations, 1);
+      assert.equal(domainRefreshes, 1);
+    }
+
+    const baseRevalidations = revalidations;
+    const baseDomains = domainRefreshes;
+    let step = 0;
+    for (const timestamp of [61_000, 180_000, 600_000]) {
+      step += 1;
+      clock = timestamp;
+      host.dispatchEvent(new Event("focus"));
+      await flushTicks();
+      assert.equal(
+        revalidations,
+        baseRevalidations + step,
+        `stale focus at ${timestamp}ms must revalidate (priorClose=${withPriorCompletedClose})`,
+      );
+      assert.equal(domainRefreshes, baseDomains + step);
+    }
+
+    stop();
+  }
+});
+
+test("CONNECTING focus at 100ms while a prior recovery is still pending + onopen at 250ms never deadlocks stale focus at 61s, 180s, and 600s", async () => {
+  const { Event, EventTarget } = globalThis;
+  const flushTicks = async () => {
+    for (let i = 0; i < 12; i += 1) await Promise.resolve();
+  };
+
+  let clock = 0;
+  let seq = 0;
+  const timers = new Map();
+  const host = Object.assign(new EventTarget(), {
+    document: Object.assign(new EventTarget(), { visibilityState: "visible" }),
+    navigator: { onLine: true },
+    location: new URL("https://owlspace.test/app/boards"),
+    matchMedia: () => Object.assign(new EventTarget(), { matches: false }),
+    setTimeout(callback, delay) {
+      const id = ++seq;
+      timers.set(id, { callback, time: clock + delay });
+      return id;
+    },
+    clearTimeout: (id) => timers.delete(id),
+  });
+
+  const sockets = [];
+  const pendingRevalidations = [];
+  let autoResolve = false;
+  let revalidations = 0;
+  let domainRefreshes = 0;
+  const stop = startWorkspaceSocket(
+    wid,
+    {
+      revalidate: () => {
+        revalidations += 1;
+        if (autoResolve) return Promise.resolve(true);
+        return new Promise((resolve) => pendingRevalidations.push(resolve));
+      },
+      status: () => {},
+      refresh: async () => {},
+      observe: () => ({
+        files: async () => true,
+        domains: async () => {
+          domainRefreshes += 1;
+          return true;
+        },
+        channels: async () => true,
+      }),
+    },
+    host,
+    (url) => {
+      const socket = {
+        url,
+        readyState: 0,
+        close() {
+          this.readyState = 3;
+          this.onclose?.();
+        },
+      };
+      sockets.push(socket);
+      return socket;
+    },
+    () => clock,
+  );
+
+  // At 50ms, socket 0 closes and kicks off a non-urgent recovery that remains pending in flight.
+  clock = 50;
+  sockets[0].readyState = 3;
+  sockets[0].onclose();
+  await flushTicks();
+  assert.equal(revalidations, 1);
+  assert.equal(pendingRevalidations.length, 1);
+
+  // At 100ms, focus reconnects socket 1 (CONNECTING) and fires focus again while socket 1 is CONNECTING.
+  clock = 100;
+  host.dispatchEvent(new Event("focus"));
+  assert.equal(sockets.length, 2);
+  host.dispatchEvent(new Event("focus"));
+  await flushTicks();
+  assert.equal(revalidations, 1);
+
+  // At 250ms, socket 1 opens while the earlier recovery is STILL pending!
+  clock = 250;
+  sockets[1].readyState = 1;
+  sockets[1].onopen();
+  await flushTicks();
+
+  // At 300ms, the old pending recovery settles; onopen's queued post-open fence must run immediately after.
+  clock = 300;
+  autoResolve = true;
+  pendingRevalidations.shift()(true);
+  await flushTicks();
+  assert.equal(
+    revalidations,
+    2,
+    "onopen queued urgent fence runs after pending pre-open recovery settles",
+  );
+  assert.equal(domainRefreshes, 1);
+
+  // Verify 61s, 180s, and 600s stale focus all revalidate cleanly.
+  let step = 0;
+  for (const timestamp of [61_000, 180_000, 600_000]) {
+    step += 1;
+    clock = timestamp;
+    host.dispatchEvent(new Event("focus"));
+    await flushTicks();
+    assert.equal(
+      revalidations,
+      2 + step,
+      `stale focus at ${timestamp}ms must revalidate`,
+    );
+    assert.equal(domainRefreshes, 1 + step);
+  }
+
+  stop();
+});
+
+test("workspace data 503 during stale focus keeps recovery marked failed so a +10s focus retries and catches an expired 401 session", async (t) => {
+  let clock = 3_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const dom = createTestDom();
+  dom.document.cookie = "";
+  Object.assign(dom.window, {
+    navigator: { onLine: true },
+    location: new URL("https://owlspace.test/app/boards"),
+    matchMedia: () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+
+  const sockets = [];
+  class MockWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      sockets.push(this);
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+
+  let sessionValid = true;
+  let cardsFail503 = false;
+  const requestedPaths = [];
+  const capabilitiesPayload = {
+    tenancy_mode: "multi_organization",
+    auth_local_password: true,
+    auth_local_signup: false,
+    auth_owlauth: false,
+    space_files_enabled: true,
+    hosted_pages_enabled: true,
+    surfaces: [],
+  };
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      WebSocket: MockWebSocket,
+      navigator: dom.window.navigator,
+      location: dom.window.location,
+      fetch: async (input) => {
+        const req =
+          input instanceof globalThis.Request
+            ? input
+            : new globalThis.Request(input);
+        const { pathname } = new URL(req.url);
+        requestedPaths.push(pathname);
+        if (pathname === "/api/browser/auth/session") {
+          if (!sessionValid) {
+            return new globalThis.Response(null, { status: 401 });
+          }
+          return globalThis.Response.json({
+            account_id: accountId,
+            display_name: "Maya Lin",
+            email: "maya@owlfoundry.org",
+            csrf_token: "csrf-partial-503",
+            must_change_password: false,
+            organizations: [org],
+            capabilities: capabilitiesPayload,
+          });
+        }
+        if (pathname.endsWith("/cards")) {
+          if (cardsFail503) {
+            return globalThis.Response.json(
+              { code: "unavailable" },
+              { status: 503 },
+            );
+          }
+          return globalThis.Response.json([]);
+        }
+        return globalThis.Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { QueryClientProvider, useQuery } =
+    await import("@tanstack/react-query");
+  const { queryClient, clearIdentity, useSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  const { cardsOptions } = await vite.ssrLoadModule("/src/api/boards.ts");
+  const { useWorkspaceSocket } = await vite.ssrLoadModule("/src/api/ws.ts");
+
+  const scope = { org: oid, workspace: wid };
+  let observedSession;
+  function PartialOutageProbe() {
+    const session = useSession();
+    observedSession = session.data;
+    useWorkspaceSocket(
+      session.data ? oid : undefined,
+      session.data ? wid : undefined,
+    );
+    useQuery({
+      ...cardsOptions(scope, true),
+      enabled: Boolean(session.data),
+    });
+    return null;
+  }
+
+  try {
+    clearIdentity(false);
+    await act(async () => {
+      root.render(
+        h(QueryClientProvider, { client: queryClient }, h(PartialOutageProbe)),
+      );
+    });
+    await flush();
+    await act(async () => {
+      sockets[0].readyState = 1;
+      sockets[0].onopen();
+    });
+    await flush();
+    assert.equal(observedSession?.account_id, accountId);
+
+    // At +65s, stale focus gets session 200 + cards 503 -> must NOT stamp a clean full sync!
+    clock += 65_000;
+    cardsFail503 = true;
+    requestedPaths.length = 0;
+    await act(async () => {
+      dom.window.dispatchEvent({ type: "focus", bubbles: false });
+    });
+    await flush();
+    assert.ok(requestedPaths.some((path) => path.endsWith("/cards")));
+
+    // Only +10s later (< 60s), session expires to 401 and user triggers pure focus while WS stays OPEN.
+    clock += 10_000;
+    sessionValid = false;
+    cardsFail503 = false;
+    requestedPaths.length = 0;
+    await act(async () => {
+      dom.window.dispatchEvent({ type: "focus", bubbles: false });
+    });
+    await flush();
+
+    assert.ok(
+      requestedPaths.includes("/api/browser/auth/session"),
+      "+10s focus after cards 503 must retry session + workspace recovery immediately",
+    );
+    assert.equal(
+      observedSession,
+      null,
+      "expired 401 session is caught on the +10s retry focus",
+    );
+  } finally {
+    await act(() => root.unmount());
+    clearIdentity(false);
+  }
+});
+
+test("non-WS route recovers from initial /auth/session 503 on +70s window.focus", async (t) => {
+  let clock = 4_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const dom = createTestDom();
+  dom.document.cookie = "";
+  Object.assign(dom.window, {
+    navigator: { onLine: true, languages: ["en"] },
+    location: new URL("https://owlspace.test/login"),
+    history: { state: null },
+    getComputedStyle: () => ({ getPropertyValue: () => "" }),
+    matchMedia: () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+
+  let sessionOutage = true;
+  const requestedPaths = [];
+  const capabilitiesPayload = {
+    tenancy_mode: "multi_organization",
+    auth_local_password: true,
+    auth_local_signup: false,
+    auth_owlauth: false,
+    space_files_enabled: true,
+    hosted_pages_enabled: true,
+    surfaces: [],
+  };
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      navigator: dom.window.navigator,
+      location: dom.window.location,
+      matchMedia: dom.window.matchMedia,
+      getComputedStyle: dom.window.getComputedStyle,
+      fetch: async (input) => {
+        const req =
+          input instanceof globalThis.Request
+            ? input
+            : new globalThis.Request(input);
+        const { pathname } = new URL(req.url);
+        requestedPaths.push(pathname);
+        if (pathname === "/api/browser/auth/session") {
+          if (sessionOutage) {
+            return globalThis.Response.json(
+              { code: "unavailable" },
+              { status: 503 },
+            );
+          }
+          return new globalThis.Response(null, { status: 401 });
+        }
+        if (pathname === "/api/browser/capabilities") {
+          return globalThis.Response.json(capabilitiesPayload);
+        }
+        if (pathname === "/api/browser/setup") {
+          return new globalThis.Response(null, { status: 204 });
+        }
+        return globalThis.Response.json({});
+      },
+    },
+    { dom },
+  );
+
+  const { QueryClientProvider } = await import("@tanstack/react-query");
+  const { queryClient, clearIdentity } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  const { LocaleProvider } = await vite.ssrLoadModule("/src/i18n/provider.tsx");
+  const { InstallProvider } = await vite.ssrLoadModule(
+    "/src/platform/install.tsx",
+  );
+  const { App } = await vite.ssrLoadModule("/src/App.tsx");
+
+  const installSnapshot = { canPrompt: false, installed: false };
+  const installController = {
+    snapshot: () => installSnapshot,
+    subscribe: () => () => {},
+    prompt: async () => {},
+    dispose: () => {},
+  };
+
+  try {
+    clearIdentity(false);
+    await act(async () => {
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(
+            LocaleProvider,
+            null,
+            h(
+              InstallProvider,
+              { controller: installController },
+              h(MemoryRouter, { initialEntries: ["/login"] }, h(App)),
+            ),
+          ),
+        ),
+      );
+    });
+    await flush();
+    assert.match(
+      dom.container.textContent,
+      /Connection interrupted/,
+      "initial /auth/session 503 renders Connection interrupted with authenticated === undefined",
+    );
+
+    // Backend recovers; at +70s user focuses /login -> must revalidate /auth/session and load login UI.
+    sessionOutage = false;
+    requestedPaths.length = 0;
+    clock += 70_000;
+    await act(async () => {
+      dom.window.dispatchEvent({ type: "focus", bubbles: false });
+    });
+    await flush();
+
+    assert.ok(
+      requestedPaths.includes("/api/browser/auth/session"),
+      "+70s focus on non-WS route must call revalidateSession even after initial 503",
+    );
+    assert.ok(
+      requestedPaths.includes("/api/browser/capabilities"),
+      "recovered 401 session automatically enables anonymous /capabilities fetch",
+    );
+    assert.doesNotMatch(dom.container.textContent, /Connection interrupted/);
+  } finally {
+    await act(() => root.unmount());
+    clearIdentity(false);
   }
 });

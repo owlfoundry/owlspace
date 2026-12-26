@@ -4,6 +4,7 @@ import {
   refreshWorkspaceQueries,
   workspaceVisibilityRefresh,
 } from "./realtime-policy";
+import { isTransientRefreshError } from "./workspace-cache";
 import {
   FOCUS_REVALIDATE_MIN_AGE_MS,
   startWorkspaceSocket,
@@ -15,40 +16,51 @@ let activeWorkspaceSockets = 0;
 export const refreshWorkspace = (scope: Scope, topic?: string) =>
   refreshWorkspaceQueries(queryClient, scope, topic);
 
-export function useStandaloneForegroundRecovery(
-  authenticated: boolean | undefined,
-) {
-  const lastSyncedAt = useRef(0);
+export function useStandaloneForegroundRecovery() {
+  const lastSyncedAt = useRef<number | undefined>(undefined);
+  const lastAttemptAt = useRef(-Infinity);
+  const lastFailed = useRef(false);
   useEffect(() => {
-    lastSyncedAt.current = Date.now();
-  }, [authenticated]);
-  useEffect(() => {
+    lastSyncedAt.current ??= Date.now();
     let inFlight = false;
+    const hasActiveTransientError = () =>
+      queryClient
+        .getQueryCache()
+        .findAll({ type: "active" })
+        .some((query) => isTransientRefreshError(query.state.error));
     const maybeRecover = () => {
+      const now = Date.now();
+      const needsRetry = lastFailed.current || hasActiveTransientError();
       if (
         inFlight ||
         activeWorkspaceSockets > 0 ||
         document.visibilityState !== "visible" ||
         !navigator.onLine ||
-        Date.now() - lastSyncedAt.current < FOCUS_REVALIDATE_MIN_AGE_MS
+        (needsRetry
+          ? now - lastAttemptAt.current < 750
+          : lastSyncedAt.current !== undefined &&
+            now - lastSyncedAt.current < FOCUS_REVALIDATE_MIN_AGE_MS)
       )
         return;
       inFlight = true;
-      const recheckSession =
-        authenticated !== undefined
-          ? revalidateSession()
-          : Promise.resolve(null);
-      void recheckSession
-        .then(() => {
-          lastSyncedAt.current = Date.now();
-          return queryClient.invalidateQueries({
+      lastAttemptAt.current = now;
+      void revalidateSession()
+        .then(async () => {
+          await queryClient.invalidateQueries({
             refetchType: "active",
             predicate: (query) =>
-              query.isStale() && query.queryKey[0] !== "session",
+              (query.isStale() || isTransientRefreshError(query.state.error)) &&
+              query.queryKey[0] !== "session",
           });
+          if (hasActiveTransientError()) {
+            lastFailed.current = true;
+            return;
+          }
+          lastFailed.current = false;
+          lastSyncedAt.current = Date.now();
         })
         .catch(() => {
-          /* Retry on the next foreground transition. */
+          lastFailed.current = true;
         })
         .finally(() => {
           inFlight = false;
@@ -62,7 +74,7 @@ export function useStandaloneForegroundRecovery(
       document.removeEventListener("visibilitychange", maybeRecover);
       window.removeEventListener("online", maybeRecover);
     };
-  }, [authenticated]);
+  }, []);
 }
 
 export function useWorkspaceSocket(
