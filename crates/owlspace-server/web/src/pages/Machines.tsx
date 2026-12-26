@@ -40,6 +40,7 @@ import { ConnectionForm } from "./cloud/ConnectionForms";
 import { updateCloudConnection } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import { AddMachine } from "./fleet/AddMachine";
+import { useLocalEnrollment } from "./fleet/local-enrollment";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
 import { MachineRuntimeAccounts } from "./fleet/MachineRuntimeAccounts";
 import { isOrgAdmin, WorkspaceHeading } from "./Workspace";
@@ -554,6 +555,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
         ? "local"
         : undefined;
   const { registrations, cloud, refresh } = useOrganizationFleet(props, true);
+  const enrollment = useLocalEnrollment(org.organization_id);
   const locals: Machine[] = (readable(registrations) ?? [])
     .filter((item) => item.kind === "local_daemon")
     .map((registration) => ({
@@ -632,7 +634,23 @@ export function MachinesPage(props: OrganizationFleetProps) {
       />
     );
   }
+  const enrollmentMachines = locals.flatMap((row) =>
+    row.kind === "local" && row.own && row.registration.credential_active
+      ? [
+          {
+            id: row.id,
+            name: row.name,
+            attached: !!target && isAttached(row, target) === true,
+            reported: !!row.registration.observed_runtime_capabilities,
+            harnesses: availableHarnesses(
+              row.registration.observed_runtime_capabilities?.harnesses,
+            ),
+          },
+        ]
+      : [],
+  );
   const close = () => {
+    enrollment.reset();
     setOpening(undefined);
     if (params.has("setup"))
       setParams(
@@ -758,7 +776,13 @@ export function MachinesPage(props: OrganizationFleetProps) {
                 <Button
                   variant="primary"
                   icon={<Icon name="plus" />}
-                  onClick={() => setOpening("local")}
+                  onClick={() => {
+                    setOpening("local");
+                    enrollment.start(
+                      targetWrite?.workspace_id ?? "",
+                      registrations.isSuccess ? enrollmentMachines : undefined,
+                    );
+                  }}
                 >
                   {t("runtime.enrollMachineTitle")}
                 </Button>
@@ -813,23 +837,9 @@ export function MachinesPage(props: OrganizationFleetProps) {
           refresh={refresh}
           refreshError={registrations.error}
           machinesReady={registrations.isSuccess}
-          machines={locals.flatMap((row) =>
-            row.kind === "local" &&
-            row.own &&
-            row.registration.credential_active
-              ? [
-                  {
-                    id: row.id,
-                    name: row.name,
-                    attached: !!target && isAttached(row, target) === true,
-                    reported: !!row.registration.observed_runtime_capabilities,
-                    harnesses: availableHarnesses(
-                      row.registration.observed_runtime_capabilities?.harnesses,
-                    ),
-                  },
-                ]
-              : [],
-          )}
+          machines={enrollmentMachines}
+          enrollment={enrollment}
+          chooseWorkspace
           {...(canReturn
             ? {
                 addAgent: (id: string) => {

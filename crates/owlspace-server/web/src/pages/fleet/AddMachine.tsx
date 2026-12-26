@@ -1,13 +1,13 @@
 import {
   defaultInstallPlatform,
   machineEnrollmentInstructions,
+  machineInstallCommand,
   type InstallPlatform,
 } from "../../api/runtime-commands";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, required, useCapabilities } from "../../api/session";
+import { useCapabilities } from "../../api/session";
 import {
   Button,
-  Checkbox,
   CodeBlock,
   Combobox,
   Dialog,
@@ -19,7 +19,6 @@ import {
   SegmentedControl,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
-import { OperationForm } from "../../components/ui/Operations";
 import { useLocale } from "../../i18n/provider";
 import type { WorkspaceProps } from "../Workspace";
 import { AddCloudMachine } from "./AddConnection";
@@ -29,6 +28,8 @@ import {
   startVisibilityPolling,
   type LocalMachineCandidate,
 } from "./onboarding-state";
+import type { useLocalEnrollment } from "./local-enrollment";
+import { workspaceCapabilities } from "../../api/capabilities";
 import { runtimeName } from "./Runtime";
 
 type AddMachineProps = Pick<WorkspaceProps, "org"> & {
@@ -42,15 +43,17 @@ type AddMachineProps = Pick<WorkspaceProps, "org"> & {
   reviewAttachment?: (_id: string) => void;
 };
 
-type SetupState = { close: () => void; pending: boolean; issued: boolean };
-
 export function AddMachine(
-  props: AddMachineProps & { initial: "local" | "cloud" },
+  props: AddMachineProps & {
+    initial: "local" | "cloud";
+    enrollment: ReturnType<typeof useLocalEnrollment>;
+    chooseWorkspace?: boolean;
+  },
 ) {
   const { t } = useLocale();
   const kind = props.initial;
   const [cloudLocked, setCloudLocked] = useState(false);
-  const render = (content: ReactNode, state: SetupState) => (
+  const render = (content: ReactNode) => (
     <Dialog
       title={t(
         kind === "local"
@@ -58,8 +61,8 @@ export function AddMachine(
           : "runtime.connectService",
       )}
       open
-      close={state.close}
-      dismissible={!state.pending}
+      close={props.close}
+      dismissible={!cloudLocked}
       kind="machine-setup"
     >
       {content}
@@ -72,45 +75,45 @@ export function AddMachine(
         changed={() => void props.refresh()}
         onLock={setCloudLocked}
       />,
-      { close: props.close, pending: cloudLocked, issued: false },
     )
   ) : (
     <AddLocalMachine {...props} render={render} />
   );
 }
 
+const platformPreference = "owlspace.enrollment.platform";
+
+function preferredPlatform(): InstallPlatform {
+  try {
+    const prior = localStorage.getItem(platformPreference);
+    if (prior === "unix" || prior === "windows") return prior;
+  } catch {
+    /* Storage may be unavailable. */
+  }
+  const { userAgentData, platform } = navigator as Navigator & {
+    userAgentData?: { platform?: string };
+  };
+  return defaultInstallPlatform(userAgentData?.platform || platform);
+}
+
 function LocalMachineInstructions({
-  origin,
   token,
   primaryCopy,
+  register,
 }: {
-  origin: string;
-  token: string;
+  token: string | undefined;
   primaryCopy: boolean;
+  register: ReactNode;
 }) {
   const { t } = useLocale();
-  const [platform, setPlatform] = useState<InstallPlatform>(() =>
-    defaultInstallPlatform(navigator.platform),
-  );
+  const [platform, setPlatform] = useState(preferredPlatform);
   const capabilities = useCapabilities(true);
-  if (!capabilities.data) {
-    return capabilities.error ? (
-      <ErrorState
-        error={capabilities.error}
-        again={() => void capabilities.refetch()}
-      />
-    ) : (
-      <p className="muted" role="status">
-        {t("common.loading")}
-      </p>
-    );
-  }
-  const { install, enroll, agentPrompt } = machineEnrollmentInstructions(
-    origin,
-    token,
-    platform,
-    capabilities.data.cli_install,
-  );
+  const preset = capabilities.data?.cli_install;
+  const install = capabilities.data && machineInstallCommand(platform, preset);
+  const instructions =
+    token &&
+    machineEnrollmentInstructions(location.origin, token, platform, preset);
+  const language = platform === "windows" ? "PowerShell" : "Shell";
   return (
     <>
       <p className="muted onboarding-lead">{t("runtime.enrollAsAgentUser")}</p>
@@ -121,7 +124,14 @@ function LocalMachineInstructions({
             <SegmentedControl
               label={t("runtime.targetPlatform")}
               value={platform}
-              onChange={setPlatform}
+              onChange={(next) => {
+                setPlatform(next);
+                try {
+                  localStorage.setItem(platformPreference, next);
+                } catch {
+                  /* Continue with the selection for this dialog. */
+                }
+              }}
               options={[
                 { value: "unix", label: t("runtime.platformUnix") },
                 { value: "windows", label: t("runtime.platformWindows") },
@@ -136,33 +146,49 @@ function LocalMachineInstructions({
               </div>
               {install ? (
                 <>
-                  <CodeBlock code={install} />
+                  <CodeBlock code={install} language={language} />
                   <p className="muted onboarding-hint">
                     {t("runtime.installAutoDaemon")}
                   </p>
                 </>
+              ) : capabilities.error ? (
+                <ErrorState
+                  error={capabilities.error}
+                  again={() => void capabilities.refetch()}
+                />
               ) : (
-                <p className="muted onboarding-hint">
-                  {t("runtime.installSourceUnavailable")}
+                <p className="muted onboarding-hint" role="status">
+                  {t(
+                    capabilities.data
+                      ? "runtime.installSourceUnavailable"
+                      : "common.loading",
+                  )}
                 </p>
               )}
             </li>
             <li>
               <div className="machine-step-head">
-                <strong>{t("runtime.enrollMachine")}</strong>
+                <strong>{t("runtime.registerDevice")}</strong>
               </div>
-              <CodeBlock code={enroll} singleLine />
-              <p className="muted onboarding-hint">
-                {t("runtime.enrollDaemonHint")} <code>owlspace daemon</code>
-              </p>
+              {instructions && (
+                <>
+                  <CodeBlock code={instructions.enroll} language={language} />
+                  <p className="muted onboarding-hint">
+                    {t("runtime.enrollDaemonHint")} <code>owlspace daemon</code>
+                  </p>
+                </>
+              )}
+              {register}
             </li>
           </ol>
         </section>
-        <CopyAgentInstructions
-          prompt={agentPrompt}
-          detail={t("runtime.machineAgentInstructions")}
-          primary={primaryCopy}
-        />
+        {instructions && capabilities.data && (
+          <CopyAgentInstructions
+            prompt={instructions.agentPrompt}
+            detail={t("runtime.machineAgentInstructions")}
+            primary={primaryCopy}
+          />
+        )}
       </div>
     </>
   );
@@ -179,35 +205,51 @@ function AddLocalMachine({
   addAgent,
   reviewAttachment,
   render,
+  enrollment,
+  chooseWorkspace,
 }: AddMachineProps & {
-  render: (_content: ReactNode, _state: SetupState) => ReactNode;
+  render: (_content: ReactNode) => ReactNode;
+  enrollment: ReturnType<typeof useLocalEnrollment>;
+  chooseWorkspace?: boolean;
 }) {
   const { t } = useLocale();
-  const [token, setToken] = useState<string>();
-  const [pending, setPending] = useState(false);
-  const [exit, setExit] = useState<() => void>();
+  const { issue, start } = enrollment;
+  const known = issue?.known;
+  const issued = issue?.receipt;
+  const [expiredCode, setExpiredCode] = useState<string>();
+  const [scope, setScope] = useState(workspace?.workspace_id ?? "");
   const [refreshed, setRefreshed] = useState(false);
-  const [known, setKnown] = useState<ReadonlySet<string>>();
   const [selection, setSelection] = useState("");
   const [pollError, setPollError] = useState<unknown>();
   const update = useAction();
-
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
 
+  useEffect(() => {
+    if (!issued) return;
+    const timeout = setTimeout(
+      () => setExpiredCode(issued.code),
+      Math.max(0, Date.parse(issued.expires_at) - Date.now()),
+    );
+    return () => clearTimeout(timeout);
+  }, [issued]);
+
   const onboarding = deriveMachineOnboardingState({
-    tokenIssued: Boolean(token),
+    tokenIssued: Boolean(issued),
     machines,
     machinesReady,
     known,
     selection,
     refreshed,
   });
+  const expired = Boolean(issued && expiredCode === issued.code);
+  const expiredBeforeEnrollment = expired && onboarding.phase === "waiting";
+  const shouldPoll = onboarding.shouldPoll && !expiredBeforeEnrollment;
   const machine = onboarding.selected;
   const isNewlyDetected = Boolean(machine && known && !known.has(machine.id));
 
   useEffect(() => {
-    if (!onboarding.shouldPoll) return;
+    if (!shouldPoll) return;
     return startVisibilityPolling({
       poll: () => refreshRef.current(),
       onSuccess: () => {
@@ -216,15 +258,13 @@ function AddLocalMachine({
       },
       onError: setPollError,
     });
-  }, [onboarding.shouldPoll]);
+  }, [shouldPoll, issued]);
 
-  const proceed = (next: () => void) => {
-    if (onboarding.shouldWarnOnProceed) setExit(() => next);
-    else next();
-  };
-  const requestClose = () => {
-    if (onboarding.shouldWarnOnClose) setExit(() => close);
-    else close();
+  const register = () => {
+    setRefreshed(false);
+    setSelection("");
+    setPollError(undefined);
+    start(scope, machinesReady ? machines : undefined);
   };
   const manualRefresh = () => {
     setPollError(undefined);
@@ -244,13 +284,71 @@ function AddLocalMachine({
 
   return render(
     <>
-      {token ? (
+      <LocalMachineInstructions
+        token={expired || scope !== issue?.workspace ? undefined : issued?.code}
+        primaryCopy={!machine}
+        register={
+          <div className="stack machine-registration-controls">
+            {chooseWorkspace && (
+              <Field label={t("runtime.deviceWorkspace")}>
+                <Combobox
+                  value={scope}
+                  onValueChange={setScope}
+                  disabled={issue?.pending}
+                >
+                  <Option value="">
+                    {t("runtime.deviceOrganizationOnly")}
+                  </Option>
+                  {org.workspaces
+                    .filter(
+                      (space) =>
+                        workspaceCapabilities(org, space).workspaceWrite,
+                    )
+                    .map((space) => (
+                      <Option
+                        key={space.workspace_id}
+                        value={space.workspace_id}
+                      >
+                        {space.name}
+                      </Option>
+                    ))}
+                </Combobox>
+              </Field>
+            )}
+            {issue?.pending ? (
+              <p className="muted onboarding-hint" role="status">
+                {t("runtime.preparingRegistration")}
+              </p>
+            ) : (
+              <>
+                <ErrorState error={issue?.error} />
+                {expiredBeforeEnrollment && (
+                  <p className="muted onboarding-hint" role="status">
+                    {t("runtime.registrationExpired")}
+                  </p>
+                )}
+                {(!issued ||
+                  expiredBeforeEnrollment ||
+                  scope !== issue?.workspace) && (
+                  <div>
+                    <Button size="sm" variant="primary" onClick={register}>
+                      {t(
+                        issued && scope !== issue?.workspace
+                          ? "runtime.applyDeviceWorkspace"
+                          : issue?.error || expiredBeforeEnrollment
+                            ? "common.retry"
+                            : "runtime.registerDevice",
+                      )}
+                    </Button>
+                  </div>
+                )}
+              </>
+            )}
+          </div>
+        }
+      />
+      {issued && !expiredBeforeEnrollment && (
         <div className="stack">
-          <LocalMachineInstructions
-            origin={location.origin}
-            token={token}
-            primaryCopy={!machine}
-          />
           <section
             className="onboarding-status"
             data-state={onboarding.phase}
@@ -376,113 +474,39 @@ function AddLocalMachine({
             </Field>
           )}
           <ErrorState error={update.error ?? pollError ?? refreshError} />
-          {exit && (
-            <p className="callout" role="alert">
-              {t("runtime.tokenCloseWarning")}
-            </p>
-          )}
           <div className="form-actions">
-            {exit ? (
-              <>
-                <Button onClick={() => setExit(undefined)}>
-                  {t("common.cancel")}
-                </Button>
-                <Button variant="danger" onClick={exit}>
-                  {t("common.close")}
-                </Button>
-              </>
-            ) : (
-              <>
-                {onboarding.phase !== "waiting" && (
-                  <Button
-                    variant="quiet"
-                    className="onboarding-action-leading"
-                    pending={update.pending}
-                    onClick={manualRefresh}
-                  >
-                    {t("runtime.refreshStatus")}
-                  </Button>
-                )}
-                <Button
-                  variant={
-                    machine
-                      ? hasNextAction
-                        ? "quiet"
-                        : "primary"
-                      : "secondary"
-                  }
-                  onClick={requestClose}
-                >
-                  {t("common.done")}
-                </Button>
-                {machine && !machine.attached && reviewAttachment && (
-                  <Button
-                    variant="primary"
-                    onClick={() => proceed(() => reviewAttachment(machine.id))}
-                  >
-                    {t("fleet.attachToWorkspace")}
-                  </Button>
-                )}
-                {machine?.attached && addAgent && (
-                  <Button
-                    variant="primary"
-                    onClick={() => proceed(() => addAgent(machine.id))}
-                  >
-                    {t("runtime.addAgent")}
-                  </Button>
-                )}
-              </>
+            {onboarding.phase !== "waiting" && (
+              <Button
+                variant="quiet"
+                className="onboarding-action-leading"
+                pending={update.pending}
+                onClick={manualRefresh}
+              >
+                {t("runtime.refreshStatus")}
+              </Button>
+            )}
+            <Button
+              variant={machine && !hasNextAction ? "primary" : "secondary"}
+              onClick={close}
+            >
+              {t("common.done")}
+            </Button>
+            {machine && !machine.attached && reviewAttachment && (
+              <Button
+                variant="primary"
+                onClick={() => reviewAttachment(machine.id)}
+              >
+                {t("fleet.attachToWorkspace")}
+              </Button>
+            )}
+            {machine?.attached && addAgent && (
+              <Button variant="primary" onClick={() => addAgent(machine.id)}>
+                {t("runtime.addAgent")}
+              </Button>
             )}
           </div>
         </div>
-      ) : (
-        <OperationForm
-          label={t("runtime.generateToken")}
-          onPendingChange={setPending}
-          alternative={(locked) => (
-            <Button disabled={locked} onClick={close}>
-              {t("common.cancel")}
-            </Button>
-          )}
-          onSubmit={async (form) => {
-            const result = required(
-              await api.POST(
-                "/api/browser/organizations/{org}/machine-enrollments",
-                {
-                  params: { path: { org: org.organization_id } },
-                  body: {
-                    kind: "local_daemon",
-                    workspace_ids:
-                      workspace && form.has("attach")
-                        ? [workspace.workspace_id]
-                        : [],
-                  },
-                },
-              ),
-            );
-            setPending(false);
-            if (machinesReady) setKnown(new Set(machines.map(({ id }) => id)));
-            setToken(result.code);
-          }}
-        >
-          {(locked) => (
-            <>
-              <p>{t("runtime.enrollAsAgentUser")}</p>
-              {workspace && (
-                <label className="row scope-choice">
-                  <Checkbox name="attach" disabled={locked} defaultChecked />
-                  {t("fleet.attachOnEnroll", { workspace: workspace.name })}
-                </label>
-              )}
-            </>
-          )}
-        </OperationForm>
       )}
     </>,
-    {
-      close: requestClose,
-      pending: pending || update.pending,
-      issued: !!token,
-    },
   );
 }

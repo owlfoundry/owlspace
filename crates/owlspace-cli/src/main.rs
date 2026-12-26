@@ -15,6 +15,7 @@ mod pages;
 mod scope;
 mod shortcuts;
 mod skills;
+mod terminal_output;
 mod upgrade;
 
 use std::{
@@ -32,6 +33,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 
 use scope::Context;
+use terminal_output::Output;
 
 #[derive(Parser)]
 #[command(name = "owlspace", version, about = "OwlSpace command line")]
@@ -89,6 +91,10 @@ struct Options {
 }
 
 impl Options {
+    fn human_stdout(&self) -> bool {
+        !self.json && io::stdout().is_terminal()
+    }
+
     fn interactive(&self) -> bool {
         !self.non_interactive && io::stdin().is_terminal() && io::stderr().is_terminal()
     }
@@ -311,7 +317,7 @@ fn encode(value: impl Serialize) -> Result {
     })
 }
 
-fn display(scope: &Scope, json_output: bool, result: Result) -> ExitCode {
+fn display(scope: &Scope, output: Output, result: Result, agent: Option<&str>) -> ExitCode {
     let (exit, reasons, next, data) = match result {
         Ok(data) => (0, Vec::new(), None, data),
         Err(err) => {
@@ -323,20 +329,8 @@ fn display(scope: &Scope, json_output: bool, result: Result) -> ExitCode {
             (err.exit, vec![err.reason], err.next, data)
         }
     };
-    if json_output {
-        let disposition = match exit {
-            0 => "completed",
-            2 => "invalid_input",
-            3 => "blocked",
-            4 => "unknown_commit",
-            _ => "failed",
-        };
-        println!(
-            "{}",
-            json!({"schema_version": 1, "scope": scope, "disposition": disposition, "reason_codes": reasons, "next_action": next, "data": data})
-        );
-    } else if exit == 0 {
-        println!("{data:#}");
+    if let Some(stdout) = output.stdout(scope, exit, &reasons, next, &data, agent) {
+        println!("{stdout}");
     }
     ExitCode::from(exit)
 }
@@ -521,7 +515,7 @@ async fn main() -> ExitCode {
             // Parser errors may quote a pasted secret in an unexpected argument.
             return display(
                 &Scope::default(),
-                json_output,
+                Output::for_command(json_output, false, None),
                 Err(Failure::input(
                     "cli_usage",
                     format!(
@@ -529,19 +523,31 @@ async fn main() -> ExitCode {
                         err.kind()
                     ),
                 )),
+                None,
             );
         }
     };
     if matches!(&cli.command, Command::Upgrade(upgrade) if upgrade.needs_helper()) {
         return upgrade::run_helper(args, json_output).await;
     }
+    let output = Output::for_command(
+        cli.options.json,
+        cli.options.human_stdout(),
+        Some(&cli.command),
+    );
     let mut context = Context {
         options: &cli.options,
         scope: Scope::default(),
         installation_id: None,
+        agent_name: None,
     };
     let result = cli.command.run(&mut context).await;
-    display(&context.scope, cli.options.json, result)
+    display(
+        &context.scope,
+        output,
+        result,
+        context.agent_name.as_deref(),
+    )
 }
 
 #[test]

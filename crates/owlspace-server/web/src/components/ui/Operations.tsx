@@ -126,7 +126,7 @@ export function SecretContent({
       <p className="callout">{t("secrets.copyNow")}</p>
       {"command" in reveal ? (
         <div className="stack" aria-label={t("secrets.command")}>
-          <CodeBlock code={reveal.command} singleLine />
+          <CodeBlock code={reveal.command} />
         </div>
       ) : (
         <div className="stack" aria-label={t("secrets.oneTime")}>

@@ -80,7 +80,7 @@ export function MachineRuntimeAccounts({
           {setup && (
             <details className="runtime-account-help">
               <summary>{t("runtimeAccounts.enableOnMachine")}</summary>
-              <CodeBlock code={`${command} enable`} singleLine />
+              <CodeBlock code={`${command} enable`} />
             </details>
           )}
         </div>
@@ -144,11 +144,9 @@ export function MachineRuntimeAccounts({
                     )}
                     <CodeBlock
                       code={`${command} label --slot ${slot.slot_id} --name <label>`}
-                      singleLine
                     />
                     <CodeBlock
                       code={`${command} unregister --slot ${slot.slot_id}`}
-                      singleLine
                     />
                   </div>
                 </details>
@@ -247,22 +245,15 @@ function AddAccount({
             {hint && <p className="muted">{t(hint)}</p>}
             <ol>
               <li>
-                <CodeBlock
-                  code={`${command} prepare --provider ${provider}`}
-                  singleLine
-                />
+                <CodeBlock code={`${command} prepare --provider ${provider}`} />
               </li>
               <li>
                 <CodeBlock
                   code={`${command} login --slot <id>${provider === "minimax-code" ? ` --region ${region}` : ""}`}
-                  singleLine
                 />
               </li>
               <li>
-                <CodeBlock
-                  code={`${command} register --slot <id>`}
-                  singleLine
-                />
+                <CodeBlock code={`${command} register --slot <id>`} />
               </li>
             </ol>
           </div>

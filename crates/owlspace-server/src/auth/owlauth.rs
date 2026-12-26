@@ -754,6 +754,38 @@ impl ProviderReactivation {
     }
 }
 
+fn is_surface_open(relative: &str) -> bool {
+    relative.strip_prefix("open/").is_some_and(|id| {
+        !id.is_empty()
+            && id
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn surface_open_requires_one_literal_ascii_segment() {
+    assert!(is_surface_open("open/extension-7"));
+    for path in [
+        "open/",
+        "open/Upper",
+        "open/é",
+        "open/%62",
+        "open/id%2fother",
+        "open/id/",
+        "open/../id",
+        "open/id?",
+        "open/id#",
+        "open/id\\other",
+        "//open/id",
+        "https://host/open/id",
+        "open/id\n",
+    ] {
+        assert!(!is_surface_open(path), "{path:?}");
+    }
+}
+
 impl AuthService {
     pub(super) async fn prepare_provider_reactivation(
         &self,
@@ -819,7 +851,8 @@ impl AuthService {
         {
             target.to_owned()
         } else {
-            super::oauth::consent_return_to(self, relative)?
+            super::oauth::consent_return_to(self, relative)
+                .or_else(|| is_surface_open(relative).then(|| target.to_owned()))?
         };
         (validated.len() <= MAX_RETURN_TO).then_some(validated)
     }

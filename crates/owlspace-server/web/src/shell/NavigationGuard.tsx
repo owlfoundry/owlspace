@@ -70,11 +70,12 @@ export function useShellGuard(externalLock: boolean, pageDirty = false) {
     confirming: blocker.state === "blocked" || !!leave,
     warning: drafts.find(({ warning }) => warning)?.warning,
     run,
-    openExternal: (path: string) =>
+    openExternal: (path: string, replace = false) =>
       run(() => {
         approvedUnload.current = true;
         try {
-          location.assign(path);
+          if (replace) location.replace(path);
+          else location.assign(path);
         } catch (error) {
           approvedUnload.current = false;
           throw error;

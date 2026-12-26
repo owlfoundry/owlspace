@@ -1,3 +1,4 @@
+import type { ReactNode } from "react";
 import { Icon } from "../components/ui";
 import { NavLink, useLocation } from "react-router";
 import { useLocale } from "../i18n/provider";
@@ -70,11 +71,13 @@ export function SettingsNav({
   tenancy,
   state,
   close,
+  children,
 }: {
   target: SettingsTarget;
   tenancy: Tenancy;
   state: unknown;
   close: () => void;
+  children?: ReactNode;
 }) {
   const { t } = useLocale();
   return (
@@ -99,6 +102,7 @@ export function SettingsNav({
           <span>{t(label)}</span>
         </NavLink>
       ))}
+      {children}
     </nav>
   );
 }

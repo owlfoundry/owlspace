@@ -210,7 +210,12 @@ pub(super) async fn run_helper(command_line: Vec<OsString>, json_output: bool) -
     }
     .await;
     result.unwrap_or_else(|failure| {
-        crate::display(&crate::Scope::default(), json_output, Err(failure))
+        crate::display(
+            &crate::Scope::default(),
+            crate::Output::for_command(json_output, false, None),
+            Err(failure),
+            None,
+        )
     })
 }
 

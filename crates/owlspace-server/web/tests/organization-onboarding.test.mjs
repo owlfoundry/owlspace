@@ -4,7 +4,12 @@ import { URL } from "node:url";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement as h } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { MemoryRouter, useLocation } from "react-router";
+import {
+  createMemoryRouter,
+  MemoryRouter,
+  RouterProvider,
+  useLocation,
+} from "react-router";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
 
 const words = {
@@ -63,13 +68,41 @@ for (const [locale, copy] of Object.entries(words)) {
           h(
             LocaleProvider,
             null,
-            h(MemoryRouter, { initialEntries: [path] }, component),
+            h(RouterProvider, {
+              router: createMemoryRouter([{ path: "*", element: component }], {
+                initialEntries: [path],
+              }),
+            }),
           ),
         ),
       );
     const capabilities = (mode) => ({
       tenancy_mode: mode,
       auth_local_password: mode === "single_organization",
+      surfaces: [
+        {
+          surface_id: "profile-tools",
+          scope: "account",
+          slot: "navigation",
+          label: "Profile tools",
+          href: "/profile-tools",
+        },
+        {
+          surface_id: "activity-center",
+          scope: "account",
+          slot: "navigation",
+          label: "Activity center",
+          href: "/activity-center",
+        },
+        {
+          surface_id: "other-org",
+          scope: "organization",
+          slot: "sidebar",
+          scope_id: "not-this-organization",
+          label: "Other organization",
+          href: "/other-org",
+        },
+      ],
     });
     client.setQueryData(["session", 0], null);
     client.setQueryData(
@@ -90,6 +123,9 @@ for (const [locale, copy] of Object.entries(words)) {
       capabilities("multi_organization"),
     );
     const welcome = render(h(App), "/workspaces");
+    assert.match(welcome, /Profile tools/);
+    assert.match(welcome, /Activity center/);
+    assert.doesNotMatch(welcome, /Other organization/);
     assert.match(welcome, copy.welcome);
     assert.match(welcome, copy.invite);
     assert.doesNotMatch(welcome, copy.noOrganization);

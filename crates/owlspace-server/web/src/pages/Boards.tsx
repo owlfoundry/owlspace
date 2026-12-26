@@ -101,7 +101,13 @@ export function Boards({
           open={open}
         />
       ) : (
-        <BoardList scope={scope} props={props} writable={writable} />
+        <BoardList
+          scope={scope}
+          props={props}
+          writable={writable}
+          account={account}
+          defaultLanding={landing && !where.state?.boardDirectory}
+        />
       )
     ) : (
       <ListPage className="product-page">

@@ -572,7 +572,7 @@ export const en = {
   "runtime.terminal": "Terminal",
   "runtime.targetPlatform": "Target operating system",
   "runtime.platformUnix": "macOS / Linux",
-  "runtime.platformWindows": "Windows (PowerShell)",
+  "runtime.platformWindows": "Windows",
   "runtime.installCli": "Install OwlSpace CLI",
   "runtime.ifNotInstalled": "If not already installed",
   "runtime.installSourceUnavailable":
@@ -659,6 +659,17 @@ export const en = {
     "Cloud machines shared across the organization.",
   "runtime.otherLocalMachines": "Your other local machines",
   "runtime.addMachine": "Add machine",
+  "runtime.registerDevice": "Register local device",
+  "runtime.deviceWorkspace": "Attach to workspace",
+  "runtime.deviceOrganizationOnly": "Organization only",
+  "runtime.applyDeviceWorkspace": "Register with this workspace scope",
+  "runtime.preparingRegistration": "Preparing your registration command…",
+  "runtime.registrationExpired":
+    "This registration command has expired. Try again for a new command.",
+  "runtime.firstDeviceTitle": "Connect your first device",
+  "runtime.firstDeviceDetail":
+    "Run agents from your own machine when you’re ready. You can create boards first or connect a cloud service instead.",
+  "runtime.dismissFirstDevice": "Dismiss device setup tip",
   "runtime.generateToken": "Generate token",
   "fleet.runOnTargetMachine":
     "Run this command as the system user on the target machine.",
@@ -1861,6 +1872,9 @@ export const en = {
     "This link does not point to a Workspace you can currently access.",
   "app.checkingYourSession": "Checking your session",
   "app.openingOwlspace": "Opening OwlSpace",
+  "app.openingExtension": "Opening extension",
+  "app.extensionUnavailable":
+    "That extension isn’t available for this account. You’re in OwlSpace instead.",
   "theme.sidebarThemePreference": "Sidebar theme preference",
   "theme.themePreference": "Theme preference",
   "theme.light": "Light",

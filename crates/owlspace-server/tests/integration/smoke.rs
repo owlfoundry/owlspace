@@ -1062,6 +1062,7 @@ impl CapabilitiesProvider for ExtensionCapabilities {
                     surfaces: vec![ExtensionSurface {
                         surface_id: "example".into(),
                         scope: SurfaceScope::Workspace,
+                        scope_id: None,
                         slot: "nav".into(),
                         label: "Example".into(),
                         href: "/example".into(),

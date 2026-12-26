@@ -361,7 +361,6 @@ function ConnectionInstructions({
               code,
               harness,
             )}
-            singleLine
           />
         </section>
         <CopyAgentInstructions

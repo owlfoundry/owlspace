@@ -1,4 +1,5 @@
-import { useQueries, useQuery } from "@tanstack/react-query";
+import { useOrganizationMachines } from "./fleet/local-enrollment";
+import { useQueries } from "@tanstack/react-query";
 import {
   useCallback,
   useEffect,
@@ -17,7 +18,7 @@ import {
   organizationCloudQueries,
   queryAuthorityScope,
 } from "../api/runtime-authority";
-import { api, queryClient, required, type Schema } from "../api/session";
+import { queryClient, type Schema } from "../api/session";
 import { readable } from "../api/workspace";
 import { machineAgentsOptions } from "../api/boards";
 import { useWorkspaceProjection } from "../shell/WorkspaceProjection";
@@ -109,22 +110,12 @@ export function refreshRuntime(org: string, workspace?: string) {
 }
 
 export function useOrganizationFleet(
-  { org, account }: OrganizationFleetProps,
+  props: OrganizationFleetProps,
   includeLocal: boolean,
 ) {
+  const { org } = props;
   const admin = org.role === "owner" || org.role === "admin";
-  const registrations = useQuery({
-    queryKey: ["organization-machines", org.organization_id, admin, account],
-    meta: { clearOnAccessLoss: true },
-    enabled: includeLocal && org.role !== "viewer",
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET("/api/browser/organizations/{org}/machines", {
-          params: { path: { org: org.organization_id } },
-          signal,
-        }),
-      ),
-  });
+  const registrations = useOrganizationMachines(props, includeLocal);
   const cloud = useCloudConnections(org.organization_id, admin);
   return {
     registrations,

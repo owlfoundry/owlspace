@@ -3,6 +3,7 @@ import type { Schema } from "../api/session";
 import { Combobox, Icon, WorkspaceMark } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
 import { defaultWorkspace, inboxWorkspace, workspacePath } from "../routes";
+import { surfaceOptions, type SurfaceLink } from "./extension-surfaces";
 
 const createWorkspace = "create-workspace";
 const createOrganization = "create-organization";
@@ -12,6 +13,8 @@ export function WorkspaceSwitcher({
   workspace,
   tenancy,
   organizations,
+  orgLinks,
+  openSurface,
   allowCreate,
   inbox,
   create,
@@ -19,6 +22,8 @@ export function WorkspaceSwitcher({
   open,
 }: WorkspaceProps & {
   organizations: Schema<"SessionContext">["organizations"];
+  orgLinks: readonly SurfaceLink[];
+  openSurface: (_href: string) => void;
   allowCreate: boolean;
   inbox: boolean;
   create: () => void;
@@ -26,6 +31,7 @@ export function WorkspaceSwitcher({
   open: (_path: string) => void;
 }) {
   const { t } = useLocale();
+  const extensions = surfaceOptions(orgLinks);
   return (
     <div className="workspace-switchers">
       <Combobox
@@ -70,6 +76,8 @@ export function WorkspaceSwitcher({
           className="organization-switcher"
           value={org.organization_id}
           onValueChange={(id) => {
+            const extension = extensions.find(({ value }) => value === id);
+            if (extension) return openSurface(extension.href);
             if (id === createOrganization) {
               createOrg();
               return;
@@ -96,6 +104,7 @@ export function WorkspaceSwitcher({
               value: candidate.organization_id,
               label: candidate.name,
             })),
+            ...extensions,
             {
               value: createOrganization,
               label: t("workspace.createOrganization"),
