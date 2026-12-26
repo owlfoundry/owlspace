@@ -255,14 +255,12 @@ export function OrganizationStorageQuotas({
   const knownWorkspaces = org.workspaces.filter(
     (entry) => entry.lifecycle !== "deleted",
   );
+  const knownMembers = readable(membersQuery) ?? [];
   const workspaceSkeletonCount = Math.max(
     2,
     Math.min(knownWorkspaces.length, 25),
   );
-  const memberSkeletonCount = Math.max(
-    2,
-    Math.min((readable(membersQuery) ?? []).length, 25),
-  );
+  const memberSkeletonCount = Math.max(2, Math.min(knownMembers.length, 25));
 
   return (
     <div
@@ -339,7 +337,9 @@ export function OrganizationStorageQuotas({
                 </div>
               ) : (
                 <div className="storage-metric-cell" aria-hidden="true">
-                  <span className="storage-skeleton-line storage-skeleton-line--metric" />
+                  <span className="mono storage-metric-value">
+                    <span className="storage-skeleton-line storage-skeleton-line--metric" />
+                  </span>
                   <span className="storage-meter storage-meter--skeleton" />
                 </div>
               )}
@@ -355,10 +355,9 @@ export function OrganizationStorageQuotas({
                   )}
                 </span>
               ) : (
-                <span
-                  className="storage-skeleton-line storage-skeleton-line--value"
-                  aria-hidden="true"
-                />
+                <span className="mono storage-metric-value" aria-hidden="true">
+                  <span className="storage-skeleton-line storage-skeleton-line--value" />
+                </span>
               )}
             </SettingRow>
             <SettingRow
@@ -375,10 +374,9 @@ export function OrganizationStorageQuotas({
                   )}
                 </span>
               ) : (
-                <span
-                  className="storage-skeleton-line storage-skeleton-line--value"
-                  aria-hidden="true"
-                />
+                <span className="mono storage-metric-value" aria-hidden="true">
+                  <span className="storage-skeleton-line storage-skeleton-line--value" />
+                </span>
               )}
             </SettingRow>
             <SettingRow
@@ -395,10 +393,9 @@ export function OrganizationStorageQuotas({
                   )}
                 </span>
               ) : (
-                <span
-                  className="storage-skeleton-line storage-skeleton-line--value"
-                  aria-hidden="true"
-                />
+                <span className="mono storage-metric-value" aria-hidden="true">
+                  <span className="storage-skeleton-line storage-skeleton-line--value" />
+                </span>
               )}
             </SettingRow>
             {drives && drives.external_bytes > 0 && (
@@ -464,6 +461,12 @@ export function OrganizationStorageQuotas({
               </SettingRow>
               {editable && (
                 <FormActions>
+                  <Button variant="quiet" disabled tabIndex={-1}>
+                    {t("storage.disableUploadsPreset")}
+                  </Button>
+                  <Button variant="quiet" disabled tabIndex={-1}>
+                    {t("storage.clearLimit")}
+                  </Button>
                   <Button variant="secondary" disabled tabIndex={-1}>
                     {t("common.save")}
                   </Button>
@@ -508,7 +511,9 @@ export function OrganizationStorageQuotas({
                             <span className="storage-skeleton-line storage-skeleton-line--name" />
                           )}
                         </div>
-                        <span className="storage-skeleton-line storage-skeleton-line--value" />
+                        <span className="mono storage-metric-value">
+                          <span className="storage-skeleton-line storage-skeleton-line--value" />
+                        </span>
                       </li>
                     );
                   })}
@@ -611,20 +616,44 @@ export function OrganizationStorageQuotas({
                   className="settings-list collection-list"
                   aria-hidden="true"
                 >
-                  {Array.from({ length: memberSkeletonCount }, (_, idx) => (
-                    <li
-                      key={`member-skeleton-${idx}`}
-                      className="row spread storage-usage-row"
-                    >
-                      <div className="row storage-usage-identity">
-                        <span className="storage-skeleton-avatar" />
-                        <span className="storage-skeleton-line storage-skeleton-line--name" />
-                      </div>
-                      <div className="row storage-usage-actions">
-                        <span className="storage-skeleton-line storage-skeleton-line--metric" />
-                      </div>
-                    </li>
-                  ))}
+                  {Array.from({ length: memberSkeletonCount }, (_, idx) => {
+                    const knownMember = knownMembers[idx];
+                    return (
+                      <li
+                        key={
+                          knownMember?.account_id ?? `member-skeleton-${idx}`
+                        }
+                        className="row spread storage-usage-row"
+                      >
+                        <div className="row storage-usage-identity">
+                          {knownMember ? (
+                            <>
+                              <Avatar name={knownMember.display_name} />
+                              <strong>
+                                <bdi>{knownMember.display_name}</bdi>
+                              </strong>
+                              <Pill>{t(roleLabels[knownMember.role])}</Pill>
+                            </>
+                          ) : (
+                            <>
+                              <span className="storage-skeleton-avatar" />
+                              <span className="storage-skeleton-line storage-skeleton-line--name" />
+                            </>
+                          )}
+                        </div>
+                        <div className="row storage-usage-actions">
+                          <span className="mono storage-metric-value">
+                            <span className="storage-skeleton-line storage-skeleton-line--metric" />
+                          </span>
+                          {editable && (
+                            <Button size="sm" disabled tabIndex={-1}>
+                              {t("storage.setQuota")}
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
                 </ul>
               ) : memberRows.length > 0 ? (
                 <ul className="settings-list collection-list">
@@ -822,34 +851,30 @@ function DefaultPersonalQuotaCard({
         <ErrorState error={action.error} />
         {editable && (
           <FormActions>
-            {currentBytes !== 0 && (
-              <Button
-                variant="quiet"
-                disabled={action.pending}
-                onClick={() => {
-                  void action.run(async () => {
-                    await setDefaultPersonalFileQuota(orgId, 0);
-                    await onSaved();
-                  });
-                }}
-              >
-                {t("storage.disableUploadsPreset")}
-              </Button>
-            )}
-            {currentBytes !== null && (
-              <Button
-                variant="quiet"
-                disabled={action.pending}
-                onClick={() => {
-                  void action.run(async () => {
-                    await setDefaultPersonalFileQuota(orgId, null);
-                    await onSaved();
-                  });
-                }}
-              >
-                {t("storage.clearLimit")}
-              </Button>
-            )}
+            <Button
+              variant="quiet"
+              disabled={action.pending || currentBytes === 0}
+              onClick={() => {
+                void action.run(async () => {
+                  await setDefaultPersonalFileQuota(orgId, 0);
+                  await onSaved();
+                });
+              }}
+            >
+              {t("storage.disableUploadsPreset")}
+            </Button>
+            <Button
+              variant="quiet"
+              disabled={action.pending || currentBytes === null}
+              onClick={() => {
+                void action.run(async () => {
+                  await setDefaultPersonalFileQuota(orgId, null);
+                  await onSaved();
+                });
+              }}
+            >
+              {t("storage.clearLimit")}
+            </Button>
             <Button
               type="submit"
               variant={dirty ? "primary" : "secondary"}

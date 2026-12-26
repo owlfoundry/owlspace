@@ -326,6 +326,8 @@ function InspectorFrame({
       aria-label={t("card.inspector")}
       ref={ref}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.stopPropagation();
         event.preventDefault();
         close();
       }}

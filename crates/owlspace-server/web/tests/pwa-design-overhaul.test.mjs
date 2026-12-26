@@ -418,15 +418,22 @@ test("OrganizationStorageQuotas matches structural row and slot geometry across 
   const loadingCards = cardSections(loadingHtml);
   assert.equal(loadingCards.length, 4);
   assert.match(loadingHtml, /Refresh usage/);
-  // Card 1 renders the exact 4 SettingRow metrics + meter placeholder during loading.
+  // Card 1 renders the exact 4 SettingRow metrics + mono metric wrapper + meter placeholder during loading.
   assert.equal((loadingCards[0].match(/class="setting-row"/g) ?? []).length, 4);
+  assert.equal(
+    (loadingCards[0].match(/class="mono storage-metric-value"/g) ?? []).length,
+    4,
+  );
   assert.match(loadingCards[0], /class="storage-metric-cell"/);
   assert.match(loadingCards[0], /storage-meter--skeleton/);
-  // Card 2 renders the exact SettingRow + quota-input-group + FormActions structure.
+  // Card 2 renders the exact SettingRow + quota-input-group + 3-button FormActions structure (matching 390px wrapping).
   assert.equal((loadingCards[1].match(/class="setting-row"/g) ?? []).length, 1);
   assert.match(loadingCards[1], /class="quota-input-group"/);
   assert.match(loadingCards[1], /class="form-actions"/);
-  // Cards 3 and 4 wrap variable lists in .storage-collection-slot with 2-row placeholders.
+  assert.match(loadingCards[1], /Disable uploads \(0 B\)/);
+  assert.match(loadingCards[1], /Set unlimited/);
+  assert.equal((loadingCards[1].match(/<button\b/g) ?? []).length, 4); // Select trigger + 3 FormActions buttons
+  // Cards 3 and 4 wrap variable lists in .storage-collection-slot with 2-row placeholders and matching action controls.
   assert.match(loadingCards[2], /class="storage-collection-slot"/);
   assert.equal(
     (loadingCards[2].match(/class="row spread storage-usage-row"/g) ?? [])
@@ -439,6 +446,7 @@ test("OrganizationStorageQuotas matches structural row and slot geometry across 
       .length,
     2,
   );
+  assert.equal((loadingCards[3].match(/Set quota/g) ?? []).length, 2);
 
   client.setQueryData(organizationUsageKey(oid), {
     space_files: { used: 1024 * 1024, reserved: 0, limit: 1073741824 },
@@ -465,13 +473,15 @@ test("OrganizationStorageQuotas matches structural row and slot geometry across 
   assert.equal((readyCards[1].match(/class="setting-row"/g) ?? []).length, 1);
   assert.match(readyCards[1], /class="quota-input-group"/);
   assert.match(readyCards[1], /class="form-actions"/);
+  assert.equal((readyCards[1].match(/<button\b/g) ?? []).length, 4);
   assert.match(readyCards[2], /class="storage-collection-slot"/);
   assert.match(readyCards[3], /class="storage-collection-slot"/);
   assert.match(readyHtml, /Refresh usage/);
   assert.match(readyHtml, /Disable uploads \(0 B\)/);
+  assert.match(readyHtml, /Set unlimited/);
 });
 
-test("MachineInstructionsDialog guards dirty close via × and Esc without discarding outer Agent drafts", async (t) => {
+test("nested MachineInstructionsDialog inside an outer Dialog stops Esc cancel and backdrop click from bubbling to outer Agent drafts", async (t) => {
   const dom = createTestDom();
   const { vite, root } = await lifecycleHarness(
     t,
@@ -481,6 +491,7 @@ test("MachineInstructionsDialog guards dirty close via × and Esc without discar
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity, retry: false } },
   });
+  const { Dialog } = await vite.ssrLoadModule("/src/components/ui/Surface.tsx");
   const {
     InheritedMachineInstructionsSummary,
     SchedulingInstructions,
@@ -506,6 +517,8 @@ test("MachineInstructionsDialog guards dirty close via × and Esc without discar
   const findButton = (scope, predicate) =>
     dom.findAll(scope, (el) => el.tagName === "BUTTON" && predicate(el))[0];
 
+  let outerCloseCount = 0;
+
   try {
     await act(() =>
       root.render(
@@ -516,8 +529,16 @@ test("MachineInstructionsDialog guards dirty close via × and Esc without discar
             MemoryRouter,
             null,
             h(
-              "div",
-              null,
+              Dialog,
+              {
+                kind: "agent-inspector",
+                open: true,
+                title: "Builder",
+                dismissOnBackdrop: true,
+                close: () => {
+                  outerCloseCount += 1;
+                },
+              },
               h(InheritedMachineInstructionsSummary, {
                 path: machinePath,
                 machineName: "Studio MacBook",
@@ -535,7 +556,9 @@ test("MachineInstructionsDialog guards dirty close via × and Esc without discar
       ),
     );
 
-    // Dirty the outer Agent instructions editor first.
+    assert.equal(dialogs().length, 1);
+
+    // Dirty the outer Agent instructions editor inside the outer drawer dialog.
     const [agentTextarea] = textareas();
     await act(() =>
       dom.reactProps(agentTextarea).onChange({
@@ -547,16 +570,17 @@ test("MachineInstructionsDialog guards dirty close via × and Esc without discar
       "Unsaved outer agent draft",
     );
 
-    // Open MachineInstructionsDialog and dirty the machine instructions draft.
+    // Open MachineInstructionsDialog (nested inside the outer Dialog) and dirty its draft.
     const openBtn = findButton(
-      dom.container,
+      dialogs()[0],
       (el) => el.textContent === "Edit machine instructions",
     );
     await act(() => dom.reactProps(openBtn).onClick());
-    assert.equal(dialogs().length, 1);
+    assert.equal(dialogs().length, 2);
 
+    const innerDialog = dialogs()[1];
     const machineTextarea = dom.findAll(
-      dialogs()[0],
+      innerDialog,
       (el) => el.tagName === "TEXTAREA",
     )[0];
     await act(() =>
@@ -565,41 +589,61 @@ test("MachineInstructionsDialog guards dirty close via × and Esc without discar
       }),
     );
 
-    // 1. Clicking × opens the discard confirmation instead of closing; Cancel keeps draft.
+    // 1. Clicking × opens only the inner discard confirmation; Cancel keeps both drafts.
     const closeBtn = findButton(
-      dialogs()[0],
+      innerDialog,
       (el) => el.getAttribute("aria-label") === "Close dialog",
     );
     await act(() => dom.reactProps(closeBtn).onClick());
-    assert.equal(dialogs().length, 2);
-    assert.match(dialogs()[1].textContent, /Discard changes/);
+    assert.equal(dialogs().length, 3);
+    assert.equal(outerCloseCount, 0);
+    assert.match(dialogs()[2].textContent, /Discard changes/);
 
     const cancelBtn = findButton(
-      dialogs()[1],
+      dialogs()[2],
       (el) => el.textContent === "Cancel",
     );
     await act(() => dom.reactProps(cancelBtn).onClick());
-    assert.equal(dialogs().length, 1);
+    assert.equal(dialogs().length, 2);
     assert.equal(
       dom.reactProps(
-        dom.findAll(dialogs()[0], (el) => el.tagName === "TEXTAREA")[0],
+        dom.findAll(dialogs()[1], (el) => el.tagName === "TEXTAREA")[0],
       ).value,
       "Edited machine baseline draft",
     );
 
-    // 2. Pressing Esc (onCancel) also opens the discard confirmation; Discard closes only the modal and preserves the outer Agent draft.
-    await act(() =>
-      dom.reactProps(dialogs()[0]).onCancel({ preventDefault() {} }),
-    );
+    // 2. Backdrop click on the non-backdrop-dismissible inner dialog must not bubble to outer dismissOnBackdrop dialog.
+    await act(() => {
+      dialogs()[1].dispatchEvent({
+        type: "click",
+        bubbles: true,
+        clientX: -24,
+        clientY: -24,
+      });
+    });
     assert.equal(dialogs().length, 2);
+    assert.equal(outerCloseCount, 0);
+
+    // 3. Real DOM `cancel` event (Escape) on the inner dialog must NOT bubble via React synthetic onCancel to the outer drawer.
+    await act(() => {
+      dialogs()[1].dispatchEvent({
+        type: "cancel",
+        bubbles: false,
+        cancelable: true,
+      });
+    });
+    assert.equal(outerCloseCount, 0);
+    assert.equal(dialogs().length, 3);
+
     const discardBtn = findButton(
-      dialogs()[1],
+      dialogs()[2],
       (el) => el.textContent === "Discard changes",
     );
     await act(() => dom.reactProps(discardBtn).onClick());
-    assert.equal(dialogs().length, 0);
+    assert.equal(dialogs().length, 1);
+    assert.equal(outerCloseCount, 0);
 
-    // Outer Agent draft remains intact.
+    // Outer drawer remains open and outer Agent draft remains completely intact.
     assert.equal(
       dom.reactProps(textareas()[0]).value,
       "Unsaved outer agent draft",
@@ -687,9 +731,13 @@ test("MachineInstructionsDialog blocks ×/Esc while PUT is pending and fences la
 
     // While pending, × is disabled and Esc/onCancel cannot close or open discard dialog.
     assert.equal(getCloseBtn().disabled, true);
-    await act(() =>
-      dom.reactProps(dialogs()[0]).onCancel({ preventDefault() {} }),
-    );
+    await act(() => {
+      dialogs()[0].dispatchEvent({
+        type: "cancel",
+        bubbles: false,
+        cancelable: true,
+      });
+    });
     assert.equal(dialogs().length, 1);
     assert.deepEqual(closedSessions, []);
 

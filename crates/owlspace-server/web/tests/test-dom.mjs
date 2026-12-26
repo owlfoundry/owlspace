@@ -15,6 +15,7 @@ export function createTestDom() {
       this.value = "";
       this.open = false;
       this.isConnected = false;
+      this._listeners = [];
     }
     get firstChild() {
       return this.childNodes[0] ?? null;
@@ -72,8 +73,94 @@ export function createTestDom() {
     hasAttribute(name) {
       return this.attributes.has(name);
     }
-    addEventListener() {}
-    removeEventListener() {}
+    addEventListener(type, listener, options) {
+      if (typeof listener !== "function") return;
+      const capture =
+        typeof options === "boolean" ? options : Boolean(options?.capture);
+      this._listeners.push({ type, listener, capture });
+    }
+    removeEventListener(type, listener, options) {
+      const capture =
+        typeof options === "boolean" ? options : Boolean(options?.capture);
+      this._listeners = this._listeners.filter(
+        (entry) =>
+          !(
+            entry.type === type &&
+            entry.listener === listener &&
+            entry.capture === capture
+          ),
+      );
+    }
+    dispatchEvent(init) {
+      const path = [];
+      for (let cursor = this; cursor; cursor = cursor.parentNode)
+        path.push(cursor);
+      let propagationStopped = false;
+      let immediateStopped = false;
+      const event = {
+        type: init.type,
+        bubbles: Boolean(init.bubbles),
+        cancelable: init.cancelable !== false,
+        defaultPrevented: false,
+        target: this,
+        srcElement: this,
+        currentTarget: null,
+        clientX: init.clientX ?? 0,
+        clientY: init.clientY ?? 0,
+        preventDefault() {
+          if (this.cancelable) this.defaultPrevented = true;
+        },
+        stopPropagation() {
+          propagationStopped = true;
+        },
+        stopImmediatePropagation() {
+          propagationStopped = true;
+          immediateStopped = true;
+        },
+      };
+      for (let i = path.length - 1; i > 0 && !propagationStopped; i -= 1) {
+        event.currentTarget = path[i];
+        for (const entry of [...path[i]._listeners]) {
+          if (entry.type === event.type && entry.capture) {
+            entry.listener(event);
+            if (immediateStopped) break;
+          }
+        }
+      }
+      if (!propagationStopped) {
+        event.currentTarget = this;
+        for (const entry of [...this._listeners]) {
+          if (entry.type === event.type) {
+            entry.listener(event);
+            if (immediateStopped) break;
+          }
+        }
+      }
+      if (event.bubbles && !propagationStopped) {
+        for (let i = 1; i < path.length && !propagationStopped; i += 1) {
+          event.currentTarget = path[i];
+          for (const entry of [...path[i]._listeners]) {
+            if (entry.type === event.type && !entry.capture) {
+              entry.listener(event);
+              if (immediateStopped) break;
+            }
+          }
+        }
+      }
+      return !event.defaultPrevented;
+    }
+    getBoundingClientRect() {
+      return {
+        left: 0,
+        top: 0,
+        right: 400,
+        bottom: 300,
+        width: 400,
+        height: 300,
+        x: 0,
+        y: 0,
+      };
+    }
     contains(other) {
       let cursor = other;
       while (cursor) {
