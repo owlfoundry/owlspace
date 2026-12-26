@@ -25,7 +25,8 @@ pub use managed::*;
 pub use status::{AgentPresence, TaskObservation, TaskStatus};
 pub(crate) use status::{
     MentionAnchor, MentionOutcomes, binding_presence, busy_agents, card_tasks, channel_activities,
-    intervention_reason, mention_deliveries, mention_outcomes, resolve_presence, retryable_reason,
+    intervention_reason, managed_presence, mention_deliveries, mention_outcomes, online_presence,
+    resolve_presence, retryable_reason,
 };
 pub use tool_caller::ManagedToolCaller;
 pub(crate) use tool_caller::ToolAccess;

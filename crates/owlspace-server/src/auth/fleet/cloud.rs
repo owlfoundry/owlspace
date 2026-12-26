@@ -1,9 +1,12 @@
+use std::collections::HashSet;
+
 use owlspace_types::cloud_agents::{
     CloudCatalog, CloudConnection, CloudConnectionCreate, CloudConnectionUpdate,
     CloudProviderCatalog, CloudProviderKind, CloudWorkspaceScope,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
+use tokio::sync::OnceCell;
 use uuid::Uuid;
 
 use super::{
@@ -17,9 +20,11 @@ use crate::{
         records::{AuditOutcome, audit},
     },
     cloud_agents::{
-        self, CloudDriverError, DecryptedCloudConnection, EncryptionKey, Purpose, SecretScope,
+        self, CloudAgentDriver, CloudDriverError, DecryptedCloudConnection, EncryptionKey, Purpose,
+        SecretScope,
     },
     config::SecretValue,
+    dispatch::{AgentPresence, managed_presence, online_presence},
 };
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -230,6 +235,78 @@ fn scope_id(value: Option<&str>) -> Result<Option<&str>> {
         return Err(AuthError::Invalid);
     }
     Ok(value)
+}
+
+#[derive(sqlx::FromRow)]
+pub(super) struct CloudPresenceRow {
+    #[sqlx(flatten)]
+    credentials: ConnectionCredentialRow,
+    enabled_agents: Vec<Uuid>,
+}
+
+pub(super) async fn cloud_presence_rows(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    agents: &[Uuid],
+) -> Result<Vec<CloudPresenceRow>> {
+    if agents.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Like the single-target probe, require a verified binding and at least one delivery purpose.
+    Ok(sqlx::query_as(sqlx::AssertSqlSafe(format!(
+        "SELECT {CREDENTIAL_COLUMNS}, enabled.agent_ids AS enabled_agents
+         FROM (
+            SELECT b.machine_id, array_agg(a.id) AS agent_ids
+            FROM cloud_agent_bindings b JOIN agents a
+              ON (a.organization_id,a.workspace_id,a.machine_id,a.id)
+               = (b.organization_id,b.workspace_id,b.machine_id,b.agent_id)
+            WHERE (b.organization_id,b.workspace_id)=($1,$2) AND a.id=ANY($3)
+              AND b.verified_at IS NOT NULL AND cardinality(a.delivery_purposes)>0
+            GROUP BY b.machine_id
+         ) enabled JOIN cloud_service_connections c ON (c.organization_id,c.machine_id)=($1,enabled.machine_id)
+         WHERE c.disconnected_at IS NULL"
+    )))
+    .bind(scope.organization_id).bind(scope.workspace_id).bind(agents).fetch_all(db).await?)
+}
+
+pub(super) struct CloudPresenceProbe<'a> {
+    connection: DecryptedCloudConnection,
+    driver: &'a dyn CloudAgentDriver,
+    enabled_agents: HashSet<Uuid>,
+    health: OnceCell<AgentPresence>,
+}
+
+impl CloudPresenceRow {
+    pub(super) fn probe(self, auth: &AuthService) -> Option<(Uuid, CloudPresenceProbe<'_>)> {
+        let connection = self.credentials.provider(auth.cloud_key().ok()?).ok()?;
+        let driver = auth.cloud_drivers.get(connection.provider_kind)?;
+        Some((
+            connection.machine_id,
+            CloudPresenceProbe {
+                connection,
+                driver,
+                enabled_agents: self.enabled_agents.into_iter().collect(),
+                health: OnceCell::new(),
+            },
+        ))
+    }
+}
+
+impl CloudPresenceProbe<'_> {
+    pub(super) async fn presence(&self, agent_id: Uuid, busy: bool) -> AgentPresence {
+        if !self.enabled_agents.contains(&agent_id) {
+            return AgentPresence::Offline;
+        }
+        let health = *self
+            .health
+            .get_or_init(|| managed_presence(self.driver.check_health(&self.connection), false))
+            .await;
+        if health == AgentPresence::Online {
+            online_presence(busy)
+        } else {
+            health
+        }
+    }
 }
 
 impl AuthService {

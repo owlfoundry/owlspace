@@ -9,6 +9,7 @@ use uuid::Uuid;
 
 use super::{
     bindings::{AGENT_REGISTRATION_COLUMNS, AgentRegistrationRow},
+    cloud::{CloudPresenceProbe, cloud_presence_rows},
     machine_registrations,
 };
 use crate::{
@@ -92,15 +93,19 @@ impl AuthService {
             .authorize(caller.account_id, WorkspaceAction::Write)
             .is_ok();
         let reader = Reader::human(caller.account_id, admission);
-        let eligible = |row: &FleetAgentRow| row.owner.is_some() || row.agent.credential_active;
-        let (online, busy) =
-            fleet_presence(&mut tx, scope, reader, &machines, &rows, eligible).await?;
-        // Managed executor probes can involve external I/O. Release the snapshot first.
+        let (online, busy) = fleet_presence(&mut tx, scope, reader, &machines, &rows).await?;
+        let cloud_targets = cloud_presence_targets(self, scope, &machines, &rows);
+        let cloud_rows = cloud_presence_rows(&mut tx, scope, &cloud_targets).await?;
+        // Release the snapshot before either built-in or injected executors probe presence.
         tx.commit().await?;
+        let cloud_probes: HashMap<_, _> = cloud_rows
+            .into_iter()
+            .filter_map(|row| row.probe(self))
+            .collect();
         let mut agents = stream::iter(rows)
             .map(|row| {
                 let (index, managed) = machines[&row.machine_id];
-                let check_presence = eligible(&row);
+                let cloud = cloud_probes.get(&row.machine_id);
                 let online = online.contains(&row.machine_id);
                 let busy = busy.contains(&row.agent.id);
                 let owner_can_write = row.owner.map_or(shared_can_write, |id| {
@@ -113,22 +118,9 @@ impl AuthService {
                 let can_dispatch =
                     owner_can_write && caller_can_write && grants.contains(&row.machine_id);
                 async move {
-                    let presence = if check_presence {
-                        resolve_presence(
-                            self.executor_for(scope, row.machine_id, managed, row.byo),
-                            ExecutionTarget {
-                                workspace: scope,
-                                machine_id: row.machine_id,
-                                agent_id: row.agent.id,
-                            },
-                            managed,
-                            online,
-                            busy,
-                        )
-                        .await
-                    } else {
-                        AgentPresence::Offline
-                    };
+                    let presence = row
+                        .presence(self, scope, managed, online, busy, cloud)
+                        .await;
                     let admits_write = owner_can_write
                         && (row.owner.is_some()
                             || row.agent.credential_active && row.agent.can_respond);
@@ -196,6 +188,46 @@ struct FleetAgentRow {
     agent: AgentRegistrationRow,
 }
 
+impl FleetAgentRow {
+    fn presence_eligible(&self) -> bool {
+        self.owner.is_some() || self.agent.credential_active
+    }
+
+    async fn presence(
+        &self,
+        auth: &AuthService,
+        scope: WorkspaceScope,
+        managed: bool,
+        online: bool,
+        busy: bool,
+        cloud: Option<&CloudPresenceProbe<'_>>,
+    ) -> AgentPresence {
+        if !self.presence_eligible() {
+            return AgentPresence::Offline;
+        }
+        let executor = auth.executor_for(scope, self.machine_id, managed, self.byo);
+        if managed && self.byo {
+            return match (executor, cloud) {
+                (None, _) => AgentPresence::Unknown,
+                (Some(_), None) => AgentPresence::Offline,
+                (Some(_), Some(cloud)) => cloud.presence(self.agent.id, busy).await,
+            };
+        }
+        resolve_presence(
+            executor,
+            ExecutionTarget {
+                workspace: scope,
+                machine_id: self.machine_id,
+                agent_id: self.agent.id,
+            },
+            managed,
+            online,
+            busy,
+        )
+        .await
+    }
+}
+
 async fn fleet_agents(
     db: &mut PgConnection,
     scope: WorkspaceScope,
@@ -213,17 +245,35 @@ async fn fleet_agents(
     .bind(scope.organization_id).bind(scope.workspace_id).bind(machines).fetch_all(db).await?)
 }
 
+fn cloud_presence_targets(
+    auth: &AuthService,
+    scope: WorkspaceScope,
+    machines: &HashMap<Uuid, (usize, bool)>,
+    rows: &[FleetAgentRow],
+) -> Vec<Uuid> {
+    rows.iter()
+        .filter(|row| {
+            row.byo
+                && machines[&row.machine_id].1
+                && row.presence_eligible()
+                && auth
+                    .executor_for(scope, row.machine_id, true, true)
+                    .is_some()
+        })
+        .map(|row| row.agent.id)
+        .collect()
+}
+
 async fn fleet_presence(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     reader: Reader,
     machines: &HashMap<Uuid, (usize, bool)>,
     rows: &[FleetAgentRow],
-    eligible: impl Fn(&FleetAgentRow) -> bool,
 ) -> Result<(HashSet<Uuid>, HashSet<Uuid>)> {
     let local: HashSet<_> = rows
         .iter()
-        .filter(|row| eligible(row) && !machines[&row.machine_id].1)
+        .filter(|row| row.presence_eligible() && !machines[&row.machine_id].1)
         .map(|row| row.machine_id)
         .collect();
     let online: HashSet<Uuid> = if local.is_empty() {
@@ -237,7 +287,8 @@ async fn fleet_presence(
     let agents = rows
         .iter()
         .filter(|row| {
-            eligible(row) && (machines[&row.machine_id].1 || online.contains(&row.machine_id))
+            row.presence_eligible()
+                && (machines[&row.machine_id].1 || online.contains(&row.machine_id))
         })
         .map(|row| row.agent.id)
         .collect::<Vec<_>>();

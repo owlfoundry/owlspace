@@ -77,6 +77,7 @@ struct Remote {
     observation: Observation,
     turns: Vec<(String, RemoteContextRef, Value)>,
     observations: Vec<String>,
+    health_checks: usize,
     approvals: Vec<String>,
     stops: Vec<RemoteRunHandle>,
 }
@@ -100,6 +101,12 @@ pub(super) struct Fake {
     empty_first: bool,
 }
 
+impl Fake {
+    pub(super) fn take_health_checks(&self) -> usize {
+        std::mem::take(&mut self.remote.lock().unwrap().health_checks)
+    }
+}
+
 static CATALOG: Catalogs = Catalogs {
     verifies: true,
     kind: CloudProviderKind::A13nService,
@@ -120,7 +127,10 @@ impl CloudAgentDriver for Fake {
         &'a self,
         _: &'a DecryptedCloudConnection,
     ) -> ExecutorFuture<'a, Availability> {
-        Box::pin(async { Availability::Available })
+        Box::pin(async {
+            self.remote.lock().unwrap().health_checks += 1;
+            Availability::Available
+        })
     }
     fn discover_catalog<'a>(
         &'a self,
@@ -299,7 +309,7 @@ impl CloudAgentDriver for Fake {
     }
 }
 
-async fn dispatch_card(f: &Fixture, agent: Uuid) -> (Card, Uuid) {
+pub(super) async fn dispatch_card(f: &Fixture, agent: Uuid) -> (Card, Uuid) {
     let card = f
         .create(human(f.owner), f.board("Cloud work").await, "Work")
         .await;
