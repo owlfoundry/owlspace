@@ -163,6 +163,16 @@ impl Pwa {
             header::X_CONTENT_TYPE_OPTIONS,
             HeaderValue::from_static("nosniff"),
         );
+        if response
+            .headers()
+            .get(header::CONTENT_TYPE)
+            .is_some_and(|value| value == "text/html; charset=utf-8")
+        {
+            response.headers_mut().insert(
+                "x-robots-tag",
+                HeaderValue::from_static("noindex, nofollow"),
+            );
+        }
         if request.method() == Method::HEAD {
             *response.body_mut() = Body::empty();
         }

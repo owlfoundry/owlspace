@@ -140,6 +140,7 @@ export interface SiteCopy {
     explore: string;
     spec: string;
     availability: string;
+    trust: [string, string];
   };
   demo: {
     labels: Record<DemoCardKey, string>;
@@ -161,6 +162,8 @@ export interface SiteCopy {
     resetMessage: string;
     preview: {
       scenario: string;
+      hint: [string, string, string];
+      actionChain: string;
       start: string;
       beats: [string, string, string];
       playing: string;
@@ -267,10 +270,8 @@ export interface SiteCopy {
     inbox: Story;
   };
   cli: Titled & {
-    sample: string;
-    copy: string;
-    copied: string;
-    failed: string;
+    steps: [Titled, Titled, Titled];
+    guide: string;
   };
   deploy: {
     title: string;

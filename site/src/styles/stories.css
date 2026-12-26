@@ -927,97 +927,45 @@
   font-size: 14px;
   line-height: 1.6;
 }
-.cli-stage {
+.cli-workflow {
   min-inline-size: 0;
-}
-.cli-terminal {
-  min-inline-size: 0;
-  overflow: hidden;
   border: 1px solid var(--owl-border);
   border-radius: var(--radius-lg);
   background: var(--owl-surface);
-  color: var(--owl-ink);
-  box-shadow: var(--owl-elevation);
 }
-.cli-terminal-bar {
+.cli-workflow-meta {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 12px;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 6px 18px;
+  padding: 12px 16px;
   border-block-end: 1px solid var(--owl-border);
+  border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   background: var(--owl-sidebar);
-  font-size: 12px;
   color: var(--owl-muted);
+  font: 500 12px/1.5 var(--font-mono);
 }
-.cli-terminal-dots {
-  display: inline-flex;
-  align-items: center;
-  gap: 5px;
-}
-.cli-terminal-dots > span {
-  inline-size: 8px;
-  block-size: 8px;
-  border-radius: 50%;
-  background: var(--owl-border-strong);
-  opacity: 0.45;
-}
-.cli-terminal-label {
-  font-weight: 560;
-}
-.cli-copy-button {
-  margin-inline-start: auto;
-  min-block-size: 30px;
-  padding: 4px 9px;
-  font-size: 12px;
-  color: var(--owl-muted);
-}
-.cli-copy-button[data-copied="true"] {
-  color: var(--owl-accent);
-}
-.cli-terminal-body {
-  padding: 14px 16px;
-  font: 500 12px/1.65 var(--font-mono);
-}
-.cli-terminal-body pre {
-  margin: 0;
-  padding-block-end: 4px;
-  overflow-x: auto;
-  scrollbar-width: thin;
-  scrollbar-color: var(--owl-border-strong) transparent;
-}
-.cli-cmd-line {
-  display: block;
-  color: var(--owl-ink);
-  white-space: nowrap;
-}
-.cli-trace {
+.cli-workflow-steps li {
   display: grid;
-  gap: 3px;
-  margin-block-start: 10px;
-  padding-block-start: 9px;
-  border-block-start: 1px dashed var(--owl-border);
-  font-size: 11px;
-  color: var(--owl-subtle);
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 12px;
+  padding: 12px 16px;
+  border-block-end: 1px solid var(--owl-border);
 }
-.cli-trace-line {
-  display: flex;
-  align-items: center;
-  gap: 7px;
-  margin: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.cli-trace-arrow,
-.cli-trace-line--ok {
+.cli-workflow-index {
   color: var(--owl-accent);
+  font: 600 13px/1.5 var(--font-mono);
 }
-.cli-trace-dot {
-  inline-size: 6px;
-  block-size: 6px;
-  flex: none;
-  border-radius: 50%;
-  background: var(--owl-accent);
+.cli-workflow-steps h4 {
+  font-size: 14px;
+}
+.cli-workflow-steps p {
+  color: var(--owl-muted);
+  font-size: 13px;
+  line-height: 1.5;
+}
+.cli-workflow-guide {
+  margin: 4px 16px;
 }
 .trust-strip {
   grid-column: 1 / -1;

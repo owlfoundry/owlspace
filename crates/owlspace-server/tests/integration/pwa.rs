@@ -80,7 +80,13 @@ async fn core_routes_verified_pwa_under_both_bases_without_shadowing_non_pwa_rou
         assert!(csp.contains("connect-src 'self'; img-src 'self'; media-src 'self'"));
         assert!(csp.ends_with("frame-ancestors 'none'; form-action 'self'"));
         assert!(!csp.contains("unsafe-inline"));
+        assert_eq!(html.headers()["x-robots-tag"], "noindex, nofollow");
+        let login_path = format!("{base}login");
+        let login = request(&app, Method::HEAD, &login_path, "text/html").await;
+        assert_eq!(login.status(), StatusCode::OK);
+        assert_eq!(login.headers()["x-robots-tag"], "noindex, nofollow");
         let index = body(html).await;
+        assert!(index.contains(r#"name="robots" content="noindex, nofollow""#));
         assert_eq!(index.matches("<base ").count(), 1);
         assert!(index.contains(&format!("<base href=\"{base}\">\n    <script")));
         let src = index
@@ -96,6 +102,7 @@ async fn core_routes_verified_pwa_under_both_bases_without_shadowing_non_pwa_rou
             "public, max-age=31536000, immutable"
         );
         assert_eq!(asset.headers()[header::X_CONTENT_TYPE_OPTIONS], "nosniff");
+        assert!(!asset.headers().contains_key("x-robots-tag"));
         let head = request(&app, Method::HEAD, &format!("{base}index.html"), "*/*").await;
         assert_eq!(head.status(), StatusCode::OK);
         assert_eq!(head.headers()[header::CACHE_CONTROL], "no-store");

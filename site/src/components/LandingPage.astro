@@ -1,5 +1,6 @@
 ---
 import { localeMeta, type Locale, type SiteCopy } from "../i18n";
+import { guideLocale, guidePath } from "../guides/routes";
 import BaseLayout from "../layouts/BaseLayout.astro";
 import DeploymentStory from "./DeploymentStory.astro";
 import { MechanismStage } from "./MechanismStage";
@@ -21,6 +22,7 @@ const repo = "https://github.com/owlfoundry/owlspace";
 const spec = `${repo}/tree/main/spec`;
 const cloudApp = "https://owlspace.app/app/";
 const home = localeMeta(locale).prefix;
+const editorialLocale = guideLocale(locale);
 const mechanismProps = { copy: copy.mechanism, demo: copy.demo };
 const headerProps = {
   locale,
@@ -69,9 +71,7 @@ const extraRuntimes: readonly RuntimeEntry[] = [
         </a>
       </nav>
       <div class="header-actions">
-        <div data-owl-header data-props={JSON.stringify(headerProps)}>
-          <HeaderControls {...headerProps} />
-        </div>
+        <HeaderControls {...headerProps} />
         <a
           href={repo}
           class={buttonClass("quiet", "header-github")}
@@ -89,6 +89,15 @@ const extraRuntimes: readonly RuntimeEntry[] = [
       </div>
     </div>
   </header>
+  {locale === "en" && (
+    <aside
+      class="wide-shell language-suggestion"
+      data-language-suggestion
+      hidden
+    >
+      Read this page in <a></a>.
+    </aside>
+  )}
   <main id="main">
     <section class="hero" aria-labelledby="hero-title">
       <div class="wide-shell hero-intro">
@@ -121,6 +130,14 @@ const extraRuntimes: readonly RuntimeEntry[] = [
           </a>
           <span class="hero-secondary-links" data-cloud-hero-links></span>
         </div>
+        <ul class="hero-trust-strip" data-cloud-hero-note>
+          {copy.hero.trust.map((fact) => (
+            <li>{fact}</li>
+          ))}
+          <li>
+            <bdi dir="ltr">BSD-3-Clause CLI &amp; AGPLv3 core</bdi>
+          </li>
+        </ul>
       </div>
       <div
         class="wide-shell hero-board"
@@ -167,6 +184,17 @@ const extraRuntimes: readonly RuntimeEntry[] = [
           </details>
         </div>
       </div>
+      <div class="wide-shell runtime-guides">
+        <a class="text-link" href={guidePath(editorialLocale, "compare")}>
+          {copy.footer.compare}
+        </a>
+        <a
+          class="text-link"
+          href={guidePath(editorialLocale, "runtime-accounts")}
+        >
+          {copy.footer.runtimeAccounts}
+        </a>
+      </div>
     </section>
     <section
       id="mechanism"
@@ -179,7 +207,12 @@ const extraRuntimes: readonly RuntimeEntry[] = [
       </div>
     </section>
     <WorkflowStory {copy} />
-    <DeploymentStory {copy} {repo} {spec} />
+    <DeploymentStory
+      {copy}
+      {repo}
+      {spec}
+      guideHref={guidePath(editorialLocale, "agents/claude-code")}
+    />
     <section class="wide-shell faq" id="faq" data-reveal>
       <div class="faq-layout">
         <div class="faq-head">
@@ -266,18 +299,14 @@ const extraRuntimes: readonly RuntimeEntry[] = [
 
 <script>
   import {
-    hydrateHeader,
     hydrateWorkspace,
-    hydrateCliWhenVisible,
     hydrateMechanismWhenVisible,
     hydrateViewsWhenVisible,
     hydrateStoryInboxWhenVisible,
   } from "./hydrate";
   import { startMotion } from "./motion";
   startMotion();
-  const header = document.querySelector<HTMLElement>("[data-owl-header]");
   const workspace = document.querySelector<HTMLElement>("[data-owl-workspace]");
-  const cli = document.querySelector<HTMLElement>("[data-owl-cli]");
   const mechanism = document.querySelector<HTMLElement>("[data-owl-mechanism]");
   const views = document.querySelector<HTMLElement>("[data-owl-views]");
   const storyInbox = document.querySelector<HTMLElement>(
@@ -286,7 +315,5 @@ const extraRuntimes: readonly RuntimeEntry[] = [
   if (mechanism) hydrateMechanismWhenVisible(mechanism);
   if (views) hydrateViewsWhenVisible(views);
   if (storyInbox) hydrateStoryInboxWhenVisible(storyInbox);
-  if (header) void hydrateHeader(header);
   if (workspace) void hydrateWorkspace(workspace);
-  if (cli) hydrateCliWhenVisible(cli);
 </script>

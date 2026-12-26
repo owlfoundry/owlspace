@@ -78,6 +78,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   const revealCard = useRef(false);
   const rects = useRef(new Map<string, DOMRect>());
   const [announcement, setAnnouncement] = useState("");
+  const [approvedByVisitor, setApprovedByVisitor] = useState(false);
   const columns = scenarioColumns(state);
   const activeColumn = (Object.keys(columns) as DemoColumn[]).find((key) =>
     columns[key].includes(selected),
@@ -98,6 +99,11 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
       : step
         ? copy.beats[step - 1]
         : copy.start;
+  const hint = columns.blocked.includes("onboarding")
+    ? copy.hint[2]
+    : step === 0
+      ? copy.hint[0]
+      : copy.hint[1];
   const playingMotion = playing && !reduced;
   const cursorTarget =
     visible && playingMotion
@@ -374,6 +380,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
   function act(type: "approve" | "finish" | "assign", message: string) {
     pendingFocus.current = true;
     setAnnouncement(message);
+    if (type === "approve") setApprovedByVisitor(true);
     apply({ type });
   }
 
@@ -772,6 +779,7 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   variant="quiet"
                   onClick={() => {
                     apply({ type: "reset" });
+                    setApprovedByVisitor(false);
                     setAnnouncement(demo.resetMessage);
                   }}
                 >
@@ -779,6 +787,11 @@ export function InteractiveWorkspace({ demo }: { demo: SiteCopy["demo"] }) {
                   {demo.reset}
                 </Button>
               </div>
+              <p className="scenario-guidance">
+                {approvedByVisitor && !columns.blocked.includes("onboarding")
+                  ? copy.actionChain
+                  : hint}
+              </p>
             </div>
           </>
         }

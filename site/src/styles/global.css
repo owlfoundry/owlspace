@@ -120,6 +120,22 @@ body {
 .language-control {
   position: relative;
 }
+.language-trigger {
+  list-style: none;
+  cursor: pointer;
+}
+.language-trigger::-webkit-details-marker {
+  display: none;
+}
+.language-suggestion:not([hidden]) {
+  padding-block: 8px;
+  font-size: 13px;
+  color: var(--owl-muted);
+}
+.language-suggestion a {
+  color: var(--owl-accent);
+  text-decoration: underline;
+}
 .language-list {
   position: absolute;
   inset-block-start: calc(100% + 6px);

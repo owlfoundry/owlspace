@@ -93,6 +93,11 @@ assert.deepEqual(
   "every advertised sitemap is verified",
 );
 const urls = parsed["sitemap-0.xml"];
+assert.doesNotMatch(
+  read("sitemap-0.xml"),
+  /<lastmod>/,
+  "no fabricated page timestamps",
+);
 assert.deepEqual(
   urls.map(({ location }) => location).sort(),
   sitePaths.map((path) => new URL(path, origin).href).sort(),
@@ -263,8 +268,13 @@ const idsByPath = new Map(
 );
 for (const [path, page] of byPath) {
   for (const { href } of tags(page, "a")) {
-    // Cloud serves this app route separately from the static marketing build.
-    if (!href || href === "https://owlspace.app/app/") continue;
+    // The hosted app is served separately from the static marketing build.
+    if (
+      !href ||
+      href === "https://owlspace.app/app/" ||
+      href === "https://owlspace.app/app"
+    )
+      continue;
     const url = new URL(href, new URL(path, origin));
     if (url.origin !== new URL(origin).origin) continue;
     const ids = idsByPath.get(url.pathname);
@@ -388,6 +398,18 @@ for (const code of LOCALES) {
   }
 
   const structuredData = assertPageAssets({ elements, scripts }, code);
+  const software = structuredData.find(
+    (item) => item["@type"] === "SoftwareApplication",
+  );
+  assert.deepEqual(
+    software?.applicationCategory,
+    ["BusinessApplication", "DeveloperApplication"],
+    code,
+  );
+  assert.ok(
+    !Object.hasOwn(software, "offers"),
+    `${code}: OSS has no commercial offer metadata`,
+  );
   assert.ok(
     structuredData.some(
       (item) => item["@type"] === "FAQPage" && item.inLanguage === htmlLang,
@@ -591,7 +613,9 @@ for (const { locale, slug, path } of guidePages) {
   );
 
   const anchors = tags(page, "a");
-  const sections = tags(page, "h2");
+  const sections = tags(page, "h2").filter(
+    ({ id }) => id !== "guide-cta-title",
+  );
   assert.equal(tags(page, "h1").length, 1, path);
   assert.ok(sections.length > 1, path);
   for (const { id } of sections) {

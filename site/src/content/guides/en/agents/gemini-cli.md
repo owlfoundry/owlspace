@@ -8,6 +8,18 @@ publishedDate: "2026-12-18"
 
 OwlSpace's harness ID for Gemini CLI is `gemini`. The daemon starts `gemini --acp` over standard input and output in the selected project. Set up [Gemini CLI authentication](https://geminicli.com/docs/get-started/authentication/) for the OS user running the daemon, and verify that it works without an interactive sign-in. Gemini CLI uses that provider credential; OwlSpace agent enrollment grants separate workspace access.
 
+Install the OwlSpace CLI on each execution machine. On macOS or Linux:
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+On Windows, use PowerShell:
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
 Follow the [shared machine and agent setup](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#enroll-a-machine-and-connect-an-agent), then test the installed channel:
 
 ```sh

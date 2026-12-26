@@ -1,4 +1,3 @@
-import { execFileSync } from "node:child_process";
 import { URL } from "node:url";
 import { satteri } from "@astrojs/markdown-satteri";
 import react from "@astrojs/react";
@@ -12,22 +11,6 @@ import {
   guidePath,
 } from "./src/guides/routes.ts";
 import { LOCALES, localeMeta } from "./src/i18n/schema.ts";
-
-function resolveContentLastMod() {
-  try {
-    const iso = execFileSync(
-      "git",
-      ["log", "-1", "--format=%cI", "--", "src"],
-      {
-        encoding: "utf8",
-        stdio: ["ignore", "pipe", "ignore"],
-      },
-    ).trim();
-    return iso ? new Date(iso).toISOString() : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 const scrollGuideTables = {
   name: "scroll-guide-tables",
@@ -51,7 +34,6 @@ const scrollGuideTables = {
   },
 };
 
-const contentLastMod = resolveContentLastMod();
 const guideSlugsByPath = new Map(
   GUIDE_LOCALES.flatMap((locale) =>
     GUIDE_SLUGS.map((slug) => [guidePath(locale, slug), slug]),
@@ -116,9 +98,6 @@ export default defineConfig({
               url: defaultLink.url,
             });
           }
-        }
-        if (contentLastMod && !item.lastmod) {
-          item.lastmod = contentLastMod;
         }
         return item;
       },

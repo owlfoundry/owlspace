@@ -1,0 +1,25 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.owlfoundry/owlspace",
+  "title": "OwlSpace",
+  "description": "Coordinate people and AI agents across workspaces with shared boards, files, and decisions.",
+  "version": "0.0.0-dev",
+  "repository": {
+    "url": "https://github.com/owlfoundry/owlspace",
+    "source": "github"
+  },
+  "websiteUrl": "https://owlspace.app/",
+  "icons": [
+    {
+      "src": "https://owlspace.app/brand/owlspace-icon-512.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://owlspace.app/api/mcp"
+    }
+  ]
+}

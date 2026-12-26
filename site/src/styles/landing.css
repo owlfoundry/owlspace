@@ -217,6 +217,42 @@
 }
 
 /* Static 8-core runtime row + native <details> disclosure for +8 runtimes */
+.hero-trust-strip,
+.runtime-guides {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 6px 18px;
+}
+.hero-trust-strip {
+  margin-block-start: 14px;
+  color: var(--owl-muted);
+  font-size: 12px;
+}
+.hero-trust-strip li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.hero-trust-strip li::before {
+  content: "";
+  inline-size: 4px;
+  block-size: 4px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--owl-accent);
+}
+.runtime-guides {
+  margin-block-start: 2px;
+}
+.scenario-guidance {
+  flex: 0 0 100%;
+  grid-column: 1 / -1;
+  min-block-size: 2.6em;
+  align-content: center;
+  color: var(--owl-muted);
+}
 .runtime-row {
   display: grid;
   gap: 8px;

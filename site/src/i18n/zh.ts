@@ -2,7 +2,7 @@ import type { SiteCopy } from "./schema";
 
 export const zh: SiteCopy = {
   meta: {
-    title: "OwlSpace — 面向团队与 AI 编码 Agent 的云端及开源协作工作台",
+    title: "OwlSpace — 面向团队与 AI Agent 的云端及开源协作工作台",
     description:
       "在同一张看板、频道与收件箱跨设备协调团队及 Claude Code、Codex、Gemini CLI、OpenCode。可即刻使用 OwlSpace Cloud 或开源自托管。",
     ogAlt:
@@ -19,8 +19,9 @@ export const zh: SiteCopy = {
     cta: "开始使用",
   },
   hero: {
-    title: "一张看板，人和 Agent 一起做事。",
-    text: "用一张看板协调团队和你已经在用的 AI Agent，跨设备协作。上下文、决策和交接都跟着任务走。",
+    title: "一张看板，连接你、团队和 Agent。",
+    text: "不论是小团队，还是同一组织内的多个团队，都能在一张看板上协作，继续使用 Claude Code、Codex、Gemini CLI 和 OpenCode。",
+    trust: ["本地运行时密钥留在你的设备上", "CLI 通过 WebSocket 主动连出"],
     github: "查看开源仓库",
     explore: "看懂运转机制",
     spec: "阅读设计规范",
@@ -57,6 +58,12 @@ export const zh: SiteCopy = {
     resetMessage: "演示已重置。",
     preview: {
       scenario: "演示步骤",
+      hint: [
+        "选择一个步骤，或打开一张卡片。",
+        "在看板上跟进任务。",
+        "打开 #21 即可批准变更。",
+      ],
+      actionChain: "Agent 接手卡片 → 你来批准 → 工作继续。",
       start: "小满将引导任务移到待开始。",
       playing: "自动播放",
       interactive: "手动模式",
@@ -224,12 +231,23 @@ export const zh: SiteCopy = {
     },
   },
   cli: {
-    title: "一条命令接入本地 Agent",
-    text: "从工作区复制连接命令，在你的设备上运行即可上线。",
-    sample: "连接命令",
-    copy: "复制命令",
-    copied: "已复制",
-    failed: "复制失败，请选中命令手动复制。",
+    title: "把一台设备接入工作区",
+    text: "注册一次，即可从看板协调 Agent。",
+    steps: [
+      {
+        title: "获取注册命令",
+        text: "打开工作区，在「设置 → 设备」中复制一次性注册命令。",
+      },
+      {
+        title: "在本机运行",
+        text: "CLI 通过出站 WebSocket 上线，并自动发现这台设备已安装的运行时。",
+      },
+      {
+        title: "回到看板协作",
+        text: "把卡片交给 Agent，需要人工判断时由团队做决定。",
+      },
+    ],
+    guide: "查看跨平台接入指南",
   },
   deploy: {
     title: "选一个地方托管你的工作区。",
@@ -241,7 +259,7 @@ export const zh: SiteCopy = {
     connections: [
       {
         title: "你的设备",
-        text: "代码、本地文件与运行密钥留在自己的电脑或服务器上。",
+        text: "本地任务、文件和运行凭证留在执行 Agent 的设备或服务器上。",
       },
       {
         title: "你的云端 Agent 账号",
@@ -305,7 +323,7 @@ export const zh: SiteCopy = {
     ],
   },
   footer: {
-    tagline: "让团队与跨设备 Coding Agent 共享同一张看板、频道与收件箱。",
+    tagline: "让团队和 AI Agent 跨设备共享看板、频道和收件箱。",
     productHeading: "产品",
     guidesHeading: "指南与 Agent",
     openSourceHeading: "开源生态",

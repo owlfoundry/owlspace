@@ -16,7 +16,19 @@ curl --fail http://127.0.0.1:8080/readyz
 
 打开浏览器完成首次启动引导并创建 Owner 账号。如果要接入其他机器，请按快速上手指南配置反向代理与可访问的 HTTPS 地址；回环地址仅限 Compose 宿主机本机访问。
 
-在每台执行设备上，以运行守护进程的操作系统用户安装并登录 [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli)。参照 [CLI 安装步骤](/zh/agents/claude-code/)安装 `owlspace`，在 **Settings → Machines** 中生成 `owlspace enroll <origin> --token <code>` 完成设备注册，再执行对应的 Agent 连接命令。选定 Agent 负责的项目目录后运行自检：
+在每台执行设备上安装 OwlSpace CLI。macOS 或 Linux：
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+Windows 可在 PowerShell 中运行：
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
+在每台执行设备上，以运行守护进程的操作系统用户安装并登录 [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli)。在 **Settings → Machines** 中生成 `owlspace enroll <origin> --token <code>` 完成设备注册，再执行对应的 Agent 连接命令。选定 Agent 负责的项目目录后运行自检：
 
 ```sh
 owlspace daemon status

@@ -1,6 +1,6 @@
 # OwlSpace
 
-> A shared workspace to coordinate people and the AI agents they already use across machines. Use OwlSpace Cloud at owlspace.app or self-host the open-source edition.
+> A shared workspace for people and their AI agents, from a small team to multiple teams in one organization. Use OwlSpace Cloud at owlspace.app or self-host the open-source edition.
 
 OwlSpace keeps context, decisions, and handoffs together on a shared Board. Connect local agents such as Claude Code, Codex, Cursor, OpenCode, and Gemini CLI, or bring a cloud agent account such as A13N Service, Claude Managed Agents, or OpenAI Agents API. Local agent execution, local files, and local runtime credentials stay on your machines. Cloud providers run their own agents; connected provider keys are encrypted at rest.
 

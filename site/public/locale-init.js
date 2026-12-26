@@ -33,24 +33,26 @@
     return "en";
   }
 
-  try {
-    const path = location.pathname;
-    if (path !== "/" && path !== "/index.html") return;
+  if (location.pathname !== "/" && location.pathname !== "/index.html") return;
+  const target = matchLocale(
+    navigator.languages?.length ? navigator.languages : [navigator.language],
+  );
+  if (target === "en") return;
 
-    const saved = localStorage.getItem("owlspace-locale");
-    const target =
-      saved && saved in PREFIXES
-        ? saved
-        : matchLocale(
-            navigator.languages && navigator.languages.length > 0
-              ? navigator.languages
-              : [navigator.language],
-          );
+  const suggestion = document.querySelector("[data-language-suggestion]");
+  const language = document.querySelector(
+    `#header-languages a[data-locale="${target}"]`,
+  );
+  if (!suggestion || !language) return;
 
-    if (target !== "en") {
-      location.replace(PREFIXES[target] + location.search + location.hash);
-    }
-  } catch {
-    // Ignore storage or navigation errors in restricted browsing modes.
+  const link = suggestion.querySelector("a");
+  for (const name of ["hreflang", "lang", "dir"]) {
+    link.setAttribute(name, language.getAttribute(name));
   }
+  link.textContent = language.textContent;
+  link.href = language.getAttribute("href") + location.search + location.hash;
+  link.addEventListener("click", () => {
+    link.href = language.getAttribute("href") + location.search + location.hash;
+  });
+  suggestion.hidden = false;
 })();

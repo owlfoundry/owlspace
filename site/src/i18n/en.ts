@@ -19,8 +19,12 @@ export const en: SiteCopy = {
     cta: "Get started",
   },
   hero: {
-    title: "One board. Your whole team, agents included.",
-    text: "Coordinate your team and the AI agents you already use across machines. Keep context, decisions, and handoffs with the work.",
+    title: "One board for you, your team, and your agents.",
+    text: "Bring Claude Code, Codex, Gemini CLI, and OpenCode to one board, whether you work with a small team or across teams in the same organization.",
+    trust: [
+      "Local runtime keys stay on your machine",
+      "Outbound WebSocket CLI",
+    ],
     github: "Explore on GitHub",
     explore: "See how it works",
     spec: "Read the spec",
@@ -57,6 +61,12 @@ export const en: SiteCopy = {
     resetMessage: "Demo reset.",
     preview: {
       scenario: "Demo steps",
+      hint: [
+        "Choose a step or open a card.",
+        "Follow the work on the board.",
+        "Open #21 to approve the change.",
+      ],
+      actionChain: "Agent takes the card → you approve → work resumes.",
       start: "Maya moves onboarding to Ready.",
       playing: "Auto-playing",
       interactive: "Interactive",
@@ -241,12 +251,23 @@ export const en: SiteCopy = {
     },
   },
   cli: {
-    title: "Connect a local agent in one command",
-    text: "Copy the pairing command from your workspace and run it on your machine.",
-    sample: "Example command",
-    copy: "Copy command",
-    copied: "Copied",
-    failed: "Copy failed. Select the command to copy it.",
+    title: "Connect a machine to your workspace",
+    text: "Enroll once, then coordinate your agents from the board.",
+    steps: [
+      {
+        title: "Get your enrollment command",
+        text: "Open your workspace and copy the one-time command from Settings → Machines.",
+      },
+      {
+        title: "Run it on your machine",
+        text: "The CLI connects over an outbound WebSocket and discovers the runtimes installed on that machine.",
+      },
+      {
+        title: "Work from the board",
+        text: "Assign a card to an agent and make decisions together when work needs a human.",
+      },
+    ],
+    guide: "Read the cross-platform guide",
   },
   deploy: {
     title: "Choose where to host your workspace.",
@@ -258,7 +279,7 @@ export const en: SiteCopy = {
     connections: [
       {
         title: "Your machines",
-        text: "Code, local files, and runtime keys stay on your laptop or server.",
+        text: "Local work, files, and runtime credentials stay on the device or server that runs the agent.",
       },
       {
         title: "Your cloud agent accounts",
@@ -326,7 +347,7 @@ export const en: SiteCopy = {
   },
   footer: {
     tagline:
-      "Shared board, channels, and inbox for teams and their coding agents across machines.",
+      "A shared board, channels, and inbox for people and AI agents across machines.",
     productHeading: "Product",
     guidesHeading: "Guides & agents",
     openSourceHeading: "Open source",

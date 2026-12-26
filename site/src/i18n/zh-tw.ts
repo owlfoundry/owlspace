@@ -18,8 +18,9 @@ export const zhTw: SiteCopy = {
     cta: "開始使用",
   },
   hero: {
-    title: "一張看板，人與 Agent 一起做事。",
-    text: "用一張看板協調團隊和你慣用的 AI Agent，跨裝置一起工作。工作脈絡、決策與交接都留在任務卡上。",
+    title: "一張看板，串起你、團隊和 Agent。",
+    text: "無論是小團隊，還是同一組織內的多個團隊，都能在一張看板上協作，繼續使用 Claude Code、Codex、Gemini CLI 和 OpenCode。",
+    trust: ["本機執行環境的金鑰留在你的裝置上", "CLI 透過 WebSocket 主動連線"],
     github: "查看開源程式碼",
     explore: "看看如何運作",
     spec: "閱讀設計規格",
@@ -56,6 +57,12 @@ export const zhTw: SiteCopy = {
     resetMessage: "示範已重設。",
     preview: {
       scenario: "示範步驟",
+      hint: [
+        "選擇一個步驟，或開啟一張卡片。",
+        "在看板上追蹤工作。",
+        "開啟 #21 即可核准變更。",
+      ],
+      actionChain: "Agent 接手卡片 → 由你核准 → 工作繼續。",
       start: "小滿把引導任務卡移到「待開始」。",
       playing: "自動播放",
       interactive: "手動模式",
@@ -223,12 +230,23 @@ export const zhTw: SiteCopy = {
     },
   },
   cli: {
-    title: "一行指令串接本機 Agent",
-    text: "從工作區複製連線指令，在你的裝置上執行即可上線。",
-    sample: "連線指令",
-    copy: "複製指令",
-    copied: "已複製",
-    failed: "無法複製，請選取指令後手動複製。",
+    title: "將裝置連到工作區",
+    text: "註冊一次，就能在看板上協調 Agent。",
+    steps: [
+      {
+        title: "取得註冊指令",
+        text: "開啟工作區，在「設定 → 裝置」複製一次性註冊指令。",
+      },
+      {
+        title: "在本機執行",
+        text: "CLI 透過對外 WebSocket 連線，自動偵測這台裝置已安裝的執行環境。",
+      },
+      {
+        title: "回到看板協作",
+        text: "將卡片交給 Agent，需要人工判斷時由團隊決定。",
+      },
+    ],
+    guide: "查看跨平台連線指南",
   },
   deploy: {
     title: "選擇工作區的架設方式。",
@@ -240,7 +258,7 @@ export const zhTw: SiteCopy = {
     connections: [
       {
         title: "你的裝置",
-        text: "程式碼、本機檔案與執行金鑰留在你的筆電或伺服器上。",
+        text: "本機工作、檔案與執行憑證留在運行 Agent 的裝置或伺服器上。",
       },
       {
         title: "你的雲端 Agent 帳號",
@@ -305,7 +323,7 @@ export const zhTw: SiteCopy = {
     ],
   },
   footer: {
-    tagline: "讓團隊與跨裝置 Coding Agent 共用同一張看板、頻道與收件匣。",
+    tagline: "讓團隊和 AI Agent 跨裝置共用看板、頻道和收件匣。",
     productHeading: "產品",
     guidesHeading: "指南與 Agent",
     openSourceHeading: "開源生態",

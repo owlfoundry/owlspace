@@ -19,8 +19,12 @@ export const es: SiteCopy = {
     cta: "Empezar",
   },
   hero: {
-    title: "Un tablero para todo el equipo, agentes incluidos.",
-    text: "Coordina a tu equipo y a los agentes de IA que ya usas en distintas máquinas. El contexto, las decisiones y los traspasos quedan junto a cada tarea.",
+    title: "Un tablero para ti, tu equipo y tus agentes.",
+    text: "Reúne a un equipo pequeño o a varios equipos de la misma organización en un tablero que funciona con Claude Code, Codex, Gemini CLI y OpenCode.",
+    trust: [
+      "Las claves del entorno local se quedan en tu equipo",
+      "CLI con WebSocket saliente",
+    ],
     github: "Ver en GitHub",
     explore: "Ver cómo funciona",
     spec: "Leer la especificación",
@@ -57,6 +61,13 @@ export const es: SiteCopy = {
     resetMessage: "Demo reiniciada.",
     preview: {
       scenario: "Pasos de la demo",
+      hint: [
+        "Elige un paso o abre una tarjeta.",
+        "Sigue el trabajo en el tablero.",
+        "Abre la tarjeta #21 para aprobar el cambio.",
+      ],
+      actionChain:
+        "El agente toma la tarjeta → tú apruebas → el trabajo continúa.",
       start: "Maya mueve la guía a «Por empezar».",
       playing: "Reproducción automática",
       interactive: "Modo manual",
@@ -256,12 +267,23 @@ export const es: SiteCopy = {
     },
   },
   cli: {
-    title: "Conecta un agente local con un comando",
-    text: "Copia el comando desde tu espacio de trabajo y ejecútalo en tu equipo.",
-    sample: "Comando de conexión",
-    copy: "Copiar comando",
-    copied: "Copiado",
-    failed: "No se pudo copiar. Selecciona el comando y cópialo manualmente.",
+    title: "Conecta un equipo al espacio de trabajo",
+    text: "Regístralo una vez y coordina a los agentes desde el tablero.",
+    steps: [
+      {
+        title: "Obtén el comando de registro",
+        text: "Abre el espacio de trabajo y copia el comando de un solo uso en Configuración → Máquinas.",
+      },
+      {
+        title: "Ejecútalo en tu equipo",
+        text: "La CLI abre una conexión WebSocket saliente y detecta los entornos instalados.",
+      },
+      {
+        title: "Trabaja desde el tablero",
+        text: "Asigna una tarjeta a un agente y toma decisiones en equipo cuando haga falta.",
+      },
+    ],
+    guide: "Lee la guía multiplataforma",
   },
   deploy: {
     title: "Elige dónde alojar tu espacio de trabajo.",
@@ -273,7 +295,7 @@ export const es: SiteCopy = {
     connections: [
       {
         title: "Tus equipos",
-        text: "Código, archivos locales y claves permanecen en tu portátil o servidor.",
+        text: "El trabajo local, los archivos y las credenciales se quedan en el equipo o servidor que ejecuta el agente.",
       },
       {
         title: "Tus cuentas de agentes en la nube",
@@ -343,7 +365,7 @@ export const es: SiteCopy = {
   },
   footer: {
     tagline:
-      "Tablero, canales y bandeja de entrada compartidos para equipos y agentes de código en varias máquinas.",
+      "Tablero, canales y bandeja de entrada compartidos para personas y agentes de IA en varios equipos.",
     productHeading: "Producto",
     guidesHeading: "Guías y agentes",
     openSourceHeading: "Código abierto",

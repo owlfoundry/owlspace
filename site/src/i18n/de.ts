@@ -18,8 +18,12 @@ export const de: SiteCopy = {
     cta: "Loslegen",
   },
   hero: {
-    title: "Ein Board fürs ganze Team – Agenten inklusive.",
-    text: "Koordiniere dein Team und eure vertrauten KI-Agenten über mehrere Rechner hinweg. Kontext, Entscheidungen und Übergaben bleiben bei der Aufgabe.",
+    title: "Ein Board für dich, dein Team und eure Agenten.",
+    text: "Ob kleines Team oder mehrere Teams derselben Organisation: Arbeitet auf einem Board mit Claude Code, Codex, Gemini CLI und OpenCode.",
+    trust: [
+      "Schlüssel lokaler Laufzeiten bleiben auf deinem Rechner",
+      "CLI mit ausgehendem WebSocket",
+    ],
     github: "Auf GitHub ansehen",
     explore: "So funktioniert’s",
     spec: "Spezifikation lesen",
@@ -56,6 +60,13 @@ export const de: SiteCopy = {
     resetMessage: "Demo zurückgesetzt.",
     preview: {
       scenario: "Demo-Schritte",
+      hint: [
+        "Wähle einen Schritt oder öffne eine Karte.",
+        "Verfolge die Arbeit auf dem Board.",
+        "Öffne Karte #21, um die Änderung freizugeben.",
+      ],
+      actionChain:
+        "Agent übernimmt die Karte → du gibst frei → die Arbeit geht weiter.",
       start: "Maya verschiebt das Onboarding auf „Bereit“.",
       playing: "Automatische Wiedergabe",
       interactive: "Manueller Modus",
@@ -251,13 +262,23 @@ export const de: SiteCopy = {
     },
   },
   cli: {
-    title: "Lokalen Agenten mit einem Befehl verbinden",
-    text: "Verbindungsbefehl aus dem Arbeitsbereich kopieren und auf deinem Rechner ausführen.",
-    sample: "Verbindungsbefehl",
-    copy: "Befehl kopieren",
-    copied: "Kopiert",
-    failed:
-      "Kopieren fehlgeschlagen. Markiere den Befehl und kopiere ihn von Hand.",
+    title: "Verbinde einen Rechner mit deinem Arbeitsbereich",
+    text: "Registriere ihn einmal und koordiniere deine Agenten vom Board aus.",
+    steps: [
+      {
+        title: "Registrierungsbefehl holen",
+        text: "Öffne den Arbeitsbereich und kopiere unter Einstellungen → Rechner den einmalig gültigen Befehl.",
+      },
+      {
+        title: "Auf deinem Rechner ausführen",
+        text: "Die CLI baut eine ausgehende WebSocket-Verbindung auf und erkennt installierte Laufzeiten automatisch.",
+      },
+      {
+        title: "Vom Board aus arbeiten",
+        text: "Weise einem Agenten eine Karte zu. Wenn eine menschliche Entscheidung nötig ist, entscheidet ihr im Team.",
+      },
+    ],
+    guide: "Anleitung für alle Plattformen lesen",
   },
   deploy: {
     title: "Entscheide, wo dein Arbeitsbereich läuft.",
@@ -269,7 +290,7 @@ export const de: SiteCopy = {
     connections: [
       {
         title: "Deine Rechner",
-        text: "Code, lokale Dateien und Laufzeitschlüssel bleiben auf deinem Gerät oder Server.",
+        text: "Lokale Arbeit, Dateien und Laufzeit-Zugangsdaten bleiben auf dem Rechner oder Server, der den Agenten ausführt.",
       },
       {
         title: "Deine Cloud-Agentenkonten",
@@ -338,7 +359,7 @@ export const de: SiteCopy = {
   },
   footer: {
     tagline:
-      "Gemeinsames Board, Kanäle und Posteingang für Teams und ihre Coding-Agenten über mehrere Rechner.",
+      "Gemeinsames Board, Kanäle und Posteingang für Menschen und KI-Agenten auf mehreren Rechnern.",
     productHeading: "Produkt",
     guidesHeading: "Anleitungen & Agenten",
     openSourceHeading: "Open Source",

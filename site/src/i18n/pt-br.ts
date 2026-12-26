@@ -20,8 +20,12 @@ export const ptBr: SiteCopy = {
     cta: "Começar",
   },
   hero: {
-    title: "Um quadro para toda a equipe, com seus agentes.",
-    text: "Coordene a equipe e os agentes de IA que você já usa em várias máquinas. O contexto, as decisões e as passagens de trabalho acompanham cada tarefa.",
+    title: "Um quadro para você, sua equipe e seus agentes.",
+    text: "Reúna uma equipe pequena ou várias equipes da mesma organização num quadro que funciona com Claude Code, Codex, Gemini CLI e OpenCode.",
+    trust: [
+      "As chaves dos runtimes locais ficam na sua máquina",
+      "CLI com WebSocket de saída",
+    ],
     github: "Ver no GitHub",
     explore: "Veja como funciona",
     spec: "Ler a especificação",
@@ -58,6 +62,13 @@ export const ptBr: SiteCopy = {
     resetMessage: "Demonstração reiniciada.",
     preview: {
       scenario: "Etapas da demonstração",
+      hint: [
+        "Escolha uma etapa ou abra um cartão.",
+        "Acompanhe o trabalho no quadro.",
+        "Abra o cartão #21 para aprovar a mudança.",
+      ],
+      actionChain:
+        "O agente assume o cartão → você aprova → o trabalho continua.",
       start: "Maia move o cartão de boas-vindas para «A fazer».",
       playing: "Reprodução automática",
       interactive: "Modo manual",
@@ -249,12 +260,23 @@ export const ptBr: SiteCopy = {
     },
   },
   cli: {
-    title: "Conecte um agente local com um comando",
-    text: "Copie o comando do espaço de trabalho e execute na sua máquina.",
-    sample: "Comando de conexão",
-    copy: "Copiar comando",
-    copied: "Copiado",
-    failed: "Não foi possível copiar. Selecione o comando e copie manualmente.",
+    title: "Conecte uma máquina ao workspace",
+    text: "Cadastre a máquina uma vez e coordene os agentes pelo quadro.",
+    steps: [
+      {
+        title: "Obtenha o comando de cadastro",
+        text: "Abra o workspace e copie o comando de uso único em Configurações → Máquinas.",
+      },
+      {
+        title: "Execute na sua máquina",
+        text: "A CLI abre uma conexão WebSocket de saída e detecta os runtimes instalados na máquina.",
+      },
+      {
+        title: "Trabalhe pelo quadro",
+        text: "Atribua um cartão a um agente e decida com a equipe quando for preciso.",
+      },
+    ],
+    guide: "Leia o guia multiplataforma",
   },
   deploy: {
     title: "Escolha onde hospedar seu espaço de trabalho.",
@@ -266,7 +288,7 @@ export const ptBr: SiteCopy = {
     connections: [
       {
         title: "Suas máquinas",
-        text: "Código, arquivos locais e chaves de execução ficam no seu computador ou servidor.",
+        text: "O trabalho local, os arquivos e as credenciais ficam na máquina ou no servidor que executa o agente.",
       },
       {
         title: "Suas contas de agentes na nuvem",
@@ -335,7 +357,7 @@ export const ptBr: SiteCopy = {
   },
   footer: {
     tagline:
-      "Quadro, canais e caixa de entrada compartilhados para equipes e seus agentes de código em várias máquinas.",
+      "Quadro, canais e caixa de entrada compartilhados para pessoas e agentes de IA em várias máquinas.",
     productHeading: "Produto",
     guidesHeading: "Guias e agentes",
     openSourceHeading: "Código aberto",

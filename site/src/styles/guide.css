@@ -1,5 +1,5 @@
 .guide-header .header-inner {
-  grid-template-columns: 1fr auto;
+  grid-template-columns: 1fr auto 1fr;
 }
 .guide-header .site-brand {
   justify-self: start;
@@ -199,5 +199,45 @@
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 0 14px;
+  }
+}
+
+.guide-header .header-actions {
+  justify-self: end;
+}
+.guide-cta {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 16px 24px;
+  margin-block-start: clamp(32px, 5vw, 60px);
+  padding: clamp(18px, 3.5vw, 32px);
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-lg);
+  background: var(--owl-sidebar);
+}
+.guide-cta h2 {
+  font-size: clamp(18px, 2.25vw, 24px);
+}
+.guide-cta p {
+  color: var(--owl-muted);
+  margin-block-start: 4px;
+}
+.guide-cta-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 16px;
+}
+@media (max-width: 800px) {
+  .guide-header .header-inner {
+    grid-template-columns: 1fr auto;
+  }
+  .guide-header .guide-nav {
+    display: flex;
+    grid-column: 1 / -1;
+    grid-row: 2;
+    justify-self: start;
   }
 }

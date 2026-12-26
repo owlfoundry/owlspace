@@ -8,6 +8,18 @@ publishedDate: "2026-12-18"
 
 OwlSpaceのデーモンは指定のプロジェクトディレクトリで `opencode acp` を起動し、標準入出力でAgent Client Protocol（ACP）のメッセージをやり取りします。モデルとプロバイダーを決めるのは各マシンのOpenCodeです。マシンごとに異なる[プロバイダー](https://opencode.ai/docs/providers/)を使う場合は、デーモンを実行するOSユーザーに、そのプロバイダーへのアクセスを用意します。ワークスペースの操作には別のエージェント認証情報を使います。
 
+実行マシンごとに OwlSpace CLI をインストールします。macOS / Linux:
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+Windows（PowerShell）:
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
 [CLIの接続手順](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#enroll-a-machine-and-connect-an-agent)に沿ってマシンを登録し、エージェントの実行環境にOpenCodeを選びます。自動実行を有効にする前に、デーモンと同じOSユーザーで動作を確認します。
 
 ```sh

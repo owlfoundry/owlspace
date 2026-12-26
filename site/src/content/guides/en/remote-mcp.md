@@ -26,3 +26,5 @@ Tool discovery, resources, and writes share Core's authorization checks. Tool hi
 ## Use MCP alongside enrolled machine agents
 
 An MCP client can assemble a status report or leave a card comment without becoming an enrolled machine. Automatic dispatch still goes to a bound agent through its machine daemon. Workspace writes can affect what becomes eligible for dispatch, but the daemon starts the runtime and the runtime owns local execution. See the [cross-machine ADE architecture](/agentic-development-environment/) or [OpenCode's native integration](/agents/opencode/).
+
+Find this server in the [Glama MCP directory](https://glama.ai/mcp/servers/owlfoundry/owlspace).

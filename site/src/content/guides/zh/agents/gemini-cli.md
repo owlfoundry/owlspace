@@ -8,6 +8,18 @@ publishedDate: "2026-12-18"
 
 Gemini CLI 在 OwlSpace 中的运行环境标识为 `gemini`。守护进程会在选定的项目目录内启动 `gemini --acp`，通过标准输入与标准输出通信。请先为运行守护进程的操作系统用户配置好 [Gemini CLI 身份认证](https://geminicli.com/docs/get-started/authentication/)，并确认无需交互式弹窗即可正常调用。Gemini CLI 使用这套本地服务商凭据访问模型，OwlSpace 的设备与 Agent 注册则单独授予工作区协作权限。
 
+在每台执行设备上安装 OwlSpace CLI。macOS 或 Linux：
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+Windows 可在 PowerShell 中运行：
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
 按[通用设备与 Agent 接入流程](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#enroll-a-machine-and-connect-an-agent)完成连接后，验证本地通道：
 
 ```sh

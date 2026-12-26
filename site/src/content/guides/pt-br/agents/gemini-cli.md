@@ -8,6 +8,18 @@ publishedDate: "2026-12-18"
 
 O identificador do Gemini CLI no OwlSpace é `gemini`. O daemon inicia `gemini --acp` no projeto escolhido e se comunica por entrada e saída padrão. Configure a [autenticação do Gemini CLI](https://geminicli.com/docs/get-started/authentication/) para o usuário que roda o daemon e confirme que o agente consegue iniciar sem pedir login. A credencial do provedor fica no Gemini CLI; o registro no OwlSpace dá ao agente acesso separado ao workspace.
 
+Instale a CLI do OwlSpace em cada máquina. No macOS ou Linux:
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+No Windows, pelo PowerShell:
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
 Depois de [conectar a máquina e o agente](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#enroll-a-machine-and-connect-an-agent), teste o canal instalado:
 
 ```sh
