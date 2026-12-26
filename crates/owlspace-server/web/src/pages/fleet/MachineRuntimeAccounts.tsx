@@ -1,5 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import { useCallback, useState } from "react";
+import {
+  useInteractivePollInterval,
+  useResumeAfterIdlePoll,
+} from "../../api/polling-activity";
 import { useScopeGeneration } from "../../api/session";
 import { readable } from "../../api/workspace";
 import {
@@ -21,6 +25,7 @@ import {
   accountQuery,
   managedProviders,
   providerHarness,
+  RUNTIME_ACCOUNT_POLL_MS,
   slotNames,
 } from "./runtime-account-data";
 
@@ -39,7 +44,15 @@ export function MachineRuntimeAccounts({
 }) {
   const { t } = useLocale();
   const generation = useScopeGeneration(loginScope ?? { org: path.org });
-  const query = useQuery(accountQuery(path, account));
+  const pollInterval = useInteractivePollInterval(RUNTIME_ACCOUNT_POLL_MS);
+  const query = useQuery(accountQuery(path, account, pollInterval));
+  useResumeAfterIdlePoll(
+    pollInterval !== false,
+    true,
+    query.dataUpdatedAt,
+    RUNTIME_ACCOUNT_POLL_MS,
+    query.refetch,
+  );
   const data = readable(query);
   const refetch = query.refetch;
   const refresh = useCallback(() => {

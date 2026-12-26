@@ -1,6 +1,6 @@
-import { en } from "./en";
 import type { Schema } from "../api/session";
 import type { Key, Translate } from "./provider";
+import { hasTranslationKey } from "./translate";
 
 export const roleLabels = {
   viewer: "role.viewer",
@@ -20,5 +20,5 @@ export const priorityLabels = {
 /** Localize protocol codes without title-casing machine values into English. */
 export function codeLabel(t: Translate, code: string) {
   const key = `display.${code}` as Extract<Key, `display.${string}`>;
-  return t(Object.hasOwn(en, key) ? key : "display.unknown");
+  return t(hasTranslationKey(key) ? key : "display.unknown");
 }

@@ -6,7 +6,12 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { translator, type Translate } from "./translate";
+import {
+  ensureCatalog,
+  hasCatalog,
+  translator,
+  type Translate,
+} from "./translate";
 export type { Key, Translate } from "./translate";
 import {
   languageTag,
@@ -36,8 +41,10 @@ function configureDocument(locale: Locale) {
   document.documentElement.lang = languageTag(locale);
   document.documentElement.dir = "ltr";
 }
-export function initializeLocale() {
-  configureDocument(selectedLocale(initialPreference()));
+export function initializeLocale(): Locale {
+  const locale = selectedLocale(initialPreference());
+  configureDocument(locale);
+  return locale;
 }
 
 const Context = createContext<{
@@ -52,12 +59,39 @@ const Context = createContext<{
   t: translator("en"),
 });
 
-export function LocaleProvider({ children }: { children: ReactNode }) {
-  const [preference, setPreference] = useState(initialPreference);
+export function LocaleProvider({
+  initial,
+  children,
+}: {
+  initial?: LocalePreference;
+  children: ReactNode;
+}) {
+  const [preference, setPreference] = useState<LocalePreference>(
+    () => initial ?? initialPreference(),
+  );
   const [systemLocale, setSystemLocale] = useState(() =>
     resolveLocale(navigator.languages),
   );
-  const locale = preference === "system" ? systemLocale : preference;
+  const desired = preference === "system" ? systemLocale : preference;
+  const [loadedLocale, setLoadedLocale] = useState<Locale>(() =>
+    hasCatalog(desired) ? desired : hasCatalog("en") ? "en" : "zh",
+  );
+  const locale = hasCatalog(desired) ? desired : loadedLocale;
+
+  useEffect(() => {
+    if (hasCatalog(desired)) {
+      if (loadedLocale !== desired) setLoadedLocale(desired);
+      return;
+    }
+    let canceled = false;
+    void ensureCatalog(desired).then(() => {
+      if (!canceled) setLoadedLocale(desired);
+    });
+    return () => {
+      canceled = true;
+    };
+  }, [desired, loadedLocale]);
+
   useLayoutEffect(() => configureDocument(locale), [locale]);
   useEffect(() => {
     if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;

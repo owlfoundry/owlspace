@@ -1,5 +1,5 @@
 export function createTestDom() {
-  const noop = () => {};
+  let document;
   class Node {
     constructor(nodeType, nodeName) {
       this.nodeType = nodeType;
@@ -183,13 +183,11 @@ export function createTestDom() {
       return false;
     }
   }
-  const document = {
-    nodeType: 9,
+  document = Object.assign(new Node(9, "#document"), {
     baseURI: "https://owlspace.test/",
     activeElement: null,
     documentElement: null,
-    addEventListener: noop,
-    removeEventListener: noop,
+    visibilityState: "visible",
     createElement(tag) {
       return new Node(1, tag.toUpperCase());
     },
@@ -207,15 +205,15 @@ export function createTestDom() {
       return node;
     },
     getElementById: () => null,
-  };
+  });
   document.documentElement = new Node(1, "HTML");
-  const window = {
+  const window = Object.assign(new Node(0, "#window"), {
     document,
     HTMLIFrameElement: class {},
     HTMLElement: Node,
-    addEventListener: noop,
-    removeEventListener: noop,
-  };
+    setTimeout: (...args) => globalThis.setTimeout(...args),
+    clearTimeout: (...args) => globalThis.clearTimeout(...args),
+  });
   document.defaultView = window;
   const container = new Node(1, "DIV");
 

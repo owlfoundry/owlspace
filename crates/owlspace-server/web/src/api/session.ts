@@ -223,6 +223,18 @@ export function required<T>(result: {
   return result.data;
 }
 
+function seedEmbeddedCapabilities(
+  epoch: number,
+  session: Schema<"SessionContext"> | null,
+) {
+  if (session?.capabilities) {
+    queryClient.setQueryData(
+      ["capabilities", epoch, true],
+      session.capabilities,
+    );
+  }
+}
+
 function readSession() {
   if (pending) return pending.task;
   const start = identityEpoch();
@@ -243,14 +255,18 @@ function readSession() {
       ) {
         clearIdentity(false);
         active = current;
-        queryClient.setQueryData(["session", identityEpoch()], current);
+        const nextEpoch = identityEpoch();
+        seedEmbeddedCapabilities(nextEpoch, current);
+        queryClient.setQueryData(["session", nextEpoch], current);
         return current;
       }
       active = current;
+      seedEmbeddedCapabilities(start, current);
       if (previous && current) {
         const changes = epochs.update(previous, current);
         if (changes.length) {
           clearRuntimeAuthorityCache(queryClient, changes);
+          seedEmbeddedCapabilities(start, current);
           queryClient.setQueryData(["session", start], current);
           subscribers.forEach((notify) => notify());
         }
@@ -399,6 +415,8 @@ export function useCapabilities(authenticated: boolean | undefined) {
     queryKey: ["capabilities", current, authenticated],
     // Deployment extensions can depend on the caller. Wait for a known session, including null.
     enabled: authenticated !== undefined,
+    // Authenticated capabilities arrive embedded in /api/browser/auth/session and refresh on session revalidation.
+    staleTime: authenticated ? Infinity : 15_000,
     queryFn: async ({ signal }) => {
       const capabilities = required(
         await api.GET("/api/browser/capabilities", { signal }),

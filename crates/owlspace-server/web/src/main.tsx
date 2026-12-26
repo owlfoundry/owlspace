@@ -13,6 +13,7 @@ import { captureInstall } from "./platform/install-state";
 import { fitVisualViewport } from "./platform/visual-viewport";
 import { ThemeProvider } from "./theme";
 import { initializeLocale, LocaleProvider } from "./i18n/provider";
+import { ensureCatalog } from "./i18n/translate";
 import { App } from "./App";
 import {
   AppErrorBoundary,
@@ -44,7 +45,7 @@ const root = document.getElementById("root");
 if (root) {
   const installation = captureInstall();
   import.meta.hot?.dispose(installation.dispose);
-  initializeLocale();
+  const initialLocale = initializeLocale();
   const releaseViewport = fitVisualViewport(document.documentElement);
   import.meta.hot?.dispose(releaseViewport);
   const router = createBrowserRouter(
@@ -72,6 +73,7 @@ if (root) {
     observeHistory(historyAction, window.history.state);
   });
   import.meta.hot?.dispose(stopHistory);
+  await ensureCatalog(initialLocale);
   createRoot(root).render(
     <StrictMode>
       <QueryClientProvider client={queryClient}>

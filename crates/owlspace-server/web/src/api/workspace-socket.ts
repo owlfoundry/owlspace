@@ -20,10 +20,17 @@ export function startWorkspaceSocket(
 ) {
   let stopped = false;
   let socket: WebSocket | undefined;
+  let socketOpened = false;
   let timer: number | undefined;
   let attempt = 0;
   let transportEpoch = 0;
   let urgentOnOpen = false;
+  const hasOpenSocket = () =>
+    Boolean(
+      socket &&
+      socketOpened &&
+      (socket.readyState === undefined || socket.readyState === 1),
+    );
   const visibility = observe(() => !stopped && lifecycle.phase !== "quiesced");
   let catchUpFiles = false;
   let refreshOrg = false;
@@ -63,9 +70,11 @@ export function startWorkspaceSocket(
     url.searchParams.set("workspace_id", workspace);
     const current = createSocket(url);
     socket = current;
+    socketOpened = false;
     const isCurrent = () => !stopped && socket === current;
     current.onopen = () => {
       if (!isCurrent()) return;
+      socketOpened = true;
       const urgent = urgentOnOpen || attempt > 0;
       urgentOnOpen = false;
       attempt = 0;
@@ -96,6 +105,7 @@ export function startWorkspaceSocket(
     current.onclose = () => {
       if (!isCurrent()) return;
       socket = undefined;
+      socketOpened = false;
       transportEpoch++;
       if (lifecycle.phase !== "active") {
         urgentOnOpen = true;
@@ -108,13 +118,22 @@ export function startWorkspaceSocket(
     };
   }
   function focus() {
-    if (lifecycle.phase === "active" && !urgentOnOpen) recoverTransport(true);
+    if (lifecycle.phase !== "active" || hasOpenSocket()) return;
+    if (!socket) {
+      host.clearTimeout(timer);
+      attempt = 0;
+      urgentOnOpen = true;
+      connect();
+      return;
+    }
+    if (!urgentOnOpen) recoverTransport(true);
   }
   function park() {
     transportEpoch++;
     host.clearTimeout(timer);
     const current = socket;
     socket = undefined;
+    socketOpened = false;
     if (current) {
       current.onopen = current.onclose = current.onmessage = null;
       current.close();
@@ -131,7 +150,7 @@ export function startWorkspaceSocket(
         urgentOnOpen = true;
       }
       connect();
-      if (!urgentOnOpen) recoverTransport(true);
+      if (!urgentOnOpen && !hasOpenSocket()) recoverTransport(true);
     }
   }, host);
   function stop() {

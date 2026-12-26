@@ -95,43 +95,67 @@ function CardFace({
   dragged: boolean;
 }) {
   const { t } = useLocale();
-  const details = useQuery(cardOptions(scope, card.id));
-  const snapshot = readable(details);
-  if (accessLost(details.error)) return null;
-  const blocked = snapshot?.prerequisite_ids.some((id) => {
-    const match = cards.find((item) => item.id === id);
-    return match && !terminal(match);
+  const summary = card.summary;
+  const details = useQuery({
+    ...cardOptions(scope, card.id),
+    enabled: summary == null,
   });
+  const snapshot = readable(details);
+  if (summary == null && accessLost(details.error)) return null;
+  const freshSnapshot =
+    snapshot && snapshot.revision >= card.revision ? snapshot : undefined;
+  const hasOpenGate = freshSnapshot
+    ? Boolean(freshSnapshot.blocking_gate)
+    : summary
+      ? summary.has_open_gate
+      : Boolean(snapshot?.blocking_gate);
+  const blocked = freshSnapshot
+    ? freshSnapshot.prerequisite_ids.some((id) => {
+        const match = cards.find((item) => item.id === id);
+        return match && !terminal(match);
+      })
+    : summary
+      ? summary.dependency_blocked
+      : snapshot?.prerequisite_ids.some((id) => {
+          const match = cards.find((item) => item.id === id);
+          return match && !terminal(match);
+        });
   const tags = labels.filter(
     (label) => !label.archived_at && card.label_ids.includes(label.id),
   );
   const milestone = milestones.find(
     (milestone) => !milestone.archived_at && milestone.id === card.milestone_id,
   );
+  const assigneeIds =
+    freshSnapshot?.assignee_principal_ids ??
+    (summary
+      ? summary.assignee_principal_ids
+      : snapshot?.assignee_principal_ids);
   const assignees = people.members.filter(({ principal_id }) =>
-    snapshot?.assignee_principal_ids.includes(principal_id),
+    assigneeIds?.includes(principal_id),
   );
+  const currentCard = freshSnapshot ?? card;
   const legal =
-    writable && !snapshot?.blocking_gate
+    writable && !hasOpenGate
       ? columns.filter(
           (column) =>
-            column.id !== card.column_id && canMove(snapshot ?? card, column),
+            column.id !== card.column_id && canMove(currentCard, column),
         )
       : [];
   return (
     <article
-      className={`board-card ui-card${snapshot?.blocking_gate ? " ui-card--gate" : ""}`}
+      className={`board-card ui-card${hasOpenGate ? " ui-card--gate" : ""}`}
       data-selected={select || undefined}
       data-dragged={dragged || undefined}
-      draggable={writable && !snapshot?.blocking_gate}
+      draggable={writable && !hasOpenGate}
       onDragStart={(event) => {
-        if (!writable || snapshot?.blocking_gate) {
+        if (!writable || hasOpenGate) {
           event.preventDefault();
           return;
         }
         event.dataTransfer.setData("text/plain", card.id);
         event.dataTransfer.effectAllowed = "move";
-        dragging(snapshot ?? card);
+        dragging(currentCard);
       }}
       onDragEnd={() => dragging(null)}
     >
@@ -173,7 +197,7 @@ function CardFace({
           )}
         </Link>
       </Tooltip>
-      {snapshot?.blocking_gate ? (
+      {hasOpenGate ? (
         <div className="gate-cue">
           <StatusIcon kind="blocked" /> {t("card.decision")}
         </div>
@@ -212,7 +236,7 @@ function CardFace({
                 size="sm"
                 variant="quiet"
                 icon={<StatusIcon kind={column.category} />}
-                onClick={() => move(snapshot ?? card, column)}
+                onClick={() => move(currentCard, column)}
               >
                 {column.name}
               </Button>

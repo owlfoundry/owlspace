@@ -30,7 +30,6 @@ import {
   signOut,
 } from "./pages/Auth";
 import { forgetConnectorReturn } from "./pages/connectors/OAuthNotice";
-import { OAuthConsent } from "./pages/OAuthConsent";
 import {
   CreateOrganization,
   OrganizationCreationForm,
@@ -51,6 +50,7 @@ import {
   workspacePath,
 } from "./routes";
 import { AppShell } from "./shell/AppShell";
+import { AppShellSkeleton, isShellStartupPath } from "./shell/AppShellSkeleton";
 import { useShellGuard } from "./shell/NavigationGuard";
 import {
   accountSurfaces,
@@ -58,8 +58,6 @@ import {
   surfaceLinks,
 } from "./shell/extension-surfaces";
 import { SurfaceActions } from "./shell/SurfaceActions";
-import { SettingsExperience } from "./pages/SettingsExperience";
-import { Inbox } from "./pages/Inbox";
 import { ListPage } from "./components/layout/PageLayout";
 
 const Boards = lazy(() =>
@@ -78,6 +76,22 @@ const Files = lazy(() =>
 
 const Agents = lazy(() =>
   import("./pages/Fleet").then(({ AgentsPage }) => ({ default: AgentsPage })),
+);
+
+const Inbox = lazy(() =>
+  import("./pages/Inbox").then(({ Inbox }) => ({ default: Inbox })),
+);
+
+const SettingsExperience = lazy(() =>
+  import("./pages/SettingsExperience").then(({ SettingsExperience }) => ({
+    default: SettingsExperience,
+  })),
+);
+
+const OAuthConsent = lazy(() =>
+  import("./pages/OAuthConsent").then(({ OAuthConsent }) => ({
+    default: OAuthConsent,
+  })),
 );
 
 function DefaultLanding({ fallback }: { fallback: string }) {
@@ -201,12 +215,22 @@ function AvailableWorkspaces({
   if (redirectAgents) return <Navigate replace to={redirectAgents} />;
   if (settings)
     return (
-      <SettingsExperience
-        resolution={settings}
-        session={session}
-        capabilities={capabilities}
-        recent={recent}
-      />
+      <Suspense
+        fallback={
+          <AppShellSkeleton
+            pathname={pathname}
+            search={search}
+            label={t("common.loading")}
+          />
+        }
+      >
+        <SettingsExperience
+          resolution={settings}
+          session={session}
+          capabilities={capabilities}
+          recent={recent}
+        />
+      </Suspense>
     );
   if (scope && scope.section !== "settings" && scope.section !== "for-agents") {
     const props = { org: scope.org, workspace: scope.workspace, tenancy };
@@ -433,6 +457,20 @@ function Experience() {
     const title = t(
       knownAccount ? "app.checkingYourSession" : "app.openingOwlspace",
     );
+    if (
+      knownAccount &&
+      session.fetchStatus !== "paused" &&
+      capabilities.fetchStatus !== "paused" &&
+      isShellStartupPath(where.pathname)
+    ) {
+      return (
+        <AppShellSkeleton
+          pathname={where.pathname}
+          search={where.search}
+          label={title}
+        />
+      );
+    }
     // Avoid flashing the startup card on return to a warm login. The session
     // and capabilities still decide whether the login can be shown.
     const quiet =
@@ -513,11 +551,15 @@ function Experience() {
         <Route
           path="/oauth/consent"
           element={
-            <OAuthConsent
-              key={where.search}
-              session={session.data}
-              capabilities={capabilities.data}
-            />
+            <Suspense
+              fallback={<Startup title={t("common.loading")} quiet={false} />}
+            >
+              <OAuthConsent
+                key={where.search}
+                session={session.data}
+                capabilities={capabilities.data}
+              />
+            </Suspense>
           }
         />
         <Route path="/reset-password/:token" element={<ResetPassword />} />
