@@ -127,6 +127,16 @@
   inline-size: 100%;
   max-inline-size: none;
 }
+.auth-callback-notice {
+  margin: 0;
+  padding: 10px 12px;
+  border: 1px solid var(--owl-border);
+  border-radius: 8px;
+  background: var(--owl-surface-selected);
+  color: var(--owl-ink);
+  font-size: 13px;
+  line-height: 1.5;
+}
 .auth-provider-list {
   display: grid;
   gap: 8px;

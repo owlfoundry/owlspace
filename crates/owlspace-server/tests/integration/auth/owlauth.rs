@@ -42,6 +42,7 @@ use crate::common;
 const PROJECT: &str = "proj_test";
 const APP: &str = "app_test";
 const CALLBACK: &str = "/api/browser/auth/owlauth/callback";
+const PENDING_COOKIE: &str = "__Host-owlspace-owlauth-pending=";
 const SERVER_KEY: &str = "test-only-server-key";
 const REFRESH: &str = "test-only-provider-refresh-token";
 const CURRENT: [u8; 32] = [37; 32];
@@ -67,6 +68,7 @@ struct Provider {
     user_reads: AtomicUsize,
     exchanges: AtomicUsize,
     exchange_gate: Mutex<Option<RequestGate>>,
+    exchange_unavailable: AtomicBool,
     refreshes: AtomicUsize,
     refresh_gate: Mutex<Option<RequestGate>>,
     renewals: AtomicUsize,
@@ -81,6 +83,7 @@ struct Provider {
     config_unavailable: AtomicBool,
     login_options: Mutex<Option<(String, String)>>,
     login_starts: AtomicUsize,
+    login_lifetime_secs: AtomicI64,
     login_error: Mutex<Option<(S, &'static str)>>,
     logouts: AtomicUsize,
 }
@@ -178,12 +181,15 @@ async fn runtime_login_start(
         S::CREATED,
         Json(
             json!({"hosted_url":format!("{}/auth/interactions/test",p.origin),
-        "expires_at":(OffsetDateTime::now_utc() + Duration::minutes(10)).format(&Rfc3339).unwrap()}),
+        "expires_at":(OffsetDateTime::now_utc() + Duration::seconds(p.login_lifetime_secs.load(SeqCst))).format(&Rfc3339).unwrap()}),
         ),
     )
 }
 
-async fn runtime_exchange(State(p): State<Arc<Provider>>, Json(input): Json<Value>) -> Json<Value> {
+async fn runtime_exchange(
+    State(p): State<Arc<Provider>>,
+    Json(input): Json<Value>,
+) -> (S, Json<Value>) {
     p.exchanges.fetch_add(1, SeqCst);
     assert_eq!(input["application_id"], APP);
     assert_eq!(input["handoff_code"], "opaque-handoff");
@@ -195,7 +201,15 @@ async fn runtime_exchange(State(p): State<Arc<Provider>>, Json(input): Json<Valu
         started.send(()).unwrap();
         release.await.unwrap();
     }
-    Json(p.response(REFRESH))
+    if p.exchange_unavailable.load(SeqCst) {
+        return (
+            S::SERVICE_UNAVAILABLE,
+            Json(
+                json!({"code":"unavailable", "message":"Fixture provider outage", "request_id":"fixture"}),
+            ),
+        );
+    }
+    (S::OK, Json(p.response(REFRESH)))
 }
 
 async fn runtime_refresh(
@@ -278,6 +292,7 @@ async fn mock_with_session_lifetime(
         user_reads: AtomicUsize::new(0),
         exchanges: AtomicUsize::new(0),
         exchange_gate: Mutex::new(None),
+        exchange_unavailable: AtomicBool::new(false),
         refreshes: AtomicUsize::new(0),
         refresh_gate: Mutex::new(None),
         renewals: AtomicUsize::new(0),
@@ -292,6 +307,7 @@ async fn mock_with_session_lifetime(
         config_unavailable: AtomicBool::new(false),
         login_options: Mutex::new(None),
         login_starts: AtomicUsize::new(0),
+        login_lifetime_secs: AtomicI64::new(600),
         login_error: Mutex::new(None),
         logouts: AtomicUsize::new(0),
     });
@@ -365,25 +381,11 @@ async fn hosted_with_input(
     prior: Option<&Browser>,
     input: Value,
 ) -> axum::response::Response {
-    let handoff = call(
-        app,
-        Method::POST,
-        &format!("{BROWSER}/auth/owlauth/login"),
-        input,
-        None,
-    )
-    .await;
-    let pending = cookie(&handoff, "__Host-owlspace-owlauth-pending=");
+    let (pending, state) = start_hosted(app, p, input).await;
     let cookies = prior.map_or_else(
         || pending.clone(),
         |prior| format!("{pending}; {}", prior.cookie),
     );
-    let hosted = expect(handoff, S::OK).await;
-    assert_eq!(
-        hosted["hosted_url"],
-        format!("{}/auth/interactions/test", p.origin)
-    );
-    let state = p.pending.lock().unwrap().as_ref().unwrap().0.clone();
     let state = if wrong_state { "wrong" } else { &state };
     call(
         app,
@@ -396,6 +398,74 @@ async fn hosted_with_input(
         }),
     )
     .await
+}
+
+async fn start_hosted(app: &Router, p: &Provider, input: Value) -> (String, String) {
+    let handoff = call(
+        app,
+        Method::POST,
+        &format!("{BROWSER}/auth/owlauth/login"),
+        input,
+        None,
+    )
+    .await;
+    let pending = cookie(&handoff, PENDING_COOKIE);
+    assert!(
+        handoff.headers()[header::SET_COOKIE]
+            .to_str()
+            .unwrap()
+            .contains("; Max-Age=1800;")
+    );
+    let hosted = expect(handoff, S::OK).await;
+    assert_eq!(
+        hosted["hosted_url"],
+        format!("{}/auth/interactions/test", p.origin)
+    );
+    let state = p.pending.lock().unwrap().as_ref().unwrap().0.clone();
+    (pending, state)
+}
+
+async fn callback_with_cookie(
+    app: &Router,
+    query: &str,
+    pending: &str,
+) -> axum::response::Response {
+    call(
+        app,
+        Method::GET,
+        &format!("{CALLBACK}?{query}"),
+        Value::Null,
+        Some(&Browser {
+            cookie: pending.into(),
+            csrf: String::new(),
+        }),
+    )
+    .await
+}
+
+fn assert_callback_failure(
+    response: &axum::response::Response,
+    location: &str,
+    clear_pending: bool,
+) {
+    assert_eq!(response.status(), S::SEE_OTHER);
+    assert_eq!(response.headers()[header::LOCATION], location);
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    if clear_pending {
+        let cookie = response.headers()[header::SET_COOKIE].to_str().unwrap();
+        assert!(cookie.starts_with(PENDING_COOKIE));
+        assert!(cookie.contains("; Max-Age=0;"));
+        assert_eq!(
+            response
+                .headers()
+                .get_all(header::SET_COOKIE)
+                .iter()
+                .count(),
+            1
+        );
+    } else {
+        assert!(!response.headers().contains_key(header::SET_COOKIE));
+    }
 }
 
 async fn hosted_session(app: &Router, p: &Provider) -> (Browser, Uuid) {
@@ -961,11 +1031,11 @@ async fn owlauth_callback_replaces_the_verified_cookie_subscription() {
     let receipt = expect(call(&app, Method::PUT, &path,
         json!({"endpoint": "https://push.example.test/fixture", "keys": {"p256dh": point, "auth": B64.encode([7;16])}}),
         Some(&prior)).await, S::OK).await;
-    expect(
-        hosted_replacing(&app, &provider, true, Some(&prior)).await,
-        S::UNAUTHORIZED,
-    )
-    .await;
+    assert_callback_failure(
+        &hosted_replacing(&app, &provider, true, Some(&prior)).await,
+        "/login?auth_error=failed",
+        false,
+    );
     let get = || call(&app, Method::GET, &path, Value::Null, Some(&prior));
     assert_eq!(
         expect(get().await, S::OK).await,
@@ -977,11 +1047,11 @@ async fn owlauth_callback_replaces_the_verified_cookie_subscription() {
     let before = count().await.unwrap();
     sqlx::query("ALTER TABLE bff_sessions ADD CONSTRAINT fixture_fail_cleanup CHECK (push_enrollment_generation = 0) NOT VALID")
         .execute(&pool).await.unwrap();
-    expect(
-        hosted_replacing(&app, &provider, false, Some(&prior)).await,
-        S::INTERNAL_SERVER_ERROR,
-    )
-    .await;
+    assert_callback_failure(
+        &hosted_replacing(&app, &provider, false, Some(&prior)).await,
+        "/login?auth_error=failed",
+        true,
+    );
     assert_eq!(count().await.unwrap(), before);
     assert_eq!(generation().await.unwrap(), 0);
     assert_eq!(
@@ -1003,6 +1073,200 @@ async fn owlauth_callback_replaces_the_verified_cookie_subscription() {
     );
     assert_eq!(count().await.unwrap(), before + 1);
     assert_eq!(generation().await.unwrap(), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn owlauth_callback_returns_to_the_mounted_login_page_on_failure() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    for (base, login) in [("/", "/login"), ("/app", "/app/login")] {
+        let (app, _) = build(ServerConfig {
+            pwa_base_path: base.into(),
+            ..config(&provider, secret(&url))
+        })
+        .await;
+        let (pending, state) = start_hosted(&app, &provider, Value::Null).await;
+        let browser = Browser {
+            cookie: pending,
+            csrf: String::new(),
+        };
+        for (query, cookie, code, clear_pending) in [
+            (
+                format!("error=access_denied&state={state}&error_description=private"),
+                Some(&browser),
+                "cancelled",
+                true,
+            ),
+            (
+                format!("error=provider_unavailable&state={state}"),
+                Some(&browser),
+                "unavailable",
+                true,
+            ),
+            (
+                format!("error=provider_error&state={state}"),
+                Some(&browser),
+                "failed",
+                true,
+            ),
+            (
+                "error=access_denied&state=wrong".into(),
+                Some(&browser),
+                "failed",
+                false,
+            ),
+            (
+                format!("error=access_denied&state={state}"),
+                None,
+                "failed",
+                false,
+            ),
+            (
+                format!("error=access_denied&state={state}&state={state}"),
+                Some(&browser),
+                "failed",
+                false,
+            ),
+            (
+                format!("error=access_denied&state={state}&handoff_code=opaque-handoff"),
+                Some(&browser),
+                "failed",
+                false,
+            ),
+        ] {
+            let path = format!("{CALLBACK}?{query}");
+            let response = call(&app, Method::GET, &path, Value::Null, cookie).await;
+            assert_callback_failure(
+                &response,
+                &format!("{login}?auth_error={code}"),
+                clear_pending,
+            );
+        }
+        assert_eq!(provider.exchanges.load(SeqCst), 0);
+    }
+    server.abort();
+}
+
+#[tokio::test]
+async fn owlauth_callback_preserves_the_pending_login_from_a_newer_tab() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let (app, _) = build(config(&provider, secret(url))).await;
+    let (_, older_state) = start_hosted(&app, &provider, Value::Null).await;
+    let (pending, current_state) = start_hosted(&app, &provider, Value::Null).await;
+    assert_ne!(older_state, current_state);
+    for result in [
+        "error=expired",
+        "error=access_denied",
+        "handoff_code=opaque-handoff",
+    ] {
+        let response =
+            callback_with_cookie(&app, &format!("{result}&state={older_state}"), &pending).await;
+        assert_callback_failure(&response, "/login?auth_error=failed", false);
+    }
+    assert_eq!(provider.exchanges.load(SeqCst), 0);
+
+    let response = callback_with_cookie(
+        &app,
+        &format!("handoff_code=opaque-handoff&state={current_state}"),
+        &pending,
+    )
+    .await;
+    assert_eq!(response.headers()[header::LOCATION], "/");
+    assert!(
+        response
+            .headers()
+            .get_all(header::SET_COOKIE)
+            .iter()
+            .any(|cookie| {
+                cookie
+                    .to_str()
+                    .unwrap()
+                    .starts_with(&format!("{PENDING_COOKIE}; Max-Age=0;"))
+            })
+    );
+    expect(response, S::SEE_OTHER).await;
+    assert_eq!(provider.exchanges.load(SeqCst), 1);
+    server.abort();
+}
+
+#[tokio::test]
+async fn owlauth_callback_recognizes_timeout_without_extending_the_handoff_deadline() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let (app, _) = build(config(&provider, secret(url))).await;
+    // The fixture gives the sealed deadline directly, without waiting for real time to pass.
+    for (lifetime, result, error, clear_pending) in [
+        (600, "error=expired", "expired", true),
+        (-1, "error=expired", "expired", true),
+        (-1150, "handoff_code=opaque-handoff", "expired", true),
+        (-1, "error=access_denied", "expired", true),
+        (
+            -1,
+            "error=expired&handoff_code=opaque-handoff",
+            "failed",
+            false,
+        ),
+        (-1, "error=expired&error=expired", "failed", false),
+        (-1201, "error=expired", "failed", true),
+        (-1201, "handoff_code=opaque-handoff", "failed", true),
+    ] {
+        provider.login_lifetime_secs.store(lifetime, SeqCst);
+        let (pending, state) = start_hosted(&app, &provider, Value::Null).await;
+        let response =
+            callback_with_cookie(&app, &format!("{result}&state={state}"), &pending).await;
+        assert_callback_failure(
+            &response,
+            &format!("/login?auth_error={error}"),
+            clear_pending,
+        );
+    }
+    let damaged = callback_with_cookie(
+        &app,
+        "error=expired&state=arbitrary",
+        &format!("{PENDING_COOKIE}invalid"),
+    )
+    .await;
+    assert_callback_failure(&damaged, "/login?auth_error=failed", true);
+    assert_eq!(provider.exchanges.load(SeqCst), 0);
+    server.abort();
+}
+
+#[tokio::test]
+async fn owlauth_callback_handles_provider_outages_and_preserves_rate_limiting() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (provider, server) = mock().await;
+    let (app, _) = build(config(&provider, secret(url))).await;
+    provider.exchange_unavailable.store(true, SeqCst);
+    let callback = hosted(&app, &provider, false).await;
+    assert_callback_failure(&callback, "/login?auth_error=unavailable", true);
+    assert_eq!(provider.exchanges.load(SeqCst), 1);
+    for _ in 1..60 {
+        let response = call(&app, Method::GET, CALLBACK, Value::Null, None).await;
+        assert_callback_failure(&response, "/login?auth_error=failed", false);
+    }
+    let (pending, state) = start_hosted(&app, &provider, Value::Null).await;
+    let limited = callback_with_cookie(
+        &app,
+        &format!("handoff_code=opaque-handoff&state={state}"),
+        &pending,
+    )
+    .await;
+    assert!(!limited.headers().contains_key(header::SET_COOKIE));
+    assert_eq!(provider.exchanges.load(SeqCst), 1);
+    assert_eq!(
+        expect(limited, S::TOO_MANY_REQUESTS).await["code"],
+        "rate_limited"
+    );
     server.abort();
 }
 
@@ -1449,10 +1713,18 @@ async fn jwks_handoff_live_introspection_fenced_refresh_webhooks_and_operator_re
     .await;
     expect(denied, S::FORBIDDEN).await;
     assert!(provider.pending.lock().unwrap().is_none());
-    expect(hosted(&app, &provider, true).await, S::UNAUTHORIZED).await;
+    assert_callback_failure(
+        &hosted(&app, &provider, true).await,
+        "/login?auth_error=failed",
+        false,
+    );
     assert_eq!(provider.exchanges.load(SeqCst), 0);
     provider.wrong_jwt.store(true, SeqCst);
-    expect(hosted(&app, &provider, false).await, S::UNAUTHORIZED).await;
+    assert_callback_failure(
+        &hosted(&app, &provider, false).await,
+        "/login?auth_error=failed",
+        true,
+    );
     provider.wrong_jwt.store(false, SeqCst);
     let (browser, account) = hosted_session(&app, &provider).await;
     assert_eq!(
@@ -1605,7 +1877,11 @@ async fn jwks_handoff_live_introspection_fenced_refresh_webhooks_and_operator_re
     );
 
     provider.revision.store(4, SeqCst);
-    expect(hosted(&app, &provider, false).await, S::UNAUTHORIZED).await;
+    assert_callback_failure(
+        &hosted(&app, &provider, false).await,
+        "/login?auth_error=failed",
+        true,
+    );
     assert!(
         grant_owner(&provider, &url, &["--account-id", &account.to_string()])
             .await
