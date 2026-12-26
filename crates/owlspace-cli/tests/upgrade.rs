@@ -384,23 +384,21 @@ async fn one_shot_mirror_check_keeps_global_recommendation_and_reports_ahead() {
         config.upgrade.base_url = Some(format!("http://{}", regular.local_addr().unwrap()));
     })
     .unwrap();
-    let check = |base: Option<String>| {
-        let mut cmd = Command::new(BUILT);
-        cmd.args(["upgrade", "--check", "--json"])
-            .env("OWLSPACE_HOME", &root);
-        if let Some(base) = base {
-            cmd.args(["--base-url", &base]);
-        }
-        cmd
-    };
-    for (listener, version, override_) in [
-        (&regular, "1.0.0", false),
-        (&other, "2.0.0", true),
-        (&other, "0.0.0-aaa", true),
+    let other_url = format!("http://{}", other.local_addr().unwrap());
+    let other_source = ["--base-url", other_url.as_str()];
+    for (listener, version, args) in [
+        (&regular, "1.0.0", [].as_slice()),
+        (&regular, "1.0.0", ["--source", "auto"].as_slice()),
+        (&other, "2.0.0", other_source.as_slice()),
+        (&other, "0.0.0-aaa", other_source.as_slice()),
     ] {
-        let base = override_.then(|| format!("http://{}", listener.local_addr().unwrap()));
+        let mut check = Command::new(BUILT);
+        check
+            .args(["upgrade", "--check", "--json"])
+            .args(args)
+            .env("OWLSPACE_HOME", &root);
         let exchange = release_exchange(&Version::parse(version).unwrap(), Vec::new());
-        let output = drive_upgrade(check(base), listener, &exchange[..2]).await;
+        let output = drive_upgrade(check, listener, &exchange[..2]).await;
         assert!(
             output.status.success(),
             "{}",

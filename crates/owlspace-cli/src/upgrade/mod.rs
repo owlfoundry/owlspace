@@ -353,7 +353,7 @@ impl Operation<'_, '_> {
         matches!(
             self,
             Self::Manual {
-                source: Some(_),
+                source: Some(Source::Cdn | Source::Github),
                 ..
             } | Self::Manual {
                 base_url: Some(_),
