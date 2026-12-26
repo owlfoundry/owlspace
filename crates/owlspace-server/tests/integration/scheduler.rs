@@ -1995,6 +1995,15 @@ async fn maintenance_discards_removed_hooks_before_scheduling_the_next_wake() {
     let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
     let later = now + time::Duration::hours(1);
     let sooner = now + time::Duration::minutes(1);
+    // Keep both retry deadlines inside the same window regardless of wall time.
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=statement_timestamp(), ready_at=statement_timestamp(),
+         next_start_at=$1, remaining_kinds=1<<18",
+    )
+    .bind(later + time::Duration::minutes(1))
+    .execute(&pool)
+    .await
+    .unwrap();
     let jobs = ServerBuilder::single_organization(config(url.clone()))
         .with_maintenance_hook(RetryAt(later))
         .with_maintenance_hook(RetryAt(sooner))
