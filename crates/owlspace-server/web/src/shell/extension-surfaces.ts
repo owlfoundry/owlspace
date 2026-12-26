@@ -1,0 +1,116 @@
+import type { Schema } from "../api/session";
+import type { Org, Workspace } from "../routes";
+
+type Surface = Schema<"ExtensionSurface">;
+export type SurfaceLink = Surface & { key: string };
+
+export function sameOriginPath(
+  href: string | null | undefined,
+  origin = location.origin,
+) {
+  if (
+    !href?.startsWith("/") ||
+    href.startsWith("//") ||
+    href.includes("\\") ||
+    [...href].some(
+      (char) => char.charCodeAt(0) <= 32 || char.charCodeAt(0) === 127,
+    )
+  )
+    return null;
+  const url = new URL(href, origin);
+  return url.origin === origin ? url.href : null;
+}
+
+export function surfaceLinks(
+  surfaces: readonly Surface[],
+  origin = location.origin,
+): SurfaceLink[] {
+  const links = new Map<string, SurfaceLink>();
+  for (const surface of surfaces) {
+    const href = sameOriginPath(surface.href, origin);
+    if (!href) continue;
+    const key = JSON.stringify([
+      surface.surface_id,
+      surface.scope,
+      surface.scope_id ?? null,
+      surface.slot,
+    ]);
+    if (!links.has(key)) links.set(key, { ...surface, href, key });
+  }
+  return [...links.values()];
+}
+
+export const accountSurfaces = (links: readonly SurfaceLink[]) =>
+  links.filter(
+    ({ scope, scope_id }) => scope === "account" && scope_id == null,
+  );
+
+export const organizationSurfaces = (
+  links: readonly SurfaceLink[],
+  org: Pick<Org, "organization_id"> | undefined,
+) =>
+  org
+    ? links.filter(
+        ({ scope, scope_id }) =>
+          scope === "organization" && scope_id === org.organization_id,
+      )
+    : [];
+
+export const surfaceOptions = (links: readonly SurfaceLink[]) =>
+  links.map(({ key, label, href }) => ({
+    value: `surface:${key}`,
+    label,
+    href,
+  }));
+
+export const paletteSurfaces = (
+  links: readonly SurfaceLink[],
+  org: Pick<Org, "organization_id"> | undefined,
+  workspace: Pick<Workspace, "workspace_id"> | undefined,
+) =>
+  links.filter(({ scope, scope_id }) => {
+    if (scope_id == null) return true;
+    if (scope === "organization") return scope_id === org?.organization_id;
+    return scope === "workspace" && scope_id === workspace?.workspace_id;
+  });
+
+export function resolveSurfaceOpen(
+  id: string,
+  surfaces: readonly Surface[],
+  organizations: readonly Pick<Org, "organization_id" | "workspaces">[],
+  basePath: string,
+  origin = location.origin,
+) {
+  // Evaluate all descriptors before display deduplication; conflicting routes are ambiguous.
+  const targets = new Set<string>();
+  for (const { surface_id, scope, scope_id, href } of surfaces) {
+    if (surface_id !== id) continue;
+    const authorized =
+      scope === "account"
+        ? scope_id == null
+        : scope === "organization"
+          ? organizations.some((item) => item.organization_id === scope_id)
+          : organizations.some((item) =>
+              item.workspaces.some(
+                (workspace) =>
+                  workspace.workspace_id === scope_id &&
+                  workspace.lifecycle !== "deleted",
+              ),
+            );
+    if (!authorized) continue;
+    const target = sameOriginPath(href, origin);
+    if (!target) return null;
+    const { pathname } = new URL(target);
+    const openPath = `${basePath}open`;
+    // Encoded paths can alias an open route after server/Router decoding.
+    if (
+      pathname.includes("%") ||
+      pathname.includes("//") ||
+      pathname.toLowerCase() === openPath.toLowerCase() ||
+      pathname.toLowerCase().startsWith(`${openPath.toLowerCase()}/`)
+    )
+      return null;
+    targets.add(target);
+  }
+  return targets.size === 1 ? ([...targets][0] ?? null) : null;
+}

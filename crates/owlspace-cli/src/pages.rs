@@ -607,6 +607,7 @@ mod tests {
                 ..crate::Scope::default()
             },
             installation_id: None,
+            agent_name: None,
         };
         let calls = Arc::new(Mutex::new(Vec::new()));
         let requests = calls.clone();

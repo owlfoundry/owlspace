@@ -50,7 +50,12 @@ import {
   organizationNames,
 } from "../components/OrganizationNameFields";
 import { field, useAction } from "../components/ui/action";
-import { isInvitation, safeReturn, rememberReturn } from "../routes";
+import {
+  isInvitation,
+  safeReturn,
+  rememberReturn,
+  surfaceOpenId,
+} from "../routes";
 
 const hasLandingPage = new URL(appUrl("")).pathname !== "/";
 
@@ -260,15 +265,16 @@ export function SignInMethods({
         }
       }
       try {
-        const invite = returnTo && isInvitation(returnTo);
-        const target =
-          returnTo && (invite || consent) ? new URL(appUrl(returnTo)) : null;
+        const sealedReturn =
+          returnTo &&
+          (isInvitation(returnTo) || consent || surfaceOpenId(returnTo));
+        const target = sealedReturn ? new URL(appUrl(returnTo)) : null;
         const result = required(
           await api.POST("/api/browser/auth/owlauth/login", {
             body: owlAuthLoginBody(target, key, languageTag(locale)),
           }),
         );
-        rememberReturn(invite || consent ? null : returnTo);
+        rememberReturn(sealedReturn ? null : returnTo);
         const hosted = new URL(result.hosted_url);
         if (hosted.protocol !== "https:" && hosted.protocol !== "http:")
           throw new ValidationError("validation.loginAddress");

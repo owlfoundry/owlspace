@@ -77,6 +77,11 @@ function workspaceRoute(path: string, multi: boolean) {
   };
 }
 
+export function surfaceOpenId(path: string): string | null {
+  const id = path.startsWith("/open/") ? path.slice(6) : "";
+  return id && !/[^a-z0-9-]/.test(id) ? id : null;
+}
+
 export function safeReturn(path: unknown): string | null {
   if (typeof path !== "string" || !path.startsWith("/") || path.includes("\\"))
     return null;
@@ -88,6 +93,7 @@ export function safeReturn(path: unknown): string | null {
   )
     return null;
   const pathname = path.split(/[?#]/, 1)[0] ?? "";
+  if (pathname.startsWith("/open/")) return surfaceOpenId(path) ? path : null;
   if (pathname.includes("//")) return null;
   if (
     pathname === "/inbox" ||

@@ -77,6 +77,13 @@ export function enrollMachineCommand(origin: string, code: string) {
   return `owlspace enroll ${shellArgument(origin)} --token ${shellArgument(code)}`;
 }
 
+export function machineInstallCommand(
+  platform: InstallPlatform,
+  preset?: CliInstall | null,
+) {
+  return installCommands(preset)?.[platform];
+}
+
 export function machineEnrollmentInstructions(
   origin: string,
   code: string,

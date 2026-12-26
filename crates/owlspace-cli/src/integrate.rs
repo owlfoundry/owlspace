@@ -2,7 +2,7 @@ use clap::{Args, Subcommand};
 use owlspace_cli::{
     default_channel,
     state::{
-        CredentialIdentity, Secret, StateHome,
+        CredentialIdentity, ProfileAlias, Secret, StateHome,
         integrations::{AssetState, IntegrationExec, IntegrationReport, IntegrationSelection},
     },
 };
@@ -340,6 +340,13 @@ async fn connect(context: &mut Context<'_>, args: ConnectArgs) -> Result {
     let selection = connect_selection(context, &home, selection).await?;
     let agent = agent_id(context)?;
     let binding = registered_binding(context, &profile, agent, !dry_run).await?;
+    if context.options.human_stdout() {
+        context.agent_name = binding
+            .agents
+            .iter()
+            .find(|entry| entry.agent_id == agent)
+            .map(|entry| entry.name.clone());
+    }
     let workspace = binding.workspace_id;
     context.scope.workspace_id = Some(workspace);
     let target = profile.state.integration(
@@ -367,10 +374,7 @@ async fn connect(context: &mut Context<'_>, args: ConnectArgs) -> Result {
     if dry_run {
         return Ok(data);
     }
-    eprintln!(
-        "Connect registered Agent: {}",
-        json!({"scope": context.scope, "plan": data})
-    );
+    print_connect_plan(context, &profile.alias, agent, &data);
     if code.is_none() {
         context.confirm("Provision this Agent credential and install its integration assets?")?;
     }
@@ -394,6 +398,21 @@ async fn connect(context: &mut Context<'_>, args: ConnectArgs) -> Result {
     crate::upgrade::warn_multiple_origins(&home, &profile.alias, profile.identity.origin());
     data["daemon_reload"] = json!(daemon_command::request_reload(&home, &profile.alias).await);
     report_result(&report, data, false)
+}
+
+fn print_connect_plan(context: &Context<'_>, alias: &ProfileAlias, agent: Uuid, data: &Value) {
+    if context.options.human_stdout() {
+        let name = context
+            .agent_name
+            .as_deref()
+            .map_or_else(|| agent.to_string(), crate::terminal_output::terminal_label);
+        eprintln!("Connecting agent {name} on profile {alias}…");
+    } else {
+        eprintln!(
+            "Connect registered Agent: {}",
+            json!({"scope": context.scope, "plan": data})
+        );
+    }
 }
 
 async fn provision_secret(

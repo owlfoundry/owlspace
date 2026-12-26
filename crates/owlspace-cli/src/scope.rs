@@ -16,6 +16,7 @@ pub(super) struct Context<'a> {
     pub options: &'a Options,
     pub scope: Scope,
     pub installation_id: Option<Uuid>,
+    pub agent_name: Option<String>,
 }
 
 pub(super) struct SelectedProfile {

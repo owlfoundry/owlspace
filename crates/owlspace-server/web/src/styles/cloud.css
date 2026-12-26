@@ -96,6 +96,7 @@
 }
 
 [data-dialog-kind="machine-setup"] {
+  text-align: start;
   inline-size: min(580px, calc(100% - 32px));
 }
 [data-dialog-kind="agent-setup"] {
@@ -467,4 +468,28 @@
 }
 .agent-catalog-candidates .button[aria-pressed="true"] {
   background: color-mix(in srgb, var(--owl-accent) 10%, transparent);
+}
+
+.machine-registration-controls {
+  min-inline-size: 0;
+}
+
+.first-device-guide {
+  text-align: start;
+  display: grid;
+  gap: 8px;
+  padding: 12px 16px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+  background: var(--owl-surface);
+}
+.first-device-guide h3,
+.first-device-guide p {
+  margin: 0;
+}
+.first-device-guide h3 {
+  font-size: 14px;
+}
+.first-device-guide .button {
+  flex: none;
 }

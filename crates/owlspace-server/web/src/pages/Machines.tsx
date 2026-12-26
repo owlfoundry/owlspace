@@ -40,6 +40,7 @@ import { ConnectionForm } from "./cloud/ConnectionForms";
 import { updateCloudConnection } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import { AddMachine } from "./fleet/AddMachine";
+import { useLocalEnrollment } from "./fleet/local-enrollment";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
 import { MachineRuntimeAccounts } from "./fleet/MachineRuntimeAccounts";
 import { isOrgAdmin, WorkspaceHeading } from "./Workspace";
@@ -554,6 +555,18 @@ export function MachinesPage(props: OrganizationFleetProps) {
         ? "local"
         : undefined;
   const { registrations, cloud, refresh } = useOrganizationFleet(props, true);
+  const enrollment = useLocalEnrollment(org.organization_id);
+  // The URL seeds the picker; the issued scope controls enrollment follow-up.
+  const issuedWorkspace = enrollment.issue?.receipt
+    ? enrollment.issue.workspace
+    : undefined;
+  const enrollmentWorkspace = issuedWorkspace
+    ? org.workspaces.find(
+        (space) =>
+          space.workspace_id === issuedWorkspace &&
+          workspaceCapabilities(org, space).workspaceWrite,
+      )
+    : undefined;
   const locals: Machine[] = (readable(registrations) ?? [])
     .filter((item) => item.kind === "local_daemon")
     .map((registration) => ({
@@ -577,16 +590,12 @@ export function MachinesPage(props: OrganizationFleetProps) {
   const item = [...locals, ...connections].find(({ id }) => id === selected);
   // Org summaries for regular members omit bindings outside explicit membership.
   // A verified target projection supplies the attachment state instead of guessing from an absent ID.
-  const spaces = (
-    item && !admin
-      ? org.workspaces
-      : target && (!admin || !item)
-        ? [target]
-        : []
-  ).filter(
+  const spaces = org.workspaces.filter(
     (space) =>
       space.lifecycle !== "deleted" &&
-      (space.effective_role !== "viewer" || admin),
+      (space.effective_role !== "viewer" || admin) &&
+      ((!admin && (item || space === enrollmentWorkspace)) ||
+        (space === target && (!admin || !item))),
   );
   const projections = useQueries({
     queries: spaces.map((space) =>
@@ -632,7 +641,25 @@ export function MachinesPage(props: OrganizationFleetProps) {
       />
     );
   }
+  const enrollmentMachines = locals.flatMap((row) =>
+    row.kind === "local" && row.own && row.registration.credential_active
+      ? [
+          {
+            id: row.id,
+            name: row.name,
+            attached:
+              !!enrollmentWorkspace &&
+              isAttached(row, enrollmentWorkspace) === true,
+            reported: !!row.registration.observed_runtime_capabilities,
+            harnesses: availableHarnesses(
+              row.registration.observed_runtime_capabilities?.harnesses,
+            ),
+          },
+        ]
+      : [],
+  );
   const close = () => {
+    enrollment.reset();
     setOpening(undefined);
     if (params.has("setup"))
       setParams(
@@ -680,7 +707,6 @@ export function MachinesPage(props: OrganizationFleetProps) {
       })}
     </ul>
   );
-  const canReturn = !item || item.own ? targetWrite : undefined;
   const localsEmpty = registrations.isSuccess && locals.length === 0;
   const cloudEmpty = cloud?.isSuccess && connections.length === 0;
   const setupGrid = localsEmpty && (!cloud || cloudEmpty);
@@ -758,7 +784,13 @@ export function MachinesPage(props: OrganizationFleetProps) {
                 <Button
                   variant="primary"
                   icon={<Icon name="plus" />}
-                  onClick={() => setOpening("local")}
+                  onClick={() => {
+                    setOpening("local");
+                    enrollment.start(
+                      targetWrite?.workspace_id ?? "",
+                      registrations.isSuccess ? enrollmentMachines : undefined,
+                    );
+                  }}
                 >
                   {t("runtime.enrollMachineTitle")}
                 </Button>
@@ -813,39 +845,32 @@ export function MachinesPage(props: OrganizationFleetProps) {
           refresh={refresh}
           refreshError={registrations.error}
           machinesReady={registrations.isSuccess}
-          machines={locals.flatMap((row) =>
-            row.kind === "local" &&
-            row.own &&
-            row.registration.credential_active
-              ? [
-                  {
-                    id: row.id,
-                    name: row.name,
-                    attached: !!target && isAttached(row, target) === true,
-                    reported: !!row.registration.observed_runtime_capabilities,
-                    harnesses: availableHarnesses(
-                      row.registration.observed_runtime_capabilities?.harnesses,
-                    ),
-                  },
-                ]
-              : [],
-          )}
-          {...(canReturn
+          machines={enrollmentMachines}
+          enrollment={enrollment}
+          chooseWorkspace
+          {...(enrollmentWorkspace
             ? {
                 addAgent: (id: string) => {
                   close();
                   void navigate(
-                    buildPath({ ...props, workspace: canReturn }, "agents", {
-                      machine: id,
-                      add: "1",
-                    }),
+                    buildPath(
+                      { ...props, workspace: enrollmentWorkspace },
+                      "agents",
+                      {
+                        machine: id,
+                        add: "1",
+                      },
+                    ),
                     { state: where.state },
                   );
                 },
                 reviewAttachment: (id: string) => {
                   close();
-                  const next = new URLSearchParams(context);
-                  next.set("machine", id);
+                  const next = new URLSearchParams({
+                    machine: id,
+                    workspace: enrollmentWorkspace.workspace_id,
+                  });
+                  if (returnToAgents) next.set("return", "agents");
                   void navigate(machinePath(props, next), {
                     state: where.state,
                   });

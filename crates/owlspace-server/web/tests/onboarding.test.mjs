@@ -16,7 +16,7 @@ import {
   togglePromptPreview,
 } from "../src/pages/fleet/onboarding-state.ts";
 
-test("AddMachine auto-preselects a unique new machine, skips warning on target action, and keeps conservative close warning", () => {
+test("AddMachine auto-preselects a unique new machine", () => {
   const existing = {
     id: "m-old-1",
     name: "Old Desktop",
@@ -37,8 +37,6 @@ test("AddMachine auto-preselects a unique new machine, skips warning on target a
   assert.equal(waiting.selected, undefined);
   assert.equal(waiting.showPicker, false);
   assert.equal(waiting.shouldPoll, true);
-  assert.equal(waiting.shouldWarnOnProceed, true);
-  assert.equal(waiting.shouldWarnOnClose, true);
 
   const enrolled = {
     id: "m-new-1",
@@ -58,8 +56,6 @@ test("AddMachine auto-preselects a unique new machine, skips warning on target a
   assert.equal(enrolledState.selected?.id, "m-new-1");
   assert.equal(enrolledState.showPicker, false);
   assert.equal(enrolledState.shouldPoll, true);
-  assert.equal(enrolledState.shouldWarnOnProceed, false);
-  assert.equal(enrolledState.shouldWarnOnClose, true);
 
   const reportedState = deriveMachineOnboardingState({
     tokenIssued: true,
@@ -73,11 +69,9 @@ test("AddMachine auto-preselects a unique new machine, skips warning on target a
   assert.equal(reportedState.selected?.id, "m-new-1");
   assert.equal(reportedState.showPicker, false);
   assert.equal(reportedState.shouldPoll, false);
-  assert.equal(reportedState.shouldWarnOnProceed, false);
-  assert.equal(reportedState.shouldWarnOnClose, true);
 });
 
-test("AddMachine leaves multiple new machines unselected and keeps polling and warnings until the user chooses one", () => {
+test("AddMachine leaves multiple new machines unselected and keeps polling until the user chooses one", () => {
   const known = new Set(["m-old-1"]);
   const machines = [
     { id: "m-old-1", name: "Old", attached: true, reported: true },
@@ -97,8 +91,6 @@ test("AddMachine leaves multiple new machines unselected and keeps polling and w
   assert.equal(ambiguous.selected, undefined);
   assert.equal(ambiguous.showPicker, true);
   assert.equal(ambiguous.shouldPoll, true);
-  assert.equal(ambiguous.shouldWarnOnProceed, true);
-  assert.equal(ambiguous.shouldWarnOnClose, true);
 
   const chosenUnreported = deriveMachineOnboardingState({
     tokenIssued: true,
@@ -112,8 +104,6 @@ test("AddMachine leaves multiple new machines unselected and keeps polling and w
   assert.equal(chosenUnreported.phase, "enrolled");
   assert.equal(chosenUnreported.showPicker, true);
   assert.equal(chosenUnreported.shouldPoll, true);
-  assert.equal(chosenUnreported.shouldWarnOnProceed, false);
-  assert.equal(chosenUnreported.shouldWarnOnClose, true);
 
   const chosenReported = deriveMachineOnboardingState({
     tokenIssued: true,
@@ -126,8 +116,6 @@ test("AddMachine leaves multiple new machines unselected and keeps polling and w
   assert.equal(chosenReported.selected?.id, "m-new-1");
   assert.equal(chosenReported.phase, "reported");
   assert.equal(chosenReported.shouldPoll, false);
-  assert.equal(chosenReported.shouldWarnOnProceed, false);
-  assert.equal(chosenReported.shouldWarnOnClose, true);
 });
 
 test("AddMachine opens the conservative picker once polling refreshes after an unready issuance baseline", () => {
@@ -146,8 +134,6 @@ test("AddMachine opens the conservative picker once polling refreshes after an u
   assert.equal(beforePoll.phase, "waiting");
   assert.equal(beforePoll.showPicker, false);
   assert.equal(beforePoll.shouldPoll, true);
-  assert.equal(beforePoll.shouldWarnOnProceed, true);
-  assert.equal(beforePoll.shouldWarnOnClose, true);
 
   const stillNotRefreshed = deriveMachineOnboardingState({
     tokenIssued: true,
@@ -172,8 +158,6 @@ test("AddMachine opens the conservative picker once polling refreshes after an u
   assert.equal(afterPollRefresh.selected, undefined);
   assert.equal(afterPollRefresh.showPicker, true);
   assert.equal(afterPollRefresh.shouldPoll, true);
-  assert.equal(afterPollRefresh.shouldWarnOnProceed, true);
-  assert.equal(afterPollRefresh.shouldWarnOnClose, true);
 
   const afterManualSelection = deriveMachineOnboardingState({
     tokenIssued: true,
@@ -187,8 +171,6 @@ test("AddMachine opens the conservative picker once polling refreshes after an u
   assert.equal(afterManualSelection.selected?.id, "m-1");
   assert.equal(afterManualSelection.showPicker, true);
   assert.equal(afterManualSelection.shouldPoll, false);
-  assert.equal(afterManualSelection.shouldWarnOnProceed, false);
-  assert.equal(afterManualSelection.shouldWarnOnClose, true);
 });
 
 test("Agent onboarding suppresses close warning once credential activates and stops polling once online", () => {
@@ -203,7 +185,6 @@ test("Agent onboarding suppresses close warning once credential activates and st
   assert.equal(waiting.phase, "waiting");
   assert.equal(waiting.connected, false);
   assert.equal(waiting.shouldPoll, true);
-  assert.equal(waiting.shouldWarnOnClose, true);
 
   const activatedOffline = deriveAgentOnboardingState({
     codeIssued: true,

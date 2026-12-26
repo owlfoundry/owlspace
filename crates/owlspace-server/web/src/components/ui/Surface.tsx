@@ -71,17 +71,21 @@ export function Kbd({ children }: { children: ReactNode }) {
 export function CodeBlock({
   code,
   prompt = false,
-  singleLine = false,
+  language,
 }: {
   code: string;
   prompt?: boolean;
-  singleLine?: boolean;
+  language?: string;
 }) {
   const { t } = useLocale();
-  const [status, setStatus] = useState<"common.copied" | "common.copyFailed">();
+  const label = language ?? t("runtime.terminal");
   return (
-    <div className="code-block" data-single-line={singleLine || undefined}>
-      <pre tabIndex={singleLine ? 0 : undefined}>
+    <div className="code-block">
+      <div className="code-block-header">
+        <span>{label}</span>
+        <CodeCopyButton key={code} code={code} />
+      </div>
+      <pre dir="ltr" tabIndex={0} aria-label={label}>
         <code>
           {prompt && (
             <span className="prompt" aria-hidden="true">
@@ -91,19 +95,26 @@ export function CodeBlock({
           {code}
         </code>
       </pre>
-      <Button
-        variant="quiet"
-        onClick={async () => {
-          setStatus(
-            (await copyText(navigator, code))
-              ? "common.copied"
-              : "common.copyFailed",
-          );
-        }}
-      >
-        {t(status ?? "common.copy")}
-      </Button>
     </div>
+  );
+}
+
+function CodeCopyButton({ code }: { code: string }) {
+  const { t } = useLocale();
+  const [status, setStatus] = useState<"common.copied" | "common.copyFailed">();
+  return (
+    <Button
+      variant="quiet"
+      onClick={async () => {
+        setStatus(
+          (await copyText(navigator, code))
+            ? "common.copied"
+            : "common.copyFailed",
+        );
+      }}
+    >
+      <span aria-live="polite">{t(status ?? "common.copy")}</span>
+    </Button>
   );
 }
 export function Dialog({

@@ -4854,6 +4854,11 @@ export interface components {
             label: string;
             /** @description Scope in which the UI renders the surface. */
             scope: components["schemas"]["SurfaceScope"];
+            /**
+             * Format: uuid
+             * @description Organization or Workspace identity for tenant-specific placement. Omit for account surfaces.
+             */
+            scope_id?: string | null;
             /** @description Navigation slot identifier. */
             slot: string;
             /** @description Stable identifier of the extension surface. */

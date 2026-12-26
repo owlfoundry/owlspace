@@ -63,12 +63,14 @@ import {
   useCloseDrawerOnDesktop,
 } from "./ShellControls";
 
-export function sameOriginPath(href: string | null | undefined) {
-  if (!href?.startsWith("/") || href.startsWith("//") || href.includes("\\"))
-    return null;
-  const url = new URL(href, location.origin);
-  return url.origin === location.origin ? url.href : null;
-}
+import {
+  accountSurfaces,
+  organizationSurfaces,
+  paletteSurfaces,
+  sameOriginPath,
+  surfaceLinks,
+} from "./extension-surfaces";
+import { SurfaceActions } from "./SurfaceActions";
 
 function storedDismissal(id: string) {
   try {
@@ -300,10 +302,8 @@ export function AppShell({
   const logout = useAction();
   const guard = useShellGuard(logout.pending);
   const allowCreate = authority.organizationWrite;
-  const surfaceLinks = capabilities.surfaces.flatMap((surface) => {
-    const href = sameOriginPath(surface.href);
-    return href ? [{ ...surface, href }] : [];
-  });
+  const links = surfaceLinks(capabilities.surfaces);
+  const orgLinks = organizationSurfaces(links, org);
   const open = (path: string, state?: unknown) => {
     if (guard.locked) return;
     setDrawer(false);
@@ -386,7 +386,7 @@ export function AppShell({
         icon: "building" as const,
         run: () => open(workspacePath(tenancy, org, ws)),
       })),
-    ...surfaceLinks.map(({ label, href, scope }) => ({
+    ...paletteSurfaces(links, org, workspace).map(({ label, href, scope }) => ({
       label,
       scope,
       run: () => guard.openExternal(href),
@@ -434,6 +434,19 @@ export function AppShell({
       section={section}
       reference={reference}
       {...accountMenu}
+      accountActions={
+        <SurfaceActions
+          links={accountSurfaces(links)}
+          open={guard.openExternal}
+        />
+      }
+      bottomActions={
+        <SurfaceActions
+          links={orgLinks.filter(({ slot }) => slot === "sidebar")}
+          open={guard.openExternal}
+          className="nav-link"
+        />
+      }
       boards={boards}
       discussions={discussions}
       people={people}
@@ -449,6 +462,8 @@ export function AppShell({
           workspace={workspace}
           tenancy={tenancy}
           organizations={session.organizations}
+          orgLinks={orgLinks}
+          openSurface={guard.openExternal}
           allowCreate={allowCreate}
           inbox={section === "inbox"}
           open={open}

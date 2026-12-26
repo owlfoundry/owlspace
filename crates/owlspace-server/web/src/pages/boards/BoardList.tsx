@@ -1,3 +1,5 @@
+import { FirstDeviceGuide } from "./FirstDeviceGuide";
+import { workspaceCapabilities } from "../../api/capabilities";
 import { ListPage } from "../../components/layout/PageLayout";
 import { boardViewNameLimit, scalarCount } from "../../api/text-limits";
 import { ValidationError } from "../../i18n/validation-error";
@@ -29,10 +31,14 @@ export function BoardList({
   scope,
   props,
   writable,
+  account,
+  defaultLanding,
 }: {
   scope: Scope;
   props: WorkspaceProps;
   writable: boolean;
+  account: string;
+  defaultLanding: boolean;
 }) {
   const { t } = useLocale();
   const boards = useQuery(boardsOptions(scope));
@@ -47,6 +53,14 @@ export function BoardList({
     props.workspace,
     "boards",
   );
+  const authority = workspaceCapabilities(props.org, props.workspace);
+  const firstDevice =
+    empty &&
+    defaultLanding &&
+    props.workspace.is_default &&
+    writable &&
+    authority.machinesManage &&
+    authority.machineEnroll;
   return (
     <ListPage className="product-page board-directory">
       <WorkBar title={<strong>{t("nav.boards")}</strong>}>
@@ -76,6 +90,13 @@ export function BoardList({
             )}
           </EmptyState>
           {writable && <BoardSteps />}
+          {firstDevice && (
+            <FirstDeviceGuide
+              key={`${account}:${scope.org}:${scope.workspace}`}
+              props={props}
+              account={account}
+            />
+          )}
         </div>
       )}
       <ul className="board-index">

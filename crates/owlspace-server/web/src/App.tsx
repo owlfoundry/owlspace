@@ -1,8 +1,16 @@
 import { useLocale } from "./i18n/provider";
-import { lazy, Suspense, useEffect, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useRef,
+  useState,
+} from "react";
 import { Link, Navigate, Route, Routes, useLocation } from "react-router";
 import { readOwlAuthConfig } from "./api/owlauth-config-cache";
 import {
+  basePath,
   useCapabilities,
   useSession,
   useIdentityEpoch,
@@ -39,9 +47,17 @@ import {
   rememberReturn,
   resolveWorkspace,
   safeReturn,
+  surfaceOpenId,
   workspacePath,
 } from "./routes";
 import { AppShell } from "./shell/AppShell";
+import { useShellGuard } from "./shell/NavigationGuard";
+import {
+  accountSurfaces,
+  resolveSurfaceOpen,
+  surfaceLinks,
+} from "./shell/extension-surfaces";
+import { SurfaceActions } from "./shell/SurfaceActions";
 import { SettingsExperience } from "./pages/SettingsExperience";
 import { Inbox } from "./pages/Inbox";
 import { ListPage } from "./components/layout/PageLayout";
@@ -65,9 +81,44 @@ const Agents = lazy(() =>
 );
 
 function DefaultLanding({ fallback }: { fallback: string }) {
-  const [target] = useState(() => rememberedReturn() ?? fallback);
+  const { state } = useLocation();
+  const [target] = useState(() =>
+    state?.surfaceUnavailable ? fallback : (rememberedReturn() ?? fallback),
+  );
   useEffect(() => rememberReturn(null), []);
-  return <Navigate to={target} replace />;
+  return <Navigate to={target} state={state} replace />;
+}
+
+function OpenSurface({ target }: { target: string | null }) {
+  const { t } = useLocale();
+  const { openExternal } = useShellGuard(false);
+  const opened = useRef(false);
+  const follow = useEffectEvent((href: string) => openExternal(href, true));
+  useEffect(() => {
+    if (!target || opened.current) return;
+    opened.current = true;
+    rememberReturn(null);
+    follow(target);
+  }, [target]);
+  return target ? (
+    <Startup title={t("app.openingExtension")} quiet={false} />
+  ) : (
+    <Navigate to="/" state={{ surfaceUnavailable: true }} replace />
+  );
+}
+
+function EntrySurfaces({
+  capabilities,
+}: {
+  capabilities: Schema<"CapabilitiesResponse">;
+}) {
+  const guard = useShellGuard(false);
+  return (
+    <SurfaceActions
+      links={accountSurfaces(surfaceLinks(capabilities.surfaces))}
+      open={guard.openExternal}
+    />
+  );
 }
 
 function AvailableWorkspaces({
@@ -304,6 +355,7 @@ function AvailableWorkspaces({
           />
         </>
       )}
+      <EntrySurfaces capabilities={capabilities} />
       <Link to="/account">{t("app.accountAmpTheme")}</Link>
       <ErrorState error={logout.error} />
       <Button
@@ -396,6 +448,12 @@ function Experience() {
     !where.pathname.startsWith("/reset-password")
   )
     return <PasswordGate />;
+  const path = `${where.pathname}${where.search}${where.hash}`;
+  // The router represents a bare `?` or `#` as an empty search or hash.
+  const openId =
+    where.pathname.startsWith("/open/") && !/[?#]/.test(window.location.href)
+      ? surfaceOpenId(path)
+      : null;
   const protectedApp = session.data ? (
     <AvailableWorkspaces
       session={session.data}
@@ -408,54 +466,87 @@ function Experience() {
       state={{
         returnTo: signedOutCallback
           ? "/account"
-          : safeReturn(`${where.pathname}${where.search}${where.hash}`),
+          : where.pathname.startsWith("/open/") && !openId
+            ? null
+            : safeReturn(path),
       }}
     />
   );
   return (
-    <Routes>
-      <Route
-        path="/setup"
-        element={session.data ? <Navigate to="/" replace /> : <Setup />}
-      />
-      <Route
-        path="/login"
-        element={
-          session.data ? (
-            <Navigate to={safeReturn(where.state?.returnTo) ?? "/"} replace />
-          ) : (
-            <Login capabilities={capabilities.data} />
-          )
-        }
-      />
-      <Route
-        path="/signup"
-        element={
-          session.data ? (
-            <Navigate to="/" replace />
-          ) : (
-            <Signup enabled={capabilities.data.auth_local_signup} />
-          )
-        }
-      />
-      <Route
-        path="/invite/:token"
-        element={<Invite session={session.data} />}
-      />
-      <Route
-        path="/oauth/consent"
-        element={
-          <OAuthConsent
-            key={where.search}
-            session={session.data}
-            capabilities={capabilities.data}
-          />
-        }
-      />
-      <Route path="/reset-password/:token" element={<ResetPassword />} />
-      <Route path="/reset-password" element={<ResetComplete />} />
-      <Route path="*" element={protectedApp} />
-    </Routes>
+    <>
+      {session.data &&
+        where.pathname !== "/" &&
+        where.state?.surfaceUnavailable === true && (
+          <p className="toast toast--visible" role="status">
+            {t("app.extensionUnavailable")}
+          </p>
+        )}
+      <Routes>
+        <Route
+          path="/setup"
+          element={session.data ? <Navigate to="/" replace /> : <Setup />}
+        />
+        <Route
+          path="/login"
+          element={
+            session.data ? (
+              <Navigate to={safeReturn(where.state?.returnTo) ?? "/"} replace />
+            ) : (
+              <Login capabilities={capabilities.data} />
+            )
+          }
+        />
+        <Route
+          path="/signup"
+          element={
+            session.data ? (
+              <Navigate to="/" replace />
+            ) : (
+              <Signup enabled={capabilities.data.auth_local_signup} />
+            )
+          }
+        />
+        <Route
+          path="/invite/:token"
+          element={<Invite session={session.data} />}
+        />
+        <Route
+          path="/oauth/consent"
+          element={
+            <OAuthConsent
+              key={where.search}
+              session={session.data}
+              capabilities={capabilities.data}
+            />
+          }
+        />
+        <Route path="/reset-password/:token" element={<ResetPassword />} />
+        <Route path="/reset-password" element={<ResetComplete />} />
+        <Route
+          path="/open/*"
+          element={
+            session.data ? (
+              <OpenSurface
+                key={where.key}
+                target={
+                  openId
+                    ? resolveSurfaceOpen(
+                        openId,
+                        capabilities.isError ? [] : capabilities.data.surfaces,
+                        session.data.organizations,
+                        basePath,
+                      )
+                    : null
+                }
+              />
+            ) : (
+              protectedApp
+            )
+          }
+        />
+        <Route path="*" element={protectedApp} />
+      </Routes>
+    </>
   );
 }
 

@@ -94,6 +94,9 @@ pub struct ExtensionSurface {
     pub surface_id: String,
     /// Scope in which the UI renders the surface.
     pub scope: SurfaceScope,
+    /// Organization or Workspace identity for tenant-specific placement. Omit for account surfaces.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub scope_id: Option<Uuid>,
     /// Navigation slot identifier.
     pub slot: String,
     /// Human-readable navigation label.
@@ -986,6 +989,27 @@ mod tests {
 
     static BROWSER_OPENAPI: LazyLock<serde_json::Value> = LazyLock::new(browser_openapi_json);
     static MACHINE_OPENAPI: LazyLock<serde_json::Value> = LazyLock::new(machine_openapi_json);
+
+    #[test]
+    fn extension_surface_scope_id_round_trips_and_is_optional() {
+        let legacy = serde_json::json!({
+            "surface_id": "example",
+            "scope": "organization",
+            "slot": "navigation",
+            "label": "Example",
+            "href": "/example"
+        });
+        let mut surface: super::ExtensionSurface = serde_json::from_value(legacy.clone()).unwrap();
+        assert_eq!(surface.scope_id, None);
+        assert_eq!(serde_json::to_value(&surface).unwrap(), legacy);
+        surface.scope_id = Some(uuid::Uuid::from_u128(1));
+        let scoped = serde_json::to_value(&surface).unwrap();
+        assert_eq!(scoped["scope_id"], "00000000-0000-0000-0000-000000000001");
+        assert_eq!(
+            serde_json::from_value::<super::ExtensionSurface>(scoped).unwrap(),
+            surface
+        );
+    }
 
     #[test]
     fn browser_contract_isolates_internal_paths_and_includes_ws_hint() {

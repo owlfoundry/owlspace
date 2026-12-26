@@ -15,8 +15,6 @@ export type MachineOnboardingState = {
   selected: LocalMachineCandidate | undefined;
   showPicker: boolean;
   shouldPoll: boolean;
-  shouldWarnOnClose: boolean;
-  shouldWarnOnProceed: boolean;
 };
 
 export function deriveMachineOnboardingState({
@@ -59,8 +57,6 @@ export function deriveMachineOnboardingState({
     selected,
     showPicker,
     shouldPoll: tokenIssued && phase !== "reported",
-    shouldWarnOnClose: tokenIssued,
-    shouldWarnOnProceed: tokenIssued && !selected,
   };
 }
 

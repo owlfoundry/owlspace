@@ -81,6 +81,8 @@ export function Sidebar({
   onSignOut,
   signingOut,
   signOutNotice,
+  accountActions,
+  bottomActions,
   collapse,
 }: WorkspaceProps & {
   section: Section;
@@ -99,6 +101,8 @@ export function Sidebar({
   onSignOut: () => void;
   signingOut: boolean;
   signOutNotice: ReactNode;
+  accountActions?: ReactNode;
+  bottomActions?: ReactNode;
   collapse?: ReactNode;
 }) {
   const { t } = useLocale();
@@ -321,8 +325,10 @@ export function Sidebar({
           onSignOut,
           signingOut,
           signOutNotice,
+          accountActions,
         }}
       >
+        {bottomActions}
         <SettingsCrossLinks
           {...{ tenancy, org, workspace, state, close }}
           exclude="personal"
@@ -340,6 +346,7 @@ export function SidebarAccount({
   onSignOut,
   signingOut,
   signOutNotice,
+  accountActions,
   children,
 }: {
   session: Schema<"SessionContext">;
@@ -349,6 +356,7 @@ export function SidebarAccount({
   onSignOut: () => void;
   signingOut: boolean;
   signOutNotice: ReactNode;
+  accountActions?: ReactNode;
   children?: ReactNode;
 }) {
   const { t } = useLocale();
@@ -380,6 +388,7 @@ export function SidebarAccount({
           </div>
         )}
         <ActionMenu label={t("nav.account")}>
+          {accountActions}
           <div
             className="theme-menu"
             onClick={(event) => event.stopPropagation()}

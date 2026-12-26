@@ -38,7 +38,15 @@ import {
 import { commandPaletteShortcut } from "./keyboard";
 import { scopeLabels, visibleSettings } from "./settings";
 import { SettingsCrossLinks, SettingsNav } from "./SettingsNav";
-import { Notices, settingsCommands, sameOriginPath } from "./AppShell";
+import { Notices, settingsCommands } from "./AppShell";
+import {
+  accountSurfaces,
+  organizationSurfaces,
+  paletteSurfaces,
+  surfaceLinks,
+  surfaceOptions,
+} from "./extension-surfaces";
+import { SurfaceActions } from "./SurfaceActions";
 import { SidebarAccount } from "./Sidebar";
 import {
   ConnectionStatus,
@@ -191,6 +199,9 @@ export function SettingsShell({
       );
     }
   }
+  const links = surfaceLinks(capabilities.surfaces);
+  const orgLinks = organizationSurfaces(links, org);
+  const extensions = surfaceOptions(orgLinks);
   const scopeLabel = t(scopeLabels[target.scope]);
   const identityOrg =
     target.scope === "personal" && tenancy === "single_organization"
@@ -235,11 +246,20 @@ export function SettingsShell({
                   : "workspace-switcher"
               }
               value={identityOrg.organization_id}
-              options={session.organizations.map((entry) => ({
-                value: entry.organization_id,
-                label: entry.name,
-              }))}
-              onValueChange={switchOrganization}
+              options={[
+                ...session.organizations.map((entry) => ({
+                  value: entry.organization_id,
+                  label: entry.name,
+                })),
+                ...extensions,
+              ]}
+              onValueChange={(value) => {
+                const extension = extensions.find(
+                  (entry) => entry.value === value,
+                );
+                if (extension) openExternal(extension.href);
+                else switchOrganization(value);
+              }}
             />
           ) : target.scope !== "workspace" ? (
             <Tooltip text={identityOrg.name}>
@@ -266,7 +286,15 @@ export function SettingsShell({
           tenancy={tenancy}
           state={state}
           close={close}
-        />
+        >
+          {target.scope === "organization" && (
+            <SurfaceActions
+              links={orgLinks}
+              open={openExternal}
+              className="nav-link"
+            />
+          )}
+        </SettingsNav>
       </div>
       <SidebarAccount
         session={session}
@@ -276,6 +304,9 @@ export function SettingsShell({
         signingOut={logout.pending}
         signOutNotice={<ErrorState error={logout.error} />}
         onSignOut={requestSignOut}
+        accountActions={
+          <SurfaceActions links={accountSurfaces(links)} open={openExternal} />
+        }
       >
         <SettingsCrossLinks
           tenancy={tenancy}
@@ -456,12 +487,13 @@ export function SettingsShell({
           close={() => setPalette(false)}
           commands={[
             ...settingsCommands(t, tenancy, org, workspace, open),
-            ...capabilities.surfaces.flatMap(({ label, href, scope }) => {
-              const path = sameOriginPath(href);
-              return path
-                ? [{ label, scope, run: () => openExternal(path) }]
-                : [];
-            }),
+            ...paletteSurfaces(links, org, workspace).map(
+              ({ label, href, scope }) => ({
+                label,
+                scope,
+                run: () => openExternal(href),
+              }),
+            ),
           ]}
         />
       </div>

@@ -1391,7 +1391,7 @@ test("production discussion queries erase denied bodies, attachments and child c
 test("a validated deployment link stays same-origin after path normalization", async (t) => {
   const vite = await applicationModules(t);
   const { sameOriginPath } = await vite.ssrLoadModule(
-    "/src/shell/AppShell.tsx",
+    "/src/shell/extension-surfaces.ts",
   );
   assert.equal(
     sameOriginPath("/section/..//outside.test/settings?mode=review#anchor"),

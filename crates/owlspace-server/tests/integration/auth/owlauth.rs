@@ -1316,7 +1316,8 @@ async fn owlauth_callback_resumes_only_allowed_spa_paths() {
         .to_owned();
     assert!(consent.starts_with("/app/oauth/consent?"));
     assert!(consent.ends_with("state=opaque+%2B+state%5Ctail"));
-    for path in [&invite, &consent] {
+    let open = "/app/open/profile-tools-2".to_owned();
+    for path in [&invite, &consent, &open] {
         let callback =
             hosted_with_input(&app, &provider, false, None, json!({"return_to":path})).await;
         assert_eq!(callback.headers()[header::LOCATION], path.as_str());
@@ -1335,6 +1336,12 @@ async fn owlauth_callback_resumes_only_allowed_spa_paths() {
         "/app/oauth/consent?state=incomplete",
         "/application/invite/token",
         "/oauth/consent?state=outside",
+        "/open/profile-tools",
+        "/app/open/profile-tools/extra",
+        "/app/open/profile%2Dtools",
+        "/app/open/profile-tools?",
+        "/app/open/profile-tools#",
+        r"/app/open/profile\tools",
         &long,
         &extra,
         &malformed,
