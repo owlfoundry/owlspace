@@ -447,6 +447,8 @@ impl Pass {
         }
         // The first trigger sets the cadence. Ticks may roll an open pass across
         // a boundary after its old lease ends, but cannot open an idle pass.
+        // Keep an unfinished Automation scan's place across windows. Its next lap
+        // will revisit the prefix with the renewed cutoff.
         sqlx::query_as(
         "WITH eligible AS (
             SELECT (next_start_at <= statement_timestamp()) AS new_window,
@@ -476,7 +478,11 @@ impl Pass {
             archive_workspace_id=CASE WHEN NOT new_window THEN archive_workspace_id END,
             archive_card_id=CASE WHEN NOT new_window THEN archive_card_id END,
             archive_revisit=NOT new_window AND archive_revisit,
-            automation_cursor=CASE WHEN new_window THEN '{\"after\":null,\"revisit\":false}'::jsonb ELSE automation_cursor END,
+            automation_cursor=CASE
+                WHEN NOT new_window THEN automation_cursor
+                WHEN automation_cursor->'after' <> 'null'::jsonb
+                    THEN jsonb_set(automation_cursor,'{revisit}','true'::jsonb)
+                ELSE '{\"after\":null,\"revisit\":false}'::jsonb END,
             lease_token=gen_random_uuid(),lease_until=statement_timestamp()+$3*interval '1 second'
          FROM eligible WHERE singleton
          RETURNING cutoff_at,next_start_at,next_kind,remaining_kinds,next_extension,extension_retries,

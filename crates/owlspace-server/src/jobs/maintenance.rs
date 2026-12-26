@@ -554,7 +554,10 @@ pub(super) async fn prune_automation(
                 result.record_timeout();
             }
             Ok(Err(JobError::Database(error))) if lock_busy(&error) => result.blocked = true,
-            Ok(Err(error)) => return Err(error),
+            Ok(Err(error)) => {
+                result.blocked = true;
+                result.record_error(error);
+            }
         }
     }
     cursor.revisit |= result.blocked;
