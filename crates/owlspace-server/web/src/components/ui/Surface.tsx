@@ -178,12 +178,9 @@ export function Dialog({
       data-dialog-kind={kind}
       aria-labelledby={id}
       onClick={(event) => {
-        if (
-          !dismissOnBackdrop ||
-          !dismissible ||
-          event.target !== event.currentTarget
-        )
-          return;
+        if (event.target !== event.currentTarget) return;
+        event.stopPropagation();
+        if (!dismissOnBackdrop || !dismissible) return;
         const rect = event.currentTarget.getBoundingClientRect();
         if (
           event.clientX < rect.left ||
@@ -194,6 +191,8 @@ export function Dialog({
           close();
       }}
       onCancel={(event) => {
+        if (event.target !== event.currentTarget) return;
+        event.stopPropagation();
         event.preventDefault();
         if (dismissible) close();
       }}

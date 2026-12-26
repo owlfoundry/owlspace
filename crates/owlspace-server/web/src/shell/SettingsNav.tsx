@@ -12,7 +12,11 @@ import {
   type Tenancy,
   type Workspace,
 } from "../routes";
-import { scopeLabels, visibleSettings } from "./settings";
+import {
+  advancedWorkspacePages,
+  scopeLabels,
+  visibleSettings,
+} from "./settings";
 
 export function useSettingsEntry(account: string) {
   const where = useLocation();
@@ -80,28 +84,52 @@ export function SettingsNav({
   children?: ReactNode;
 }) {
   const { t } = useLocale();
+  const items = visibleSettings(target.scope, {
+    org: target.org,
+    workspace: target.scope === "workspace" ? target.workspace : undefined,
+  });
+  const primary =
+    target.scope === "workspace"
+      ? items.filter(([page]) => !advancedWorkspacePages.has(page))
+      : items;
+  const advanced =
+    target.scope === "workspace"
+      ? items.filter(([page]) => advancedWorkspacePages.has(page))
+      : [];
+  const renderLink = ([page, label, icon]: (typeof items)[number]) => (
+    <NavLink
+      key={page}
+      end
+      to={settingsTargetPath(tenancy, {
+        ...target,
+        page,
+      } as SettingsTarget)}
+      state={state}
+      onClick={close}
+      className="nav-link"
+      data-current-section={target.page === page || undefined}
+    >
+      <Icon name={icon} />
+      <span>{t(label)}</span>
+    </NavLink>
+  );
   return (
     <nav aria-label={t(scopeLabels[target.scope])} className="settings-nav">
-      {visibleSettings(target.scope, {
-        org: target.org,
-        workspace: target.scope === "workspace" ? target.workspace : undefined,
-      }).map(([page, label, icon]) => (
-        <NavLink
-          key={page}
-          end
-          to={settingsTargetPath(tenancy, {
-            ...target,
-            page,
-          } as SettingsTarget)}
-          state={state}
-          onClick={close}
-          className="nav-link"
-          data-current-section={target.page === page || undefined}
+      {primary.map(renderLink)}
+      {advanced.length > 0 && (
+        <details
+          className="settings-nav-advanced"
+          open={advancedWorkspacePages.has(target.page) || undefined}
         >
-          <Icon name={icon} />
-          <span>{t(label)}</span>
-        </NavLink>
-      ))}
+          <summary>
+            <span>{t("settings.advancedGroup")}</span>
+            <Icon name="chevron" />
+          </summary>
+          <div className="settings-nav-advanced-items">
+            {advanced.map(renderLink)}
+          </div>
+        </details>
+      )}
       {children}
     </nav>
   );

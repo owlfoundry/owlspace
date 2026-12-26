@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Link, useLocation } from "react-router";
 import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { connectorCapabilities } from "../api/capabilities";
 import { connectorActions } from "../api/connector-model";
@@ -41,7 +42,8 @@ import { OperationForm } from "../components/ui/Operations";
 import { field, isRevisionConflict, useAction } from "../components/ui/action";
 import { formatDate } from "../i18n/locale";
 import { useLocale } from "../i18n/provider";
-import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
+import { organizationSettingsPath } from "../routes";
+import { isOrgAdmin, WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 import {
   ConnectorEditor,
   ConnectorSearchEmpty,
@@ -74,7 +76,11 @@ const statuses = {
 } as const;
 
 export function Connectors(
-  props: { account: string; org: WorkspaceProps["org"] } & (
+  props: {
+    account: string;
+    org: WorkspaceProps["org"];
+    tenancy?: WorkspaceProps["tenancy"];
+  } & (
     | { scope: "workspace"; workspace: WorkspaceProps["workspace"] }
     | { scope: "personal" | "organization"; workspace?: never }
   ),
@@ -88,6 +94,8 @@ export function Connectors(
   return (
     <ConnectorScopeView
       location={location}
+      orgModel={props.org}
+      tenancy={props.tenancy ?? "single_organization"}
       account={props.account}
       writable={connectorCapabilities(props.org, props.workspace)[props.scope]}
       generation={generation}
@@ -98,11 +106,15 @@ export function Connectors(
 function ConnectorScopeView({
   account,
   location,
+  orgModel,
+  tenancy,
   writable,
   generation,
 }: {
   account: string;
   location: ConnectorLocation;
+  orgModel: WorkspaceProps["org"];
+  tenancy: WorkspaceProps["tenancy"];
   writable: boolean;
   generation: number;
 }) {
@@ -130,6 +142,8 @@ function ConnectorScopeView({
       {data ? (
         <ConnectorDirectory
           location={location}
+          orgModel={orgModel}
+          tenancy={tenancy}
           items={items}
           rows={data.connectors}
           oauthStarting={oauthStarting}
@@ -169,6 +183,8 @@ function ConnectorHeading({
 
 function ConnectorDirectory({
   location,
+  orgModel,
+  tenancy,
   items,
   rows,
   oauthStarting,
@@ -176,6 +192,8 @@ function ConnectorDirectory({
   account,
 }: {
   location: ConnectorLocation;
+  orgModel: WorkspaceProps["org"];
+  tenancy: WorkspaceProps["tenancy"];
   items: Items;
   rows: Connector[];
   oauthStarting: { current: boolean };
@@ -183,6 +201,7 @@ function ConnectorDirectory({
   account: string;
 }) {
   const { t } = useLocale();
+  const where = useLocation();
   const [editor, setEditor] = useState<Connector | "add" | null>(null);
   const [inspectId, setInspectId] = useState<string>();
   const [busy, setBusy] = useState(false);
@@ -203,13 +222,18 @@ function ConnectorDirectory({
     if (!inspect) setInspectId(undefined);
   }, [editorAvailable, inspect]);
   const showConfig = location.scope === "organization";
+  const showWorkspaceReadiness = location.scope === "workspace";
   const hasComposio = rows.some(
     ({ driver_kind }) => driver_kind === "composio",
   );
   const projectOptions = composioConfigOptions(location.org);
   const config = useQuery({
     ...projectOptions,
-    enabled: showConfig || hasComposio || (writable && editor === "add"),
+    enabled:
+      showConfig ||
+      showWorkspaceReadiness ||
+      hasComposio ||
+      (writable && editor === "add"),
   });
   const status = readable(config);
   const projectConfigured = config.isSuccess ? status?.configured : undefined;
@@ -220,7 +244,7 @@ function ConnectorDirectory({
     <>
       {config.isPending && <Skeleton label={t("connectors.loadingConfig")} />}
       <ErrorState error={config.error} again={() => void config.refetch()} />
-      {projectConfigured === false && (
+      {projectConfigured === false && !showWorkspaceReadiness && (
         <p className="muted">{t("connectors.missingKeyHint")}</p>
       )}
     </>
@@ -321,7 +345,43 @@ function ConnectorDirectory({
           }
         />
       )}
-      {(showConfig || hasComposio) && projectFeedback}
+      {showWorkspaceReadiness && status && (
+        <section className="connector-config" aria-label="Composio Cloud">
+          <div className="stack connector-readiness-copy">
+            <div className="row collab-wrap">
+              <strong>Composio Cloud</strong>
+              <Pill tone={status.configured ? "success" : "neutral"}>
+                {t(
+                  status.configured
+                    ? "connectors.configured"
+                    : "connectors.notConfigured",
+                )}
+              </Pill>
+            </div>
+            <p className="muted">
+              {t(
+                status.configured
+                  ? "connectors.workspaceComposioReady"
+                  : "connectors.missingKeyHint",
+              )}
+            </p>
+          </div>
+          {isOrgAdmin(orgModel) && (
+            <Link
+              className="button button--secondary button--sm"
+              to={organizationSettingsPath(tenancy, orgModel, "connectors")}
+              state={where.state}
+            >
+              {t(
+                status.configured
+                  ? "connectors.manageInOrg"
+                  : "connectors.configureInOrg",
+              )}
+            </Link>
+          )}
+        </section>
+      )}
+      {(showConfig || showWorkspaceReadiness || hasComposio) && projectFeedback}
       <ErrorState
         error={items.error}
         {...(!busy && { again: () => void items.refetch() })}

@@ -158,9 +158,6 @@ label.scope-choice {
 .machine-detail > .settings-card--form {
   max-inline-size: none;
 }
-.machines-page.machine-detail {
-  max-inline-size: 800px;
-}
 .runtime-inventory {
   padding: 12px 16px;
 }
@@ -491,21 +488,115 @@ ul.runtime-section > li + li {
   }
 }
 
-.attached-machines {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr);
-  justify-items: start;
-  gap: 6px;
-  padding-block-end: 10px;
+.agent-directory-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 14px;
+  padding-block-end: 14px;
+  margin-block-end: 4px;
   border-block-end: 1px solid var(--owl-border);
 }
-.attached-machines-heading {
-  inline-size: 100%;
+.agent-directory-filters {
+  flex: 1 1 240px;
+  min-inline-size: 0;
+}
+.agent-directory-count {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.agent-colleague-row {
+  padding-block: 12px;
+  gap: 16px;
+}
+.agent-colleague-row .agent-identity {
+  gap: 12px;
+}
+.agent-colleague-row .agent-badge {
+  flex-basis: 36px;
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: 8px;
   font-size: 13px;
 }
-.attached-machines h2 {
-  font-size: 14px;
+.agent-colleague-row .agent-identity strong {
+  font-size: 14.5px;
+  font-weight: 610;
+}
+.runtime-field-list {
+  display: grid;
+  gap: 12px;
+}
+.runtime-field-item {
+  display: grid;
+  gap: 5px;
+}
+.runtime-field-head {
+  gap: 6px 12px;
+}
+.runtime-field-label {
+  font-size: 13.5px;
+  font-weight: 560;
+}
+.runtime-readonly-value {
+  display: block;
+  padding: 7px 10px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-sm);
+  background: var(--owl-surface-subtle);
+  font-size: 13px;
+}
+.inherited-instructions-card,
+.agent-overview-card,
+.agent-connect-callout {
+  padding: 14px 16px;
+  border: 1px solid var(--owl-border);
+  border-radius: 10px;
+  background: var(--owl-surface-subtle);
+}
+.inherited-instructions-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+.inherited-instructions-title {
+  flex: 1 1 0;
+  min-inline-size: 0;
+}
+.inherited-instructions-card h3 {
   margin: 0;
+  font-size: 14px;
+  font-weight: 610;
+}
+.inherited-instructions-body,
+.inherited-instructions-empty {
+  margin-block-start: 10px;
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--owl-border);
+  font-size: 13.5px;
+}
+.agent-overview-footer {
+  padding-block-start: 10px;
+  border-block-start: 1px solid var(--owl-border);
+  font-size: 13.5px;
+}
+.drawer-save-bar {
+  position: sticky;
+  inset-block-end: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  margin-block-start: 8px;
+  padding: 10px 14px;
+  border: 1px solid var(--owl-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--owl-surface);
+  box-shadow: var(--owl-elevation);
 }
 
 .group-member {
@@ -547,18 +638,60 @@ ul.runtime-section > li + li {
   max-inline-size: 28ch;
 }
 dialog[data-dialog-kind="agent-inspector"][open] {
-  inline-size: min(960px, calc(100% - 32px));
+  position: fixed;
+  inset-block: calc(var(--view-top) + var(--overlay-bottom)) 0;
+  inset-inline: auto 0;
+  margin: 0;
+  inline-size: min(520px, 100vw);
+  max-inline-size: none;
+  block-size: calc(var(--view-height) - var(--overlay-bottom));
+  max-block-size: none;
+  padding-block-start: var(--safe-top);
+  padding-inline-end: var(--safe-end);
+  padding-block-end: var(--safe-bottom);
+  border-start-start-radius: var(--radius-lg);
+  border-end-start-radius: var(--radius-lg);
+  border-start-end-radius: 0;
+  border-end-end-radius: 0;
+  border-inline-end: 0;
 }
-@media (width < 960px) {
+dialog[data-dialog-kind="agent-inspector"] > .dialog-content {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  padding: 0;
+  overflow: hidden;
+}
+.agent-inspector-drawer {
+  display: flex;
+  flex-direction: column;
+  flex: 1 1 auto;
+  min-block-size: 0;
+}
+.agent-drawer-hero {
+  flex: none;
+  display: grid;
+  gap: 12px;
+  padding: 14px 18px 0;
+  background: var(--owl-surface);
+}
+.drawer-tabs {
+  margin-inline: -18px;
+  padding-inline: 18px;
+}
+.agent-drawer-body {
+  flex: 1 1 auto;
+  min-block-size: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: thin;
+  padding: 18px 18px 24px;
+}
+@media (width < 600px) {
   dialog[data-dialog-kind="agent-inspector"][open] {
     inset: calc(var(--view-top) + var(--overlay-bottom)) 0 auto;
-    margin: 0;
-    padding: var(--safe-top) var(--safe-right) var(--safe-bottom)
-      var(--safe-left);
+    padding-inline-start: var(--safe-start);
     inline-size: 100%;
-    max-inline-size: none;
-    block-size: calc(var(--view-height) - var(--overlay-bottom));
-    max-block-size: none;
     border: 0;
     border-radius: 0;
   }
@@ -794,8 +927,7 @@ dialog[data-dialog-kind="agent-inspector"][open] {
 }
 
 .machines-page {
-  max-inline-size: 1160px;
-  margin-inline: auto;
+  min-inline-size: 0;
 }
 .machine-directory {
   display: grid;
@@ -861,8 +993,32 @@ dialog[data-dialog-kind="agent-inspector"][open] {
   color: var(--owl-muted);
   font-size: 13px;
 }
+.machine-workspace-group + .machine-workspace-group {
+  border-block-start: 1px solid var(--owl-border);
+}
+.machine-workspace-group-label {
+  padding: 10px 16px 4px;
+  color: var(--owl-subtle);
+  font-size: 11.5px;
+  font-weight: 620;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+}
+.scope-choice--all {
+  padding: 10px 12px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+  background: var(--owl-surface-subtle);
+}
+.scope-all-hint {
+  display: block;
+  margin-block-start: 2px;
+}
 .machine-detail-tools {
   margin-block: 8px 16px;
+}
+.machine-detail > .segmented {
+  margin-block-end: 18px;
 }
 [dir="rtl"] .machine-detail-back svg {
   scale: -1 1;

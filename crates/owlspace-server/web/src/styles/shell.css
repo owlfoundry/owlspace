@@ -138,11 +138,11 @@ a.nav-label:hover {
   display: flex;
   align-items: center;
   gap: 8px;
-  min-block-size: 30px;
-  padding: 4px 8px;
+  min-block-size: 32px;
+  padding: 5px 8px;
   color: var(--owl-muted);
   border-radius: var(--radius-sm);
-  font-size: 12px;
+  font-size: 13.5px;
   font-weight: 510;
   text-decoration: none;
 }
@@ -239,7 +239,7 @@ a.nav-label:hover {
   text-overflow: ellipsis;
 }
 .profile-link strong {
-  font-size: 12px;
+  font-size: 13px;
   font-weight: 620;
 }
 .profile-link small {

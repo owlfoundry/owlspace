@@ -217,8 +217,17 @@ function organizationRoute(path: string, multi: boolean) {
   )
     return null;
   const page = multi ? scopedPage : settingsOrPage;
-  if (page !== undefined && !isSettingPage("organization", page)) return null;
-  return { org: multi ? orgOrSettings : undefined, page };
+  let canonicalPage: SettingPage<"organization"> | undefined;
+  if (page === "workspaces") canonicalPage = "general";
+  else if (page !== undefined) {
+    if (!isSettingPage("organization", page)) return null;
+    canonicalPage = page;
+  }
+  return {
+    org: multi ? orgOrSettings : undefined,
+    page: canonicalPage,
+    requested: page,
+  };
 }
 
 export type SettingsTarget =
@@ -368,7 +377,7 @@ export function resolveSettings(
         )
       : organizations[0];
     if (!org) return null;
-    requested = organization.page;
+    requested = organization.requested;
     target = {
       scope: "organization",
       page: organization.page ?? "general",

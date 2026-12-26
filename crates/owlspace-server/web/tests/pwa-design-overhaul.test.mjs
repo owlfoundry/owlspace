@@ -1,0 +1,765 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { act, createElement as h, useState } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
+import { lifecycleHarness } from "./lifecycle-harness.mjs";
+import { createTestDom } from "./test-dom.mjs";
+
+const oid = "0194f320-0001-7000-8000-000000000000";
+const wid = "0194f320-0002-7000-8000-000000000000";
+const mid = "0194f320-0003-7000-8000-000000000000";
+const cloudId = "0194f320-0004-7000-8000-000000000000";
+
+const workspace = {
+  workspace_id: wid,
+  name: "Studio",
+  lifecycle: "active",
+  effective_role: "admin",
+  default_access: "write",
+  is_default: true,
+};
+const archivedWorkspace = {
+  workspace_id: "0194f320-0009-7000-8000-000000000000",
+  name: "Legacy Archive",
+  lifecycle: "archived",
+  effective_role: "admin",
+  default_access: "read",
+  is_default: false,
+};
+const org = {
+  organization_id: oid,
+  name: "OwlFoundry",
+  role: "owner",
+  workspaces: [workspace, archivedWorkspace],
+};
+
+async function createSurfaceHarness(t) {
+  const { vite } = await lifecycleHarness(t);
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  t.after(() => client.clear());
+  const load = (path) => vite.ssrLoadModule(`/src/${path}`);
+  const render = (element, path = "/") =>
+    renderToStaticMarkup(
+      h(
+        QueryClientProvider,
+        { client },
+        h(MemoryRouter, { initialEntries: [path] }, element),
+      ),
+    );
+  return { client, load, render };
+}
+
+test("PageShell enforces 3-tier widths and SettingsNav groups workspace advanced items", async (t) => {
+  const { load, render } = await createSurfaceHarness(t);
+  const { PageShell, SettingsPage, ListPage, CanvasPage } = await load(
+    "components/layout/PageLayout.tsx",
+  );
+  const { settingsPageWidth, advancedWorkspacePages } =
+    await load("shell/settings.ts");
+  const { SettingsNav } = await load("shell/SettingsNav.tsx");
+  const { resolveSettings } = await load("routes.ts");
+
+  assert.match(
+    render(h(PageShell, { width: "narrow" }, "Body")),
+    /data-page-width="narrow"/,
+  );
+  assert.match(
+    render(h(SettingsPage, null, "Form")),
+    /data-page-width="narrow"/,
+  );
+  assert.match(
+    render(h(ListPage, null, "Directory")),
+    /data-page-width="standard"/,
+  );
+  assert.match(render(h(CanvasPage, null, "Board")), /data-page-width="fluid"/);
+
+  assert.equal(settingsPageWidth("workspace", "general"), "narrow");
+  assert.equal(settingsPageWidth("workspace", "webhooks"), "narrow");
+  assert.equal(settingsPageWidth("workspace", "limits"), "narrow");
+  assert.equal(settingsPageWidth("workspace", "members"), "standard");
+  assert.equal(settingsPageWidth("workspace", "connectors"), "standard");
+  assert.equal(settingsPageWidth("organization", "general"), "narrow");
+  assert.equal(settingsPageWidth("organization", "machines"), "standard");
+
+  assert.deepEqual(
+    [...advancedWorkspacePages],
+    ["dispatch-groups", "webhooks", "limits"],
+  );
+
+  const generalTarget = resolveSettings(
+    `/${wid}/settings/general`,
+    "",
+    "single_organization",
+    [org],
+  ).target;
+  const navGeneral = render(
+    h(SettingsNav, {
+      target: generalTarget,
+      tenancy: "single_organization",
+      state: null,
+      close() {},
+    }),
+    `/${wid}/settings/general`,
+  );
+  assert.match(navGeneral, /class="settings-nav-advanced"/);
+  assert.doesNotMatch(
+    navGeneral,
+    /<details class="settings-nav-advanced" open/,
+  );
+  assert.match(navGeneral, /Agent Guidelines/);
+
+  const webhooksTarget = resolveSettings(
+    `/${wid}/settings/webhooks`,
+    "",
+    "single_organization",
+    [org],
+  ).target;
+  const navWebhooks = render(
+    h(SettingsNav, {
+      target: webhooksTarget,
+      tenancy: "single_organization",
+      state: null,
+      close() {},
+    }),
+    `/${wid}/settings/webhooks`,
+  );
+  assert.match(navWebhooks, /<details class="settings-nav-advanced" open/);
+});
+
+test("Workspace Webhooks pairs organization inheritance with workspace-specific empty copy", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { Webhooks } = await load("pages/Webhooks.tsx");
+  const { hookKey } = await load("pages/webhooks/model.ts");
+  const { workspaceKey } = await load("api/workspace.ts");
+
+  const scope = { org: oid, workspace: wid };
+  client.setQueryData(hookKey(scope), {
+    webhooks: [],
+    event_types: ["card.created"],
+  });
+  client.setQueryData(workspaceKey(scope, "webhooks", "inheritance"), {
+    inherit_org_webhooks: true,
+  });
+
+  const html = render(
+    h(Webhooks, {
+      org,
+      workspace,
+      tenancy: "single_organization",
+    }),
+    `/${wid}/settings/webhooks`,
+  );
+  assert.match(html, /\bwebhook-inheritance\b/);
+  assert.match(html, /Inherit Organization webhooks/);
+  assert.match(html, /No workspace-specific webhooks yet/);
+});
+
+test("Workspace Connectors surfaces Organization Composio readiness even when workspace list is empty", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { Connectors } = await load("pages/Connectors.tsx");
+  const { connectorListOptions, composioConfigOptions } =
+    await load("api/connectors.ts");
+
+  client.setQueryData(
+    connectorListOptions({ org: oid, workspace: wid, scope: "workspace" })
+      .queryKey,
+    { connectors: [] },
+  );
+  client.setQueryData(composioConfigOptions(oid).queryKey, {
+    configured: false,
+    configuration_revision: null,
+  });
+
+  const unconfiguredHtml = render(
+    h(Connectors, {
+      account: "alex",
+      org,
+      workspace,
+      scope: "workspace",
+      tenancy: "single_organization",
+    }),
+    `/${wid}/settings/connectors`,
+  );
+  assert.match(unconfiguredHtml, /Composio Cloud/);
+  assert.match(unconfiguredHtml, /Not configured/);
+  assert.match(
+    unconfiguredHtml,
+    /href="\/organization\/settings\/connectors"[^>]*>Configure key/,
+  );
+
+  client.setQueryData(composioConfigOptions(oid).queryKey, {
+    configured: true,
+    configuration_revision: 3,
+  });
+  const configuredHtml = render(
+    h(Connectors, {
+      account: "alex",
+      org,
+      workspace,
+      scope: "workspace",
+      tenancy: "single_organization",
+    }),
+    `/${wid}/settings/connectors`,
+  );
+  assert.match(configuredHtml, /Composio Cloud/);
+  assert.match(configuredHtml, /Configured/);
+  assert.match(
+    configuredHtml,
+    /href="\/organization\/settings\/connectors"[^>]*>Organization settings/,
+  );
+});
+
+test("Files renders standard underline scope tabs instead of capsule buttons", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { Files } = await load("pages/Files.tsx");
+
+  client.setQueryData(["capabilities"], {
+    tenancy_mode: "single_organization",
+    space_files_enabled: true,
+    surfaces: [],
+  });
+
+  const html = render(
+    h(Files, {
+      org,
+      workspace,
+      tenancy: "single_organization",
+      account: "alex",
+    }),
+    `/${wid}/files`,
+  );
+  assert.match(html, /class="surface-tabs files-tabs" role="tablist"/);
+  const tabs = Array.from(
+    html.matchAll(/role="tab"[^>]*>([^<]+)<\/button>/g),
+    ([, label]) => label,
+  );
+  assert.deepEqual(tabs, [
+    "Workspace",
+    "Organization",
+    "Personal",
+    "Chat Files",
+  ]);
+});
+
+test("AgentsPage renders single truthful status badge and offline queue CTA without 3-pill jargon", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { AgentsPage } = await load("pages/Fleet.tsx");
+  const { WorkspaceProjection } = await load("shell/WorkspaceProjection.ts");
+  const { cloudConnectionsOptions } = await load("pages/cloud/Connections.tsx");
+
+  client.setQueryData(cloudConnectionsOptions(oid).queryKey, []);
+  client.setQueryData(["workspace", oid, wid, "dms"], []);
+
+  const localMachine = {
+    machine_id: mid,
+    name: "Studio MacBook",
+    kind: "local_daemon",
+    owned_by_me: true,
+    credential_active: true,
+  };
+  const agents = [
+    {
+      agent_id: "0194f320-0011-7000-8000-000000000000",
+      name: "Builder",
+      presence: "online",
+      credential_active: true,
+      attention_ready: true,
+      dispatch_eligible: true,
+      delivery_purposes: ["attention"],
+      owner_can_write: true,
+    },
+    {
+      agent_id: "0194f320-0012-7000-8000-000000000000",
+      name: "Reviewer",
+      presence: "offline",
+      credential_active: true,
+      attention_ready: true,
+      dispatch_eligible: false,
+      delivery_purposes: ["attention"],
+      owner_can_write: true,
+    },
+    {
+      agent_id: "0194f320-0013-7000-8000-000000000000",
+      name: "Broken Runner",
+      presence: "offline",
+      credential_active: false,
+      attention_ready: false,
+      dispatch_eligible: false,
+      delivery_purposes: [],
+      owner_can_write: true,
+    },
+  ];
+  const people = {
+    members: [],
+    agents,
+    fleet: [{ machine: localMachine, agents, pending: false, error: null }],
+    fleetPending: false,
+    fleetError: null,
+  };
+
+  const html = render(
+    h(
+      WorkspaceProjection,
+      {
+        value: {
+          people,
+          interruptedAt: 0,
+          channels: { data: [], isPending: false, error: null },
+        },
+      },
+      h(AgentsPage, {
+        org,
+        workspace,
+        tenancy: "single_organization",
+        account: "alex",
+      }),
+    ),
+    `/${wid}/agents`,
+  );
+
+  assert.match(html, /class="agent-directory-toolbar"/);
+  assert.match(html, /Online/);
+  assert.match(html, /Offline/);
+  assert.match(html, /Needs setup/);
+  assert.match(html, /Message · Queues until online/);
+  assert.doesNotMatch(html, /Credential active/);
+  assert.doesNotMatch(html, /Attention ready/);
+});
+
+test("MachinesPage renders flat unified directory filter and All workspaces cloud scope checkbox", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { MachinesPage } = await load("pages/Machines.tsx");
+  const { cloudConnectionsOptions } = await load("pages/cloud/Connections.tsx");
+  const { workspaceMachineOptions } = await load("api/projects.ts");
+
+  client.setQueryData(
+    ["organization-machines", oid, true, "alex"],
+    [
+      {
+        machine_id: mid,
+        name: "Workstation",
+        kind: "local_daemon",
+        owned_by_me: true,
+        credential_active: true,
+        workspace_ids: [wid],
+      },
+    ],
+  );
+  client.setQueryData(cloudConnectionsOptions(oid).queryKey, [
+    {
+      machine_id: cloudId,
+      name: "Hosted Runtime",
+      provider_kind: "a13n_service",
+      base_url: "https://runtime.example.test",
+      owner_account_id: "alex",
+      api_key_configured: true,
+      workspace_scope: "all_workspaces",
+      workspace_ids: [wid],
+    },
+  ]);
+  for (const ws of org.workspaces) {
+    client.setQueryData(
+      workspaceMachineOptions({ org: oid, workspace: ws.workspace_id })
+        .queryKey,
+      [{ machine_id: mid }, { machine_id: cloudId }],
+    );
+  }
+
+  const listHtml = render(
+    h(MachinesPage, {
+      org,
+      tenancy: "single_organization",
+      account: "alex",
+    }),
+    `/organization/settings/machines`,
+  );
+  assert.match(listHtml, /Local devices/);
+  assert.match(listHtml, /Cloud runtimes/);
+  assert.match(listHtml, /Workstation/);
+  assert.match(listHtml, /Hosted Runtime/);
+
+  const detailHtml = render(
+    h(MachinesPage, {
+      org,
+      tenancy: "single_organization",
+      account: "alex",
+    }),
+    `/organization/settings/machines?machine=${cloudId}`,
+  );
+  assert.match(detailHtml, /aria-label="All workspaces"/);
+  assert.match(detailHtml, /Active workspaces/);
+  assert.match(detailHtml, /Archived workspaces/);
+});
+
+test("OrganizationStorageQuotas matches structural row and slot geometry across loading and populated states", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { OrganizationStorageQuotas } = await load(
+    "pages/files/OrganizationStorageQuotas.tsx",
+  );
+  const { organizationUsageKey } = await load("api/files.ts");
+
+  const cardSections = (html) =>
+    Array.from(
+      html.matchAll(
+        /<section class="settings-card\b[\s\S]*?<\/section>(?=<section class="settings-card|<div class="toast")/g,
+      ),
+      ([block]) => block,
+    );
+
+  const loadingHtml = render(
+    h(OrganizationStorageQuotas, { org, editable: true }),
+  );
+  assert.match(loadingHtml, /\bstorage-quotas-stack\b/);
+  const loadingCards = cardSections(loadingHtml);
+  assert.equal(loadingCards.length, 4);
+  assert.match(loadingHtml, /Refresh usage/);
+  // Card 1 renders the exact 4 SettingRow metrics + mono metric wrapper + meter placeholder during loading.
+  assert.equal((loadingCards[0].match(/class="setting-row"/g) ?? []).length, 4);
+  assert.equal(
+    (loadingCards[0].match(/class="mono storage-metric-value"/g) ?? []).length,
+    4,
+  );
+  assert.match(loadingCards[0], /class="storage-metric-cell"/);
+  assert.match(loadingCards[0], /storage-meter--skeleton/);
+  // Card 2 renders the exact SettingRow + quota-input-group + 3-button FormActions structure (matching 390px wrapping).
+  assert.equal((loadingCards[1].match(/class="setting-row"/g) ?? []).length, 1);
+  assert.match(loadingCards[1], /class="quota-input-group"/);
+  assert.match(loadingCards[1], /class="form-actions"/);
+  assert.match(loadingCards[1], /Disable uploads \(0 B\)/);
+  assert.match(loadingCards[1], /Set unlimited/);
+  assert.equal((loadingCards[1].match(/<button\b/g) ?? []).length, 4); // Select trigger + 3 FormActions buttons
+  // Cards 3 and 4 wrap variable lists in .storage-collection-slot with 2-row placeholders and matching action controls.
+  assert.match(loadingCards[2], /class="storage-collection-slot"/);
+  assert.equal(
+    (loadingCards[2].match(/class="row spread storage-usage-row"/g) ?? [])
+      .length,
+    2,
+  );
+  assert.match(loadingCards[3], /class="storage-collection-slot"/);
+  assert.equal(
+    (loadingCards[3].match(/class="row spread storage-usage-row"/g) ?? [])
+      .length,
+    2,
+  );
+  assert.equal((loadingCards[3].match(/Set quota/g) ?? []).length, 2);
+
+  client.setQueryData(organizationUsageKey(oid), {
+    space_files: { used: 1024 * 1024, reserved: 0, limit: 1073741824 },
+    space_file_drives: {
+      organization: { used: 512 * 1024, reserved: 0 },
+      workspace: { used: 512 * 1024, reserved: 0 },
+      personal: { used: 0, reserved: 0 },
+      external_bytes: 0,
+      default_personal_file_quota_bytes: 536870912,
+      workspaces: [{ workspace_id: wid, used: 512 * 1024, reserved: 0 }],
+      next_workspace_after: null,
+      members: [],
+      next_member_after: null,
+    },
+  });
+  client.setQueryData(["org-members", oid], []);
+
+  const readyHtml = render(
+    h(OrganizationStorageQuotas, { org, editable: true }),
+  );
+  const readyCards = cardSections(readyHtml);
+  assert.equal(readyCards.length, 4);
+  assert.equal((readyCards[0].match(/class="setting-row"/g) ?? []).length, 4);
+  assert.equal((readyCards[1].match(/class="setting-row"/g) ?? []).length, 1);
+  assert.match(readyCards[1], /class="quota-input-group"/);
+  assert.match(readyCards[1], /class="form-actions"/);
+  assert.equal((readyCards[1].match(/<button\b/g) ?? []).length, 4);
+  assert.match(readyCards[2], /class="storage-collection-slot"/);
+  assert.match(readyCards[3], /class="storage-collection-slot"/);
+  assert.match(readyHtml, /Refresh usage/);
+  assert.match(readyHtml, /Disable uploads \(0 B\)/);
+  assert.match(readyHtml, /Set unlimited/);
+});
+
+test("nested MachineInstructionsDialog inside an outer Dialog stops Esc cancel and backdrop click from bubbling to outer Agent drafts", async (t) => {
+  const dom = createTestDom();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const { Dialog } = await vite.ssrLoadModule("/src/components/ui/Surface.tsx");
+  const {
+    InheritedMachineInstructionsSummary,
+    SchedulingInstructions,
+    schedulingInstructionsOptions,
+  } = await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+
+  const machinePath = { org: oid, workspace: wid, machine: mid };
+  const agentPath = {
+    ...machinePath,
+    agent: "0194f320-0011-7000-8000-000000000000",
+  };
+  client.setQueryData(schedulingInstructionsOptions(machinePath).queryKey, {
+    instructions: "Baseline machine rule",
+  });
+  client.setQueryData(schedulingInstructionsOptions(agentPath).queryKey, {
+    instructions: "Initial agent rule",
+  });
+
+  const dialogs = () =>
+    dom.findAll(dom.container, (el) => el.tagName === "DIALOG");
+  const textareas = () =>
+    dom.findAll(dom.container, (el) => el.tagName === "TEXTAREA");
+  const findButton = (scope, predicate) =>
+    dom.findAll(scope, (el) => el.tagName === "BUTTON" && predicate(el))[0];
+
+  let outerCloseCount = 0;
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client },
+          h(
+            MemoryRouter,
+            null,
+            h(
+              Dialog,
+              {
+                kind: "agent-inspector",
+                open: true,
+                title: "Builder",
+                dismissOnBackdrop: true,
+                close: () => {
+                  outerCloseCount += 1;
+                },
+              },
+              h(InheritedMachineInstructionsSummary, {
+                path: machinePath,
+                machineName: "Studio MacBook",
+                workspaceName: "Studio",
+                editable: true,
+              }),
+              h(SchedulingInstructions, {
+                path: agentPath,
+                edit: true,
+                floatingSaveBar: true,
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    assert.equal(dialogs().length, 1);
+
+    // Dirty the outer Agent instructions editor inside the outer drawer dialog.
+    const [agentTextarea] = textareas();
+    await act(() =>
+      dom.reactProps(agentTextarea).onChange({
+        currentTarget: { value: "Unsaved outer agent draft" },
+      }),
+    );
+    assert.equal(
+      dom.reactProps(textareas()[0]).value,
+      "Unsaved outer agent draft",
+    );
+
+    // Open MachineInstructionsDialog (nested inside the outer Dialog) and dirty its draft.
+    const openBtn = findButton(
+      dialogs()[0],
+      (el) => el.textContent === "Edit machine instructions",
+    );
+    await act(() => dom.reactProps(openBtn).onClick());
+    assert.equal(dialogs().length, 2);
+
+    const innerDialog = dialogs()[1];
+    const machineTextarea = dom.findAll(
+      innerDialog,
+      (el) => el.tagName === "TEXTAREA",
+    )[0];
+    await act(() =>
+      dom.reactProps(machineTextarea).onChange({
+        currentTarget: { value: "Edited machine baseline draft" },
+      }),
+    );
+
+    // 1. Clicking × opens only the inner discard confirmation; Cancel keeps both drafts.
+    const closeBtn = findButton(
+      innerDialog,
+      (el) => el.getAttribute("aria-label") === "Close dialog",
+    );
+    await act(() => dom.reactProps(closeBtn).onClick());
+    assert.equal(dialogs().length, 3);
+    assert.equal(outerCloseCount, 0);
+    assert.match(dialogs()[2].textContent, /Discard changes/);
+
+    const cancelBtn = findButton(
+      dialogs()[2],
+      (el) => el.textContent === "Cancel",
+    );
+    await act(() => dom.reactProps(cancelBtn).onClick());
+    assert.equal(dialogs().length, 2);
+    assert.equal(
+      dom.reactProps(
+        dom.findAll(dialogs()[1], (el) => el.tagName === "TEXTAREA")[0],
+      ).value,
+      "Edited machine baseline draft",
+    );
+
+    // 2. Backdrop click on the non-backdrop-dismissible inner dialog must not bubble to outer dismissOnBackdrop dialog.
+    await act(() => {
+      dialogs()[1].dispatchEvent({
+        type: "click",
+        bubbles: true,
+        clientX: -24,
+        clientY: -24,
+      });
+    });
+    assert.equal(dialogs().length, 2);
+    assert.equal(outerCloseCount, 0);
+
+    // 3. Real DOM `cancel` event (Escape) on the inner dialog must NOT bubble via React synthetic onCancel to the outer drawer.
+    await act(() => {
+      dialogs()[1].dispatchEvent({
+        type: "cancel",
+        bubbles: false,
+        cancelable: true,
+      });
+    });
+    assert.equal(outerCloseCount, 0);
+    assert.equal(dialogs().length, 3);
+
+    const discardBtn = findButton(
+      dialogs()[2],
+      (el) => el.textContent === "Discard changes",
+    );
+    await act(() => dom.reactProps(discardBtn).onClick());
+    assert.equal(dialogs().length, 1);
+    assert.equal(outerCloseCount, 0);
+
+    // Outer drawer remains open and outer Agent draft remains completely intact.
+    assert.equal(
+      dom.reactProps(textareas()[0]).value,
+      "Unsaved outer agent draft",
+    );
+  } finally {
+    await act(() => root.unmount());
+    client.clear();
+  }
+});
+
+test("MachineInstructionsDialog blocks ×/Esc while PUT is pending and fences late stale-session callbacks", async (t) => {
+  const dom = createTestDom();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const { MachineInstructionsDialog, schedulingInstructionsOptions } =
+    await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+
+  const machinePath = { org: oid, workspace: wid, machine: mid };
+  client.setQueryData(schedulingInstructionsOptions(machinePath).queryKey, {
+    instructions: "Initial baseline",
+  });
+
+  const puts = [];
+  const saveInstructions = (_path, text) => {
+    const deferred = Promise.withResolvers();
+    puts.push({ text, ...deferred });
+    return deferred.promise;
+  };
+
+  let setSessionExternally;
+  const closedSessions = [];
+  function Host() {
+    const [sessionId, setSessionId] = useState(1);
+    setSessionExternally = setSessionId;
+    return sessionId !== null
+      ? h(MachineInstructionsDialog, {
+          editSessionId: sessionId,
+          path: machinePath,
+          saveInstructions,
+          closeSession: (id) => {
+            closedSessions.push(id);
+            setSessionId((current) => (current === id ? null : current));
+          },
+        })
+      : null;
+  }
+
+  const dialogs = () =>
+    dom.findAll(dom.container, (el) => el.tagName === "DIALOG");
+  const getTextarea = () =>
+    dom.findAll(dialogs()[0], (el) => el.tagName === "TEXTAREA")[0];
+  const getCloseBtn = () =>
+    dom.findAll(
+      dialogs()[0],
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label") === "Close dialog",
+    )[0];
+
+  try {
+    await act(() =>
+      root.render(
+        h(QueryClientProvider, { client }, h(MemoryRouter, null, h(Host))),
+      ),
+    );
+
+    await act(() =>
+      dom.reactProps(getTextarea()).onChange({
+        currentTarget: { value: "Session 1 save payload" },
+      }),
+    );
+    const form = dom.findAll(dialogs()[0], (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({ preventDefault() {} });
+      await setImmediate();
+    });
+    assert.equal(puts.length, 1);
+    assert.equal(puts[0].text, "Session 1 save payload");
+
+    // While pending, × is disabled and Esc/onCancel cannot close or open discard dialog.
+    assert.equal(getCloseBtn().disabled, true);
+    await act(() => {
+      dialogs()[0].dispatchEvent({
+        type: "cancel",
+        bubbles: false,
+        cancelable: true,
+      });
+    });
+    assert.equal(dialogs().length, 1);
+    assert.deepEqual(closedSessions, []);
+
+    // Switch Host to a fresh editSessionId (2) and enter a new draft while PUT #1 is still suspended.
+    await act(() => setSessionExternally(2));
+    assert.equal(getCloseBtn().disabled, false);
+    await act(() =>
+      dom.reactProps(getTextarea()).onChange({
+        currentTarget: { value: "Session 2 fresh draft" },
+      }),
+    );
+
+    // Late resolution of session 1's PUT must never close session 2 or overwrite its draft.
+    await act(async () => {
+      puts[0].resolve();
+      await setImmediate();
+    });
+    assert.equal(dialogs().length, 1);
+    assert.deepEqual(closedSessions, []);
+    assert.equal(dom.reactProps(getTextarea()).value, "Session 2 fresh draft");
+  } finally {
+    await act(() => root.unmount());
+    client.clear();
+  }
+});

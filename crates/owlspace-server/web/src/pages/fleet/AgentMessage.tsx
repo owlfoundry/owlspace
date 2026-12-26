@@ -17,6 +17,8 @@ export function AgentMessage({
   readOnly,
   unverified = false,
   nextStep = false,
+  offlineQueueLabel = false,
+  buttonVariant = "quiet",
   credentialHintId,
   refresh,
 }: {
@@ -27,6 +29,8 @@ export function AgentMessage({
   readOnly: boolean;
   unverified?: boolean;
   nextStep?: boolean;
+  offlineQueueLabel?: boolean;
+  buttonVariant?: "quiet" | "secondary" | "primary";
   credentialHintId?: string;
   refresh: () => Promise<unknown>;
 }) {
@@ -47,18 +51,31 @@ export function AgentMessage({
   const summaries = readable(channels);
   const existing = existingAgentDm(summaries ?? [], account, agent.agent_id);
   const unavailable = agentDmUnavailable(agent, { readOnly, unverified });
-  const message = t(nextStep ? "runtime.messageAgent" : "runtime.message");
-  if (existing)
+  const isOffline = agent.presence !== "online" && agent.presence !== "busy";
+  const message = t(
+    offlineQueueLabel && isOffline && !unavailable
+      ? "runtime.messageQueuedOffline"
+      : nextStep
+        ? "runtime.messageAgent"
+        : "runtime.message",
+  );
+  if (existing) {
+    const viewOnly =
+      Boolean(unavailable) ||
+      Boolean(existing.archived_at) ||
+      existing.can_send !== true;
+    const linkClass =
+      buttonVariant === "secondary"
+        ? "button button--secondary button--sm"
+        : buttonVariant === "primary"
+          ? "button button--primary button--sm"
+          : "button button--quiet button--sm";
     return (
-      <Link
-        className="button button--quiet button--sm"
-        to={`${destination}/${existing.id}`}
-      >
-        {unavailable || existing.archived_at || existing.can_send !== true
-          ? t("runtime.viewConversation")
-          : message}
+      <Link className={linkClass} to={`${destination}/${existing.id}`}>
+        {viewOnly ? t("runtime.viewConversation") : message}
       </Link>
     );
+  }
 
   const reason =
     unavailable ?? (!summaries ? "runtime.messageChecking" : undefined);
@@ -87,7 +104,7 @@ export function AgentMessage({
   return (
     <div className="agent-message">
       <Button
-        variant="quiet"
+        variant={buttonVariant}
         size="sm"
         disabled={!!reason || action.pending}
         aria-describedby={reason ? (sharedHint ?? hint) : undefined}

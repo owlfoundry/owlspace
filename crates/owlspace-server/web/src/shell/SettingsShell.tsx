@@ -36,7 +36,7 @@ import {
   type Workspace,
 } from "../routes";
 import { commandPaletteShortcut } from "./keyboard";
-import { scopeLabels, visibleSettings } from "./settings";
+import { scopeLabels, settingsPageWidth, visibleSettings } from "./settings";
 import { SettingsCrossLinks, SettingsNav } from "./SettingsNav";
 import { Notices, settingsCommands } from "./AppShell";
 import {
@@ -443,7 +443,7 @@ export function SettingsShell({
             id="workspace-content"
             tabIndex={-1}
           >
-            <SettingsPage>
+            <SettingsPage width={settingsPageWidth(target.scope, target.page)}>
               <WorkBarSlots value={{ title: barTitle, actions: barActions }}>
                 {children({
                   run: requestSignOut,

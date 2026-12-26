@@ -5,10 +5,13 @@ import {
   Button,
   Dialog,
   Field,
+  Icon,
   Input,
   Option,
   Pill,
   Select,
+  SettingsCard,
+  WorkspaceMark,
 } from "../components/ui";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { authorized, OperationForm } from "../components/ui/Operations";
@@ -17,7 +20,7 @@ import { useLocale } from "../i18n/provider";
 import { settingsPath, type Workspace } from "../routes";
 import { isOrgAdmin, WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 
-export function OrganizationWorkspaces({
+export function OrganizationWorkspacesSection({
   org,
   tenancy,
 }: Pick<WorkspaceProps, "org" | "tenancy">) {
@@ -39,68 +42,81 @@ export function OrganizationWorkspaces({
   };
   return (
     <>
-      <WorkspaceHeading title={t("org.workspaces")}>
-        {organizationWrite && (
-          <Button
-            variant="primary"
-            onClick={() => setDialog({ action: "create" })}
-          >
-            {labels.create}
-          </Button>
-        )}
-      </WorkspaceHeading>
-      <ul className="settings-list collection-list">
-        {org.workspaces
-          .filter((item) => item.lifecycle !== "deleted")
-          .map((item) => (
-            <li className="row spread operation-wrap" key={item.workspace_id}>
-              <div className="row">
-                <Link
-                  to={settingsPath(tenancy, org, item, "general")}
-                  state={where.state}
-                >
-                  {item.name}
-                </Link>
-                {item.is_default && <Pill>{t("org.defaultWorkspace")}</Pill>}
-                {item.lifecycle === "archived" && (
-                  <Pill>{t("org.archived")}</Pill>
-                )}
-              </div>
-              {!item.is_default && (
-                <ActionMenu
-                  label={t("org.workspaceActions", { name: item.name })}
-                >
-                  {organizationWrite && (
+      <SettingsCard
+        kind="collection"
+        title={t("org.workspaces")}
+        detail={t("org.workspacesDetail")}
+        actions={
+          organizationWrite && (
+            <Button
+              size="sm"
+              variant="primary"
+              icon={<Icon name="plus" />}
+              onClick={() => setDialog({ action: "create" })}
+            >
+              {labels.create}
+            </Button>
+          )
+        }
+      >
+        <ul className="settings-list collection-list">
+          {org.workspaces
+            .filter((item) => item.lifecycle !== "deleted")
+            .map((item) => (
+              <li className="row spread operation-wrap" key={item.workspace_id}>
+                <div className="row">
+                  <WorkspaceMark name={item.name} />
+                  <Link
+                    to={settingsPath(tenancy, org, item, "general")}
+                    state={where.state}
+                  >
+                    <strong>
+                      <bdi>{item.name}</bdi>
+                    </strong>
+                  </Link>
+                  {item.is_default && <Pill>{t("org.defaultWorkspace")}</Pill>}
+                  {item.lifecycle === "archived" && (
+                    <Pill>{t("org.archived")}</Pill>
+                  )}
+                </div>
+                {!item.is_default && (
+                  <ActionMenu
+                    label={t("org.workspaceActions", { name: item.name })}
+                  >
+                    {organizationWrite && (
+                      <Button
+                        variant="quiet"
+                        onClick={() =>
+                          setDialog({
+                            action:
+                              item.lifecycle === "active"
+                                ? "archive"
+                                : "reopen",
+                            target: item,
+                          })
+                        }
+                      >
+                        {t(
+                          item.lifecycle === "active"
+                            ? "org.archive"
+                            : "org.reopen",
+                        )}
+                      </Button>
+                    )}
                     <Button
-                      variant="quiet"
+                      variant="quiet-danger"
                       onClick={() =>
-                        setDialog({
-                          action:
-                            item.lifecycle === "active" ? "archive" : "reopen",
-                          target: item,
-                        })
+                        setDialog({ action: "delete", target: item })
                       }
                     >
-                      {t(
-                        item.lifecycle === "active"
-                          ? "org.archive"
-                          : "org.reopen",
-                      )}
+                      {t("org.delete")}
                     </Button>
-                  )}
-                  <Button
-                    variant="quiet-danger"
-                    onClick={() =>
-                      setDialog({ action: "delete", target: item })
-                    }
-                  >
-                    {t("org.delete")}
-                  </Button>
-                </ActionMenu>
-              )}
-            </li>
-          ))}
-      </ul>
+                  </ActionMenu>
+                )}
+              </li>
+            ))}
+        </ul>
+      </SettingsCard>
       {dialog && (
         <Dialog
           open
@@ -187,5 +203,19 @@ export function OrganizationWorkspaces({
         </Dialog>
       )}
     </>
+  );
+}
+
+export function OrganizationWorkspaces({
+  org,
+  tenancy,
+}: Pick<WorkspaceProps, "org" | "tenancy">) {
+  const { t } = useLocale();
+  if (!isOrgAdmin(org)) return null;
+  return (
+    <div className="settings-stack">
+      <WorkspaceHeading title={t("org.workspaces")} />
+      <OrganizationWorkspacesSection org={org} tenancy={tenancy} />
+    </div>
   );
 }

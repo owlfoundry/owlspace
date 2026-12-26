@@ -1,5 +1,99 @@
-.settings-page .settings-card + .settings-card {
+.settings-page .settings-card + .settings-card,
+.settings-stack > * + * {
   margin-block-start: 24px;
+}
+.settings-disclosure {
+  border: 1px solid var(--owl-border);
+  border-radius: 10px;
+  background: var(--owl-surface);
+  min-inline-size: 0;
+}
+.settings-disclosure > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 13px 16px;
+  cursor: pointer;
+  user-select: none;
+}
+.settings-disclosure > summary::-webkit-details-marker {
+  display: none;
+}
+.settings-disclosure > summary:hover {
+  background: var(--owl-surface-hover);
+}
+.settings-disclosure[open] > summary {
+  border-block-end: 1px solid var(--owl-border);
+}
+.settings-disclosure-title {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+  font-size: 15px;
+  font-weight: 600;
+}
+.settings-disclosure-meta {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--owl-muted);
+  font-size: 13px;
+}
+.settings-disclosure-chevron {
+  color: var(--owl-subtle);
+  transition: transform 140ms var(--owl-easing);
+}
+.settings-disclosure[open] .settings-disclosure-chevron {
+  transform: rotate(180deg);
+}
+.settings-disclosure-body {
+  padding: 16px;
+}
+.settings-disclosure-body > .settings-card > .settings-card-head:empty {
+  display: none;
+}
+.settings-nav-advanced {
+  margin-block-start: 8px;
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--owl-border);
+}
+.settings-nav-advanced > summary {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  min-block-size: 28px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  color: var(--owl-subtle);
+  font-size: 12px;
+  font-weight: 620;
+  cursor: pointer;
+  user-select: none;
+}
+.settings-nav-advanced > summary::-webkit-details-marker {
+  display: none;
+}
+.settings-nav-advanced > summary:hover {
+  color: var(--owl-ink);
+  background: var(--owl-surface-hover);
+}
+.settings-nav-advanced > summary .ui-icon {
+  inline-size: 14px;
+  block-size: 14px;
+  transition: transform 140ms var(--owl-easing);
+}
+.settings-nav-advanced[open] > summary .ui-icon {
+  transform: rotate(180deg);
+}
+.settings-nav-advanced-items {
+  display: grid;
+  gap: 2px;
+  margin-block-start: 2px;
 }
 .settings-list {
   padding: 0;
@@ -117,10 +211,9 @@
   margin: 0 16px 12px;
 }
 .account-page {
-  --account-inset: 14px;
+  --account-inset: 16px;
 
-  max-inline-size: 800px;
-  margin-inline: auto;
+  min-inline-size: 0;
 }
 .account-page .settings-card--form {
   max-inline-size: none;
@@ -209,8 +302,8 @@
 }
 
 .webhook-inheritance {
-  max-inline-size: 680px;
-  margin-block-end: 24px;
+  inline-size: 100%;
+  margin-block-end: 20px;
 }
 .webhook-inheritance:empty {
   display: none;
@@ -277,6 +370,44 @@
 .storage-list-footer {
   padding: 10px 16px;
   border-block-start: 1px solid var(--owl-border);
+}
+.storage-collection-slot {
+  min-block-size: 105px;
+  display: grid;
+  align-content: start;
+}
+.storage-collection-slot > .empty--section {
+  min-block-size: 105px;
+  padding: 16px;
+}
+.storage-skeleton-line {
+  display: inline-block;
+  block-size: 0.78em;
+  border-radius: 5px;
+  background: var(--owl-border);
+  vertical-align: middle;
+}
+.storage-skeleton-line--hint {
+  inline-size: 13ch;
+}
+.storage-skeleton-line--metric {
+  inline-size: 12ch;
+}
+.storage-skeleton-line--value {
+  inline-size: 7ch;
+}
+.storage-skeleton-line--name {
+  inline-size: 14ch;
+}
+.storage-skeleton-avatar {
+  inline-size: 30px;
+  block-size: 30px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--owl-border);
+}
+.storage-meter--skeleton {
+  display: block;
 }
 @media (width < 640px) {
   .storage-metric-cell {

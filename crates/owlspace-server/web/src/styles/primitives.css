@@ -12,11 +12,12 @@
   justify-content: center;
   align-items: center;
   gap: 7px;
-  padding: 7px 12px;
+  padding: 7px 13px;
   border-radius: var(--radius-sm);
   border: 1px solid var(--owl-control-border);
   color: var(--owl-ink);
   background: var(--owl-surface);
+  font-size: 14px;
   font-weight: 550;
   line-height: 1.25;
   text-decoration: none;
@@ -81,22 +82,7 @@
   min-inline-size: 0;
   inline-size: 100%;
   border-radius: var(--radius-sm);
-}
-/* Inline forms keep their existing flow. Inside dialogs, length follows purpose. */
-.dialog-content
-  :where(.field, .setting-row-control)
-  > :is(input.control, .picker):not([class*="control--"]) {
-  inline-size: min(100%, var(--owl-control-md));
-}
-.dialog-content
-  :where(.field, .setting-row-control)
-  > input.control[type="number"]:not([class*="control--"]) {
-  inline-size: min(100%, var(--owl-control-sm));
-}
-.dialog-content
-  :where(.field, .setting-row-control)
-  > input.control[type="url"]:not([class*="control--"]) {
-  inline-size: min(100%, var(--owl-control-lg));
+  font-size: 14px;
 }
 .control:hover:not(:disabled) {
   border-color: var(--owl-border-strong);
@@ -127,13 +113,15 @@
 .field {
   display: flex;
   flex-direction: column;
-  gap: 5px;
-  font-size: 13px;
+  gap: 6px;
+  font-size: 14px;
   font-weight: 560;
 }
 .field small {
   color: var(--owl-muted);
-  font-weight: 400;
+  font-size: 12.5px;
+  line-height: 1.45;
+  font-weight: 420;
 }
 .pill {
   display: inline-flex;
@@ -1030,6 +1018,44 @@ dialog::backdrop {
   inline-size: 14px;
   block-size: 14px;
 }
+.surface-tabs {
+  display: flex;
+  align-items: center;
+  gap: 4px 20px;
+  border-block-end: 1px solid var(--owl-border);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.surface-tab {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-block-size: 38px;
+  padding: 8px 2px 10px;
+  border: 0;
+  border-block-end: 2px solid transparent;
+  background: transparent;
+  color: var(--owl-muted);
+  font-size: 14px;
+  font-weight: 540;
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    color 120ms var(--owl-easing),
+    border-color 120ms var(--owl-easing);
+}
+.surface-tab:hover {
+  color: var(--owl-ink);
+}
+.surface-tab[aria-selected="true"] {
+  color: var(--owl-ink);
+  border-block-end-color: var(--owl-accent);
+  font-weight: 620;
+}
+.surface-tab--trailing {
+  margin-inline-start: auto;
+}
 .segment-count {
   color: var(--owl-subtle);
   font: 500 11px/1 var(--font-mono);
@@ -1106,10 +1132,11 @@ dialog::backdrop {
   min-inline-size: 0;
 }
 .settings-card--form {
-  max-inline-size: 680px;
+  max-inline-size: none;
 }
 .settings-group {
-  border-radius: 8px;
+  border: 1px solid var(--owl-border);
+  border-radius: 10px;
   background: var(--owl-surface-subtle);
   min-inline-size: 0;
 }
@@ -1124,6 +1151,7 @@ dialog::backdrop {
 .settings-card-head p {
   color: var(--owl-muted);
   font-size: 13px;
+  line-height: 1.45;
   margin-block-start: 4px;
 }
 .settings-card-content > .empty--section {
@@ -1133,8 +1161,8 @@ dialog::backdrop {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 8px 16px;
-  padding: 12px 16px;
+  gap: 8px 18px;
+  padding: 13px 16px;
 }
 .setting-row + .setting-row {
   border-block-start: 1px solid var(--owl-border);
@@ -1144,11 +1172,13 @@ dialog::backdrop {
   gap: 3px;
   min-inline-size: 0;
   color: var(--owl-ink);
-  font-size: 13px;
+  font-size: 14px;
   font-weight: 560;
 }
 .setting-row-copy small {
   color: var(--owl-muted);
+  font-size: 12.5px;
+  line-height: 1.45;
   font-weight: 420;
 }
 .setting-row-control {
