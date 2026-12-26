@@ -16,7 +16,6 @@ import { workspaceMachineOptions } from "../api/projects";
 import {
   Button,
   Checkbox,
-  Dialog,
   EmptyState,
   ErrorState,
   Icon,
@@ -42,7 +41,10 @@ import { ConnectionForm } from "./cloud/ConnectionForms";
 import { updateCloudConnection } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import { AddMachine } from "./fleet/AddMachine";
-import { SchedulingInstructions } from "./fleet/Agents";
+import {
+  createMachineInstructionsSessionId,
+  MachineInstructionsDialog,
+} from "./fleet/Agents";
 import { useLocalEnrollment } from "./fleet/local-enrollment";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
 import { MachineRuntimeAccounts } from "./fleet/MachineRuntimeAccounts";
@@ -163,8 +165,10 @@ function MachineDetails({
   const [edit, setEdit] = useState(false);
   const [disconnect, setDisconnect] = useState(false);
   const [detach, setDetach] = useState<Workspace>();
-  const [instructionsWorkspace, setInstructionsWorkspace] =
-    useState<Workspace>();
+  const [instructionsSession, setInstructionsSession] = useState<{
+    sessionId: number;
+    workspace: Workspace;
+  }>();
   const [tab, setTab] = useState<"overview" | "catalog" | "webhook">(
     "overview",
   );
@@ -373,7 +377,13 @@ function MachineDetails({
                             <Button
                               variant="quiet"
                               size="sm"
-                              onClick={() => setInstructionsWorkspace(space)}
+                              onClick={() =>
+                                setInstructionsSession({
+                                  sessionId:
+                                    createMachineInstructionsSessionId(),
+                                  workspace: space,
+                                })
+                              }
                             >
                               {t("fleet.machineInstructions")}
                             </Button>
@@ -436,23 +446,23 @@ function MachineDetails({
               </div>
             )}
           </SettingsCard>
-          {instructionsWorkspace && (
-            <Dialog
-              open
-              title={`${t("fleet.machineInstructions")} · ${instructionsWorkspace.name}`}
-              close={() => setInstructionsWorkspace(undefined)}
-            >
-              <SchedulingInstructions
-                path={{
-                  org: org.organization_id,
-                  workspace: instructionsWorkspace.workspace_id,
-                  machine: item.id,
-                }}
-                edit
-                rows={6}
-                onSaved={() => setInstructionsWorkspace(undefined)}
-              />
-            </Dialog>
+          {instructionsSession && (
+            <MachineInstructionsDialog
+              key={instructionsSession.sessionId}
+              editSessionId={instructionsSession.sessionId}
+              title={`${t("fleet.machineInstructions")} · ${instructionsSession.workspace.name}`}
+              path={{
+                org: org.organization_id,
+                workspace: instructionsSession.workspace.workspace_id,
+                machine: item.id,
+              }}
+              rows={6}
+              closeSession={(sessionId) =>
+                setInstructionsSession((current) =>
+                  current?.sessionId === sessionId ? undefined : current,
+                )
+              }
+            />
           )}
         </>
       )}

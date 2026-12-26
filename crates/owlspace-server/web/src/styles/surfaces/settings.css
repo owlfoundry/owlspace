@@ -371,14 +371,43 @@
   padding: 10px 16px;
   border-block-start: 1px solid var(--owl-border);
 }
-.storage-card-skeleton {
-  min-block-size: 96px;
-  padding: 14px 16px;
+.storage-collection-slot {
+  min-block-size: 105px;
   display: grid;
-  align-content: center;
+  align-content: start;
 }
-.storage-quotas-stack .settings-card {
-  min-block-size: 132px;
+.storage-collection-slot > .empty--section {
+  min-block-size: 105px;
+  padding: 16px;
+}
+.storage-skeleton-line {
+  display: inline-block;
+  block-size: 0.78em;
+  border-radius: 5px;
+  background: var(--owl-border);
+  vertical-align: middle;
+}
+.storage-skeleton-line--hint {
+  inline-size: 13ch;
+}
+.storage-skeleton-line--metric {
+  inline-size: 12ch;
+}
+.storage-skeleton-line--value {
+  inline-size: 7ch;
+}
+.storage-skeleton-line--name {
+  inline-size: 14ch;
+}
+.storage-skeleton-avatar {
+  inline-size: 30px;
+  block-size: 30px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--owl-border);
+}
+.storage-meter--skeleton {
+  display: block;
 }
 @media (width < 640px) {
   .storage-metric-cell {

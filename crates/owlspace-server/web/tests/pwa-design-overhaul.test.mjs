@@ -1,10 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { createElement as h } from "react";
+import { act, createElement as h, useState } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { MemoryRouter } from "react-router";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
+import { createTestDom } from "./test-dom.mjs";
 
 const oid = "0194f320-0001-7000-8000-000000000000";
 const wid = "0194f320-0002-7000-8000-000000000000";
@@ -394,22 +396,49 @@ test("MachinesPage renders flat unified directory filter and All workspaces clou
   assert.match(detailHtml, /Archived workspaces/);
 });
 
-test("OrganizationStorageQuotas preserves 4-card geometry across loading and populated states with Refresh usage", async (t) => {
+test("OrganizationStorageQuotas matches structural row and slot geometry across loading and populated states", async (t) => {
   const { client, load, render } = await createSurfaceHarness(t);
   const { OrganizationStorageQuotas } = await load(
     "pages/files/OrganizationStorageQuotas.tsx",
   );
   const { organizationUsageKey } = await load("api/files.ts");
 
+  const cardSections = (html) =>
+    Array.from(
+      html.matchAll(
+        /<section class="settings-card\b[\s\S]*?<\/section>(?=<section class="settings-card|<div class="toast")/g,
+      ),
+      ([block]) => block,
+    );
+
   const loadingHtml = render(
     h(OrganizationStorageQuotas, { org, editable: true }),
   );
   assert.match(loadingHtml, /\bstorage-quotas-stack\b/);
-  assert.equal(
-    (loadingHtml.match(/<section class="settings-card\b/g) ?? []).length,
-    4,
-  );
+  const loadingCards = cardSections(loadingHtml);
+  assert.equal(loadingCards.length, 4);
   assert.match(loadingHtml, /Refresh usage/);
+  // Card 1 renders the exact 4 SettingRow metrics + meter placeholder during loading.
+  assert.equal((loadingCards[0].match(/class="setting-row"/g) ?? []).length, 4);
+  assert.match(loadingCards[0], /class="storage-metric-cell"/);
+  assert.match(loadingCards[0], /storage-meter--skeleton/);
+  // Card 2 renders the exact SettingRow + quota-input-group + FormActions structure.
+  assert.equal((loadingCards[1].match(/class="setting-row"/g) ?? []).length, 1);
+  assert.match(loadingCards[1], /class="quota-input-group"/);
+  assert.match(loadingCards[1], /class="form-actions"/);
+  // Cards 3 and 4 wrap variable lists in .storage-collection-slot with 2-row placeholders.
+  assert.match(loadingCards[2], /class="storage-collection-slot"/);
+  assert.equal(
+    (loadingCards[2].match(/class="row spread storage-usage-row"/g) ?? [])
+      .length,
+    2,
+  );
+  assert.match(loadingCards[3], /class="storage-collection-slot"/);
+  assert.equal(
+    (loadingCards[3].match(/class="row spread storage-usage-row"/g) ?? [])
+      .length,
+    2,
+  );
 
   client.setQueryData(organizationUsageKey(oid), {
     space_files: { used: 1024 * 1024, reserved: 0, limit: 1073741824 },
@@ -430,10 +459,259 @@ test("OrganizationStorageQuotas preserves 4-card geometry across loading and pop
   const readyHtml = render(
     h(OrganizationStorageQuotas, { org, editable: true }),
   );
-  assert.equal(
-    (readyHtml.match(/<section class="settings-card\b/g) ?? []).length,
-    4,
-  );
+  const readyCards = cardSections(readyHtml);
+  assert.equal(readyCards.length, 4);
+  assert.equal((readyCards[0].match(/class="setting-row"/g) ?? []).length, 4);
+  assert.equal((readyCards[1].match(/class="setting-row"/g) ?? []).length, 1);
+  assert.match(readyCards[1], /class="quota-input-group"/);
+  assert.match(readyCards[1], /class="form-actions"/);
+  assert.match(readyCards[2], /class="storage-collection-slot"/);
+  assert.match(readyCards[3], /class="storage-collection-slot"/);
   assert.match(readyHtml, /Refresh usage/);
   assert.match(readyHtml, /Disable uploads \(0 B\)/);
+});
+
+test("MachineInstructionsDialog guards dirty close via × and Esc without discarding outer Agent drafts", async (t) => {
+  const dom = createTestDom();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const {
+    InheritedMachineInstructionsSummary,
+    SchedulingInstructions,
+    schedulingInstructionsOptions,
+  } = await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+
+  const machinePath = { org: oid, workspace: wid, machine: mid };
+  const agentPath = {
+    ...machinePath,
+    agent: "0194f320-0011-7000-8000-000000000000",
+  };
+  client.setQueryData(schedulingInstructionsOptions(machinePath).queryKey, {
+    instructions: "Baseline machine rule",
+  });
+  client.setQueryData(schedulingInstructionsOptions(agentPath).queryKey, {
+    instructions: "Initial agent rule",
+  });
+
+  const dialogs = () =>
+    dom.findAll(dom.container, (el) => el.tagName === "DIALOG");
+  const textareas = () =>
+    dom.findAll(dom.container, (el) => el.tagName === "TEXTAREA");
+  const findButton = (scope, predicate) =>
+    dom.findAll(scope, (el) => el.tagName === "BUTTON" && predicate(el))[0];
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client },
+          h(
+            MemoryRouter,
+            null,
+            h(
+              "div",
+              null,
+              h(InheritedMachineInstructionsSummary, {
+                path: machinePath,
+                machineName: "Studio MacBook",
+                workspaceName: "Studio",
+                editable: true,
+              }),
+              h(SchedulingInstructions, {
+                path: agentPath,
+                edit: true,
+                floatingSaveBar: true,
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+
+    // Dirty the outer Agent instructions editor first.
+    const [agentTextarea] = textareas();
+    await act(() =>
+      dom.reactProps(agentTextarea).onChange({
+        currentTarget: { value: "Unsaved outer agent draft" },
+      }),
+    );
+    assert.equal(
+      dom.reactProps(textareas()[0]).value,
+      "Unsaved outer agent draft",
+    );
+
+    // Open MachineInstructionsDialog and dirty the machine instructions draft.
+    const openBtn = findButton(
+      dom.container,
+      (el) => el.textContent === "Edit machine instructions",
+    );
+    await act(() => dom.reactProps(openBtn).onClick());
+    assert.equal(dialogs().length, 1);
+
+    const machineTextarea = dom.findAll(
+      dialogs()[0],
+      (el) => el.tagName === "TEXTAREA",
+    )[0];
+    await act(() =>
+      dom.reactProps(machineTextarea).onChange({
+        currentTarget: { value: "Edited machine baseline draft" },
+      }),
+    );
+
+    // 1. Clicking × opens the discard confirmation instead of closing; Cancel keeps draft.
+    const closeBtn = findButton(
+      dialogs()[0],
+      (el) => el.getAttribute("aria-label") === "Close dialog",
+    );
+    await act(() => dom.reactProps(closeBtn).onClick());
+    assert.equal(dialogs().length, 2);
+    assert.match(dialogs()[1].textContent, /Discard changes/);
+
+    const cancelBtn = findButton(
+      dialogs()[1],
+      (el) => el.textContent === "Cancel",
+    );
+    await act(() => dom.reactProps(cancelBtn).onClick());
+    assert.equal(dialogs().length, 1);
+    assert.equal(
+      dom.reactProps(
+        dom.findAll(dialogs()[0], (el) => el.tagName === "TEXTAREA")[0],
+      ).value,
+      "Edited machine baseline draft",
+    );
+
+    // 2. Pressing Esc (onCancel) also opens the discard confirmation; Discard closes only the modal and preserves the outer Agent draft.
+    await act(() =>
+      dom.reactProps(dialogs()[0]).onCancel({ preventDefault() {} }),
+    );
+    assert.equal(dialogs().length, 2);
+    const discardBtn = findButton(
+      dialogs()[1],
+      (el) => el.textContent === "Discard changes",
+    );
+    await act(() => dom.reactProps(discardBtn).onClick());
+    assert.equal(dialogs().length, 0);
+
+    // Outer Agent draft remains intact.
+    assert.equal(
+      dom.reactProps(textareas()[0]).value,
+      "Unsaved outer agent draft",
+    );
+  } finally {
+    await act(() => root.unmount());
+    client.clear();
+  }
+});
+
+test("MachineInstructionsDialog blocks ×/Esc while PUT is pending and fences late stale-session callbacks", async (t) => {
+  const dom = createTestDom();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const { MachineInstructionsDialog, schedulingInstructionsOptions } =
+    await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+
+  const machinePath = { org: oid, workspace: wid, machine: mid };
+  client.setQueryData(schedulingInstructionsOptions(machinePath).queryKey, {
+    instructions: "Initial baseline",
+  });
+
+  const puts = [];
+  const saveInstructions = (_path, text) => {
+    const deferred = Promise.withResolvers();
+    puts.push({ text, ...deferred });
+    return deferred.promise;
+  };
+
+  let setSessionExternally;
+  const closedSessions = [];
+  function Host() {
+    const [sessionId, setSessionId] = useState(1);
+    setSessionExternally = setSessionId;
+    return sessionId !== null
+      ? h(MachineInstructionsDialog, {
+          editSessionId: sessionId,
+          path: machinePath,
+          saveInstructions,
+          closeSession: (id) => {
+            closedSessions.push(id);
+            setSessionId((current) => (current === id ? null : current));
+          },
+        })
+      : null;
+  }
+
+  const dialogs = () =>
+    dom.findAll(dom.container, (el) => el.tagName === "DIALOG");
+  const getTextarea = () =>
+    dom.findAll(dialogs()[0], (el) => el.tagName === "TEXTAREA")[0];
+  const getCloseBtn = () =>
+    dom.findAll(
+      dialogs()[0],
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label") === "Close dialog",
+    )[0];
+
+  try {
+    await act(() =>
+      root.render(
+        h(QueryClientProvider, { client }, h(MemoryRouter, null, h(Host))),
+      ),
+    );
+
+    await act(() =>
+      dom.reactProps(getTextarea()).onChange({
+        currentTarget: { value: "Session 1 save payload" },
+      }),
+    );
+    const form = dom.findAll(dialogs()[0], (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({ preventDefault() {} });
+      await setImmediate();
+    });
+    assert.equal(puts.length, 1);
+    assert.equal(puts[0].text, "Session 1 save payload");
+
+    // While pending, × is disabled and Esc/onCancel cannot close or open discard dialog.
+    assert.equal(getCloseBtn().disabled, true);
+    await act(() =>
+      dom.reactProps(dialogs()[0]).onCancel({ preventDefault() {} }),
+    );
+    assert.equal(dialogs().length, 1);
+    assert.deepEqual(closedSessions, []);
+
+    // Switch Host to a fresh editSessionId (2) and enter a new draft while PUT #1 is still suspended.
+    await act(() => setSessionExternally(2));
+    assert.equal(getCloseBtn().disabled, false);
+    await act(() =>
+      dom.reactProps(getTextarea()).onChange({
+        currentTarget: { value: "Session 2 fresh draft" },
+      }),
+    );
+
+    // Late resolution of session 1's PUT must never close session 2 or overwrite its draft.
+    await act(async () => {
+      puts[0].resolve();
+      await setImmediate();
+    });
+    assert.equal(dialogs().length, 1);
+    assert.deepEqual(closedSessions, []);
+    assert.equal(dom.reactProps(getTextarea()).value, "Session 2 fresh draft");
+  } finally {
+    await act(() => root.unmount());
+    client.clear();
+  }
 });

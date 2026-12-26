@@ -252,6 +252,17 @@ export function OrganizationStorageQuotas({
   const poolLimit = pool?.limit;
   const poolTotal =
     (pool?.used ?? 0) + (pool?.reserved ?? 0) + (drives?.external_bytes ?? 0);
+  const knownWorkspaces = org.workspaces.filter(
+    (entry) => entry.lifecycle !== "deleted",
+  );
+  const workspaceSkeletonCount = Math.max(
+    2,
+    Math.min(knownWorkspaces.length, 25),
+  );
+  const memberSkeletonCount = Math.max(
+    2,
+    Math.min((readable(membersQuery) ?? []).length, 25),
+  );
 
   return (
     <div
@@ -269,89 +280,138 @@ export function OrganizationStorageQuotas({
         actions={
           <Button
             size="sm"
-            pending={usageQuery.isFetching}
+            pending={Boolean(usage) && usageQuery.isFetching}
+            disabled={usageQuery.isPending}
             onClick={() => void refreshUsage()}
           >
             {t("storage.refreshUsage")}
           </Button>
         }
       >
-        {usage && drives && pool ? (
+        {(usage && drives && pool) || usageQuery.isPending ? (
           <>
+            {usageQuery.isPending && !usage && (
+              <span className="sr-only" role="status">
+                {t("storage.loading")}
+              </span>
+            )}
             <SettingRow
+              key="pool"
               label={t("storage.organizationPool")}
               hint={
-                poolLimit != null
-                  ? t("storage.poolLimitHint", {
+                usage && pool ? (
+                  poolLimit != null ? (
+                    t("storage.poolLimitHint", {
                       limit: formatBytes(poolLimit, locale),
                     })
-                  : t("storage.unlimited")
+                  ) : (
+                    t("storage.unlimited")
+                  )
+                ) : (
+                  <span
+                    className="storage-skeleton-line storage-skeleton-line--hint"
+                    aria-hidden="true"
+                  />
+                )
               }
             >
-              <div className="storage-metric-cell">
+              {usage && pool ? (
+                <div className="storage-metric-cell">
+                  <span className="mono storage-metric-value">
+                    {poolLimit != null
+                      ? `${formatBytes(poolTotal, locale)} / ${formatBytes(poolLimit, locale)}`
+                      : formatBytes(poolTotal, locale)}
+                  </span>
+                  {pool.reserved > 0 && (
+                    <small className="muted mono">
+                      {t("storage.reservedCount", {
+                        reserved: formatBytes(pool.reserved, locale),
+                      })}
+                    </small>
+                  )}
+                  {poolLimit != null && poolLimit > 0 && (
+                    <progress
+                      className="storage-meter"
+                      value={Math.min(poolTotal, poolLimit)}
+                      max={poolLimit}
+                    />
+                  )}
+                </div>
+              ) : (
+                <div className="storage-metric-cell" aria-hidden="true">
+                  <span className="storage-skeleton-line storage-skeleton-line--metric" />
+                  <span className="storage-meter storage-meter--skeleton" />
+                </div>
+              )}
+            </SettingRow>
+            <SettingRow key="org-drive" label={t("files.scopeOrganization")}>
+              {drives ? (
                 <span className="mono storage-metric-value">
-                  {poolLimit != null
-                    ? `${formatBytes(poolTotal, locale)} / ${formatBytes(poolLimit, locale)}`
-                    : formatBytes(poolTotal, locale)}
+                  {formatUsedWithReserved(
+                    drives.organization.used,
+                    drives.organization.reserved,
+                    locale,
+                    t,
+                  )}
                 </span>
-                {pool.reserved > 0 && (
-                  <small className="muted mono">
-                    {t("storage.reservedCount", {
-                      reserved: formatBytes(pool.reserved, locale),
-                    })}
-                  </small>
-                )}
-                {poolLimit != null && poolLimit > 0 && (
-                  <progress
-                    className="storage-meter"
-                    value={Math.min(poolTotal, poolLimit)}
-                    max={poolLimit}
-                  />
-                )}
-              </div>
+              ) : (
+                <span
+                  className="storage-skeleton-line storage-skeleton-line--value"
+                  aria-hidden="true"
+                />
+              )}
             </SettingRow>
-            <SettingRow label={t("files.scopeOrganization")}>
-              <span className="mono storage-metric-value">
-                {formatUsedWithReserved(
-                  drives.organization.used,
-                  drives.organization.reserved,
-                  locale,
-                  t,
-                )}
-              </span>
+            <SettingRow
+              key="workspace-drives"
+              label={t("storage.workspaceDrivesTotal")}
+            >
+              {drives ? (
+                <span className="mono storage-metric-value">
+                  {formatUsedWithReserved(
+                    drives.workspace.used,
+                    drives.workspace.reserved,
+                    locale,
+                    t,
+                  )}
+                </span>
+              ) : (
+                <span
+                  className="storage-skeleton-line storage-skeleton-line--value"
+                  aria-hidden="true"
+                />
+              )}
             </SettingRow>
-            <SettingRow label={t("storage.workspaceDrivesTotal")}>
-              <span className="mono storage-metric-value">
-                {formatUsedWithReserved(
-                  drives.workspace.used,
-                  drives.workspace.reserved,
-                  locale,
-                  t,
-                )}
-              </span>
+            <SettingRow
+              key="personal-drives"
+              label={t("storage.personalDrivesTotal")}
+            >
+              {drives ? (
+                <span className="mono storage-metric-value">
+                  {formatUsedWithReserved(
+                    drives.personal.used,
+                    drives.personal.reserved,
+                    locale,
+                    t,
+                  )}
+                </span>
+              ) : (
+                <span
+                  className="storage-skeleton-line storage-skeleton-line--value"
+                  aria-hidden="true"
+                />
+              )}
             </SettingRow>
-            <SettingRow label={t("storage.personalDrivesTotal")}>
-              <span className="mono storage-metric-value">
-                {formatUsedWithReserved(
-                  drives.personal.used,
-                  drives.personal.reserved,
-                  locale,
-                  t,
-                )}
-              </span>
-            </SettingRow>
-            {drives.external_bytes > 0 && (
-              <SettingRow label={t("storage.externalBytes")}>
+            {drives && drives.external_bytes > 0 && (
+              <SettingRow
+                key="external-bytes"
+                label={t("storage.externalBytes")}
+              >
                 <span className="mono storage-metric-value">
                   {formatBytes(drives.external_bytes, locale)}
                 </span>
               </SettingRow>
             )}
           </>
-        ) : usageQuery.isPending ? (
-          <div className="storage-card-skeleton">
-            <Skeleton label={t("storage.loading")} />
-          </div>
         ) : (
           !usageQuery.error && (
             <EmptyState variant="section" title={t("files.notConfigured")} />
@@ -376,8 +436,39 @@ export function OrganizationStorageQuotas({
             title={t("storage.defaultPersonalTitle")}
             detail={t("storage.defaultPersonalDetail")}
           >
-            <div className="storage-card-skeleton">
-              <Skeleton label={t("storage.loading")} />
+            <div className="settings-card-form" aria-hidden="true">
+              <SettingRow
+                label={t("storage.defaultPersonalLabel")}
+                hint={
+                  <span className="storage-skeleton-line storage-skeleton-line--hint" />
+                }
+              >
+                <div className="quota-input-group">
+                  <Input
+                    type="text"
+                    controlSize="sm"
+                    placeholder={t("storage.unlimited")}
+                    value=""
+                    disabled
+                    tabIndex={-1}
+                  />
+                  <Select
+                    aria-label={t("storage.unit")}
+                    controlSize="sm"
+                    value="MiB"
+                    disabled
+                  >
+                    <Option value="MiB">MiB</Option>
+                  </Select>
+                </div>
+              </SettingRow>
+              {editable && (
+                <FormActions>
+                  <Button variant="secondary" disabled tabIndex={-1}>
+                    {t("common.save")}
+                  </Button>
+                </FormActions>
+              )}
             </div>
           </SettingsCard>
         )
@@ -390,52 +481,84 @@ export function OrganizationStorageQuotas({
             title={t("storage.workspacesTitle")}
             detail={t("storage.workspacesDetail")}
           >
-            {usageQuery.isPending && !drives ? (
-              <div className="storage-card-skeleton">
-                <Skeleton label={t("storage.loading")} />
-              </div>
-            ) : workspaceRows.length > 0 ? (
-              <ul className="settings-list collection-list">
-                {workspaceRows.map((entry) => {
-                  const ws = workspaceDirectory.get(entry.workspace_id);
-                  const over =
-                    entry.limit != null &&
-                    entry.limit > 0 &&
-                    entry.used > entry.limit;
-                  return (
-                    <li
-                      key={entry.workspace_id}
-                      className="row spread storage-usage-row"
-                    >
-                      <div className="row storage-usage-identity">
-                        <strong>
-                          <bdi>{ws?.name ?? entry.workspace_id}</bdi>
-                        </strong>
-                        {ws?.lifecycle === "archived" && (
-                          <Pill>{t("org.archived")}</Pill>
-                        )}
-                        {over && (
-                          <Pill tone="warning">{t("storage.overQuota")}</Pill>
-                        )}
-                      </div>
-                      <span className="mono storage-metric-value">
-                        {formatUsedWithReserved(
-                          entry.used,
-                          entry.reserved,
-                          locale,
-                          t,
-                        )}
-                        {entry.limit != null
-                          ? ` / ${formatBytes(entry.limit, locale)}`
-                          : ""}
-                      </span>
-                    </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <EmptyState variant="section" title={t("storage.noWorkspaces")} />
-            )}
+            <div className="storage-collection-slot">
+              {usageQuery.isPending && !drives ? (
+                <ul
+                  className="settings-list collection-list"
+                  aria-hidden="true"
+                >
+                  {Array.from({ length: workspaceSkeletonCount }, (_, idx) => {
+                    const ws = knownWorkspaces[idx];
+                    return (
+                      <li
+                        key={ws?.workspace_id ?? `ws-skeleton-${idx}`}
+                        className="row spread storage-usage-row"
+                      >
+                        <div className="row storage-usage-identity">
+                          {ws ? (
+                            <>
+                              <strong>
+                                <bdi>{ws.name}</bdi>
+                              </strong>
+                              {ws.lifecycle === "archived" && (
+                                <Pill>{t("org.archived")}</Pill>
+                              )}
+                            </>
+                          ) : (
+                            <span className="storage-skeleton-line storage-skeleton-line--name" />
+                          )}
+                        </div>
+                        <span className="storage-skeleton-line storage-skeleton-line--value" />
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : workspaceRows.length > 0 ? (
+                <ul className="settings-list collection-list">
+                  {workspaceRows.map((entry) => {
+                    const ws = workspaceDirectory.get(entry.workspace_id);
+                    const over =
+                      entry.limit != null &&
+                      entry.limit > 0 &&
+                      entry.used > entry.limit;
+                    return (
+                      <li
+                        key={entry.workspace_id}
+                        className="row spread storage-usage-row"
+                      >
+                        <div className="row storage-usage-identity">
+                          <strong>
+                            <bdi>{ws?.name ?? entry.workspace_id}</bdi>
+                          </strong>
+                          {ws?.lifecycle === "archived" && (
+                            <Pill>{t("org.archived")}</Pill>
+                          )}
+                          {over && (
+                            <Pill tone="warning">{t("storage.overQuota")}</Pill>
+                          )}
+                        </div>
+                        <span className="mono storage-metric-value">
+                          {formatUsedWithReserved(
+                            entry.used,
+                            entry.reserved,
+                            locale,
+                            t,
+                          )}
+                          {entry.limit != null
+                            ? ` / ${formatBytes(entry.limit, locale)}`
+                            : ""}
+                        </span>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <EmptyState
+                  variant="section"
+                  title={t("storage.noWorkspaces")}
+                />
+              )}
+            </div>
             <ErrorState error={loadMoreWorkspaces.error} />
             {nextWorkspaceAfter && (
               <div className="storage-list-footer">
@@ -482,67 +605,86 @@ export function OrganizationStorageQuotas({
             detail={t("storage.membersDetail")}
           >
             <ErrorState error={membersQuery.error} />
-            {usageQuery.isPending && !drives ? (
-              <div className="storage-card-skeleton">
-                <Skeleton label={t("storage.loading")} />
-              </div>
-            ) : memberRows.length > 0 ? (
-              <ul className="settings-list collection-list">
-                {memberRows.map((entry) => {
-                  const member = memberDirectory.get(entry.account_id);
-                  const displayName = member?.display_name ?? entry.account_id;
-                  const differs = memberDiffersFromOrgDefault(
-                    entry.limit,
-                    drives?.default_personal_file_quota_bytes,
-                  );
-                  const over =
-                    entry.limit != null &&
-                    entry.limit > 0 &&
-                    entry.used > entry.limit;
-                  return (
+            <div className="storage-collection-slot">
+              {usageQuery.isPending && !drives ? (
+                <ul
+                  className="settings-list collection-list"
+                  aria-hidden="true"
+                >
+                  {Array.from({ length: memberSkeletonCount }, (_, idx) => (
                     <li
-                      key={entry.account_id}
+                      key={`member-skeleton-${idx}`}
                       className="row spread storage-usage-row"
                     >
                       <div className="row storage-usage-identity">
-                        <Avatar name={displayName} />
-                        <strong>
-                          <bdi>{displayName}</bdi>
-                        </strong>
-                        {member && <Pill>{t(roleLabels[member.role])}</Pill>}
-                        {differs && (
-                          <Pill tone="info">{t("storage.customQuota")}</Pill>
-                        )}
-                        {over && (
-                          <Pill tone="warning">{t("storage.overQuota")}</Pill>
-                        )}
+                        <span className="storage-skeleton-avatar" />
+                        <span className="storage-skeleton-line storage-skeleton-line--name" />
                       </div>
                       <div className="row storage-usage-actions">
-                        <span className="mono storage-metric-value">
-                          {formatUsedWithReserved(
-                            entry.used,
-                            entry.reserved,
-                            locale,
-                            t,
-                          )}{" "}
-                          · {formatQuotaSummary(entry.limit, locale, t)}
-                        </span>
-                        {editable && (
-                          <Button
-                            size="sm"
-                            onClick={() => setEditingMember(entry)}
-                          >
-                            {t("storage.setQuota")}
-                          </Button>
-                        )}
+                        <span className="storage-skeleton-line storage-skeleton-line--metric" />
                       </div>
                     </li>
-                  );
-                })}
-              </ul>
-            ) : (
-              <EmptyState variant="section" title={t("storage.noMembers")} />
-            )}
+                  ))}
+                </ul>
+              ) : memberRows.length > 0 ? (
+                <ul className="settings-list collection-list">
+                  {memberRows.map((entry) => {
+                    const member = memberDirectory.get(entry.account_id);
+                    const displayName =
+                      member?.display_name ?? entry.account_id;
+                    const differs = memberDiffersFromOrgDefault(
+                      entry.limit,
+                      drives?.default_personal_file_quota_bytes,
+                    );
+                    const over =
+                      entry.limit != null &&
+                      entry.limit > 0 &&
+                      entry.used > entry.limit;
+                    return (
+                      <li
+                        key={entry.account_id}
+                        className="row spread storage-usage-row"
+                      >
+                        <div className="row storage-usage-identity">
+                          <Avatar name={displayName} />
+                          <strong>
+                            <bdi>{displayName}</bdi>
+                          </strong>
+                          {member && <Pill>{t(roleLabels[member.role])}</Pill>}
+                          {differs && (
+                            <Pill tone="info">{t("storage.customQuota")}</Pill>
+                          )}
+                          {over && (
+                            <Pill tone="warning">{t("storage.overQuota")}</Pill>
+                          )}
+                        </div>
+                        <div className="row storage-usage-actions">
+                          <span className="mono storage-metric-value">
+                            {formatUsedWithReserved(
+                              entry.used,
+                              entry.reserved,
+                              locale,
+                              t,
+                            )}{" "}
+                            · {formatQuotaSummary(entry.limit, locale, t)}
+                          </span>
+                          {editable && (
+                            <Button
+                              size="sm"
+                              onClick={() => setEditingMember(entry)}
+                            >
+                              {t("storage.setQuota")}
+                            </Button>
+                          )}
+                        </div>
+                      </li>
+                    );
+                  })}
+                </ul>
+              ) : (
+                <EmptyState variant="section" title={t("storage.noMembers")} />
+              )}
+            </div>
             <ErrorState error={loadMoreMembers.error} />
             {nextMemberAfter && (
               <div className="storage-list-footer">
