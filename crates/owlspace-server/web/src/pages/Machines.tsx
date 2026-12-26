@@ -1,5 +1,5 @@
 import { useQueries } from "@tanstack/react-query";
-import { useId, useRef, useState, type ReactNode } from "react";
+import { useRef, useState } from "react";
 import {
   Link,
   Navigate,
@@ -15,6 +15,8 @@ import { readable } from "../api/workspace";
 import { workspaceMachineOptions } from "../api/projects";
 import {
   Button,
+  Checkbox,
+  Dialog,
   EmptyState,
   ErrorState,
   Icon,
@@ -40,6 +42,7 @@ import { ConnectionForm } from "./cloud/ConnectionForms";
 import { updateCloudConnection } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import { AddMachine } from "./fleet/AddMachine";
+import { SchedulingInstructions } from "./fleet/Agents";
 import { useLocalEnrollment } from "./fleet/local-enrollment";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
 import { MachineRuntimeAccounts } from "./fleet/MachineRuntimeAccounts";
@@ -56,57 +59,6 @@ type Machine = {
   | { kind: "local"; registration: Registration }
   | { kind: "cloud"; connection: Connection }
 );
-
-function MachineSection({
-  kind,
-  empty,
-  action,
-  children,
-}: {
-  kind: "local" | "cloud";
-  empty: boolean;
-  action: ReactNode;
-  children: ReactNode;
-}) {
-  const { t } = useLocale();
-  const heading = useId();
-  const local = kind === "local";
-  return (
-    <section className="machine-section" aria-labelledby={heading}>
-      <header className="machine-section-head">
-        <span className="machine-section-mark">
-          <Icon name={local ? "monitor" : "cloud"} />
-        </span>
-        <div className="machine-section-copy">
-          <h2 id={heading}>
-            {t(
-              empty && !action
-                ? local
-                  ? "runtime.noLocalMachines"
-                  : "runtime.noCloudConnections"
-                : local
-                  ? "runtime.localMachines"
-                  : "runtime.cloudConnections",
-            )}
-          </h2>
-          <p>
-            {t(
-              empty && action
-                ? local
-                  ? "runtime.enrollFirstMachine"
-                  : "runtime.connectFirstService"
-                : local
-                  ? "runtime.localMachinesDetail"
-                  : "runtime.cloudConnectionsDetail",
-            )}
-          </p>
-        </div>
-        {action}
-      </header>
-      {children}
-    </section>
-  );
-}
 
 function machinePath(props: OrganizationFleetProps, params: URLSearchParams) {
   const path = organizationSettingsPath(props.tenancy, props.org, "machines");
@@ -148,7 +100,9 @@ function MachineIdentity({ item }: { item: Machine }) {
   return (
     <>
       {item.kind === "cloud" ? (
-        <ProviderIcon kind={item.connection.provider_kind} />
+        <span className="machine-mark" aria-hidden="true">
+          <ProviderIcon kind={item.connection.provider_kind} />
+        </span>
       ) : (
         <MachineMark />
       )}
@@ -209,6 +163,8 @@ function MachineDetails({
   const [edit, setEdit] = useState(false);
   const [disconnect, setDisconnect] = useState(false);
   const [detach, setDetach] = useState<Workspace>();
+  const [instructionsWorkspace, setInstructionsWorkspace] =
+    useState<Workspace>();
   const [tab, setTab] = useState<"overview" | "catalog" | "webhook">(
     "overview",
   );
@@ -330,125 +286,174 @@ function MachineDetails({
           )}
           <SettingsCard kind="collection" title={t("org.workspaces")}>
             {cloud && (
-              <div className="machine-scope-setting stack">
-                <SegmentedControl
-                  label={t("runtime.workspaceScope")}
-                  value={cloud.workspace_scope}
-                  disabled={!writable || lock.pending}
-                  options={[
-                    {
-                      value: "selected_workspaces",
-                      label: t("runtime.selectedWorkspaces"),
-                    },
-                    {
-                      value: "all_workspaces",
-                      label: t("runtime.allWorkspacesAuto"),
-                    },
-                  ]}
-                  onChange={(workspace_scope) =>
-                    void lock.run(async () => {
-                      const updated = required(
-                        await api.PATCH(
-                          `${cloudOrg}/connections/{machine_id}`,
-                          { params: { path }, body: { workspace_scope } },
-                        ),
-                      );
-                      updateCloudConnection(path.org, updated);
-                      await refresh();
-                    })
-                  }
-                />
-                <p className="muted">
-                  {t(
-                    cloud.workspace_scope === "all_workspaces"
-                      ? "runtime.autoIncludeWorkspaces"
-                      : "runtime.selectedWorkspacesHelp",
-                  )}
-                </p>
+              <div className="machine-scope-setting">
+                <SettingRow
+                  label={t("runtime.allWorkspaces")}
+                  hint={t("runtime.allWorkspacesCheckboxHint")}
+                >
+                  <Checkbox
+                    checked={cloud.workspace_scope === "all_workspaces"}
+                    disabled={!writable || lock.pending}
+                    aria-label={t("runtime.allWorkspaces")}
+                    onChange={(event) => {
+                      const workspace_scope = event.currentTarget.checked
+                        ? "all_workspaces"
+                        : "selected_workspaces";
+                      void lock.run(async () => {
+                        const updated = required(
+                          await api.PATCH(
+                            `${cloudOrg}/connections/{machine_id}`,
+                            { params: { path }, body: { workspace_scope } },
+                          ),
+                        );
+                        updateCloudConnection(path.org, updated);
+                        await refresh();
+                      });
+                    }}
+                  />
+                </SettingRow>
               </div>
             )}
-            {spaces.map((space) => {
-              const authority = workspaceCapabilities(org, space);
-              const attached = attachments.get(space.workspace_id);
-              const mayRead = authority.workspaceMember || admin;
-              const mayChange =
-                attached === true
-                  ? (item.own || admin) && mayRead
-                  : attached === false &&
-                    item.own &&
-                    connected &&
-                    authority.workspaceWrite;
-              const mayAdd =
-                attached &&
-                item.own &&
-                authority.workspaceWrite &&
-                connected &&
-                (!cloud || writable);
+            {(["active", "archived"] as const).map((lifecycleGroup) => {
+              const groupSpaces = spaces.filter((space) =>
+                lifecycleGroup === "active"
+                  ? space.lifecycle === "active"
+                  : space.lifecycle !== "active",
+              );
+              if (!groupSpaces.length) return null;
+              const showGroupLabel = spaces.some(
+                (space) => space.lifecycle !== "active",
+              );
               return (
-                <SettingRow
-                  key={space.workspace_id}
-                  label={space.name}
-                  hint={
-                    space === target
-                      ? t("runtime.targetWorkspace")
-                      : space.lifecycle === "archived"
-                        ? t("runtime.archivedWorkspace")
-                        : undefined
-                  }
-                >
-                  <div className="row operation-wrap">
-                    {attached && mayRead && (
-                      <Link
-                        state={where.state}
-                        to={buildPath(
-                          { ...props, workspace: space },
-                          "agents",
-                          { machine: item.id },
-                        )}
-                      >
-                        {t("runtime.goAgents")}
-                      </Link>
-                    )}
-                    {mayAdd && (
-                      <Link
-                        state={where.state}
-                        className="button button--secondary button--sm"
-                        to={buildPath(
-                          { ...props, workspace: space },
-                          "agents",
-                          { machine: item.id, add: "1" },
-                        )}
-                      >
-                        {t("runtime.addAgent")}
-                      </Link>
-                    )}
-                    {attached === undefined ? (
-                      <small className="muted">
-                        {t("runtime.attachmentUnknown")}
-                      </small>
-                    ) : (
-                      <ToggleSwitch
-                        checked={attached}
-                        disabled={!mayChange || lock.pending || !!detach}
-                        aria-label={t("runtime.machineForWorkspace", {
-                          machine: item.name,
-                          workspace: space.name,
-                        })}
-                        onChange={() =>
-                          attached
-                            ? setDetach(space)
-                            : void lock.run(() => change(space, true))
+                <div key={lifecycleGroup} className="machine-workspace-group">
+                  {showGroupLabel && (
+                    <div className="machine-workspace-group-label">
+                      {t(
+                        lifecycleGroup === "active"
+                          ? "runtime.activeWorkspacesGroup"
+                          : "runtime.archivedWorkspacesGroup",
+                      )}
+                    </div>
+                  )}
+                  {groupSpaces.map((space) => {
+                    const authority = workspaceCapabilities(org, space);
+                    const attached = attachments.get(space.workspace_id);
+                    const mayRead = authority.workspaceMember || admin;
+                    const mayChange =
+                      attached === true
+                        ? (item.own || admin) && mayRead
+                        : attached === false &&
+                          item.own &&
+                          connected &&
+                          authority.workspaceWrite;
+                    const mayAdd =
+                      attached &&
+                      item.own &&
+                      authority.workspaceWrite &&
+                      connected &&
+                      (!cloud || writable);
+                    const mayEditInstructions =
+                      attached === true &&
+                      (item.own || admin) &&
+                      authority.workspaceWrite;
+                    return (
+                      <SettingRow
+                        key={space.workspace_id}
+                        label={space.name}
+                        hint={
+                          space === target
+                            ? t("runtime.targetWorkspace")
+                            : space.lifecycle === "archived"
+                              ? t("runtime.archivedWorkspace")
+                              : undefined
                         }
-                      />
-                    )}
-                  </div>
-                </SettingRow>
+                      >
+                        <div className="row operation-wrap">
+                          {mayEditInstructions && (
+                            <Button
+                              variant="quiet"
+                              size="sm"
+                              onClick={() => setInstructionsWorkspace(space)}
+                            >
+                              {t("fleet.machineInstructions")}
+                            </Button>
+                          )}
+                          {attached && mayRead && (
+                            <Link
+                              state={where.state}
+                              className="button button--quiet button--sm"
+                              to={buildPath(
+                                { ...props, workspace: space },
+                                "agents",
+                                { machine: item.id },
+                              )}
+                            >
+                              {t("runtime.goAgents")}
+                            </Link>
+                          )}
+                          {mayAdd && (
+                            <Link
+                              state={where.state}
+                              className="button button--secondary button--sm"
+                              to={buildPath(
+                                { ...props, workspace: space },
+                                "agents",
+                                { machine: item.id, add: "1" },
+                              )}
+                            >
+                              {t("runtime.addAgent")}
+                            </Link>
+                          )}
+                          {attached === undefined ? (
+                            <small className="muted">
+                              {t("runtime.attachmentUnknown")}
+                            </small>
+                          ) : (
+                            <ToggleSwitch
+                              checked={attached}
+                              disabled={!mayChange || lock.pending || !!detach}
+                              aria-label={t("runtime.machineForWorkspace", {
+                                machine: item.name,
+                                workspace: space.name,
+                              })}
+                              onChange={() =>
+                                attached
+                                  ? setDetach(space)
+                                  : void lock.run(() => change(space, true))
+                              }
+                            />
+                          )}
+                        </div>
+                      </SettingRow>
+                    );
+                  })}
+                </div>
               );
             })}
             {!spaces.length && (
-              <p className="muted">{t("runtime.unassignedMachine")}</p>
+              <div className="setting-row">
+                <p className="muted">{t("runtime.unassignedMachine")}</p>
+              </div>
             )}
           </SettingsCard>
+          {instructionsWorkspace && (
+            <Dialog
+              open
+              title={`${t("fleet.machineInstructions")} · ${instructionsWorkspace.name}`}
+              close={() => setInstructionsWorkspace(undefined)}
+            >
+              <SchedulingInstructions
+                path={{
+                  org: org.organization_id,
+                  workspace: instructionsWorkspace.workspace_id,
+                  machine: item.id,
+                }}
+                edit
+                rows={6}
+                onSaved={() => setInstructionsWorkspace(undefined)}
+              />
+            </Dialog>
+          )}
         </>
       )}
       {cloud && tab === "catalog" && admin && (
@@ -529,6 +534,9 @@ export function MachinesPage(props: OrganizationFleetProps) {
   const navigate = useNavigate();
   const [params, setParams] = useSearchParams();
   const [opening, setOpening] = useState<"local" | "cloud">();
+  const [kindFilter, setKindFilter] = useState<"all" | "local" | "cloud">(
+    "all",
+  );
   const lockFor = useMachineLocks();
   const admin = isOrgAdmin(org);
   const canEnroll = org.role !== "viewer" && !org.suspended;
@@ -707,23 +715,58 @@ export function MachinesPage(props: OrganizationFleetProps) {
       })}
     </ul>
   );
-  const localsEmpty = registrations.isSuccess && locals.length === 0;
-  const cloudEmpty = cloud?.isSuccess && connections.length === 0;
-  const setupGrid = localsEmpty && (!cloud || cloudEmpty);
+  const startLocalEnrollment = () => {
+    setOpening("local");
+    enrollment.start(
+      targetWrite?.workspace_id ?? "",
+      registrations.isSuccess ? enrollmentMachines : undefined,
+    );
+  };
+  const allMachines = [...locals, ...connections];
+  const visibleMachines =
+    kindFilter === "local"
+      ? locals
+      : kindFilter === "cloud"
+        ? connections
+        : allMachines;
+  const directoryEmpty =
+    !busy && !registrations.error && !cloud?.error && allMachines.length === 0;
   return (
     <div
       className={`operations-page runtime-page machines-page${selected ? " machine-detail" : ""}`}
     >
       <WorkspaceHeading title={item?.name ?? t("settings.machines")}>
-        {!selected && returnToAgents && target && (
-          <Link
-            className="button button--quiet button--sm"
-            to={buildPath({ ...props, workspace: target }, "agents")}
-            state={where.state}
-          >
-            <Icon name="bot" />
-            {t("runtime.returnToWorkspaceAgents")}
-          </Link>
+        {!selected && (
+          <div className="row operation-wrap">
+            {returnToAgents && target && (
+              <Link
+                className="button button--quiet button--sm"
+                to={buildPath({ ...props, workspace: target }, "agents")}
+                state={where.state}
+              >
+                <Icon name="bot" />
+                {t("runtime.returnToWorkspaceAgents")}
+              </Link>
+            )}
+            {allMachines.length > 0 && canConnect && (
+              <Button
+                variant="secondary"
+                icon={<Icon name="cloud" />}
+                onClick={() => setOpening("cloud")}
+              >
+                {t("runtime.connectService")}
+              </Button>
+            )}
+            {allMachines.length > 0 && canEnroll && (
+              <Button
+                variant="primary"
+                icon={<Icon name="plus" />}
+                onClick={startLocalEnrollment}
+              >
+                {t("runtime.enrollMachineTitle")}
+              </Button>
+            )}
+          </div>
         )}
       </WorkspaceHeading>
       {selected && (
@@ -773,65 +816,75 @@ export function MachinesPage(props: OrganizationFleetProps) {
           )
         )
       ) : (
-        <div
-          className={`machine-directory${setupGrid ? " machine-directory--setup" : ""}`}
-        >
-          <MachineSection
-            kind="local"
-            empty={localsEmpty}
-            action={
-              canEnroll && (
+        <div className="machine-flat-directory stack">
+          <ErrorState
+            error={registrations.error ?? cloud?.error}
+            again={() => void refresh()}
+          />
+          {allMachines.length > 0 && cloud !== undefined && (
+            <div className="machine-view-toolbar">
+              <SegmentedControl
+                label={t("runtime.machineType")}
+                value={kindFilter}
+                onChange={setKindFilter}
+                options={[
+                  {
+                    value: "all",
+                    label: t("runtime.filterAllDevices", {
+                      count: allMachines.length,
+                    }),
+                  },
+                  {
+                    value: "local",
+                    label: t("runtime.filterLocalDevices", {
+                      count: locals.length,
+                    }),
+                  },
+                  {
+                    value: "cloud",
+                    label: t("runtime.filterCloudRuntimes", {
+                      count: connections.length,
+                    }),
+                  },
+                ]}
+              />
+            </div>
+          )}
+          {busy && !allMachines.length ? (
+            <Skeleton label={t("runtime.loadingMachines")} />
+          ) : directoryEmpty ? (
+            <EmptyState
+              icon="monitor"
+              title={t("runtime.emptyDevicesTitle")}
+              detail={t("runtime.emptyDevicesDetail")}
+            >
+              {canEnroll && (
                 <Button
                   variant="primary"
                   icon={<Icon name="plus" />}
-                  onClick={() => {
-                    setOpening("local");
-                    enrollment.start(
-                      targetWrite?.workspace_id ?? "",
-                      registrations.isSuccess ? enrollmentMachines : undefined,
-                    );
-                  }}
+                  onClick={startLocalEnrollment}
                 >
                   {t("runtime.enrollMachineTitle")}
                 </Button>
-              )
-            }
-          >
-            <ErrorState
-              error={registrations.error}
-              again={() => void registrations.refetch()}
-            />
-            {registrations.isPending ? (
-              <Skeleton label={t("runtime.loadingMachines")} />
-            ) : locals.length ? (
-              list(locals)
-            ) : null}
-          </MachineSection>
-          {cloud && (
-            <MachineSection
-              kind="cloud"
-              empty={!!cloudEmpty}
-              action={
-                canConnect && (
-                  <Button
-                    icon={<Icon name="plus" />}
-                    onClick={() => setOpening("cloud")}
-                  >
-                    {t("runtime.connectService")}
-                  </Button>
-                )
-              }
-            >
-              <ErrorState
-                error={cloud.error}
-                again={() => void cloud.refetch()}
-              />
-              {cloud.isPending ? (
-                <Skeleton label={t("runtime.loadingMachines")} />
-              ) : connections.length ? (
-                list(connections)
-              ) : null}
-            </MachineSection>
+              )}
+              {canConnect && (
+                <Button
+                  variant="secondary"
+                  icon={<Icon name="cloud" />}
+                  onClick={() => setOpening("cloud")}
+                >
+                  {t("runtime.connectService")}
+                </Button>
+              )}
+            </EmptyState>
+          ) : visibleMachines.length > 0 ? (
+            list(visibleMachines)
+          ) : (
+            <EmptyState variant="filtered" title={t("runtime.noMachines")}>
+              <Button size="sm" onClick={() => setKindFilter("all")}>
+                {t("runtime.clearMachineFilter")}
+              </Button>
+            </EmptyState>
           )}
         </div>
       )}

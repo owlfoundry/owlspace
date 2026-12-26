@@ -4,14 +4,7 @@ import { cloudBaseUrl, cloudOrg, connectionUpdate } from "../../api/cloud";
 import { cloudWorkspaceSelection } from "../../api/machine-scope";
 import { workspaceCapabilities } from "../../api/capabilities";
 import { api, type Schema } from "../../api/session";
-import {
-  Button,
-  Dialog,
-  Field,
-  Input,
-  Checkbox,
-  SegmentedControl,
-} from "../../components/ui";
+import { Button, Dialog, Field, Input, Checkbox } from "../../components/ui";
 import { authorizedData, OperationForm } from "../../components/ui/Operations";
 import { field } from "../../components/ui/action";
 import type { Org } from "../../routes";
@@ -226,59 +219,65 @@ export function ConnectionFields({
           {!connection && (
             <fieldset className="machine-form-disclosure stack">
               <legend>{t("runtime.workspaceScope")}</legend>
-              <SegmentedControl
-                label={t("runtime.workspaceScope")}
-                disabled={locked}
-                value={workspaceScope}
-                onChange={setWorkspaceScope}
-                options={[
-                  {
-                    value: "selected_workspaces",
-                    label: t("runtime.selectedWorkspaces"),
-                  },
-                  {
-                    value: "all_workspaces",
-                    label: t("runtime.allWorkspaces"),
-                  },
-                ]}
-              />
-              {workspaceScope === "all_workspaces" ? (
-                <p className="muted">{t("runtime.autoIncludeWorkspaces")}</p>
-              ) : (
-                <>
-                  <p className="muted">
-                    {workspaces.length
-                      ? t("runtime.workspaceSelectionCount", {
-                          count: workspaces.length,
-                        })
-                      : t("runtime.unassignedMachine")}
-                  </p>
-                  {writable.length > 0 && (
-                    <div className="scope-choices">
-                      {writable.map((item) => (
-                        <label
-                          key={item.workspace_id}
-                          className="row scope-choice"
-                        >
-                          <Checkbox
-                            checked={workspaces.includes(item.workspace_id)}
-                            onChange={(event) => {
-                              const checked = event.currentTarget.checked;
-                              setWorkspaces((current) =>
-                                checked
-                                  ? [...current, item.workspace_id]
-                                  : current.filter(
-                                      (id) => id !== item.workspace_id,
-                                    ),
-                              );
-                            }}
-                          />
-                          {item.name}
-                        </label>
-                      ))}
-                    </div>
-                  )}
-                </>
+              <label className="row scope-choice scope-choice--all">
+                <Checkbox
+                  checked={workspaceScope === "all_workspaces"}
+                  disabled={locked}
+                  onChange={(event) =>
+                    setWorkspaceScope(
+                      event.currentTarget.checked
+                        ? "all_workspaces"
+                        : "selected_workspaces",
+                    )
+                  }
+                />
+                <span>
+                  <strong>{t("runtime.allWorkspaces")}</strong>
+                  <small className="muted scope-all-hint">
+                    {t("runtime.allWorkspacesCheckboxHint")}
+                  </small>
+                </span>
+              </label>
+              <p className="muted">
+                {workspaceScope === "all_workspaces"
+                  ? t("runtime.autoIncludeWorkspaces")
+                  : workspaces.length
+                    ? t("runtime.workspaceSelectionCount", {
+                        count: workspaces.length,
+                      })
+                    : t("runtime.unassignedMachine")}
+              </p>
+              {writable.length > 0 && (
+                <div className="scope-choices">
+                  {writable.map((item) => {
+                    const allSelected = workspaceScope === "all_workspaces";
+                    return (
+                      <label
+                        key={item.workspace_id}
+                        className="row scope-choice"
+                      >
+                        <Checkbox
+                          checked={
+                            allSelected ||
+                            workspaces.includes(item.workspace_id)
+                          }
+                          disabled={locked || allSelected}
+                          onChange={(event) => {
+                            const checked = event.currentTarget.checked;
+                            setWorkspaces((current) =>
+                              checked
+                                ? [...current, item.workspace_id]
+                                : current.filter(
+                                    (id) => id !== item.workspace_id,
+                                  ),
+                            );
+                          }}
+                        />
+                        {item.name}
+                      </label>
+                    );
+                  })}
+                </div>
               )}
             </fieldset>
           )}

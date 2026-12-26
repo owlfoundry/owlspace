@@ -58,8 +58,8 @@ test("settings, runtime and storage states have distinct localized scope and act
   }
   assert.equal(translator("zh")("runtime.noAgentsYet"), "尚无 Agent");
 
-  const en = translator("en");
-  const zh = translator("zh");
+  const enTranslator = translator("en");
+  const zhTranslator = translator("zh");
   const keys = [
     "settings.orgLimits",
     "files.scopeWorkspace",
@@ -76,25 +76,41 @@ test("settings, runtime and storage states have distinct localized scope and act
     "members.demoteViewerPersonalWarning",
   ];
   for (const key of keys) {
-    assert.notEqual(en(key), zh(key), key);
+    assert.notEqual(enTranslator(key), zhTranslator(key), key);
   }
-  assert.equal(en("settings.limits"), "Run limits");
-  assert.equal(en("settings.orgLimits"), "Usage & limits");
-  assert.equal(zh("settings.limits"), "运行限制");
-  assert.equal(zh("settings.orgLimits"), "用量与限制");
+  assert.equal(enTranslator("settings.limits"), "Run limits");
+  assert.equal(enTranslator("settings.orgLimits"), "Usage & limits");
+  assert.equal(zhTranslator("settings.limits"), "运行限制");
+  assert.equal(zhTranslator("settings.orgLimits"), "用量与限制");
   assert.notEqual(
-    en("validation.defaultQuotaValue"),
-    en("validation.memberQuotaValue"),
+    enTranslator("validation.defaultQuotaValue"),
+    enTranslator("validation.memberQuotaValue"),
   );
   assert.notEqual(
-    zh("validation.defaultQuotaValue"),
-    zh("validation.memberQuotaValue"),
+    zhTranslator("validation.defaultQuotaValue"),
+    zhTranslator("validation.memberQuotaValue"),
   );
   assert.match(
-    zh("members.removeOrganizationMemberPersonalDetail", { name: "Alice" }),
-    /个人网盘/,
+    zhTranslator("members.removeOrganizationMemberPersonalDetail", {
+      name: "Alice",
+    }),
+    /个人文件/,
   );
-  assert.match(zh("members.demoteViewerPersonalWarning"), /个人网盘/);
+  assert.match(zhTranslator("members.demoteViewerPersonalWarning"), /个人文件/);
+  assert.equal(zhTranslator("files.scopeWorkspace"), "当前工作区");
+  assert.equal(zhTranslator("files.scopeOrganization"), "组织共享");
+  assert.equal(zhTranslator("files.scopePersonal"), "我的个人");
+  assert.equal(enTranslator("settings.agentContext"), "Agent Guidelines");
+  assert.equal(zhTranslator("settings.agentContext"), "Agent 规范");
+  assert.equal(zhTranslator("role.viewer"), "查看者");
+  assert.equal(
+    zhTranslator("webhooks.noWorkspaceWebhooks"),
+    "本工作区暂未另建订阅",
+  );
+  for (const [key, value] of Object.entries(zh)) {
+    assert.doesNotMatch(value, /网盘/, `${key} contains retired 网盘 term`);
+    assert.doesNotMatch(value, /账户/, `${key} contains unaligned 账户 term`);
+  }
 });
 
 test("Agent roster and DM actions localize readiness, history, and dynamic Details labels", () => {

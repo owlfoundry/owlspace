@@ -24,9 +24,9 @@ import { machineAgentsOptions } from "../api/boards";
 import { useWorkspaceProjection } from "../shell/WorkspaceProjection";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import { useSettingsEntry } from "../shell/SettingsNav";
+import { ListPage } from "../components/layout/PageLayout";
 import { AgentMessage } from "./fleet/AgentMessage";
 import { AgentBadge, LocalMachineSteps } from "./fleet/LocalMachineSteps";
-import { agentDmUnavailable } from "./fleet/agent-dm";
 import {
   Button,
   Dialog,
@@ -35,7 +35,6 @@ import {
   Icon,
   Pill,
   Skeleton,
-  SegmentedControl,
   Select,
   Option,
 } from "../components/ui";
@@ -51,12 +50,13 @@ import { CloudAgentSetup, cloudBindingOptions } from "./cloud/CloudAgents";
 import { cloudConnectionsOptions } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import {
+  InheritedMachineInstructionsSummary,
   LocalAgentDetails,
   RegisterAgent,
   SchedulingInstructions,
 } from "./fleet/Agents";
 import { DispatchGroups } from "./fleet/Groups";
-import { AgentIdentity, MachineMark } from "./fleet/Runtime";
+import { AgentIdentity, MachineMark, runtimeName } from "./fleet/Runtime";
 import { AgentRuntimeAccounts } from "./fleet/AgentRuntimeAccounts";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 
@@ -602,42 +602,68 @@ export function AgentsPage(props: FleetProps) {
       unverified: !!knownBinding && !knownBinding.verified_at,
     };
   }
+  const agentStatus = (
+    agent: Agent,
+    capabilities: ReturnType<typeof message>,
+  ) => {
+    const needsSetup = !agent.credential_active || capabilities.unverified;
+    const tone = needsSetup
+      ? ("warning" as const)
+      : agent.presence === "online"
+        ? ("success" as const)
+        : agent.presence === "busy"
+          ? ("accent" as const)
+          : ("neutral" as const);
+    const label = needsSetup
+      ? t("runtime.statusNeedsSetup")
+      : codeLabel(
+          t,
+          agent.presence === "online" || agent.presence === "busy"
+            ? agent.presence
+            : "offline",
+        );
+    return { needsSetup, tone, label };
+  };
   return (
-    <div className="list-page operations-page runtime-page">
+    <ListPage className="operations-page runtime-page">
       <WorkspaceHeading title={t("settings.agents")}>
         {people.fleet.length > 0 &&
           (busy || roster.length > 0 || selected) &&
           addAction}
       </WorkspaceHeading>
       {people.fleet.length > 0 && (
-        <section className="attached-machines">
-          <div className="row spread attached-machines-heading">
-            <h2>{t("runtime.attachedMachines")}</h2>
-            {canManageMachines && !needsMachine && (
-              <Link to={attach} state={entry}>
-                {t("runtime.attachMachineTitle")}
-              </Link>
+        <div className="agent-directory-toolbar">
+          <div className="row agent-directory-filters">
+            <Select
+              controlSize="md"
+              aria-label={t("runtime.attachedMachines")}
+              value={selected ?? ""}
+              onValueChange={(next) => select(next || undefined)}
+            >
+              <Option value="">{t("runtime.allSources")}</Option>
+              {people.fleet.map(({ machine }) => (
+                <Option key={machine.machine_id} value={machine.machine_id}>
+                  {machine.name}
+                </Option>
+              ))}
+            </Select>
+            {!busy && roster.length > 0 && (
+              <span className="muted agent-directory-count">
+                {t("fleet.countVisible", { count: roster.length })}
+              </span>
             )}
           </div>
-          <SegmentedControl
-            label={t("runtime.attachedMachines")}
-            variant="chips"
-            value={selected ?? ""}
-            onChange={select}
-            options={[
-              { value: "", label: t("runtime.allSources") },
-              ...people.fleet.map(({ machine }) => ({
-                value: machine.machine_id,
-                label: machine.name,
-                icon: (
-                  <Icon
-                    name={machine.kind === "local_daemon" ? "monitor" : "cloud"}
-                  />
-                ),
-              })),
-            ]}
-          />
-        </section>
+          {canManageMachines && !needsMachine && (
+            <Link
+              className="button button--secondary button--sm"
+              to={attach}
+              state={entry}
+            >
+              <Icon name="monitor" />
+              {t("runtime.attachMachineTitle")}
+            </Link>
+          )}
+        </div>
       )}
       <ErrorState error={error} again={() => void refresh()} />
       {busy && !error && !roster.length && (
@@ -692,9 +718,13 @@ export function AgentsPage(props: FleetProps) {
         <ul className="operation-list collection-list agent-roster">
           {roster.map(({ machine, agent }) => {
             const capabilities = message(agent, machine);
+            const status = agentStatus(agent, capabilities);
             const credentialHintId = `agent-credential-${agent.agent_id}`;
             return (
-              <li className="runtime-row" key={agent.agent_id}>
+              <li
+                className="runtime-row agent-colleague-row"
+                key={agent.agent_id}
+              >
                 <button
                   type="button"
                   className="agent-roster-identity"
@@ -705,6 +735,7 @@ export function AgentsPage(props: FleetProps) {
                     secondary={
                       <>
                         <bdi>{machine.name}</bdi>
+                        <span aria-hidden="true">·</span>
                         <span>
                           {machine.kind === "local_daemon"
                             ? t("provider.local")
@@ -714,24 +745,10 @@ export function AgentsPage(props: FleetProps) {
                     }
                   />
                 </button>
-                <div className="row operation-wrap agent-readiness">
-                  <Pill>{codeLabel(t, agent.presence)}</Pill>
+                <div className="row agent-readiness">
                   <span id={credentialHintId}>
-                    <Pill
-                      tone={agent.credential_active ? "neutral" : "warning"}
-                    >
-                      {t(
-                        agent.credential_active
-                          ? "runtime.credentialActive"
-                          : "runtime.noActiveCredential",
-                      )}
-                    </Pill>
+                    <Pill tone={status.tone}>{status.label}</Pill>
                   </span>
-                  {!agentDmUnavailable(agent, capabilities) && (
-                    <small className="muted">
-                      {t("runtime.attentionReady")}
-                    </small>
-                  )}
                 </div>
                 <div className="row operation-wrap agent-row-actions">
                   <AgentMessage
@@ -742,6 +759,8 @@ export function AgentsPage(props: FleetProps) {
                     destination={destination}
                     refresh={refresh}
                     credentialHintId={credentialHintId}
+                    offlineQueueLabel
+                    buttonVariant="secondary"
                     {...capabilities}
                   />
                   <Button
@@ -764,77 +783,29 @@ export function AgentsPage(props: FleetProps) {
         <Dialog
           kind="agent-inspector"
           open
-          title={t("agents.agentDetails")}
+          title={inspector.agent.name}
           close={() => inspect()}
           dismissOnBackdrop
         >
-          <div className="agent-inspector stack" key={inspector.agent.agent_id}>
-            <div className="row spread operation-wrap">
-              <AgentIdentity
-                agent={inspector.agent}
-                secondary={<bdi>{inspector.machine.name}</bdi>}
-                nameControl={
-                  <Select
-                    aria-label={t("agents.selectAgent")}
-                    value={inspector.agent.agent_id}
-                    onValueChange={inspect}
-                    disabled={guard?.locked}
-                  >
-                    {roster.map(({ agent, machine }) => (
-                      <Option
-                        value={agent.agent_id}
-                        key={agent.agent_id}
-                        description={<bdi>{machine.name}</bdi>}
-                      >
-                        {agent.name}
-                      </Option>
-                    ))}
-                  </Select>
-                }
-              />
-              <AgentMessage
-                scope={scope}
-                account={props.account}
-                agent={inspector.agent}
-                destination={destination}
-                refresh={refresh}
-                nextStep
-                {...message(inspector.agent, inspector.machine)}
-              />
-            </div>
-            <div className="row operation-wrap">
-              {canManageMachines &&
-                (inspector.machine.owned_by_me ||
-                  authority.organizationAdmin) && (
-                  <Link
-                    to={buildPath(props, "machines", {
-                      machine: inspector.machine.machine_id,
-                      return: "agents",
-                    })}
-                    state={entry}
-                  >
-                    {t("runtime.manageMachines")}
-                  </Link>
-                )}
-              {authority.workspaceAdmin && (
-                <Link
-                  to={buildPath(props, "dispatch-groups", {
-                    machine: inspector.machine.machine_id,
-                  })}
-                  state={entry}
-                >
-                  {t("runtime.inspectGroups")}
-                </Link>
-              )}
-            </div>
-            <AgentInspectorDetails
-              {...inspector}
-              props={props}
-              runtime={runtime}
-              connection={cloudOf(inspector.machine)}
-              close={() => inspect()}
-            />
-          </div>
+          <AgentInspectorDrawer
+            key={inspector.agent.agent_id}
+            inspector={inspector}
+            roster={roster}
+            props={props}
+            runtime={runtime}
+            destination={destination}
+            entry={entry}
+            canManageMachines={canManageMachines}
+            status={agentStatus(
+              inspector.agent,
+              message(inspector.agent, inspector.machine),
+            )}
+            capabilities={message(inspector.agent, inspector.machine)}
+            connection={cloudOf(inspector.machine)}
+            selectAgent={inspect}
+            guardLocked={Boolean(guard?.locked)}
+            close={() => inspect()}
+          />
         </Dialog>
       )}
       {eligible && (adding || (params.get("add") === "1" && sourcesReady)) && (
@@ -846,73 +817,282 @@ export function AgentsPage(props: FleetProps) {
           close={close}
         />
       )}
-    </div>
+    </ListPage>
   );
 }
 
-function AgentInspectorDetails({
+type InspectorTab = "overview" | "instructions" | "runtime";
+
+function AgentInspectorDrawer({
+  inspector,
+  roster,
   props,
   runtime,
-  machine,
-  agent,
+  destination,
+  entry,
+  canManageMachines,
+  status,
+  capabilities,
   connection,
+  selectAgent,
+  guardLocked,
   close,
 }: {
+  inspector: { machine: Machine; agent: Agent };
+  roster: readonly { machine: Machine; agent: Agent }[];
   props: FleetProps;
   runtime: Runtime;
-  machine: Machine;
-  agent: Agent;
+  destination: string;
+  entry: ReturnType<typeof useSettingsEntry>;
+  canManageMachines: boolean;
+  status: {
+    needsSetup: boolean;
+    tone: "warning" | "success" | "accent" | "neutral";
+    label: string;
+  };
+  capabilities: { readOnly: boolean; unverified: boolean };
   connection: Connection | undefined;
+  selectAgent: (_id?: string) => void;
+  guardLocked: boolean;
   close: () => void;
 }) {
+  const { t } = useLocale();
+  const [tab, setTab] = useState<InspectorTab>("overview");
+  const { machine, agent } = inspector;
   const { authority, scope, refresh } = runtime;
   const path = { ...scope, machine: machine.machine_id };
   const editSettings =
     (machine.owned_by_me || authority.organizationAdmin) &&
     authority.workspaceWrite;
+  const effectiveHarness =
+    agent.observed_runtime_state?.effective.harness ??
+    agent.desired_runtime_config?.harness;
+  const tabs: readonly { id: InspectorTab; label: string }[] = [
+    { id: "overview", label: t("agents.tabOverview") },
+    { id: "instructions", label: t("agents.tabInstructions") },
+    { id: "runtime", label: t("agents.tabRuntimeAccess") },
+  ];
+
   return (
-    <>
-      {machine.kind === "local_daemon" && (
-        <AgentRuntimeAccounts
-          path={{ ...path, agent: agent.agent_id }}
-          account={props.account}
-          owner={machine.owned_by_me}
-          offline={agent.presence === "offline"}
-          edit={
-            machine.owned_by_me &&
-            authority.organizationMember &&
-            authority.workspaceWrite
-          }
-          harness={
-            agent.observed_runtime_state?.effective.harness ??
-            agent.desired_runtime_config?.harness
-          }
-        />
-      )}
-      <SchedulingInstructions path={path} edit={editSettings} />
-      {machine.kind === "local_daemon" ? (
-        <LocalAgentDetails
-          path={{ ...path, agent: agent.agent_id }}
-          agent={agent}
-          observedMachine={machine.observed_runtime_capabilities}
-          reconnect={
-            machine.owned_by_me &&
-            machine.credential_active &&
-            authority.organizationMember &&
-            authority.workspaceWrite
-          }
-          edit={editSettings}
-          cleanup={
-            (machine.owned_by_me || authority.organizationAdmin) &&
-            (authority.workspaceMember || authority.organizationAdmin)
-          }
-          refresh={refresh}
-        />
-      ) : (
-        <CloudAgentDetails
-          {...{ props, runtime, machine, agent, connection, close }}
-        />
-      )}
-    </>
+    <div className="agent-inspector-drawer">
+      <div className="agent-drawer-hero">
+        <div className="row spread operation-wrap">
+          <AgentIdentity
+            agent={agent}
+            secondary={<bdi>{machine.name}</bdi>}
+            {...(roster.length > 1
+              ? {
+                  nameControl: (
+                    <Select
+                      aria-label={t("agents.selectAgent")}
+                      value={agent.agent_id}
+                      onValueChange={selectAgent}
+                      disabled={guardLocked}
+                    >
+                      {roster.map((row) => (
+                        <Option
+                          value={row.agent.agent_id}
+                          key={row.agent.agent_id}
+                          description={<bdi>{row.machine.name}</bdi>}
+                        >
+                          {row.agent.name}
+                        </Option>
+                      ))}
+                    </Select>
+                  ),
+                }
+              : {})}
+          />
+          <div className="row operation-wrap">
+            <Pill tone={status.tone}>{status.label}</Pill>
+            <AgentMessage
+              scope={scope}
+              account={props.account}
+              agent={agent}
+              destination={destination}
+              refresh={refresh}
+              nextStep
+              buttonVariant="secondary"
+              {...capabilities}
+            />
+          </div>
+        </div>
+        <div
+          className="surface-tabs drawer-tabs"
+          role="tablist"
+          aria-label={t("agents.agentDetails")}
+        >
+          {tabs.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              role="tab"
+              id={`agent-tab-${item.id}`}
+              aria-selected={tab === item.id}
+              aria-controls={`agent-panel-${item.id}`}
+              className="surface-tab"
+              onClick={() => setTab(item.id)}
+            >
+              {item.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="agent-drawer-body">
+        <div
+          id="agent-panel-overview"
+          role="tabpanel"
+          aria-labelledby="agent-tab-overview"
+          hidden={tab !== "overview"}
+          className="stack"
+        >
+          <section className="agent-overview-card stack">
+            <div className="row spread operation-wrap">
+              <div className="row">
+                {machine.kind === "local_daemon" ? (
+                  <MachineMark />
+                ) : connection ? (
+                  <ProviderIcon kind={connection.provider_kind} />
+                ) : (
+                  <MachineMark />
+                )}
+                <div className="runtime-title">
+                  <strong>
+                    <bdi>{machine.name}</bdi>
+                  </strong>
+                  <small className="muted">
+                    {machine.kind === "local_daemon" ? (
+                      t("provider.local")
+                    ) : connection ? (
+                      <ProviderLabel kind={connection.provider_kind} />
+                    ) : (
+                      t("runtime.cloudSources")
+                    )}
+                    {effectiveHarness
+                      ? ` · ${runtimeName(effectiveHarness)}`
+                      : ""}
+                  </small>
+                </div>
+              </div>
+              {canManageMachines &&
+                (machine.owned_by_me || authority.organizationAdmin) && (
+                  <Link
+                    className="button button--quiet button--sm"
+                    to={buildPath(props, "machines", {
+                      machine: machine.machine_id,
+                      return: "agents",
+                    })}
+                    state={entry}
+                  >
+                    {t("runtime.manageMachines")}
+                  </Link>
+                )}
+            </div>
+            {authority.workspaceAdmin && (
+              <div className="row spread agent-overview-footer">
+                <span className="muted">{t("settings.dispatchGroups")}</span>
+                <Link
+                  className="button button--quiet button--sm"
+                  to={buildPath(props, "dispatch-groups", {
+                    machine: machine.machine_id,
+                  })}
+                  state={entry}
+                >
+                  {t("runtime.inspectGroups")}
+                </Link>
+              </div>
+            )}
+          </section>
+
+          {status.needsSetup && (
+            <div className="agent-connect-callout row spread operation-wrap">
+              <span>
+                {!agent.credential_active
+                  ? t("runtime.noActiveCredential")
+                  : t("runtime.messageUnverified")}
+              </span>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setTab("runtime")}
+              >
+                {t("agents.configureBinding")}
+              </Button>
+            </div>
+          )}
+
+          {machine.kind === "local_daemon" && (
+            <AgentRuntimeAccounts
+              path={{ ...path, agent: agent.agent_id }}
+              account={props.account}
+              owner={machine.owned_by_me}
+              offline={agent.presence === "offline"}
+              edit={
+                machine.owned_by_me &&
+                authority.organizationMember &&
+                authority.workspaceWrite
+              }
+              harness={effectiveHarness}
+            />
+          )}
+        </div>
+
+        <div
+          id="agent-panel-instructions"
+          role="tabpanel"
+          aria-labelledby="agent-tab-instructions"
+          hidden={tab !== "instructions"}
+          className="stack"
+        >
+          <InheritedMachineInstructionsSummary
+            path={path}
+            machineName={machine.name}
+            workspaceName={props.workspace.name}
+            editable={editSettings}
+          />
+          <SchedulingInstructions
+            path={{ ...path, agent: agent.agent_id }}
+            edit={editSettings}
+            floatingSaveBar
+            rows={7}
+          />
+        </div>
+
+        <div
+          id="agent-panel-runtime"
+          role="tabpanel"
+          aria-labelledby="agent-tab-runtime"
+          hidden={tab !== "runtime"}
+          className="stack"
+        >
+          {machine.kind === "local_daemon" ? (
+            <LocalAgentDetails
+              path={{ ...path, agent: agent.agent_id }}
+              agent={agent}
+              observedMachine={machine.observed_runtime_capabilities}
+              reconnect={
+                machine.owned_by_me &&
+                machine.credential_active &&
+                authority.organizationMember &&
+                authority.workspaceWrite
+              }
+              edit={editSettings}
+              floatingSaveBar
+              includeInstructions={false}
+              cleanup={
+                (machine.owned_by_me || authority.organizationAdmin) &&
+                (authority.workspaceMember || authority.organizationAdmin)
+              }
+              refresh={refresh}
+            />
+          ) : (
+            <CloudAgentDetails
+              {...{ props, runtime, machine, agent, connection, close }}
+            />
+          )}
+        </div>
+      </div>
+    </div>
   );
 }

@@ -1,0 +1,439 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createElement as h } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import { MemoryRouter } from "react-router";
+import { lifecycleHarness } from "./lifecycle-harness.mjs";
+
+const oid = "0194f320-0001-7000-8000-000000000000";
+const wid = "0194f320-0002-7000-8000-000000000000";
+const mid = "0194f320-0003-7000-8000-000000000000";
+const cloudId = "0194f320-0004-7000-8000-000000000000";
+
+const workspace = {
+  workspace_id: wid,
+  name: "Studio",
+  lifecycle: "active",
+  effective_role: "admin",
+  default_access: "write",
+  is_default: true,
+};
+const archivedWorkspace = {
+  workspace_id: "0194f320-0009-7000-8000-000000000000",
+  name: "Legacy Archive",
+  lifecycle: "archived",
+  effective_role: "admin",
+  default_access: "read",
+  is_default: false,
+};
+const org = {
+  organization_id: oid,
+  name: "OwlFoundry",
+  role: "owner",
+  workspaces: [workspace, archivedWorkspace],
+};
+
+async function createSurfaceHarness(t) {
+  const { vite } = await lifecycleHarness(t);
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  t.after(() => client.clear());
+  const load = (path) => vite.ssrLoadModule(`/src/${path}`);
+  const render = (element, path = "/") =>
+    renderToStaticMarkup(
+      h(
+        QueryClientProvider,
+        { client },
+        h(MemoryRouter, { initialEntries: [path] }, element),
+      ),
+    );
+  return { client, load, render };
+}
+
+test("PageShell enforces 3-tier widths and SettingsNav groups workspace advanced items", async (t) => {
+  const { load, render } = await createSurfaceHarness(t);
+  const { PageShell, SettingsPage, ListPage, CanvasPage } = await load(
+    "components/layout/PageLayout.tsx",
+  );
+  const { settingsPageWidth, advancedWorkspacePages } =
+    await load("shell/settings.ts");
+  const { SettingsNav } = await load("shell/SettingsNav.tsx");
+  const { resolveSettings } = await load("routes.ts");
+
+  assert.match(
+    render(h(PageShell, { width: "narrow" }, "Body")),
+    /data-page-width="narrow"/,
+  );
+  assert.match(
+    render(h(SettingsPage, null, "Form")),
+    /data-page-width="narrow"/,
+  );
+  assert.match(
+    render(h(ListPage, null, "Directory")),
+    /data-page-width="standard"/,
+  );
+  assert.match(render(h(CanvasPage, null, "Board")), /data-page-width="fluid"/);
+
+  assert.equal(settingsPageWidth("workspace", "general"), "narrow");
+  assert.equal(settingsPageWidth("workspace", "webhooks"), "narrow");
+  assert.equal(settingsPageWidth("workspace", "limits"), "narrow");
+  assert.equal(settingsPageWidth("workspace", "members"), "standard");
+  assert.equal(settingsPageWidth("workspace", "connectors"), "standard");
+  assert.equal(settingsPageWidth("organization", "general"), "narrow");
+  assert.equal(settingsPageWidth("organization", "machines"), "standard");
+
+  assert.deepEqual(
+    [...advancedWorkspacePages],
+    ["dispatch-groups", "webhooks", "limits"],
+  );
+
+  const generalTarget = resolveSettings(
+    `/${wid}/settings/general`,
+    "",
+    "single_organization",
+    [org],
+  ).target;
+  const navGeneral = render(
+    h(SettingsNav, {
+      target: generalTarget,
+      tenancy: "single_organization",
+      state: null,
+      close() {},
+    }),
+    `/${wid}/settings/general`,
+  );
+  assert.match(navGeneral, /class="settings-nav-advanced"/);
+  assert.doesNotMatch(
+    navGeneral,
+    /<details class="settings-nav-advanced" open/,
+  );
+  assert.match(navGeneral, /Agent Guidelines/);
+
+  const webhooksTarget = resolveSettings(
+    `/${wid}/settings/webhooks`,
+    "",
+    "single_organization",
+    [org],
+  ).target;
+  const navWebhooks = render(
+    h(SettingsNav, {
+      target: webhooksTarget,
+      tenancy: "single_organization",
+      state: null,
+      close() {},
+    }),
+    `/${wid}/settings/webhooks`,
+  );
+  assert.match(navWebhooks, /<details class="settings-nav-advanced" open/);
+});
+
+test("Workspace Webhooks pairs organization inheritance with workspace-specific empty copy", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { Webhooks } = await load("pages/Webhooks.tsx");
+  const { hookKey } = await load("pages/webhooks/model.ts");
+  const { workspaceKey } = await load("api/workspace.ts");
+
+  const scope = { org: oid, workspace: wid };
+  client.setQueryData(hookKey(scope), {
+    webhooks: [],
+    event_types: ["card.created"],
+  });
+  client.setQueryData(workspaceKey(scope, "webhooks", "inheritance"), {
+    inherit_org_webhooks: true,
+  });
+
+  const html = render(
+    h(Webhooks, {
+      org,
+      workspace,
+      tenancy: "single_organization",
+    }),
+    `/${wid}/settings/webhooks`,
+  );
+  assert.match(html, /\bwebhook-inheritance\b/);
+  assert.match(html, /Inherit Organization webhooks/);
+  assert.match(html, /No workspace-specific webhooks yet/);
+});
+
+test("Workspace Connectors surfaces Organization Composio readiness even when workspace list is empty", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { Connectors } = await load("pages/Connectors.tsx");
+  const { connectorListOptions, composioConfigOptions } =
+    await load("api/connectors.ts");
+
+  client.setQueryData(
+    connectorListOptions({ org: oid, workspace: wid, scope: "workspace" })
+      .queryKey,
+    { connectors: [] },
+  );
+  client.setQueryData(composioConfigOptions(oid).queryKey, {
+    configured: false,
+    configuration_revision: null,
+  });
+
+  const unconfiguredHtml = render(
+    h(Connectors, {
+      account: "alex",
+      org,
+      workspace,
+      scope: "workspace",
+      tenancy: "single_organization",
+    }),
+    `/${wid}/settings/connectors`,
+  );
+  assert.match(unconfiguredHtml, /Composio Cloud/);
+  assert.match(unconfiguredHtml, /Not configured/);
+  assert.match(
+    unconfiguredHtml,
+    /href="\/organization\/settings\/connectors"[^>]*>Configure key/,
+  );
+
+  client.setQueryData(composioConfigOptions(oid).queryKey, {
+    configured: true,
+    configuration_revision: 3,
+  });
+  const configuredHtml = render(
+    h(Connectors, {
+      account: "alex",
+      org,
+      workspace,
+      scope: "workspace",
+      tenancy: "single_organization",
+    }),
+    `/${wid}/settings/connectors`,
+  );
+  assert.match(configuredHtml, /Composio Cloud/);
+  assert.match(configuredHtml, /Configured/);
+  assert.match(
+    configuredHtml,
+    /href="\/organization\/settings\/connectors"[^>]*>Organization settings/,
+  );
+});
+
+test("Files renders standard underline scope tabs instead of capsule buttons", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { Files } = await load("pages/Files.tsx");
+
+  client.setQueryData(["capabilities"], {
+    tenancy_mode: "single_organization",
+    space_files_enabled: true,
+    surfaces: [],
+  });
+
+  const html = render(
+    h(Files, {
+      org,
+      workspace,
+      tenancy: "single_organization",
+      account: "alex",
+    }),
+    `/${wid}/files`,
+  );
+  assert.match(html, /class="surface-tabs files-tabs" role="tablist"/);
+  const tabs = Array.from(
+    html.matchAll(/role="tab"[^>]*>([^<]+)<\/button>/g),
+    ([, label]) => label,
+  );
+  assert.deepEqual(tabs, [
+    "Workspace",
+    "Organization",
+    "Personal",
+    "Chat Files",
+  ]);
+});
+
+test("AgentsPage renders single truthful status badge and offline queue CTA without 3-pill jargon", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { AgentsPage } = await load("pages/Fleet.tsx");
+  const { WorkspaceProjection } = await load("shell/WorkspaceProjection.ts");
+  const { cloudConnectionsOptions } = await load("pages/cloud/Connections.tsx");
+
+  client.setQueryData(cloudConnectionsOptions(oid).queryKey, []);
+  client.setQueryData(["workspace", oid, wid, "dms"], []);
+
+  const localMachine = {
+    machine_id: mid,
+    name: "Studio MacBook",
+    kind: "local_daemon",
+    owned_by_me: true,
+    credential_active: true,
+  };
+  const agents = [
+    {
+      agent_id: "0194f320-0011-7000-8000-000000000000",
+      name: "Builder",
+      presence: "online",
+      credential_active: true,
+      attention_ready: true,
+      dispatch_eligible: true,
+      delivery_purposes: ["attention"],
+      owner_can_write: true,
+    },
+    {
+      agent_id: "0194f320-0012-7000-8000-000000000000",
+      name: "Reviewer",
+      presence: "offline",
+      credential_active: true,
+      attention_ready: true,
+      dispatch_eligible: false,
+      delivery_purposes: ["attention"],
+      owner_can_write: true,
+    },
+    {
+      agent_id: "0194f320-0013-7000-8000-000000000000",
+      name: "Broken Runner",
+      presence: "offline",
+      credential_active: false,
+      attention_ready: false,
+      dispatch_eligible: false,
+      delivery_purposes: [],
+      owner_can_write: true,
+    },
+  ];
+  const people = {
+    members: [],
+    agents,
+    fleet: [{ machine: localMachine, agents, pending: false, error: null }],
+    fleetPending: false,
+    fleetError: null,
+  };
+
+  const html = render(
+    h(
+      WorkspaceProjection,
+      {
+        value: {
+          people,
+          interruptedAt: 0,
+          channels: { data: [], isPending: false, error: null },
+        },
+      },
+      h(AgentsPage, {
+        org,
+        workspace,
+        tenancy: "single_organization",
+        account: "alex",
+      }),
+    ),
+    `/${wid}/agents`,
+  );
+
+  assert.match(html, /class="agent-directory-toolbar"/);
+  assert.match(html, /Online/);
+  assert.match(html, /Offline/);
+  assert.match(html, /Needs setup/);
+  assert.match(html, /Message · Queues until online/);
+  assert.doesNotMatch(html, /Credential active/);
+  assert.doesNotMatch(html, /Attention ready/);
+});
+
+test("MachinesPage renders flat unified directory filter and All workspaces cloud scope checkbox", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { MachinesPage } = await load("pages/Machines.tsx");
+  const { cloudConnectionsOptions } = await load("pages/cloud/Connections.tsx");
+  const { workspaceMachineOptions } = await load("api/projects.ts");
+
+  client.setQueryData(
+    ["organization-machines", oid, true, "alex"],
+    [
+      {
+        machine_id: mid,
+        name: "Workstation",
+        kind: "local_daemon",
+        owned_by_me: true,
+        credential_active: true,
+        workspace_ids: [wid],
+      },
+    ],
+  );
+  client.setQueryData(cloudConnectionsOptions(oid).queryKey, [
+    {
+      machine_id: cloudId,
+      name: "Hosted Runtime",
+      provider_kind: "a13n_service",
+      base_url: "https://runtime.example.test",
+      owner_account_id: "alex",
+      api_key_configured: true,
+      workspace_scope: "all_workspaces",
+      workspace_ids: [wid],
+    },
+  ]);
+  for (const ws of org.workspaces) {
+    client.setQueryData(
+      workspaceMachineOptions({ org: oid, workspace: ws.workspace_id })
+        .queryKey,
+      [{ machine_id: mid }, { machine_id: cloudId }],
+    );
+  }
+
+  const listHtml = render(
+    h(MachinesPage, {
+      org,
+      tenancy: "single_organization",
+      account: "alex",
+    }),
+    `/organization/settings/machines`,
+  );
+  assert.match(listHtml, /Local devices/);
+  assert.match(listHtml, /Cloud runtimes/);
+  assert.match(listHtml, /Workstation/);
+  assert.match(listHtml, /Hosted Runtime/);
+
+  const detailHtml = render(
+    h(MachinesPage, {
+      org,
+      tenancy: "single_organization",
+      account: "alex",
+    }),
+    `/organization/settings/machines?machine=${cloudId}`,
+  );
+  assert.match(detailHtml, /aria-label="All workspaces"/);
+  assert.match(detailHtml, /Active workspaces/);
+  assert.match(detailHtml, /Archived workspaces/);
+});
+
+test("OrganizationStorageQuotas preserves 4-card geometry across loading and populated states with Refresh usage", async (t) => {
+  const { client, load, render } = await createSurfaceHarness(t);
+  const { OrganizationStorageQuotas } = await load(
+    "pages/files/OrganizationStorageQuotas.tsx",
+  );
+  const { organizationUsageKey } = await load("api/files.ts");
+
+  const loadingHtml = render(
+    h(OrganizationStorageQuotas, { org, editable: true }),
+  );
+  assert.match(loadingHtml, /\bstorage-quotas-stack\b/);
+  assert.equal(
+    (loadingHtml.match(/<section class="settings-card\b/g) ?? []).length,
+    4,
+  );
+  assert.match(loadingHtml, /Refresh usage/);
+
+  client.setQueryData(organizationUsageKey(oid), {
+    space_files: { used: 1024 * 1024, reserved: 0, limit: 1073741824 },
+    space_file_drives: {
+      organization: { used: 512 * 1024, reserved: 0 },
+      workspace: { used: 512 * 1024, reserved: 0 },
+      personal: { used: 0, reserved: 0 },
+      external_bytes: 0,
+      default_personal_file_quota_bytes: 536870912,
+      workspaces: [{ workspace_id: wid, used: 512 * 1024, reserved: 0 }],
+      next_workspace_after: null,
+      members: [],
+      next_member_after: null,
+    },
+  });
+  client.setQueryData(["org-members", oid], []);
+
+  const readyHtml = render(
+    h(OrganizationStorageQuotas, { org, editable: true }),
+  );
+  assert.equal(
+    (readyHtml.match(/<section class="settings-card\b/g) ?? []).length,
+    4,
+  );
+  assert.match(readyHtml, /Refresh usage/);
+  assert.match(readyHtml, /Disable uploads \(0 B\)/);
+});

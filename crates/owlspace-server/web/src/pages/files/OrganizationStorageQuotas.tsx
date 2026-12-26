@@ -254,18 +254,30 @@ export function OrganizationStorageQuotas({
     (pool?.used ?? 0) + (pool?.reserved ?? 0) + (drives?.external_bytes ?? 0);
 
   return (
-    <div className="settings-stack" aria-label={t("storage.sectionTitle")}>
-      {usageQuery.isPending && <Skeleton label={t("storage.loading")} />}
+    <div
+      className="settings-stack storage-quotas-stack"
+      aria-label={t("storage.sectionTitle")}
+      aria-busy={usageQuery.isPending || undefined}
+    >
       <ErrorState
         error={usageQuery.error}
         again={() => void usageQuery.refetch()}
       />
-      {usage && drives && pool && (
-        <>
-          <SettingsCard
-            title={t("storage.poolTitle")}
-            detail={t("storage.poolDetail")}
+      <SettingsCard
+        title={t("storage.poolTitle")}
+        detail={t("storage.poolDetail")}
+        actions={
+          <Button
+            size="sm"
+            pending={usageQuery.isFetching}
+            onClick={() => void refreshUsage()}
           >
+            {t("storage.refreshUsage")}
+          </Button>
+        }
+      >
+        {usage && drives && pool ? (
+          <>
             <SettingRow
               label={t("storage.organizationPool")}
               hint={
@@ -335,25 +347,54 @@ export function OrganizationStorageQuotas({
                 </span>
               </SettingRow>
             )}
+          </>
+        ) : usageQuery.isPending ? (
+          <div className="storage-card-skeleton">
+            <Skeleton label={t("storage.loading")} />
+          </div>
+        ) : (
+          !usageQuery.error && (
+            <EmptyState variant="section" title={t("files.notConfigured")} />
+          )
+        )}
+      </SettingsCard>
+
+      {usage && drives ? (
+        <DefaultPersonalQuotaCard
+          key={`${org.organization_id}:${drives.default_personal_file_quota_bytes ?? "unlimited"}`}
+          orgId={org.organization_id}
+          currentBytes={drives.default_personal_file_quota_bytes ?? null}
+          editable={editable}
+          onSaved={async () => {
+            await refreshUsage();
+            setToast(t("storage.defaultQuotaSaved"));
+          }}
+        />
+      ) : (
+        usageQuery.isPending && (
+          <SettingsCard
+            title={t("storage.defaultPersonalTitle")}
+            detail={t("storage.defaultPersonalDetail")}
+          >
+            <div className="storage-card-skeleton">
+              <Skeleton label={t("storage.loading")} />
+            </div>
           </SettingsCard>
+        )
+      )}
 
-          <DefaultPersonalQuotaCard
-            key={`${org.organization_id}:${drives.default_personal_file_quota_bytes ?? "unlimited"}`}
-            orgId={org.organization_id}
-            currentBytes={drives.default_personal_file_quota_bytes ?? null}
-            editable={editable}
-            onSaved={async () => {
-              await refreshUsage();
-              setToast(t("storage.defaultQuotaSaved"));
-            }}
-          />
-
+      {(usage && drives) || usageQuery.isPending ? (
+        <>
           <SettingsCard
             kind="collection"
             title={t("storage.workspacesTitle")}
             detail={t("storage.workspacesDetail")}
           >
-            {workspaceRows.length > 0 ? (
+            {usageQuery.isPending && !drives ? (
+              <div className="storage-card-skeleton">
+                <Skeleton label={t("storage.loading")} />
+              </div>
+            ) : workspaceRows.length > 0 ? (
               <ul className="settings-list collection-list">
                 {workspaceRows.map((entry) => {
                   const ws = workspaceDirectory.get(entry.workspace_id);
@@ -441,14 +482,18 @@ export function OrganizationStorageQuotas({
             detail={t("storage.membersDetail")}
           >
             <ErrorState error={membersQuery.error} />
-            {memberRows.length > 0 ? (
+            {usageQuery.isPending && !drives ? (
+              <div className="storage-card-skeleton">
+                <Skeleton label={t("storage.loading")} />
+              </div>
+            ) : memberRows.length > 0 ? (
               <ul className="settings-list collection-list">
                 {memberRows.map((entry) => {
                   const member = memberDirectory.get(entry.account_id);
                   const displayName = member?.display_name ?? entry.account_id;
                   const differs = memberDiffersFromOrgDefault(
                     entry.limit,
-                    drives.default_personal_file_quota_bytes,
+                    drives?.default_personal_file_quota_bytes,
                   );
                   const over =
                     entry.limit != null &&
@@ -535,7 +580,7 @@ export function OrganizationStorageQuotas({
             )}
           </SettingsCard>
 
-          {editable && editingMember && (
+          {editable && editingMember && drives && (
             <MemberQuotaDialog
               key={editingMember.account_id}
               orgId={org.organization_id}
@@ -554,7 +599,7 @@ export function OrganizationStorageQuotas({
             />
           )}
         </>
-      )}
+      ) : null}
       <Toast message={toast} />
     </div>
   );
@@ -635,6 +680,20 @@ function DefaultPersonalQuotaCard({
         <ErrorState error={action.error} />
         {editable && (
           <FormActions>
+            {currentBytes !== 0 && (
+              <Button
+                variant="quiet"
+                disabled={action.pending}
+                onClick={() => {
+                  void action.run(async () => {
+                    await setDefaultPersonalFileQuota(orgId, 0);
+                    await onSaved();
+                  });
+                }}
+              >
+                {t("storage.disableUploadsPreset")}
+              </Button>
+            )}
             {currentBytes !== null && (
               <Button
                 variant="quiet"

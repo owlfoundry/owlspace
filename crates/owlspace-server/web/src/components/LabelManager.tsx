@@ -103,7 +103,6 @@ function EditLabel({
       <form className="stack" onSubmit={submit}>
         <Field label={t("labels.name")}>
           <Input
-            controlSize="md"
             required
             maxLength={64}
             value={name}
@@ -189,10 +188,12 @@ export function LabelManager({
   scope,
   canWrite,
   compact = false,
+  collapsible = false,
 }: {
   scope: Scope;
   canWrite: boolean;
   compact?: boolean;
+  collapsible?: boolean;
 }) {
   const { t } = useLocale();
   const query = useQuery(labelsOptions(scope));
@@ -249,7 +250,25 @@ export function LabelManager({
   );
   return (
     <>
-      {compact ? (
+      {collapsible ? (
+        <details className="settings-disclosure">
+          <summary>
+            <span className="settings-disclosure-title">
+              <span>{t("labels.title")}</span>
+            </span>
+            <span className="settings-disclosure-meta">
+              {!query.isPending && (
+                <span>{t("labels.activeCount", { count: labels.length })}</span>
+              )}
+              <Icon name="chevron" className="settings-disclosure-chevron" />
+            </span>
+          </summary>
+          <div className="settings-disclosure-body stack">
+            {create && <div className="row spread">{create}</div>}
+            {entries}
+          </div>
+        </details>
+      ) : compact ? (
         <section className="stack">
           <div className="row spread">
             <strong>{t("labels.title")}</strong>

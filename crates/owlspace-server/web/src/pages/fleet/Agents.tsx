@@ -54,9 +54,15 @@ import {
 export function SchedulingInstructions({
   path,
   edit,
+  floatingSaveBar = false,
+  rows = 5,
+  onSaved,
 }: {
   path: BindingPath | AgentPath;
   edit: boolean;
+  floatingSaveBar?: boolean;
+  rows?: number;
+  onSaved?: (() => void) | undefined;
 }) {
   return (
     <InstructionsEditor
@@ -68,6 +74,9 @@ export function SchedulingInstructions({
       ])}
       path={path}
       edit={edit}
+      floatingSaveBar={floatingSaveBar}
+      rows={rows}
+      onSaved={onSaved}
     />
   );
 }
@@ -112,9 +121,15 @@ export async function updateSchedulingInstructions(
 function InstructionsEditor({
   path,
   edit,
+  floatingSaveBar = false,
+  rows = 5,
+  onSaved,
 }: {
   path: BindingPath | AgentPath;
   edit: boolean;
+  floatingSaveBar?: boolean;
+  rows?: number;
+  onSaved?: (() => void) | undefined;
 }) {
   const { t } = useLocale();
   const heading = useId();
@@ -171,6 +186,7 @@ function InstructionsEditor({
                 await updateSchedulingInstructions(path, instructions);
                 await instruction.refetch();
                 setDraft(undefined);
+                onSaved?.();
               });
             }}
           >
@@ -178,7 +194,7 @@ function InstructionsEditor({
               aria-labelledby={heading}
               aria-describedby={`${heading}-hint`}
               name="instructions"
-              rows={3}
+              rows={rows}
               placeholder={t(
                 "agent" in path ? "fleet.agentExample" : "fleet.machineExample",
               )}
@@ -188,19 +204,111 @@ function InstructionsEditor({
               onChange={(event) => setDraft(event.currentTarget.value)}
             />
             <ErrorState error={save.error} />
-            <Button
-              type="submit"
-              variant={dirty ? "primary" : "secondary"}
-              disabled={!dirty || save.pending}
-            >
-              {save.pending ? t("auth.saving") : t("agents.saveInstructions")}
-            </Button>
+            {floatingSaveBar ? (
+              (dirty || save.pending) && (
+                <div className="drawer-save-bar" role="region">
+                  <span className="muted">{t("agents.unsavedChanges")}</span>
+                  <div className="row">
+                    <Button
+                      variant="quiet"
+                      size="sm"
+                      disabled={save.pending}
+                      onClick={() => setDraft(undefined)}
+                    >
+                      {t("agents.discardChanges")}
+                    </Button>
+                    <Button
+                      type="submit"
+                      variant="primary"
+                      size="sm"
+                      disabled={!dirty || save.pending}
+                    >
+                      {save.pending
+                        ? t("auth.saving")
+                        : t("agents.saveInstructions")}
+                    </Button>
+                  </div>
+                </div>
+              )
+            ) : (
+              <Button
+                type="submit"
+                variant={dirty ? "primary" : "secondary"}
+                disabled={!dirty || save.pending}
+              >
+                {save.pending ? t("auth.saving") : t("agents.saveInstructions")}
+              </Button>
+            )}
           </form>
         ) : (
           <p className="instructions-read">
             {data.instructions || t("agents.noInstructionsConfigured")}
           </p>
         ))}
+    </section>
+  );
+}
+
+export function InheritedMachineInstructionsSummary({
+  path,
+  machineName,
+  workspaceName,
+  editable,
+}: {
+  path: BindingPath;
+  machineName: string;
+  workspaceName: string;
+  editable: boolean;
+}) {
+  const { t } = useLocale();
+  const [editing, setEditing] = useState(false);
+  const query = useQuery(schedulingInstructionsOptions(path));
+  const data = readable(query);
+  return (
+    <section className="inherited-instructions-card">
+      <div className="inherited-instructions-head">
+        <div className="inherited-instructions-title">
+          <h3>{t("agents.inheritedMachineInstructions")}</h3>
+          <small className="muted">
+            {t("agents.inheritedMachineInstructionsScope", {
+              machine: machineName,
+              workspace: workspaceName,
+            })}
+          </small>
+        </div>
+        {editable && (
+          <Button variant="quiet" size="sm" onClick={() => setEditing(true)}>
+            {t("agents.editMachineInstructions")}
+          </Button>
+        )}
+      </div>
+      {query.isPending && <Skeleton label={t("agents.loadingInstructions")} />}
+      <ErrorState error={query.error} again={() => void query.refetch()} />
+      {data && (
+        <p
+          className={
+            data.instructions
+              ? "instructions-read inherited-instructions-body"
+              : "muted inherited-instructions-empty"
+          }
+        >
+          {data.instructions || t("agents.noMachineInstructions")}
+        </p>
+      )}
+      {editable && editing && (
+        <Dialog
+          open
+          title={t("fleet.machineInstructions")}
+          close={() => setEditing(false)}
+        >
+          <SchedulingInstructions
+            path={path}
+            edit
+            rows={6}
+            onSaved={() => setEditing(false)}
+          />
+        </Dialog>
+      )}
     </section>
   );
 }
@@ -718,6 +826,8 @@ export function LocalAgentDetails({
   edit,
   cleanup,
   reconnect,
+  floatingSaveBar = false,
+  includeInstructions = true,
   refresh,
 }: {
   cleanup: boolean;
@@ -727,6 +837,8 @@ export function LocalAgentDetails({
   observedMachine?:
     Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
   edit: boolean;
+  floatingSaveBar?: boolean;
+  includeInstructions?: boolean;
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
@@ -736,17 +848,31 @@ export function LocalAgentDetails({
     <>
       <div className="stack agent-management">
         {reconnect && !agent.credential_active && (
-          <Button onClick={() => setConnecting(true)}>
-            {t("runtime.connectAgent")}
-          </Button>
+          <div className="agent-connect-callout row spread operation-wrap">
+            <span className="muted">{t("runtime.noActiveCredential")}</span>
+            <Button
+              variant="primary"
+              size="sm"
+              onClick={() => setConnecting(true)}
+            >
+              {t("runtime.connectAgent")}
+            </Button>
+          </div>
         )}
-        <SchedulingInstructions path={path} edit={edit} />
+        {includeInstructions && (
+          <SchedulingInstructions
+            path={path}
+            edit={edit}
+            floatingSaveBar={floatingSaveBar}
+          />
+        )}
         <AgentRuntime
           key={JSON.stringify(agent.desired_runtime_config ?? null)}
           path={path}
           agent={agent}
           observedMachine={observedMachine}
           edit={edit}
+          floatingSaveBar={floatingSaveBar}
           refresh={refresh}
         />
         <section className="stack agent-access-actions">
@@ -758,14 +884,16 @@ export function LocalAgentDetails({
             <div className="row operation-wrap">
               {agent.credential_active && (
                 <Button
-                  variant="quiet-danger"
+                  variant="secondary"
+                  size="sm"
                   onClick={() => setConfirm("revoke")}
                 >
                   {t("agents.revokeAgentCredential")}
                 </Button>
               )}
               <Button
-                variant="quiet-danger"
+                variant="danger"
+                size="sm"
                 onClick={() => setConfirm("remove")}
               >
                 {t("agents.removeAgent")}

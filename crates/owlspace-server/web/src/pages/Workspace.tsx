@@ -29,7 +29,9 @@ import {
   ErrorState,
   Field,
   FormActions,
+  Icon,
   Input,
+  Pill,
   SettingRow,
   SettingsCard,
   Select,
@@ -40,6 +42,7 @@ import {
 import { GuardPolicy } from "../components/LoopGuard";
 import { readable } from "../api/workspace";
 import { ChannelCreationPolicy } from "./discussions/Settings";
+import { OrganizationWorkspacesSection } from "./OrganizationWorkspaces";
 import {
   OrganizationNameFields,
   organizationNames,
@@ -382,32 +385,50 @@ export function WorkspaceSettings({
               )}
             </form>
           </SettingsCard>
+          <ChannelCreationPolicy scope={path} editable={!readOnly} />
           <LabelManager
             scope={path}
             canWrite={workspaceCapabilities(org, workspace).workspaceWrite}
+            collapsible
           />
-          <ChannelCreationPolicy scope={path} editable={!readOnly} />
-          <SettingsCard title={t("workspace.lifecycle")}>
-            <SettingRow
-              label={active ? t("org.active") : t("org.archived")}
-              hint={
-                workspace.is_default
-                  ? t("workspace.theDefaultWorkspaceStaysAvailableForNew")
-                  : t("workspace.archivedWorkspacesRemainVisibleWithReadOnly")
-              }
-            >
-              {isOrgAdmin(org) && !org.suspended && !workspace.is_default && (
-                <Button
-                  variant={active ? "danger" : "secondary"}
-                  onClick={() => setConfirm(true)}
+          <details className="settings-disclosure">
+            <summary>
+              <span className="settings-disclosure-title">
+                <span>{t("workspace.lifecycle")}</span>
+              </span>
+              <span className="settings-disclosure-meta">
+                <Pill>{active ? t("org.active") : t("org.archived")}</Pill>
+                <Icon name="chevron" className="settings-disclosure-chevron" />
+              </span>
+            </summary>
+            <div className="settings-disclosure-body">
+              <div className="settings-group">
+                <SettingRow
+                  label={active ? t("org.active") : t("org.archived")}
+                  hint={
+                    workspace.is_default
+                      ? t("workspace.theDefaultWorkspaceStaysAvailableForNew")
+                      : t(
+                          "workspace.archivedWorkspacesRemainVisibleWithReadOnly",
+                        )
+                  }
                 >
-                  {active
-                    ? t("workspace.archiveWorkspace")
-                    : t("workspace.reopenWorkspace")}
-                </Button>
-              )}
-            </SettingRow>
-          </SettingsCard>
+                  {isOrgAdmin(org) &&
+                    !org.suspended &&
+                    !workspace.is_default && (
+                      <Button
+                        variant={active ? "danger" : "secondary"}
+                        onClick={() => setConfirm(true)}
+                      >
+                        {active
+                          ? t("workspace.archiveWorkspace")
+                          : t("workspace.reopenWorkspace")}
+                      </Button>
+                    )}
+                </SettingRow>
+              </div>
+            </div>
+          </details>
         </>
       )}
       {page === "limits" && workspace.effective_role === "admin" && (
@@ -538,6 +559,7 @@ export function OrganizationGeneral({
           </div>
         )}
       </SettingsCard>
+      <OrganizationWorkspacesSection org={org} tenancy={tenancy} />
     </div>
   );
 }

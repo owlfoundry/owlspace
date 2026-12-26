@@ -23,7 +23,6 @@ import {
 } from "./Workspace";
 import { Members, OrganizationMemberships } from "./Members";
 import { Credentials } from "./Credentials";
-import { OrganizationWorkspaces } from "./OrganizationWorkspaces";
 import { ConnectorOAuthNotice } from "./connectors/OAuthNotice";
 
 const AgentContext = lazy(() =>
@@ -156,6 +155,7 @@ export function SettingsExperience({
                   <Connectors
                     account={account}
                     org={target.org}
+                    tenancy={tenancy}
                     scope="personal"
                   />
                 )}
@@ -165,9 +165,6 @@ export function SettingsExperience({
               <>
                 {target.page === "general" && (
                   <OrganizationGeneral org={target.org} tenancy={tenancy} />
-                )}
-                {target.page === "workspaces" && (
-                  <OrganizationWorkspaces org={target.org} tenancy={tenancy} />
                 )}
                 {target.page === "members" && (
                   <OrganizationMemberships
@@ -195,6 +192,7 @@ export function SettingsExperience({
                   <Connectors
                     account={account}
                     org={target.org}
+                    tenancy={tenancy}
                     scope="organization"
                   />
                 )}
@@ -237,6 +235,7 @@ export function SettingsExperience({
                     account={account}
                     org={target.org}
                     workspace={target.workspace}
+                    tenancy={tenancy}
                     scope="workspace"
                   />
                 )}

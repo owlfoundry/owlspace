@@ -1,4 +1,5 @@
 import type { ComponentProps } from "react";
+import type { PageWidth } from "../components/layout/PageLayout";
 import type { Icon } from "../components/ui";
 import type { Key } from "../i18n/provider";
 import type { Org, Workspace } from "../routes";
@@ -43,17 +44,16 @@ export const settingsRegistry = {
   workspace: [
     ["general", "settings.general", "settings", admin],
     ["members", "settings.members", "people", admin],
-    ["dispatch-groups", "settings.dispatchGroups", "lock", admin],
     ["agent-context", "settings.agentContext", "sliders", runtimeReader],
     ["automation", "settings.automation", "clock", member],
     ["connectors", "settings.connectors", "link", always],
     ["projects", "settings.projects", "folder", always],
+    ["dispatch-groups", "settings.dispatchGroups", "lock", admin],
     ["webhooks", "settings.webhooks", "globe", admin],
     ["limits", "settings.limits", "gauge", admin],
   ],
   organization: [
     ["general", "settings.general", "settings", orgAdmin],
-    ["workspaces", "org.workspaces", "folder", orgAdmin],
     ["members", "settings.members", "people", orgAdmin],
     [
       "machines",
@@ -70,6 +70,27 @@ export const settingsRegistry = {
 
 export type SettingPage<S extends SettingScope = SettingScope> =
   (typeof settingsRegistry)[S][number][0];
+
+export const advancedWorkspacePages: ReadonlySet<string> = new Set([
+  "dispatch-groups",
+  "webhooks",
+  "limits",
+]);
+
+export function settingsPageWidth(
+  scope: SettingScope,
+  page: string,
+): PageWidth {
+  if (scope === "personal" && page === "profile") return "narrow";
+  if (
+    scope === "workspace" &&
+    (page === "general" || page === "webhooks" || page === "limits")
+  )
+    return "narrow";
+  if (scope === "organization" && (page === "general" || page === "webhooks"))
+    return "narrow";
+  return "standard";
+}
 export function isSettingPage<S extends SettingScope>(
   scope: S,
   page: string,

@@ -15,7 +15,7 @@ import {
 } from "../api/space-files-model";
 import { readable } from "../api/workspace";
 import { ListPage } from "../components/layout/PageLayout";
-import { Button, EmptyState, SegmentedControl } from "../components/ui";
+import { Button, EmptyState } from "../components/ui";
 import { useLocale } from "../i18n/provider";
 import { workspacePath, type Org, type Workspace } from "../routes";
 import { WorkBar } from "../shell/WorkBar";
@@ -57,41 +57,39 @@ export function Files({
       : driveScope === "organization"
         ? org.name
         : t("files.scopePersonal");
+  const scopes = visibleSpaceScopes(org);
 
   return (
     <ListPage className="files-page">
       {(chat || !enabled) && <WorkBar />}
-      <div className="files-toolbar">
-        <SegmentedControl
-          label={t("files.type")}
-          value={chat ? "chat" : "space"}
-          options={[
-            { value: "space", label: t("files.space") },
-            { value: "chat", label: t("files.chat") },
-          ]}
-          onChange={(next) =>
-            setParams(
-              next === "chat"
-                ? { show: "chat" }
-                : driveScope === "workspace"
-                  ? {}
-                  : { scope: driveScope },
-            )
-          }
-        />
-        {!chat && (
-          <SegmentedControl
-            label={t("files.driveScope")}
-            value={driveScope}
-            options={visibleSpaceScopes(org).map((value) => ({
-              value,
-              label: scopeLabels[value],
-            }))}
-            onChange={(next) =>
-              setParams(next === "workspace" ? {} : { scope: next })
+      <div
+        className="surface-tabs files-tabs"
+        role="tablist"
+        aria-label={t("files.driveScope")}
+      >
+        {scopes.map((value) => (
+          <button
+            key={value}
+            type="button"
+            role="tab"
+            aria-selected={!chat && driveScope === value}
+            className="surface-tab"
+            onClick={() =>
+              setParams(value === "workspace" ? {} : { scope: value })
             }
-          />
-        )}
+          >
+            {scopeLabels[value]}
+          </button>
+        ))}
+        <button
+          type="button"
+          role="tab"
+          aria-selected={chat}
+          className="surface-tab surface-tab--trailing"
+          onClick={() => setParams({ show: "chat" })}
+        >
+          {t("files.chat")}
+        </button>
       </div>
       {chat ? (
         <ChatFilesTab

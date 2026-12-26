@@ -400,7 +400,8 @@ export function CloudAgentSetup({
                   <div className="row cloud-row">
                     {canUnbind && effective?.verified_at && (
                       <Button
-                        variant="quiet-danger"
+                        variant="secondary"
+                        size="sm"
                         disabled={transitioning}
                         onClick={() => setRemoving(true)}
                       >
@@ -408,7 +409,8 @@ export function CloudAgentSetup({
                       </Button>
                     )}
                     <Button
-                      variant="quiet-danger"
+                      variant="danger"
+                      size="sm"
                       disabled={transitioning}
                       onClick={() => setReissue(true)}
                     >

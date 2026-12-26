@@ -108,7 +108,11 @@ export function Webhooks({
                 <EmptyState
                   icon="link"
                   illustration={writable && <WebhookGuide />}
-                  title={t("webhooks.noWebhooksRegistered")}
+                  title={t(
+                    workspace
+                      ? "webhooks.noWorkspaceWebhooks"
+                      : "webhooks.noWebhooksRegistered",
+                  )}
                   {...(writable && {
                     detail: t("webhooks.chooseADestinationAndTheEventsIt"),
                   })}

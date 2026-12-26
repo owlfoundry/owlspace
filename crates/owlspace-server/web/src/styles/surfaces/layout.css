@@ -433,6 +433,18 @@ dialog[data-dialog-kind="compact"] {
   }
 }
 
+.page-shell {
+  min-inline-size: 0;
+}
+.page-shell[data-page-width="narrow"] {
+  max-inline-size: calc(780px + 2 * var(--page-gutter, 24px));
+}
+.page-shell[data-page-width="standard"] {
+  max-inline-size: calc(1080px + 2 * var(--page-gutter, 24px));
+}
+.page-shell[data-page-width="fluid"] {
+  max-inline-size: none;
+}
 .canvas-page {
   min-inline-size: 0;
   min-block-size: 0;
@@ -448,7 +460,23 @@ dialog[data-dialog-kind="compact"] {
 .settings-page {
   display: flow-root;
   min-inline-size: 0;
-  padding: 20px var(--page-gutter, 24px) 40px;
+  padding: 24px var(--page-gutter, 24px) 48px;
+}
+:where(.list-page, .settings-page) :where(.empty--page) {
+  inline-size: 100%;
+  min-block-size: min(44dvh, 22rem);
+  padding: 32px 24px;
+  border: 1px dashed var(--owl-border);
+  border-radius: var(--radius-lg);
+  background: color-mix(
+    in srgb,
+    var(--owl-surface-subtle) 55%,
+    var(--owl-surface)
+  );
+}
+.empty-guide :where(.empty--page) {
+  border: 0;
+  background: transparent;
 }
 .list-page > .board-tools {
   padding: 0 0 12px;

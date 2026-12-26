@@ -203,6 +203,7 @@ export function AgentRuntime({
   agent,
   observedMachine,
   edit,
+  floatingSaveBar = false,
   refresh,
 }: {
   path: AgentPath;
@@ -210,11 +211,13 @@ export function AgentRuntime({
   observedMachine?:
     Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
   edit: boolean;
+  floatingSaveBar?: boolean;
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
   const action = useAction();
   const [dirty, setDirty] = useState(false);
+  const [formEpoch, setFormEpoch] = useState(0);
   useNavigationDraft(edit && dirty, "machine");
   useNavigationLock(action.pending);
   const heading = useId();
@@ -243,11 +246,30 @@ export function AgentRuntime({
       setDirty(false);
       await refresh();
     });
+  const discard = () => {
+    setHarness(config?.harness ?? "");
+    setDirty(false);
+    setFormEpoch((value) => value + 1);
+  };
   return (
     <section className="runtime-comparison" aria-labelledby={heading}>
-      <h2 id={heading}>{t("runtime.settingsTitle")}</h2>
+      <div className="row spread operation-wrap">
+        <h2 id={heading}>{t("runtime.settingsTitle")}</h2>
+        {edit && config && !dirty && (
+          <Button
+            variant="quiet"
+            size="sm"
+            disabled={action.pending}
+            onClick={() => void save({})}
+          >
+            {t("runtime.clearRuntimeConfiguration")}
+          </Button>
+        )}
+      </div>
       <p className="muted">{t("runtime.selectionHint")}</p>
       <form
+        key={formEpoch}
+        className="runtime-config-form"
         onChange={(event) => {
           const data = new FormData(event.currentTarget);
           setHarness(field(data, "harness"));
@@ -272,48 +294,47 @@ export function AgentRuntime({
           });
         }}
       >
-        <table className="runtime-fields">
-          <thead>
-            <tr>
-              <th scope="col">{t("runtime.setting")}</th>
-              <th scope="col">{t("runtime.configuredRuntime")}</th>
-              <th scope="col">{t("runtime.observedRuntime")}</th>
-            </tr>
-          </thead>
-          <tbody>
-            {runtimeFields.map(({ key, label, max }) => (
-              <tr key={key}>
-                <th scope="row" id={`${heading}-${key}`}>
+        <div className="runtime-field-list">
+          {runtimeFields.map(({ key, label, max }) => (
+            <div className="runtime-field-item" key={key}>
+              <div className="row spread runtime-field-head">
+                <label
+                  className="runtime-field-label"
+                  id={`${heading}-${key}`}
+                  htmlFor={`${heading}-input-${key}`}
+                >
                   {t(label)}
-                </th>
-                <td>
-                  {edit ? (
-                    <Input
-                      aria-labelledby={`${heading}-${key}`}
-                      name={key}
-                      disabled={action.pending}
-                      placeholder={t("runtime.automatic")}
-                      {...(key === "max_concurrent_turns"
-                        ? { type: "number", min: 1, max }
-                        : { maxLength: max })}
-                      defaultValue={config?.[key] ?? ""}
-                      list={
-                        key === "harness" || key === "channel"
-                          ? lists[key]
-                          : undefined
-                      }
-                    />
-                  ) : (
-                    <code>{config?.[key] ?? t("runtime.automatic")}</code>
-                  )}
-                </td>
-                <td>
+                </label>
+                <small className="muted">
+                  {t("runtime.observedRuntime")}:{" "}
                   <code>{observed?.effective[key] ?? "—"}</code>
-                </td>
-              </tr>
-            ))}
-          </tbody>
-        </table>
+                </small>
+              </div>
+              {edit ? (
+                <Input
+                  id={`${heading}-input-${key}`}
+                  aria-labelledby={`${heading}-${key}`}
+                  name={key}
+                  disabled={action.pending}
+                  placeholder={t("runtime.automatic")}
+                  {...(key === "max_concurrent_turns"
+                    ? { type: "number", min: 1, max }
+                    : { maxLength: max })}
+                  defaultValue={config?.[key] ?? ""}
+                  list={
+                    key === "harness" || key === "channel"
+                      ? lists[key]
+                      : undefined
+                  }
+                />
+              ) : (
+                <code className="runtime-readonly-value">
+                  {config?.[key] ?? t("runtime.automatic")}
+                </code>
+              )}
+            </div>
+          ))}
+        </div>
         {edit && (
           <>
             <datalist id={lists.harness}>
@@ -332,24 +353,6 @@ export function AgentRuntime({
         )}
         <ErrorState error={action.error} />
         <div className="row spread operation-wrap runtime-summary">
-          {edit && (
-            <div className="row operation-wrap">
-              <Button type="submit" disabled={!dirty || action.pending}>
-                {action.pending
-                  ? t("auth.saving")
-                  : t("runtime.saveRuntimeConfiguration")}
-              </Button>
-              {config && (
-                <Button
-                  variant="quiet"
-                  disabled={action.pending}
-                  onClick={() => void save({})}
-                >
-                  {t("runtime.clearRuntimeConfiguration")}
-                </Button>
-              )}
-            </div>
-          )}
           <div className="row operation-wrap muted">
             {observed ? (
               <>
@@ -366,7 +369,41 @@ export function AgentRuntime({
               t("runtime.unavailableNoRuntimeStateHasBeenReported")
             )}
           </div>
+          {edit && !floatingSaveBar && (
+            <div className="row operation-wrap">
+              <Button type="submit" disabled={!dirty || action.pending}>
+                {action.pending
+                  ? t("auth.saving")
+                  : t("runtime.saveRuntimeConfiguration")}
+              </Button>
+            </div>
+          )}
         </div>
+        {edit && floatingSaveBar && (dirty || action.pending) && (
+          <div className="drawer-save-bar" role="region">
+            <span className="muted">{t("agents.unsavedChanges")}</span>
+            <div className="row">
+              <Button
+                variant="quiet"
+                size="sm"
+                disabled={action.pending}
+                onClick={discard}
+              >
+                {t("agents.discardChanges")}
+              </Button>
+              <Button
+                type="submit"
+                variant="primary"
+                size="sm"
+                disabled={!dirty || action.pending}
+              >
+                {action.pending
+                  ? t("auth.saving")
+                  : t("runtime.saveRuntimeConfiguration")}
+              </Button>
+            </div>
+          </div>
+        )}
       </form>
     </section>
   );
