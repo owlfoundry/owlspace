@@ -160,14 +160,9 @@ pub(crate) async fn resolve_presence(
     online: bool,
     busy: bool,
 ) -> AgentPresence {
-    let online_presence = if busy {
-        AgentPresence::Busy
-    } else {
-        AgentPresence::Online
-    };
     if !managed {
         return if online {
-            online_presence
+            online_presence(busy)
         } else {
             AgentPresence::Offline
         };
@@ -175,14 +170,28 @@ pub(crate) async fn resolve_presence(
     let Some(executor) = executor else {
         return AgentPresence::Unknown;
     };
-    let check = executor.check_availability(target);
+    managed_presence(executor.check_availability(target), busy).await
+}
+
+pub(crate) async fn managed_presence(
+    check: impl Future<Output = Availability>,
+    busy: bool,
+) -> AgentPresence {
     match tokio::time::timeout(std::time::Duration::from_secs(5), check).await {
         Ok(Availability::Unavailable(UnavailableReason::Offline)) => AgentPresence::Offline,
         Ok(
             Availability::Available
             | Availability::Unavailable(UnavailableReason::Capacity | UnavailableReason::Draining),
-        ) => online_presence,
+        ) => online_presence(busy),
         Err(_) => AgentPresence::Unknown,
+    }
+}
+
+pub(crate) fn online_presence(busy: bool) -> AgentPresence {
+    if busy {
+        AgentPresence::Busy
+    } else {
+        AgentPresence::Online
     }
 }
 

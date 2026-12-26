@@ -66,6 +66,13 @@ impl VerifiedSession {
         &self.csrf
     }
 
+    pub(super) fn capability_caller(&self) -> crate::BrowserCapabilityCaller {
+        crate::BrowserCapabilityCaller {
+            account_id: self.account_id,
+            must_change_password: self.must_change_password,
+        }
+    }
+
     pub(super) fn require_csrf(&self, headers: &HeaderMap) -> Result<()> {
         require_csrf(headers, &self.csrf)
     }
@@ -74,6 +81,8 @@ impl VerifiedSession {
 #[derive(sqlx::FromRow)]
 pub(super) struct SessionLive {
     account_id: Uuid,
+    pub(super) email: Option<String>,
+    pub(super) display_name: String,
     verifier: Vec<u8>,
     pub(super) push_enrollment_generation: i64,
     pub(super) password_version: Option<i64>,
@@ -120,6 +129,16 @@ impl AuthService {
         db: &mut PgConnection,
         headers: &HeaderMap,
     ) -> Result<VerifiedSession> {
+        self.authenticate_with_row(db, headers)
+            .await
+            .map(|(session, _)| session)
+    }
+
+    pub(super) async fn authenticate_with_row(
+        &self,
+        db: &mut PgConnection,
+        headers: &HeaderMap,
+    ) -> Result<(VerifiedSession, SessionLive)> {
         let secret = Secret::parse(cookie(headers, COOKIE).ok_or(AuthError::Unauthorized)?, "")?;
         if let Some(binding) = unique_cookie(headers, SESSION_BINDING_COOKIE)?
             && binding
@@ -135,7 +154,7 @@ impl AuthService {
         if !matches_digest(&row.verifier, &verifier) {
             return Err(AuthError::Unauthorized);
         }
-        Ok(VerifiedSession {
+        let session = VerifiedSession {
             provider_verified_until: None,
             id: secret.id,
             account_id: row.account_id,
@@ -153,7 +172,8 @@ impl AuthService {
             } else {
                 IdleRenewalSource::Fixed
             },
-        })
+        };
+        Ok((session, row))
     }
 
     pub(crate) async fn capability_caller(
@@ -161,11 +181,10 @@ impl AuthService {
         db: &mut PgConnection,
         headers: &HeaderMap,
     ) -> Option<crate::BrowserCapabilityCaller> {
-        let session = self.authenticate_on(db, headers).await.ok()?;
-        Some(crate::BrowserCapabilityCaller {
-            account_id: session.account_id,
-            must_change_password: session.must_change_password,
-        })
+        self.authenticate_on(db, headers)
+            .await
+            .ok()
+            .map(|session| session.capability_caller())
     }
 
     /// Check current Workspace Write eligibility on the supplied read-only snapshot.
@@ -203,7 +222,7 @@ impl AuthService {
     }
 
     async fn session_row(&self, db: &mut PgConnection, id: Uuid) -> Result<SessionLive> {
-        let row: SessionLive = sqlx::query_as("SELECT s.account_id, s.verifier, s.password_version, s.push_enrollment_generation,
+        let row: SessionLive = sqlx::query_as("SELECT s.account_id, a.email, a.display_name, s.verifier, s.password_version, s.push_enrollment_generation,
             coalesce(c.must_change_password AND s.password_version IS NOT NULL, false) AS must_change_password,
             s.owlauth_project_id, s.owlauth_app_id, s.owlauth_subject, s.provider_session_id, s.provider_tokens,
             s.provider_access_expires_at, s.refresh_claim, s.expires_at, s.refresh_deadline,

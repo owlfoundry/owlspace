@@ -2,11 +2,12 @@ use std::collections::{BTreeMap, HashMap};
 
 use axum::response::Response;
 use owlspace_types::discussion::DetailQuery;
-use sqlx::PgConnection;
+use sqlx::{AssertSqlSafe, PgConnection};
 use time::OffsetDateTime;
 
 use super::{
-    ApiQuery, Context, Result, Uuid, WorkspaceAction, WorkspaceScope, dto, required_id, snapshot,
+    ApiQuery, Context, Result, Surface, Uuid, WorkspaceAction, WorkspaceScope, dto, required_id,
+    snapshot,
     views::{CardDetailQuery, CardQuery},
 };
 use crate::{
@@ -145,8 +146,62 @@ pub(super) async fn cards(ctx: Context, ApiQuery(query): ApiQuery<CardQuery>) ->
     let rows = kanban::Kanban::new(&ctx.auth)
         .query_cards(&mut tx, ctx.scope, ctx.caller(), ctx.path.board, query)
         .await?;
-    let cards = cards_with_tasks(&mut tx, ctx.scope, rows).await?;
+    let mut cards = cards_with_tasks(&mut tx, ctx.scope, rows).await?;
+    if matches!(ctx.surface(), Surface::Browser) {
+        populate_card_list_summaries(&mut tx, ctx.scope, &mut cards).await?;
+    }
     snapshot(tx, cursor, cards).await
+}
+
+async fn populate_card_list_summaries(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    cards: &mut [dto::Card],
+) -> Result<()> {
+    if cards.is_empty() {
+        return Ok(());
+    }
+    // Independent aggregates avoid multiplying comments by assignees or prerequisites.
+    let rows: Vec<(Uuid, Vec<Uuid>, bool, bool, i64)> = sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT ids.id,
+            ARRAY(SELECT a.principal_id FROM card_assignees a
+              WHERE (a.organization_id,a.workspace_id,a.card_id)=($1,$2,ids.id)
+              ORDER BY a.principal_id),
+            EXISTS (SELECT 1 FROM blocking_gates g
+              WHERE (g.organization_id,g.workspace_id,g.card_id)=($1,$2,ids.id)
+              AND g.resolved_at IS NULL),
+            EXISTS ({} AND (d.organization_id,d.workspace_id,d.card_id)=($1,$2,ids.id)),
+            (SELECT count(*) FROM card_comments c
+              WHERE (c.organization_id,c.workspace_id,c.card_id)=($1,$2,ids.id)
+              AND c.deleted_at IS NULL)
+         FROM unnest($3::uuid[]) AS ids(id)",
+        kanban::UNSATISFIED_PREREQUISITES,
+    )))
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(cards.iter().map(|card| card.id).collect::<Vec<_>>())
+    .fetch_all(db)
+    .await?;
+    let mut by_id: HashMap<_, _> = rows
+        .into_iter()
+        .map(
+            |(id, assignee_principal_ids, has_open_gate, dependency_blocked, comment_count)| {
+                (
+                    id,
+                    dto::CardListSummary {
+                        assignee_principal_ids,
+                        has_open_gate,
+                        dependency_blocked,
+                        comment_count,
+                    },
+                )
+            },
+        )
+        .collect();
+    for card in cards {
+        card.summary = by_id.remove(&card.id);
+    }
+    Ok(())
 }
 
 pub(crate) async fn cards_with_tasks(
@@ -638,6 +693,7 @@ pub(crate) fn card_dto(card: kanban::Card) -> Result<dto::Card> {
         id: card.id,
         card_number: card.card_number,
         task_status: None,
+        summary: None,
         board_id: card.board_id,
         column_id: card.column_id,
         category: category_dto(card.category),

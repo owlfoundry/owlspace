@@ -1973,6 +1973,16 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
             assert_eq!(fleet["agents"][0]["presence"], "offline");
             assert_eq!(fleet["agents"][0]["credential_active"], true);
             assert_eq!(fleet["agents"][0]["owner_can_write"], false);
+            let listed = expect_grouped_agents(&f, &f.owner, scope).await;
+            let group = listed
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|row| id(&row["machine"], "machine_id") == machine)
+                .unwrap();
+            assert_eq!(group["agents"], fleet["agents"]);
+            assert_eq!(group["agents"][0]["response_eligible"], false);
+            assert_eq!(group["agents"][0]["dispatch_eligible"], false);
         }
     }
     assert_no_local_member(&pool, scope, member.caller.account_id).await;
@@ -3356,6 +3366,155 @@ async fn machine_registration_reports_ownership_relative_to_each_org_admin() {
             assert_eq!(row["owned_by_me"], owner);
         }
     }
+}
+
+async fn browser_fleet_get(f: &Fixture, path: &str, caller: &Browser, status: S) -> Value {
+    expect(
+        call(&f.app, Method::GET, path, Value::Null, Some(caller)).await,
+        status,
+    )
+    .await
+}
+
+async fn expect_grouped_agents(f: &Fixture, browser: &Browser, scope: WorkspaceScope) -> Value {
+    let grouped = browser_fleet_get(f, &format!("{}/agents", ws(scope)), browser, S::OK).await;
+    let groups = grouped.as_array().unwrap();
+    let machines: Vec<_> = groups.iter().map(|row| &row["machine"]).collect();
+    assert_eq!(
+        json!(machines),
+        browser_fleet_get(f, &format!("{}/machines", ws(scope)), browser, S::OK).await
+    );
+    for group in groups {
+        let machine = id(&group["machine"], "machine_id");
+        assert_eq!(group["machine"]["credential_active"], true);
+        assert_eq!(
+            group["agents"],
+            browser_fleet_get(
+                f,
+                &format!("{}/agents", binding(scope, machine)),
+                browser,
+                S::OK
+            )
+            .await
+        );
+    }
+    grouped
+}
+
+fn assert_online_registrations(rows: &Value, online: Uuid, revoked: Uuid, can_write: bool) {
+    let registrations = rows.as_array().unwrap();
+    assert_eq!(registrations.len(), 2);
+    for (agent, active) in [(online, true), (revoked, false)] {
+        let row = registrations
+            .iter()
+            .find(|row| id(row, "agent_id") == agent)
+            .unwrap();
+        assert_eq!(row["credential_active"], active);
+        assert_eq!(row["owner_can_write"], true);
+        assert_eq!(row["dispatch_eligible"], can_write && active);
+        assert_eq!(row["response_eligible"], can_write && active);
+        assert_eq!(row["presence"], "online");
+        assert!(row.get("credential").is_none());
+    }
+}
+
+#[tokio::test]
+async fn workspace_agents_match_visible_machine_lists_and_scoped_registration_state() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let private = additional_workspace(&f, "Private fleet", DefaultAccess::None).await;
+    let (shared, shared_token) = machine(
+        &f,
+        "local_daemon",
+        &[f.scope.workspace_id, private.workspace_id],
+    )
+    .await;
+    let (empty, _) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
+    let (private_only, _) = machine(&f, "local_daemon", &[private.workspace_id]).await;
+    let (online, _) = register_agent(&f, f.scope, shared).await;
+    let (revoked, _) = register_agent(&f, f.scope, shared).await;
+    let (private_agent, _) = register_agent(&f, private, shared).await;
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &format!("{}/agents/{revoked}/credential", binding(f.scope, shared)),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    open_machine(&f.app, f.scope.workspace_id, &shared_token).await;
+
+    let private_path = format!("{}/agents", ws(private));
+    let member = signup_without_workspace_membership(&f, "list-reader@example.test").await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!(
+                "{BROWSER}/organizations/{}/members/{}",
+                f.scope.organization_id, member.caller.account_id
+            ),
+            json!({"role":"viewer"}),
+            Some(&f.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let default_group: Uuid = sqlx::query_scalar(
+        "SELECT id FROM groups WHERE (organization_id,workspace_id,name)=($1,$2,'default')",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    for (target, method) in [(shared, Method::PUT), (empty, Method::DELETE)] {
+        expect(
+            call(
+                &f.app,
+                method,
+                &format!("{}/groups/{default_group}/machines/{target}", ws(f.scope)),
+                Value::Null,
+                Some(&f.owner),
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+    }
+    for (browser, length, can_write) in [(&f.owner, 2, true), (&member.owner, 1, false)] {
+        let list = expect_grouped_agents(&f, browser, f.scope).await;
+        let groups = list.as_array().unwrap();
+        assert_eq!(groups.len(), length);
+        for group in groups {
+            let machine = id(&group["machine"], "machine_id");
+            assert_ne!(machine, private_only);
+            if machine == empty {
+                assert_eq!(group["agents"], json!([]));
+                continue;
+            }
+            assert_eq!(machine, shared);
+            assert_online_registrations(&group["agents"], online, revoked, can_write);
+        }
+    }
+    let private_rows = browser_fleet_get(&f, &private_path, &f.owner, S::OK).await;
+    let private_groups = private_rows.as_array().unwrap();
+    assert_eq!(private_groups.len(), 2);
+    let agents = &private_groups
+        .iter()
+        .find(|row| id(&row["machine"], "machine_id") == shared)
+        .unwrap()["agents"];
+    assert_eq!(agents.as_array().unwrap().len(), 1);
+    assert_eq!(id(&agents[0], "agent_id"), private_agent);
+    assert_eq!(agents[0]["presence"], "offline");
+    browser_fleet_get(&f, &private_path, &member.owner, S::FORBIDDEN).await;
 }
 
 #[tokio::test]

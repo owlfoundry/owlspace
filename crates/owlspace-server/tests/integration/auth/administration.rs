@@ -102,6 +102,117 @@ fn workspace_row(ctx: &Value, id: Uuid) -> Option<&Value> {
         .find(|row| row["workspace_id"] == json!(id))
 }
 
+struct SessionDiscovery;
+
+impl owlspace_server::CapabilitiesProvider for SessionDiscovery {
+    fn browser_capabilities<'a>(
+        &'a self,
+        caller: Option<owlspace_server::BrowserCapabilityCaller>,
+        db: &'a mut sqlx::PgConnection,
+    ) -> std::pin::Pin<Box<dyn Future<Output = owlspace_server::BrowserCapabilities> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let read_only: String = sqlx::query_scalar("SHOW transaction_read_only")
+                .fetch_one(db)
+                .await
+                .unwrap();
+            assert_eq!(read_only, "on");
+            let notices = caller
+                .filter(|caller| !caller.must_change_password)
+                .map(|caller| {
+                    vec![owlspace_types::DeploymentNotice {
+                        notice_id: caller.account_id.to_string(),
+                        severity: "info".into(),
+                        message: "Scoped notice".into(),
+                        href: None,
+                        dismissible: false,
+                    }]
+                });
+            owlspace_server::BrowserCapabilities {
+                notices,
+                ..Default::default()
+            }
+        })
+    }
+}
+
+#[tokio::test]
+async fn session_capabilities_share_verified_caller_and_preserve_public_discovery() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (app, owner, owner_id) = open_local(url, |builder| {
+        builder.with_capabilities_provider(SessionDiscovery)
+    })
+    .await;
+    let capabilities = "/api/browser/capabilities";
+    let session = "/api/browser/auth/session";
+    let anonymous = expect(
+        call(&app, Method::GET, capabilities, Value::Null, None).await,
+        S::OK,
+    )
+    .await;
+    assert!(anonymous.get("notices").is_none());
+    expect(
+        call(&app, Method::GET, session, Value::Null, None).await,
+        S::UNAUTHORIZED,
+    )
+    .await;
+
+    let embedded = context(&app, &owner).await;
+    let standalone = browser_api(&app, &owner, Method::GET, capabilities, Value::Null, S::OK).await;
+    assert_eq!(embedded["capabilities"], standalone);
+    assert_eq!(standalone["notices"][0]["notice_id"], json!(owner_id));
+    browser_api(
+        &app,
+        &owner,
+        Method::POST,
+        "/api/browser/accounts",
+        registration("temporary@example.test"),
+        S::CREATED,
+    )
+    .await;
+    let (temporary, _) = login(&app, "temporary@example.test", PASSWORD).await;
+    let forced = context(&app, &temporary).await;
+    assert_eq!(forced["must_change_password"], true);
+    assert_eq!(forced["organizations"], json!([]));
+    assert_eq!(forced["capabilities"], anonymous);
+    assert_eq!(
+        browser_api(
+            &app,
+            &temporary,
+            Method::GET,
+            capabilities,
+            Value::Null,
+            S::OK
+        )
+        .await,
+        anonymous
+    );
+    browser_api(
+        &app,
+        &owner,
+        Method::DELETE,
+        session,
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        browser_api(&app, &owner, Method::GET, capabilities, Value::Null, S::OK).await,
+        anonymous
+    );
+    browser_api(
+        &app,
+        &owner,
+        Method::GET,
+        session,
+        Value::Null,
+        S::UNAUTHORIZED,
+    )
+    .await;
+}
+
 #[derive(Clone, Default)]
 struct UsageLog(Arc<Mutex<Vec<UsageEvent>>>);
 

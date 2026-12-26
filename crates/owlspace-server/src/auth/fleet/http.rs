@@ -9,7 +9,7 @@ use owlspace_types::fleet::{
     AgentConnectExchange, AgentRegistration, AgentRegistrationRequest, CreateWorkspaceProject,
     DefaultAgentSelection, DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption,
     EnrollmentRequest, Instructions, ProjectDirectories, ProjectRootMappings, ReportRuntimeState,
-    SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceProjectName,
+    SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachineAgents, WorkspaceProjectName,
 };
 use owlspace_types::runtime_accounts::{
     ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginUpdate,
@@ -178,6 +178,10 @@ impl AuthService {
                 get(workspace_machines),
             )
             .route(
+                "/organizations/{org}/workspaces/{workspace}/agents",
+                get(workspace_agents),
+            )
+            .route(
                 "/organizations/{org}/machines/{machine}/credential",
                 delete(revoke_machine),
             )
@@ -322,6 +326,16 @@ async fn workspace_machines(
 ) -> Result<impl IntoResponse> {
     Ok(Json(
         service.workspace_machines(&session, path.scope()).await?,
+    ))
+}
+
+async fn workspace_agents(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path(path): Path<Workspace>,
+) -> Result<Json<Vec<WorkspaceMachineAgents>>> {
+    Ok(Json(
+        service.workspace_agent_list(&session, path.scope()).await?,
     ))
 }
 

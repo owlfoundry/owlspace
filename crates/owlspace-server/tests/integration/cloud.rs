@@ -37,7 +37,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::{
-    cloud_runtime::{Fake, to_state},
+    cloud_runtime::{Fake, dispatch_card, to_state},
     common::{
         self,
         auth::{
@@ -845,6 +845,110 @@ pub(super) async fn verified_agent(
     )
     .await;
     (machine, id, credential)
+}
+
+async fn workspace_agent_list(f: &Fixture, owner: &Browser) -> Value {
+    expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{}/agents", workspace(f)),
+            Value::Null,
+            Some(owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await
+}
+
+#[tokio::test]
+async fn workspace_cloud_agent_list_batches_sql_and_shares_connection_health() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    common::trace_core_queries(&pool).await;
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |builder| {
+        builder.with_cloud_agent_driver(fake.clone())
+    })
+    .await;
+    let (shared, busy, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    fake.take_health_checks();
+    let (small, small_count) = common::query_count(workspace_agent_list(&f, &owner)).await;
+    assert_eq!(small.as_array().unwrap().len(), 1);
+    assert_eq!(small[0]["agents"][0]["presence"], "online");
+    assert_eq!(fake.take_health_checks(), 1);
+    assert!(
+        small_count > 0,
+        "PostgreSQL statement tracing must be active"
+    );
+
+    let (idle, _) = agent(&f, &owner, shared).await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &bind_path(&f, idle),
+            a13n_binding(),
+            Some(&owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    let (unverified, _) = agent(&f, &owner, shared).await;
+    let (other, other_idle, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (_, delivery) = dispatch_card(&f, busy).await;
+    to_state(&f, delivery, "submitting").await;
+    fake.take_health_checks();
+
+    let (large, large_count) = common::query_count(workspace_agent_list(&f, &owner)).await;
+    assert_eq!(
+        large_count, small_count,
+        "fleet SQL count must not grow with Machines or Agents"
+    );
+    assert_eq!(
+        fake.take_health_checks(),
+        2,
+        "probe each connected Machine once"
+    );
+    let groups = large.as_array().unwrap();
+    assert_eq!(groups.len(), 2);
+    for (machine, expected) in [
+        (
+            shared,
+            vec![(busy, "busy"), (idle, "online"), (unverified, "offline")],
+        ),
+        (other, vec![(other_idle, "online")]),
+    ] {
+        let group = groups
+            .iter()
+            .find(|row| field(&row["machine"], "machine_id") == machine)
+            .unwrap();
+        let legacy = expect(
+            call(
+                &f.app,
+                Method::GET,
+                &format!("{}/machines/{machine}/agents", workspace(&f)),
+                Value::Null,
+                Some(&owner),
+            )
+            .await,
+            S::OK,
+        )
+        .await;
+        assert_eq!(group["agents"], legacy);
+        let registrations = legacy.as_array().unwrap();
+        assert_eq!(registrations.len(), expected.len());
+        for (id, presence) in expected {
+            let row = registrations
+                .iter()
+                .find(|row| field(row, "agent_id") == id)
+                .unwrap();
+            assert_eq!(row["presence"], presence);
+        }
+    }
 }
 
 #[tokio::test]
