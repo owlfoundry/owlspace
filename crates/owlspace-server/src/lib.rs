@@ -40,7 +40,7 @@ use axum::{
 };
 use clap::ValueEnum;
 use owlspace_types::{
-    ApiCapability, CapabilitiesResponse, DeploymentCapabilities, DeploymentNotice,
+    ApiCapability, CapabilitiesResponse, CliInstall, DeploymentCapabilities, DeploymentNotice,
     ExtensionSurface, HealthResponse, MachineCapabilitiesResponse, TenancyMode,
 };
 use serde::Deserialize;
@@ -130,6 +130,11 @@ pub trait CapabilitiesProvider: Send + Sync + 'static {
     /// Return public, neutral descriptors of mounted extension APIs.
     fn api_capabilities(&self) -> Vec<ApiCapability> {
         Vec::new()
+    }
+
+    /// Return the Browser CLI installer preset. This deployment-wide policy needs no session.
+    fn cli_install(&self) -> Option<CliInstall> {
+        None
     }
 
     /// Resolve UI descriptors on Core's repeatable-read, read-only snapshot.
@@ -547,6 +552,7 @@ impl ServerBuilder {
             space_files_enabled: false,
             db: None,
             web_push_vapid_public_key: None,
+            cli_install: config.cli_install.clone(),
             webhook_key: None,
             mcp_url: None,
             capabilities: None,
@@ -602,6 +608,9 @@ impl ServerBuilder {
         state.capabilities = extension.capabilities.or(self.capabilities);
         if let Some(provider) = &state.capabilities {
             state.deployment.api_capabilities = provider.api_capabilities();
+            if state.cli_install.is_none() {
+                state.cli_install = provider.cli_install();
+            }
             state.browser_auth = Some(Arc::new(auth.clone()));
         }
         auth.bootstrap_env(&config).await?;
@@ -847,6 +856,7 @@ struct AppState {
     space_files_enabled: bool,
     db: Option<PgPool>,
     web_push_vapid_public_key: Option<String>,
+    cli_install: Option<CliInstall>,
     webhook_key: Option<Arc<notifications::webhooks::EncryptionKey>>,
     mcp_url: Option<String>,
     capabilities: Option<Arc<dyn CapabilitiesProvider>>,
@@ -965,6 +975,7 @@ async fn browser_capabilities(
             surfaces: browser.surfaces,
             notices: browser.notices,
             web_push_vapid_public_key: state.web_push_vapid_public_key,
+            cli_install: state.cli_install,
         }),
     )
 }

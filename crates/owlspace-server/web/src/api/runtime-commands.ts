@@ -1,10 +1,18 @@
+import type { components } from "../generated/browser-api";
+
 // CLI arguments come from the browser origin and server-issued identifiers and codes.
 // Runtime reports supply harness IDs, not shell fragments.
 const harnessId = /^[a-z0-9][a-z0-9-]*$/;
 function shellArgument(value: string) {
-  return /^[\w./:@%+=-]+$/.test(value)
-    ? value
-    : `'${value.replaceAll("'", "'\\''")}'`;
+  return /^[\w./:@%+=-]+$/.test(value) ? value : shellLiteral(value);
+}
+
+function shellLiteral(value: string) {
+  return `'${value.replaceAll("'", "'\\''")}'`;
+}
+
+function powerShellLiteral(value: string) {
+  return `'${value.replaceAll("'", "''")}'`;
 }
 
 const release =
@@ -16,10 +24,54 @@ export function defaultInstallPlatform(platform: string): InstallPlatform {
   return /^win/i.test(platform) ? "windows" : "unix";
 }
 
-const installCommands = {
+const githubInstall = {
   unix: `curl -fsSL ${release}/install.sh | sh`,
   windows: `irm ${release}/install.ps1 | iex`,
 } satisfies Record<InstallPlatform, string>;
+
+type CliInstall = components["schemas"]["CliInstall"];
+
+function installCommands(preset?: CliInstall | null) {
+  const auto = preset?.auto_upgrade === true;
+  switch (preset?.source) {
+    case undefined:
+      return githubInstall;
+    case "github":
+      return {
+        unix: `curl -fsSL ${release}/install.sh | sh -s -- --source github${auto ? " --auto-upgrade" : ""}`,
+        windows: `& ([scriptblock]::Create((irm ${release}/install.ps1))) -Source github${auto ? " -AutoUpgrade" : ""}`,
+      };
+    case "cdn": {
+      const cdn = "https://dl.owlspace.app";
+      return {
+        unix: `curl -fsSL ${cdn}/install.sh | sh -s -- --source cdn${auto ? " --auto-upgrade" : ""}`,
+        windows: `& ([scriptblock]::Create((irm ${cdn}/install.ps1))) -Source cdn${auto ? " -AutoUpgrade" : ""}`,
+      };
+    }
+    case "mirror": {
+      const base = mirrorBase(preset.base_url);
+      if (!base) return undefined;
+      return {
+        // Shell quoting alone does not suppress curl's URL globbing.
+        unix: `curl --globoff -fsSL ${shellLiteral(`${base}/install.sh`)} | sh -s -- --base-url ${shellLiteral(base)}${auto ? " --auto-upgrade" : ""}`,
+        windows: `& ([scriptblock]::Create((irm ${powerShellLiteral(`${base}/install.ps1`)}))) -BaseUrl ${powerShellLiteral(base)}${auto ? " -AutoUpgrade" : ""}`,
+      };
+    }
+  }
+}
+
+function mirrorBase(value?: string | null) {
+  if (!value || /[\s\\@]/u.test(value) || !/^https:\/\/[^/]/u.test(value))
+    return undefined;
+  try {
+    const url = new URL(value);
+    if (!url.host || url.username || url.password || /[?#]/u.test(url.href))
+      return undefined;
+    return url.href.replace(/\/+$/u, "");
+  } catch {
+    return undefined;
+  }
+}
 
 export function enrollMachineCommand(origin: string, code: string) {
   return `owlspace enroll ${shellArgument(origin)} --token ${shellArgument(code)}`;
@@ -29,22 +81,33 @@ export function machineEnrollmentInstructions(
   origin: string,
   code: string,
   platform: InstallPlatform,
+  preset?: CliInstall | null,
 ) {
+  const commands = installCommands(preset);
   const enroll = enrollMachineCommand(origin, code);
   return {
-    install: installCommands[platform],
+    install: commands?.[platform],
     enroll,
-    agentPrompt: machineEnrollmentPrompt(enroll),
+    agentPrompt: machineEnrollmentPrompt(enroll, commands),
   };
 }
 
-function machineEnrollmentPrompt(command: string) {
+function machineEnrollmentPrompt(
+  command: string,
+  commands?: Record<InstallPlatform, string>,
+) {
   const enroll = `${command} --non-interactive --yes --json`;
   return [
     "Enroll this Machine in OwlSpace. Run the commands on the Machine that will run the Agent, as its normal user (no sudo). For a loopback origin, that must be the host running OwlSpace.",
-    "If owlspace is missing, run the official installer for this OS; it verifies SHA256SUMS:",
-    `macOS / Linux: ${installCommands.unix}`,
-    `Windows (PowerShell): ${installCommands.windows}`,
+    ...(commands
+      ? [
+          "If owlspace is missing, run the installer for this deployment and OS; it verifies SHA256SUMS:",
+          `macOS / Linux: ${commands.unix}`,
+          `Windows (PowerShell): ${commands.windows}`,
+        ]
+      : [
+          "If owlspace is missing, ask the deployment administrator for the configured installation source.",
+        ]),
     "If owlspace is still not on PATH, use the executable path printed by the installer.",
     "OwlSpace chooses an available profile alias. Save scope.profile and data.machine_id from the enrollment result.",
     "Enroll once using the command for this OS. Linux uses a private credential file; macOS and Windows use the OS credential store:",

@@ -391,6 +391,7 @@ async fn connect(context: &mut Context<'_>, args: ConnectArgs) -> Result {
     let report = target.install(Some(&selection))?;
     data["assets"] = encode(&report)?;
     data["skill_drifted"] = json!(report.skill_drifted);
+    crate::upgrade::warn_multiple_origins(&home, &profile.alias, profile.identity.origin());
     data["daemon_reload"] = json!(daemon_command::request_reload(&home, &profile.alias).await);
     report_result(&report, data, false)
 }

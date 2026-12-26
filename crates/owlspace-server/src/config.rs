@@ -11,7 +11,7 @@ use std::{
 };
 
 use clap::{ArgAction, Args, Parser, Subcommand, ValueEnum};
-use owlspace_types::TenancyMode;
+use owlspace_types::{CliInstall, CliInstallSource, TenancyMode};
 use serde::Deserialize;
 use thiserror::Error;
 
@@ -488,6 +488,8 @@ impl SecretSource {
 #[allow(clippy::struct_excessive_bools)] // Independent deployment switches.
 #[derive(Clone, Debug)]
 pub struct ServerConfig {
+    /// Optional deployment-wide Browser enrollment installer preset.
+    pub cli_install: Option<CliInstall>,
     /// Browser Web Push application-server public key (unpadded base64url).
     pub web_push_vapid_public_key: Option<String>,
     /// Browser Web Push application-server private scalar.
@@ -555,6 +557,7 @@ impl Default for ServerConfig {
         Self {
             mode: ServerMode::All,
             scheduler: SchedulerMode::Internal,
+            cli_install: None,
             web_push_vapid_public_key: None,
             web_push_vapid_private_key: None,
             web_push_vapid_subject: None,
@@ -874,6 +877,7 @@ impl ServerConfig {
                 .or(file.pwa_base_path)
                 .unwrap_or(config.pwa_base_path),
         })?;
+        config.cli_install = cli_install(&env)?;
         if config.mode != ServerMode::Gateway {
             config.storage = PayloadStorage::load(&env)?;
             config.load_outbound(&env)?;
@@ -1030,6 +1034,42 @@ impl ServerConfig {
     }
 }
 
+fn cli_install(env: &impl Fn(&str) -> Option<OsString>) -> Result<Option<CliInstall>, ConfigError> {
+    let base_url = parse_env(env, "OWLSPACE_CLI_INSTALL_BASE_URL", cli_install_base_url)?;
+    let auto_upgrade = auth_env(env, "OWLSPACE_CLI_AUTO_UPGRADE")?.unwrap_or(false);
+    Ok((base_url.is_some() || auto_upgrade).then(|| CliInstall {
+        source: if base_url.is_some() {
+            CliInstallSource::Mirror
+        } else {
+            CliInstallSource::Github
+        },
+        base_url,
+        auto_upgrade,
+    }))
+}
+
+fn cli_install_base_url(value: &str) -> Result<String, ()> {
+    let host = value.strip_prefix("https://").ok_or(())?;
+    if host.starts_with('/')
+        || value
+            .chars()
+            .any(|ch| ch.is_whitespace() || ch.is_control())
+        || value.contains(['\\', '@'])
+    {
+        return Err(());
+    }
+    let url = url::Url::parse(value).map_err(|_| ())?;
+    if url.host().is_none()
+        || url.query().is_some()
+        || url.fragment().is_some()
+        || !url.username().is_empty()
+        || url.password().is_some()
+    {
+        return Err(());
+    }
+    Ok(url.as_str().trim_end_matches('/').to_owned())
+}
+
 fn env_text(
     env: &impl Fn(&str) -> Option<OsString>,
     name: &'static str,
@@ -1104,6 +1144,63 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).into())
         })
+    }
+
+    #[test]
+    fn cli_install_policy_is_opt_in_and_validates_the_mirror_at_startup() {
+        const MIRROR: &str = "OWLSPACE_CLI_INSTALL_BASE_URL";
+        const AUTO: &str = "OWLSPACE_CLI_AUTO_UPGRADE";
+        assert_eq!(load(&[], &[]).unwrap().cli_install, None);
+        assert_eq!(load(&[], &[(AUTO, "false")]).unwrap().cli_install, None);
+        assert_eq!(
+            load(&[], &[(AUTO, "true")]).unwrap().cli_install,
+            Some(CliInstall {
+                source: CliInstallSource::Github,
+                base_url: None,
+                auto_upgrade: true,
+            })
+        );
+        for auto in ["true", "false"] {
+            assert_eq!(
+                load(
+                    &[],
+                    &[
+                        (MIRROR, "https://updates.example.test:8443/cli/"),
+                        (AUTO, auto)
+                    ]
+                )
+                .unwrap()
+                .cli_install,
+                Some(CliInstall {
+                    source: CliInstallSource::Mirror,
+                    base_url: Some("https://updates.example.test:8443/cli".into()),
+                    auto_upgrade: auto == "true",
+                })
+            );
+        }
+        for invalid in [
+            "",
+            "https:example.test",
+            "https:///example.test",
+            "http://localhost",
+            "https://user@example.test",
+            "https://example.test/?",
+            "https://example.test/#",
+            "https://exa\tmple.test",
+            "https://example.test\\other",
+        ] {
+            assert!(
+                matches!(
+                    load(&[], &[(MIRROR, invalid)]),
+                    Err(ConfigError::InvalidEnv(MIRROR))
+                ),
+                "{invalid:?}"
+            );
+        }
+        assert!(matches!(
+            load(&[], &[(AUTO, "yes")]),
+            Err(ConfigError::InvalidEnv(AUTO))
+        ));
     }
 
     #[test]

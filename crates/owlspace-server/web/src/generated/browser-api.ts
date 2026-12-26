@@ -3906,6 +3906,7 @@ export interface components {
         CapabilitiesResponse: components["schemas"]["DeploymentCapabilities"] & {
             /** @description Whether this deployment accepts public local email and password signup. */
             auth_local_signup: boolean;
+            cli_install?: components["schemas"]["CliInstall"] | null;
             /** @description Active deployment banners for the current caller. */
             notices?: components["schemas"]["DeploymentNotice"][] | null;
             /** @description Whether permanent files and discussion attachments have a payload store. */
@@ -4178,6 +4179,18 @@ export interface components {
             /** Format: int64 */
             expected_revision: number;
         };
+        /** @description Typed CLI installation guidance. This never supplies an executable script or command template. */
+        CliInstall: {
+            auto_upgrade: boolean;
+            /** @description HTTPS mirror root for the scripts and release assets; present only for Mirror. */
+            base_url?: string | null;
+            source: components["schemas"]["CliInstallSource"];
+        };
+        /**
+         * @description Release distribution selected by the deployment for Browser enrollment instructions.
+         * @enum {string}
+         */
+        CliInstallSource: "github" | "cdn" | "mirror";
         CloudAgentBinding: {
             browser_ids?: string[];
             environment: components["schemas"]["A13nEnvironmentSelection"];

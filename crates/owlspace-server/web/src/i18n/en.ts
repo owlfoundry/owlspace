@@ -575,6 +575,8 @@ export const en = {
   "runtime.platformWindows": "Windows (PowerShell)",
   "runtime.installCli": "Install OwlSpace CLI",
   "runtime.ifNotInstalled": "If not already installed",
+  "runtime.installSourceUnavailable":
+    "The configured CLI source is unavailable. Ask your deployment administrator for the installer.",
   "runtime.installAutoDaemon":
     "Installs the CLI and automatically registers and starts the background daemon.",
   "runtime.enrollMachine": "Enroll this Machine",

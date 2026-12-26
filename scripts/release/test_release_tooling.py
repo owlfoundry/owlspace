@@ -391,7 +391,7 @@ def run_command(args, env, *, success=True):
     return output
 
 
-def verify_native_install(root: Path, archive: Path, version: str) -> None:
+def verify_native_install(root: Path, archive: Path, version: str, *, real_cli: bool = True) -> None:
     env, executable = isolated_install(root)
     mirror = root / "mirror"
     assets = root / "native-assets"
@@ -400,13 +400,19 @@ def verify_native_install(root: Path, archive: Path, version: str) -> None:
     pr.generate_checksums(assets)
     asset = publish_mirror(mirror, assets, version) / archive.name
     with release_mirror(mirror) as (url, requests):
-        command = [*install_command(), "--version", f"v{version}", "--source", "cdn", "--no-daemon", "--base-url", url]
+        version_flag = "-Version" if os.name == "nt" else "--version"
         if os.name == "nt":
-            # Native install smoke may run on a developer's Windows account.
-            command.append("-NoModifyPath")
+            command = [*install_command(), version_flag, f"v{version}", "-Source", "cdn", "-NoDaemon", "-BaseUrl", url, "-NoModifyPath"]
+        else:
+            command = [*install_command(), version_flag, f"v{version}", "--source", "cdn", "--no-daemon", "--base-url", url]
         result = run_command(command, env)
         assert str(executable) in result.stdout and "registration skipped" in result.stdout
         assert run_command([executable, "--version"], env).stdout.strip() == f"owlspace {version}"
+        if real_cli:
+            configure = [executable, "upgrade", "--configure", "--json"]
+            policy = json.loads(run_command(configure, env).stdout)["data"]
+            assert policy["mode"] == "off" and policy["resolved_source"] == f"{url}/"
+            run_command([*configure, "--mode", "notify"], env)
         original = executable.read_bytes()
         expected = pr.sha256_file(executable)
         inode = executable.stat().st_ino
@@ -425,8 +431,11 @@ def verify_native_install(root: Path, archive: Path, version: str) -> None:
             assert "Verified existing" not in denied.stdout and "source was not recorded" not in denied.stderr
             assert executable.stat().st_ino == inode and not os.access(executable, os.X_OK)
             attempts += 1
-        latest_command = [arg for arg in command if arg not in ("--version", f"v{version}")]
-        repaired = run_command(latest_command, env)
+        latest_command = [arg for arg in command if arg not in (version_flag, f"v{version}")]
+        auto_flag = "-AutoUpgrade" if os.name == "nt" else "--auto-upgrade"
+        repaired = run_command([*latest_command, auto_flag], env)
+        if real_cli:
+            assert json.loads(run_command(configure, env).stdout)["data"]["mode"] == "notify"
         assert "Verified existing" in repaired.stdout and "registration skipped" in repaired.stdout
         assert executable.stat().st_ino == inode
         assert run_command([executable, "--version"], env).stdout.strip() == f"owlspace {version}"
@@ -449,7 +458,8 @@ def verify_native_install(root: Path, archive: Path, version: str) -> None:
         expected_paths[(attempts - 3) * 2] = "/latest/SHA256SUMS"
         assert requests == [(path, None, None) for path in expected_paths]
     assert expected != modified
-    assert not Path(env["OWLSPACE_HOME"]).exists()  # Custom mirrors never initialize installation provenance.
+    # A custom mirror changes the policy but never claims official provenance.
+    assert not (Path(env["OWLSPACE_HOME"]) / "upgrade.json").exists()
     executable.write_bytes(original)
 
 
@@ -462,6 +472,9 @@ def test_shell_install_and_supervisor_failure() -> None:
         cli.write_text('''#!/bin/sh
 case "$*" in
     --version) echo 'owlspace 0.1.0' ;;
+    'upgrade --help') echo --configure ;;
+    'upgrade --apply-install-defaults'*)
+        [ -z "${FIXTURE_INSTALL_ARGS:-}" ] || printf '%s\\n' "$*" > "$FIXTURE_INSTALL_ARGS" ;;
     daemon) exec sleep 30 ;;
     'daemon install') echo 'install attempted' >> "$FIXTURE_DAEMON_LOG"; exit 1 ;;
     *) exit 2 ;;
@@ -470,7 +483,7 @@ esac
         cli.chmod(0o755)
         assets = root / "assets"
         archive = pr.package_cli(REPO, "0.1.0", native_target(), cli, assets)
-        verify_native_install(root, archive, "0.1.0")
+        verify_native_install(root, archive, "0.1.0", real_cli=False)
 
         managed = root / "Cellar/owlspace/bin"
         managed.mkdir(parents=True)
@@ -479,6 +492,7 @@ esac
         env = dict(
             os.environ, HOME=str(root / "home with spaces"),
             PATH=f"{managed}{os.pathsep}{os.environ['PATH']}", FIXTURE_DAEMON_LOG=str(daemon_log),
+            FIXTURE_INSTALL_ARGS=str(root / "policy-args"),
         )
         pr.generate_checksums(assets)
         mirror = root / "supervisor-mirror"
@@ -487,7 +501,8 @@ esac
             command = [*install_command(), "--base-url", url, "--no-modify-path"]
             output = run_command(command, env, success=False)
             assert "Package-managed" in output.stderr and not requests
-            output = run_command([*command, "--force"], env)
+            output = run_command([*command, "--force", "--auto-upgrade"], env)
+            assert (root / "policy-args").read_text().strip() == f"upgrade --apply-install-defaults --base-url {url} --auto-upgrade"
             assert "shadowing" in output.stderr and str(managed / "owlspace") in output.stderr
             assert "binary is ready" in output.stderr and "did not start" in output.stderr
             assert "Retry:" in output.stderr and "Foreground:" in output.stderr
@@ -528,7 +543,7 @@ def test_shell_updates_known_profiles_idempotently() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         cli = root / "fixture"
-        cli.write_text("#!/bin/sh\necho 'owlspace 0.1.0'\n", encoding="utf-8")
+        cli.write_text("#!/bin/sh\ncase \"$*\" in\n  --version) echo 'owlspace 0.1.0';;\n  'upgrade --help') echo --configure;;\n  'upgrade --apply-install-defaults'*) exit 0;;\n  *) exit 1;;\nesac\n", encoding="utf-8")
         cli.chmod(0o755)
         assets = root / "assets"
         pr.package_cli(REPO, "0.1.0", native_target(), cli, assets)
@@ -743,6 +758,14 @@ if [ "$1" = --version ]; then echo 'owlspace 0.1.0'; else printf '%s\\n' "$*" > 
         assert "Release unavailable" in result.stderr and requests.read_text().splitlines() == [cdn]
         assert not executable.exists()
 
+        mocked, _ = curl_fixture(root, env, routes)
+        no_policy = run_command(install_command(), mocked, success=False)
+        assert "defaults to automatic upgrades" in no_policy.stderr
+        assert not executable.exists()
+        opted_in = run_command([*command, "--auto-upgrade"], mocked, success=False)
+        assert "cannot persist the requested update policy" in opted_in.stderr
+        assert not executable.exists()
+
         for args, install_env, expected in (
             ([], env, list(routes)),
             (["--version", "0.1.0"], env, list(routes)[1:]),
@@ -784,7 +807,7 @@ def verify_cdn_first_install(root: Path, archive: Path) -> None:
 
 
 def seed_upgrade_state(state: Path) -> dict[Path, bytes]:
-    """Seed one real v1 profile and an unclaimed receipt without remote enrollment."""
+    """Seed a profile and a schema-v2 unclaimed receipt without remote enrollment."""
     profile = state / "profiles/release-acceptance"
     for directory in (state, profile.parent, profile, profile / "credentials"):
         directory.mkdir(mode=0o700)
@@ -792,8 +815,8 @@ def seed_upgrade_state(state: Path) -> dict[Path, bytes]:
     credential_key = sha256(
         b"owlspace-credential-v1\0https://example.invalid/\0" + org.bytes + machine.bytes + installation.bytes + b"\0"
     ).hexdigest()
-    ledger = {"schema_version": 1, "workspaces": {str(workspace): {str(delivery): {"attempts": {"1": {
-        "agent_id": str(agent), "pin": {"kind": "greenfield"}, "claim_by": "2030-01-01T00:00:00Z",
+    ledger = {"schema_version": 2, "workspaces": {str(workspace): {str(delivery): {"attempts": {"1": {
+        "agent_id": str(agent), "claim_by": "2030-01-01T00:00:00Z",
     }}}}}}
     documents = {
         state / "config.toml": 'schema_version = 1\nactive_profile = "release-acceptance"\n[upgrade]\nmode = "off"\n',
@@ -832,7 +855,13 @@ def verify_real_upgrade(old: Path, new: Path) -> None:
             command = [*install_command(), "--no-daemon", "--base-url", url]
             run_command(command, env)
             assert run_command([executable, "--version"], env).stdout.strip() == "owlspace 0.1.0"
-            assert not (Path(env["OWLSPACE_HOME"]) / "upgrade.json").exists()
+            state = Path(env["OWLSPACE_HOME"])
+            assert not (state / "upgrade.json").exists()
+            config = state / "config.toml"
+            saved = tomllib.loads(config.read_text(encoding="utf-8"))
+            assert saved["active_profile"] == "release-acceptance"
+            assert saved["upgrade"] == {"mode": "off", "base_url": url}
+            preserved[config] = config.read_bytes()
             before = executable.stat().st_ino
             assert pr.sha256_file(executable) == pr.sha256_file(old)
             with first.open("ab") as file:

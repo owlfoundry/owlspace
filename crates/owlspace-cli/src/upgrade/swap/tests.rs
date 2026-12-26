@@ -17,6 +17,7 @@ fn transaction(root: &Path) -> UpgradeTransaction {
         version: Version::new(2, 0, 0),
         previous_version: Version::new(1, 0, 0),
         installed_source: None,
+        off_policy: false,
         old_sha256: image_hash(&executable).unwrap().unwrap(),
         new_sha256: image_hash(&candidate).unwrap().unwrap(),
         restart_service: false,

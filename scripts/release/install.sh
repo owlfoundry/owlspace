@@ -5,7 +5,7 @@ set -eu
 fail() { printf 'error: %s\n' "$*" >&2; exit 1; }
 usage() {
     printf '%s\n' 'Usage: install.sh [--version X.Y.Z] [--no-daemon] [--source auto|cdn|github]' \
-        '                  [--base-url URL] [--no-modify-path] [--force]' \
+        '                  [--base-url URL] [--auto-upgrade] [--no-modify-path] [--force]' \
         '  --force  Install a standalone copy alongside a package-manager install.'
 }
 
@@ -13,6 +13,7 @@ version=''
 source=${OWLSPACE_INSTALL_SOURCE:-auto}
 base_url=''
 no_daemon=false
+auto_upgrade=false
 modify_path=true
 force=false
 while [ "$#" -gt 0 ]; do
@@ -26,6 +27,7 @@ while [ "$#" -gt 0 ]; do
             esac
             shift ;;
         --no-daemon) no_daemon=true ;;
+        --auto-upgrade) auto_upgrade=true ;;
         --no-modify-path) modify_path=false ;;
         --force) force=true ;;
         -h|--help) usage; exit 0 ;;
@@ -89,8 +91,12 @@ install_conflict() {
     printf 'error: Kept the existing path at %s. Run owlspace upgrade to replace the executable safely:\n' "$executable" >&2
     {
         shell_quote "$executable"
-        printf ' upgrade --source %s' "$source"
-        if [ -n "$base_url" ]; then printf ' --base-url '; shell_quote "$base_url"; fi
+        printf ' upgrade'
+        if [ -n "$base_url" ]; then
+            printf ' --base-url '; shell_quote "$base_url"
+        elif [ "$source" != auto ]; then
+            printf ' --source %s' "$source"
+        fi
         printf '\n'
         if [ -n "$version" ]; then
             printf 'To install an older release with --version, first drain and uninstall the existing standalone install.\n'
@@ -243,19 +249,30 @@ tar -tzf "$work/$archive" > "$work/entries" || fail 'Cannot list the release arc
 [ "$(grep -Fxc -- "$member" "$work/entries" || :)" = 1 ] || fail 'Expected one CLI executable in the release archive'
 tar -xOzf "$work/$archive" "$member" > "$stage/owlspace" || fail 'Cannot extract the CLI executable'
 check_destination
+verified=$stage/owlspace
 if [ -f "$executable" ]; then
     existing=$(sha256_file "$executable") || install_conflict
-    candidate=$(sha256_file "$stage/owlspace") || fail 'Cannot hash the verified CLI executable'
+    candidate=$(sha256_file "$verified") || fail 'Cannot hash the verified CLI executable'
     [ "$existing" = "$candidate" ] || install_conflict
     if [ ! -x "$executable" ]; then chmod 0755 "$executable" || existing_not_executable; fi
     [ -x "$executable" ] || existing_not_executable
-    actual_version=$("$executable" --version) || existing_not_executable
-    [ "$actual_version" = "owlspace $resolved_version" ] || fail 'The existing CLI executable did not report the requested version'
+    verified=$executable
+else
+    chmod 0755 "$verified"
+fi
+actual_version=$("$verified" --version) || fail 'The verified CLI executable cannot run'
+[ "$actual_version" = "owlspace $resolved_version" ] || fail 'The CLI executable did not report the requested version'
+supports_policy=false
+if "$verified" upgrade --help | grep -q -- '--configure'; then
+    supports_policy=true
+elif [ "$auto_upgrade" = true ] || [ -n "$base_url" ] || [ "$installed_source" = cdn ]; then
+    fail 'This release cannot persist the requested update policy. Choose a release that supports upgrade --configure.'
+elif [ "$no_daemon" = false ]; then
+    fail 'This release defaults to automatic upgrades. Choose a newer release or pass --no-daemon for a CLI-only install.'
+fi
+if [ "$verified" = "$executable" ]; then
     printf 'Verified existing %s at %s\n' "$actual_version" "$executable"
 else
-    chmod 0755 "$stage/owlspace"
-    actual_version=$("$stage/owlspace" --version) || fail 'The verified CLI executable cannot run'
-    [ "$actual_version" = "owlspace $resolved_version" ] || fail 'The CLI executable did not report the requested version'
     # Link into the same directory atomically, and never overwrite a new occupant.
     if ! ln -- "$stage/owlspace" "$bin_dir/"; then
         check_destination
@@ -266,8 +283,15 @@ else
     printf 'Installed %s at %s\n' "$actual_version" "$executable"
 fi
 
-if [ -n "$installed_source" ]; then
-    "$executable" upgrade --record-installed-source "$installed_source" >/dev/null ||
+if [ "$supports_policy" = true ]; then
+    set -- upgrade --apply-install-defaults
+    if [ -n "$installed_source" ]; then set -- "$@" --source "$installed_source"; fi
+    if [ -n "$base_url" ]; then set -- "$@" --base-url "$base_url"; fi
+    if [ "$auto_upgrade" = true ]; then set -- "$@" --auto-upgrade; fi
+    "$executable" "$@" >/dev/null ||
+        fail 'The binary is ready, but its update policy was not recorded. Run the installer again to retry.'
+else
+    "$executable" upgrade --record-installed-source github >/dev/null ||
         fail 'The binary is ready, but its release source was not recorded. Run the installer again to retry.'
 fi
 
