@@ -59,14 +59,138 @@ fn compiled_binary_verifies_existing_state_read_only_without_credentials() {
     run("--self-check");
     assert!(!root.exists());
     let home = StateHome::open(root.clone()).unwrap();
-    home.update_config(|config| config.upgrade.mode = owlspace_cli::state::UpgradeMode::Notify)
-        .unwrap();
+    home.update_config(|config| {
+        config.upgrade.mode = Some(owlspace_cli::state::UpgradeMode::Notify);
+    })
+    .unwrap();
     let before = fs::read(root.join("config.toml")).unwrap();
     run("--self-check");
     run("--post-check");
     run("--post-check");
     assert_eq!(fs::read(root.join("config.toml")).unwrap(), before);
     assert!(fs::read_dir(home.run_dir()).unwrap().next().is_none());
+}
+
+#[test]
+fn install_defaults_do_not_opt_in_or_replace_explicit_user_policy() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap().join("state");
+    let invoke = |args: &[&str], success: bool| {
+        let output = fixture::output(BUILT, COMMAND_DEADLINE, |command| {
+            command
+                .args(["upgrade", "--json"])
+                .args(args)
+                .env("OWLSPACE_HOME", &root);
+        });
+        assert_eq!(
+            output.status.success(),
+            success,
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    assert_eq!(invoke(&["--configure"], true)["data"]["mode"], "off");
+    assert_eq!(
+        invoke(&["--apply-install-defaults", "--source", "cdn"], true)["data"]["mode"],
+        "off"
+    );
+    assert_eq!(
+        invoke(&["--apply-install-defaults", "--auto-upgrade"], true)["data"]["mode"],
+        "auto"
+    );
+    assert_eq!(
+        invoke(
+            &[
+                "--configure",
+                "--mode",
+                "off",
+                "--source",
+                "auto",
+                "--base-url",
+                "https://updates.example.test/releases"
+            ],
+            true
+        )["data"]["resolved_source"],
+        "https://updates.example.test/releases/"
+    );
+    let before = fs::read(root.join("config.toml")).unwrap();
+    invoke(
+        &[
+            "--apply-install-defaults",
+            "--source",
+            "github",
+            "--base-url",
+            "https://other.example.test",
+            "--auto-upgrade",
+        ],
+        true,
+    );
+    invoke(
+        &["--configure", "--base-url", "http://localhost/releases"],
+        false,
+    );
+    invoke(
+        &[
+            "--configure",
+            "--base-url",
+            "https://updates.example.test",
+            "--clear-base-url",
+        ],
+        false,
+    );
+    assert_eq!(fs::read(root.join("config.toml")).unwrap(), before);
+    let home = StateHome::open(root.clone()).unwrap();
+    let config = home.config().unwrap();
+    assert_eq!(
+        config.upgrade.mode,
+        Some(owlspace_cli::state::UpgradeMode::Off)
+    );
+    assert_eq!(
+        config.upgrade.source,
+        Some(owlspace_cli::state::UpgradeSource::Auto)
+    );
+    assert_eq!(
+        invoke(&["--configure", "--clear-base-url"], true)["data"]["resolved_source"],
+        "cdn"
+    );
+    invoke(
+        &[
+            "--apply-install-defaults",
+            "--base-url",
+            "https://other.example.test",
+        ],
+        true,
+    );
+    assert!(home.config().unwrap().upgrade.base_url.is_none());
+}
+
+#[test]
+fn install_defaults_preserve_legacy_cdn_provenance() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap().join("state");
+    for args in [
+        &["--record-installed-source", "cdn"][..],
+        &["--apply-install-defaults", "--source", "github"][..],
+    ] {
+        let output = fixture::output(BUILT, COMMAND_DEADLINE, |command| {
+            command
+                .args(["upgrade", "--json"])
+                .args(args)
+                .env("OWLSPACE_HOME", &root);
+        });
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+    let home = StateHome::open(root).unwrap();
+    assert!(home.config().unwrap().upgrade.source.is_none());
+    assert_eq!(
+        home.upgrade().unwrap().unwrap().installed_source,
+        Some(owlspace_cli::state::UpgradeSource::Cdn)
+    );
 }
 
 #[cfg(unix)]
@@ -249,6 +373,56 @@ fn release_exchange(version: &Version, archive: Vec<u8>) -> [(String, Vec<u8>); 
     ]
 }
 
+#[tokio::test]
+async fn one_shot_mirror_check_keeps_global_recommendation_and_reports_ahead() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().canonicalize().unwrap().join("state");
+    let home = StateHome::open(root.clone()).unwrap();
+    let regular = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let other = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    home.update_config(|config| {
+        config.upgrade.base_url = Some(format!("http://{}", regular.local_addr().unwrap()));
+    })
+    .unwrap();
+    let check = |base: Option<String>| {
+        let mut cmd = Command::new(BUILT);
+        cmd.args(["upgrade", "--check", "--json"])
+            .env("OWLSPACE_HOME", &root);
+        if let Some(base) = base {
+            cmd.args(["--base-url", &base]);
+        }
+        cmd
+    };
+    for (listener, version, override_) in [
+        (&regular, "1.0.0", false),
+        (&other, "2.0.0", true),
+        (&other, "0.0.0-aaa", true),
+    ] {
+        let base = override_.then(|| format!("http://{}", listener.local_addr().unwrap()));
+        let exchange = release_exchange(&Version::parse(version).unwrap(), Vec::new());
+        let output = drive_upgrade(check(base), listener, &exchange[..2]).await;
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(report["data"]["release_version"], version);
+        assert_eq!(
+            report["data"]["state"],
+            if version.starts_with('0') {
+                "ahead"
+            } else {
+                "available"
+            }
+        );
+        assert_eq!(
+            home.upgrade().unwrap().unwrap().available.unwrap().version,
+            Version::new(1, 0, 0)
+        );
+    }
+}
+
 async fn drive_upgrade(
     command: Command,
     listener: &TcpListener,
@@ -297,6 +471,8 @@ async fn drive_upgrade(
 
 #[tokio::test]
 async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fixture_server() {
+    use owlspace_cli::state::{UpgradeSource, UpgradeState};
+
     let scratch = tempfile::tempdir().unwrap();
     let base = scratch.path().canonicalize().unwrap();
     let install = base.join(EXE);
@@ -309,18 +485,28 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
     let exchange = release_exchange(&version, compress(&image.bytes));
     install_downgraded_binary(image, &install);
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let mut command = Command::new(&install);
-    command
-        .args([
-            "upgrade",
-            "--yes",
-            "--json",
-            "--base-url",
-            &format!("http://{}", listener.local_addr().unwrap()),
-        ])
-        .env("OWLSPACE_HOME", &state)
-        .env("OWLSPACE_TEST_UPGRADE_NO_WINDOWS_SERVICE", "1");
-    let output = drive_upgrade(command, &listener, &exchange).await;
+    let home = StateHome::open(state.clone()).unwrap();
+    let journal = UpgradeState {
+        installed_source: Some(UpgradeSource::Cdn),
+        ..Default::default()
+    };
+    home.lock_upgrade().unwrap().save(&journal).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let command = || {
+        let mut command = Command::new(&install);
+        command
+            .args(["upgrade", "--yes", "--json", "--base-url", &url])
+            .env("OWLSPACE_HOME", &state)
+            .env("OWLSPACE_TEST_UPGRADE_NO_WINDOWS_SERVICE", "1");
+        command
+    };
+    let invalid = release_exchange(&version, b"not an archive".to_vec());
+    let output = drive_upgrade(command(), &listener, &invalid).await;
+    assert!(!output.status.success());
+    assert!(home.upgrade().unwrap().unwrap().failed_version.is_none());
+    home.update_config(|config| config.upgrade.base_url = Some(url.clone()))
+        .unwrap();
+    let output = drive_upgrade(command(), &listener, &exchange).await;
     let report: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
     assert!(
@@ -336,6 +522,7 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
     let home = StateHome::read_only(state).unwrap();
     let journal = home.upgrade().unwrap().unwrap();
     assert_eq!(journal.version, Some(version));
+    assert_eq!(journal.installed_source, Some(UpgradeSource::Cdn));
     assert!(journal.interrupted_swap.is_none());
 }
 
@@ -358,6 +545,7 @@ fn recovery_recognizes_an_already_promoted_image_and_completes_local_verificatio
         version: version.clone(),
         previous_version: Version::parse("0.0.0-aaa").unwrap(),
         installed_source: None,
+        off_policy: false,
         old_sha256: [4; 32],
         new_sha256: Sha256::digest(fs::read(&executable).unwrap()).into(),
         restart_service: false,
@@ -424,7 +612,7 @@ mod automatic {
                 Uuid::new_v4(),
             );
             home.update_config(|config| {
-                config.upgrade.mode = UpgradeMode::Auto;
+                config.upgrade.mode = Some(UpgradeMode::Auto);
                 config.upgrade.base_url = Some(format!("http://{}", mirror.local_addr().unwrap()));
             })
             .unwrap();
@@ -555,7 +743,7 @@ esac
         fs::write(&manifest, contents).unwrap();
         fixture
             .home
-            .update_config(|config| config.upgrade.mode = UpgradeMode::Off)
+            .update_config(|config| config.upgrade.mode = Some(UpgradeMode::Off))
             .unwrap();
         check_offline().await;
         assert!(!fixture.base.join("probed").exists());

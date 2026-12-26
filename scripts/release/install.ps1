@@ -1,16 +1,28 @@
 # Install the verified OwlSpace CLI into the current user's standalone location.
+param(
+    [string] $Version,
+    [string] $Source = $(if ($env:OWLSPACE_INSTALL_SOURCE) { $env:OWLSPACE_INSTALL_SOURCE } else { 'auto' }),
+    [string] $BaseUrl,
+    [switch] $NoModifyPath,
+    [switch] $NoDaemon,
+    [switch] $AutoUpgrade,
+    [switch] $Force,
+    [Alias('h')] [switch] $Help
+)
+
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 
 function Show-Usage {
-    Write-Host 'Usage: install.ps1 [--version X.Y.Z] [--no-daemon] [--source auto|cdn|github]'
-    Write-Host '                   [--base-url URL] [--no-modify-path] [--force]'
-    Write-Host '  --force  Install a standalone copy alongside a package-manager install.'
+    Write-Host 'Usage: install.ps1 [-Version X.Y.Z] [-NoDaemon] [-Source auto|cdn|github]'
+    Write-Host '                   [-BaseUrl URL] [-AutoUpgrade] [-NoModifyPath] [-Force]'
+    Write-Host '  -Force  Install a standalone copy alongside a package-manager install.'
 }
 
 function Stop-ExistingInstall {
-    $command = "& '" + $executable.Replace("'", "''") + "' upgrade --source $source"
+    $command = "& '" + $executable.Replace("'", "''") + "' upgrade"
     if ($baseUrl) { $command += " --base-url '" + $baseUrl.Replace("'", "''") + "'" }
+    elseif ($source -ne 'auto') { $command += " --source $source" }
     $message = "Kept the existing path at $executable. Run owlspace upgrade to replace the executable safely:`n$command"
     if ($version) {
         $message += "`nTo install an older release with --version, first drain and uninstall the existing standalone install."
@@ -162,25 +174,21 @@ public static extern System.IntPtr SendMessageTimeout(System.IntPtr window, uint
     }
 }
 
-$version = ''
-$source = if ($env:OWLSPACE_INSTALL_SOURCE) { $env:OWLSPACE_INSTALL_SOURCE } else { 'auto' }
-$baseUrl = ''
-$noDaemon = $false
-$modifyPath = $true
-$force = $false
+$modifyPath = -not $NoModifyPath
 $work = $null
 $stage = $null
 $client = $null
 $versionPattern = '(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc\.[1-9][0-9]*)?'
 
 try {
+    if ($Help) { Show-Usage; return }
+    # Preserve the hyphenated aliases accepted by previous installer versions.
     for ($i = 0; $i -lt $args.Count; $i++) {
         $option = $args[$i]
         switch -Regex ($option) {
             '^--?version$' {
                 if (++$i -ge $args.Count) { throw "$option requires a value" }
-                $version = [string] $args[$i] -creplace '^v', ''
-                if ($version -cnotmatch "\A$versionPattern\z") { throw 'Invalid release version' }
+                $version = [string] $args[$i]
             }
             '^--?source$' {
                 if (++$i -ge $args.Count) { throw "$option requires a value" }
@@ -191,12 +199,18 @@ try {
                 $baseUrl = [string] $args[$i]
             }
             '^--?no-?daemon$' { $noDaemon = $true }
+            '^--?auto-?upgrade$' { $autoUpgrade = $true }
             '^--?no-?modify-?path$' { $modifyPath = $false }
             '^--?force$' { $force = $true }
             '^(-h|--?help)$' { Show-Usage; return }
             default { throw "Unknown option: $option" }
         }
     }
+    if ($version -or $PSBoundParameters.ContainsKey('Version')) {
+        $version = $version -creplace '^v', ''
+        if ($version -cnotmatch "\A$versionPattern\z") { throw 'Invalid release version' }
+    }
+    if ($PSBoundParameters.ContainsKey('BaseUrl') -and -not $baseUrl) { throw '-BaseUrl requires a value' }
     if ($source -cnotin 'auto', 'cdn', 'github') { throw 'Source must be auto, cdn, or github' }
     if ([Environment]::OSVersion.Platform -ne [PlatformID]::Win32NT) {
         throw 'Use install.ps1 on Windows and install.sh on Linux or macOS'
@@ -283,6 +297,15 @@ try {
     if ($LASTEXITCODE -ne 0 -or ($actualVersion -join "`n") -cne "owlspace $resolvedVersion") {
         throw 'The verified CLI executable did not report the requested version'
     }
+    $supportsPolicy = (& $candidatePath upgrade --help | Out-String).Contains('--configure')
+    if (-not $supportsPolicy) {
+        if ($autoUpgrade -or $baseUrl -or $installedSource -eq 'cdn') {
+            throw 'This release cannot persist the requested update policy. Choose a release that supports upgrade --configure.'
+        }
+        if (-not $noDaemon) {
+            throw 'This release defaults to automatic upgrades. Choose a newer release or pass -NoDaemon for a CLI-only install.'
+        }
+    }
     Assert-LocalPath $programs -Directory
     Assert-LocalPath $binDir -Directory
     Assert-LocalPath $executable
@@ -297,8 +320,17 @@ try {
         [IO.File]::Move($candidatePath, $executable)
         Write-Host "Installed $actualVersion at $executable"
     }
-    if ($installedSource) {
-        & $executable upgrade --record-installed-source $installedSource | Out-Null
+    if ($supportsPolicy) {
+        $defaults = @('upgrade', '--apply-install-defaults')
+        if ($installedSource) { $defaults += @('--source', $installedSource) }
+        if ($baseUrl) { $defaults += @('--base-url', $baseUrl) }
+        if ($autoUpgrade) { $defaults += '--auto-upgrade' }
+        & $executable @defaults | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw 'The binary is ready, but its update policy was not recorded. Run the installer again to retry.'
+        }
+    } else {
+        & $executable upgrade --record-installed-source github | Out-Null
         if ($LASTEXITCODE -ne 0) {
             throw 'The binary is ready, but its release source was not recorded. Run the installer again to retry.'
         }

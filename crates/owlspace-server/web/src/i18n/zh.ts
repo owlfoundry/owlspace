@@ -542,6 +542,8 @@ export const zh = {
   "runtime.platformWindows": "Windows（PowerShell）",
   "runtime.installCli": "安装 OwlSpace CLI",
   "runtime.ifNotInstalled": "已安装可跳过",
+  "runtime.installSourceUnavailable":
+    "CLI 安装源不可用，请联系部署管理员获取安装程序。",
   "runtime.installAutoDaemon": "安装 CLI 并自动注册、启动后台守护进程。",
   "runtime.enrollMachine": "注册这台机器",
   "runtime.enrollAsAgentUser": "请在目标机器上使用运行 Agent 的系统账户。",

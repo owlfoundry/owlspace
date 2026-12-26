@@ -232,10 +232,9 @@ impl Profile {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq, Eq, clap::ValueEnum)]
 #[serde(rename_all = "snake_case")]
 pub enum UpgradeMode {
-    #[default]
     Auto,
     Notify,
     Off,
@@ -253,12 +252,22 @@ pub enum UpgradeSource {
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct UpgradeSettings {
-    pub mode: UpgradeMode,
-    pub source: UpgradeSource,
+    pub mode: Option<UpgradeMode>,
+    pub source: Option<UpgradeSource>,
     pub base_url: Option<String>,
 }
 
 impl UpgradeSettings {
+    #[must_use]
+    pub fn mode(&self) -> UpgradeMode {
+        self.mode.unwrap_or(UpgradeMode::Off)
+    }
+
+    #[must_use]
+    pub fn source(&self) -> UpgradeSource {
+        self.source.unwrap_or_default()
+    }
+
     fn is_default(&self) -> bool {
         self == &Self::default()
     }
@@ -287,6 +296,9 @@ pub struct UpgradeTransaction {
     pub version: semver::Version,
     pub previous_version: semver::Version,
     pub installed_source: Option<UpgradeSource>,
+    /// A one-off endpoint different from the configured policy cannot trip its breaker.
+    #[serde(default)]
+    pub off_policy: bool,
     pub old_sha256: [u8; 32],
     pub new_sha256: [u8; 32],
     pub restart_service: bool,
@@ -301,9 +313,18 @@ pub struct UpgradeState {
     pub previous_binary_sha256: Option<[u8; 32]>,
     pub installed_source: Option<UpgradeSource>,
     pub available: Option<AvailableUpdate>,
+    /// The endpoint that supplied the cached availability and effective mode.
+    pub checked_source: Option<UpgradeEndpoint>,
     pub failed_version: Option<semver::Version>,
     pub effective_mode: Option<UpgradeMode>,
     pub interrupted_swap: Option<UpgradeTransaction>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum UpgradeEndpoint {
+    Github,
+    Mirror(String),
 }
 
 /// Exclusive upgrade journal writer. Keep it alive across drain, replacement and verification.

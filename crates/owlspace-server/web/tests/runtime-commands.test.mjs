@@ -102,6 +102,102 @@ test("Add Machine defaults to the browser OS; switching changes only the install
   assert.ok(unix.agentPrompt.includes(unix.install));
 });
 
+test("Explicit installation presets are identical in the terminal and Agent prompt", () => {
+  for (const auto of [false, true]) {
+    const unixAuto = auto ? " --auto-upgrade" : "";
+    const windowsAuto = auto ? " -AutoUpgrade" : "";
+    for (const [preset, unixCommand, windowsCommand] of [
+      [
+        { source: "github", auto_upgrade: auto },
+        `curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh -s -- --source github${unixAuto}`,
+        `& ([scriptblock]::Create((irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1))) -Source github${windowsAuto}`,
+      ],
+      [
+        { source: "cdn", auto_upgrade: auto },
+        `curl -fsSL https://dl.owlspace.app/install.sh | sh -s -- --source cdn${unixAuto}`,
+        `& ([scriptblock]::Create((irm https://dl.owlspace.app/install.ps1))) -Source cdn${windowsAuto}`,
+      ],
+      [
+        {
+          source: "mirror",
+          base_url: "https://intranet.example:8443/cli/",
+          auto_upgrade: auto,
+        },
+        `curl -fsSL 'https://intranet.example:8443/cli/install.sh' | sh -s -- --base-url 'https://intranet.example:8443/cli'${unixAuto}`,
+        `& ([scriptblock]::Create((irm 'https://intranet.example:8443/cli/install.ps1'))) -BaseUrl 'https://intranet.example:8443/cli'${windowsAuto}`,
+      ],
+    ]) {
+      const unix = machineEnrollmentInstructions(
+        "https://owlspace.example",
+        "token",
+        "unix",
+        preset,
+      );
+      const windows = machineEnrollmentInstructions(
+        "https://owlspace.example",
+        "token",
+        "windows",
+        preset,
+      );
+      assert.equal(unix.install, unixCommand);
+      assert.equal(windows.install, windowsCommand);
+      assert.equal(unix.agentPrompt, windows.agentPrompt);
+      assert.ok(unix.agentPrompt.includes(unixCommand));
+      assert.ok(unix.agentPrompt.includes(windowsCommand));
+      assert.equal(
+        unix.enroll,
+        "owlspace enroll https://owlspace.example --token token",
+      );
+    }
+  }
+});
+
+test("mirrors quote the same URL for each shell and reject non-HTTPS, credentials or query URLs", () => {
+  const preset = {
+    source: "mirror",
+    base_url: "https://updates.example/owner's-builds&tools",
+    auto_upgrade: false,
+  };
+  const unix = machineEnrollmentInstructions(
+    "https://owlspace.example",
+    "token",
+    "unix",
+    preset,
+  );
+  const windows = machineEnrollmentInstructions(
+    "https://owlspace.example",
+    "token",
+    "windows",
+    preset,
+  );
+  assert.ok(
+    unix.install.includes(
+      String.raw`'https://updates.example/owner'\''s-builds&tools/install.sh'`,
+    ),
+  );
+  assert.ok(
+    windows.install.includes(
+      "'https://updates.example/owner''s-builds&tools/install.ps1'",
+    ),
+  );
+  for (const base_url of [
+    undefined,
+    "http://updates.example",
+    "https://user@updates.example",
+    "https://updates.example/?key",
+    "https://updates.example/#x",
+  ]) {
+    const instructions = machineEnrollmentInstructions(
+      "https://owlspace.example",
+      "token",
+      "unix",
+      { ...preset, base_url },
+    );
+    assert.equal(instructions.install, undefined);
+    assert.ok(!instructions.agentPrompt.includes("github.com"));
+  }
+});
+
 test("Agent enrollment uses a token without prompting and requires file storage only on Linux", () => {
   for (const origin of [
     "http://localhost:8080",

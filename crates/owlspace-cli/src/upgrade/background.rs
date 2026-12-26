@@ -4,7 +4,7 @@ use owlspace_cli::state::StateHome;
 use tokio::{process::Command, time};
 use uuid::Uuid;
 
-use super::{Error, Installation, Mode, Operation, attempt, classify, release};
+use super::{Error, Installation, Mode, Operation, attempt, classify};
 
 const FIRST_CHECK: Duration = Duration::from_mins(1);
 const CADENCE: Duration = Duration::from_hours(6);
@@ -25,12 +25,11 @@ pub(crate) async fn background(home: &StateHome, managed: bool) {
 
 async fn cycle(home: &StateHome, managed: bool) -> crate::Result<()> {
     let settings = home.config()?.upgrade;
-    if settings.mode == Mode::Off
-        || !release::should_check(settings.mode, !home.profiles()?.is_empty())
-    {
+    let mode = settings.mode();
+    if mode == Mode::Off || home.profiles()?.is_empty() {
         return Ok(());
     }
-    if managed && settings.mode == Mode::Auto {
+    if managed && mode == Mode::Auto {
         let exe = crate::daemon_command::executable()?
             .canonicalize()
             .map_err(Error::from)?;

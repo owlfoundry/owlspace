@@ -5,6 +5,22 @@ $errors = $null
 $installer = [System.Management.Automation.Language.Parser]::ParseFile(
     (Join-Path $PSScriptRoot 'install.ps1'), [ref] $tokens, [ref] $errors)
 if ($errors) { throw ($errors -join "`n") }
+# Use the actual script param block to exercise the published invocation form
+# without performing any download, installation, or registry mutation.
+$binding = [scriptblock]::Create($installer.ParamBlock.Extent.Text + @'
+
+[pscustomobject]@{ Source = $Source; BaseUrl = $BaseUrl; Version = $Version;
+    AutoUpgrade = [bool] $AutoUpgrade; NoModifyPath = [bool] $NoModifyPath; NoDaemon = [bool] $NoDaemon }
+'@)
+$cdn = & $binding -Source cdn -AutoUpgrade
+$mirror = & $binding -BaseUrl 'https://updates.example/cli' -Version 'v0.10.2' -NoModifyPath -NoDaemon
+if ($cdn.Source -cne 'cdn' -or -not $cdn.AutoUpgrade -or
+    $mirror.BaseUrl -cne 'https://updates.example/cli' -or $mirror.Version -cne 'v0.10.2' -or
+    -not $mirror.NoModifyPath -or -not $mirror.NoDaemon -or $mirror.AutoUpgrade) {
+    throw 'Installer script block did not bind the named release policy arguments'
+}
+Write-Host 'PowerShell installer policy arguments verified'
+
 foreach ($definition in $installer.FindAll({
     param($node)
     $node -is [System.Management.Automation.Language.FunctionDefinitionAst] -and

@@ -131,6 +131,25 @@ pub struct DeploymentCapabilities {
     pub api_capabilities: Vec<ApiCapability>,
 }
 
+/// Release distribution selected by the deployment for Browser enrollment instructions.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum CliInstallSource {
+    Github,
+    Cdn,
+    Mirror,
+}
+
+/// Typed CLI installation guidance. This never supplies an executable script or command template.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct CliInstall {
+    pub source: CliInstallSource,
+    /// HTTPS mirror root for the scripts and release assets; present only for Mirror.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    pub auto_upgrade: bool,
+}
+
 /// Browser capability discovery payload (`GET /api/browser/capabilities`).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct CapabilitiesResponse {
@@ -149,6 +168,9 @@ pub struct CapabilitiesResponse {
     /// VAPID application-server public key when this deployment enables Web Push.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub web_push_vapid_public_key: Option<String>,
+    /// Optional CLI installation preset for this deployment's Browser UI.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cli_install: Option<CliInstall>,
 }
 
 /// Machine capability discovery payload (`GET /api/machine/capabilities`).

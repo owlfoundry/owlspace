@@ -122,7 +122,7 @@ fn recording_installed_source_changes_only_provenance() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap().join("state");
     let home = StateHome::open(root.clone()).unwrap();
-    home.update_config(|config| config.upgrade.mode = Mode::Off)
+    home.update_config(|config| config.upgrade.mode = Some(Mode::Off))
         .unwrap();
     let config = fs::read(root.join("config.toml")).unwrap();
     let tx = UpgradeTransaction {
@@ -132,6 +132,7 @@ fn recording_installed_source_changes_only_provenance() {
         version: Version::new(2, 0, 0),
         previous_version: Version::new(1, 0, 0),
         installed_source: Some(Source::Github),
+        off_policy: false,
         old_sha256: [1; 32],
         new_sha256: [2; 32],
         restart_service: true,

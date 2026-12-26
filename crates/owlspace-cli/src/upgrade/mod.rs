@@ -43,7 +43,6 @@ pub(crate) fn image_hash(path: &Path) -> Result<Option<[u8; 32]>> {
     swap::image_hash(path).map_err(Failure::from)
 }
 
-const OFFICIAL_ORIGIN: &str = "https://owlspace.app/";
 const LOCAL_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Args)]
@@ -55,12 +54,29 @@ pub(super) struct Upgrade {
     /// Verify and report release metadata without replacing the executable.
     #[arg(long)]
     check: bool,
-    /// Pin release downloads to one source. An explicit mirror still takes precedence.
+    /// Select a download source. An explicit --base-url in the same command takes precedence.
     #[arg(long, value_enum)]
     source: Option<SourceArg>,
     /// Use an explicit HTTPS release mirror.
     #[arg(long)]
     base_url: Option<String>,
+    /// Inspect or persist the local global update policy without contacting a release source.
+    #[arg(long, conflicts_with_all = ["check", "force", "helper", "self_check", "post_check", "post_sync", "automatic", "record_installed_source", "apply_install_defaults", "state_root"])]
+    configure: bool,
+    /// Set the background update policy.
+    #[arg(long, value_enum, requires = "configure")]
+    mode: Option<Mode>,
+    /// Remove the configured mirror.
+    #[arg(long, requires = "configure", conflicts_with = "base_url")]
+    clear_base_url: bool,
+    #[arg(long, hide = true, conflicts_with_all = ["check", "force", "helper", "self_check", "post_check", "post_sync", "automatic", "record_installed_source", "state_root"])]
+    apply_install_defaults: bool,
+    #[arg(
+        long = "auto-upgrade",
+        hide = true,
+        requires = "apply_install_defaults"
+    )]
+    enable_auto: bool,
     /// Allow replacing a package-managed executable. Verification and drain still apply.
     #[arg(long)]
     force: bool,
@@ -162,6 +178,8 @@ impl Upgrade {
     pub(super) fn needs_helper(&self) -> bool {
         !(self.helper
             || self.check
+            || self.configure
+            || self.apply_install_defaults
             || self.self_check
             || self.post_check
             || self.post_sync
@@ -199,6 +217,9 @@ pub(super) async fn run_helper(command_line: Vec<OsString>, json_output: bool) -
 pub(super) async fn run(args: Upgrade, context: &Context<'_>) -> Result {
     if let Some(source) = args.record_installed_source {
         return record_installed_source(&StateHome::discover()?, source);
+    }
+    if args.configure || args.apply_install_defaults {
+        return configure(&StateHome::discover()?, args);
     }
     if args.post_sync {
         let home = args
@@ -238,23 +259,66 @@ pub(super) async fn run(args: Upgrade, context: &Context<'_>) -> Result {
     } else {
         StateHome::discover()?
     };
-    let mut settings = home.config()?.upgrade;
-    if let Some(source) = args.source {
-        settings.source = source.into();
-    }
-    if args.base_url.is_some() {
-        settings.base_url = args.base_url;
-    }
     attempt(
         &home,
         &Operation::Manual {
-            settings,
+            source: args.source.map(Source::from),
+            base_url: args.base_url,
             check: args.check,
             force: args.force,
             context,
         },
     )
     .await
+}
+
+fn configure(home: &StateHome, args: Upgrade) -> Result {
+    let source = args.source.map(Source::from);
+    if args.apply_install_defaults && source == Some(Source::Auto) {
+        return Err(Failure::input(
+            "upgrade_source_invalid",
+            "Install defaults require cdn or github as the source.",
+        ));
+    }
+    if let Some(base) = &args.base_url {
+        release::valid_mirror(base, !args.apply_install_defaults)?;
+    }
+    let upgrade = home.lock_upgrade()?;
+    if args.apply_install_defaults {
+        let mut state = home.upgrade()?.unwrap_or_default();
+        let provenance = source.filter(|_| args.base_url.is_none());
+        home.update_config(|config| {
+            let settings = &mut config.upgrade;
+            settings.mode = settings.mode.or(args.enable_auto.then_some(Mode::Auto));
+            if settings.source.is_none() && settings.base_url.is_none() {
+                if args.base_url.is_some() {
+                    settings.base_url = args.base_url;
+                } else if state.installed_source.is_none() {
+                    // A legacy source recorded before config supported explicit
+                    // policies already supplies the default for this install.
+                    settings.source = source;
+                }
+            }
+        })?;
+        if let Some(source) = provenance.filter(|_| state.installed_source.is_none()) {
+            state.installed_source = Some(source);
+            upgrade.save(&state)?;
+        }
+    } else if args.mode.is_some()
+        || source.is_some()
+        || args.clear_base_url
+        || args.base_url.is_some()
+    {
+        home.update_config(|config| {
+            let settings = &mut config.upgrade;
+            settings.mode = args.mode.or(settings.mode);
+            settings.source = source.or(settings.source);
+            if args.clear_base_url || args.base_url.is_some() {
+                settings.base_url = args.base_url;
+            }
+        })?;
+    }
+    status(home)
 }
 
 fn record_installed_source(home: &StateHome, source: InstalledSourceArg) -> Result {
@@ -276,11 +340,48 @@ enum Operation<'a, 'b> {
         apply: bool,
     },
     Manual {
-        settings: Settings,
+        source: Option<Source>,
+        base_url: Option<String>,
         check: bool,
         force: bool,
         context: &'a Context<'b>,
     },
+}
+
+impl Operation<'_, '_> {
+    fn overrides_source(&self) -> bool {
+        matches!(
+            self,
+            Self::Manual {
+                source: Some(_),
+                ..
+            } | Self::Manual {
+                base_url: Some(_),
+                ..
+            }
+        )
+    }
+
+    fn endpoint(
+        &self,
+        settings: &Settings,
+        installed_source: Option<Source>,
+    ) -> std::result::Result<release::Endpoint, Error> {
+        match self {
+            Operation::Manual {
+                source, base_url, ..
+            } if self.overrides_source() => {
+                // One-shot flags select the endpoint only for this invocation.
+                let overrides = Settings {
+                    mode: settings.mode,
+                    source: source.or(settings.source),
+                    base_url: base_url.clone(),
+                };
+                release::Endpoint::route(&overrides, installed_source)
+            }
+            _ => release::Endpoint::route(settings, installed_source),
+        }
+    }
 }
 
 fn current_version() -> Version {
@@ -338,11 +439,18 @@ pub(super) fn status(home: &StateHome) -> Result<serde_json::Value> {
         "phase": tx.phase, "version": tx.version, "executable": tx.executable,
         "recovery_binary": if cfg!(windows) { swap::stage_dir(&tx.executable, tx.id).ok().map(|dir| dir.join("recover.exe")) } else { None },
     }));
+    let mode = settings.mode();
+    let route = release::Endpoint::route(&settings, state.installed_source);
+    let current_source = route
+        .as_ref()
+        .is_ok_and(|route| state.checked_source.as_ref() == Some(&route.identity()));
     Ok(json!({
-        "mode": settings.mode, "source": settings.source,
+        "mode": mode, "source": settings.source(),
+        "resolved_source": route.as_ref().ok().map(release::Endpoint::description),
         "override_configured": settings.base_url.is_some(),
-        "effective_mode": if settings.mode == Mode::Auto { state.effective_mode.unwrap_or(settings.mode) } else { settings.mode },
-        "available": state.available, "failed_version": state.failed_version,
+        "effective_mode": if mode == Mode::Auto && current_source { state.effective_mode.unwrap_or(mode) } else { mode },
+        "available": if current_source { state.available } else { None },
+        "failed_version": state.failed_version,
         "interrupted_swap": interrupted_swap,
     }))
 }
@@ -352,19 +460,10 @@ async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
     // An independently launched worker may arrive after a stop or purge.
     // Read policy and profiles under the same root lock used by uninstall.
     let lock = home.lock_upgrade()?;
-    let settings = match operation {
-        Operation::Background { .. } => home.config()?.upgrade,
-        Operation::Manual { settings, .. } => settings.clone(),
-    };
-    if automatic && settings.mode == Mode::Off {
+    let settings = home.config()?.upgrade;
+    let mode = settings.mode();
+    if automatic && (mode == Mode::Off || home.profiles()?.is_empty()) {
         return Ok(json!({"state": "offline"}));
-    }
-    let profiles = home.profiles()?;
-    if automatic && !release::should_check(settings.mode, !profiles.is_empty()) {
-        return Ok(json!({"state": "offline"}));
-    }
-    if let Some(mirror) = &settings.base_url {
-        release::valid_mirror(mirror)?;
     }
     let mut state = home.upgrade()?.unwrap_or_default();
     let exe = daemon_command::executable()?
@@ -404,20 +503,23 @@ async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
     if worker && (kind != Installation::Standalone || !service_eligible(home, &exe).await) {
         return Ok(json!({"state": "offline"}));
     }
-    let eligible = settings.mode == Mode::Auto && worker;
+    let eligible = mode == Mode::Auto && worker;
     // Acquire before selecting the candidate and hold through backup, drain,
     // replacement and verification. Check-only operations cannot replace it.
     let _replacement = (eligible || matches!(operation, Operation::Manual { check: false, .. }))
         .then(|| lock.lock_replacement(&exe))
         .transpose()?;
-    let official = prefers_cdn(home, &profiles, state.installed_source);
+    let endpoint = operation.endpoint(&settings, state.installed_source)?;
+    let identity = endpoint.identity();
+    let follows_policy = release::Endpoint::route(&settings, state.installed_source)
+        .is_ok_and(|route| route.identity() == identity);
     let current = current_version();
-    let fetch = release::fetch(&settings, official, |update| {
-        let check = matches!(operation, Operation::Manual { check: true, .. });
+    let check = matches!(operation, Operation::Manual { check: true, .. });
+    let fetch = release::fetch(&endpoint, |update| {
         want_archive(
             &current,
             update,
-            settings.mode,
+            mode,
             automatic,
             eligible,
             check,
@@ -427,34 +529,77 @@ async fn attempt(home: &StateHome, operation: &Operation<'_, '_>) -> Result {
     .await;
     let fetched = match fetch {
         Ok(fetched) => fetched,
-        Err(error) => return fail_release(error, &current, &lock, &mut state),
+        Err(error) if follows_policy => return fail_release(error, &current, &lock, &mut state),
+        Err(error) => return Err(error.into()),
     };
-    state.available = (fetched.update.version > current).then_some(fetched.update.clone());
-    if automatic {
-        state.effective_mode = Some(effective_mode(
-            settings.mode,
-            eligible,
-            &current,
-            &fetched.update,
-        ));
+    if follows_policy {
+        if state.checked_source.as_ref() != Some(&identity) {
+            state.effective_mode = None;
+        }
+        state.checked_source = Some(identity);
+        state.available = (fetched.update.version > current).then(|| fetched.update.clone());
+        if automatic {
+            state.effective_mode = Some(effective_mode(mode, eligible, &current, &fetched.update));
+        }
+        lock.save(&state)?;
     }
-    lock.save(&state)?;
     if fetched.archive.is_none() {
-        return Ok(
-            json!({"state": if state.available.is_some() { "available" } else { "up_to_date" },
-            "current_version": current, "available": state.available, "failed_version": state.failed_version}),
-        );
+        return Ok(check_result(&current, &fetched.update, &state));
     }
-    apply(home, operation, &lock, &mut state, exe, current, fetched).await
+    apply(
+        home,
+        operation,
+        &lock,
+        &mut state,
+        exe,
+        fetched,
+        follows_policy,
+    )
+    .await
 }
 
-fn prefers_cdn(home: &StateHome, profiles: &[ProfileAlias], installed: Option<Source>) -> bool {
-    installed == Some(Source::Cdn)
-        || profiles.iter().any(|alias| {
-            home.profile(alias)
+fn check_result(current: &Version, update: &Update, state: &UpgradeState) -> serde_json::Value {
+    let release = &update.version;
+    let available = (release > current).then_some(update);
+    let result = match release.cmp(current) {
+        std::cmp::Ordering::Greater => "available",
+        std::cmp::Ordering::Equal => "up_to_date",
+        std::cmp::Ordering::Less => "ahead",
+    };
+    json!({"state": result, "current_version": current, "available": available,
+        "release_version": release, "failed_version": state.failed_version})
+}
+
+pub(super) fn warn_multiple_origins(home: &StateHome, added: &ProfileAlias, origin: &str) {
+    let Ok(aliases) = home.profiles() else { return };
+    if !aliases.iter().any(|alias| {
+        alias != added
+            && home
+                .profile(alias)
                 .and_then(|state| state.profile())
-                .is_ok_and(|profile| profile.origin() == OFFICIAL_ORIGIN)
-        })
+                .is_ok_and(|profile| profile.origin() != origin)
+    }) {
+        return;
+    }
+    let Ok(config) = home.config() else { return };
+    let installed = home
+        .upgrade()
+        .ok()
+        .flatten()
+        .and_then(|state| state.installed_source);
+    let mode = config
+        .upgrade
+        .mode()
+        .to_possible_value()
+        .expect("every mode is public");
+    let route = release::Endpoint::route(&config.upgrade, installed);
+    let source = route
+        .as_ref()
+        .map_or("invalid configured source", release::Endpoint::description);
+    eprintln!(
+        "OwlSpace profiles share one CLI update policy: mode={}, source={source}. To change it, run owlspace upgrade --configure --mode notify or --mode off.",
+        mode.get_name()
+    );
 }
 
 fn fail_release(
@@ -487,8 +632,8 @@ async fn apply(
     lock: &UpgradeLock<'_>,
     state: &mut UpgradeState,
     exe: PathBuf,
-    current: Version,
     mut fetched: release::Fetched,
+    follows_policy: bool,
 ) -> Result {
     let automatic = matches!(operation, Operation::Background { .. });
     let input = fetched.archive.take().ok_or(Error::Archive)?;
@@ -538,19 +683,25 @@ async fn apply(
     }
     let staged = match stage(home, &exe, &fetched.update.version, &fetched.wrapper, input).await {
         Ok(candidate) => candidate,
-        Err(error) => {
+        Err(error) if follows_policy => {
             state.failed_version = Some(fetched.update.version);
             lock.save(state)?;
             return Err(error.into());
         }
+        Err(error) => return Err(error.into()),
     };
     let tx = UpgradeTransaction {
         id: staged.id,
         phase: UpgradePhase::Prepared,
         executable: exe,
         version: fetched.update.version,
-        previous_version: current,
-        installed_source: fetched.installed_source,
+        previous_version: current_version(),
+        installed_source: if operation.overrides_source() {
+            state.installed_source
+        } else {
+            fetched.installed_source
+        },
+        off_policy: !follows_policy,
         old_sha256: staged.old_hash,
         new_sha256: staged.new_hash,
         restart_service: daemon.as_ref().is_some_and(|entry| entry.service_managed),
@@ -744,7 +895,7 @@ async fn finish(
                     .await
                     .map_err(|_| interrupted())?;
             }
-            if !matches!(error, Error::BackupBusy) {
+            if !tx.off_policy && !matches!(error, Error::BackupBusy) {
                 state.failed_version = Some(tx.version.clone());
             }
             clear(lock, state, &tx)?;
@@ -760,8 +911,10 @@ async fn finish(
     if swap::image_hash(&tx.executable).ok().flatten() != Some(tx.new_sha256)
         || verify_after_swap(home, &tx, guard).await.is_err()
     {
-        state.failed_version = Some(tx.version.clone());
-        lock.save(state).map_err(|_| interrupted())?;
+        if !tx.off_policy {
+            state.failed_version = Some(tx.version.clone());
+            lock.save(state).map_err(|_| interrupted())?;
+        }
         return Err(interrupted().with_data(status(home)?));
     }
     let version = tx.version.clone();
@@ -770,7 +923,15 @@ async fn finish(
     state.installed_source = tx.installed_source;
     state.version = Some(version.clone());
     state.available = None;
-    state.failed_version = None;
+    state.effective_mode = None;
+    if !tx.off_policy
+        || state
+            .failed_version
+            .as_ref()
+            .is_some_and(|failed| *failed <= version)
+    {
+        state.failed_version = None;
+    }
     clear(lock, state, &tx)?;
     if cfg!(windows) {
         let _ = fs::remove_file(swap::backup(&tx)?);

@@ -26,8 +26,11 @@ async fn no_upgrade_requests_without_profiles_or_with_policy_off() {
     let home = StateHome::open(root.clone()).unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let mirror = format!("http://{}", listener.local_addr().unwrap());
-    home.update_config(|config| config.upgrade.base_url = Some(mirror))
-        .unwrap();
+    home.update_config(|config| {
+        config.upgrade.base_url = Some(mirror);
+        config.upgrade.mode = Some(UpgradeMode::Auto);
+    })
+    .unwrap();
     cycle(&home, true)
         .await
         .unwrap_or_else(|failure| panic!("{}", failure.message));
@@ -38,11 +41,13 @@ async fn no_upgrade_requests_without_profiles_or_with_policy_off() {
     let alias = root.join("profiles/test");
     std::fs::create_dir(&alias).unwrap();
     std::fs::write(alias.join("profile.toml"), "bad state").unwrap();
-    home.update_config(|config| config.upgrade.mode = UpgradeMode::Off)
-        .unwrap();
-    cycle(&home, true)
-        .await
-        .unwrap_or_else(|failure| panic!("{}", failure.message));
+    for mode in [None, Some(UpgradeMode::Off)] {
+        home.update_config(|config| config.upgrade.mode = mode)
+            .unwrap();
+        cycle(&home, true)
+            .await
+            .unwrap_or_else(|failure| panic!("{}", failure.message));
+    }
     assert!(!home.run_dir().join("upgrade.lock").exists());
     assert!(
         time::timeout(Duration::from_millis(30), listener.accept())

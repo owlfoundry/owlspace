@@ -4,12 +4,13 @@ use std::{
     time::Duration,
 };
 
+use owlspace_cli::state::UpgradeEndpoint;
 use reqwest::{Client, StatusCode, Url, redirect};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest as _, Sha256};
 
-use super::{Error, Mode, Settings, Source, Update};
+use super::{Error, Settings, Source, Update};
 
 const CDN: &str = "https://dl.owlspace.app/cli/";
 const GITHUB: &str = "https://github.com/owlfoundry/owlspace/releases/";
@@ -109,28 +110,44 @@ fn checksum(bytes: &[u8], archive: &str) -> Result<[u8; 32], Error> {
     result.ok_or(Error::Checksum)
 }
 
-#[derive(Clone, Debug)]
-enum Endpoint {
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) enum Endpoint {
     Mirror(Url, Option<Source>),
     GitHub,
 }
 
 impl Endpoint {
-    fn route(settings: &Settings, official: bool) -> Result<(Self, Option<Self>), Error> {
+    pub(super) fn route(settings: &Settings, installed: Option<Source>) -> Result<Self, Error> {
         if let Some(base) = &settings.base_url {
-            return Ok((Self::Mirror(mirror_url(base)?, None), None));
+            return Ok(Self::Mirror(mirror_url(base)?, None));
         }
-        let cdn = || {
-            Self::Mirror(
-                Url::parse(CDN).expect("constant CDN URL"),
-                Some(Source::Cdn),
-            )
-        };
-        Ok(match settings.source {
-            Source::Cdn => (cdn(), None),
-            Source::Auto if official => (cdn(), Some(Self::GitHub)),
-            Source::Auto | Source::Github => (Self::GitHub, None),
+        Ok(match settings.source() {
+            Source::Cdn => Self::cdn(),
+            Source::Auto if installed == Some(Source::Cdn) => Self::cdn(),
+            Source::Auto | Source::Github => Self::GitHub,
         })
+    }
+
+    fn cdn() -> Self {
+        Self::Mirror(
+            Url::parse(CDN).expect("constant CDN URL"),
+            Some(Source::Cdn),
+        )
+    }
+
+    pub(super) fn identity(&self) -> UpgradeEndpoint {
+        match self {
+            Self::Mirror(url, _) => UpgradeEndpoint::Mirror(url.to_string()),
+            Self::GitHub => UpgradeEndpoint::Github,
+        }
+    }
+
+    pub(super) fn description(&self) -> &str {
+        match self {
+            Self::Mirror(_, Some(Source::Cdn)) => "cdn",
+            Self::Mirror(url, _) => url.as_str(),
+            Self::GitHub => "github",
+        }
     }
 
     fn client(&self) -> Result<Client, Error> {
@@ -187,6 +204,9 @@ fn github_redirect(url: &Url) -> bool {
 }
 
 fn mirror_url(input: &str) -> Result<Url, Error> {
+    if input.chars().any(char::is_whitespace) || input.contains('\\') {
+        return Err(Error::MirrorUrl);
+    }
     let mut url = Url::parse(input).map_err(|_| Error::MirrorUrl)?;
     if url.host().is_none()
         || url.query().is_some()
@@ -339,33 +359,18 @@ async fn fetch_from(
 }
 
 pub(super) async fn fetch(
-    settings: &Settings,
-    official: bool,
+    endpoint: &Endpoint,
     want_archive: impl Fn(&Update) -> bool,
 ) -> Result<Fetched, Error> {
-    let (primary, fallback) = Endpoint::route(settings, official)?;
-    fetch_with_fallback(&primary, fallback.as_ref(), &want_archive).await
+    fetch_from(endpoint, &want_archive).await
 }
 
-async fn fetch_with_fallback(
-    primary: &Endpoint,
-    fallback: Option<&Endpoint>,
-    want_archive: &impl Fn(&Update) -> bool,
-) -> Result<Fetched, Error> {
-    match fetch_from(primary, want_archive).await {
-        Err(Error::Unreachable) if let Some(fallback) = fallback => {
-            fetch_from(fallback, want_archive).await
-        }
-        result => result,
+pub(super) fn valid_mirror(value: &str, https_only: bool) -> Result<(), Error> {
+    let url = mirror_url(value)?;
+    if https_only && (!value.starts_with("https://") || url.scheme() != "https") {
+        return Err(Error::MirrorUrl);
     }
-}
-
-pub(super) fn valid_mirror(value: &str) -> Result<(), Error> {
-    mirror_url(value).map(|_| ())
-}
-
-pub(super) fn should_check(mode: Mode, has_profiles: bool) -> bool {
-    mode != Mode::Off && has_profiles
+    Ok(())
 }
 
 #[cfg(test)]

@@ -305,6 +305,7 @@ async fn activation(
     alias: &ProfileAlias,
     profile: owlspace_cli::state::Profile,
 ) -> Result {
+    crate::upgrade::warn_multiple_origins(home, alias, profile.origin());
     let mut data = encode(profile)?;
     data["daemon_reload"] = json!(daemon_command::request_reload(home, alias).await);
     Ok(data)

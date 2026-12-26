@@ -4,7 +4,7 @@ import {
   type InstallPlatform,
 } from "../../api/runtime-commands";
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { api, required } from "../../api/session";
+import { api, required, useCapabilities } from "../../api/session";
 import {
   Button,
   Checkbox,
@@ -92,10 +92,24 @@ function LocalMachineInstructions({
   const [platform, setPlatform] = useState<InstallPlatform>(() =>
     defaultInstallPlatform(navigator.platform),
   );
+  const capabilities = useCapabilities(true);
+  if (!capabilities.data) {
+    return capabilities.error ? (
+      <ErrorState
+        error={capabilities.error}
+        again={() => void capabilities.refetch()}
+      />
+    ) : (
+      <p className="muted" role="status">
+        {t("common.loading")}
+      </p>
+    );
+  }
   const { install, enroll, agentPrompt } = machineEnrollmentInstructions(
     origin,
     token,
     platform,
+    capabilities.data.cli_install,
   );
   return (
     <>
@@ -120,10 +134,18 @@ function LocalMachineInstructions({
                 <strong>{t("runtime.installCli")}</strong>
                 <span className="muted">{t("runtime.ifNotInstalled")}</span>
               </div>
-              <CodeBlock key={platform} code={install} singleLine />
-              <p className="muted onboarding-hint">
-                {t("runtime.installAutoDaemon")}
-              </p>
+              {install ? (
+                <>
+                  <CodeBlock code={install} />
+                  <p className="muted onboarding-hint">
+                    {t("runtime.installAutoDaemon")}
+                  </p>
+                </>
+              ) : (
+                <p className="muted onboarding-hint">
+                  {t("runtime.installSourceUnavailable")}
+                </p>
+              )}
             </li>
             <li>
               <div className="machine-step-head">

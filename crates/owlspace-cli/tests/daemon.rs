@@ -354,6 +354,7 @@ async fn uninstall_respects_ownership_recovery_and_cross_root_replacement() {
         version: "1.0.0".parse().unwrap(),
         previous_version: "0.0.0-dev".parse().unwrap(),
         installed_source: None,
+        off_policy: false,
         old_sha256: [1; 32],
         new_sha256: [2; 32],
         restart_service: false,

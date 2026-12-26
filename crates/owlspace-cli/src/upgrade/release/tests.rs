@@ -61,38 +61,38 @@ fn manifest_binds_target_name_digest_and_upgrade_gates() {
 fn routing_pins_sources_prioritizes_override_and_rejects_unsafe_urls() {
     let auto = Settings::default();
     assert!(matches!(
-        Endpoint::route(&auto, false).unwrap(),
-        (Endpoint::GitHub, None)
+        Endpoint::route(&auto, None).unwrap(),
+        Endpoint::GitHub
     ));
     assert!(matches!(
-        Endpoint::route(&auto, true).unwrap(),
-        (
-            Endpoint::Mirror(_, Some(Source::Cdn)),
-            Some(Endpoint::GitHub)
-        )
+        Endpoint::route(&auto, Some(Source::Github)).unwrap(),
+        Endpoint::GitHub
+    ));
+    assert!(matches!(
+        Endpoint::route(&auto, Some(Source::Cdn)).unwrap(),
+        Endpoint::Mirror(_, Some(Source::Cdn))
     ));
     let cdn = Settings {
-        source: Source::Cdn,
+        source: Some(Source::Cdn),
         ..Settings::default()
     };
     assert!(matches!(
-        Endpoint::route(&cdn, true).unwrap(),
-        (Endpoint::Mirror(_, Some(Source::Cdn)), None)
+        Endpoint::route(&cdn, None).unwrap(),
+        Endpoint::Mirror(_, Some(Source::Cdn))
     ));
     let github = Settings {
-        source: Source::Github,
+        source: Some(Source::Github),
         ..Settings::default()
     };
     assert!(matches!(
-        Endpoint::route(&github, true).unwrap(),
-        (Endpoint::GitHub, None)
+        Endpoint::route(&github, Some(Source::Cdn)).unwrap(),
+        Endpoint::GitHub
     ));
     let custom = Settings {
         base_url: Some("http://127.0.0.1:8081/fixture".into()),
         ..github
     };
-    let (endpoint, fallback) = Endpoint::route(&custom, true).unwrap();
-    assert!(fallback.is_none());
+    let endpoint = Endpoint::route(&custom, Some(Source::Cdn)).unwrap();
     assert_eq!(
         endpoint.url(MANIFEST, None).unwrap().as_str(),
         "http://127.0.0.1:8081/fixture/latest/release-manifest.json"
@@ -104,7 +104,7 @@ fn routing_pins_sources_prioritizes_override_and_rejects_unsafe_urls() {
             .as_str(),
         "http://127.0.0.1:8081/fixture/v1.2.3/SHA256SUMS"
     );
-    assert!(valid_mirror("http://[::1]/mirror").is_ok());
+    assert!(valid_mirror("http://[::1]/mirror", false).is_ok());
     for rejected in [
         "http://elsewhere.invalid/",
         "https://user:secret@example.com/",
@@ -112,7 +112,10 @@ fn routing_pins_sources_prioritizes_override_and_rejects_unsafe_urls() {
         "file:///tmp/asset",
         "https://example.com/#fragment",
     ] {
-        assert!(matches!(valid_mirror(rejected), Err(Error::MirrorUrl)));
+        assert!(matches!(
+            valid_mirror(rejected, false),
+            Err(Error::MirrorUrl)
+        ));
     }
     for rejected in [
         "http://release-assets.githubusercontent.com/1",
@@ -228,35 +231,19 @@ async fn fixture_requires_dual_verification_and_sends_no_credentials() {
 }
 
 #[tokio::test]
-async fn fallback_only_restarts_after_transport_failure() {
-    let (_, manifest, sums) = valid_metadata(b"archive");
-    let fallback = Fixture::start(vec![(200, manifest.clone()), (200, sums)]).await;
-    let unavailable = Fixture::start(vec![(503, vec![])]).await;
-    time::timeout(
-        Duration::from_secs(5),
-        fetch_with_fallback(&unavailable.endpoint, Some(&fallback.endpoint), &|_| false),
-    )
-    .await
-    .unwrap()
-    .unwrap();
-    assert_eq!(fallback.requests.lock().unwrap().len(), 2);
-    for replies in [
-        vec![(200, b"invalid manifest".to_vec())],
-        vec![(200, manifest), (200, b"bad checksum".to_vec())],
-        vec![(404, vec![])],
-        vec![(302, vec![])],
-    ] {
-        let broken = Fixture::start(replies).await;
-        let fallback = Fixture::start(Vec::new()).await;
-        assert!(
-            time::timeout(
-                Duration::from_secs(5),
-                fetch_with_fallback(&broken.endpoint, Some(&fallback.endpoint), &|_| true)
-            )
-            .await
-            .unwrap()
-            .is_err()
-        );
-        assert!(fallback.requests.lock().unwrap().is_empty());
+async fn unreachable_mirror_ends_lookup_at_that_endpoint() {
+    for provenance in [None, Some(Source::Cdn)] {
+        let unavailable = Fixture::start(vec![(503, vec![])]).await;
+        let Endpoint::Mirror(base, _) = &unavailable.endpoint else {
+            unreachable!()
+        };
+        let endpoint = Endpoint::Mirror(base.clone(), provenance);
+        assert!(matches!(
+            time::timeout(Duration::from_secs(5), fetch(&endpoint, |_| true))
+                .await
+                .unwrap(),
+            Err(Error::Unreachable)
+        ));
+        assert_eq!(unavailable.requests.lock().unwrap().len(), 1);
     }
 }

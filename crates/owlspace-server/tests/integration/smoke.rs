@@ -22,7 +22,9 @@ use owlspace_server::{
     config::{OwlAuthConfig, SecretSource, SecretValue},
     migrations::{self, MigrationError},
 };
-use owlspace_types::{ApiCapability, DeploymentNotice, ExtensionSurface, SurfaceScope};
+use owlspace_types::{
+    ApiCapability, CliInstall, CliInstallSource, DeploymentNotice, ExtensionSurface, SurfaceScope,
+};
 use serde_json::{Value, json};
 use sqlx::{
     AssertSqlSafe, ConnectOptions, Connection, PgConnection, PgPool, SqlStr,
@@ -637,10 +639,13 @@ async fn core_builder_verifies_schema_and_keeps_browser_extensions_out_of_machin
     assert!(!map.contains_key("notices"));
     assert_eq!(map.remove("auth_local_signup").unwrap(), json!(false));
     assert_eq!(map.remove("space_files_enabled").unwrap(), json!(false));
+    let install = json!({"source": "cdn", "auto_upgrade": true});
+    assert_eq!(map.remove("cli_install"), Some(install.clone()));
     assert_eq!(browser, shared);
     let anonymous = json_body(request(&app, "/api/browser/capabilities", false).await).await;
     assert_eq!(anonymous["surfaces"], json!([]));
     assert!(anonymous.get("notices").is_none());
+    assert_eq!(anonymous["cli_install"], install);
 
     sqlx::query("UPDATE _sqlx_migrations SET success = false WHERE version = $1")
         .bind(baseline_version())
@@ -1029,6 +1034,14 @@ impl CapabilitiesProvider for ExtensionCapabilities {
             id: "example".into(),
             base_path: "/api/example".into(),
         }]
+    }
+
+    fn cli_install(&self) -> Option<CliInstall> {
+        Some(CliInstall {
+            source: CliInstallSource::Cdn,
+            base_url: None,
+            auto_upgrade: true,
+        })
     }
 
     fn browser_capabilities<'a>(
