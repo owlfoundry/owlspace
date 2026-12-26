@@ -70,6 +70,27 @@ struct LoginState {
     return_to: Option<String>,
 }
 
+pub(super) enum CallbackFailure {
+    Cancelled,
+    Unavailable,
+    Failed,
+}
+
+impl From<AuthError> for CallbackFailure {
+    fn from(error: AuthError) -> Self {
+        match error {
+            AuthError::ProviderUnavailable => Self::Unavailable,
+            _ => Self::Failed,
+        }
+    }
+}
+
+pub(super) struct ValidatedLogin {
+    handoff_code: String,
+    verifier: String,
+    return_to: Option<String>,
+}
+
 #[derive(Serialize, Deserialize)]
 struct ProviderTokens {
     access: String,
@@ -325,23 +346,21 @@ impl OwlAuth {
         Ok((url.into(), pending))
     }
 
-    async fn finish(
+    fn validate_login(
         &self,
         callback: &str,
         pending: &str,
         query: &str,
-    ) -> Result<(CheckedTokens, CurrentProjection, Option<String>)> {
+    ) -> std::result::Result<ValidatedLogin, CallbackFailure> {
         if pending.len() > 3072 || query.len() > 2048 {
-            return Err(AuthError::Unauthorized);
+            return Err(CallbackFailure::Failed);
         }
-        let pending = B64.decode(pending).map_err(|_| AuthError::Unauthorized)?;
+        let pending = B64.decode(pending).map_err(|_| CallbackFailure::Failed)?;
         let state: LoginState = self
             .open(callback.as_bytes(), pending)
-            .map_err(|_| AuthError::Unauthorized)?;
-        if state.expires <= OffsetDateTime::now_utc().unix_timestamp()
-            || url::form_urlencoded::parse(query.as_bytes()).any(|(name, _)| name == "error")
-        {
-            return Err(AuthError::Unauthorized);
+            .map_err(|_| CallbackFailure::Failed)?;
+        if state.expires <= OffsetDateTime::now_utc().unix_timestamp() {
+            return Err(CallbackFailure::Failed);
         }
         // Reconstitute the SDK validation inputs from the compact, sealed cookie.
         let pending = PendingLogin {
@@ -351,11 +370,31 @@ impl OwlAuth {
             state: state.state,
             pkce_verifier: state.verifier,
         };
-        let validated = validate_callback(&format!("{callback}?{query}"), &pending)
-            .map_err(|_| AuthError::Unauthorized)?;
+        let validated = validate_callback(&format!("{callback}?{query}"), &pending);
+        let error = url::form_urlencoded::parse(query.as_bytes())
+            .find_map(|(name, value)| (name == "error").then_some(value));
+        if let Some(error) = error {
+            // The SDK reports callback_error only for an error-only response with matching state.
+            if validated.is_err_and(|error| error.code == "callback_error") {
+                return Err(match error.as_ref() {
+                    "access_denied" => CallbackFailure::Cancelled,
+                    "provider_unavailable" => CallbackFailure::Unavailable,
+                    _ => CallbackFailure::Failed,
+                });
+            }
+            return Err(CallbackFailure::Failed);
+        }
+        Ok(ValidatedLogin {
+            handoff_code: validated.map_err(|_| CallbackFailure::Failed)?.handoff_code,
+            verifier: pending.pkce_verifier,
+            return_to: state.return_to,
+        })
+    }
+
+    async fn finish(&self, login: &ValidatedLogin) -> Result<(CheckedTokens, CurrentProjection)> {
         let reply = self
             .runtime
-            .exchange_handoff_grant(&validated.handoff_code, &pending.pkce_verifier)
+            .exchange_handoff_grant(&login.handoff_code, &login.verifier)
             .await
             .map_err(|error| runtime_error(&error))?;
         let checked = self
@@ -385,7 +424,7 @@ impl OwlAuth {
                 locale: user.projection.locale,
             },
         };
-        Ok((checked, profile, state.return_to))
+        Ok((checked, profile))
     }
 
     async fn verify_tokens(
@@ -768,16 +807,22 @@ impl AuthService {
         }
     }
 
-    pub(super) async fn finish_owlauth(
+    pub(super) fn validate_owlauth_callback(
         &self,
         pending: &str,
         query: &str,
+    ) -> std::result::Result<ValidatedLogin, CallbackFailure> {
+        self.provider()?
+            .validate_login(&format!("{}{CALLBACK}", self.origin), pending, query)
+    }
+
+    pub(super) async fn finish_owlauth(
+        &self,
+        login: ValidatedLogin,
         prior: Option<PriorSession>,
     ) -> Result<(Secret, OffsetDateTime, String)> {
         let provider = self.provider()?;
-        let (checked, profile, return_to) = provider
-            .finish(&format!("{}{CALLBACK}", self.origin), pending, query)
-            .await?;
+        let (checked, profile) = provider.finish(&login).await?;
         let subject = checked.claims.sub;
         let mut tx = self.begin().await?;
         lock_subject(&mut tx, provider, subject).await?;
@@ -865,7 +910,8 @@ impl AuthService {
         Ok((
             secret,
             expires_at,
-            return_to
+            login
+                .return_to
                 .and_then(|path| self.owlauth_return_to(&path))
                 .unwrap_or_else(|| self.base_path.to_string()),
         ))

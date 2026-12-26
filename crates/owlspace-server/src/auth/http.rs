@@ -23,7 +23,7 @@ use uuid::Uuid;
 
 use super::{
     AccountChange, AuthError, AuthService, Result, Secret,
-    owlauth::CALLBACK,
+    owlauth::{CALLBACK, CallbackFailure},
     session::{COOKIE, NewSession, SESSION_BINDING_COOKIE, VerifiedSession, cookie},
 };
 
@@ -690,23 +690,31 @@ async fn owlauth_callback(
     source: Source,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let finish = async {
-        service.limiter.check("owlauth-callback", source.0, 60)?;
-        let pending = cookie(&headers, OWLAUTH_PENDING).ok_or(AuthError::Unauthorized)?;
-        let prior = service.replaced_session(&headers).await?;
-        let (secret, expires_at, return_to) = service
-            .finish_owlauth(
-                pending,
-                query.as_deref().ok_or(AuthError::Unauthorized)?,
-                prior,
-            )
-            .await?;
-        let mut headers = HeaderMap::new();
-        set_login_cookies(&mut headers, &secret, session_cookie_age(expires_at))?;
-        Ok::<_, AuthError>((headers, Redirect::to(&return_to)).into_response())
-    }
-    .await;
-    let mut response = finish.unwrap_or_else(IntoResponse::into_response);
+    let admission = service.limiter.check("owlauth-callback", source.0, 60);
+    let mut response = if let Err(error @ AuthError::RateLimited) = admission {
+        error.into_response()
+    } else {
+        let finish = async {
+            admission?;
+            let pending = cookie(&headers, OWLAUTH_PENDING).ok_or(CallbackFailure::Failed)?;
+            let login =
+                service.validate_owlauth_callback(pending, query.as_deref().unwrap_or_default())?;
+            let prior = service.replaced_session(&headers).await?;
+            let (secret, expires_at, return_to) = service.finish_owlauth(login, prior).await?;
+            let mut headers = HeaderMap::new();
+            set_login_cookies(&mut headers, &secret, session_cookie_age(expires_at))?;
+            Ok((headers, Redirect::to(&return_to)).into_response())
+        }
+        .await;
+        finish.unwrap_or_else(|failure| {
+            let code = match failure {
+                CallbackFailure::Cancelled => "cancelled",
+                CallbackFailure::Unavailable => "unavailable",
+                CallbackFailure::Failed => "failed",
+            };
+            Redirect::to(&format!("{}login?auth_error={code}", service.base_path)).into_response()
+        })
+    };
     let _ = set_cookie(response.headers_mut(), OWLAUTH_PENDING, "", 0);
     response
 }

@@ -46,7 +46,7 @@ Back restores the entry work URL, including its query and fragment, only for the
 
 ### Sign-in and protected actions
 
-When OwlAuth is enabled, use its [public sign-in configuration](09-http-ws-cli-and-mcp-contracts.md#browser-session-and-administration) to present provider buttons, and pass the selected provider key and current UI locale when starting hosted sign-in. Keep the general OwlAuth sign-in action available if provider discovery fails. Render local password sign-in when the deployment advertises it.
+When OwlAuth is enabled, use its [public sign-in configuration](09-http-ws-cli-and-mcp-contracts.md#browser-session-and-administration) to present provider buttons, and pass the selected provider key and current UI locale when starting hosted sign-in. Keep the general OwlAuth sign-in action available if provider discovery fails. Render local password sign-in when the deployment advertises it. The login page shows a localized recovery notice for [known OwlAuth callback errors](09-http-ws-cli-and-mcp-contracts.md#browser-session-and-administration) and removes `auth_error` from the current history entry. Keep the selected sign-in action pending through navigation and reset that state when the browser restores the page from the back/forward cache.
 
 Submit protected Browser actions with the session-bound CSRF proof. Require the current password only on the local password-change form.
 

@@ -7029,7 +7029,10 @@ export interface operations {
     owlauth_callback: {
         parameters: {
             query: {
-                handoff_code: string;
+                /** @description Upstream error in place of a handoff grant */
+                error?: string;
+                /** @description Successful handoff grant */
+                handoff_code?: string;
                 state: string;
             };
             header?: never;
@@ -7038,7 +7041,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description BFF session cookie set; redirects to the validated app path */
+            /** @description Redirects to the validated app path on success or to the login page with a static auth_error on failure; clears the pending handoff cookie */
             303: {
                 headers: {
                     /** @description no-store */
@@ -7047,8 +7050,8 @@ export interface operations {
                 };
                 content?: never;
             };
-            /** @description Authentication or action failed */
-            default: {
+            /** @description Source rate limit exceeded */
+            429: {
                 headers: {
                     [name: string]: unknown;
                 };

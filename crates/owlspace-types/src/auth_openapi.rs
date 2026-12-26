@@ -142,8 +142,15 @@ fn owlauth_config() {}
         (status = "default", description = "Authentication or action failed", body = AuthFailure)))]
 #[allow(dead_code)]
 fn owlauth_start() {}
-endpoint!(owlauth_callback, get "/api/browser/auth/owlauth/callback", 303 "BFF session cookie set; redirects to the validated app path",
-    params(("state" = String, Query), ("handoff_code" = String, Query)));
+#[utoipa::path(get, path = "/api/browser/auth/owlauth/callback", operation_id = "owlauth_callback",
+    params(("state" = String, Query),
+        ("handoff_code" = Option<String>, Query, description = "Successful handoff grant"),
+        ("error" = Option<String>, Query, description = "Upstream error in place of a handoff grant")),
+    responses((status = 303, description = "Redirects to the validated app path on success or to the login page with a static auth_error on failure; clears the pending handoff cookie",
+        headers(("Cache-Control" = String, description = "no-store"))),
+        (status = 429, description = "Source rate limit exceeded", body = AuthFailure)))]
+#[allow(dead_code)]
+fn owlauth_callback() {}
 json_endpoint!(mint_pat, post "/api/browser/pats", 201 "PAT secret shown once" => IssuedPat,
     request_body (content = PatRequest), security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(mint_code, post "/api/browser/pat-exchange-codes", 201 "Ten-minute setup code shown once" => IssuedExchangeCode,

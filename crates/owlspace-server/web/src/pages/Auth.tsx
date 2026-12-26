@@ -9,7 +9,7 @@ import {
 import { LanguagePicker } from "../i18n/LanguagePicker";
 import { roleLabels } from "../i18n/labels";
 import { useLocale } from "../i18n/provider";
-import { useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import {
   Link,
   Navigate,
@@ -235,6 +235,13 @@ export function SignInMethods({
   const discovery = useOwlAuthConfig(modes.auth_owlauth);
   const [lastProvider] = useState(readLastProvider);
   const [continuing, setContinuing] = useState<string | undefined | null>(null);
+  useEffect(() => {
+    function restore(event: PageTransitionEvent) {
+      if (event.persisted) setContinuing(null);
+    }
+    window.addEventListener("pageshow", restore);
+    return () => window.removeEventListener("pageshow", restore);
+  }, []);
   const choices = owlAuthChoices(
     discovery.isError ? undefined : discovery.data,
   );
@@ -372,6 +379,19 @@ function LocalLogin({ onSuccess }: { onSuccess: () => void }) {
   );
 }
 
+function callbackNotice(code: string | null) {
+  switch (code) {
+    case "cancelled":
+      return "auth.callbackCancelled";
+    case "unavailable":
+      return "auth.callbackUnavailable";
+    case "failed":
+      return "auth.callbackFailed";
+    default:
+      return null;
+  }
+}
+
 export function Login({
   capabilities,
 }: {
@@ -381,6 +401,17 @@ export function Login({
   const location = useLocation();
   const navigate = useNavigate();
   const setup = useSetup();
+  const [callbackError] = useState(() =>
+    new URLSearchParams(location.search).get("auth_error"),
+  );
+  const notice = callbackNotice(callbackError);
+  useEffect(() => {
+    if (callbackError === null) return;
+    const url = new URL(window.location.href);
+    if (!url.searchParams.has("auth_error")) return;
+    url.searchParams.delete("auth_error");
+    window.history.replaceState(window.history.state, "", url);
+  }, [callbackError]);
   const returnTo = safeReturn(location.state?.returnTo);
   const bareSignIn =
     capabilities.auth_owlauth &&
@@ -392,6 +423,11 @@ export function Login({
       detail={bareSignIn ? t("auth.signInDetail") : undefined}
       bareSignIn={bareSignIn}
     >
+      {notice && (
+        <p className="auth-callback-notice" role="status">
+          {t(notice)}
+        </p>
+      )}
       {location.state?.confirmation && (
         <p className="confirmation" role="status">
           {String(location.state.confirmation)}
