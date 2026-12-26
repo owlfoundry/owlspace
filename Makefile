@@ -44,6 +44,7 @@ lint-workflows: ## Validate GitHub Actions workflows with actionlint in Docker
 
 test-scripts: ## Run repository tooling and release script tests
 	$(PYTHON) scripts/test_validate_pr_title.py
+	$(PYTHON) scripts/test_check_mcp_registry.py
 	$(PYTHON) scripts/test_check_migrations.py
 	$(PYTHON) scripts/test_ci_gate.py
 	$(PYTHON) scripts/test_ci_rust_tests.py

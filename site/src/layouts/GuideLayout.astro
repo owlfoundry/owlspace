@@ -210,10 +210,10 @@ const sections = headings.filter(({ depth }) => depth === 2);
           <p>{labels.ctaText}</p>
         </div>
         <div class="guide-cta-actions">
-          {/* Use the public app entry point from both Cloud and standalone previews. */}
+          {/* Cloud assembly rewrites the canonical app URL to a same-origin link. */}
           <a
             class="site-button"
-            href="https://owlspace.app/app"
+            href="https://owlspace.app/app/"
             data-guide-cta-action
           >
             {copy.nav.cta}

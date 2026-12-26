@@ -16,6 +16,13 @@ const read = (file) => readFileSync(new URL(file, dist), "utf8");
 const landingFiles = new Set(
   LOCALES.map((locale) => `${localeMeta(locale).prefix.slice(1)}index.html`),
 );
+const guideFiles = new Set(
+  GUIDE_LOCALES.flatMap((locale) =>
+    GUIDE_SLUGS.map((slug) => `${guidePath(locale, slug).slice(1)}index.html`),
+  ),
+);
+const guideAction = /<a\b[^>]*\sdata-guide-cta-action(?=[\s=>])[^>]*>/g;
+const absoluteAppHref = 'href="https://owlspace.app/app/"';
 
 function assertTextOnlyCtaAnchors(html, file, expectedSlots) {
   const ctas = [
@@ -92,10 +99,17 @@ function assertTextOnlyCtaAnchors(html, file, expectedSlots) {
       `${file}: every Cloud app anchor is either a marked CTA or the single availability chip`,
     );
   } else {
+    const guideActionCount = guideFiles.has(file) ? 1 : 0;
+    assert.equal(
+      appAnchors.filter((anchor) => [...anchor.matchAll(guideAction)].length)
+        .length,
+      guideActionCount,
+      `${file}: only guide pages have a guide action`,
+    );
     assert.equal(
       appAnchors.length,
-      expectedSlots.length,
-      `${file}: every Cloud app anchor on guide/legal pages is a marked CTA`,
+      expectedSlots.length + guideActionCount,
+      `${file}: every Cloud app anchor is a marked CTA or the guide action`,
     );
   }
 }
@@ -162,11 +176,22 @@ test("Guide CTA reaches the hosted app from previews without changing Cloud CTA 
           /<section\b[^>]*\bdata-guide-cta\b[^>]*>[\s\S]*?<\/section>/g,
         ) ?? [];
       assert.equal(slot.length, 1, file);
-      assert.match(
-        slot[0],
-        /<a\b[^>]*href="https:\/\/owlspace\.app\/app"[^>]*data-guide-cta-action/,
-      );
+      const actions = [...slot[0].matchAll(guideAction)];
+      assert.equal(actions.length, 1, file);
+      assert.ok(actions[0][0].includes(absoluteAppHref), file);
       assert.doesNotMatch(slot[0], /data-cloud-cta|#pricing/);
+
+      // Cloud assembly can localize the guide action without changing its label or CTA slots.
+      const assembled = slot[0].replace(guideAction, (anchor) =>
+        anchor.replace(absoluteAppHref, 'href="/app/"'),
+      );
+      const [assembledAction] = assembled.matchAll(guideAction);
+      assert.ok(assembledAction[0].includes('href="/app/"'), file);
+      assert.doesNotMatch(
+        assembled,
+        /href="https:\/\/owlspace\.app\/app\/?"/,
+        file,
+      );
       assert.match(html, /<details class="language-control"><summary[^>]*>/);
       if (slug.startsWith("agents/")) {
         for (const asset of ["install.sh", "install.ps1"]) {
