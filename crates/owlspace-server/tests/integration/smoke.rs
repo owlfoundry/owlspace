@@ -43,6 +43,7 @@ const MANAGED_PRINCIPALS_VERSION: i64 = 20_261_222_000_001;
 const MULTI_ROOT_PROJECTS_VERSION: i64 = 20_261_223_110_407;
 const NOTIFICATION_UNREAD_URGENCY_VERSION: i64 = 20_261_225_000_001;
 const MAINTENANCE_EXTENSION_RETRIES_VERSION: i64 = 20_261_225_000_002;
+const MAINTENANCE_STALLS_VERSION: i64 = 20_261_226_143_445;
 const ACCOUNT_ACCESS_REVISION_VERSION: i64 = 20_261_223_000_001;
 const PROVIDER_SESSION_RENEWAL_VERSION: i64 = 20_261_220_000_002;
 const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
@@ -692,6 +693,7 @@ async fn assert_full_history(pool: &PgPool) {
             MULTI_ROOT_PROJECTS_VERSION,
             NOTIFICATION_UNREAD_URGENCY_VERSION,
             MAINTENANCE_EXTENSION_RETRIES_VERSION,
+            MAINTENANCE_STALLS_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -1270,6 +1272,52 @@ async fn extension_factory_uses_verified_pool_and_capability_discovery_does_not_
         weak.upgrade().is_none(),
         "router and hook must not retain a cycle"
     );
+}
+
+#[tokio::test]
+async fn maintenance_stalls_upgrade_preserves_an_open_pass_and_existing_hook_retries() {
+    let Some((_db, url, pool)) = postgres_empty().await else {
+        return;
+    };
+    Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version < MAINTENANCE_STALLS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    let retries = json!({"17": "2026-12-26T22:00:00Z"});
+    // Preserve the historical Extensions bit and the serialized RetryAt time.
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=statement_timestamp(),
+        remaining_kinds=262144,extension_retries=$1 WHERE singleton",
+    )
+    .bind(&retries)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_full_history(&pool).await;
+    let pass: (bool, i32, Value, Value, Value, bool) = sqlx::query_as(
+        "SELECT cutoff_at IS NOT NULL, remaining_kinds, extension_retries,
+                kind_stalls, extension_stalls, replay_progress FROM maintenance_pass WHERE singleton",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(pass, (true, 262144, retries, json!({}), json!({}), false));
+    let queues: Vec<String> = sqlx::query_scalar(
+        "SELECT queue FROM due_scan_cursors
+        WHERE queue IN ('carrier-expiry','notifications') AND generation=0 ORDER BY queue",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(queues, ["carrier-expiry", "notifications"]);
 }
 
 #[tokio::test]

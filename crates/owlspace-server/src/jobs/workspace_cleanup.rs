@@ -127,7 +127,8 @@ async fn purge_batch(pool: &PgPool, cutoff: OffsetDateTime, limit: u32) -> sqlx:
     let Some((org, workspace, next)) = workspace else {
         return Ok(Batch::default());
     };
-    let mut cursor = usize::from(next.cast_unsigned());
+    let start = usize::from(next.cast_unsigned());
+    let mut cursor = start;
     let mut remaining = u64::from(limit);
     // Advance through a few empty tables without prolonging the Workspace transaction.
     for _ in 0..8 {
@@ -149,6 +150,7 @@ async fn purge_batch(pool: &PgPool, cutoff: OffsetDateTime, limit: u32) -> sqlx:
     Ok(Batch {
         processed: u64::from(limit) - remaining,
         more_possible: true,
+        advanced: complete || cursor > start,
         ..Batch::default()
     })
 }

@@ -680,7 +680,7 @@ async fn slice(
                 tracing::warn!(maintenance_kind = kind.name(), consecutive_stalls = stall.consecutive_stalls,
                     retry_at = %stall.retry_at, "maintenance kind deferred");
                 pass.kind_stalls.insert(index, stall);
-            } else if batch.processed > 0 && !batch.blocked {
+            } else if !batch.blocked {
                 pass.kind_stalls.remove(&index);
             }
         }
