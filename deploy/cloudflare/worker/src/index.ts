@@ -5,8 +5,8 @@ import {
   coreFetch,
   isMutation,
   NEXT_WAKE,
+  scheduleMaintenance,
   stripClientRouting,
-  sweep,
 } from "./transport";
 import type { GatewayEnv } from "./transport";
 import type { components } from "./generated/internal-api";
@@ -102,7 +102,7 @@ export function createOwlSpaceWorker() {
       env: GatewayEnv,
       ctx: ExecutionContext,
     ) {
-      ctx.waitUntil(sweep(env, "maintenance"));
+      ctx.waitUntil(scheduleMaintenance(env));
     },
   };
 }

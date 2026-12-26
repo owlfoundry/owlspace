@@ -20,8 +20,8 @@ use crate::{
 };
 
 use super::{
-    JobError, JobRunner,
-    pass::{ArchiveCursor, AuditCursor, AutomationCursor, Batch},
+    JobError, JobRunner, maintenance_unit_deadline,
+    pass::{ArchiveCursor, AuditCursor, AutomationCursor, Batch, BatchFailure, Checkpoint},
 };
 
 #[derive(Clone, Copy, sqlx::FromRow)]
@@ -33,17 +33,15 @@ struct ArchiveCandidate {
     id: Uuid,
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "bounded ordered scan and archive transaction"
-)]
 pub(super) async fn archive_terminal(
-    pool: &PgPool,
+    checkpoint: Checkpoint<'_>,
     authority: &Authority,
     cutoff: OffsetDateTime,
     batch_size: u32,
-    mut cursor: ArchiveCursor,
+    cursor: &mut ArchiveCursor,
+    deadline: Instant,
 ) -> Result<Batch, JobError> {
+    let pool = checkpoint.pool;
     let predicate = auto_archive_predicate("$1");
     let scan_limit = i64::from((4 * batch_size).max(64));
     let query = format!(
@@ -74,128 +72,161 @@ pub(super) async fn archive_terminal(
         oldest_expiry,
         ..Batch::default()
     };
-    let mut busy_orgs = HashSet::new();
-    let mut busy_workspaces = HashSet::new();
-    let mut suspended = HashSet::new();
-    let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(1200);
+    let mut deferred = ArchiveDeferred::default();
     let count = candidates.len();
-    for (index, candidate) in candidates.into_iter().enumerate() {
-        if batch.processed >= u64::from(batch_size)
-            || (index != 0 && tokio::time::Instant::now() >= deadline)
-        {
+    for candidate in candidates {
+        let Some(unit_deadline) = maintenance_unit_deadline(deadline) else {
+            batch.more_possible = true;
+            break;
+        };
+        if batch.processed >= u64::from(batch_size) {
             batch.more_possible = true;
             break;
         }
-        cursor.completed_at = Some(candidate.completed_at);
-        cursor.organization_id = Some(candidate.organization_id);
-        cursor.workspace_id = Some(candidate.workspace_id);
-        cursor.card_id = Some(candidate.id);
-        if candidate.expires_at.is_none() {
-            continue;
-        }
-        let scope = WorkspaceScope {
-            organization_id: candidate.organization_id,
-            workspace_id: candidate.workspace_id,
-        };
-        if busy_orgs.contains(&scope.organization_id)
-            || busy_workspaces.contains(&scope.workspace_id)
-            || suspended.contains(&scope.organization_id)
-        {
-            continue;
-        }
-        let mut tx = pool.begin_with(ISOLATION).await?;
-        if !try_lock_maintenance_org(&mut tx, scope.organization_id).await? {
-            batch.blocked = true;
-            busy_orgs.insert(scope.organization_id);
-            tx.rollback().await?;
-            continue;
-        }
-        match authority
-            .check_write_access(&mut tx, scope.organization_id)
-            .await
-        {
-            Ok(()) => (),
-            Err(AuthorityError::OrganizationSuspended) => {
-                suspended.insert(scope.organization_id);
-                tx.rollback().await?;
-                continue;
-            }
-            Err(error) => return Err(KanbanError::from(error).into()),
-        }
-        if !try_lock_workspace(&mut tx, scope)
-            .await
-            .map_err(KanbanError::from)?
-        {
-            batch.blocked = true;
-            busy_workspaces.insert(scope.workspace_id);
-            tx.rollback().await?;
-            continue;
-        }
-        sqlx::query("SET LOCAL lock_timeout = '40ms'")
-            .execute(&mut *tx)
-            .await?;
-        let replay_ttl = authority
-            .workspace_replay_ttl(&mut tx, scope)
-            .await
-            .map_err(KanbanError::from)?;
-        let replay = match auto_archive_card(
-            &mut tx,
-            scope,
-            candidate.id,
-            authority.authorizer(),
-            replay_ttl,
-            cutoff,
+        let (processed, blocked) = match timeout_at(
+            unit_deadline,
+            archive_one(pool, authority, cutoff, candidate, &mut deferred),
         )
         .await
         {
-            Ok(replay) => replay,
-            Err(KanbanError::Database(error)) if lock_busy(&error) => {
-                batch.blocked = true;
-                tx.rollback().await?;
-                continue;
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => {
+                batch.record_error(error);
+                (false, true)
             }
-            Err(error) => return Err(error.into()),
+            Err(_) => {
+                batch.record_timeout();
+                tracing::warn!(card_id = %candidate.id, "card archive maintenance timed out");
+                (false, true)
+            }
         };
-        tx.commit().await?;
-        if let Some(replay) = replay {
-            batch.processed += 1;
-            replay.committed(scope);
-        }
+        let next = ArchiveCursor {
+            completed_at: Some(candidate.completed_at),
+            organization_id: Some(candidate.organization_id),
+            workspace_id: Some(candidate.workspace_id),
+            card_id: Some(candidate.id),
+            revisit: cursor.revisit || blocked,
+        };
+        checkpoint.archive(next).await?;
+        *cursor = next;
+        batch.advanced = true;
+        batch.processed += u64::from(processed);
     }
-    // Cross a busy or suspended prefix before deciding whether this pass must retry.
     batch.more_possible |= count == usize::try_from(scan_limit).expect("bounded scan limit");
-    cursor.revisit |= batch.blocked;
-    if !batch.more_possible {
-        batch.blocked = cursor.revisit;
-        cursor = ArchiveCursor::default();
+    batch.blocked = cursor.revisit;
+    if !batch.more_possible && cursor.completed_at.is_some() {
+        checkpoint.archive(ArchiveCursor::default()).await?;
+        *cursor = ArchiveCursor::default();
+        batch.advanced = false;
     }
-    batch.archive = Some(cursor);
     Ok(batch)
+}
+
+#[derive(Default)]
+struct ArchiveDeferred {
+    busy_orgs: HashSet<Uuid>,
+    busy_workspaces: HashSet<Uuid>,
+    suspended: HashSet<Uuid>,
+}
+
+async fn archive_one(
+    pool: &PgPool,
+    authority: &Authority,
+    cutoff: OffsetDateTime,
+    candidate: ArchiveCandidate,
+    deferred: &mut ArchiveDeferred,
+) -> Result<(bool, bool), JobError> {
+    let scope = WorkspaceScope {
+        organization_id: candidate.organization_id,
+        workspace_id: candidate.workspace_id,
+    };
+    if candidate.expires_at.is_none() || deferred.suspended.contains(&scope.organization_id) {
+        return Ok((false, false));
+    }
+    if deferred.busy_orgs.contains(&scope.organization_id)
+        || deferred.busy_workspaces.contains(&scope.workspace_id)
+    {
+        return Ok((false, true));
+    }
+    let mut tx = pool.begin_with(ISOLATION).await?;
+    if !try_lock_maintenance_org(&mut tx, scope.organization_id).await? {
+        deferred.busy_orgs.insert(scope.organization_id);
+        return Ok((false, true));
+    }
+    match authority
+        .check_write_access(&mut tx, scope.organization_id)
+        .await
+    {
+        Ok(()) => (),
+        Err(AuthorityError::OrganizationSuspended) => {
+            deferred.suspended.insert(scope.organization_id);
+            return Ok((false, false));
+        }
+        Err(error) => return Err(KanbanError::from(error).into()),
+    }
+    if !try_lock_workspace(&mut tx, scope)
+        .await
+        .map_err(KanbanError::from)?
+    {
+        deferred.busy_workspaces.insert(scope.workspace_id);
+        return Ok((false, true));
+    }
+    sqlx::query("SET LOCAL lock_timeout = '40ms'")
+        .execute(&mut *tx)
+        .await?;
+    let replay_ttl = authority
+        .workspace_replay_ttl(&mut tx, scope)
+        .await
+        .map_err(KanbanError::from)?;
+    let replay = match auto_archive_card(
+        &mut tx,
+        scope,
+        candidate.id,
+        authority.authorizer(),
+        replay_ttl,
+        cutoff,
+    )
+    .await
+    {
+        Ok(replay) => replay,
+        Err(KanbanError::Database(error)) if lock_busy(&error) => return Ok((false, true)),
+        Err(error) => return Err(error.into()),
+    };
+    tx.commit().await?;
+    if let Some(replay) = replay {
+        replay.committed(scope);
+        return Ok((true, false));
+    }
+    Ok((false, false))
 }
 
 pub(super) async fn files(
     files: &SpaceFiles,
     cutoff: OffsetDateTime,
     batch: u32,
+    deadline: Instant,
+    lease_token: Uuid,
 ) -> Result<Batch, JobError> {
-    let (processed, failed, more_possible, blocked) = files.maintain_files(cutoff, batch).await?;
+    let result = files
+        .maintain_files(cutoff, batch, deadline, lease_token)
+        .await?;
+    let processed = result.processed;
     if processed > 0 {
         tracing::info!(
             maintenance_workspaces_reconciled_total = processed,
             "file accounting maintenance batch committed"
         );
     }
-    if failed != 0 {
-        return Err(JobError::FileMaintenance {
-            processed,
-            failed,
-            next_wake_at: None,
-        });
-    }
     Ok(Batch {
         processed,
-        more_possible,
-        blocked,
+        more_possible: result.more_possible,
+        blocked: result.blocked,
+        advanced: result.advanced,
+        failure: (result.failed != 0).then_some(BatchFailure::Error(JobError::FileMaintenance {
+            processed,
+            failed: result.failed,
+            next_wake_at: None,
+        })),
         ..Batch::default()
     })
 }
@@ -781,13 +812,15 @@ pub(super) async fn prune_deliveries(
 }
 
 pub(super) async fn prune_audit(
-    pool: &PgPool,
+    checkpoint: Checkpoint<'_>,
     authority: &Authority,
     cutoff: OffsetDateTime,
     limit: u32,
-    mut cursor: AuditCursor,
+    cursor: &mut AuditCursor,
+    deadline: Instant,
 ) -> Result<Batch, JobError> {
     const ORGANIZATIONS: i64 = 16;
+    let pool = checkpoint.pool;
     let organizations: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM organizations o WHERE ($1::uuid IS NULL OR id > $1) AND EXISTS (
             SELECT 1 FROM audit_events e WHERE e.organization_id=o.id AND e.occurred_at <= $2 - interval '1 day')
@@ -797,58 +830,84 @@ pub(super) async fn prune_audit(
     let mut batch = Batch::default();
     let mut remaining = i64::from(limit.min(1000));
     for org in &organizations {
+        let Some(unit_deadline) = maintenance_unit_deadline(deadline) else {
+            batch.more_possible = true;
+            break;
+        };
         if remaining == 0 {
             batch.more_possible = true;
-            batch.audit = Some(cursor);
-            return Ok(batch);
+            break;
         }
-        let mut tx = pool.begin().await?;
-        if !try_lock_maintenance_org(&mut tx, *org).await? {
-            batch.blocked = true;
-            cursor.revisit = true;
-            cursor.after = Some(*org);
-            continue;
-        }
-        let Some(days) = authority
-            .usage_limits(&mut tx, *org)
-            .await
-            .map_err(KanbanError::from)?
-            .audit_retention_days
-        else {
-            cursor.after = Some(*org);
-            continue;
+        let (processed, busy) = match timeout_at(
+            unit_deadline,
+            prune_audit_org(pool, authority, cutoff, remaining, *org),
+        )
+        .await
+        {
+            Ok(Ok(result)) => result,
+            Ok(Err(error)) => {
+                batch.record_error(error);
+                (0, true)
+            }
+            Err(_) => {
+                batch.record_timeout();
+                tracing::warn!(organization_id = %org, "audit maintenance timed out");
+                (0, true)
+            }
         };
-        let (candidates, processed): (i64, i64) = sqlx::query_as(
-            "WITH candidates AS MATERIALIZED (
-                SELECT id FROM audit_events WHERE organization_id=$1 AND occurred_at <= $2 - $3 * interval '24 hours'
-                ORDER BY occurred_at,id LIMIT $4
-             ), locked AS (SELECT e.id FROM audit_events e JOIN candidates c USING (id) FOR UPDATE OF e SKIP LOCKED),
-             removed AS (DELETE FROM audit_events e USING locked l WHERE e.id=l.id RETURNING 1)
-             SELECT (SELECT count(*) FROM candidates),count(*) FROM removed",
-        ).bind(org).bind(cutoff).bind(f64::from(days)).bind(remaining).fetch_one(&mut *tx).await?;
-        tx.commit().await?;
         batch.processed += processed.cast_unsigned();
         remaining -= processed;
-        if processed < candidates {
-            batch.blocked = true;
-            cursor.revisit = true;
-        } else if remaining == 0 {
-            // The cap cut into this Organization. Continue here before advancing.
+        if remaining == 0 && !busy {
+            // The cap cut into this Organization; restart here on continuation.
             batch.more_possible = true;
-            batch.audit = Some(cursor);
-            return Ok(batch);
+            break;
         }
-        cursor.after = Some(*org);
+        let next = AuditCursor {
+            after: Some(*org),
+            revisit: cursor.revisit || busy,
+        };
+        checkpoint.audit(next).await?;
+        *cursor = next;
+        batch.advanced = true;
     }
-    batch.more_possible =
+    batch.more_possible |=
         organizations.len() == usize::try_from(ORGANIZATIONS).expect("fixed batch");
-    if batch.more_possible {
-        batch.audit = Some(cursor);
-    } else if cursor.revisit {
-        // Reaching the tail schedules a delayed retry from the beginning, even if
-        // the skipped rows were encountered in a previous maintenance slice.
-        batch.blocked = true;
-        batch.audit = Some(AuditCursor::default());
+    batch.blocked = cursor.revisit;
+    if !batch.more_possible && cursor.after.is_some() {
+        checkpoint.audit(AuditCursor::default()).await?;
+        *cursor = AuditCursor::default();
+        batch.advanced = false;
     }
     Ok(batch)
+}
+
+async fn prune_audit_org(
+    pool: &PgPool,
+    authority: &Authority,
+    cutoff: OffsetDateTime,
+    remaining: i64,
+    org: Uuid,
+) -> Result<(i64, bool), JobError> {
+    let mut tx = pool.begin().await?;
+    if !try_lock_maintenance_org(&mut tx, org).await? {
+        return Ok((0, true));
+    }
+    let Some(days) = authority
+        .usage_limits(&mut tx, org)
+        .await
+        .map_err(KanbanError::from)?
+        .audit_retention_days
+    else {
+        return Ok((0, false));
+    };
+    let (candidates, processed): (i64, i64) = sqlx::query_as(
+        "WITH candidates AS MATERIALIZED (
+            SELECT id FROM audit_events WHERE organization_id=$1 AND occurred_at <= $2 - $3 * interval '24 hours'
+            ORDER BY occurred_at,id LIMIT $4
+         ), locked AS (SELECT e.id FROM audit_events e JOIN candidates c USING (id) FOR UPDATE OF e SKIP LOCKED),
+         removed AS (DELETE FROM audit_events e USING locked l WHERE e.id=l.id RETURNING 1)
+         SELECT (SELECT count(*) FROM candidates),count(*) FROM removed",
+    ).bind(org).bind(cutoff).bind(f64::from(days)).bind(remaining).fetch_one(&mut *tx).await?;
+    tx.commit().await?;
+    Ok((processed, processed < candidates))
 }

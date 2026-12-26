@@ -711,14 +711,6 @@ async function schedulerContract(address, state) {
     async (signal) => (await alarm(signal)) === Date.parse(state.hint),
     "hint-driven alarm",
   );
-  const beforeFallback = Date.now();
-  await result(await fetch(`${address}/api/failure`, { method: "POST" }), 503);
-  await until(async (signal) => {
-    const deadline = await alarm(signal);
-    return (
-      deadline >= beforeFallback + 29_000 && deadline <= Date.now() + 31_000
-    );
-  }, "5xx fallback alarm");
   const tick = hold();
   state.holdTick = tick;
   try {
@@ -732,45 +724,71 @@ async function schedulerContract(address, state) {
     ]).then((responses) =>
       Promise.all(responses.map((response) => result(response, 204))),
     );
-    assert.equal(await alarm(), earlier);
     tick.release();
-    const completions = async (signal) =>
-      (
-        await fetch(`${address}/__fixture/scheduler-completions`, { signal })
-      ).json();
     await until(
-      async (signal) => (await completions(signal)).alarms === 1,
-      "completion of the paused Core tick alarm",
+      async (signal) => (await alarm(signal)) === earlier,
+      "the in-flight tick preserves its concurrent earlier hint",
     );
-    assert.equal(await alarm(), earlier);
-    const maintain = async (next, count) => {
-      state.nextMaintenance = new Date(next).toISOString();
+    const schedule = async () => {
       await result(
         await fetch(`${address}/__scheduled?cron=0%20*/6%20*%20*%20*`),
         200,
       );
-      await until(
-        async (signal) => (await completions(signal)).maintenance === count,
-        `maintenance ${count} completed`,
-      );
-      assert.equal(state.sweeps, count);
     };
-    await maintain(earlier + 60_000, 1);
+    const maintain = async (next, count, expectedWake) => {
+      const ticks = state.ticks + 1;
+      state.nextMaintenance =
+        next === null ? null : new Date(next).toISOString();
+      await schedule();
+      await until(
+        async (signal) =>
+          state.sweeps === count &&
+          state.ticks === ticks &&
+          (await alarm(signal)) === expectedWake,
+        `cron tick and maintenance ${count} completed`,
+      );
+    };
+    await maintain(null, 1, earlier);
     assert.equal(
       await alarm(),
       earlier,
-      "maintenance cannot postpone an earlier alarm",
+      "a clean cron cannot discard an earlier real alarm",
     );
-    await maintain(earlier - 30_000, 2);
-    assert.equal(
-      await alarm(),
-      earlier - 30_000,
+    const maintenance = hold();
+    state.holdMaintenance = maintenance;
+    state.nextMaintenance = new Date(earlier - 30_000).toISOString();
+    try {
+      await schedule();
+      await until(
+        () => state.sweeps === 2 && state.ticks === 3,
+        "cron starts both operations",
+      );
+      await result(await set(Date.now() + 50), 204);
+      await until(
+        () => state.ticks === 4,
+        "another tick fires while maintenance is still waiting",
+      );
+    } finally {
+      maintenance.release();
+      state.holdMaintenance = null;
+    }
+    await until(
+      async (signal) => (await alarm(signal)) === earlier - 30_000,
       "maintenance can advance the current alarm",
     );
     state.maintenanceUnavailable = true;
     const committed = Date.now() + 12_000;
-    await maintain(committed, 3);
+    await maintain(committed, 3, committed);
     assert.equal(await alarm(), committed, "503 preserves committed wake");
+    await result(
+      await fetch(`${address}/api/failure`, { method: "POST" }),
+      503,
+    );
+    assert.equal(
+      await alarm(),
+      committed,
+      "a mutation fallback cannot postpone committed work",
+    );
   } finally {
     tick.release();
   }

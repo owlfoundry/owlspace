@@ -2363,13 +2363,31 @@ async fn file_gc_skips_busy_workspaces_and_visits_healthy_payloads() {
         .unwrap()
         .unwrap();
     assert_eq!(batch.processed, 1);
-    assert!(
-        batch
-            .next_wake_at
-            .is_some_and(|wake| wake > OffsetDateTime::now_utc())
-    );
     assert!(!root.path().join(ready_key).exists());
     assert!(root.path().join(busy_key).exists());
+
+    // The first tick made real progress and can continue immediately. Only busy
+    // work remains on the next tick, so the overdue row must not cause a loop.
+    let stalled = files.run_file_jobs(1).await.unwrap();
+    assert_eq!(stalled.processed, 0);
+    assert!(stalled.next_wake_at.unwrap() > OffsetDateTime::now_utc() + Duration::seconds(25));
+    let future_expiry: OffsetDateTime = sqlx::query_scalar(
+        "INSERT INTO upload_intents (intent_id,organization_id,workspace_id,pool,actor_account_id,
+          operation_id,canonical_path,expected_revision,content_type,declared_size_bytes,declared_sha256,stage_key,expires_at)
+         VALUES (gen_random_uuid(),$1,$2,'space_files',$3,'upcoming','upcoming',0,
+          'application/octet-stream',1,repeat('0',64),'stage-'||gen_random_uuid()::text,
+          clock_timestamp()+interval '20 seconds') RETURNING expires_at",
+    )
+    .bind(healthy.organization_id)
+    .bind(healthy.workspace_id)
+    .bind(f.account)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    let stalled = files.run_file_jobs(1).await.unwrap();
+    assert_eq!(stalled.processed, 0);
+    assert_eq!(stalled.next_wake_at, Some(future_expiry));
+
     lock.rollback().await.unwrap();
     assert_eq!(files.run_file_jobs(10).await.unwrap().processed, 1);
 }

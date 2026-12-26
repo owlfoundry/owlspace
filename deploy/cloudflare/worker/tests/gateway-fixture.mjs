@@ -145,6 +145,7 @@ async function coreFixture(t) {
         if (state.holdTick) await state.holdTick.waiting;
       } else {
         state.sweeps++;
+        if (state.holdMaintenance) await state.holdMaintenance.waiting;
         if (state.maintenanceUnavailable) {
           res.writeHead(503, {
             "x-owlspace-next-wake-at": state.nextMaintenance,

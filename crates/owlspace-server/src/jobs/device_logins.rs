@@ -1,7 +1,7 @@
 use sqlx::PgPool;
 use time::OffsetDateTime;
 
-use super::DueJobOutcome;
+use super::{DueJobOutcome, RETRY_DELAY};
 
 pub(super) async fn expire(pool: &PgPool, batch: u32) -> Result<DueJobOutcome, sqlx::Error> {
     let processed = sqlx::query(
@@ -15,9 +15,16 @@ pub(super) async fn expire(pool: &PgPool, batch: u32) -> Result<DueJobOutcome, s
     )
     .bind(i64::from(batch)).execute(pool).await?.rows_affected();
     let next_wake_at: Option<OffsetDateTime> = sqlx::query_scalar(
-        "SELECT MIN(LEAST(deadline, browser_until, claim_until)) FROM runtime_device_logins
-         WHERE status IN ('pending', 'running', 'publishing')",
+        "WITH pending AS NOT MATERIALIZED (
+            SELECT LEAST(deadline, browser_until, claim_until) AS due_at FROM runtime_device_logins
+            WHERE status IN ('pending', 'running', 'publishing')
+         ) SELECT CASE WHEN $1 AND EXISTS (SELECT 1 FROM pending WHERE due_at <= statement_timestamp())
+            THEN LEAST(statement_timestamp() + $2 * interval '1 second',
+                (SELECT min(due_at) FROM pending WHERE due_at > statement_timestamp()))
+            ELSE (SELECT min(due_at) FROM pending) END",
     )
+    .bind(processed < u64::from(batch))
+    .bind(RETRY_DELAY.as_seconds_f64())
     .fetch_one(pool)
     .await?;
     Ok(DueJobOutcome {
