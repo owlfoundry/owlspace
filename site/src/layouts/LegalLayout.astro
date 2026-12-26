@@ -49,9 +49,7 @@ const legalLinks = [
         ))}
       </nav>
       <div class="header-actions">
-        <div data-owl-header data-props={JSON.stringify(headerProps)}>
-          <HeaderControls {...headerProps} />
-        </div>
+        <HeaderControls {...headerProps} />
         <a
           class={buttonClass("quiet", "header-github")}
           href="https://github.com/owlfoundry/owlspace"
@@ -103,10 +101,7 @@ const legalLinks = [
 </BaseLayout>
 
 <script>
-  import { hydrateHeader } from "../components/hydrate";
   import { startMotion } from "../components/motion";
 
   startMotion();
-  const header = document.querySelector<HTMLElement>("[data-owl-header]");
-  if (header) void hydrateHeader(header);
 </script>

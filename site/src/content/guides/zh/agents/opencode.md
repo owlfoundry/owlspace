@@ -8,6 +8,18 @@ publishedDate: "2026-12-18"
 
 OwlSpace 会在指定的项目目录中启动 `opencode acp`，通过标准输入与标准输出交换 Agent Client Protocol（ACP）消息。OpenCode 直接读取该设备本地配置来解析模型服务商与具体模型，因此不同主机可以各自选用不同的 [OpenCode 服务商](https://opencode.ai/docs/providers/)——只需确保运行守护进程的系统用户具备对应服务商的访问权限即可。工作区工具访问则使用独立的 OwlSpace Agent 凭据。
 
+在每台执行设备上安装 OwlSpace CLI。macOS 或 Linux：
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+Windows 可在 PowerShell 中运行：
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
 参照 [CLI 接入指南](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#enroll-a-machine-and-connect-an-agent)连接每台设备，并为对应 Agent 选择 OpenCode。开启自动派单前，以守护进程用户身份对本地二进制执行一次资格自检：
 
 ```sh

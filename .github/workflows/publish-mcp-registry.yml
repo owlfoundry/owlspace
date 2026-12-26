@@ -1,0 +1,61 @@
+name: Publish to the official MCP Registry
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: Stable release tag already verified live on owlspace.app (vX.Y.Z)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: publish-mcp-registry
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.repository == 'owlfoundry/owlspace' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Require the exact main ref
+        run: test "$GITHUB_REF" = refs/heads/main
+
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Verify the stable release and live MCP resource
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          python3 scripts/check-mcp-registry.py --release-tag="$RELEASE_TAG"
+          gh api "repos/$GITHUB_REPOSITORY/releases/tags/$RELEASE_TAG" |
+            jq -e --arg tag "$RELEASE_TAG" 'select(.tag_name == $tag and .draft == false and .prerelease == false and .published_at != null) | .tag_name'
+          curl --fail --silent --show-error --proto '=https' --max-time 30 \
+            https://owlspace.app/.well-known/oauth-protected-resource/api/mcp |
+            jq -e 'select(.resource == "https://owlspace.app/api/mcp") | .resource'
+          jq --arg version "${RELEASE_TAG#v}" '.version = $version' server.json > "$RUNNER_TEMP/server.json"
+
+      - name: Install the pinned publisher
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          archive=mcp-publisher_linux_amd64.tar.gz
+          curl --fail --silent --show-error --location --proto '=https' --max-time 90 \
+            "https://github.com/modelcontextprotocol/registry/releases/download/v1.8.43/$archive" -o "$archive"
+          printf '%s  %s\n' e648d3fb336d7d80e3a4b3e4cdf34fd3af0aeec7c97f5e3d31ef38ef5f59b4e1 "$archive" | sha256sum --check
+          tar -xzf "$archive" mcp-publisher
+
+      - name: Publish the verified version
+        working-directory: ${{ runner.temp }}
+        run: |
+          set -euo pipefail
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish --skip-existing --retry-timeout 60s server.json

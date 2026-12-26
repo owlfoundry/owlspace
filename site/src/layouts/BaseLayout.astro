@@ -104,18 +104,15 @@ const jsonLd = {
             "@type": "SoftwareApplication",
             "@id": `${canonical}#software`,
             name: "OwlSpace",
-            applicationCategory: "DeveloperApplication",
+            applicationCategory: [
+              "BusinessApplication",
+              "DeveloperApplication",
+            ],
             operatingSystem: "macOS, Linux, Windows, Web",
             url: canonical,
             inLanguage: meta.htmlLang,
             description: description,
             image: ogImage,
-            isAccessibleForFree: true,
-            offers: {
-              "@type": "Offer",
-              price: "0",
-              priceCurrency: "USD",
-            },
             codeRepository: "https://github.com/owlfoundry/owlspace",
             license: "https://github.com/owlfoundry/owlspace/blob/main/LICENSE",
             sameAs: socialLinks,
@@ -192,8 +189,9 @@ const jsonLd = {
       data-dark="#1c1918"
     />
     <script is:inline src="/theme-init.js"></script>
+    <script is:inline src="/header-controls.js" defer></script>
     {props.isLanding && locale === "en" && (
-      <script is:inline src="/locale-init.js"></script>
+      <script is:inline src="/locale-init.js" defer></script>
     )}
     <title>{title}</title>
     <meta name="description" content={description} />

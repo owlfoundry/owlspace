@@ -26,3 +26,5 @@ publishedDate: "2026-12-18"
 ## 将远程 MCP 与已注册设备上的 Agent 配合使用
 
 外部 MCP 客户端无需注册为执行设备，即可汇总项目周报或在卡片下补充评论。自动派单则继续通过已注册设备上的守护进程唤醒绑定的 Agent：通过 MCP 写入的状态变更可以满足某张卡片的启动条件，而本地运行环境的拉起与工具执行始终由设备守护进程和运行环境自身负责。更多背景可参阅[跨设备团队 ADE 架构](/zh/agentic-development-environment/)与 [OpenCode 原生接入指南](/zh/agents/opencode/)。
+
+另可参阅 [Glama MCP 目录](https://glama.ai/mcp/servers/owlfoundry/owlspace)中的条目。

@@ -8,6 +8,18 @@ publishedDate: "2026-12-18"
 
 O daemon do OwlSpace roda `opencode acp` no diretório do projeto e troca mensagens pelo Agent Client Protocol (ACP), via entrada e saída padrão. O OpenCode usa sua própria configuração para escolher o modelo e o provedor. Você pode usar [provedores diferentes](https://opencode.ai/docs/providers/) em cada máquina, desde que o usuário do sistema que roda o daemon tenha acesso ao provedor escolhido. Para operar no workspace, o agente usa uma credencial separada do OwlSpace.
 
+Instale a CLI do OwlSpace em cada máquina. No macOS ou Linux:
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+No Windows, pelo PowerShell:
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
 Siga o [guia de conexão de máquinas e agentes](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#enroll-a-machine-and-connect-an-agent) e escolha OpenCode como ambiente de execução. Antes de ativar o disparo automático, faça o teste com o mesmo usuário que roda o daemon:
 
 ```sh

@@ -16,7 +16,19 @@ curl --fail http://127.0.0.1:8080/readyz
 
 ブラウザーで初回セットアップを開き、オーナーを作成します。別マシンを登録する場合、上のループバックアドレスでは接続できません。手順に沿ってリバースプロキシを用意し、そのマシンからアクセスできる HTTPS オリジンを使います。
 
-実行マシンのデーモン用 OS ユーザーで [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli) にサインインし、[OwlSpace CLI](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#install) を入れます。**設定 → Machines** の案内で `owlspace enroll <origin> --token <code>` を実行し、別途発行されるコマンドで各エージェントを接続します。作業対象のプロジェクトを指定した後、次を確認します。
+実行マシンごとに OwlSpace CLI をインストールします。macOS / Linux:
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+Windows（PowerShell）:
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
+実行マシンのデーモン用 OS ユーザーで [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli) にサインインします。**設定 → Machines** の案内で `owlspace enroll <origin> --token <code>` を実行し、別途発行されるコマンドで各エージェントを接続します。作業対象のプロジェクトを指定した後、次を確認します。
 
 ```sh
 owlspace daemon status

@@ -26,3 +26,5 @@ As descrições das ferramentas não concedem permissões. Se perder a resposta 
 ## Use MCP ao lado dos agentes nas suas máquinas
 
 Um cliente MCP pode gerar um relatório ou comentar um cartão sem cadastrar uma máquina. No disparo automático, o daemon da máquina cadastrada recebe o trabalho e inicia o agente vinculado. O servidor coordena a execução; as ferramentas locais rodam no ambiente do agente. Veja a [arquitetura do ADE para equipes](/pt-br/agentic-development-environment/) e a [integração nativa do OpenCode](/pt-br/agents/opencode/).
+
+Consulte também a entrada no [diretório MCP da Glama](https://glama.ai/mcp/servers/owlfoundry/owlspace).
