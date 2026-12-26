@@ -222,12 +222,12 @@ export function WorkspaceCards({
               const board = boards.find(({ id }) => id === entry.board_id);
               const column = locations.get(entry.column_id);
               const snapshot = detail ? readable(detail) : undefined;
-              const freshSnapshot =
-                snapshot && snapshot.revision >= entry.revision
+              const newerSnapshot =
+                snapshot && snapshot.revision > entry.revision
                   ? snapshot
                   : undefined;
               const ids =
-                freshSnapshot?.assignee_principal_ids ??
+                newerSnapshot?.assignee_principal_ids ??
                 (summary
                   ? summary.assignee_principal_ids
                   : snapshot?.assignee_principal_ids);

@@ -19,6 +19,7 @@ import {
   AppErrorBoundary,
   AppRecovery,
   PreloadNotice,
+  resolveBootstrapElement,
 } from "./components/AppRecovery";
 import { appUrl, basePath, queryClient } from "./api/session";
 import "./styles/tokens.css";
@@ -73,20 +74,24 @@ if (root) {
     observeHistory(historyAction, window.history.state);
   });
   import.meta.hot?.dispose(stopHistory);
-  await ensureCatalog(initialLocale);
+  const app = await resolveBootstrapElement({
+    locale: initialLocale,
+    loadCatalog: ensureCatalog,
+    children: (
+      <QueryClientProvider client={queryClient}>
+        <LocaleProvider>
+          <InstallProvider controller={installation}>
+            <AppErrorBoundary>
+              <RouterProvider router={router} />
+            </AppErrorBoundary>
+          </InstallProvider>
+        </LocaleProvider>
+      </QueryClientProvider>
+    ),
+  });
   createRoot(root).render(
     <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <LocaleProvider>
-            <InstallProvider controller={installation}>
-              <AppErrorBoundary>
-                <RouterProvider router={router} />
-              </AppErrorBoundary>
-            </InstallProvider>
-          </LocaleProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
+      <ThemeProvider>{app}</ThemeProvider>
     </StrictMode>,
   );
 }

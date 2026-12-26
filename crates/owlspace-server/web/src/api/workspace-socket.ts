@@ -1,6 +1,8 @@
 import { PageLifecycle } from "./page-lifecycle.ts";
 import { coalesceRecovery, reconnectDelay } from "./realtime-policy.ts";
 
+export const FOCUS_REVALIDATE_MIN_AGE_MS = 60_000;
+
 type WorkspaceTransport = {
   revalidate: () => Promise<boolean>;
   status: (_reconnecting: boolean) => void;
@@ -17,6 +19,7 @@ export function startWorkspaceSocket(
   { revalidate, status, refresh, observe }: WorkspaceTransport,
   host = window,
   createSocket = (_url: URL) => new WebSocket(_url),
+  now = () => Date.now(),
 ) {
   let stopped = false;
   let socket: WebSocket | undefined;
@@ -25,42 +28,56 @@ export function startWorkspaceSocket(
   let attempt = 0;
   let transportEpoch = 0;
   let urgentOnOpen = false;
+  let lastSyncedAt: number | undefined;
+  let lastRecoveryFailed = false;
+  let fullRecoveryInFlight = false;
   const hasOpenSocket = () =>
     Boolean(
       socket &&
       socketOpened &&
       (socket.readyState === undefined || socket.readyState === 1),
     );
+  const isFreshOpenTransport = () =>
+    hasOpenSocket() &&
+    !lastRecoveryFailed &&
+    lastSyncedAt !== undefined &&
+    now() - lastSyncedAt < FOCUS_REVALIDATE_MIN_AGE_MS;
   const visibility = observe(() => !stopped && lifecycle.phase !== "quiesced");
   let catchUpFiles = false;
   let refreshOrg = false;
   const recover = coalesceRecovery(async () => {
-    if (stopped || lifecycle.phase === "quiesced") return;
+    if (stopped || lifecycle.phase === "quiesced") {
+      fullRecoveryInFlight = false;
+      return;
+    }
     const epoch = transportEpoch;
     const carrier = socket;
+    const doFiles = catchUpFiles;
+    const doOrg = refreshOrg;
+    catchUpFiles = false;
+    refreshOrg = false;
     try {
       const hasWorkspace = await revalidate();
-      if (
-        hasWorkspace &&
-        !stopped &&
-        epoch === transportEpoch &&
-        carrier === socket
-      ) {
-        if (catchUpFiles) {
-          catchUpFiles = false;
-          void visibility.files();
-        }
-        const topic = refreshOrg ? "organization" : "workspace";
-        refreshOrg = false;
-        void visibility.domains(topic);
+      if (stopped || epoch !== transportEpoch || carrier !== socket) return;
+      lastRecoveryFailed = false;
+      if (hasWorkspace) {
+        if (doFiles) void visibility.files();
+        void visibility.domains(doOrg ? "organization" : "workspace");
+        if (doFiles && doOrg) lastSyncedAt = now();
       }
     } catch {
+      if (!stopped && epoch === transportEpoch && carrier === socket) {
+        lastRecoveryFailed = true;
+      }
       /* Preserve the last authorized snapshot while offline. */
+    } finally {
+      if (!catchUpFiles || !refreshOrg) fullRecoveryInFlight = false;
     }
-  });
+  }, now);
   function recoverTransport(urgent = false) {
     catchUpFiles = true;
     refreshOrg = true;
+    fullRecoveryInFlight = true;
     void recover(urgent);
   }
   function connect() {
@@ -106,6 +123,7 @@ export function startWorkspaceSocket(
       if (!isCurrent()) return;
       socket = undefined;
       socketOpened = false;
+      fullRecoveryInFlight = false;
       transportEpoch++;
       if (lifecycle.phase !== "active") {
         urgentOnOpen = true;
@@ -118,7 +136,7 @@ export function startWorkspaceSocket(
     };
   }
   function focus() {
-    if (lifecycle.phase !== "active" || hasOpenSocket()) return;
+    if (lifecycle.phase !== "active") return;
     if (!socket) {
       host.clearTimeout(timer);
       attempt = 0;
@@ -126,7 +144,9 @@ export function startWorkspaceSocket(
       connect();
       return;
     }
-    if (!urgentOnOpen) recoverTransport(true);
+    if (!urgentOnOpen && !fullRecoveryInFlight && !isFreshOpenTransport()) {
+      recoverTransport(true);
+    }
   }
   function park() {
     transportEpoch++;
@@ -134,25 +154,32 @@ export function startWorkspaceSocket(
     const current = socket;
     socket = undefined;
     socketOpened = false;
+    fullRecoveryInFlight = false;
     if (current) {
       current.onopen = current.onclose = current.onmessage = null;
       current.close();
     }
   }
-  const lifecycle = new PageLifecycle((phase, resumed) => {
-    if (phase === "quiesced") {
-      park();
-      status(false);
-    } else if (phase === "active") {
-      host.clearTimeout(timer);
-      if (resumed || !socket) {
-        attempt = 0;
-        urgentOnOpen = true;
+  const lifecycle = new PageLifecycle(
+    (phase, resumed) => {
+      if (phase === "quiesced") {
+        park();
+        status(false);
+      } else if (phase === "active") {
+        host.clearTimeout(timer);
+        if (resumed || !socket) {
+          attempt = 0;
+          urgentOnOpen = true;
+        }
+        connect();
+        if (!urgentOnOpen && !fullRecoveryInFlight && !isFreshOpenTransport()) {
+          recoverTransport(true);
+        }
       }
-      connect();
-      if (!urgentOnOpen && !hasOpenSocket()) recoverTransport(true);
-    }
-  }, host);
+    },
+    host,
+    now,
+  );
   function stop() {
     stopped = true;
     lifecycle.dispose();

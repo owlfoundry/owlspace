@@ -16,6 +16,7 @@ import {
   useIdentityEpoch,
   type Schema,
 } from "./api/session";
+import { useStandaloneForegroundRecovery } from "./api/ws";
 import { Button, EmptyState, ErrorState, Skeleton } from "./components/ui";
 import { useAction } from "./components/ui/action";
 import {
@@ -417,9 +418,10 @@ function Startup({ title, quiet }: { title: string; quiet: boolean }) {
 function Experience() {
   const { t } = useLocale();
   const session = useSession();
-  const capabilities = useCapabilities(
-    session.data === undefined ? undefined : session.data !== null,
-  );
+  const authenticated =
+    session.data === undefined ? undefined : session.data !== null;
+  const capabilities = useCapabilities(authenticated);
+  useStandaloneForegroundRecovery(authenticated);
   const where = useLocation();
   const signedOutCallback =
     session.data === null &&

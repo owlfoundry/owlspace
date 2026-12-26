@@ -61,10 +61,20 @@ import { useCardView, CardViewToolbar } from "./BoardToolbar";
 const terminal = (card: Card) =>
   card.category === "done" || card.category === "cancelled";
 
+const prerequisiteUnsatisfied = (
+  cards: Card[],
+  cardsLoaded: boolean,
+  id: string,
+) => {
+  const match = cards.find((item) => item.id === id);
+  return match ? Boolean(match.archived_at) || !terminal(match) : cardsLoaded;
+};
+
 function CardFace({
   scope,
   card,
   cards,
+  cardsLoaded,
   labels,
   milestones,
   people,
@@ -81,6 +91,7 @@ function CardFace({
   scope: Scope;
   card: Card;
   cards: Card[];
+  cardsLoaded: boolean;
   labels: Schema<"Label">[];
   milestones: Schema<"Milestone">[];
   people: People;
@@ -102,24 +113,24 @@ function CardFace({
   });
   const snapshot = readable(details);
   if (summary == null && accessLost(details.error)) return null;
-  const freshSnapshot =
-    snapshot && snapshot.revision >= card.revision ? snapshot : undefined;
-  const hasOpenGate = freshSnapshot
-    ? Boolean(freshSnapshot.blocking_gate)
+  const newerSnapshot =
+    snapshot && snapshot.revision > card.revision ? snapshot : undefined;
+  const hasOpenGate = newerSnapshot
+    ? Boolean(newerSnapshot.blocking_gate)
     : summary
       ? summary.has_open_gate
       : Boolean(snapshot?.blocking_gate);
-  const blocked = freshSnapshot
-    ? freshSnapshot.prerequisite_ids.some((id) => {
-        const match = cards.find((item) => item.id === id);
-        return match && !terminal(match);
-      })
+  const blocked = newerSnapshot
+    ? newerSnapshot.prerequisite_ids.some((id) =>
+        prerequisiteUnsatisfied(cards, cardsLoaded, id),
+      )
     : summary
       ? summary.dependency_blocked
-      : snapshot?.prerequisite_ids.some((id) => {
-          const match = cards.find((item) => item.id === id);
-          return match && !terminal(match);
-        });
+      : Boolean(
+          snapshot?.prerequisite_ids.some((id) =>
+            prerequisiteUnsatisfied(cards, cardsLoaded, id),
+          ),
+        );
   const tags = labels.filter(
     (label) => !label.archived_at && card.label_ids.includes(label.id),
   );
@@ -127,14 +138,14 @@ function CardFace({
     (milestone) => !milestone.archived_at && milestone.id === card.milestone_id,
   );
   const assigneeIds =
-    freshSnapshot?.assignee_principal_ids ??
+    newerSnapshot?.assignee_principal_ids ??
     (summary
       ? summary.assignee_principal_ids
       : snapshot?.assignee_principal_ids);
   const assignees = people.members.filter(({ principal_id }) =>
     assigneeIds?.includes(principal_id),
   );
-  const currentCard = freshSnapshot ?? card;
+  const currentCard = newerSnapshot ?? card;
   const legal =
     writable && !hasOpenGate
       ? columns.filter(
@@ -691,6 +702,7 @@ export function BoardSurface({
                         scope={scope}
                         card={item}
                         cards={allCards}
+                        cardsLoaded={!all.isPending}
                         labels={labels}
                         milestones={milestones}
                         people={people}

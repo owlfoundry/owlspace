@@ -8,7 +8,10 @@ import {
   createPollingActivityGate,
   INTERACTIVE_POLL_IDLE_MS,
 } from "../src/api/polling-activity.ts";
-import { startWorkspaceSocket } from "../src/api/workspace-socket.ts";
+import {
+  FOCUS_REVALIDATE_MIN_AGE_MS,
+  startWorkspaceSocket,
+} from "../src/api/workspace-socket.ts";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import { createTestDom } from "./test-dom.mjs";
 
@@ -872,11 +875,16 @@ test("workspace socket skips window.focus and brief grace HTTP bursts while WebS
   const sockets = [];
   let revalidations = 0;
   let domainRefreshes = 0;
+  let failNextRevalidate = false;
   const stop = startWorkspaceSocket(
     wid,
     {
       revalidate: async () => {
         revalidations += 1;
+        if (failNextRevalidate) {
+          failNextRevalidate = false;
+          throw new Error("transient network error");
+        }
         return true;
       },
       status: () => {},
@@ -914,29 +922,56 @@ test("workspace socket skips window.focus and brief grace HTTP bursts while WebS
   assert.equal(revalidations, 1);
   assert.equal(domainRefreshes, 1);
 
-  // Repeated window.focus events while WebSocket stays OPEN and active must trigger 0 HTTP requests.
+  // Short (< 60s) window.focus events while WebSocket stays OPEN and active must trigger 0 HTTP requests.
   advance(5_000);
   host.dispatchEvent(new Event("focus"));
   await flushTicks();
-  advance(5_000);
+  advance(13_000);
   host.dispatchEvent(new Event("focus"));
   await flushTicks();
   assert.equal(
     revalidations,
     1,
-    "window.focus must not revalidate over HTTP while WS is OPEN",
+    "short window.focus (< 60s) must not revalidate over HTTP while WS is OPEN",
   );
   assert.equal(domainRefreshes, 1);
 
-  // Brief (< 15s) tab switch (active -> grace -> active) while WS stays OPEN must also trigger 0 HTTP bursts.
+  // Brief (< 15s) tab switch (active -> grace -> active) within the 60s fresh window triggers 0 HTTP bursts.
   show(false);
-  advance(4_000);
+  advance(88);
   show(true);
   host.dispatchEvent(new Event("focus"));
   await flushTicks();
   assert.equal(sockets.length, 1);
   assert.equal(revalidations, 1);
   assert.equal(domainRefreshes, 1);
+
+  // Stale (>= 60s unsynced) window.focus while WS stays OPEN performs 1 coalesced recovery.
+  advance(FOCUS_REVALIDATE_MIN_AGE_MS);
+  host.dispatchEvent(new Event("focus"));
+  await flushTicks();
+  assert.equal(
+    revalidations,
+    2,
+    "stale (>= 60s) window.focus performs 1 bounded recovery even while WS stays OPEN",
+  );
+  assert.equal(domainRefreshes, 2);
+
+  // If a recovery fails (e.g. workspace hint during transient blip), the next focus retries immediately even < 60s.
+  failNextRevalidate = true;
+  sockets[0].onmessage({ data: '{"scope":"workspace"}' });
+  await flushTicks();
+  assert.equal(revalidations, 3);
+  assert.equal(domainRefreshes, 2);
+  advance(2_000);
+  host.dispatchEvent(new Event("focus"));
+  await flushTicks();
+  assert.equal(
+    revalidations,
+    4,
+    "failed prior recovery retries immediately on next window.focus",
+  );
+  assert.equal(domainRefreshes, 3);
 
   // Quiescing (>= 15s hidden) parks WS, and returning reconnects + triggers 1 catch-up HTTP recovery.
   show(false);
@@ -946,15 +981,15 @@ test("workspace socket skips window.focus and brief grace HTTP bursts while WebS
   sockets[1].readyState = 1;
   sockets[1].onopen();
   await flushTicks();
-  assert.equal(revalidations, 2);
-  assert.equal(domainRefreshes, 2);
+  assert.equal(revalidations, 5);
+  assert.equal(domainRefreshes, 4);
 
   // Disconnect while active schedules backoff; window.focus reconnects immediately and recovers on open.
   advance(1_000);
   sockets[1].readyState = 3;
   sockets[1].onclose();
   await flushTicks();
-  assert.equal(revalidations, 3);
+  assert.equal(revalidations, 6);
   host.dispatchEvent(new Event("focus"));
   assert.equal(
     sockets.length,
@@ -964,8 +999,575 @@ test("workspace socket skips window.focus and brief grace HTTP bursts while WebS
   sockets[2].readyState = 1;
   sockets[2].onopen();
   await flushTicks();
-  assert.equal(revalidations, 4);
-  assert.equal(domainRefreshes, 4);
+  assert.equal(revalidations, 7);
+  assert.equal(domainRefreshes, 6);
 
   stop();
+});
+
+test("real QueryClient + useWorkspaceSocket emits 0 HTTP requests on an 88ms tab switch after 18s staleTime", async (t) => {
+  let clock = 1_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const dom = createTestDom();
+  Object.assign(dom.window, {
+    navigator: { onLine: true },
+    location: new URL("https://owlspace.test/app/boards"),
+    matchMedia: () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+
+  const sockets = [];
+  class MockWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      sockets.push(this);
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+
+  const requestedPaths = [];
+  const capabilitiesPayload = {
+    tenancy_mode: "multi_organization",
+    auth_local_password: true,
+    auth_local_signup: false,
+    auth_owlauth: false,
+    space_files_enabled: true,
+    hosted_pages_enabled: true,
+    surfaces: [],
+  };
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      WebSocket: MockWebSocket,
+      navigator: dom.window.navigator,
+      location: dom.window.location,
+      fetch: async (input) => {
+        const req =
+          input instanceof globalThis.Request
+            ? input
+            : new globalThis.Request(input);
+        const { pathname } = new URL(req.url);
+        requestedPaths.push(pathname);
+        if (pathname === "/api/browser/auth/session") {
+          return globalThis.Response.json({
+            account_id: accountId,
+            display_name: "Maya Lin",
+            email: "maya@owlfoundry.org",
+            csrf_token: "csrf-short-focus",
+            must_change_password: false,
+            organizations: [org],
+            capabilities: capabilitiesPayload,
+          });
+        }
+        if (pathname.endsWith("/boards")) {
+          return globalThis.Response.json([
+            {
+              id: bid,
+              workspace_id: wid,
+              name: "Delivery",
+              position: 0,
+              auto_archive_days: null,
+              revision: 1,
+            },
+          ]);
+        }
+        if (pathname.endsWith("/agents")) {
+          return globalThis.Response.json([]);
+        }
+        if (pathname.endsWith("/cards")) {
+          return globalThis.Response.json([]);
+        }
+        return globalThis.Response.json({});
+      },
+    },
+    { dom },
+  );
+
+  const { QueryClientProvider, useQuery } =
+    await import("@tanstack/react-query");
+  const { queryClient, clearIdentity, useSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  const { boardsOptions, cardsOptions, workspaceAgentsOptions } =
+    await vite.ssrLoadModule("/src/api/boards.ts");
+  const { useWorkspaceSocket } = await vite.ssrLoadModule("/src/api/ws.ts");
+
+  const scope = { org: oid, workspace: wid };
+  function WorkspaceProbe() {
+    useSession();
+    useWorkspaceSocket(oid, wid);
+    useQuery(boardsOptions(scope));
+    useQuery(cardsOptions(scope, true));
+    useQuery(workspaceAgentsOptions(scope));
+    return null;
+  }
+
+  try {
+    clearIdentity(false);
+    await act(async () => {
+      root.render(
+        h(QueryClientProvider, { client: queryClient }, h(WorkspaceProbe)),
+      );
+    });
+    await flush();
+    assert.equal(sockets.length, 1);
+    await act(async () => {
+      sockets[0].readyState = 1;
+      sockets[0].onopen();
+    });
+    await flush();
+
+    // Clear initial mount + WS onopen requests, then advance 18s (> 15s default staleTime and session staleTime=0).
+    requestedPaths.length = 0;
+    clock += 18_000;
+
+    // Brief 88ms tab switch (visible -> hidden -> visible) + window.focus while WS remains continuously OPEN.
+    await act(async () => {
+      dom.document.visibilityState = "hidden";
+      dom.document.dispatchEvent({ type: "visibilitychange", bubbles: true });
+      dom.window.dispatchEvent({ type: "visibilitychange", bubbles: false });
+    });
+    clock += 88;
+    await act(async () => {
+      dom.document.visibilityState = "visible";
+      dom.document.dispatchEvent({ type: "visibilitychange", bubbles: true });
+      dom.window.dispatchEvent({ type: "visibilitychange", bubbles: false });
+      dom.window.dispatchEvent({ type: "focus", bubbles: false });
+    });
+    await flush();
+
+    assert.deepEqual(
+      requestedPaths,
+      [],
+      "short (< 60s) 88ms tab switch after 18s staleTime must emit 0 HTTP requests while WS is OPEN",
+    );
+  } finally {
+    await act(() => root.unmount());
+    clearIdentity(false);
+  }
+});
+
+test("real QueryClient + useWorkspaceSocket revalidates on stale (>= 60s) window.focus and catches an expired 401 session even while WS stays OPEN", async (t) => {
+  let clock = 2_000_000;
+  t.mock.method(Date, "now", () => clock);
+  const dom = createTestDom();
+  Object.assign(dom.window, {
+    navigator: { onLine: true },
+    location: new URL("https://owlspace.test/app/boards"),
+    matchMedia: () => ({
+      matches: false,
+      addEventListener() {},
+      removeEventListener() {},
+    }),
+  });
+
+  const sockets = [];
+  class MockWebSocket {
+    constructor(url) {
+      this.url = url;
+      this.readyState = 0;
+      sockets.push(this);
+    }
+    close() {
+      this.readyState = 3;
+      this.onclose?.();
+    }
+  }
+
+  let sessionValid = true;
+  const requestedPaths = [];
+  const capabilitiesPayload = {
+    tenancy_mode: "multi_organization",
+    auth_local_password: true,
+    auth_local_signup: false,
+    auth_owlauth: false,
+    space_files_enabled: true,
+    hosted_pages_enabled: true,
+    surfaces: [],
+  };
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      WebSocket: MockWebSocket,
+      navigator: dom.window.navigator,
+      location: dom.window.location,
+      fetch: async (input) => {
+        const req =
+          input instanceof globalThis.Request
+            ? input
+            : new globalThis.Request(input);
+        const { pathname } = new URL(req.url);
+        requestedPaths.push(pathname);
+        if (pathname === "/api/browser/auth/session") {
+          if (!sessionValid) {
+            return new globalThis.Response(null, { status: 401 });
+          }
+          return globalThis.Response.json({
+            account_id: accountId,
+            display_name: "Maya Lin",
+            email: "maya@owlfoundry.org",
+            csrf_token: "csrf-stale-focus",
+            must_change_password: false,
+            organizations: [org],
+            capabilities: capabilitiesPayload,
+          });
+        }
+        return globalThis.Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { QueryClientProvider } = await import("@tanstack/react-query");
+  const { queryClient, clearIdentity, useSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  const { useWorkspaceSocket } = await vite.ssrLoadModule("/src/api/ws.ts");
+
+  let observedSession;
+  function SessionSocketProbe() {
+    const session = useSession();
+    observedSession = session.data;
+    useWorkspaceSocket(
+      session.data ? oid : undefined,
+      session.data ? wid : undefined,
+    );
+    return null;
+  }
+
+  try {
+    clearIdentity(false);
+    await act(async () => {
+      root.render(
+        h(QueryClientProvider, { client: queryClient }, h(SessionSocketProbe)),
+      );
+    });
+    await flush();
+    assert.equal(sockets.length, 1);
+    await act(async () => {
+      sockets[0].readyState = 1;
+      sockets[0].onopen();
+    });
+    await flush();
+    assert.equal(observedSession?.account_id, accountId);
+
+    // Server session expires while the tab stays visible and WebSocket remains OPEN with no hint.
+    sessionValid = false;
+    requestedPaths.length = 0;
+    clock += FOCUS_REVALIDATE_MIN_AGE_MS;
+
+    await act(async () => {
+      dom.window.dispatchEvent({ type: "focus", bubbles: false });
+    });
+    await flush();
+
+    assert.ok(
+      requestedPaths.includes("/api/browser/auth/session"),
+      "stale (>= 60s) window.focus triggers session revalidation",
+    );
+    assert.equal(
+      observedSession,
+      null,
+      "expired 401 session clears identity immediately on stale window.focus",
+    );
+    assert.equal(
+      sockets[0].readyState,
+      3,
+      "expired session parks the open workspace socket",
+    );
+  } finally {
+    await act(() => root.unmount());
+    clearIdentity(false);
+  }
+});
+
+test("BoardSurface preserves server summary.dependency_blocked across same-revision CardInspector detail with an archived done predecessor", async (t) => {
+  const dom = createTestDom();
+  const archivedPredId = "0194f320-0011-7000-8000-000000000000";
+  const doneDownstreamId = "0194f320-0012-7000-8000-000000000000";
+  const board = {
+    id: bid,
+    workspace_id: wid,
+    name: "Release",
+    position: 0,
+    auto_archive_days: null,
+    revision: 1,
+  };
+  const columns = [
+    {
+      id: "col-done",
+      board_id: bid,
+      name: "Done",
+      category: "done",
+      position: 0,
+      revision: 1,
+    },
+  ];
+  const archivedPredecessor = {
+    id: archivedPredId,
+    board_id: bid,
+    column_id: "col-done",
+    category: "done",
+    card_number: 201,
+    position: 0,
+    priority: "medium",
+    title: "Archived done prerequisite",
+    body: "",
+    label_ids: [],
+    milestone_id: null,
+    parent_card_id: null,
+    execution_agent_id: null,
+    sub_cards_total: 0,
+    sub_cards_done: 0,
+    archived_at: "2026-12-20T00:00:00Z",
+    revision: 4,
+    updated_at: "2026-12-20T00:00:00Z",
+    summary: {
+      assignee_principal_ids: [],
+      comment_count: 0,
+      dependency_blocked: false,
+      has_open_gate: false,
+    },
+  };
+  const doneDownstream = {
+    id: doneDownstreamId,
+    board_id: bid,
+    column_id: "col-done",
+    category: "done",
+    card_number: 202,
+    position: 1,
+    priority: "high",
+    title: "Downstream card with archived predecessor",
+    body: "",
+    label_ids: [],
+    milestone_id: null,
+    parent_card_id: null,
+    execution_agent_id: null,
+    sub_cards_total: 0,
+    sub_cards_done: 0,
+    archived_at: null,
+    revision: 5,
+    updated_at: "2026-12-26T12:00:00Z",
+    summary: {
+      assignee_principal_ids: [],
+      comment_count: 0,
+      dependency_blocked: true,
+      has_open_gate: false,
+    },
+  };
+  const sameRevisionDetail = {
+    ...doneDownstream,
+    assignee_principal_ids: [],
+    prerequisite_ids: [archivedPredId],
+    blocking_gate: null,
+    work_claim: null,
+    artifacts: [],
+  };
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      fetch: async (input) => {
+        const req =
+          input instanceof globalThis.Request
+            ? input
+            : new globalThis.Request(input);
+        const u = new URL(req.url);
+        const { pathname, searchParams } = u;
+        if (pathname.endsWith(`/boards/${bid}`))
+          return globalThis.Response.json(board);
+        if (pathname.endsWith("/columns"))
+          return globalThis.Response.json(columns);
+        if (pathname.endsWith(`/cards/${doneDownstreamId}`))
+          return globalThis.Response.json(sameRevisionDetail);
+        if (pathname.endsWith("/cards")) {
+          return globalThis.Response.json(
+            searchParams.get("include_archived") === "true"
+              ? [archivedPredecessor, doneDownstream]
+              : [doneDownstream],
+          );
+        }
+        if (pathname.endsWith("/saved-view-defaults"))
+          return globalThis.Response.json({ definition: null });
+        return globalThis.Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { QueryClient, QueryClientProvider } =
+    await import("@tanstack/react-query");
+  const client = new QueryClient({
+    defaultOptions: {
+      queries: {
+        gcTime: Infinity,
+        retry: false,
+        staleTime: 60_000,
+        refetchOnWindowFocus: false,
+      },
+    },
+  });
+  const { LocaleProvider } = await vite.ssrLoadModule("/src/i18n/provider.tsx");
+  const { WorkspaceProjection } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceProjection.ts",
+  );
+  const { cardOptions } = await vite.ssrLoadModule("/src/api/boards.ts");
+  const { BoardSurface } = await vite.ssrLoadModule(
+    "/src/pages/boards/BoardColumns.tsx",
+  );
+
+  const scope = { org: oid, workspace: wid };
+  const people = { members: [], agents: [], principals: new Map() };
+  const props = { org, workspace, tenancy: "multi_organization" };
+
+  try {
+    // Cache the same-revision detail snapshot (as CardInspector does when opened and closed).
+    await client.fetchQuery(cardOptions(scope, doneDownstreamId));
+    await act(async () => {
+      root.render(
+        h(
+          QueryClientProvider,
+          { client },
+          h(
+            LocaleProvider,
+            null,
+            h(
+              WorkspaceProjection.Provider,
+              {
+                value: {
+                  people,
+                  channels: { data: [], isPending: false },
+                  interruptedAt: 0,
+                },
+              },
+              h(
+                MemoryRouter,
+                { initialEntries: [`/${oid}/${wid}/boards/${bid}`] },
+                h(BoardSurface, {
+                  props,
+                  scope,
+                  boardId: bid,
+                  card: undefined,
+                  cardLoading: false,
+                  context: undefined,
+                  account: accountId,
+                  writable: true,
+                  canManage: true,
+                  back: () => {},
+                  open: () => {},
+                }),
+              ),
+            ),
+          ),
+        ),
+      );
+    });
+    await flush();
+
+    assert.match(
+      dom.container.textContent,
+      /Waiting on another card/,
+      "same-revision detail must not clear server summary.dependency_blocked when prerequisite is archived",
+    );
+
+    // Even if a strictly newer detail snapshot arrives before list refresh, local derivation must reject archived prerequisites.
+    client.setQueryData(cardOptions(scope, doneDownstreamId).queryKey, {
+      ...sameRevisionDetail,
+      revision: 6,
+    });
+    await flush();
+    assert.match(
+      dom.container.textContent,
+      /Waiting on another card/,
+      "newer-revision local fallback must also treat archived done prerequisites as unsatisfied",
+    );
+  } finally {
+    await act(() => root.unmount());
+    client.clear();
+  }
+});
+
+test("cold-start locale chunk load failure renders static CSP-safe recovery UI with manual Reload", async (t) => {
+  const dom = createTestDom();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const { resolveBootstrapElement } = await vite.ssrLoadModule(
+    "/src/components/AppRecovery.tsx",
+  );
+
+  let reloads = 0;
+  try {
+    const element = await resolveBootstrapElement({
+      locale: "en",
+      loadCatalog: async () => {
+        throw new TypeError(
+          "Failed to fetch dynamically imported module: https://owlspace.test/assets/en-broken.js",
+        );
+      },
+      children: h("div", null, "Loaded App"),
+      onReload: () => {
+        reloads += 1;
+      },
+    });
+    await act(async () => {
+      root.render(element);
+    });
+    assert.match(
+      dom.container.textContent,
+      /OwlSpace could not load this page/,
+    );
+    assert.match(dom.container.textContent, /Reload OwlSpace/);
+    assert.equal(
+      reloads,
+      0,
+      "bootstrap recovery must never auto-reload in a loop",
+    );
+    const inlineStyles = dom.findAll(dom.container, (node) =>
+      node.attributes?.has?.("style"),
+    );
+    assert.equal(inlineStyles.length, 0, "zero inline style attributes");
+
+    const reloadButton = dom.findAll(
+      dom.container,
+      (node) => node.tagName === "BUTTON",
+    )[0];
+    assert.ok(reloadButton);
+    await act(async () => {
+      dom.reactProps(reloadButton).onClick();
+    });
+    assert.equal(reloads, 1);
+
+    const zhElement = await resolveBootstrapElement({
+      locale: "zh",
+      loadCatalog: async () => {
+        throw new Error("chunk network error");
+      },
+      children: h("div", null, "Loaded App"),
+      onReload: () => {
+        reloads += 1;
+      },
+    });
+    await act(async () => {
+      root.render(zhElement);
+    });
+    assert.match(dom.container.textContent, /无法加载此页面/);
+    assert.match(dom.container.textContent, /重新加载 OwlSpace/);
+  } finally {
+    await act(() => root.unmount());
+  }
 });

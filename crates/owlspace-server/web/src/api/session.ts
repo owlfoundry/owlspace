@@ -32,7 +32,13 @@ export const appUrl = (path: string) =>
 const raw = createBrowserClient();
 export const api = createBrowserClient();
 export const queryClient = new QueryClient({
-  defaultOptions: { queries: { retry: false, staleTime: 15_000 } },
+  defaultOptions: {
+    queries: {
+      retry: false,
+      staleTime: 15_000,
+      refetchOnWindowFocus: false,
+    },
+  },
   queryCache: new QueryCache({
     onError(error, query) {
       if (query.meta?.clearOnAccessLoss && isReadDenied(error)) {
