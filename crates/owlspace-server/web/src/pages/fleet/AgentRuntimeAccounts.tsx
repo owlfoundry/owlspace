@@ -1,5 +1,9 @@
 import { useQuery } from "@tanstack/react-query";
 import {
+  useInteractivePollInterval,
+  useResumeAfterIdlePoll,
+} from "../../api/polling-activity";
+import {
   api,
   checkApiResult,
   required,
@@ -24,6 +28,7 @@ import {
   accountProviderName,
   accountQuery,
   managedProviders,
+  RUNTIME_ACCOUNT_POLL_MS,
 } from "./runtime-account-data";
 
 const usageRoute =
@@ -49,6 +54,8 @@ export function AgentRuntimeAccounts({
   const { t } = useLocale();
   const provider = harness ? managedProviders.get(harness) : undefined;
   const action = useAction();
+  const pollInterval = useInteractivePollInterval(RUNTIME_ACCOUNT_POLL_MS);
+  const pollActive = pollInterval !== false;
   const usage = useQuery({
     queryKey: workspaceKey(
       path,
@@ -61,13 +68,32 @@ export function AgentRuntimeAccounts({
     queryFn: async ({ signal }) =>
       required(await api.GET(usageRoute, { params: { path }, signal })),
     meta: { clearOnAccessLoss: true },
-    refetchInterval: 45_000,
+    refetchInterval: pollInterval,
+    refetchOnWindowFocus: false,
     gcTime: 0,
   });
   const accounts = useQuery({
-    ...accountQuery({ org: path.org, machine: path.machine }, account),
+    ...accountQuery(
+      { org: path.org, machine: path.machine },
+      account,
+      pollInterval,
+    ),
     enabled: owner,
   });
+  useResumeAfterIdlePoll(
+    pollActive,
+    true,
+    usage.dataUpdatedAt,
+    RUNTIME_ACCOUNT_POLL_MS,
+    usage.refetch,
+  );
+  useResumeAfterIdlePoll(
+    pollActive,
+    owner,
+    accounts.dataUpdatedAt,
+    RUNTIME_ACCOUNT_POLL_MS,
+    accounts.refetch,
+  );
   const data = readable(usage);
   const directory =
     owner && accounts.isSuccess && accounts.fetchStatus !== "paused"

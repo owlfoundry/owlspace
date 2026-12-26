@@ -20,7 +20,7 @@ import {
 } from "../api/runtime-authority";
 import { queryClient, type Schema } from "../api/session";
 import { readable } from "../api/workspace";
-import { machineAgentsOptions } from "../api/boards";
+import { machineAgentsOptions, workspaceAgentsOptions } from "../api/boards";
 import { useWorkspaceProjection } from "../shell/WorkspaceProjection";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import { useSettingsEntry } from "../shell/SettingsNav";
@@ -214,6 +214,22 @@ function CloudAgentDetails({
       canCleanup={capabilities.canCleanup}
       canUnbind={capabilities.canUnbind}
       credentialChanged={(active) => {
+        queryClient.setQueryData(
+          workspaceAgentsOptions(scope).queryKey,
+          (entries) =>
+            entries?.map((entry) =>
+              entry.machine.machine_id === machine.machine_id
+                ? {
+                    ...entry,
+                    agents: entry.agents.map((row) =>
+                      row.agent_id === agent.agent_id
+                        ? { ...row, credential_active: active }
+                        : row,
+                    ),
+                  }
+                : entry,
+            ),
+        );
         queryClient.setQueryData(
           machineAgentsOptions(scope, machine.machine_id).queryKey,
           (rows) =>

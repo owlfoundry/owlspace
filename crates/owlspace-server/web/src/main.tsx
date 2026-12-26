@@ -13,11 +13,13 @@ import { captureInstall } from "./platform/install-state";
 import { fitVisualViewport } from "./platform/visual-viewport";
 import { ThemeProvider } from "./theme";
 import { initializeLocale, LocaleProvider } from "./i18n/provider";
+import { ensureCatalog } from "./i18n/translate";
 import { App } from "./App";
 import {
   AppErrorBoundary,
   AppRecovery,
   PreloadNotice,
+  resolveBootstrapElement,
 } from "./components/AppRecovery";
 import { appUrl, basePath, queryClient } from "./api/session";
 import "./styles/tokens.css";
@@ -44,7 +46,7 @@ const root = document.getElementById("root");
 if (root) {
   const installation = captureInstall();
   import.meta.hot?.dispose(installation.dispose);
-  initializeLocale();
+  const initialLocale = initializeLocale();
   const releaseViewport = fitVisualViewport(document.documentElement);
   import.meta.hot?.dispose(releaseViewport);
   const router = createBrowserRouter(
@@ -72,19 +74,24 @@ if (root) {
     observeHistory(historyAction, window.history.state);
   });
   import.meta.hot?.dispose(stopHistory);
+  const app = await resolveBootstrapElement({
+    locale: initialLocale,
+    loadCatalog: ensureCatalog,
+    children: (
+      <QueryClientProvider client={queryClient}>
+        <LocaleProvider>
+          <InstallProvider controller={installation}>
+            <AppErrorBoundary>
+              <RouterProvider router={router} />
+            </AppErrorBoundary>
+          </InstallProvider>
+        </LocaleProvider>
+      </QueryClientProvider>
+    ),
+  });
   createRoot(root).render(
     <StrictMode>
-      <QueryClientProvider client={queryClient}>
-        <ThemeProvider>
-          <LocaleProvider>
-            <InstallProvider controller={installation}>
-              <AppErrorBoundary>
-                <RouterProvider router={router} />
-              </AppErrorBoundary>
-            </InstallProvider>
-          </LocaleProvider>
-        </ThemeProvider>
-      </QueryClientProvider>
+      <ThemeProvider>{app}</ThemeProvider>
     </StrictMode>,
   );
 }

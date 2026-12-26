@@ -3,7 +3,6 @@ import { ListPage } from "../../components/layout/PageLayout";
 import { WorkBar } from "../../shell/WorkBar";
 import { LabelTag, PriorityBadge } from "../../components/ui/Signals";
 import { codeLabel } from "../../i18n/labels";
-import { translator } from "../../i18n/translate";
 import { useLocale } from "../../i18n/provider";
 import { useQueries, useQuery } from "@tanstack/react-query";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -13,6 +12,7 @@ import {
   cardOptions,
   cardsOptions,
   columnsOptions,
+  type Card,
 } from "../../api/boards";
 import { accessLost, readable, type Scope } from "../../api/workspace";
 import {
@@ -33,7 +33,15 @@ import { SavedViewManager } from "./SavedViews";
 import { type ReturnContext } from "./cardNavigation";
 import { useCardView, CardViewToolbar } from "./BoardToolbar";
 
-const english = translator("en");
+const englishCategories: Record<Card["category"], string> = {
+  backlog: "Backlog",
+  ready: "Ready",
+  active: "In progress",
+  review: "In review",
+  blocked: "Blocked",
+  done: "Done",
+  cancelled: "Canceled",
+};
 
 export function WorkspaceCards({
   props,
@@ -72,7 +80,10 @@ export function WorkspaceCards({
     ),
   );
   const details = useQueries({
-    queries: (cards ?? []).map(({ id }) => cardOptions(scope, id)),
+    queries: (cards ?? []).map((entry) => ({
+      ...cardOptions(scope, entry.id),
+      enabled: entry.summary == null,
+    })),
   });
 
   const empty = cards?.length === 0;
@@ -204,11 +215,22 @@ export function WorkspaceCards({
           </thead>
           <tbody>
             {cards.map((entry, index) => {
+              const summary = entry.summary;
               const detail = details[index];
-              if (detail && accessLost(detail.error)) return null;
+              if (summary == null && detail && accessLost(detail.error))
+                return null;
               const board = boards.find(({ id }) => id === entry.board_id);
               const column = locations.get(entry.column_id);
-              const ids = detail && readable(detail)?.assignee_principal_ids;
+              const snapshot = detail ? readable(detail) : undefined;
+              const newerSnapshot =
+                snapshot && snapshot.revision > entry.revision
+                  ? snapshot
+                  : undefined;
+              const ids =
+                newerSnapshot?.assignee_principal_ids ??
+                (summary
+                  ? summary.assignee_principal_ids
+                  : snapshot?.assignee_principal_ids);
               const assignees = model.people.members.filter(
                 ({ principal_id }) => ids?.includes(principal_id),
               );
@@ -221,7 +243,7 @@ export function WorkspaceCards({
               const normalizedColumn = column?.trim().toLowerCase();
               const repeatsCategory = [
                 category,
-                codeLabel(english, entry.category),
+                englishCategories[entry.category],
               ].some((label) => label.toLowerCase() === normalizedColumn);
               const mobileOrigin = [
                 board?.name,

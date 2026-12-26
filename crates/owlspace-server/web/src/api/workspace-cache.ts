@@ -28,10 +28,29 @@ export function visibleChatFiles<T extends { pages: { generation: number }[] }>(
 export const isChatFilesQuery = (key: readonly unknown[], scope: Scope) =>
   keyStartsWith(key, chatFilesKey(scope));
 
+export function isTransientRefreshError(error: unknown): boolean {
+  if (error == null) return false;
+  if (
+    typeof error === "object" &&
+    "name" in error &&
+    error.name === "AbortError"
+  ) {
+    return false;
+  }
+  if (
+    typeof error === "object" &&
+    "status" in error &&
+    (error.status === 403 || error.status === 404)
+  ) {
+    return false;
+  }
+  return true;
+}
+
 function createChatFilesAccess(client: QueryClient, scope: Scope) {
   const filters = { queryKey: chatFilesKey(scope) };
   let generation = 0;
-  let running: Promise<void> | undefined;
+  let running: Promise<boolean> | undefined;
   const listeners = new Set<() => void>();
   const snapshot = () => generation;
   const subscribe = (notify: () => void) => {
@@ -58,6 +77,10 @@ function createChatFilesAccess(client: QueryClient, scope: Scope) {
           started = generation;
           await client.invalidateQueries(filters, { cancelRefetch: false });
         } while (started !== generation);
+        return !client
+          .getQueryCache()
+          .findAll({ ...filters, type: "active" })
+          .some((query) => isTransientRefreshError(query.state.error));
       } finally {
         running = undefined;
       }

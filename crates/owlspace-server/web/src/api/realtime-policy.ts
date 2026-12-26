@@ -9,6 +9,7 @@ import {
   chatFilesKey,
   isChatFilesQuery,
   isDiscussionDetail,
+  isTransientRefreshError,
   workspaceDomains,
   type Scope,
 } from "./workspace-cache.ts";
@@ -127,6 +128,13 @@ async function refreshWorkspaceDomains(
       );
     },
   });
+  return !client
+    .getQueryCache()
+    .findAll({
+      type: "active",
+      predicate: ({ queryKey }) => matching(queryKey),
+    })
+    .some((query) => isTransientRefreshError(query.state.error));
 }
 
 export async function refreshWorkspaceQueries(
@@ -134,12 +142,13 @@ export async function refreshWorkspaceQueries(
   scope: Scope,
   topic?: string,
 ) {
-  await Promise.all([
+  const [filesOk, domainsOk] = await Promise.all([
     workspaceEventQuery(chatFilesKey(scope), scope, topic)
       ? chatFilesAccess(client, scope).refresh()
-      : undefined,
+      : true,
     refreshWorkspaceDomains(client, scope, topic),
   ]);
+  return filesOk !== false && domainsOk !== false;
 }
 
 export function workspaceVisibilityRefresh(
@@ -148,13 +157,19 @@ export function workspaceVisibilityRefresh(
   isCurrent: () => boolean,
 ) {
   const files = chatFilesAccess(client, scope);
-  const domains = queueVisibilityRefresh(async (topic) => {
-    if (isCurrent()) await refreshWorkspaceDomains(client, scope, topic);
-  });
+  const domains = queueVisibilityRefresh(async (topic) =>
+    isCurrent() ? refreshWorkspaceDomains(client, scope, topic) : true,
+  );
   return {
     files: files.refresh,
     domains,
-    channels: () => Promise.all([files.refresh(), domains("channels")]),
+    channels: async () => {
+      const [filesOk, domainsOk] = await Promise.all([
+        files.refresh(),
+        domains("channels"),
+      ]);
+      return filesOk !== false && domainsOk !== false;
+    },
   };
 }
 
@@ -200,20 +215,22 @@ const visibilityPriority: Record<VisibilityTopic, number> = {
   organization: 3,
 };
 export function queueVisibilityRefresh(
-  job: (_topic: VisibilityTopic) => Promise<void>,
+  job: (_topic: VisibilityTopic) => Promise<boolean | void>,
 ) {
   let next: VisibilityTopic | undefined;
-  let running: Promise<void> | undefined;
+  let running: Promise<boolean> | undefined;
   return (topic: VisibilityTopic) => {
     if (!next || visibilityPriority[topic] > visibilityPriority[next])
       next = topic;
     running ??= Promise.resolve().then(async () => {
+      let ok = true;
       try {
         while (next) {
           const current = next;
           next = undefined;
-          await job(current);
+          if ((await job(current)) === false) ok = false;
         }
+        return ok;
       } finally {
         running = undefined;
       }

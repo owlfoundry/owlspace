@@ -935,7 +935,7 @@ test("workspace socket refreshes org/personal files on recovery and organization
     for (const key of orgScopedKeys) client.setQueryData(key, { fresh: true });
   };
   const tick = async () => {
-    for (let i = 0; i < 12; i++) await Promise.resolve();
+    for (let i = 0; i < 24; i++) await Promise.resolve();
   };
 
   const sockets = [];
@@ -1019,6 +1019,8 @@ test("workspace socket refreshes org/personal files on recovery and organization
   }
 
   // 5. Window focus recovery refreshes org/personal files and quota caches.
+  let focusClock = 0;
+  let focusSocket;
   const waitingFocus = [];
   const stopFocus = startWorkspaceSocket(
     wsActiveId,
@@ -1030,9 +1032,19 @@ test("workspace socket refreshes org/personal files on recovery and organization
         workspaceVisibilityRefresh(client, scope, isCurrent),
     },
     host,
-    (url) => ({ url, close() {} }),
+    (url) => {
+      focusSocket = { url, readyState: 0, close() {} };
+      return focusSocket;
+    },
+    () => focusClock,
   );
   t.after(stopFocus);
+  focusSocket.readyState = 1;
+  focusSocket.onopen();
+  await tick();
+  waitingFocus.shift()(true);
+  await tick();
+  focusClock += 60_000;
   seedAll();
   host.dispatchEvent(new Event("focus"));
   await tick();

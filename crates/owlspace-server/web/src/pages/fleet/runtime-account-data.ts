@@ -4,16 +4,20 @@ import { runtimeName, type BindingPath } from "./Runtime";
 
 const machineRoute =
   "/api/browser/organizations/{org}/machines/{machine}/runtime-accounts";
+export const RUNTIME_ACCOUNT_POLL_MS = 45_000;
+
 export const accountQuery = (
   path: Pick<BindingPath, "org" | "machine">,
   account: string,
+  refetchInterval: number | false = RUNTIME_ACCOUNT_POLL_MS,
 ) =>
   queryOptions({
     queryKey: ["runtime-accounts", path.org, path.machine, account],
     queryFn: async ({ signal }) =>
       required(await api.GET(machineRoute, { params: { path }, signal })),
     meta: { clearOnAccessLoss: true },
-    refetchInterval: 45_000,
+    refetchInterval,
+    refetchOnWindowFocus: false,
     gcTime: 0,
   });
 

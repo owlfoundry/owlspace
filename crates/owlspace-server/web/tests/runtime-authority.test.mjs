@@ -1508,7 +1508,7 @@ test("a denied runtime read clears instructions, connections, bindings, catalog,
 
 test("workspace machine Agent projections have a shared access-loss key and scoped requests", async (t) => {
   const vite = await applicationModules(t);
-  const { machineAgentsOptions } =
+  const { machineAgentsOptions, workspaceAgentsOptions } =
     await vite.ssrLoadModule("/src/api/boards.ts");
   const { api } = await vite.ssrLoadModule("/src/api/session.ts");
   const data = [{ agent_id: "release" }];
@@ -1517,6 +1517,23 @@ test("workspace machine Agent projections have a shared access-loss key and scop
     response: new globalThis.Response(),
   }));
   const scope = { org: "design", workspace: "studio" };
+  const workspaceOptions = workspaceAgentsOptions(scope);
+  assert.deepEqual(
+    workspaceOptions.queryKey,
+    workspaceAgentsOptions({ ...scope }).queryKey,
+  );
+  assert.notDeepEqual(
+    workspaceOptions.queryKey,
+    workspaceAgentsOptions({ ...scope, workspace: "other" }).queryKey,
+  );
+  assert.equal(workspaceOptions.meta.clearOnAccessLoss, true);
+  const signal = new globalThis.AbortController().signal;
+  assert.equal(await workspaceOptions.queryFn({ signal }), data);
+  assert.deepEqual(get.mock.calls[0].arguments, [
+    "/api/browser/organizations/{org}/workspaces/{workspace}/agents",
+    { params: { path: scope }, signal },
+  ]);
+
   const options = machineAgentsOptions(scope, "machine");
   assert.deepEqual(
     options.queryKey,
@@ -1531,9 +1548,8 @@ test("workspace machine Agent projections have a shared access-loss key and scop
     machineAgentsOptions({ ...scope, workspace: "other" }, "machine").queryKey,
   );
   assert.equal(options.meta.clearOnAccessLoss, true);
-  const signal = new globalThis.AbortController().signal;
   assert.equal(await options.queryFn({ signal }), data);
-  assert.deepEqual(get.mock.calls[0].arguments, [
+  assert.deepEqual(get.mock.calls[1].arguments, [
     "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents",
     { params: { path: { ...scope, machine: "machine" } }, signal },
   ]);

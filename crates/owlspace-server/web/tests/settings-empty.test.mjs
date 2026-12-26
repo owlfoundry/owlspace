@@ -40,13 +40,10 @@ test("Automation guides require an eligible target; unavailable targets keep the
   const { client, render, load } = await settings(t);
   const { Automation } = await load("pages/Automation.tsx");
   const { workspaceKey } = await load("api/workspace.ts");
-  const { workspaceMachineOptions } = await load("api/projects.ts");
-  const { machineAgentsOptions } = await load("api/boards.ts");
+  const { workspaceAgentsOptions } = await load("api/boards.ts");
   const props = { org, workspace, tenancy: "single_organization" };
-  const agents = machineAgentsOptions(scope, "local").queryKey;
-  client.setQueryData(workspaceMachineOptions(scope).queryKey, [
-    { machine_id: "local" },
-  ]);
+  const fleetKey = workspaceAgentsOptions(scope).queryKey;
+  const localMachine = { machine_id: "local" };
   client.setQueryData(workspaceKey(scope, "automation", "schedule"), []);
   client.setQueryData(workspaceKey(scope, "automation", "event_trigger"), []);
   const target = {
@@ -57,12 +54,17 @@ test("Automation guides require an eligible target; unavailable targets keep the
   const loading = render(Automation, props);
   assert.doesNotMatch(loading, guide);
   assert.doesNotMatch(loading, /View agents|Create schedule/);
-  client.setQueryData(agents, [{ ...target, dispatch_eligible: false }]);
+  client.setQueryData(fleetKey, [
+    {
+      machine: localMachine,
+      agents: [{ ...target, dispatch_eligible: false }],
+    },
+  ]);
   const unavailable = render(Automation, props);
   assert.match(unavailable, /href="\/studio\/agents"[^>]*>View agents/);
   assert.doesNotMatch(unavailable, /Create schedule/);
   assert.doesNotMatch(unavailable, guide);
-  client.setQueryData(agents, [target]);
+  client.setQueryData(fleetKey, [{ machine: localMachine, agents: [target] }]);
   for (const [path, action] of [
     ["/", "Create schedule"],
     ["/?show=triggers", "Create event trigger"],

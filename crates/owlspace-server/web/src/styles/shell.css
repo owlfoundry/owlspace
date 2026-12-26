@@ -15,6 +15,73 @@
 .shell--collapsed > .sidebar {
   display: none;
 }
+.shell-boot-switchers {
+  padding: 4px;
+  gap: 7px;
+}
+.shell-boot-bar {
+  display: block;
+  block-size: 11px;
+  inline-size: 68%;
+  border-radius: 5px;
+  background: var(--owl-surface-hover);
+}
+.shell-boot-bar--org {
+  block-size: 9px;
+  inline-size: 46%;
+}
+.shell-boot-bar--ws {
+  block-size: 14px;
+  inline-size: 74%;
+}
+.shell-boot-bar--heading {
+  block-size: 16px;
+  inline-size: 136px;
+}
+.shell-boot-search {
+  min-block-size: 32px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-sm);
+  background: var(--owl-surface);
+}
+.shell-boot-nav {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+}
+.shell-boot-nav-item,
+.shell-boot-profile {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 32px;
+  padding: 5px 8px;
+}
+.shell-boot-nav-item:nth-child(even) > .shell-boot-bar {
+  inline-size: 52%;
+}
+.shell-boot-dot {
+  flex: none;
+  inline-size: 15px;
+  block-size: 15px;
+  border-radius: 4px;
+  background: var(--owl-surface-hover);
+}
+.shell-boot-avatar {
+  flex: none;
+  inline-size: 26px;
+  block-size: 26px;
+  border-radius: 50%;
+  background: var(--owl-surface-hover);
+}
+@media (width < 960px) {
+  .shell--boot-skeleton {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .shell--boot-skeleton > .sidebar {
+    display: none;
+  }
+}
 .ui-sidebar {
   background: var(--owl-shell);
 }

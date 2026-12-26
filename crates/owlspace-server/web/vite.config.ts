@@ -6,5 +6,23 @@ import { defineConfig } from "vite";
 export default defineConfig({
   base: "./",
   plugins: [react(), tailwindcss()],
-  build: { assetsInlineLimit: 0 },
+  build: {
+    assetsInlineLimit: 0,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            {
+              name: "vendor-react",
+              test: /[\\/]node_modules[\\/](?:react|react-dom|scheduler)[\\/]/,
+            },
+            {
+              name: "vendor-router-query",
+              test: /[\\/]node_modules[\\/](?:react-router|@tanstack|openapi-fetch)[\\/]/,
+            },
+          ],
+        },
+      },
+    },
+  },
 });

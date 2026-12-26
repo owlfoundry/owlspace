@@ -1,6 +1,5 @@
 import { cardListQuerySerializer } from "./card-views";
-import { queryOptions, useQueries, useQuery } from "@tanstack/react-query";
-import { workspaceMachineOptions } from "./projects";
+import { queryOptions, useQuery } from "@tanstack/react-query";
 import { api, ApiError, required, type Schema } from "./session";
 import {
   boardApi,
@@ -129,6 +128,19 @@ export const milestonesOptions = (scope: Scope) =>
         }),
       ),
   });
+export const workspaceAgentsOptions = (scope: Scope) =>
+  queryOptions({
+    queryKey: workspaceKey(scope, "fleet", "agents"),
+    meta: { clearOnAccessLoss: true },
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(`${workspaceApi}/agents`, {
+          params: { path: scope },
+          signal,
+        }),
+      ),
+  });
+
 export const machineAgentsOptions = (scope: Scope, machine: string) =>
   queryOptions({
     queryKey: workspaceKey(scope, "fleet", machine, "agents"),
@@ -164,22 +176,13 @@ export function usePeople(scope: Scope) {
       return members;
     },
   });
-  const machines = useQuery(workspaceMachineOptions(scope));
-  const visibleMachines = readable(machines) ?? [];
-  const agents = useQueries({
-    queries: visibleMachines.map(({ machine_id }) =>
-      machineAgentsOptions(scope, machine_id),
-    ),
-  });
-  const fleet = visibleMachines.map((machine, index) => {
-    const query = agents[index];
-    return {
-      machine,
-      agents: query ? (readable(query) ?? []) : [],
-      error: query?.error,
-      pending: query?.isPending ?? true,
-    };
-  });
+  const fleetQuery = useQuery(workspaceAgentsOptions(scope));
+  const fleet = (readable(fleetQuery) ?? []).map(({ machine, agents }) => ({
+    machine,
+    agents: agents ?? [],
+    error: null as Error | null,
+    pending: false,
+  }));
   return {
     members: (readable(roster) ?? []).flatMap((member) =>
       member.principal_id
@@ -188,12 +191,12 @@ export function usePeople(scope: Scope) {
     ),
     roster: readable(roster) ?? [],
     fleet,
-    fleetPending: machines.isPending,
-    fleetError: machines.error,
+    fleetPending: fleetQuery.isPending,
+    fleetError: fleetQuery.error,
     agents: fleet.flatMap(({ machine, agents }) =>
       agents.map((agent) => ({ ...agent, machine_id: machine.machine_id })),
     ),
-    agentsReady: machines.isSuccess && agents.every((query) => query.isSuccess),
+    agentsReady: fleetQuery.isSuccess,
   };
 }
 export type People = ReturnType<typeof usePeople>;

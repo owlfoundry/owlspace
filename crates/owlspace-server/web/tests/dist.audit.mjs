@@ -338,3 +338,40 @@ test("pre-paint theme colors match the exact light and dark CSS tokens", async (
     }
   }
 });
+
+test("entry JS chunk stays under 300 KB and locale catalogs split into separate lazy chunks", async () => {
+  const indexHtml = await text(dist, "index.html");
+  const entryMatch = indexHtml.match(
+    /<script\s+type="module"\s+crossorigin\s+src="\.\/(assets\/index-[^"]+\.js)"/,
+  );
+  assert.ok(entryMatch, "Could not locate entry module script in index.html");
+  const entryPath = entryMatch[1];
+  const entryBytes = await readFile(new URL(entryPath, dist));
+  assert.ok(
+    entryBytes.byteLength < 300 * 1024,
+    `Expected entry chunk ${entryPath} (${entryBytes.byteLength} bytes) to be < 300 KB`,
+  );
+
+  const assetPaths = (await files(dist)).filter((name) =>
+    name.startsWith("assets/"),
+  );
+  assert.ok(
+    assetPaths.some((name) => /^assets\/en-[^/]+\.js$/.test(name)),
+    "Expected lazy English catalog chunk assets/en-*.js",
+  );
+  assert.ok(
+    assetPaths.some((name) => /^assets\/zh-[^/]+\.js$/.test(name)),
+    "Expected lazy Chinese catalog chunk assets/zh-*.js",
+  );
+  assert.doesNotMatch(
+    indexHtml,
+    /assets\/(?:en|zh)-[^"']+\.js/,
+    "index.html must not statically preload locale catalogs",
+  );
+  const entryText = entryBytes.toString("utf8");
+  assert.doesNotMatch(entryText, /本工作区暂未另建订阅/);
+  assert.doesNotMatch(
+    entryText,
+    /No workspace-specific webhooks registered yet/,
+  );
+});
