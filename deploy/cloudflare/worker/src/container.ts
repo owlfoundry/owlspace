@@ -1,10 +1,11 @@
 import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 
-import { arm, type GatewayEnv } from "./transport";
+import { arm, type GatewayEnv, withCoreBudget } from "./transport";
 
 const PORT = 8080;
 const IDLE_MS = 120_000;
 const STARTUP_MS = 25_000;
+const READINESS_PROBE_MS = 5_000;
 const WAKE_HOST = "core-wake.internal";
 const WAKE_PATH = "/wake";
 const WAKE_BODY_BYTES = 256;
@@ -67,10 +68,22 @@ export class CoreAppContainerDO extends DurableObject<GatewayEnv> {
   }
 
   private async start(container: Container): Promise<void> {
+    const deadline = Date.now() + STARTUP_MS;
+    await withCoreBudget(STARTUP_MS, (signal) =>
+      this.waitUntilReady(container, deadline, signal),
+    );
+  }
+
+  private async waitUntilReady(
+    container: Container,
+    deadline: number,
+    signal: AbortSignal,
+  ): Promise<void> {
     if (!container.running) {
       const image = this.env.CORE_CONTAINER_IMAGE ?? container.images.base;
       if (!image) throw new Error("Core container image not configured");
       await this.interceptWake(container);
+      signal.throwIfAborted();
       container.start({
         image,
         enableInternet: true,
@@ -85,14 +98,20 @@ export class CoreAppContainerDO extends DurableObject<GatewayEnv> {
     }
     await container.setInactivityTimeout(IDLE_MS);
     const backend = container.getTcpPort(PORT);
-    const deadline = Date.now() + STARTUP_MS;
-    while (Date.now() < deadline) {
+    while (!signal.aborted && Date.now() < deadline) {
       try {
-        const response = await backend.fetch("http://container/readyz", {
-          signal: AbortSignal.timeout(1000),
-        });
-        await response.body?.cancel();
-        if (response.ok) {
+        const ready = await withCoreBudget(
+          Math.min(READINESS_PROBE_MS, deadline - Date.now()),
+          async (probe) => {
+            const response = await backend.fetch("http://container/readyz", {
+              signal: AbortSignal.any([signal, probe]),
+            });
+            await response.body?.cancel();
+            return response.ok;
+          },
+        );
+        signal.throwIfAborted();
+        if (ready) {
           this.ready = true;
           return;
         }

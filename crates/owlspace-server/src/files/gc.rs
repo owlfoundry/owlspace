@@ -9,7 +9,10 @@ use uuid::Uuid;
 
 use crate::{
     authority::{AuthorityError, lock_busy},
-    jobs::scan::{Queue, Scan},
+    jobs::{
+        JobError, maintenance_unit_deadline, save_maintenance_checkpoint,
+        scan::{Attempt, Queue, Scan},
+    },
 };
 
 use super::{
@@ -18,6 +21,7 @@ use super::{
     store::{COPY_TIMEOUT, StoreError},
 };
 
+const FILE_RETRY: Duration = Duration::seconds(30);
 const FILE_PASS_BUDGET: std::time::Duration = std::time::Duration::from_secs(5);
 
 pub(crate) async fn enqueue(
@@ -212,7 +216,7 @@ async fn queue_workspace_payloads(
     Ok(done)
 }
 
-#[derive(sqlx::FromRow)]
+#[derive(Clone, sqlx::FromRow)]
 #[allow(clippy::struct_field_names)] // SQL projection uses the physical column names.
 struct QueueNamespace {
     organization_id: Uuid,
@@ -243,6 +247,15 @@ pub struct FileJobs {
     pub next_wake_at: Option<OffsetDateTime>,
 }
 
+#[derive(Default)]
+pub(crate) struct FileMaintenance {
+    pub(crate) processed: u64,
+    pub(crate) failed: u64,
+    pub(crate) more_possible: bool,
+    pub(crate) blocked: bool,
+    pub(crate) advanced: bool,
+}
+
 impl SpaceFiles {
     /// Process a bounded batch of expired intents and due payload deletion work.
     pub async fn run_file_jobs(&self, batch: u32) -> Result<FileJobs> {
@@ -256,7 +269,7 @@ impl SpaceFiles {
         .await
         {
             Ok(result) => result?,
-            Err(_) => Some(OffsetDateTime::now_utc()),
+            Err(_) => Some(OffsetDateTime::now_utc() + FILE_RETRY),
         };
         Ok(FileJobs {
             processed,
@@ -270,9 +283,19 @@ impl SpaceFiles {
         deadline: Instant,
         processed: &mut u64,
     ) -> Result<Option<OffsetDateTime>> {
-        let mut busy = HashSet::new();
-        self.retire_workspace_payloads(i64::from(limit), &mut busy)
+        let retirement = Queue::FileRetirement
+            .scan(
+                &self.pool,
+                ",NULL::uuid AS owner_account_id",
+                1,
+                1,
+                deadline - FILE_PASS_BUDGET * 3 / 4,
+                |candidate: QueueNamespace| {
+                    self.retire_workspace_payloads(candidate, i64::from(limit))
+                },
+            )
             .await?;
+        let mut busy = HashSet::new();
         // Yield at a row boundary to checkpoint expiry before handing off to blob GC.
         let expiry_deadline = deadline - FILE_PASS_BUDGET / 2;
         self.expire_intents(limit, expiry_deadline, &mut busy, processed)
@@ -280,20 +303,28 @@ impl SpaceFiles {
         let retry = self
             .collect_due_blobs(limit, deadline, &mut busy, processed)
             .await?;
-        let next: Option<OffsetDateTime> = sqlx::query_scalar(
-            "SELECT LEAST(
-            (SELECT MIN(expires_at) FROM upload_intents WHERE status IN ('pending', 'publishing')),
-            (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs),
-            (SELECT MIN(deleted_at) FROM workspaces WHERE status='deleted' AND files_retired_at IS NULL))",
-        ).fetch_one(&self.pool).await?;
-        if retry || !busy.is_empty() {
-            let now = OffsetDateTime::now_utc();
-            let retry_at = now + Duration::seconds(1);
-            return Ok(Some(
-                next.filter(|&at| at > now)
-                    .map_or(retry_at, |at| at.min(retry_at)),
-            ));
-        }
+        let retry_busy = (retry || !busy.is_empty()) && *processed == 0;
+        let next = sqlx::query_scalar(
+            "WITH head AS (SELECT LEAST(
+                (SELECT MIN(expires_at) FROM upload_intents WHERE status IN ('pending', 'publishing')),
+                (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs)
+            ) AS due_at, (SELECT MIN(deleted_at) FROM workspaces
+                WHERE status='deleted' AND files_retired_at IS NULL) AS retirement_at)
+            SELECT LEAST(
+                CASE WHEN $1 AND due_at <= statement_timestamp() THEN LEAST(
+                    statement_timestamp() + $2 * interval '1 second',
+                    (SELECT MIN(expires_at) FROM upload_intents WHERE status IN ('pending', 'publishing')
+                        AND expires_at > statement_timestamp()),
+                    (SELECT MIN(GREATEST(not_before, lease_until)) FROM blob_gc_jobs
+                        WHERE GREATEST(not_before, lease_until) > statement_timestamp())
+                ) ELSE due_at END,
+                CASE WHEN $3 AND retirement_at <= statement_timestamp() THEN LEAST(
+                    statement_timestamp() + $2 * interval '1 second',
+                    (SELECT MIN(deleted_at) FROM workspaces WHERE status='deleted' AND files_retired_at IS NULL
+                        AND deleted_at > statement_timestamp())
+                ) ELSE retirement_at END
+            ) FROM head",
+        ).bind(retry_busy).bind(FILE_RETRY.as_seconds_f64()).bind(retirement.processed == 0).fetch_one(&self.pool).await?;
         Ok(next)
     }
 
@@ -465,42 +496,39 @@ impl SpaceFiles {
 
     async fn retire_workspace_payloads(
         &self,
+        candidate: QueueNamespace,
         limit: i64,
-        busy: &mut HashSet<FileNamespace>,
-    ) -> Result<()> {
-        let candidates: Vec<(Uuid, Uuid)> = sqlx::query_as(
-            "SELECT organization_id,id FROM workspaces WHERE status='deleted' AND files_retired_at IS NULL
-             ORDER BY deleted_at,organization_id,id LIMIT 32",
-        ).fetch_all(&self.pool).await?;
-        for (organization_id, workspace_id) in candidates {
-            let scope = WorkspaceScope {
-                organization_id,
-                workspace_id,
-            };
-            let result = async {
-                let mut tx = self.gc_transaction().await?;
-                lock_gc_org(&mut tx, organization_id, false).await?;
-                let pending = sqlx::query_scalar::<_, bool>("SELECT true FROM workspaces
-                    WHERE (organization_id,id)=($1,$2) AND status='deleted' AND files_retired_at IS NULL FOR UPDATE SKIP LOCKED")
-                    .bind(organization_id).bind(workspace_id).fetch_optional(&mut *tx).await?;
-                if pending.is_none() { return Ok(false); }
-                if queue_workspace_payloads(&mut tx, scope, limit).await? {
-                    sqlx::query("UPDATE workspaces SET files_retired_at=statement_timestamp() WHERE (organization_id,id)=($1,$2)")
-                        .bind(organization_id).bind(workspace_id).execute(&mut *tx).await?;
-                }
-                tx.commit().await?;
-                Ok(true)
-            }.await;
-            match result {
-                Ok(true) => break,
-                Ok(false) => (),
-                Err(FileError::Database(error)) if lock_busy(&error) => {
-                    busy.insert(scope.into());
-                }
-                Err(error) => return Err(error),
+    ) -> Result<Attempt> {
+        let organization_id = candidate.organization_id;
+        let workspace_id = candidate
+            .workspace_id
+            .expect("retirement queue is Workspace-scoped");
+        let scope = WorkspaceScope {
+            organization_id,
+            workspace_id,
+        };
+        let result = async {
+            let mut tx = self.gc_transaction().await?;
+            lock_gc_org(&mut tx, organization_id, false).await?;
+            let pending = sqlx::query_scalar::<_, bool>("SELECT true FROM workspaces
+                WHERE (organization_id,id)=($1,$2) AND status='deleted' AND files_retired_at IS NULL FOR UPDATE SKIP LOCKED")
+                .bind(organization_id).bind(workspace_id).fetch_optional(&mut *tx).await?;
+            if pending.is_none() {
+                // A skipped lock is indistinguishable from a concurrently retired row.
+                // The authoritative deadline query ignores rows that no longer need retirement.
+                return Ok(Attempt::Busy);
             }
+            if queue_workspace_payloads(&mut tx, scope, limit).await? {
+                sqlx::query("UPDATE workspaces SET files_retired_at=statement_timestamp() WHERE (organization_id,id)=($1,$2)")
+                    .bind(organization_id).bind(workspace_id).execute(&mut *tx).await?;
+            }
+            tx.commit().await?;
+            Ok(Attempt::Performed(1))
+        }.await;
+        match result {
+            Err(FileError::Database(error)) if lock_busy(&error) => Ok(Attempt::Busy),
+            result => result,
         }
-        Ok(())
     }
 
     async fn expire_intents(
@@ -837,7 +865,9 @@ impl SpaceFiles {
         &self,
         cutoff: OffsetDateTime,
         batch: u32,
-    ) -> sqlx::Result<(u64, u64, bool, bool)> {
+        deadline: Instant,
+        lease_token: Uuid,
+    ) -> std::result::Result<FileMaintenance, JobError> {
         let limit = i64::from(batch);
         let (organization_id, order, namespace, mut revisit, mut retry): (Uuid, i16, Uuid, bool, bool) = sqlx::query_as(
             "SELECT organization_id,scope_order,workspace_id,needs_revisit,needs_retry FROM file_maintenance_cursor WHERE singleton",
@@ -855,83 +885,107 @@ impl SpaceFiles {
         if more_scopes {
             scopes.pop();
         }
-        let mut next = (organization_id, order, namespace);
-        let deadline = Instant::now() + std::time::Duration::from_millis(1200);
-        let mut processed = 0;
-        let mut failed = 0;
-        for (index, (organization_id, order, namespace)) in scopes.into_iter().enumerate() {
-            if index != 0 && Instant::now() >= deadline {
+        let mut batch = FileMaintenance::default();
+        for key @ (organization_id, order, namespace) in scopes {
+            let Some(unit_deadline) = maintenance_unit_deadline(deadline) else {
                 more_scopes = true;
                 break;
-            }
-            next = (organization_id, order, namespace);
-            let result = match order {
-                0 => {
-                    self.reconcile_usage_batch(
-                        WorkspaceScope {
-                            organization_id,
-                            workspace_id: namespace,
-                        },
-                        50,
-                        Some(cutoff),
-                    )
-                    .await
-                }
-                1 => {
-                    self.reconcile_other_usage(
-                        FileNamespace {
-                            organization_id,
-                            drive: Drive::Personal(namespace),
-                        },
-                        50,
-                        cutoff,
-                    )
-                    .await
-                }
-                _ => {
-                    self.reconcile_other_usage(
-                        FileNamespace {
-                            organization_id,
-                            drive: Drive::Organization,
-                        },
-                        50,
-                        cutoff,
-                    )
-                    .await
-                }
             };
+            let result =
+                timeout_at(unit_deadline, self.reconcile_maintenance_scope(cutoff, key)).await;
             match result {
-                Ok(full) => {
-                    processed += 1;
+                Ok(Ok(full)) => {
+                    batch.processed += 1;
                     revisit |= full;
                 }
-                Err(
+                Ok(Err(
                     FileError::Database(error)
                     | FileError::Authority(AuthorityError::Database(error)),
-                ) if lock_busy(&error) => {
+                )) if lock_busy(&error) => {
                     retry = true;
                     tracing::debug!(%organization_id, %namespace, order, skipped_busy = 1, "file accounting authority busy");
                 }
-                Err(error) => {
-                    failed += 1;
+                Ok(Err(error)) => {
+                    batch.failed += 1;
                     retry = true;
                     tracing::warn!(%organization_id, %namespace, order, ?error, "file accounting maintenance failed");
                 }
+                Err(_) => {
+                    batch.failed += 1;
+                    retry = true;
+                    tracing::warn!(%organization_id, %namespace, order, "file accounting maintenance timed out");
+                }
             }
+            self.checkpoint_maintenance(deadline, lease_token, key, revisit, retry)
+                .await?;
+            batch.advanced = true;
         }
-        // The maintenance lease owns a slice. Save only after the selected range
-        // was visited; a crash before this save repeats an idempotent batch.
-        if !more_scopes {
-            next = (Uuid::nil(), 0, Uuid::nil());
+        batch.blocked = retry;
+        if more_scopes {
+            batch.more_possible = true;
+        } else {
+            self.checkpoint_maintenance(
+                deadline,
+                lease_token,
+                (Uuid::nil(), 0, Uuid::nil()),
+                false,
+                false,
+            )
+            .await?;
+            batch.advanced = false;
+            batch.more_possible = revisit && !retry;
         }
-        sqlx::query("UPDATE file_maintenance_cursor SET organization_id=$1,scope_order=$2,workspace_id=$3,needs_revisit=$4,needs_retry=$5 WHERE singleton")
-            .bind(next.0).bind(next.1).bind(next.2).bind(more_scopes && revisit).bind(more_scopes && retry).execute(&self.pool).await?;
-        Ok((
-            processed,
-            failed,
-            more_scopes || revisit,
-            !more_scopes && retry,
-        ))
+        Ok(batch)
+    }
+
+    async fn reconcile_maintenance_scope(
+        &self,
+        cutoff: OffsetDateTime,
+        (organization_id, order, namespace): (Uuid, i16, Uuid),
+    ) -> Result<bool> {
+        if order == 0 {
+            return self
+                .reconcile_usage_batch(
+                    WorkspaceScope {
+                        organization_id,
+                        workspace_id: namespace,
+                    },
+                    50,
+                    Some(cutoff),
+                )
+                .await;
+        }
+        let drive = if order == 1 {
+            Drive::Personal(namespace)
+        } else {
+            Drive::Organization
+        };
+        self.reconcile_other_usage(
+            FileNamespace {
+                organization_id,
+                drive,
+            },
+            50,
+            cutoff,
+        )
+        .await
+    }
+
+    async fn checkpoint_maintenance(
+        &self,
+        deadline: Instant,
+        lease_token: Uuid,
+        (org, order, namespace): (Uuid, i16, Uuid),
+        revisit: bool,
+        retry: bool,
+    ) -> std::result::Result<(), JobError> {
+        save_maintenance_checkpoint(deadline,
+            sqlx::query("WITH lease AS (SELECT singleton FROM maintenance_pass
+                WHERE singleton AND lease_token=$1 AND lease_until>clock_timestamp() FOR UPDATE)
+                UPDATE file_maintenance_cursor SET organization_id=$2,scope_order=$3,workspace_id=$4,needs_revisit=$5,needs_retry=$6
+                WHERE singleton IN (SELECT singleton FROM lease) RETURNING singleton")
+                .bind(lease_token).bind(org).bind(order).bind(namespace).bind(revisit).bind(retry).fetch_one(&self.pool),
+        ).await
     }
 }
 

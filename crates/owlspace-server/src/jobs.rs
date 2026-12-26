@@ -28,6 +28,7 @@ pub(crate) use carriers::{
 };
 use owlspace_types::BrowserWsHint;
 
+pub(crate) use pass::{maintenance_unit_deadline, save_maintenance_checkpoint};
 pub(crate) use routes::{is_bearer_token, job_routes, private_routes};
 pub use wake::{
     NEXT_WAKE_AT_HEADER, Scheduler, WakeCoordinator, record_committed_wake, record_next_wake_at,
@@ -97,6 +98,15 @@ pub enum JobError {
         /// Deadline for another maintenance slice or a due consumer.
         next_wake_at: Option<OffsetDateTime>,
     },
+    /// A maintenance lease or its durable checkpoint could not be verified.
+    #[error("maintenance checkpoint failed")]
+    MaintenanceCheckpoint(#[source] sqlx::Error),
+    /// The checkpoint deadline elapsed before the cursor write could be verified.
+    #[error("maintenance checkpoint timed out")]
+    MaintenanceCheckpointTimeout,
+    /// Core could not finish the slice's lease and storage work in its budget.
+    #[error("maintenance slice exceeded its budget")]
+    MaintenanceTimeout,
     /// A job operation failed after observing or committing a maintenance deadline.
     #[error("job operation failed")]
     MaintenanceSlice {
@@ -125,7 +135,7 @@ impl JobError {
         }
     }
 
-    fn with_maintenance_wake(mut self, wake: Option<OffsetDateTime>) -> Self {
+    pub(crate) fn with_maintenance_wake(mut self, wake: Option<OffsetDateTime>) -> Self {
         let Some(wake) = wake else { return self };
         let earliest = self.maintenance_wake().map_or(wake, |old| old.min(wake));
         match &mut self {
@@ -329,23 +339,7 @@ impl JobRunner {
                 ),
             ),
         );
-        let maintenance = match maintenance {
-            Ok(result) => result,
-            Err(error) => {
-                let wake = error
-                    .maintenance_wake()
-                    .unwrap_or_else(|| OffsetDateTime::now_utc() + RETRY_DELAY);
-                tracing::warn!(%error, "Core maintenance slice failed during due tick");
-                DueJobOutcome {
-                    next_wake_at: Some(wake),
-                    ..DueJobOutcome::default()
-                }
-            }
-        };
-        let mut outcome =
-            due.map_err(|error| error.with_maintenance_wake(maintenance.next_wake_at))?;
-        outcome.merge(maintenance);
-        Ok(outcome)
+        merge_results([due, maintenance])
     }
 
     async fn run_due(&self, batch: u32) -> Result<DueJobRun, JobError> {
@@ -384,18 +378,20 @@ impl JobRunner {
             self.run_file_jobs(batch),
             device_logins::expire(&self.pool, batch),
         );
-        let mut outcome = carriers?;
-        outcome.merge(core?);
-        outcome.merge(notifications?);
-        outcome.merge(hooks);
-        outcome.merge(files);
-        outcome.merge(device_logins?);
-        // A late producer may have committed after a downstream consumer read
-        // its deadline. Revisit those queues instead of returning a stale idle wake.
-        if core_deferred {
-            outcome.arm_earlier(OffsetDateTime::now_utc());
-        }
-        Ok(outcome)
+        let revisit = DueJobOutcome {
+            // A late producer may have committed after a downstream consumer read its deadline.
+            next_wake_at: core_deferred.then(OffsetDateTime::now_utc),
+            ..DueJobOutcome::default()
+        };
+        merge_results([
+            carriers.map_err(Into::into),
+            core,
+            notifications,
+            Ok(hooks),
+            Ok(files),
+            device_logins.map_err(Into::into),
+            Ok(revisit),
+        ])
     }
 
     async fn run_file_jobs(&self, batch: u32) -> DueJobOutcome {
@@ -431,9 +427,9 @@ impl JobRunner {
 
     pub(crate) async fn fire_and_drain(&self, batch: u32) -> Result<DueJobOutcome, JobError> {
         let deadline = Instant::now() + TICK_CLAIM_BUDGET;
-        let mut outcome = Box::pin(self.drain_core(batch, deadline)).await?;
-        outcome.merge(self.drain_notifications(batch, deadline).await?);
-        Ok(outcome)
+        let core = Box::pin(self.drain_core(batch, deadline)).await;
+        let notifications = self.drain_notifications(batch, deadline).await;
+        merge_results([core, notifications])
     }
 
     async fn drain_core(&self, batch: u32, deadline: Instant) -> Result<DueJobOutcome, JobError> {
@@ -461,12 +457,15 @@ impl JobRunner {
                 ),
             ),
         );
-        let mut outcome = dispatch?;
-        outcome.merge(automation?.outcome(&self.pool).await?);
-        if automation_deferred {
-            outcome.arm_earlier(OffsetDateTime::now_utc());
-        }
-        Ok(outcome)
+        let automation = match automation {
+            Ok(run) => run.outcome(&self.pool).await.map_err(Into::into),
+            Err(error) => Err(error.into()),
+        };
+        let revisit = DueJobOutcome {
+            next_wake_at: automation_deferred.then(OffsetDateTime::now_utc),
+            ..DueJobOutcome::default()
+        };
+        merge_results([dispatch.map_err(Into::into), automation, Ok(revisit)])
     }
 
     async fn drain_notifications(
@@ -505,6 +504,27 @@ impl JobRunner {
     ) -> Result<DueJobRun, JobError> {
         crate::presence::with_request_jobs(self.clone(), pass::run(self, batch, Some(window))).await
     }
+}
+
+fn merge_results<const N: usize>(
+    results: [Result<DueJobOutcome, JobError>; N],
+) -> Result<DueJobOutcome, JobError> {
+    let mut outcome = DueJobOutcome::default();
+    let mut failure = None;
+    for result in results {
+        match result {
+            Ok(result) => outcome.merge(result),
+            Err(error) => {
+                if let Some(wake) = error.maintenance_wake() {
+                    outcome.arm_earlier(wake);
+                }
+                failure.get_or_insert(error);
+            }
+        }
+    }
+    failure.map_or(Ok(outcome), |error| {
+        Err(error.with_maintenance_wake(outcome.next_wake_at))
+    })
 }
 
 fn batch_size(requested: Option<u32>) -> Result<u32, JobError> {

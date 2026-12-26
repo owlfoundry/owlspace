@@ -20,7 +20,10 @@ use crate::{
         try_lock_accounts, try_lock_workspace,
     },
     inbox::{self, NotificationCategory},
-    jobs::{DueJobOutcome, JobError},
+    jobs::{
+        DueJobOutcome, JobError,
+        scan::{Queue, Scan},
+    },
     outbound::{OutboundHttpClient, OutboundUrl},
 };
 
@@ -432,41 +435,81 @@ async fn run_deliveries<F>(
 where
     F: Future<Output = Result<u64, JobError>>,
 {
-    let candidates = sqlx::query_as::<_, DueCandidate>("SELECT * FROM (
-        SELECT organization_id, workspace_id, id, account_id, subscription_id, webhook_id, retry_at AS deadline
-        FROM notification_deliveries WHERE state = 'pending' AND retry_at <= statement_timestamp()
-            AND (($2 AND kind = 'push') OR ($3 AND kind = 'webhook'))
-        UNION ALL
-        SELECT organization_id, workspace_id, id, account_id, subscription_id, webhook_id, lease_until AS deadline
-        FROM notification_deliveries WHERE state = 'sending' AND lease_until <= statement_timestamp()
-            AND (($2 AND kind = 'push') OR ($3 AND kind = 'webhook'))
-    ) candidates ORDER BY deadline, organization_id, workspace_id, id LIMIT $1")
-        .bind(i64::from(batch)).bind(push).bind(webhook).fetch_all(pool).await?;
-    // Stop feeding new claims into the buffer, but settle everything already in it.
-    let processed = stream::iter(candidates)
-        .take_while(|_| future::ready(can_launch()))
-        .map(process)
-        .buffer_unordered(PARALLEL)
-        .fold(Ok(0), |result, delta| async move {
-            result.and_then(|count| delta.map(|delta| count + delta))
-        })
-        .await?;
-    let next_wake_at: Option<OffsetDateTime> = sqlx::query_scalar(
-        "SELECT LEAST(
-        (SELECT retry_at FROM notification_deliveries WHERE state = 'pending'
-            AND (($1 AND kind = 'push') OR ($2 AND kind = 'webhook')) ORDER BY retry_at LIMIT 1),
-        (SELECT lease_until FROM notification_deliveries WHERE state = 'sending'
-            AND (($1 AND kind = 'push') OR ($2 AND kind = 'webhook')) ORDER BY lease_until LIMIT 1)
-    )",
-    )
-    .bind(push)
-    .bind(webhook)
-    .fetch_one(pool)
-    .await?;
+    let queue = Queue::Notifications { push, webhook };
+    let mut scan = Scan::open(pool, queue).await?;
+    let mut processed = 0;
+    let mut visits = batch.saturating_add(32);
+    let mut busy = false;
+    let mut failure = None;
+    while visits > 0 && processed < u64::from(batch) && can_launch() {
+        let remaining = batch - u32::try_from(processed).expect("bounded attempts");
+        let candidates = scan
+            .page::<DueCandidate>(
+                pool,
+                ",account_id,subscription_id,webhook_id",
+                remaining.min(visits),
+            )
+            .await?;
+        if candidates.is_empty() {
+            break;
+        }
+        // Walk past locked rows without changing account/Workspace/row lock order.
+        // Stop admitting claims at the deadline but settle everything in the buffer.
+        let mut results = stream::iter(candidates)
+            .take_while(|_| future::ready(can_launch()))
+            .map(|(key, candidate)| {
+                visits -= 1;
+                scan.advance(key);
+                process(candidate)
+            })
+            .buffer_unordered(PARALLEL);
+        while let Some(result) = results.next().await {
+            match result {
+                Ok(0) => busy = true,
+                Ok(delta) => processed += delta,
+                Err(error) => {
+                    busy = true;
+                    failure.get_or_insert(error);
+                }
+            }
+        }
+        if failure.is_some() {
+            break;
+        }
+    }
+    scan.save(pool, busy).await?;
+    let next_wake_at = delivery_wake(pool, push, webhook, processed == 0).await?;
+    if let Some(error) = failure {
+        return Err(error.with_maintenance_wake(next_wake_at));
+    }
     Ok(DueJobOutcome {
         processed,
         next_wake_at,
     })
+}
+
+async fn delivery_wake(
+    pool: &PgPool,
+    push: bool,
+    webhook: bool,
+    retry_busy: bool,
+) -> sqlx::Result<Option<OffsetDateTime>> {
+    // Keep one indexed minimum per state. Aggregating the union of pending
+    // and sending rows would scan the whole queue every time we arm an alarm.
+    sqlx::query_scalar(
+        "WITH head AS (SELECT LEAST(
+            (SELECT retry_at FROM notification_deliveries WHERE state='pending'
+                AND (($1 AND kind='push') OR ($2 AND kind='webhook')) ORDER BY retry_at LIMIT 1),
+            (SELECT lease_until FROM notification_deliveries WHERE state='sending'
+                AND (($1 AND kind='push') OR ($2 AND kind='webhook')) ORDER BY lease_until LIMIT 1)
+        ) AS due_at) SELECT CASE WHEN $3 AND due_at <= statement_timestamp() THEN LEAST(
+            statement_timestamp() + interval '30 seconds',
+            (SELECT retry_at FROM notification_deliveries WHERE state='pending' AND retry_at > statement_timestamp()
+                AND (($1 AND kind='push') OR ($2 AND kind='webhook')) ORDER BY retry_at LIMIT 1),
+            (SELECT lease_until FROM notification_deliveries WHERE state='sending' AND lease_until > statement_timestamp()
+                AND (($1 AND kind='push') OR ($2 AND kind='webhook')) ORDER BY lease_until LIMIT 1)
+        ) ELSE due_at END FROM head",
+    ).bind(push).bind(webhook).bind(retry_busy).fetch_one(pool).await
 }
 
 fn http_outcome(

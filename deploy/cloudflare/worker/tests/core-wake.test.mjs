@@ -1,4 +1,4 @@
-/* global Request, Response */
+/* global Request, Response, structuredClone */
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { setImmediate } from "node:timers/promises";
@@ -21,7 +21,8 @@ const hooks = registerHooks({
   },
 });
 const { CoreWake, CoreAppContainerDO } = await import("../src/container.ts");
-const { CoreSchedulerDO } = await import("../src/transport.ts");
+const { CoreSchedulerDO, armFrom, coreFetch } =
+  await import("../src/transport.ts");
 hooks.deregister();
 
 const url = "http://core-wake.internal/wake";
@@ -110,34 +111,68 @@ test("a stopped container installs its interceptor before starting and waits for
   ]);
 });
 
-function wake() {
+function schedulerStorage(calls) {
   let alarm = null;
+  const values = new Map();
+  let serialized = Promise.resolve();
+  let failNext = false;
+  const storage = {
+    get: (key) => structuredClone(values.get(key)),
+    put: (key, value) => values.set(key, structuredClone(value)),
+    getAlarm: () => alarm,
+    deleteAlarm: () => {
+      alarm = null;
+    },
+    setAlarm(at) {
+      calls.push(["alarm", at]);
+      alarm = at;
+    },
+  };
+  return {
+    ...storage,
+    transaction(fn) {
+      const result = serialized.then(async () => {
+        if (failNext) {
+          failNext = false;
+          throw new Error("interrupted settlement");
+        }
+        return fn(storage);
+      });
+      serialized = result.catch(() => {});
+      return result;
+    },
+    failNextTransaction() {
+      failNext = true;
+    },
+    async fire(scheduler, wait = true) {
+      assert.notEqual(alarm, null);
+      assert.ok(alarm <= Date.now());
+      alarm = null;
+      await scheduler.alarm();
+      if (wait) await Promise.all(scheduler.ctx.background);
+    },
+  };
+}
+
+function wake() {
   const calls = [];
   const scheduler = new CoreSchedulerDO(
-    {
-      storage: {
-        transaction: (fn) =>
-          fn({
-            getAlarm: () => alarm,
-            setAlarm(at) {
-              calls.push(["alarm", at]);
-              alarm = at;
-            },
-          }),
-      },
-    },
+    { storage: schedulerStorage(calls) },
     {},
   );
   const entrypoint = new CoreWake(
     { props: { id } },
     {
+      CORE_REPLICA_PREFIX: "another-pool",
+      CORE_LOCATION_HINT: "enam",
       CORE_APP: {
         idFromString(value) {
           assert.equal(value, id);
           return id;
         },
-        get(value) {
+        get(value, options) {
           assert.equal(value, id);
+          assert.equal(options, undefined);
           return {
             keepAlive() {
               calls.push(["keepalive", value]);
@@ -194,4 +229,216 @@ test("CoreWake rejects wrong paths, methods, deadline values, and oversized bodi
   }
   assert.equal((await entrypoint.fetch(request("a".repeat(256)))).status, 413);
   assert.deepEqual(calls, []);
+});
+
+function fixtureScheduler(fetch) {
+  const calls = [];
+  const storage = schedulerStorage(calls);
+  const env = {
+    INTERNAL_SHARED_SECRET: "fixture-secret",
+    CORE_APP: {
+      idFromName: (name) => name,
+      get: () => ({ fetch }),
+    },
+  };
+  const replacement = () =>
+    new CoreSchedulerDO(
+      {
+        storage,
+        background: [],
+        waitUntil(work) {
+          this.background.push(work);
+        },
+      },
+      env,
+    );
+  return { storage, replacement };
+}
+
+const clean = () => Response.json({ processed: 0, next_wake_at: null });
+
+test("an unknown mutation commit schedules a due tick without incrementing sweep failures", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  t.mock.method(Math, "random", () => 0);
+  const { storage, replacement } = fixtureScheduler(
+    () => new Response(null, { status: 503 }),
+  );
+  const env = {
+    CORE_SCHEDULER: { idFromName: (name) => name, get: replacement },
+  };
+  await armFrom(env, new Response(null, { status: 503 }), true);
+  assert.equal(storage.getAlarm(), Date.now() + 30_000);
+  t.mock.timers.setTime(storage.getAlarm());
+  await storage.fire(replacement());
+  assert.equal(
+    storage.getAlarm(),
+    Date.now() + 30_000,
+    "first failed sweep starts its own ramp",
+  );
+});
+
+test("failed tick retries from completion with a persisted ramp and resets on success", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  t.mock.method(Math, "random", () => 0.25);
+  let failed = true;
+  const { storage, replacement } = fixtureScheduler(() => {
+    const now = Date.now();
+    t.mock.timers.setTime(now + 2_000);
+    return failed ? new Response(null, { status: 503 }) : clean();
+  });
+  await replacement().armEarlier(Date.now());
+  for (const delay of [30_250, 60_250, 180_250, 300_250, 900_000, 900_000]) {
+    await storage.fire(replacement());
+    assert.equal(storage.getAlarm(), Date.now() + delay);
+    t.mock.timers.setTime(storage.getAlarm());
+  }
+  failed = false;
+  await storage.fire(replacement());
+  assert.equal(storage.getAlarm(), null);
+  failed = true;
+  await replacement().armEarlier(Date.now());
+  await storage.fire(replacement());
+  assert.equal(storage.getAlarm(), Date.now() + 30_250);
+});
+
+test("cron persists due and maintenance separately, preserving a concurrent real wake and retrying maintenance", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  t.mock.method(Math, "random", () => 0);
+  const pending = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const operations = [];
+  const { storage, replacement } = fixtureScheduler((request) => {
+    const path = new URL(request.url).pathname;
+    const tick = path === "/internal/jobs/tick";
+    operations.push(tick ? "tick" : "maintenance");
+    if (tick) return clean();
+    if (operations.length === 2) {
+      entered.resolve();
+      return pending.promise;
+    }
+    return clean();
+  });
+  await replacement().scheduleMaintenance();
+  assert.equal(storage.getAlarm(), Date.now());
+  const running = replacement();
+  await storage.fire(running, false);
+  await entered.promise;
+  await running.ctx.background[0]; // cron's tick has settled; maintenance is still in flight
+  await replacement().armEarlier(Date.now() + 10_000);
+  assert.deepEqual(operations.sort(), ["maintenance", "tick"]);
+  assert.equal(storage.getAlarm(), Date.now() + 10_000);
+  t.mock.timers.setTime(storage.getAlarm());
+  await replacement().scheduleMaintenance();
+  await storage.fire(replacement());
+  assert.equal(operations.at(-1), "tick");
+  pending.resolve(new Response(null, { status: 503 }));
+  await Promise.all(running.ctx.background);
+  assert.equal(storage.getAlarm(), Date.now() + 30_000);
+  t.mock.timers.setTime(storage.getAlarm());
+  await storage.fire(replacement());
+  assert.equal(operations.at(-1), "maintenance");
+  assert.equal(storage.getAlarm(), null);
+});
+
+test("a clean maintenance result cannot consume a later cron request", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const pending = Promise.withResolvers();
+  const operations = [];
+  const { storage, replacement } = fixtureScheduler((request) => {
+    const operation = new URL(request.url).pathname.split("/").at(-1);
+    operations.push(operation);
+    if (operation === "maintenance" && operations.length === 2)
+      return pending.promise;
+    return clean();
+  });
+  await replacement().scheduleMaintenance();
+  const running = replacement();
+  await storage.fire(running, false);
+  await running.ctx.background[0];
+  assert.deepEqual(operations, ["tick", "maintenance"]);
+
+  t.mock.timers.setTime(Date.now() + 10_000);
+  await replacement().scheduleMaintenance();
+  await storage.fire(replacement());
+  assert.deepEqual(operations, ["tick", "maintenance", "tick"]);
+  pending.resolve(clean());
+  await Promise.all(running.ctx.background);
+
+  assert.equal(storage.getAlarm(), Date.now());
+  await storage.fire(replacement());
+  assert.deepEqual(operations, ["tick", "maintenance", "tick", "maintenance"]);
+  assert.equal(storage.getAlarm(), null);
+});
+
+test("a queued hint cannot strand an interrupted maintenance settlement", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  const pending = Promise.withResolvers();
+  let attempts = 0;
+  const { storage, replacement } = fixtureScheduler((request) => {
+    if (
+      new URL(request.url).pathname.endsWith("maintenance") &&
+      ++attempts === 1
+    )
+      return pending.promise;
+    return clean();
+  });
+  await replacement().scheduleMaintenance();
+  const running = replacement();
+  await storage.fire(running, false);
+  await running.ctx.background[0];
+  const distant = Date.now() + 300_000;
+  await replacement().armEarlier(distant);
+  storage.failNextTransaction();
+  pending.resolve(clean());
+  await Promise.all(running.ctx.background);
+  assert.equal(storage.getAlarm(), Date.now() + 65_000);
+  t.mock.timers.setTime(storage.getAlarm());
+  await storage.fire(replacement());
+  assert.equal(attempts, 2);
+  assert.equal(storage.getAlarm(), distant);
+});
+
+test("replica naming and placement apply only to requests through the container binding", async (t) => {
+  t.mock.method(Math, "random", () => 0.7);
+  const calls = [];
+  const env = {
+    CORE_REPLICA_COUNT: 3,
+    CORE_APP: {
+      idFromName: (name) => name,
+      get(...args) {
+        calls.push(args);
+        return { fetch: () => new Response(null) };
+      },
+    },
+  };
+  const request = new Request("https://gateway.test/api/file?a=1");
+  await coreFetch(env, request, false);
+  await coreFetch(
+    {
+      ...env,
+      CORE_REPLICA_PREFIX: " replacement_2 ",
+      CORE_LOCATION_HINT: "enam",
+    },
+    request,
+    false,
+  );
+  await coreFetch({ ...env, CORE_LOCATION_HINT: "invalid" }, request, false);
+  for (const CORE_REPLICA_PREFIX of ["", "   ", "has space", "a/b"]) {
+    await coreFetch({ ...env, CORE_REPLICA_PREFIX }, request, false);
+  }
+  t.mock.method(globalThis, "fetch", (request) => {
+    assert.equal(request.url, "https://core.test/api/file?a=1");
+    return new Response(null);
+  });
+  await coreFetch(
+    { ...env, CORE_ORIGIN: "https://core.test", CORE_LOCATION_HINT: "enam" },
+    request,
+    false,
+  );
+  assert.deepEqual(calls, [
+    ["core-2"],
+    ["replacement_2-2", { locationHint: "enam" }],
+    ["core-2"],
+    ...Array.from({ length: 4 }, () => ["core-2"]),
+  ]);
 });

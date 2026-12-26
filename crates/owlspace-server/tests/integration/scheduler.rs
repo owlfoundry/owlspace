@@ -297,9 +297,14 @@ async fn maintenance_isolates_hook_errors_and_sweeps_new_due_work() {
     assert_eq!(result.processed, 1);
     assert!(result.next_wake_at.is_some_and(|wake| wake < future));
     assert!(observed.try_recv().is_err());
+    let maintenance_retry: OffsetDateTime =
+        sqlx::query_scalar("SELECT ready_at FROM maintenance_pass")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
     assert_eq!(
         jobs.run_due_jobs(Some(3)).await.unwrap().next_wake_at,
-        Some(future)
+        Some(maintenance_retry.min(future))
     );
     assert_eq!(
         receive(&mut observed).await,
@@ -333,6 +338,14 @@ async fn maintenance_isolates_hook_errors_and_sweeps_new_due_work() {
     };
     assert!(matches!(*source, JobError::Database(_)));
     assert!((before..=OffsetDateTime::now_utc()).contains(&next_wake_at));
+    // The healthy producer needs a due tick immediately. The failing kind's
+    // retry remains separate from that committed wake.
+    let retry_at: OffsetDateTime = sqlx::query_scalar("SELECT ready_at FROM maintenance_pass")
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+    let first_retry = time::Duration::seconds(5);
+    assert!((before + first_retry..=OffsetDateTime::now_utc() + first_retry).contains(&retry_at));
     assert!(observed.try_recv().is_err());
 }
 
@@ -536,8 +549,11 @@ async fn elapse_extension_retry(pool: &PgPool) {
 
 pub(super) async fn ready_maintenance_retry(pool: &PgPool) {
     sqlx::query(
-        "UPDATE maintenance_pass SET ready_at=statement_timestamp() WHERE cutoff_at IS NOT NULL",
+        "UPDATE maintenance_pass SET ready_at=statement_timestamp(), kind_stalls=COALESCE(
+           (SELECT jsonb_object_agg(key,jsonb_set(value,'{retry_at}',$1)) FROM jsonb_each(kind_stalls)), '{}'::jsonb)
+         WHERE cutoff_at IS NOT NULL",
     )
+    .bind(sqlx::types::Json(OffsetDateTime::now_utc() - time::Duration::seconds(1)))
     .execute(pool)
     .await
     .unwrap();
@@ -1097,6 +1113,69 @@ async fn scheduler_carrier_round_leaves_due_kicks_and_runs_downstream_hook() {
 }
 
 #[tokio::test]
+async fn carrier_expiry_resumes_after_a_busy_prefix() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (account, organization, workspace) = seed_cleanup_organization(&pool).await;
+    let machine = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO machines(organization_id,id,owner_account_id,installation_id,kind,name)
+        VALUES($1,$2,$3,gen_random_uuid(),'local_daemon','Busy carrier test')",
+    )
+    .bind(organization)
+    .bind(machine)
+    .bind(account)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let tail: i64 = sqlx::query_scalar("WITH carriers AS (
+        INSERT INTO ws_connections(organization_id,workspace_id,kind,principal_id,machine_id,
+            credential_version,daemon_generation,gateway_url,pending_expires_at)
+        SELECT $1,$2,'machine',$3::text,$3::uuid,1,gen_random_uuid(),$4,statement_timestamp()-interval '1 second'
+        FROM generate_series(1,40) RETURNING connection_epoch
+        ) SELECT max(connection_epoch) FROM carriers")
+        .bind(organization).bind(workspace).bind(machine.to_string()).bind("http://127.0.0.1:9")
+        .fetch_one(&pool).await.unwrap();
+    let mut locked = pool.begin().await.unwrap();
+    sqlx::query(
+        "SELECT connection_epoch FROM ws_connections WHERE connection_epoch < $1 FOR UPDATE",
+    )
+    .bind(tail)
+    .execute(&mut *locked)
+    .await
+    .unwrap();
+    let jobs = ServerBuilder::single_organization(ServerConfig {
+        scheduler: SchedulerMode::External,
+        internal_shared_secret: Some(secret("carrier-fairness-test")),
+        ..config(url)
+    })
+    .build_server()
+    .await
+    .unwrap()
+    .jobs
+    .unwrap();
+    let now = OffsetDateTime::now_utc();
+    let first = jobs.run_due_jobs(Some(1)).await.unwrap();
+    assert_eq!(first.processed, 0);
+    assert!(first.next_wake_at.unwrap() >= now + time::Duration::seconds(30));
+    let second = jobs.run_due_jobs(Some(1)).await.unwrap();
+    assert!(
+        second.processed > 0,
+        "the next scan must reach the unlocked carrier"
+    );
+    let promoted: bool = sqlx::query_scalar(
+        "SELECT kick_requested_at IS NOT NULL FROM ws_connections WHERE connection_epoch=$1",
+    )
+    .bind(tail)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert!(promoted);
+    locked.rollback().await.unwrap();
+}
+
+#[tokio::test]
 async fn scheduler_file_maintenance_resumes_after_failure_and_reconciles_tail() {
     let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
@@ -1180,6 +1259,200 @@ async fn scheduler_file_maintenance_resumes_after_failure_and_reconciles_tail() 
 }
 
 #[tokio::test]
+async fn files_checkpoint_a_scope_before_the_next_scope_returns() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (_, org, _) = seed_cleanup_organization(&pool).await;
+    let first = Uuid::from_u128(1);
+    let second = Uuid::from_u128(2);
+    sqlx::query(
+        "INSERT INTO workspaces(organization_id,id,name) VALUES ($1,$2,'First'),($1,$3,'Slow')",
+    )
+    .bind(org)
+    .bind(first)
+    .bind(second)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO workspace_usage(organization_id,workspace_id,space_files_bytes) VALUES ($1,$2,10),($1,$3,10)")
+        .bind(org).bind(first).bind(second).execute(&pool).await.unwrap();
+    sqlx::raw_sql(
+        "CREATE FUNCTION delay_second_scope() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.workspace_id='00000000-0000-0000-0000-000000000002'::uuid THEN
+            PERFORM pg_sleep(2.15);
+        END IF;
+        RETURN NEW; END $$;
+        CREATE TRIGGER delay_second_scope BEFORE UPDATE ON workspace_usage
+        FOR EACH ROW EXECUTE FUNCTION delay_second_scope();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let built = ServerBuilder::single_organization(ServerConfig {
+        storage: Some(owlspace_server::config::PayloadStorage::Local(
+            storage.path().into(),
+        )),
+        ..config(url)
+    })
+    .build_server()
+    .await
+    .unwrap();
+    let jobs = built.jobs.unwrap();
+    let running = tokio::spawn(async move { jobs.run_maintenance(Some(2)).await });
+    tokio::time::timeout(Duration::from_secs(4), async {
+        loop {
+            let cursor: Uuid =
+                sqlx::query_scalar("SELECT workspace_id FROM file_maintenance_cursor")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            if cursor == first {
+                break;
+            }
+            assert!(
+                !running.is_finished(),
+                "the first scope must be saved before the batch returns"
+            );
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("first scope was checkpointed while second was still running");
+    assert!(!running.is_finished());
+    running.await.unwrap().unwrap();
+    let second_usage: i64 =
+        sqlx::query_scalar("SELECT space_files_bytes FROM workspace_usage WHERE workspace_id=$1")
+            .bind(second)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        second_usage, 0,
+        "a 2.15-second scope fits within the batch budget"
+    );
+}
+
+#[tokio::test]
+async fn file_maintenance_keeps_the_backoff_ramp_across_healthy_pages() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (_, org, _) = seed_cleanup_organization(&pool).await;
+    let tail = Uuid::from_u128(u128::MAX);
+    sqlx::query(
+        "INSERT INTO workspaces (organization_id,id,name)
+        SELECT $1::uuid,gen_random_uuid(),'Healthy' FROM generate_series(1,24)
+        UNION ALL SELECT $1,$2,'Locked tail'",
+    )
+    .bind(org)
+    .bind(tail)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let jobs = ServerBuilder::single_organization(ServerConfig {
+        storage: Some(owlspace_server::config::PayloadStorage::Local(
+            storage.path().into(),
+        )),
+        ..config(url)
+    })
+    .build_server()
+    .await
+    .unwrap()
+    .jobs
+    .unwrap();
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=clock_timestamp(), ready_at=clock_timestamp(),
+        next_start_at=clock_timestamp()+interval '6 hours', remaining_kinds=1<<6",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    let mut held = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM workspaces WHERE id=$1 FOR UPDATE")
+        .bind(tail)
+        .execute(&mut *held)
+        .await
+        .unwrap();
+    for (stalls, seconds) in [(1, 5), (2, 30), (3, 180)] {
+        let before = OffsetDateTime::now_utc();
+        let outcome = jobs.run_maintenance(Some(20)).await.unwrap();
+        let (persisted, sqlx::types::Json(at)): (i32, sqlx::types::Json<OffsetDateTime>) =
+            sqlx::query_as(
+                "SELECT (kind_stalls->'6'->>'consecutive_stalls')::integer,
+                kind_stalls->'6'->'retry_at' FROM maintenance_pass",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        let delay = time::Duration::seconds(seconds);
+        assert_eq!(
+            persisted, stalls,
+            "the healthy prefix cannot reset a prior tail stall"
+        );
+        assert!((before + delay..=OffsetDateTime::now_utc() + delay).contains(&at));
+        assert!((outcome.next_wake_at.unwrap() - at).abs() <= time::Duration::microseconds(1));
+        ready_maintenance_retry(&pool).await;
+    }
+    held.rollback().await.unwrap();
+    assert_eq!(
+        jobs.run_maintenance(Some(20)).await.unwrap().next_wake_at,
+        None
+    );
+    let remaining: (i32, Value) =
+        sqlx::query_as("SELECT remaining_kinds,kind_stalls FROM maintenance_pass")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    assert_eq!(remaining, (0, json!({})));
+}
+
+#[tokio::test]
+async fn replacement_maintenance_ignores_retry_state_for_inactive_kinds() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let jobs = ServerBuilder::single_organization(config(url))
+        .with_maintenance_hook(FailOnce::default())
+        .build_server()
+        .await
+        .unwrap()
+        .jobs
+        .unwrap();
+    let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
+    let future = now + time::Duration::minutes(3);
+    let past = now - time::Duration::minutes(1);
+    let pending = json!({"0": {"consecutive_stalls": 3, "retry_at": future}});
+    let mut stale = pending.clone();
+    stale["6"] = json!({"consecutive_stalls": 1, "retry_at": past});
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=clock_timestamp(), ready_at=clock_timestamp(),
+        next_start_at=clock_timestamp()+interval '1 hour',remaining_kinds=1,
+        kind_stalls=$1,extension_retries=$2,extension_stalls='{\"0\":1}'",
+    )
+    .bind(stale)
+    .bind(json!({"0": past}))
+    .execute(&pool)
+    .await
+    .unwrap();
+    // The old Core cleared Files and Extensions from the mask but did not know their stall state.
+    for _ in 0..2 {
+        let result = jobs.run_maintenance(None).await.unwrap();
+        assert_eq!(result.processed, 0);
+        assert_eq!(result.next_wake_at, Some(future));
+    }
+    let stored: (OffsetDateTime, Value, Value, Value) = sqlx::query_as(
+        "SELECT ready_at,kind_stalls,extension_retries,extension_stalls FROM maintenance_pass",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(stored, (future, pending, json!({}), json!({})));
+}
+
+#[tokio::test]
 async fn replay_maintenance_with_only_busy_workspaces_returns_future_wake() {
     let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
@@ -1215,16 +1488,24 @@ async fn replay_maintenance_with_only_busy_workspaces_returns_future_wake() {
         .unwrap()
         .jobs
         .unwrap();
-    for _ in 0..2 {
+    for seconds in [5, 30] {
+        let delay = time::Duration::seconds(seconds);
         ready_maintenance_retry(&pool).await;
-        let before = OffsetDateTime::now_utc();
-        let pass = jobs.run_maintenance(Some(1)).await.unwrap();
-        assert_eq!(pass.processed, 0);
-        let wake = pass.next_wake_at.unwrap();
-        assert!(
-            wake > before && wake <= before + time::Duration::seconds(5),
-            "{wake}"
-        );
+        let mut deferred = false;
+        // Forty Workspaces cannot all be attempted in a single slice. A full
+        // busy lap must still be detected across slice and process boundaries.
+        for _ in 0..4 {
+            let before = OffsetDateTime::now_utc();
+            let pass = jobs.run_maintenance(Some(1)).await.unwrap();
+            assert_eq!(pass.processed, 0);
+            let wake = pass.next_wake_at.unwrap();
+            if wake >= before + delay {
+                assert!(wake <= OffsetDateTime::now_utc() + delay, "{wake}");
+                deferred = true;
+                break;
+            }
+        }
+        assert!(deferred, "a completely busy replay lap must back off");
     }
     locked.commit().await.unwrap();
     ready_maintenance_retry(&pool).await;
@@ -1714,6 +1995,15 @@ async fn maintenance_discards_removed_hooks_before_scheduling_the_next_wake() {
     let now = OffsetDateTime::now_utc().replace_nanosecond(0).unwrap();
     let later = now + time::Duration::hours(1);
     let sooner = now + time::Duration::minutes(1);
+    // Keep both retry deadlines inside the same window regardless of wall time.
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=statement_timestamp(), ready_at=statement_timestamp(),
+         next_start_at=$1, remaining_kinds=1<<18",
+    )
+    .bind(later + time::Duration::minutes(1))
+    .execute(&pool)
+    .await
+    .unwrap();
     let jobs = ServerBuilder::single_organization(config(url.clone()))
         .with_maintenance_hook(RetryAt(later))
         .with_maintenance_hook(RetryAt(sooner))
@@ -1760,7 +2050,9 @@ async fn maintenance_discards_removed_hooks_before_scheduling_the_next_wake() {
 }
 
 #[tokio::test]
-async fn maintenance_times_out_one_hook_and_runs_the_next() {
+async fn maintenance_accepts_a_slow_hook_and_persists_hung_and_empty_hook_backoff() {
+    use owlspace_server::jobs::MaintenanceContinuation;
+
     struct SlowHook;
     impl MaintenanceHook for SlowHook {
         fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
@@ -1773,34 +2065,117 @@ async fn maintenance_times_out_one_hook_and_runs_the_next() {
             })
         }
     }
+    struct HungHook;
+    impl MaintenanceHook for HungHook {
+        fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
+            Box::pin(std::future::pending())
+        }
+    }
+    struct EmptyHook;
+    impl MaintenanceHook for EmptyHook {
+        fn run<'a>(&'a self, _: &'a PgPool, _: u32) -> JobFuture<'a, MaintenanceHookResult> {
+            Box::pin(std::future::ready(Ok(MaintenanceHookResult {
+                processed: 0,
+                continuation: MaintenanceContinuation::More,
+            })))
+        }
+    }
 
     let Some((_db, url, pool)) = postgres_migrated().await else {
         return;
     };
-    setup_jobs(&pool).await;
-    let future = OffsetDateTime::now_utc() + time::Duration::minutes(1);
-    let jobs = ServerBuilder::single_organization(config(url))
-        .with_maintenance_hook(SlowHook)
-        .with_maintenance_hook(EnqueueOnMaintenance(future))
-        .build_server()
+    let build = || {
+        ServerBuilder::single_organization(config(url.clone()))
+            .with_maintenance_hook(SlowHook)
+            .with_maintenance_hook(HungHook)
+            .with_maintenance_hook(EmptyHook)
+            .build_server()
+    };
+    let mut jobs = build().await.unwrap().jobs.unwrap();
+    let started = tokio::time::Instant::now();
+    let first = jobs.run_maintenance(None).await.unwrap();
+    assert_eq!(first.processed, 100, "the 750 ms hook completes");
+    assert!(started.elapsed() >= Duration::from_secs(4));
+    assert_eq!(maintenance_extension_state(&pool, 1).await.0, 1);
+    assert_eq!(maintenance_extension_state(&pool, 2).await.0, 1);
+    // Advance only the empty hook's due time; a replacement must keep its own
+    // failure streak without touching the hung sibling's retry or re-running the slow hook.
+    jobs = build().await.unwrap().jobs.unwrap();
+    for (count, seconds) in [(2, 30), (3, 180), (4, 900), (5, 3600)] {
+        // Keep one fixed cadence boundary comfortably ahead of the test retries.
+        let past = OffsetDateTime::now_utc() - time::Duration::seconds(1);
+        let (hung_count, hung_at) = maintenance_extension_state(&pool, 1).await;
+        let future_hung = hung_at.max(past + time::Duration::minutes(10));
+        sqlx::query("UPDATE maintenance_pass SET ready_at=$1, extension_retries=$2, next_start_at=clock_timestamp()+interval '6 hours'")
+            .bind(past)
+            .bind(sqlx::types::Json(std::collections::BTreeMap::from([(1, future_hung), (2, past)])))
+            .execute(&pool).await.unwrap();
+        let before = OffsetDateTime::now_utc();
+        assert_eq!(jobs.run_maintenance(None).await.unwrap().processed, 0);
+        let (observed_count, retry) = maintenance_extension_state(&pool, 2).await;
+        let delay = time::Duration::seconds(seconds);
+        assert_eq!(observed_count, count);
+        assert!((before + delay..=OffsetDateTime::now_utc() + delay).contains(&retry));
+        assert_eq!(maintenance_extension_state(&pool, 1).await.0, hung_count);
+    }
+    let past = OffsetDateTime::now_utc() - time::Duration::seconds(1);
+    sqlx::query("UPDATE maintenance_pass SET ready_at=$1, extension_retries=jsonb_set(extension_retries,'{2}',$2)")
+        .bind(past).bind(sqlx::types::Json(past)).execute(&pool).await.unwrap();
+    jobs.run_maintenance(None).await.unwrap();
+    let next_window = sqlx::query_scalar("SELECT next_start_at FROM maintenance_pass")
+        .fetch_one(&pool)
         .await
-        .unwrap()
-        .jobs
         .unwrap();
-    let before = OffsetDateTime::now_utc();
-    let result = jobs.run_maintenance(None).await.unwrap();
-    assert_eq!(result.processed, 1, "only the later hook completes");
-    let (wake, pending): (OffsetDateTime, bool) =
-        sqlx::query_as("SELECT ready_at, extension_retries ? '0' FROM maintenance_pass")
-            .fetch_one(&pool)
-            .await
-            .unwrap();
-    let backoff = time::Duration::seconds(30);
-    assert!(wake >= before + backoff);
-    assert!(wake <= OffsetDateTime::now_utc() + backoff);
-    assert!(pending, "the slow hook gets a durable retry");
     assert_eq!(
-        jobs.run_maintenance(None).await.unwrap().next_wake_at,
-        Some(wake)
+        maintenance_extension_state(&pool, 2).await,
+        (6, next_window)
+    );
+}
+
+async fn maintenance_extension_state(pool: &PgPool, hook: i32) -> (i32, OffsetDateTime) {
+    let (count, retry): (i32, sqlx::types::Json<OffsetDateTime>) = sqlx::query_as(
+        "SELECT (extension_stalls->>$1)::integer, extension_retries->$1 FROM maintenance_pass",
+    )
+    .bind(hook.to_string())
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    (count, retry.0)
+}
+
+#[tokio::test]
+async fn due_tick_keeps_a_healthy_deadline_when_a_sibling_fails() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    setup_jobs(&pool).await;
+    let deadline = (OffsetDateTime::now_utc() + time::Duration::minutes(15))
+        .replace_nanosecond(0)
+        .unwrap();
+    insert_job(&pool, deadline).await.unwrap();
+    let built = ServerBuilder::single_organization(ServerConfig {
+        scheduler: SchedulerMode::External,
+        internal_shared_secret: Some(secret("scheduler-test-canary")),
+        ..config(url)
+    })
+    .with_due_job_hook(TestJobs(None))
+    .build_server()
+    .await
+    .unwrap();
+    sqlx::query("ALTER TABLE runtime_device_logins RENAME TO unavailable_device_logins")
+        .execute(&pool)
+        .await
+        .unwrap();
+    let response = call(&built.router, TICK, Some(SECRET), "").await;
+    assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+    let wake = response
+        .headers()
+        .get("x-owlspace-next-wake-at")
+        .unwrap()
+        .to_str()
+        .unwrap();
+    assert_eq!(
+        OffsetDateTime::parse(wake, &time::format_description::well_known::Rfc3339).unwrap(),
+        deadline
     );
 }

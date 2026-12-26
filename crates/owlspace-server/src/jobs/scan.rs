@@ -16,6 +16,9 @@ pub(crate) enum Queue {
     Trigger,
     FileIntent,
     FileBlob,
+    FileRetirement,
+    CarrierExpiry,
+    Notifications { push: bool, webhook: bool },
 }
 
 impl Queue {
@@ -47,6 +50,35 @@ impl Queue {
                 "status IN ('pending','publishing')",
             ),
             Self::FileBlob => ("blob_gc_jobs", "GREATEST(not_before,lease_until)", "true"),
+            Self::FileRetirement => (
+                "(SELECT organization_id,id AS workspace_id,id,deleted_at FROM workspaces
+                  WHERE status='deleted' AND files_retired_at IS NULL) retirement",
+                "deleted_at",
+                "true",
+            ),
+            Self::CarrierExpiry => (
+                // The existing cursor stores its final tiebreaker as a UUID.
+                // The global carrier epoch maps losslessly to the low 64 bits.
+                "(SELECT organization_id,workspace_id,account_id,connection_epoch,
+                    lpad(to_hex(connection_epoch),32,'0')::uuid AS id,
+                    LEAST(CASE WHEN state='pending' THEN pending_expires_at END,authority_expires_at) AS expires_at
+                  FROM ws_connections WHERE kick_requested_at IS NULL AND (state='pending' OR authority_expires_at IS NOT NULL)) carriers",
+                "expires_at",
+                "true",
+            ),
+            Self::Notifications { push, webhook } => (
+                "(SELECT organization_id,workspace_id,id,account_id,subscription_id,webhook_id,kind,retry_at AS deadline
+                  FROM notification_deliveries WHERE state='pending'
+                  UNION ALL SELECT organization_id,workspace_id,id,account_id,subscription_id,webhook_id,kind,lease_until
+                  FROM notification_deliveries WHERE state='sending') notifications",
+                "deadline",
+                match (push, webhook) {
+                    (true, true) => "true",
+                    (true, false) => "kind='push'",
+                    (false, true) => "kind='webhook'",
+                    (false, false) => "false",
+                },
+            ),
         }
     }
 
@@ -65,6 +97,9 @@ impl Queue {
             Self::Trigger => "trigger",
             Self::FileIntent => "file-intent",
             Self::FileBlob => "file-blob",
+            Self::FileRetirement => "file-retirement",
+            Self::CarrierExpiry => "carrier-expiry",
+            Self::Notifications { .. } => "notifications",
         }
     }
 

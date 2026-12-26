@@ -65,25 +65,6 @@ class WorkspaceHubDO extends GatewayHub {
 }
 
 class TestScheduler extends CoreSchedulerDO {
-  private completedAlarms = 0;
-  private completedMaintenances = 0;
-
-  async alarm() {
-    await super.alarm();
-    this.completedAlarms++;
-  }
-
-  completions() {
-    return {
-      alarms: this.completedAlarms,
-      maintenance: this.completedMaintenances,
-    };
-  }
-
-  markMaintenanceComplete() {
-    this.completedMaintenances++;
-  }
-
   observedDeadline() {
     return this.ctx.storage.getAlarm();
   }
@@ -113,14 +94,8 @@ export default {
       url.pathname = pathname.replace("/__fixture/private", "");
       return app.privateFetch(new Request(url, request), env);
     }
-    if (
-      pathname === "/__fixture/alarm" ||
-      pathname === "/__fixture/scheduler-completions"
-    ) {
+    if (pathname === "/__fixture/alarm") {
       const scheduler = fixtureScheduler(env);
-      if (pathname === "/__fixture/scheduler-completions") {
-        return scheduler.completions().then(Response.json);
-      }
       if (request.method === "POST") {
         return scheduler
           .armEarlier(Number(searchParams.get("at")))
@@ -130,14 +105,5 @@ export default {
     }
     return app.fetch(request, env, ctx);
   },
-  scheduled(event: ScheduledController, env: TestEnv, ctx: ExecutionContext) {
-    app.scheduled(event, env, {
-      ...ctx,
-      waitUntil(promise) {
-        ctx.waitUntil(
-          promise.then(() => fixtureScheduler(env).markMaintenanceComplete()),
-        );
-      },
-    });
-  },
+  scheduled: app.scheduled,
 };

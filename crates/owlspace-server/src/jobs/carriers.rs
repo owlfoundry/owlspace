@@ -17,10 +17,13 @@ use time::OffsetDateTime;
 use tokio::time::{Instant, timeout_at};
 use uuid::Uuid;
 
-use super::{DueJobOutcome, JobRunner};
+use super::{
+    DueJobOutcome, JobRunner, RETRY_DELAY,
+    scan::{Queue, Scan},
+};
 use crate::{
     auth::{AuthError, AuthService, ISOLATION},
-    authority::{AuthorityError, WorkspaceScope, try_lock_accounts, try_lock_workspace},
+    authority::{AuthorityError, WorkspaceScope, lock_busy, try_lock_accounts, try_lock_workspace},
     carriers::CarrierRow,
     config::SecretValue,
     gateway::Sockets,
@@ -221,14 +224,9 @@ pub(super) async fn run(
     max: u32,
     deadline: Instant,
 ) -> Result<DueJobOutcome, sqlx::Error> {
-    let deferred = |processed| DueJobOutcome {
-        processed,
-        next_wake_at: Some(OffsetDateTime::now_utc()),
-    };
-    let Ok(promoted) = timeout_at(deadline, promote_expirations(pool, jobs, max)).await else {
-        return Ok(deferred(0));
-    };
-    let mut processed = promoted?;
+    let promote_until = (deadline - REQUEST_TIMEOUT).min(Instant::now() + Duration::from_secs(2));
+    let promoted = promote_expirations(pool, jobs, max, promote_until).await?;
+    let (mut kicked, mut bindings_sent) = (0, 0);
     let mut kick_remaining = max;
     let mut binding_remaining = max;
     // Start only rounds with enough time for one Gateway attempt. No leases
@@ -244,7 +242,8 @@ pub(super) async fn run(
             binding_round(pool, gateway, binding_limit),
         );
         let (kicks, bindings) = (kicks?, bindings?);
-        processed += u64::from(kicks + bindings);
+        kicked += kicks;
+        bindings_sent += bindings;
         kick_remaining = if kicks < kick_limit {
             0
         } else {
@@ -257,18 +256,24 @@ pub(super) async fn run(
         };
     }
 
-    let Ok(next_wake_at) = timeout_at(deadline, sqlx::query_scalar::<_, Option<OffsetDateTime>>("SELECT min(deadline) FROM (
-        SELECT min(COALESCE(kick_lease_until, kick_retry_at)) AS deadline FROM ws_connections WHERE kick_requested_at IS NOT NULL
-        UNION ALL SELECT min(LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at))
-            FROM ws_connections WHERE kick_requested_at IS NULL AND (state = 'pending' OR authority_expires_at IS NOT NULL)
-        UNION ALL SELECT min(COALESCE(binding_lease_until, binding_retry_at)) FROM machines WHERE binding_version > acked_binding_version
-        ) deadlines").fetch_one(pool)).await else {
-        return Ok(deferred(processed));
-    };
     let now = OffsetDateTime::now_utc();
+    let next_wake_at = timeout_at(
+        Instant::now() + Duration::from_secs(2),
+        sqlx::query_scalar::<_, Option<OffsetDateTime>>("SELECT min(CASE WHEN retry_busy AND due_at <= statement_timestamp()
+              THEN statement_timestamp() + $4 * interval '1 second' ELSE due_at END) FROM (
+            SELECT COALESCE(kick_lease_until, kick_retry_at) AS due_at, $1 AS retry_busy
+                FROM ws_connections WHERE kick_requested_at IS NOT NULL
+            UNION ALL SELECT LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at), $2
+                FROM ws_connections WHERE kick_requested_at IS NULL AND (state = 'pending' OR authority_expires_at IS NOT NULL)
+            UNION ALL SELECT COALESCE(binding_lease_until, binding_retry_at), $3
+                FROM machines WHERE binding_version > acked_binding_version
+            ) deadlines")
+            .bind(kicked == 0 && promoted == 0).bind(promoted == 0).bind(bindings_sent == 0)
+            .bind(RETRY_DELAY.as_seconds_f64()).fetch_one(pool),
+    ).await.unwrap_or(Ok(Some(OffsetDateTime::now_utc() + RETRY_DELAY)))?;
     Ok(DueJobOutcome {
-        processed,
-        next_wake_at: next_wake_at?.map(|wake| wake.max(now)),
+        processed: u64::from(promoted + kicked + bindings_sent),
+        next_wake_at: next_wake_at.map(|wake| wake.max(now)),
     })
 }
 
@@ -359,40 +364,66 @@ struct ExpiringCarrier {
     workspace_id: Uuid,
     account_id: Option<Uuid>,
     connection_epoch: i64,
-    expires_at: OffsetDateTime,
 }
 
-async fn promote_expirations(pool: &PgPool, jobs: &JobRunner, max: u32) -> sqlx::Result<u64> {
-    let mut cursor = (None, 0);
-    // Amortize candidate scans even when the caller asks to promote only one carrier.
-    let scan_size = i64::from(max.max(32));
+async fn promote_expirations(
+    pool: &PgPool,
+    jobs: &JobRunner,
+    max: u32,
+    deadline: Instant,
+) -> sqlx::Result<u32> {
+    let Ok(scan) = timeout_at(deadline, Scan::open(pool, Queue::CarrierExpiry)).await else {
+        return Ok(0);
+    };
+    let mut scan = scan?;
     let mut promoted = 0;
-    let mut changes = presence::Changes::default();
-    while promoted < max {
-        let candidates: Vec<ExpiringCarrier> = sqlx::query_as("SELECT * FROM (
-            SELECT organization_id, workspace_id, account_id, connection_epoch,
-                LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at) AS expires_at
-            FROM ws_connections WHERE kick_requested_at IS NULL AND (state = 'pending' OR authority_expires_at IS NOT NULL)
-        ) due WHERE expires_at <= statement_timestamp()
-            AND ($1::timestamptz IS NULL OR (expires_at, connection_epoch) > ($1, $2))
-        ORDER BY expires_at, connection_epoch LIMIT $3")
-            .bind(cursor.0).bind(cursor.1).bind(scan_size).fetch_all(pool).await?;
+    let mut visits = max.saturating_add(32);
+    let mut busy = false;
+    while promoted < max && visits > 0 && Instant::now() < deadline {
+        let candidates = timeout_at(
+            deadline,
+            scan.page::<ExpiringCarrier>(pool, ",account_id,connection_epoch", visits.min(16)),
+        )
+        .await;
+        let Ok(candidates) = candidates else { break };
+        let candidates = candidates?;
         if candidates.is_empty() {
             break;
         }
-        for row in candidates {
-            cursor = (Some(row.expires_at), row.connection_epoch);
-            if let Some(transition) = promote_expiration(pool, row).await? {
-                changes.extend(transition);
-                promoted += 1;
-                if promoted == max {
+        let mut changes = presence::Changes::default();
+        let mut failure = None;
+        for (key, row) in candidates {
+            scan.advance(key);
+            visits -= 1;
+            match timeout_at(deadline, promote_expiration(pool, row)).await {
+                Ok(Ok(Some(transition))) => {
+                    changes.extend(transition);
+                    promoted += 1;
+                    if promoted == max {
+                        break;
+                    }
+                }
+                Ok(Ok(None)) => busy = true,
+                Ok(Err(error)) if lock_busy(&error) => busy = true,
+                Ok(Err(error)) => {
+                    failure = Some(error);
+                    break;
+                }
+                Err(_) => {
+                    busy = true;
                     break;
                 }
             }
         }
+        // Hand off each small page even if its successor or Gateway delivery fails.
+        let jobs = jobs.clone();
+        tokio::spawn(async move { changes.publish(&jobs).await });
+        if let Some(error) = failure {
+            return Err(error);
+        }
     }
-    changes.publish(jobs).await;
-    Ok(u64::from(promoted))
+    scan.save(pool, busy).await?;
+    Ok(promoted)
 }
 
 async fn promote_expiration(
@@ -400,6 +431,9 @@ async fn promote_expiration(
     row: ExpiringCarrier,
 ) -> sqlx::Result<Option<presence::Changes>> {
     let mut tx = pool.begin_with(ISOLATION).await?;
+    sqlx::query("SET LOCAL lock_timeout = '50ms'")
+        .execute(&mut *tx)
+        .await?;
     let before = if let Some(account) = row.account_id {
         let key = presence::Key {
             organization_id: row.organization_id,
@@ -470,15 +504,20 @@ async fn settle_kick(
     row: CarrierRow,
 ) -> Result<(), sqlx::Error> {
     let result = gateway.kick(&row.gateway_url, &row.wire()).await;
+    let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '50ms'")
+        .execute(&mut *tx)
+        .await?;
     if result == Attempt::Retry {
         sqlx::query("UPDATE ws_connections SET kick_lease_until = NULL, kick_retry_at = statement_timestamp() + interval '30 seconds'
             WHERE (organization_id, workspace_id, connection_epoch, kick_lease_until) = ($1, $2, $3, $4)")
-            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(pool).await?;
+            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(&mut *tx).await?;
     } else {
         // A leased kick is already outside the online set; reaping cannot publish a second edge.
         sqlx::query("DELETE FROM ws_connections WHERE (organization_id, workspace_id, connection_epoch, kick_lease_until) = ($1, $2, $3, $4)")
-            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(pool).await?;
+            .bind(row.organization_id).bind(row.workspace_id).bind(row.connection_epoch).bind(row.kick_lease_until).execute(&mut *tx).await?;
     }
+    tx.commit().await?;
     Ok(())
 }
 
@@ -532,6 +571,9 @@ async fn settle_binding(
     // Release the lease and calculate retry together. Serialize with a simultaneous ws_open,
     // binding mutation or ACK so new versions/carriers do not inherit an abandoned retry time.
     let mut tx = pool.begin().await?;
+    sqlx::query("SET LOCAL lock_timeout = '50ms'")
+        .execute(&mut *tx)
+        .await?;
     sqlx::query("SELECT id FROM machines WHERE (organization_id, id) = ($1, $2) FOR UPDATE")
         .bind(binding.organization_id)
         .bind(binding.id)
