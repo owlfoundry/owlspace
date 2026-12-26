@@ -214,10 +214,11 @@ function AddLocalMachine({
 }) {
   const { t } = useLocale();
   const { issue, start } = enrollment;
-  const known = issue?.known;
-  const issued = issue?.receipt;
-  const [expiredCode, setExpiredCode] = useState<string>();
   const [scope, setScope] = useState(workspace?.workspace_id ?? "");
+  const selectedIssue = issue?.workspace === scope ? issue : undefined;
+  const known = selectedIssue?.known;
+  const issued = selectedIssue?.receipt;
+  const [expiredCode, setExpiredCode] = useState<string>();
   const [refreshed, setRefreshed] = useState(false);
   const [selection, setSelection] = useState("");
   const [pollError, setPollError] = useState<unknown>();
@@ -285,7 +286,7 @@ function AddLocalMachine({
   return render(
     <>
       <LocalMachineInstructions
-        token={expired || scope !== issue?.workspace ? undefined : issued?.code}
+        token={expired ? undefined : issued?.code}
         primaryCopy={!machine}
         register={
           <div className="stack machine-registration-controls">
@@ -321,21 +322,19 @@ function AddLocalMachine({
               </p>
             ) : (
               <>
-                <ErrorState error={issue?.error} />
+                <ErrorState error={selectedIssue?.error} />
                 {expiredBeforeEnrollment && (
                   <p className="muted onboarding-hint" role="status">
                     {t("runtime.registrationExpired")}
                   </p>
                 )}
-                {(!issued ||
-                  expiredBeforeEnrollment ||
-                  scope !== issue?.workspace) && (
+                {(!issued || expiredBeforeEnrollment) && (
                   <div>
                     <Button size="sm" variant="primary" onClick={register}>
                       {t(
-                        issued && scope !== issue?.workspace
+                        issue?.receipt && !selectedIssue
                           ? "runtime.applyDeviceWorkspace"
-                          : issue?.error || expiredBeforeEnrollment
+                          : selectedIssue?.error || expiredBeforeEnrollment
                             ? "common.retry"
                             : "runtime.registerDevice",
                       )}
@@ -424,15 +423,19 @@ function AddLocalMachine({
                       )}
                     </Pill>
                   </div>
-                  <p className="onboarding-status-copy">
-                    {onboarding.phase === "reported"
-                      ? t(
-                          machine.attached
-                            ? "runtime.machineReadyDetail"
-                            : "runtime.machineReadyAttachDetail",
-                        )
-                      : t("runtime.machineEnrolledWaitingReport")}
-                  </p>
+                  {(onboarding.phase !== "reported" ||
+                    machine.attached ||
+                    reviewAttachment) && (
+                    <p className="onboarding-status-copy">
+                      {onboarding.phase === "reported"
+                        ? t(
+                            machine.attached
+                              ? "runtime.machineReadyDetail"
+                              : "runtime.machineReadyAttachDetail",
+                          )
+                        : t("runtime.machineEnrolledWaitingReport")}
+                    </p>
+                  )}
                   {onboarding.phase === "enrolled" && (
                     <p className="muted onboarding-hint">
                       {t("runtime.machineDaemonFallbackHint")}
