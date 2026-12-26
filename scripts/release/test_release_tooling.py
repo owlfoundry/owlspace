@@ -807,7 +807,7 @@ def verify_cdn_first_install(root: Path, archive: Path) -> None:
 
 
 def seed_upgrade_state(state: Path) -> dict[Path, bytes]:
-    """Seed one real v1 profile and an unclaimed receipt without remote enrollment."""
+    """Seed a profile and a schema-v2 unclaimed receipt without remote enrollment."""
     profile = state / "profiles/release-acceptance"
     for directory in (state, profile.parent, profile, profile / "credentials"):
         directory.mkdir(mode=0o700)
@@ -815,8 +815,8 @@ def seed_upgrade_state(state: Path) -> dict[Path, bytes]:
     credential_key = sha256(
         b"owlspace-credential-v1\0https://example.invalid/\0" + org.bytes + machine.bytes + installation.bytes + b"\0"
     ).hexdigest()
-    ledger = {"schema_version": 1, "workspaces": {str(workspace): {str(delivery): {"attempts": {"1": {
-        "agent_id": str(agent), "pin": {"kind": "greenfield"}, "claim_by": "2030-01-01T00:00:00Z",
+    ledger = {"schema_version": 2, "workspaces": {str(workspace): {str(delivery): {"attempts": {"1": {
+        "agent_id": str(agent), "claim_by": "2030-01-01T00:00:00Z",
     }}}}}}
     documents = {
         state / "config.toml": 'schema_version = 1\nactive_profile = "release-acceptance"\n[upgrade]\nmode = "off"\n',
