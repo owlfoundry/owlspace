@@ -507,7 +507,7 @@ for (const { locale, slug, path } of guidePages) {
   assert.deepEqual(
     page.languageLinks?.slice().sort(),
     variants.map(({ path }) => path).sort(),
-    `${path}: exactly three language destinations`,
+    `${path}: exact guide language destinations`,
   );
   const metaTags = tags(page, "meta");
   const meta = new Map(
@@ -531,7 +531,8 @@ for (const { locale, slug, path } of guidePages) {
   assert.equal(meta.get("og:description"), meta.get("description"), path);
   assert.equal(
     meta.get("og:image"),
-    new URL("/og-image.png", origin).href,
+    new URL(locale === "zh" ? "/og-image-zh.png" : "/og-image.png", origin)
+      .href,
     path,
   );
   assertFooterGuides(page, locale);
