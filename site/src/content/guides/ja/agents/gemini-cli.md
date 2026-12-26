@@ -8,6 +8,18 @@ publishedDate: "2026-12-18"
 
 OwlSpaceでのGemini CLIの識別子は `gemini` です。デーモンは指定のプロジェクトで `gemini --acp` を起動し、標準入出力で通信します。[Gemini CLIの認証](https://geminicli.com/docs/get-started/authentication/)はデーモンを実行するOSユーザーで済ませ、本番の実行時に対話ログインが不要なことを確認します。モデルの認証情報と、OwlSpaceで共有データを扱うためのエージェント認証情報は別です。
 
+実行マシンごとに OwlSpace CLI をインストールします。macOS / Linux:
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+Windows（PowerShell）:
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
 [マシンとエージェントの接続手順](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#enroll-a-machine-and-connect-an-agent)を終えたら、インストール済みの実行環境を確認します。
 
 ```sh

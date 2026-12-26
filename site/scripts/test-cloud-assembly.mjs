@@ -3,6 +3,12 @@ import { readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
+import {
+  guideLocale,
+  guidePath,
+  GUIDE_LOCALES,
+  GUIDE_SLUGS,
+} from "../src/guides/routes.ts";
 import { LOCALES, localeMeta } from "../src/i18n/schema.ts";
 
 const dist = new URL("../dist/", import.meta.url);
@@ -125,6 +131,53 @@ for (const locale of LOCALES) {
     );
     assert.equal(html.split('data-cloud-nav="faq"').length, 2);
     assert.equal(html.split("data-cloud-hero-links").length, 2);
+    assert.match(html, /<span\b[^>]*data-cloud-hero-links[^>]*><\/span>/);
+    const note =
+      html.match(/<ul\b[^>]*data-cloud-hero-note[^>]*>([\s\S]*?)<\/ul>/g) ?? [];
+    assert.equal(note.length, 1, `${locale}: exactly one semantic hero note`);
+    assert.equal([...note[0].matchAll(/<li>/g)].length, 3);
+    assert.match(note[0], /BSD-3-Clause CLI.*AGPLv3 core/);
+    const runtime = html.match(
+      /class="wide-shell runtime-guides"[\s\S]*?<\/div>/,
+    )?.[0];
+    for (const slug of ["compare", "runtime-accounts"]) {
+      assert.ok(
+        runtime?.includes(`href="${guidePath(guideLocale(locale), slug)}"`),
+      );
+    }
+    assert.doesNotMatch(html, /data-owl-cli|class="cli-copy-button"/);
+    assert.match(html, /macOS · Linux · Windows \(PowerShell\)/);
+    assert.equal([...html.matchAll(/class="cli-workflow-index"/g)].length, 3);
     assert.doesNotMatch(html, /\bid="pricing"/);
   });
 }
+
+test("Guide CTA reaches the hosted app from previews without changing Cloud CTA slots", () => {
+  for (const locale of GUIDE_LOCALES) {
+    for (const slug of GUIDE_SLUGS) {
+      const file = `${guidePath(locale, slug).slice(1)}index.html`;
+      const html = read(file);
+      const slot =
+        html.match(
+          /<section\b[^>]*\bdata-guide-cta\b[^>]*>[\s\S]*?<\/section>/g,
+        ) ?? [];
+      assert.equal(slot.length, 1, file);
+      assert.match(
+        slot[0],
+        /<a\b[^>]*href="https:\/\/owlspace\.app\/app"[^>]*data-guide-cta-action/,
+      );
+      assert.doesNotMatch(slot[0], /data-cloud-cta|#pricing/);
+      assert.match(html, /<details class="language-control"><summary[^>]*>/);
+      if (slug.startsWith("agents/")) {
+        for (const asset of ["install.sh", "install.ps1"]) {
+          assert.ok(
+            html.includes(
+              `https://github.com/owlfoundry/owlspace/releases/latest/download/${asset}`,
+            ),
+            `${file}: ${asset}`,
+          );
+        }
+      }
+    }
+  }
+});

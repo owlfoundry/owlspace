@@ -16,7 +16,19 @@ curl --fail http://127.0.0.1:8080/readyz
 
 Open the browser app and create the owner account under **First-run setup**. To enroll a different machine, use a reachable HTTPS origin and the reverse-proxy setup in the quickstart; the loopback address only works on the Compose host.
 
-Install and sign into [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli) as the daemon user on each execution machine. Install `owlspace` using the [release installers](/agents/claude-code/#connect-each-machine), use **Settings → Machines** to generate `owlspace enroll <origin> --token <code>`, and run the separate command to connect each agent. Set the project the agent should work in and run:
+Install the OwlSpace CLI on each execution machine. On macOS or Linux:
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+On Windows, use PowerShell:
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
+Install and sign into [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli) as the daemon user on each execution machine. Use **Settings → Machines** to generate `owlspace enroll <origin> --token <code>`, and run the separate command to connect each agent. Set the project the agent should work in and run:
 
 ```sh
 owlspace daemon status

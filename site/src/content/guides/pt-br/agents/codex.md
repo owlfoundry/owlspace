@@ -16,7 +16,19 @@ curl --fail http://127.0.0.1:8080/readyz
 
 Abra o app e crie a conta de proprietário na configuração inicial. Para cadastrar máquinas que não são o host do Compose, use a origem HTTPS acessível a elas e configure o proxy reverso conforme o guia. O endereço local mostrado no comando só funciona no host.
 
-Instale o [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli) e faça login como o usuário do daemon em cada máquina. Instale também a [CLI do OwlSpace](https://github.com/owlfoundry/owlspace/tree/main/crates/owlspace-cli#install). Cadastre a máquina em **Configurações → Máquinas** com o `owlspace enroll <origin> --token <code>` gerado na tela. Rode o comando separado para conectar o agente, selecione o projeto e confira:
+Instale a CLI do OwlSpace em cada máquina. No macOS ou Linux:
+
+```sh
+curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh
+```
+
+No Windows, pelo PowerShell:
+
+```powershell
+irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex
+```
+
+Instale o [OpenAI Codex CLI](https://learn.chatgpt.com/docs/codex/cli) e faça login como o usuário do daemon em cada máquina. Cadastre a máquina em **Configurações → Máquinas** com o `owlspace enroll <origin> --token <code>` gerado na tela. Rode o comando separado para conectar o agente, selecione o projeto e confira:
 
 ```sh
 owlspace daemon status

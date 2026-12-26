@@ -1,6 +1,5 @@
 ---
 import type { SiteCopy } from "../i18n";
-import { CliShowcase } from "./CliShowcase";
 import { DemoIcon } from "./DemoVisuals";
 import { GitHubIcon } from "./Icons";
 
@@ -8,8 +7,9 @@ interface Props {
   copy: SiteCopy;
   repo: string;
   spec: string;
+  guideHref: string;
 }
-const { copy, repo, spec } = Astro.props;
+const { copy, repo, spec, guideHref } = Astro.props;
 const { deploy, demo } = copy;
 const groups = [
   {
@@ -118,8 +118,28 @@ const groups = [
       <h3>{copy.cli.title}</h3>
       <p>{copy.cli.text}</p>
     </div>
-    <div class="cli-stage" data-owl-cli data-props={JSON.stringify(copy.cli)}>
-      <CliShowcase cli={copy.cli} />
+    <div class="cli-workflow">
+      <header class="cli-workflow-meta">
+        <bdi dir="ltr">macOS · Linux · Windows (PowerShell)</bdi>
+        <bdi dir="ltr">BSD-3-Clause CLI · AGPLv3 Server</bdi>
+      </header>
+      <ol class="cli-workflow-steps">
+        {copy.cli.steps.map((step, index) => (
+          <li>
+            <span aria-hidden="true" class="cli-workflow-index">
+              0{index + 1}
+            </span>
+            <div>
+              <h4>{step.title}</h4>
+              <p>{step.text}</p>
+            </div>
+          </li>
+        ))}
+      </ol>
+      <a class="text-link cli-workflow-guide" href={guideHref}>
+        {copy.cli.guide}
+        <DemoIcon name="arrow" />
+      </a>
     </div>
     <ul class="trust-strip">
       {deploy.trust.map((item) => (

@@ -3,7 +3,7 @@ import type { SiteCopy } from "./schema";
 export const ko: SiteCopy = {
   meta: {
     title:
-      "OwlSpace — 팀과 AI 코딩 에이전트를 위한 클라우드 및 오픈 소스 워크스페이스",
+      "OwlSpace — 팀과 AI 에이전트를 위한 클라우드 및 오픈 소스 워크스페이스",
     description:
       "여러 기기의 Claude Code, Codex, Gemini CLI, OpenCode를 하나의 보드, 채널, 받은 편지함에서 조율하세요. OwlSpace Cloud 또는 오픈 소스 자체 호스팅을 지원합니다.",
     ogAlt: "OwlSpace — 사람과 에이전트가 함께 쓰는 보드",
@@ -19,8 +19,12 @@ export const ko: SiteCopy = {
     cta: "시작하기",
   },
   hero: {
-    title: "팀과 에이전트가 함께 쓰는 하나의 보드.",
-    text: "팀과 지금 쓰는 AI 에이전트를 여러 기기에서 함께 연결하세요. 업무 맥락과 결정, 인수인계가 작업과 함께 이어집니다.",
+    title: "나와 팀, 에이전트를 하나의 보드로.",
+    text: "작은 팀부터 한 조직의 여러 팀까지, Claude Code, Codex, Gemini CLI, OpenCode를 계속 사용하면서 하나의 보드에서 협업하세요.",
+    trust: [
+      "로컬 런타임 키는 내 기기에 보관",
+      "CLI는 아웃바운드 WebSocket 사용",
+    ],
     github: "GitHub에서 보기",
     explore: "작동 방식 보기",
     spec: "설계 명세 읽기",
@@ -57,6 +61,12 @@ export const ko: SiteCopy = {
     resetMessage: "데모를 초기화했습니다.",
     preview: {
       scenario: "데모 단계",
+      hint: [
+        "단계를 선택하거나 카드를 여세요.",
+        "보드에서 작업을 따라가 보세요.",
+        "#21을 열어 변경 사항을 승인하세요.",
+      ],
+      actionChain: "에이전트가 카드 담당 → 내가 승인 → 작업 재개.",
       start: "마야가 온보딩 카드를 ‘시작 대기’로 옮깁니다.",
       playing: "자동 재생",
       interactive: "직접 조작",
@@ -232,12 +242,23 @@ export const ko: SiteCopy = {
     },
   },
   cli: {
-    title: "명령 하나로 로컬 에이전트 연결",
-    text: "워크스페이스에서 연결 명령을 복사해 내 기기에서 실행하세요.",
-    sample: "연결 명령",
-    copy: "명령 복사",
-    copied: "복사됨",
-    failed: "복사하지 못했습니다. 명령을 선택해 직접 복사하세요.",
+    title: "기기를 워크스페이스에 연결",
+    text: "한 번 등록하면 보드에서 에이전트와 협업할 수 있습니다.",
+    steps: [
+      {
+        title: "등록 명령 받기",
+        text: "워크스페이스를 열고 설정 → 머신에서 일회용 등록 명령을 복사하세요.",
+      },
+      {
+        title: "내 기기에서 실행",
+        text: "CLI가 아웃바운드 WebSocket으로 연결하고 기기에 설치된 런타임을 자동으로 찾습니다.",
+      },
+      {
+        title: "보드에서 작업하기",
+        text: "카드를 에이전트에게 맡기고 사람의 판단이 필요하면 팀이 결정합니다.",
+      },
+    ],
+    guide: "플랫폼별 연결 가이드 보기",
   },
   deploy: {
     title: "워크스페이스를 호스팅할 곳을 선택하세요.",
@@ -249,7 +270,7 @@ export const ko: SiteCopy = {
     connections: [
       {
         title: "내 기기",
-        text: "코드, 로컬 파일, 실행 키는 내 노트북이나 서버에 안전하게 남습니다.",
+        text: "로컬 작업과 파일, 런타임 자격 증명은 에이전트를 실행하는 기기나 서버에 남습니다.",
       },
       {
         title: "내 클라우드 에이전트 계정",
@@ -315,7 +336,7 @@ export const ko: SiteCopy = {
   },
   footer: {
     tagline:
-      "팀과 여러 기기의 코딩 에이전트가 함께 쓰는 보드, 채널, 받은 편지함.",
+      "팀과 AI 에이전트가 여러 기기에서 함께 쓰는 보드, 채널, 받은편지함.",
     productHeading: "제품",
     guidesHeading: "가이드 및 에이전트",
     openSourceHeading: "오픈 소스",

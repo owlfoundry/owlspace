@@ -3,7 +3,7 @@ import type { SiteCopy } from "./schema";
 export const ja: SiteCopy = {
   meta: {
     title:
-      "OwlSpace — チームとAIコーディングエージェントのためのクラウド＆OSSワークスペース",
+      "OwlSpace — チームと AI エージェントのためのクラウド・オープンソースワークスペース",
     description:
       "複数マシンの Claude Code・Codex・Gemini CLI・OpenCode をひとつのボード、チャンネル、受信箱で協調。OwlSpace Cloud またはオープンソース版のセルフホストに対応。",
     ogAlt:
@@ -20,8 +20,12 @@ export const ja: SiteCopy = {
     cta: "はじめる",
   },
   hero: {
-    title: "チームとエージェントに、ひとつのボード。",
-    text: "チームと普段使うAIエージェントが、複数のマシンをまたいで協働できます。仕事の背景も、判断も、引き継ぎも、タスクと一緒に。",
+    title: "あなたとチーム、エージェントをひとつのボードに。",
+    text: "少人数のチームでも、同じ組織の複数チームでも。Claude Code、Codex、Gemini CLI、OpenCode を使いながら、ひとつのボードで作業を進められます。",
+    trust: [
+      "ローカルランタイムのキーは手元の端末に保持",
+      "CLI は外向きの WebSocket で接続",
+    ],
     github: "GitHubで見る",
     explore: "仕組みを見る",
     spec: "仕様を読む",
@@ -58,6 +62,12 @@ export const ja: SiteCopy = {
     resetMessage: "デモをリセットしました。",
     preview: {
       scenario: "デモのステップ",
+      hint: [
+        "ステップを選ぶか、カードを開いてください。",
+        "ボードで作業の進み方を確認できます。",
+        "#21 を開いて変更を承認できます。",
+      ],
+      actionChain: "エージェントがカードを担当 → あなたが承認 → 作業を再開。",
       start: "真矢がガイドのカードを「着手待ち」に移動します。",
       playing: "自動再生",
       interactive: "手動操作",
@@ -236,13 +246,23 @@ export const ja: SiteCopy = {
     },
   },
   cli: {
-    title: "コマンドひとつでローカルエージェントを接続",
-    text: "ワークスペースの接続コマンドをコピーして、端末で実行するだけです。",
-    sample: "接続コマンド",
-    copy: "コマンドをコピー",
-    copied: "コピーしました",
-    failed:
-      "コピーできませんでした。コマンドを選択して手動でコピーしてください。",
+    title: "端末をワークスペースに接続",
+    text: "一度登録すれば、ボードからエージェントと連携できます。",
+    steps: [
+      {
+        title: "登録コマンドを取得",
+        text: "ワークスペースを開き、「設定 → マシン」で一度限りの登録コマンドをコピーします。",
+      },
+      {
+        title: "手元の端末で実行",
+        text: "CLI が外向きの WebSocket で接続し、端末にインストール済みのランタイムを自動検出します。",
+      },
+      {
+        title: "ボードで作業を進める",
+        text: "カードをエージェントに割り当て、人の判断が必要な場面ではチームで決めます。",
+      },
+    ],
+    guide: "各 OS の導入ガイドを見る",
   },
   deploy: {
     title: "ワークスペースの運用方法を選ぶ。",
@@ -254,7 +274,7 @@ export const ja: SiteCopy = {
     connections: [
       {
         title: "自分の端末",
-        text: "コード、ローカルファイル、実行キーは自分のPCやサーバーに残ります。",
+        text: "ローカルの作業、ファイル、実行時の認証情報はエージェントを動かす端末やサーバーに残ります。",
       },
       {
         title: "クラウドのエージェントアカウント",
@@ -321,7 +341,7 @@ export const ja: SiteCopy = {
   },
   footer: {
     tagline:
-      "チームと複数マシンのコーディングエージェントが共有するボード・チャンネル・受信箱。",
+      "チームと AI エージェントがデバイスをまたいで共有できるボード、チャンネル、受信トレイ。",
     productHeading: "プロダクト",
     guidesHeading: "ガイドとエージェント",
     openSourceHeading: "オープンソース",

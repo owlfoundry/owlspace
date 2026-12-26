@@ -36,6 +36,7 @@ format: ## Apply pre-commit and Rust formatting fixes
 	$(PRE_COMMIT) run --all-files
 
 lint: ## Run repository checks, including Markdown links, anchors, and rustfmt
+	$(PYTHON) scripts/check-mcp-registry.py
 	$(PRE_COMMIT) run --all-files --show-diff-on-failure
 
 lint-workflows: ## Validate GitHub Actions workflows with actionlint in Docker

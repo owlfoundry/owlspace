@@ -37,6 +37,10 @@ const labels = {
     architecture: "Workspace guides",
     ade: "Agentic development environment",
     onThisPage: "On this page",
+    overview: "Product overview",
+    ctaTitle: "Coordinate your team and agents in one workspace",
+    ctaText:
+      "Share work, track decisions and connect the agents you already use.",
   },
   zh: {
     breadcrumb: "面包屑导航",
@@ -44,6 +48,9 @@ const labels = {
     architecture: "工作区指南",
     ade: "Agent 开发环境",
     onThisPage: "本页目录",
+    overview: "产品概览",
+    ctaTitle: "在一个工作区协调团队和 Agent",
+    ctaText: "共享工作、记录决策，并接入你已经在使用的 Agent。",
   },
   ja: {
     breadcrumb: "パンくずリスト",
@@ -51,6 +58,10 @@ const labels = {
     architecture: "ワークスペースガイド",
     ade: "エージェント型開発環境",
     onThisPage: "目次",
+    overview: "製品概要",
+    ctaTitle: "チームとエージェントをひとつのワークスペースに",
+    ctaText:
+      "作業を共有し、意思決定を記録し、使い慣れたエージェントをつなげます。",
   },
   "pt-br": {
     breadcrumb: "Caminho da página",
@@ -58,6 +69,10 @@ const labels = {
     architecture: "Guias do workspace",
     ade: "Ambiente de desenvolvimento agêntico",
     onThisPage: "Nesta página",
+    overview: "Visão geral do produto",
+    ctaTitle: "Coordene sua equipe e seus agentes no mesmo workspace",
+    ctaText:
+      "Compartilhe o trabalho, acompanhe as decisões e conecte os agentes que você já usa.",
   },
 }[locale];
 const copy = getCopy(locale);
@@ -124,10 +139,17 @@ const sections = headings.filter(({ depth }) => depth === 2);
         <img src="/favicon.svg" width="26" height="26" alt="" />
         <bdi>OwlSpace</bdi>
       </a>
+      <nav class="header-nav guide-nav" aria-label={labels.architecture}>
+        <a href={home}>{labels.overview}</a>
+        <a
+          href={guidePath(locale, "compare")}
+          aria-current={slug === "compare" ? "page" : undefined}
+        >
+          {copy.footer.compare}
+        </a>
+      </nav>
       <div class="header-actions">
-        <div data-owl-header data-props={JSON.stringify(headerProps)}>
-          <HeaderControls {...headerProps} />
-        </div>
+        <HeaderControls {...headerProps} />
         <a
           href="https://owlspace.app/app/"
           class="site-button header-cta"
@@ -178,16 +200,36 @@ const sections = headings.filter(({ depth }) => depth === 2);
           <slot />
         </div>
       </div>
+      <section
+        class="guide-cta"
+        aria-labelledby="guide-cta-title"
+        data-guide-cta
+      >
+        <div>
+          <h2 id="guide-cta-title">{labels.ctaTitle}</h2>
+          <p>{labels.ctaText}</p>
+        </div>
+        <div class="guide-cta-actions">
+          {/* Use the public app entry point from both Cloud and standalone previews. */}
+          <a
+            class="site-button"
+            href="https://owlspace.app/app"
+            data-guide-cta-action
+          >
+            {copy.nav.cta}
+          </a>
+          <a class="text-link" href={home}>
+            {labels.overview}
+          </a>
+        </div>
+      </section>
     </article>
   </main>
   <SiteFooter {locale} {copy} currentPath={canonicalPath} />
 </BaseLayout>
 
 <script>
-  import { hydrateHeader } from "../components/hydrate";
   import { startMotion } from "../components/motion";
 
   startMotion();
-  const header = document.querySelector<HTMLElement>("[data-owl-header]");
-  if (header) void hydrateHeader(header);
 </script>

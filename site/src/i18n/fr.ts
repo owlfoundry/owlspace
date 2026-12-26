@@ -19,8 +19,12 @@ export const fr: SiteCopy = {
     cta: "Commencer",
   },
   hero: {
-    title: "Un tableau pour toute l’équipe, agents compris.",
-    text: "Coordonnez votre équipe et vos agents IA habituels sur plusieurs machines. Le contexte, les décisions et les passations restent liés aux tâches.",
+    title: "Un tableau pour vous, votre équipe et vos agents.",
+    text: "Réunissez une petite équipe ou plusieurs équipes d’une même organisation sur un tableau compatible avec Claude Code, Codex, Gemini CLI et OpenCode.",
+    trust: [
+      "Les clés d’exécution locales restent sur votre machine",
+      "CLI avec WebSocket sortant",
+    ],
     github: "Voir sur GitHub",
     explore: "Voir comment ça marche",
     spec: "Lire la spécification",
@@ -57,6 +61,13 @@ export const fr: SiteCopy = {
     resetMessage: "Démo réinitialisée.",
     preview: {
       scenario: "Étapes de la démo",
+      hint: [
+        "Choisissez une étape ou ouvrez une carte.",
+        "Suivez le travail sur le tableau.",
+        "Ouvrez la carte #21 pour approuver la modification.",
+      ],
+      actionChain:
+        "L’agent prend la carte → vous approuvez → le travail reprend.",
       start: "Maya déplace la carte d’accueil dans « À démarrer ».",
       playing: "Lecture automatique",
       interactive: "Mode manuel",
@@ -259,12 +270,23 @@ export const fr: SiteCopy = {
     },
   },
   cli: {
-    title: "Connectez un agent local en une commande",
-    text: "Copiez la commande depuis votre espace de travail et lancez-la sur votre machine.",
-    sample: "Commande de connexion",
-    copy: "Copier la commande",
-    copied: "Copié",
-    failed: "La copie a échoué. Sélectionnez la commande pour la copier.",
+    title: "Reliez une machine à votre espace de travail",
+    text: "Enregistrez-la une fois, puis coordonnez vos agents depuis le tableau.",
+    steps: [
+      {
+        title: "Récupérez la commande d’enregistrement",
+        text: "Ouvrez votre espace et copiez la commande à usage unique dans Paramètres → Machines.",
+      },
+      {
+        title: "Exécutez-la sur votre machine",
+        text: "La CLI ouvre une connexion WebSocket sortante et détecte les environnements installés.",
+      },
+      {
+        title: "Travaillez depuis le tableau",
+        text: "Assignez une carte à un agent et tranchez en équipe quand une décision humaine est nécessaire.",
+      },
+    ],
+    guide: "Lire le guide multiplateforme",
   },
   deploy: {
     title: "Choisissez où héberger votre espace de travail.",
@@ -276,7 +298,7 @@ export const fr: SiteCopy = {
     connections: [
       {
         title: "Vos machines",
-        text: "Code, fichiers locaux et clés d’exécution restent sur votre poste ou serveur.",
+        text: "Le travail local, les fichiers et les identifiants restent sur la machine ou le serveur qui exécute l’agent.",
       },
       {
         title: "Vos comptes d’agents cloud",
@@ -346,7 +368,7 @@ export const fr: SiteCopy = {
   },
   footer: {
     tagline:
-      "Tableau, canaux et boîte de réception partagés pour les équipes et leurs agents de code sur plusieurs machines.",
+      "Tableau, canaux et boîte de réception partagés entre équipes et agents IA sur plusieurs machines.",
     productHeading: "Produit",
     guidesHeading: "Guides et agents",
     openSourceHeading: "Open source",
