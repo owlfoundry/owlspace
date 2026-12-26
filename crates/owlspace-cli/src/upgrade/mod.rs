@@ -349,6 +349,19 @@ enum Operation<'a, 'b> {
 }
 
 impl Operation<'_, '_> {
+    fn has_explicit_source(&self) -> bool {
+        matches!(
+            self,
+            Self::Manual {
+                source: Some(_),
+                ..
+            } | Self::Manual {
+                base_url: Some(_),
+                ..
+            }
+        )
+    }
+
     fn overrides_source(&self) -> bool {
         matches!(
             self,
@@ -696,7 +709,7 @@ async fn apply(
         executable: exe,
         version: fetched.update.version,
         previous_version: current_version(),
-        installed_source: if operation.overrides_source() {
+        installed_source: if operation.has_explicit_source() {
             state.installed_source
         } else {
             fetched.installed_source

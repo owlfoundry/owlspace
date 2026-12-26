@@ -123,7 +123,7 @@ test("Explicit installation presets are identical in the terminal and Agent prom
           base_url: "https://intranet.example:8443/cli/",
           auto_upgrade: auto,
         },
-        `curl -fsSL 'https://intranet.example:8443/cli/install.sh' | sh -s -- --base-url 'https://intranet.example:8443/cli'${unixAuto}`,
+        `curl --globoff -fsSL 'https://intranet.example:8443/cli/install.sh' | sh -s -- --base-url 'https://intranet.example:8443/cli'${unixAuto}`,
         `& ([scriptblock]::Create((irm 'https://intranet.example:8443/cli/install.ps1'))) -BaseUrl 'https://intranet.example:8443/cli'${windowsAuto}`,
       ],
     ]) {
@@ -150,6 +150,19 @@ test("Explicit installation presets are identical in the terminal and Agent prom
       );
     }
   }
+});
+
+test("Unix mirror commands pass bracketed paths literally to curl", () => {
+  const base = "https://mirror.example/build[1-2]";
+  const { install, agentPrompt } = machineEnrollmentInstructions(
+    "https://owlspace.example",
+    "token",
+    "unix",
+    { source: "mirror", base_url: base, auto_upgrade: false },
+  );
+  const expected = `curl --globoff -fsSL '${base}/install.sh' | sh -s -- --base-url '${base}'`;
+  assert.equal(install, expected);
+  assert.ok(agentPrompt.includes(expected));
 });
 
 test("mirrors quote the same URL for each shell and reject non-HTTPS, credentials or query URLs", () => {

@@ -52,7 +52,8 @@ function installCommands(preset?: CliInstall | null) {
       const base = mirrorBase(preset.base_url);
       if (!base) return undefined;
       return {
-        unix: `curl -fsSL ${shellLiteral(`${base}/install.sh`)} | sh -s -- --base-url ${shellLiteral(base)}${auto ? " --auto-upgrade" : ""}`,
+        // Shell quoting alone does not suppress curl's URL globbing.
+        unix: `curl --globoff -fsSL ${shellLiteral(`${base}/install.sh`)} | sh -s -- --base-url ${shellLiteral(base)}${auto ? " --auto-upgrade" : ""}`,
         windows: `& ([scriptblock]::Create((irm ${powerShellLiteral(`${base}/install.ps1`)}))) -BaseUrl ${powerShellLiteral(base)}${auto ? " -AutoUpgrade" : ""}`,
       };
     }

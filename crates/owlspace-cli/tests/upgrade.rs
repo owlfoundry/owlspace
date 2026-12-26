@@ -490,21 +490,25 @@ async fn manual_upgrade_replaces_executable_and_verifies_real_candidate_with_fix
     };
     home.lock_upgrade().unwrap().save(&journal).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
-    let command = || {
+    let command = |args: [&str; 2]| {
         let mut command = Command::new(&install);
         command
-            .args(["upgrade", "--yes", "--json", "--base-url", &url])
+            .args(["upgrade", "--yes", "--json"])
+            .args(args)
             .env("OWLSPACE_HOME", &state)
             .env("OWLSPACE_TEST_UPGRADE_NO_WINDOWS_SERVICE", "1");
         command
     };
     let invalid = release_exchange(&version, b"not an archive".to_vec());
-    let output = drive_upgrade(command(), &listener, &invalid).await;
+    let output = drive_upgrade(command(["--base-url", &url]), &listener, &invalid).await;
     assert!(!output.status.success());
     assert!(home.upgrade().unwrap().unwrap().failed_version.is_none());
-    home.update_config(|config| config.upgrade.base_url = Some(url.clone()))
-        .unwrap();
-    let output = drive_upgrade(command(), &listener, &exchange).await;
+    home.update_config(|config| {
+        config.upgrade.source = Some(UpgradeSource::Auto);
+        config.upgrade.base_url = Some(url.clone());
+    })
+    .unwrap();
+    let output = drive_upgrade(command(["--source", "auto"]), &listener, &exchange).await;
     let report: Value = serde_json::from_slice(&output.stdout)
         .unwrap_or_else(|_| panic!("{}", String::from_utf8_lossy(&output.stderr)));
     assert!(
