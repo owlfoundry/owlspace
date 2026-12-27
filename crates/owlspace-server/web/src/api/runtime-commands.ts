@@ -77,6 +77,10 @@ export function enrollMachineCommand(origin: string, code: string) {
   return `owlspace enroll ${shellArgument(origin)} --token ${shellArgument(code)}`;
 }
 
+export function recoverMachineCommand(origin: string, code: string) {
+  return `owlspace enroll ${shellArgument(origin)} --recover-enrollment --token ${shellArgument(code)}`;
+}
+
 export function machineInstallCommand(
   platform: InstallPlatform,
   preset?: CliInstall | null,

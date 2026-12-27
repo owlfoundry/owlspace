@@ -2287,7 +2287,7 @@ export const en = {
     "Deliver subscribed events to this endpoint.",
   "webhookDialog.saveWebhook": "Save webhook",
   "workspaceInheritance.inheritOrganizationSubscriptionsInAdditionToWebhooks":
-    "Organization defaults apply alongside the additional subscriptions below.",
+    "Receive Organization webhooks targeted at this Workspace in addition to Workspace webhooks.",
   "workspaceInheritance.inheritOrganizationWebhooks":
     "Inherit Organization webhooks",
   "common.copy": "Copy",
@@ -2489,7 +2489,7 @@ export const en = {
   "credential.stop": "“{name}” will stop working immediately.",
   "fleet.attachOnEnroll": "Attach to {workspace} at enrollment",
   "fleet.machineRevokeWarning":
-    "“{name}” will lose its connection credential across this Organization.",
+    "“{name}” stops authenticating immediately across this Organization. Its registration and Workspace attachments stay intact so the owner can recover it later.",
   "fleet.machineDetachWarning":
     "Detach “{name}” from {workspace}? This removes its Agents, revokes their credentials, and removes dispatch grants in this workspace.",
   "members.messageNamed": "Message {name}",
@@ -2748,4 +2748,50 @@ export const en = {
   "runtime.emptyDevicesTitle": "No devices or cloud runtimes connected",
   "runtime.emptyDevicesDetail":
     "Enroll a local machine running the OwlSpace daemon or connect a managed cloud agent runtime.",
+  "fleet.retireMachine": "Retire permanently",
+  "fleet.retireMachineTitle": "Retire device permanently",
+  "fleet.retireMachineSummary":
+    "Permanently retire “{name}” from {organization}? This cannot be undone and the device cannot be recovered later.",
+  "fleet.retireMachineEffects":
+    "Retirement revokes its credential, cancels pending recovery and Agent connect codes, detaches all Workspaces, and removes its Agents. Existing conversations and activity history remain.",
+  "fleet.retireMachineWorkspaces":
+    "Currently attached Workspaces: {workspaces}",
+  "fleet.retireMachineHiddenWorkspaces":
+    "Attachments in Workspaces you cannot view are also removed.",
+  "fleet.retireMachineConfirm":
+    "I understand “{name}” will be permanently retired and cannot be recovered.",
+  "fleet.machineRetiredToast": "“{name}” was permanently retired.",
+  "fleet.revokedRecoverOwnerHint":
+    "This device’s credential is revoked, but its registration is preserved. Issue a one-time recovery code to reconnect it, or permanently retire it if you no longer use it.",
+  "fleet.revokedRecoverSuspendedHint":
+    "This device’s credential is revoked. Recovery codes cannot be issued while this Organization is suspended, but you can still permanently retire the device.",
+  "fleet.revokedRecoverAdminHint":
+    "This device’s credential is revoked. Only its owner can issue a recovery code, or an Organization admin can permanently retire it.",
+  "fleet.issueRecoveryCode": "Issue recovery code",
+  "fleet.recoveryCodeTitle": "Recover “{name}”",
+  "fleet.recoveryCodeDetail":
+    "Run this command once on “{name}” to replace its revoked credential. The code stays in memory only and expires at {expires}.",
+  "fleet.recoveryProfileHint":
+    "If this device was enrolled under a custom profile alias, add --profile with that alias name.",
+  "fleet.recoverySetupId": "Setup ID",
+  "fleet.recoveryRetireNote":
+    "If this device is permanently retired before redemption, this recovery code stops working.",
+  "validation.webhookWorkspaces":
+    "Select at least one Workspace, or switch to all inheriting Workspaces.",
+  "webhooks.targetWorkspaces": "Target Workspaces",
+  "webhooks.targetWorkspacesHint":
+    "Only active Workspaces that inherit Organization webhooks receive deliveries. Archived Workspaces remain selectable and pause delivery while archived.",
+  "webhooks.allInheritingWorkspaces": "All inheriting Workspaces",
+  "webhooks.selectedWorkspaces": "Selected Workspaces",
+  "webhooks.chooseWorkspaces": "Choose Workspaces",
+  "webhooks.archivedPaused": "Archived · delivery paused",
+  "webhooks.archivedPausedShort": "{name} (Archived)",
+  "webhooks.moreWorkspaces": "+{count} more",
+  "webhooks.unlistedWorkspace": "Not in loaded Workspace list",
+  "webhooks.unlistedWorkspacesNotice":
+    "Some targeted Workspaces are not in the current list. Leaving the selection unchanged preserves them on save.",
+  "webhooks.noSelectableWorkspaces":
+    "No active or archived Workspaces are available in the current list.",
+  "webhooks.archivedWorkspaceDeliveryPaused":
+    "This Workspace is archived. Outbound webhook deliveries are paused until it is reopened.",
 } as const;

@@ -1,6 +1,12 @@
 import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { api, queryClient, required } from "../../api/session";
+import {
+  api,
+  identityEpoch,
+  queryClient,
+  required,
+  type Schema,
+} from "../../api/session";
 import { readable, workspaceKey, type Scope } from "../../api/workspace";
 import { ErrorState, SettingRow, ToggleSwitch } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
@@ -18,6 +24,7 @@ export function WorkspaceInheritance({
   const queryKey = workspaceKey(scope, "webhooks", "inheritance");
   const query = useQuery({
     queryKey,
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(await api.GET(inheritApi, { params: { path: scope }, signal })),
   });
@@ -36,6 +43,17 @@ export function WorkspaceInheritance({
             disabled={!writable || action.pending}
             onChange={({ target }) => {
               const inherit_org_webhooks = target.checked;
+              const targetQuery = queryClient.getQueryCache().find({
+                queryKey,
+                exact: true,
+              });
+              const startIdentity = identityEpoch();
+              const isSameOwner = () =>
+                identityEpoch() === startIdentity &&
+                targetQuery !== undefined &&
+                queryClient.getQueryCache().find({ queryKey, exact: true }) ===
+                  targetQuery &&
+                targetQuery.state.data !== undefined;
               void action.run(async () => {
                 const result = await api.PUT(inheritApi, {
                   params: { path: scope },
@@ -44,8 +62,17 @@ export function WorkspaceInheritance({
                     inherit_org_webhooks,
                   },
                 });
-                if (result.response.status === 409) await query.refetch();
-                queryClient.setQueryData(queryKey, required(result));
+                if (!isSameOwner()) return;
+                if (result.response.status === 409) {
+                  await query.refetch();
+                }
+                const saved = required(result);
+                await queryClient.cancelQueries({ queryKey, exact: true });
+                if (!isSameOwner()) return;
+                queryClient.setQueryData<Schema<"WebhookInheritance">>(
+                  queryKey,
+                  (prev) => (prev ? saved : prev),
+                );
               });
             }}
           />
