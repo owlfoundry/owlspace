@@ -620,6 +620,14 @@ export const zh = {
     "凭据已激活，但设备当前离线。请在本机检查守护进程以恢复连接，或先打开私信（消息会在重连后排队处理）。",
   "runtime.agentConnectedUnknownPresence":
     "凭据已激活，但设备当前在线状态未知。请刷新状态或检查本机守护进程，历史运行时上报不代表当前可用。",
+  "runtime.agentConnectedOnlineNoRead":
+    "凭据已激活且设备在线，但此 Agent 注册时未授予「读取工作区数据」权限，无法发起私信或回复。如需私信对话与回复，请重新注册并勾选「读取」与「写入」权限。",
+  "runtime.agentConnectedOfflineNoRead":
+    "凭据已激活，但设备当前离线。请在本机检查守护进程以恢复连接。此 Agent 注册时未授予「读取工作区数据」权限，无法发起私信；如需私信对话与回复，请重新注册并勾选「读取」与「写入」权限。",
+  "runtime.agentConnectedUnknownNoRead":
+    "凭据已激活，但设备当前在线状态未知。请刷新状态或检查本机守护进程。此 Agent 注册时未授予「读取工作区数据」权限，无法发起私信；如需私信对话与回复，请重新注册并勾选「读取」与「写入」权限。",
+  "runtime.agentConnectedReadOnly":
+    "凭据已激活。此 Agent 已授予「读取」权限，可打开私信对话，但注册时未授予「写入」权限，因此无法发送回复。如需回复，请重新注册并同时勾选「读取」与「写入」权限。",
   "runtime.agentConnectExpired":
     "此一次性连接命令已过期。请为此 Agent 重新生成连接命令。",
   "runtime.agentConnectRevoked":
@@ -630,6 +638,8 @@ export const zh = {
   "runtime.generateNewCommand": "重新生成命令",
   "runtime.lastReportedRuntime": "上次上报：{runtime}",
   "runtime.replyEligibilityBlocked": "暂不具备回复条件",
+  "runtime.dmUnavailableNoReadBadge": "未授予读取权限 · 无法私信",
+  "runtime.readOnlyNoReplyBadge": "只读 · 无法回复",
   "runtime.agentPermissionsHint":
     "权限不会自动授予。如需让此 Agent 在私信或频道中阅读消息并回复，请显式勾选「读取工作区数据」与「写入工作区数据」。",
   "runtime.cloudMachine": "云端",

@@ -891,8 +891,10 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
             observed,
             close: () => {},
             refresh: () => {},
-            nextSteps: (_id, liveAgent) =>
-              liveAgent
+            nextSteps: (_id, liveAgent, grantedPermissions) =>
+              liveAgent &&
+              (grantedPermissions === undefined ||
+                grantedPermissions.includes("read"))
                 ? h(AgentMessage, {
                     scope,
                     account: "operator",
@@ -971,7 +973,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
     );
     assert.equal(submitBtn.getAttribute("form"), form.getAttribute("id"));
 
-    // Submit with default (empty) grants first.
+    // Explicitly check Read + Write so the Agent can legitimately become response_eligible on real Core.
     const nameInput = dom.findAll(
       dom.container,
       (el) =>
@@ -979,6 +981,15 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
         (el.name === "name" || el.getAttribute("name") === "name"),
     )[0];
     nameInput.value = "Repo Reviewer";
+    for (const val of ["read", "write"]) {
+      const box = dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.value === val || el.getAttribute("value") === val),
+      )[0];
+      box.checked = true;
+    }
     await act(async () => {
       dom.reactProps(form).onSubmit({
         preventDefault() {},
@@ -987,7 +998,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
       await turn();
     });
     assert.equal(registerPayloads.length, 1);
-    assert.deepEqual(registerPayloads[0].permissions, []);
+    assert.deepEqual(registerPayloads[0].permissions, ["read", "write"]);
     assert.equal(connectCodeCalls, 1);
     assert.match(dom.container.textContent, /owls_aconn_initial_secret/);
     assert.equal(dmPutCalls, 0);
@@ -1018,7 +1029,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
     assert.equal(dmPutCalls, 0);
     assert.equal(messagePostCalls, 0);
 
-    // 3b. Connected + Unknown presence with historical runtime must NOT claim live readiness.
+    // 3b. Connected + Unknown presence with historical runtime must NOT claim live readiness or offline queue.
     currentAgent = {
       ...currentAgent,
       presence: "unknown",
@@ -1032,7 +1043,11 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
       dom.container.textContent,
       /device presence is currently unknown/,
     );
-    assert.doesNotMatch(dom.container.textContent, /Can reply/);
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Can reply|Message · Queues until online/,
+    );
+    assert.ok(named(dom, "Message agent"));
 
     // 4. Connected + Online WITHOUT observed runtime & response_eligible=false:
     //    must show neutral eligibility guidance (not assume missing Write) and never emit <harness-id>.
@@ -1828,6 +1843,15 @@ test("AgentsPage AgentNextSteps prefers the freshly confirmed live binding over 
         (el.name === "name" || el.getAttribute("name") === "name"),
     )[0];
     nameInput.value = "Fresh Agent";
+    for (const val of ["read", "write"]) {
+      const box = dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.value === val || el.getAttribute("value") === val),
+      )[0];
+      box.checked = true;
+    }
     const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
     await act(async () => {
       dom.reactProps(form).onSubmit({
@@ -2360,6 +2384,15 @@ test("prewarmed shared ['machine-binding', path] credential_active:true cache ne
         (el.name === "name" || el.getAttribute("name") === "name"),
     )[0];
     nameInput.value = "Reconnect Agent";
+    for (const val of ["read", "write"]) {
+      const box = dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.value === val || el.getAttribute("value") === val),
+      )[0];
+      box.checked = true;
+    }
     const form2 = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
     await act(async () => {
       dom.reactProps(form2).onSubmit({
@@ -2865,6 +2898,461 @@ test("organization-only enrollment without workspace write access states the req
   } finally {
     await act(() => root.unmount());
     router.dispose();
+    queryClient.clear();
+  }
+});
+
+test("AgentsPage registration honors submitted grant boundaries: [] and write-only suppress DM/queue CTA, [read] keeps DM openable, and existing DMs stay viewable", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const machId = "10000000-0000-4000-8000-000000000031";
+  const agentId = "10000000-0000-4000-8000-000000000066";
+  const dmId = "10000000-0000-4000-8000-000000000067";
+  const workspace = {
+    workspace_id: wsId,
+    name: "Studio",
+    lifecycle: "active",
+    effective_role: "admin",
+    default_access: "all_members",
+  };
+  const org = {
+    organization_id: orgId,
+    name: "OwlFoundry",
+    role: "owner",
+    suspended: false,
+    workspaces: [workspace],
+  };
+  const machine = {
+    machine_id: machId,
+    organization_id: orgId,
+    name: "Studio MacBook",
+    kind: "local_daemon",
+    owned_by_me: true,
+    credential_active: true,
+    workspace_ids: [wsId],
+    observed_runtime_capabilities: {
+      reported_at: "2026-12-27T00:00:00Z",
+      harnesses: [
+        {
+          harness: "claude",
+          version: "1.0.2",
+          available_channels: ["headless-stream"],
+        },
+      ],
+    },
+  };
+
+  const payloads = [];
+  let dmPutCalls = 0;
+  let liveAgent = {
+    agent_id: agentId,
+    name: "Scoped Agent",
+    credential_active: true,
+    presence: "offline",
+    response_eligible: false,
+    dispatch_eligible: false,
+    owner_can_write: true,
+    delivery_purposes: ["work", "attention", "automation"],
+    desired_runtime_config: null,
+    observed_runtime_state: null,
+  };
+
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT" || node.tagName === "SELECT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const type = el.type || el.getAttribute("type");
+          const props = dom.reactProps(el);
+          if (type === "checkbox") {
+            const checked =
+              el.checked !== undefined
+                ? el.checked
+                : Boolean(props?.checked ?? props?.defaultChecked);
+            if (checked) this.append(fieldName, el.value ?? props?.value ?? "");
+          } else {
+            this.append(fieldName, String(el.value ?? props?.value ?? ""));
+          }
+        }
+      }
+    }
+  }
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "operator",
+            csrf_token: "fixture",
+            organizations: [org],
+          });
+        if (path.endsWith("/cloud/connections")) return Response.json([]);
+        if (path.endsWith("/agents/connect-code")) {
+          const body = await request.json();
+          payloads.push(body);
+          return Response.json({
+            agent_id: agentId,
+            code: `owls_aconn_grant_${payloads.length}`,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machines/${machId}`)) {
+          return Response.json({
+            machine,
+            agents: [liveAgent],
+          });
+        }
+        if (
+          path.endsWith(`/agent-dms/${agentId}`) &&
+          request.method === "PUT"
+        ) {
+          dmPutCalls += 1;
+          return Response.json({ id: dmId });
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AgentsPage } = await vite.ssrLoadModule("/src/pages/Fleet.tsx");
+  const { AgentMessage } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AgentMessage.tsx",
+  );
+  const { WorkspaceProjection } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceProjection.ts",
+  );
+
+  queryClient.setQueryData(["cloud-connections", orgId], []);
+  const renderAddWizard = (key, existingChannels = []) => {
+    const router = createMemoryRouter(
+      [
+        {
+          path: `/${wsId}/agents`,
+          element: h(
+            WorkspaceProjection.Provider,
+            {
+              value: {
+                interruptedAt: 0,
+                channels: {
+                  data: existingChannels,
+                  isSuccess: true,
+                  error: null,
+                  refetch: async () => {},
+                },
+                people: {
+                  roster: [],
+                  agents: [],
+                  fleet: [{ machine, agents: [], pending: false }],
+                  fleetPending: false,
+                  fleetError: null,
+                },
+              },
+            },
+            h(AgentsPage, {
+              org,
+              workspace,
+              tenancy: "single_organization",
+              account: "operator",
+            }),
+          ),
+        },
+        { path: `/${wsId}/dms/:id`, element: h("div", null, "Opened DM") },
+      ],
+      { initialEntries: [`/${wsId}/agents?machine=${machId}&add=1`] },
+    );
+    return {
+      router,
+      mount: () =>
+        act(() =>
+          root.render(
+            h(
+              QueryClientProvider,
+              { client: queryClient },
+              h(RouterProvider, { key, router }),
+            ),
+          ),
+        ),
+    };
+  };
+
+  try {
+    // 1. Default [] and write-only ["write"] lack Read -> real Core rejects DM PUT (403);
+    //    wizard MUST suppress Message agent / offline queue CTA across offline, unknown, and online!
+    for (const [label, checks] of [
+      ["empty", []],
+      ["write-only", ["write"]],
+    ]) {
+      liveAgent = {
+        ...liveAgent,
+        credential_active: true,
+        presence: "offline",
+        response_eligible: false,
+        observed_runtime_state: null,
+      };
+      const session = renderAddWizard(label);
+      await session.mount();
+      const dialog = () =>
+        dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
+      const nameInput = dom.findAll(
+        dialog(),
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.name === "name" || el.getAttribute("name") === "name"),
+      )[0];
+      nameInput.value = `Agent ${label}`;
+      for (const val of checks) {
+        const box = dom.findAll(
+          dialog(),
+          (el) =>
+            el.tagName === "INPUT" &&
+            (el.value === val || el.getAttribute("value") === val),
+        )[0];
+        box.checked = true;
+      }
+      const form = dom.findAll(dialog(), (el) => el.tagName === "FORM")[0];
+      await act(async () => {
+        dom.reactProps(form).onSubmit({
+          preventDefault() {},
+          currentTarget: form,
+        });
+        await turn();
+      });
+      await act(async () => {
+        await delay(30);
+      });
+      assert.deepEqual(payloads.at(-1).permissions, checks);
+      for (const presence of ["offline", "unknown", "online"]) {
+        liveAgent = {
+          ...liveAgent,
+          presence,
+          response_eligible: false,
+          observed_runtime_state:
+            presence === "online"
+              ? {
+                  config_source: "local_override",
+                  effective: { harness: "claude", channel: "headless-stream" },
+                  reported_at: "2026-12-27T00:05:00Z",
+                }
+              : null,
+        };
+        await act(async () => {
+          const refreshBtn = dom.findAll(
+            dialog(),
+            (el) =>
+              el.tagName === "BUTTON" && el.textContent === "Refresh status",
+          )[0];
+          if (refreshBtn) dom.reactProps(refreshBtn).onClick();
+          await delay(20);
+        });
+        assert.match(dialog().textContent, /No Read permission · Cannot DM/);
+        assert.match(
+          dialog().textContent,
+          /without Read permission.*register an Agent with Read and Write permissions/i,
+        );
+        assert.doesNotMatch(
+          dialog().textContent,
+          /Message agent|Message · Queues until online|messages will queue|Can reply/,
+        );
+      }
+      session.router.dispose();
+    }
+
+    // 2. Read-only ["read"] -> real Core allows opening DM while response_eligible=false;
+    //    offline offers queue label, unknown does NOT say offline queue, online allows opening DM!
+    liveAgent = {
+      ...liveAgent,
+      credential_active: true,
+      presence: "offline",
+      response_eligible: false,
+      observed_runtime_state: null,
+    };
+    const readOnlySession = renderAddWizard("read-only");
+    await readOnlySession.mount();
+    const roDialog = () =>
+      dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
+    const roName = dom.findAll(
+      roDialog(),
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    roName.value = "Observer";
+    const roBox = dom.findAll(
+      roDialog(),
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.value === "read" || el.getAttribute("value") === "read"),
+    )[0];
+    roBox.checked = true;
+    const roForm = dom.findAll(roDialog(), (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(roForm).onSubmit({
+        preventDefault() {},
+        currentTarget: roForm,
+      });
+      await turn();
+    });
+    await act(async () => {
+      await delay(30);
+    });
+    assert.deepEqual(payloads.at(-1).permissions, ["read"]);
+    assert.match(roDialog().textContent, /Message · Queues until online/);
+
+    // unknown presence must NOT say offline queue
+    liveAgent = { ...liveAgent, presence: "unknown", response_eligible: false };
+    await act(async () => {
+      dom
+        .reactProps(
+          dom.findAll(
+            roDialog(),
+            (el) =>
+              el.tagName === "BUTTON" && el.textContent === "Refresh status",
+          )[0],
+        )
+        .onClick();
+      await delay(20);
+    });
+    assert.doesNotMatch(
+      roDialog().textContent,
+      /Message · Queues until online/,
+    );
+    assert.ok(
+      dom.findAll(
+        roDialog(),
+        (el) => el.tagName === "BUTTON" && el.textContent === "Message agent",
+      )[0],
+    );
+
+    // online read-only shows Read-only · Cannot reply and still opens DM on click
+    liveAgent = {
+      ...liveAgent,
+      presence: "online",
+      response_eligible: false,
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:05:00Z",
+      },
+    };
+    await act(async () => {
+      dom
+        .reactProps(
+          dom.findAll(
+            roDialog(),
+            (el) =>
+              el.tagName === "BUTTON" && el.textContent === "Refresh status",
+          )[0],
+        )
+        .onClick();
+      await delay(20);
+    });
+    assert.match(roDialog().textContent, /Read-only · Cannot reply/);
+    assert.doesNotMatch(roDialog().textContent, /Can reply/);
+    await act(async () => {
+      dom
+        .reactProps(
+          dom.findAll(
+            roDialog(),
+            (el) =>
+              el.tagName === "BUTTON" && el.textContent === "Message agent",
+          )[0],
+        )
+        .onClick();
+      await turn();
+    });
+    assert.equal(dmPutCalls, 1);
+    assert.equal(
+      readOnlySession.router.state.location.pathname,
+      `/${wsId}/dms/${dmId}`,
+    );
+    readOnlySession.router.dispose();
+
+    // 3. Existing DM with response_eligible=false remains viewable via AgentMessage.
+    const existingRouter = createMemoryRouter(
+      [
+        {
+          path: "/agents",
+          element: h(
+            WorkspaceProjection.Provider,
+            {
+              value: {
+                interruptedAt: 0,
+                channels: {
+                  data: [
+                    {
+                      id: dmId,
+                      kind: "dm",
+                      dm_user_account_id: "operator",
+                      dm_agent_id: agentId,
+                      can_send: false,
+                      archived_at: null,
+                      has_unread: false,
+                      has_unread_mention: false,
+                    },
+                  ],
+                  isSuccess: true,
+                  error: null,
+                  refetch: async () => {},
+                },
+                people: {
+                  roster: [],
+                  agents: [],
+                  fleet: [],
+                  fleetPending: false,
+                  fleetError: null,
+                },
+              },
+            },
+            h(AgentMessage, {
+              scope: { org: orgId, workspace: wsId },
+              account: "operator",
+              agent: {
+                ...liveAgent,
+                response_eligible: false,
+                presence: "unknown",
+              },
+              destination: `/${wsId}/dms`,
+              readOnly: false,
+              offlineQueueLabel: true,
+              refresh: async () => {},
+            }),
+          ),
+        },
+      ],
+      { initialEntries: ["/agents"] },
+    );
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router: existingRouter }),
+        ),
+      ),
+    );
+    const link = dom.findAll(dom.container, (el) => el.tagName === "A")[0];
+    assert.ok(
+      link,
+      "existing DM must remain viewable even when response_eligible=false",
+    );
+    assert.equal(link.textContent, "View conversation");
+    existingRouter.dispose();
+  } finally {
+    await act(() => root.unmount());
     queryClient.clear();
   }
 });

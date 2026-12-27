@@ -279,13 +279,18 @@ function AddAgent({
   const { scope, authority } = runtime;
   const entry = useSettingsEntry(props.account);
   const guard = useLocalNavigation();
-  const next = (agentId: string, liveAgent?: Agent) => (
+  const next = (
+    agentId: string,
+    liveAgent?: Agent,
+    grantedPermissions?: readonly Schema<"AgentPermission">[],
+  ) => (
     <AgentNextSteps
       props={props}
       runtime={runtime}
       machine={choice?.id}
       agentId={agentId}
       liveAgent={liveAgent}
+      grantedPermissions={grantedPermissions}
     />
   );
   const change = () => {
@@ -451,12 +456,14 @@ function AgentNextSteps({
   machine,
   agentId,
   liveAgent,
+  grantedPermissions,
 }: {
   props: FleetProps;
   runtime: Runtime;
   machine: string | undefined;
   agentId: string;
   liveAgent?: Agent | undefined;
+  grantedPermissions?: readonly Schema<"AgentPermission">[] | undefined;
 }) {
   const { t } = useLocale();
   const entry = useSettingsEntry(props.account);
@@ -466,9 +473,11 @@ function AgentNextSteps({
     runtime.people.agents.find(
       (row) => row.agent_id === agentId && row.machine_id === machine,
     );
+  const knownMissingRead =
+    grantedPermissions !== undefined && !grantedPermissions.includes("read");
   return (
     <div className="row operation-wrap runtime-next-steps">
-      {agent?.credential_active && (
+      {agent?.credential_active && !knownMissingRead && (
         <AgentMessage
           scope={runtime.scope}
           account={props.account}

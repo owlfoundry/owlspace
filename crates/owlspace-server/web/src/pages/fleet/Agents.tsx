@@ -656,6 +656,7 @@ type IssuedConnection = {
   expiresAt: string;
   harness: string;
   channel: string;
+  grantedPermissions?: readonly Schema<"AgentPermission">[] | undefined;
 };
 
 const runtimeSourceLabel = {
@@ -681,13 +682,15 @@ function useAgentConnectionStatus(
   // Keyed per non-secret client attemptId under the ["machine-binding", path]
   // authority family so pre-existing cached credential_active:true snapshots or
   // late responses from a prior issuance can never scrub a freshly issued code.
-  const attemptQueryKey = [
-    "machine-binding",
-    bindingPath,
-    "connect-attempt",
-    agentId,
-    attemptId ?? 0,
-  ] as const;
+  const attemptQueryKey = reveal
+    ? ([
+        "machine-binding",
+        bindingPath,
+        "connect-attempt",
+        agentId,
+        reveal.attemptId,
+      ] as const)
+    : (["machine-binding-idle"] as const);
   const binding = useQuery({
     queryKey: attemptQueryKey,
     meta: { clearOnAccessLoss: true },
@@ -865,8 +868,14 @@ function ConnectionInstructions({
   useDialogChrome?: boolean;
 }) {
   const { t } = useLocale();
-  const { path, code, harness, channel } = connection;
+  const { path, code, harness, channel, grantedPermissions } = connection;
   const { machine, workspace, agent: agentId } = path;
+  const knownMissingRead =
+    grantedPermissions !== undefined && !grantedPermissions.includes("read");
+  const knownReadOnly =
+    grantedPermissions !== undefined &&
+    grantedPermissions.includes("read") &&
+    !grantedPermissions.includes("write");
   const statusTone =
     status.phase === "expired" ||
     status.phase === "revoked" ||
@@ -1029,9 +1038,17 @@ function ConnectionInstructions({
                       {t(runtimeSourceLabel[status.runtimeSource])}
                     </Pill>
                   )}
-                {status.phase === "online" &&
-                  (status.canReply ? (
+                {knownMissingRead ? (
+                  <Pill tone="warning">
+                    {t("runtime.dmUnavailableNoReadBadge")}
+                  </Pill>
+                ) : status.phase === "online" ? (
+                  status.canReply ? (
                     <Pill tone="success">{t("discussions.agentCanReply")}</Pill>
+                  ) : knownReadOnly ? (
+                    <Pill tone="warning">
+                      {t("runtime.readOnlyNoReplyBadge")}
+                    </Pill>
                   ) : status.replyEligibility === "owner_read_only" ? (
                     <Pill tone="warning">
                       {t("runtime.messageOwnerReadOnly")}
@@ -1045,24 +1062,33 @@ function ConnectionInstructions({
                     <Pill tone="warning">
                       {t("runtime.replyEligibilityBlocked")}
                     </Pill>
-                  ) : null)}
+                  ) : null
+                ) : null}
               </div>
               <p className="onboarding-status-copy">
-                {status.phase === "connected"
-                  ? status.presence === "unknown"
-                    ? t("runtime.agentConnectedUnknownPresence")
-                    : t("runtime.agentConnectedOffline")
-                  : status.canReply
-                    ? t("runtime.agentConnectedCanReply")
-                    : status.replyEligibility === "owner_read_only"
-                      ? t("runtime.agentConnectedOwnerReadOnly")
-                      : status.replyEligibility === "no_attention"
-                        ? t("runtime.agentConnectedNoAttention")
-                        : status.replyEligibility === "ineligible"
-                          ? t("runtime.agentConnectedNotEligible")
-                          : !status.runtimeReported
-                            ? t("runtime.agentConnectedNoRuntime")
-                            : t("runtime.agentConnectedStatusUnconfirmed")}
+                {knownMissingRead
+                  ? status.phase === "connected"
+                    ? status.presence === "unknown"
+                      ? t("runtime.agentConnectedUnknownNoRead")
+                      : t("runtime.agentConnectedOfflineNoRead")
+                    : t("runtime.agentConnectedOnlineNoRead")
+                  : status.phase === "connected"
+                    ? status.presence === "unknown"
+                      ? t("runtime.agentConnectedUnknownPresence")
+                      : t("runtime.agentConnectedOffline")
+                    : status.canReply
+                      ? t("runtime.agentConnectedCanReply")
+                      : knownReadOnly
+                        ? t("runtime.agentConnectedReadOnly")
+                        : status.replyEligibility === "owner_read_only"
+                          ? t("runtime.agentConnectedOwnerReadOnly")
+                          : status.replyEligibility === "no_attention"
+                            ? t("runtime.agentConnectedNoAttention")
+                            : status.replyEligibility === "ineligible"
+                              ? t("runtime.agentConnectedNotEligible")
+                              : !status.runtimeReported
+                                ? t("runtime.agentConnectedNoRuntime")
+                                : t("runtime.agentConnectedStatusUnconfirmed")}
               </p>
               {status.phase === "connected" && (
                 <RuntimeLocalGuidance mode="offline" defaultOpen />
@@ -1341,6 +1367,7 @@ export function RegisterAgent({
   nextSteps?: (
     _agentId: string,
     _agent?: Schema<"AgentRegistration">,
+    _grantedPermissions?: readonly Schema<"AgentPermission">[],
   ) => ReactNode;
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
 }) {
@@ -1397,6 +1424,7 @@ export function RegisterAgent({
       expiresAt: expires_at,
       harness: current.harness,
       channel: current.channel,
+      grantedPermissions: current.grantedPermissions,
     });
     refresh();
   };
@@ -1479,7 +1507,11 @@ export function RegisterAgent({
       cancelWarn={() => setWarn(false)}
       confirmClose={close}
       close={exit}
-      nextSteps={nextSteps?.(reveal.path.agent, connection.agent)}
+      nextSteps={nextSteps?.(
+        reveal.path.agent,
+        connection.agent,
+        reveal.grantedPermissions,
+      )}
       useDialogChrome={useDialogChrome}
     />
   ) : (
@@ -1507,6 +1539,9 @@ export function RegisterAgent({
         onSubmit={async (form) => {
           const name = field(form, "name").trim();
           if (!name) throw new ValidationError("validation.agentName");
+          const grantedPermissions = permissions
+            .filter(({ value }) => form.getAll("permissions").includes(value))
+            .map(({ value }) => value);
           const { agent_id, code, expires_at } = authorizedData(
             await api.POST(
               "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code",
@@ -1515,11 +1550,7 @@ export function RegisterAgent({
                 body: {
                   name,
                   agent_id: agentId,
-                  permissions: permissions
-                    .filter(({ value }) =>
-                      form.getAll("permissions").includes(value),
-                    )
-                    .map(({ value }) => value),
+                  permissions: grantedPermissions,
                 },
               },
             ),
@@ -1533,6 +1564,7 @@ export function RegisterAgent({
             expiresAt: expires_at,
             harness: selected.harness,
             channel: selected.channel,
+            grantedPermissions,
           });
           refresh();
         }}

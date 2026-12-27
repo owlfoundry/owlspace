@@ -663,6 +663,14 @@ export const en = {
     "Credential is active, but the device is currently offline. Check the daemon on your device to reconnect, or open a conversation now — messages will queue until it reconnects.",
   "runtime.agentConnectedUnknownPresence":
     "Credential is active, but device presence is currently unknown. Refresh status or check the local daemon; prior runtime reports do not confirm live availability.",
+  "runtime.agentConnectedOnlineNoRead":
+    "Credential is active and the device is online, but this Agent was registered without Read permission and cannot open direct messages or reply. Register an Agent with Read and Write permissions if you want to chat with it.",
+  "runtime.agentConnectedOfflineNoRead":
+    "Credential is active, but the device is currently offline. Check the daemon on your device to reconnect. This Agent was registered without Read permission, so direct messages are unavailable; register an Agent with Read and Write permissions if you want to chat with it.",
+  "runtime.agentConnectedUnknownNoRead":
+    "Credential is active, but device presence is currently unknown. Refresh status or check the local daemon. This Agent was registered without Read permission, so direct messages are unavailable; register an Agent with Read and Write permissions if you want to chat with it.",
+  "runtime.agentConnectedReadOnly":
+    "Credential is active. This Agent has Read permission so you can open a direct message, but it was registered without Write permission and cannot post replies. Register an Agent with Read and Write permissions if you want replies.",
   "runtime.agentConnectExpired":
     "This one-time connection command has expired. Generate a new command for this Agent to continue.",
   "runtime.agentConnectRevoked":
@@ -674,6 +682,8 @@ export const en = {
   "runtime.generateNewCommand": "Generate new command",
   "runtime.lastReportedRuntime": "Last reported: {runtime}",
   "runtime.replyEligibilityBlocked": "Not eligible to reply",
+  "runtime.dmUnavailableNoReadBadge": "No Read permission · Cannot DM",
+  "runtime.readOnlyNoReplyBadge": "Read-only · Cannot reply",
   "runtime.agentPermissionsHint":
     "Grants are never added automatically. Select Read and Write Workspace data if this Agent should read messages and reply in DMs or Channels.",
   "runtime.cloudMachine": "Cloud",

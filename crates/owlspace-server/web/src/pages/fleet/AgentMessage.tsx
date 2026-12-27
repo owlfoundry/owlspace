@@ -51,7 +51,7 @@ export function AgentMessage({
   const summaries = readable(channels);
   const existing = existingAgentDm(summaries ?? [], account, agent.agent_id);
   const unavailable = agentDmUnavailable(agent, { readOnly, unverified });
-  const isOffline = agent.presence !== "online" && agent.presence !== "busy";
+  const isOffline = agent.presence === "offline";
   const message = t(
     offlineQueueLabel && isOffline && !unavailable
       ? "runtime.messageQueuedOffline"
