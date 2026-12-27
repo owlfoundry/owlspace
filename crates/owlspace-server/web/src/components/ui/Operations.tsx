@@ -15,12 +15,12 @@ import {
   CodeBlock,
   Dialog,
   ErrorState,
-  FormActions,
   Select,
   Checkbox,
   Option,
 } from "./index";
 import { useAction } from "./action";
+import { useNavigationDraft } from "./navigation-lock";
 
 export function authorized<T>({
   response,
@@ -127,20 +127,6 @@ export type Reveal = { label: string } & (
 export function SecretReveal({
   reveal,
   close,
-}: {
-  reveal: Reveal;
-  close: () => void;
-}) {
-  return (
-    <Dialog title={reveal.label} open close={close}>
-      <SecretContent reveal={reveal} close={close} />
-    </Dialog>
-  );
-}
-
-export function SecretContent({
-  reveal,
-  close,
   children,
 }: {
   reveal: Reveal;
@@ -148,23 +134,55 @@ export function SecretContent({
   children?: ReactNode;
 }) {
   const { t } = useLocale();
-  return (
+  const [warn, setWarn] = useState(false);
+  useNavigationDraft(true, undefined, "runtime.tokenCloseWarning");
+  const alert = warn ? (
+    <p className="callout" role="alert">
+      {t("runtime.tokenCloseWarning")}
+    </p>
+  ) : undefined;
+  const footer = warn ? (
     <>
-      <p className="callout">{t("secrets.copyNow")}</p>
-      {"command" in reveal ? (
-        <div className="stack" aria-label={t("secrets.command")}>
-          <CodeBlock code={reveal.command} />
-        </div>
-      ) : (
-        <div className="stack" aria-label={t("secrets.oneTime")}>
-          <CodeBlock code={reveal.value} />
-        </div>
-      )}
-      {children}
-      <FormActions>
-        <Button onClick={close}>{t("common.done")}</Button>
-      </FormActions>
+      <Button onClick={() => setWarn(false)}>{t("common.cancel")}</Button>
+      <Button variant="danger" onClick={close}>
+        {t("common.close")}
+      </Button>
     </>
+  ) : (
+    <Button variant="primary" onClick={close}>
+      {t("common.done")}
+    </Button>
+  );
+  return (
+    <Dialog
+      title={reveal.label}
+      open
+      close={() => setWarn(true)}
+      alert={alert}
+      footer={footer}
+    >
+      <div className="stack">
+        <p className="callout">{t("secrets.copyNow")}</p>
+        {"command" in reveal ? (
+          <div className="stack" aria-label={t("secrets.command")}>
+            <CodeBlock
+              code={reveal.command}
+              language={t("secrets.command")}
+              wrap
+            />
+          </div>
+        ) : (
+          <div className="stack" aria-label={t("secrets.oneTime")}>
+            <CodeBlock
+              code={reveal.value}
+              language={t("secrets.oneTime")}
+              wrap
+            />
+          </div>
+        )}
+        {children}
+      </div>
+    </Dialog>
   );
 }
 

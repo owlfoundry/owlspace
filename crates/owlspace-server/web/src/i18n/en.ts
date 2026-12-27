@@ -1333,6 +1333,9 @@ export const en = {
   "app.askAnOrganizationOwnerForAnInvitation":
     "Ask an Organization owner for an invitation. If you operate this instance, run the owner command on the host.",
   "app.allAccessibleWorkspaces": "All accessible Workspaces",
+  "app.organization": "Organization",
+  "app.noReadableWorkspacesInOrganization":
+    "No readable Workspaces are available in {name}.",
   "app.accountAmpTheme": "Account & theme",
   "app.connectionInterrupted": "Connection interrupted",
   "app.owlspaceCouldnTVerifyYourSessionOr":
@@ -1390,6 +1393,16 @@ export const en = {
     "Choose which workspaces an MCP client or the CLI can access.",
   "credentials.emptyReadDetail":
     "Credentials grant clients access to specific workspaces.",
+  "credentials.remoteMcpTitle": "Remote MCP endpoint",
+  "credentials.remoteMcpEndpoint": "Remote MCP endpoint",
+  "credentials.remoteMcpGuidance":
+    "OAuth-capable MCP clients can connect directly to this endpoint to sign in and approve Workspace scopes. For clients that require a static key, issue an MCP API key below and send Authorization: Bearer <token>.",
+  "credentials.mcpFixedKeyRevealHint":
+    "Configure your MCP client with this endpoint and send the key in Authorization: Bearer <token>.",
+  "credentials.patRevealHint":
+    "Use this token in Authorization: Bearer <token> for supported CLI, HTTP API, or Remote MCP requests.",
+  "credentials.setupIdSeparateHint":
+    "Non-secret reference only — keep it separate from the CLI command. It matches the pending code and redeemed token in your list.",
   "credentials.surface": "Surface",
   "credentials.created": "Created",
   "credentials.redeemedTokenExpires": "Redeemed token expires",

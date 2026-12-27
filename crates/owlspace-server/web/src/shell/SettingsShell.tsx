@@ -99,7 +99,12 @@ export function SettingsShell({
   );
   const [palette, setPalette] = useState(false);
   const logout = useAction();
-  const guard = useShellGuard(draftLocked || logout.pending, pageDirty);
+  const guard = useShellGuard(draftLocked || logout.pending, pageDirty, {
+    tenancy,
+    organizations: session.organizations,
+    account: session.account_id,
+    recent,
+  });
   const { locked, openExternal } = guard;
   const close = () => setDrawer(false);
   useEffect(() => {

@@ -1,7 +1,7 @@
 import { personalExchangeCommand } from "../api/runtime-commands";
 import { useLocale, type Key } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   api,
   ensureOk,
@@ -23,6 +23,7 @@ import {
 } from "../components/ui/Operations";
 import {
   Button,
+  CodeBlock,
   Dialog,
   EmptyState,
   ErrorState,
@@ -37,6 +38,7 @@ import {
   Option,
 } from "../components/ui";
 import { field } from "../components/ui/action";
+import { useNavigationLock } from "../components/ui/navigation-lock";
 import type { Org } from "../routes";
 import { WorkspaceHeading } from "./Workspace";
 import { CredentialGuide } from "./SettingsGuides";
@@ -72,22 +74,87 @@ const surfaceName = (surface: Schema<"PatSurface">) =>
     ? ("oauth.only" as const)
     : ("credentials.fullAccess" as const);
 
+export function remoteMcpEndpoint(
+  origin = typeof location !== "undefined" ? location.origin : "",
+) {
+  if (origin && /^https?:\/\//i.test(origin)) {
+    return new URL("/api/mcp", origin).href;
+  }
+  return "/api/mcp";
+}
+
+export type IssuedCredentialScope = {
+  account: string;
+  organizationId: string;
+  workspaces: readonly Schema<"PatWorkspace">[];
+};
+
+export function isIssuedCredentialAccessible(
+  issued: IssuedCredentialScope,
+  session: Pick<Schema<"SessionContext">, "account_id" | "organizations">,
+) {
+  if (session.account_id !== issued.account) return false;
+  const org = session.organizations.find(
+    (entry) => entry.organization_id === issued.organizationId,
+  );
+  if (!org || org.suspended || issued.workspaces.length === 0) return false;
+  return issued.workspaces.every(({ workspace_id, scope }) => {
+    const ws = org.workspaces.find(
+      (entry) =>
+        entry.workspace_id === workspace_id && entry.lifecycle !== "deleted",
+    );
+    if (!ws) return false;
+    if (scope === "write") {
+      return (
+        org.role !== "viewer" &&
+        ws.effective_role !== "viewer" &&
+        ws.lifecycle === "active"
+      );
+    }
+    return true;
+  });
+}
+
+type IssuedReveal =
+  | (IssuedCredentialScope & {
+      kind: "code";
+      setupId: string;
+      reveal: Reveal;
+    })
+  | (IssuedCredentialScope & {
+      kind: "mcp" | "pat";
+      reveal: Reveal;
+    });
+
 function IssueCredential({
   org,
-  account,
+  session,
   close,
   issued,
 }: {
   org: Org;
-  account: string;
+  session: Schema<"SessionContext">;
   close: () => void;
   issued: () => void;
 }) {
   const { t } = useLocale();
-  const [reveal, setReveal] = useState<Reveal | null>(null);
+  const account = session.account_id;
+  const [issuedReveal, setIssuedReveal] = useState<IssuedReveal | null>(null);
   const [issuing, setIssuing] = useState(false);
   const [kind, setKind] = useState<IssueKind>("mcp");
   const [selection, setSelection] = useState<ScopeSelection>({});
+  useNavigationLock(issuing);
+
+  const revealAccessible =
+    issuedReveal !== null &&
+    isIssuedCredentialAccessible(issuedReveal, session);
+  useEffect(() => {
+    if (issuedReveal && !revealAccessible) {
+      setIssuedReveal(null);
+      close();
+    }
+  }, [issuedReveal, revealAccessible, close]);
+
   const choices = credentialWorkspaces(org).map((ws) => ({
     id: ws.workspace_id,
     name: ws.name,
@@ -97,7 +164,39 @@ function IssueCredential({
       ws.lifecycle === "active",
   }));
   const workspaces = selectedScopes(choices, selection);
-  if (reveal) return <SecretReveal reveal={reveal} close={close} />;
+  if (issuedReveal) {
+    if (!revealAccessible) return null;
+    const mcpUrl = remoteMcpEndpoint();
+    return (
+      <SecretReveal reveal={issuedReveal.reveal} close={close}>
+        {issuedReveal.kind === "code" ? (
+          <div className="stack credential-reveal-extra">
+            <CodeBlock
+              code={issuedReveal.setupId}
+              language={t("secrets.setupId")}
+              wrap
+            />
+            <p className="muted">{t("credentials.setupIdSeparateHint")}</p>
+          </div>
+        ) : (
+          <div className="stack credential-reveal-extra">
+            <CodeBlock
+              code={mcpUrl}
+              language={t("credentials.remoteMcpEndpoint")}
+              wrap
+            />
+            <p className="muted">
+              {t(
+                issuedReveal.kind === "mcp"
+                  ? "credentials.mcpFixedKeyRevealHint"
+                  : "credentials.patRevealHint",
+              )}
+            </p>
+          </div>
+        )}
+      </SecretReveal>
+    );
+  }
   return (
     <Dialog
       title={t("credentials.createCredential")}
@@ -131,6 +230,7 @@ function IssueCredential({
               workspace: workspace_id,
             })),
           );
+          let nextReveal: IssuedReveal;
           if (kind === "code") {
             const data = authorizedData(
               await api.POST("/api/browser/pat-exchange-codes", {
@@ -139,18 +239,39 @@ function IssueCredential({
               }),
             );
             proof();
-            setReveal({
-              label: t("credentials.cliSignInCode"),
-              command: personalExchangeCommand(data.code),
-            });
+            nextReveal = {
+              account,
+              organizationId: data.exchange.organization_id,
+              workspaces: data.exchange.workspaces,
+              kind,
+              setupId: data.exchange.setup_id,
+              reveal: {
+                label: t(issueTitles.code),
+                command: personalExchangeCommand(data.code),
+              },
+            };
           } else {
             const data = authorizedData(
               await api.POST("/api/browser/pats", { body, headers: proof() }),
             );
             proof();
-            setReveal({ label: issueTitles[kind], value: data.token });
+            nextReveal = {
+              account,
+              organizationId: data.pat.organization_id,
+              workspaces: data.pat.workspaces,
+              kind,
+              reveal: {
+                label: t(issueTitles[kind]),
+                value: data.token,
+              },
+            };
           }
           issued();
+          if (isIssuedCredentialAccessible(nextReveal, session)) {
+            setIssuedReveal(nextReveal);
+          } else {
+            close();
+          }
         }}
       >
         {(pending) => (
@@ -241,7 +362,13 @@ async function removeCredential(org: string, entry: Entry) {
   ensureOk(result.response);
 }
 
-function CredentialList({ org, account }: { org: Org; account: string }) {
+function CredentialList({
+  org,
+  session,
+}: {
+  org: Org;
+  session: Schema<"SessionContext">;
+}) {
   const { t } = useLocale();
   const params = { path: { org: org.organization_id } };
   const grants = useQuery({
@@ -316,6 +443,17 @@ function CredentialList({ org, account }: { org: Org; account: string }) {
       <WorkspaceHeading title={t("settings.credentials")}>
         {!pending && !error && entries.length > 0 && create}
       </WorkspaceHeading>
+      <section
+        className="credential-mcp-card stack"
+        aria-label={t("credentials.remoteMcpTitle")}
+      >
+        <CodeBlock
+          code={remoteMcpEndpoint()}
+          language={t("credentials.remoteMcpTitle")}
+          wrap
+        />
+        <p className="muted">{t("credentials.remoteMcpGuidance")}</p>
+      </section>
       <ErrorState error={error} again={refresh} />
       {pending && <Skeleton label={t("credentials.loadingCredentials")} />}
       {!pending && !error && !entries.length && (
@@ -426,7 +564,7 @@ function CredentialList({ org, account }: { org: Org; account: string }) {
       {canIssue && issuing && (
         <IssueCredential
           org={org}
-          account={account}
+          session={session}
           close={() => setIssuing(false)}
           issued={refresh}
         />
@@ -464,11 +602,7 @@ export function Credentials({
 }) {
   const { t } = useLocale();
   return org ? (
-    <CredentialList
-      key={org.organization_id}
-      org={org}
-      account={session.account_id}
-    />
+    <CredentialList key={org.organization_id} org={org} session={session} />
   ) : (
     <>
       <WorkspaceHeading title={t("settings.credentials")} />

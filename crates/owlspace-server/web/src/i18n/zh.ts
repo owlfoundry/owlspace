@@ -1253,6 +1253,8 @@ export const zh = {
   "app.askAnOrganizationOwnerForAnInvitation":
     "请向组织所有者索取邀请。如果你管理此实例，请在主机上运行以下命令。",
   "app.allAccessibleWorkspaces": "所有可访问的工作区",
+  "app.organization": "组织",
+  "app.noReadableWorkspacesInOrganization": "「{name}」中暂无可访问的工作区。",
   "app.accountAmpTheme": "账号与主题",
   "app.connectionInterrupted": "连接中断",
   "app.owlspaceCouldnTVerifyYourSessionOr": "无法验证登录会话或部署设置。",
@@ -1303,6 +1305,16 @@ export const zh = {
   "credentials.noCredentialsIssued": "尚未签发凭据",
   "credentials.emptyCreateDetail": "选择允许 MCP 客户端或 CLI 访问的工作区。",
   "credentials.emptyReadDetail": "访问凭据用于向客户端开放指定工作区。",
+  "credentials.remoteMcpTitle": "远程 MCP 地址",
+  "credentials.remoteMcpEndpoint": "远程 MCP 地址",
+  "credentials.remoteMcpGuidance":
+    "支持 OAuth 的 MCP 客户端可直接连接此地址完成登录并授权工作区范围；如需使用静态密钥，请在下方签发 MCP API 密钥并通过 Authorization: Bearer <token> 发送。",
+  "credentials.mcpFixedKeyRevealHint":
+    "在 MCP 客户端填写此地址，并将上方密钥填入 Authorization: Bearer <token>。",
+  "credentials.patRevealHint":
+    "可在支持的 CLI、HTTP API 或远程 MCP 请求中通过 Authorization: Bearer <token> 使用此令牌。",
+  "credentials.setupIdSeparateHint":
+    "仅作非敏感追踪标识（请与上方 CLI 命令分开），可用于核对列表中的待兑换登录码及兑换后的令牌。",
   "credentials.surface": "权限",
   "credentials.created": "创建时间",
   "credentials.redeemedTokenExpires": "兑换后令牌到期时间",

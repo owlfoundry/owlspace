@@ -339,6 +339,18 @@ export function settingsQuery(
   return queryString(clean);
 }
 
+function defaultSettingsOrganization(
+  organizations: Org[],
+  recent?: string | null,
+  selectedOrg?: Org,
+) {
+  return (
+    selectedOrg ??
+    inboxWorkspace(organizations, recent)?.org ??
+    organizations[0]
+  );
+}
+
 export function resolveSettings(
   pathname: string,
   search: string,
@@ -355,10 +367,11 @@ export function resolveSettings(
   const personal = personalRoute(pathname, multi);
   const organization = organizationRoute(pathname, multi);
   const work = resolveWorkspace(pathname, tenancy, organizations);
-  const currentOrg =
-    selectedOrg ??
-    inboxWorkspace(organizations, recent)?.org ??
-    organizations[0];
+  const currentOrg = defaultSettingsOrganization(
+    organizations,
+    recent,
+    selectedOrg,
+  );
   let target: SettingsTarget;
   let requested: string | undefined;
   const original = pathname + search;
@@ -564,17 +577,59 @@ export function workspaceReturn(
   );
 }
 
+export type BlockOrgScope = {
+  tenancy: Tenancy;
+  organizations: Org[];
+  account: string;
+  recent?: string | null | undefined;
+};
+
+function resolvedStateOrgId(
+  pathname: string,
+  state: unknown,
+  orgScope: BlockOrgScope,
+): string | undefined {
+  const personal = personalRoute(
+    pathname,
+    orgScope.tenancy === "multi_organization",
+  );
+  if (!personal || personal.org) return undefined;
+  return defaultSettingsOrganization(
+    orgScope.organizations,
+    orgScope.recent,
+    settingsEntry(
+      orgScope.tenancy,
+      orgScope.organizations,
+      orgScope.account,
+      state,
+    ).org,
+  )?.organization_id;
+}
+
 export function blockAgentContextNavigation(
   { currentLocation, nextLocation }: Parameters<BlockerFunction>[0],
   navigationLocked: boolean,
   contextDirty: boolean,
   draftQueryKeys: readonly (string | undefined)[] = [],
+  orgScope?: BlockOrgScope,
 ) {
   const changedPath = currentLocation.pathname !== nextLocation.pathname;
+  const changedStateOrg =
+    !changedPath &&
+    orgScope !== undefined &&
+    resolvedStateOrgId(
+      currentLocation.pathname,
+      currentLocation.state,
+      orgScope,
+    ) !==
+      resolvedStateOrgId(nextLocation.pathname, nextLocation.state, orgScope);
   return navigationLocked
-    ? changedPath || currentLocation.search !== nextLocation.search
+    ? changedPath ||
+        currentLocation.search !== nextLocation.search ||
+        changedStateOrg
     : (contextDirty || draftQueryKeys.length > 0) &&
         (changedPath ||
+          changedStateOrg ||
           draftQueryKeys.some(
             (key) =>
               key !== undefined &&
