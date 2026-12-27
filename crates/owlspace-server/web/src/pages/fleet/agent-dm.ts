@@ -14,14 +14,14 @@ export function existingAgentDm(
 }
 
 export function agentDmUnavailable(
-  agent: Schema<"AgentRegistration">,
+  agent: Pick<Schema<"AgentRegistration">, "credential_active"> & {
+    dm_eligible?: boolean | null | undefined;
+  },
   { readOnly, unverified }: { readOnly: boolean; unverified?: boolean },
 ) {
   if (readOnly) return "runtime.messageReadOnly";
   if (!agent.credential_active) return "runtime.noActiveCredential";
-  if (!agent.owner_can_write) return "runtime.messageOwnerReadOnly";
   if (unverified) return "runtime.messageUnverified";
-  if (!agent.delivery_purposes.includes("attention"))
-    return "runtime.messageNoAttention";
+  if (agent.dm_eligible !== true) return "runtime.messageDmUnavailable";
   return undefined;
 }

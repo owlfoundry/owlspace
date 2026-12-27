@@ -289,6 +289,7 @@ test("Agent onboarding separates credential activation, live presence, observed 
         name: "Release helper",
         credential_active: true,
         presence,
+        dm_eligible: true,
         response_eligible: true,
         owner_can_write: true,
         delivery_purposes: ["attention"],
@@ -314,6 +315,7 @@ test("Agent onboarding separates credential activation, live presence, observed 
       name: "Release helper",
       credential_active: true,
       presence: "online",
+      dm_eligible: true,
       response_eligible: true,
       observed_runtime_state: {
         config_source: "auto_detected",
@@ -335,6 +337,7 @@ test("Agent onboarding separates credential activation, live presence, observed 
       name: "Release helper",
       credential_active: true,
       presence: "online",
+      dm_eligible: true,
       response_eligible: false,
       owner_can_write: true,
       delivery_purposes: ["attention"],
@@ -360,6 +363,7 @@ test("Agent onboarding separates credential activation, live presence, observed 
       name: "Release helper",
       credential_active: true,
       presence: "online",
+      dm_eligible: true,
       response_eligible: false,
       owner_can_write: false,
       delivery_purposes: ["attention"],
@@ -380,6 +384,7 @@ test("Agent onboarding separates credential activation, live presence, observed 
       name: "Release helper",
       credential_active: true,
       presence: "online",
+      dm_eligible: true,
       response_eligible: false,
       owner_can_write: true,
       delivery_purposes: ["work", "automation"],
@@ -393,13 +398,14 @@ test("Agent onboarding separates credential activation, live presence, observed 
   assert.equal(noAttention.replyEligibility, "no_attention");
   assert.equal(noAttention.canReply, false);
 
-  // Active credential + online + observed runtime + response_eligible proves reply eligibility.
+  // Active credential + online + observed runtime + dm_eligible + response_eligible proves reply eligibility.
   const ready = deriveAgentOnboardingState({
     codeIssued: true,
     agent: {
       name: "Release helper",
       credential_active: true,
       presence: "online",
+      dm_eligible: true,
       response_eligible: true,
       owner_can_write: true,
       delivery_purposes: ["attention"],
@@ -411,10 +417,35 @@ test("Agent onboarding separates credential activation, live presence, observed 
     },
   });
   assert.equal(ready.phase, "online");
+  assert.equal(ready.dmEligible, true);
   assert.equal(ready.replyEligibility, "eligible");
   assert.equal(ready.canReply, true);
   assert.equal(ready.shouldPoll, false);
   assert.equal(ready.shouldWarnOnClose, false);
+
+  // Missing or false dm_eligible fails closed: never promises DM or live reply readiness.
+  for (const dmEligible of [false, undefined]) {
+    const blocked = deriveAgentOnboardingState({
+      codeIssued: true,
+      agent: {
+        name: "No Read helper",
+        credential_active: true,
+        presence: "online",
+        dm_eligible: dmEligible,
+        response_eligible: true,
+        owner_can_write: true,
+        delivery_purposes: ["attention"],
+        observed_runtime_state: {
+          config_source: "local_override",
+          effective: { harness: "claude", channel: "headless-stream" },
+          reported_at: "2026-12-27T00:00:00Z",
+        },
+      },
+    });
+    assert.equal(blocked.phase, "online");
+    assert.equal(blocked.dmEligible, false);
+    assert.equal(blocked.canReply, false);
+  }
 });
 
 test("CopyAgentInstructions supports manual preview toggle, transient copied feedback, and clipboard failure fallback", () => {

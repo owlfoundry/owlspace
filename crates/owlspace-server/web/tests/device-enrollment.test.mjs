@@ -1009,6 +1009,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
       ...currentAgent,
       credential_active: true,
       presence: "offline",
+      dm_eligible: true,
       response_eligible: true,
       observed_runtime_state: {
         config_source: "local_override",
@@ -1115,7 +1116,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
     });
     assert.match(
       dom.container.textContent,
-      /not configured for message replies/,
+      /not configured for automatic replies/,
     );
     assert.doesNotMatch(
       dom.container.textContent,
@@ -1709,6 +1710,7 @@ test("AgentsPage AgentNextSteps prefers the freshly confirmed live binding over 
     name: "Fresh Agent",
     credential_active: true,
     presence: "online",
+    dm_eligible: true,
     response_eligible: true,
     dispatch_eligible: true,
     owner_can_write: true,
@@ -2172,6 +2174,7 @@ test("prewarmed shared ['machine-binding', path] credential_active:true cache ne
     name: "Reconnect Agent",
     credential_active: active,
     presence: active ? "online" : "offline",
+    dm_eligible: active,
     response_eligible: active,
     dispatch_eligible: active,
     owner_can_write: true,
@@ -2902,10 +2905,12 @@ test("organization-only enrollment without workspace write access states the req
   }
 });
 
-test("AgentsPage registration honors submitted grant boundaries: [] and write-only suppress DM/queue CTA, [read] keeps DM openable, and existing DMs stay viewable", async (t) => {
+test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible across new DMs, existing DMs, viewers, access loss, and scope switches", async (t) => {
   const dom = createTestDom();
   const orgId = "10000000-0000-4000-8000-000000000011";
+  const otherOrgId = "10000000-0000-4000-8000-000000000012";
   const wsId = "10000000-0000-4000-8000-000000000021";
+  const otherWsId = "10000000-0000-4000-8000-000000000022";
   const machId = "10000000-0000-4000-8000-000000000031";
   const agentId = "10000000-0000-4000-8000-000000000066";
   const dmId = "10000000-0000-4000-8000-000000000067";
@@ -2945,11 +2950,13 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
 
   const payloads = [];
   let dmPutCalls = 0;
+  let dmPutStatus = 200;
   let liveAgent = {
     agent_id: agentId,
     name: "Scoped Agent",
     credential_active: true,
     presence: "offline",
+    dm_eligible: false,
     response_eligible: false,
     dispatch_eligible: false,
     owner_can_write: true,
@@ -3019,6 +3026,12 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
           request.method === "PUT"
         ) {
           dmPutCalls += 1;
+          if (dmPutStatus !== 200) {
+            return new Response(JSON.stringify({ message: "Forbidden" }), {
+              status: dmPutStatus,
+              headers: { "content-type": "application/json" },
+            });
+          }
           return Response.json({ id: dmId });
         }
         return Response.json([]);
@@ -3035,9 +3048,24 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
   const { WorkspaceProjection } = await vite.ssrLoadModule(
     "/src/shell/WorkspaceProjection.ts",
   );
+  const { NavigationGuard, useShellGuard } = await vite.ssrLoadModule(
+    "/src/shell/NavigationGuard.tsx",
+  );
+  const GuardedAgents = (props) => {
+    const guard = useShellGuard(false);
+    return h(NavigationGuard, { guard }, h(AgentsPage, props));
+  };
 
   queryClient.setQueryData(["cloud-connections", orgId], []);
-  const renderAddWizard = (key, existingChannels = []) => {
+  const renderAddWizard = (
+    key,
+    {
+      existingChannels = [],
+      route = `/${wsId}/agents?machine=${machId}&add=1`,
+      rosterAgents = [],
+      role = "admin",
+    } = {},
+  ) => {
     const router = createMemoryRouter(
       [
         {
@@ -3055,16 +3083,16 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
                 },
                 people: {
                   roster: [],
-                  agents: [],
-                  fleet: [{ machine, agents: [], pending: false }],
+                  agents: rosterAgents,
+                  fleet: [{ machine, agents: rosterAgents, pending: false }],
                   fleetPending: false,
                   fleetError: null,
                 },
               },
             },
-            h(AgentsPage, {
+            h(GuardedAgents, {
               org,
-              workspace,
+              workspace: { ...workspace, effective_role: role },
               tenancy: "single_organization",
               account: "operator",
             }),
@@ -3072,7 +3100,7 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
         },
         { path: `/${wsId}/dms/:id`, element: h("div", null, "Opened DM") },
       ],
-      { initialEntries: [`/${wsId}/agents?machine=${machId}&add=1`] },
+      { initialEntries: [route] },
     );
     return {
       router,
@@ -3090,16 +3118,18 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
   };
 
   try {
-    // 1. Default [] and write-only ["write"] lack Read -> real Core rejects DM PUT (403);
-    //    wizard MUST suppress Message agent / offline queue CTA across offline, unknown, and online!
-    for (const [label, checks] of [
-      ["empty", []],
-      ["write-only", ["write"]],
+    // 1. Server dm_eligible=false AND omitted dm_eligible (fail-closed) MUST suppress Message agent /
+    //    queue CTA across offline, unknown, and online — even when form checkboxes included Read+Write!
+    for (const [label, checks, dmEligible] of [
+      ["empty-false", [], false],
+      ["read-write-but-server-false", ["read", "write"], false],
+      ["missing-field", ["read"], undefined],
     ]) {
       liveAgent = {
         ...liveAgent,
         credential_active: true,
         presence: "offline",
+        dm_eligible: dmEligible,
         response_eligible: false,
         observed_runtime_state: null,
       };
@@ -3139,6 +3169,7 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
         liveAgent = {
           ...liveAgent,
           presence,
+          dm_eligible: dmEligible,
           response_eligible: false,
           observed_runtime_state:
             presence === "online"
@@ -3158,26 +3189,40 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
           if (refreshBtn) dom.reactProps(refreshBtn).onClick();
           await delay(20);
         });
-        assert.match(dialog().textContent, /No Read permission · Cannot DM/);
-        assert.match(
-          dialog().textContent,
-          /without Read permission.*register an Agent with Read and Write permissions/i,
-        );
+        if (checks.includes("read")) {
+          // User checked Read, yet server says dm_eligible=false/undefined -> stay neutral (never blame missing Read).
+          assert.match(dialog().textContent, /Direct messages unavailable/);
+          assert.doesNotMatch(
+            dialog().textContent,
+            /No Read permission · Cannot DM|without Read permission/i,
+          );
+        } else {
+          // User submitted [] without Read AND server agrees dm_eligible=false -> explain missing Read specifically.
+          assert.match(dialog().textContent, /No Read permission · Cannot DM/);
+          assert.match(
+            dialog().textContent,
+            /without Read permission.*register an Agent with Read and Write permissions/i,
+          );
+        }
         assert.doesNotMatch(
           dialog().textContent,
-          /Message agent|Message · Queues until online|messages will queue|Can reply/,
+          /Message agent|Message · Queues until online|messages will queue|Can reply|Read-only · Cannot reply/,
         );
       }
       session.router.dispose();
     }
 
-    // 2. Read-only ["read"] -> real Core allows opening DM while response_eligible=false;
-    //    offline offers queue label, unknown does NOT say offline queue, online allows opening DM!
+    // 2. Server dm_eligible=true + response_eligible=false (e.g., read-only OR missing attention):
+    //    allows opening DM across offline/unknown/online, NEVER promises offline queue or replies,
+    //    and does NOT blanket-label response_eligible=false as "Read-only".
     liveAgent = {
       ...liveAgent,
       credential_active: true,
       presence: "offline",
+      dm_eligible: true,
       response_eligible: false,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
       observed_runtime_state: null,
     };
     const readOnlySession = renderAddWizard("read-only");
@@ -3210,10 +3255,24 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
       await delay(30);
     });
     assert.deepEqual(payloads.at(-1).permissions, ["read"]);
-    assert.match(roDialog().textContent, /Message · Queues until online/);
+    assert.doesNotMatch(
+      roDialog().textContent,
+      /Message · Queues until online|messages will queue/,
+    );
+    assert.ok(
+      dom.findAll(
+        roDialog(),
+        (el) => el.tagName === "BUTTON" && el.textContent === "Message agent",
+      )[0],
+    );
 
     // unknown presence must NOT say offline queue
-    liveAgent = { ...liveAgent, presence: "unknown", response_eligible: false };
+    liveAgent = {
+      ...liveAgent,
+      presence: "unknown",
+      dm_eligible: true,
+      response_eligible: false,
+    };
     await act(async () => {
       dom
         .reactProps(
@@ -3228,19 +3287,15 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
     });
     assert.doesNotMatch(
       roDialog().textContent,
-      /Message · Queues until online/,
-    );
-    assert.ok(
-      dom.findAll(
-        roDialog(),
-        (el) => el.tagName === "BUTTON" && el.textContent === "Message agent",
-      )[0],
+      /Message · Queues until online|messages will queue/,
     );
 
-    // online read-only shows Read-only · Cannot reply and still opens DM on click
+    // online with dm_eligible=true, response_eligible=false after submitting ["read"] explains missing Write specifically
+    // while keeping Message agent openable (and never promising Can reply or offline queue).
     liveAgent = {
       ...liveAgent,
       presence: "online",
+      dm_eligible: true,
       response_eligible: false,
       observed_runtime_state: {
         config_source: "local_override",
@@ -3261,7 +3316,14 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
       await delay(20);
     });
     assert.match(roDialog().textContent, /Read-only · Cannot reply/);
-    assert.doesNotMatch(roDialog().textContent, /Can reply/);
+    assert.match(
+      roDialog().textContent,
+      /without Write permission.*Register an Agent with Read and Write permissions/i,
+    );
+    assert.doesNotMatch(
+      roDialog().textContent,
+      /Can reply|messages will queue/,
+    );
     await act(async () => {
       dom
         .reactProps(
@@ -3281,76 +3343,293 @@ test("AgentsPage registration honors submitted grant boundaries: [] and write-on
     );
     readOnlySession.router.dispose();
 
-    // 3. Existing DM with response_eligible=false remains viewable via AgentMessage.
-    const existingRouter = createMemoryRouter(
-      [
-        {
-          path: "/agents",
-          element: h(
-            WorkspaceProjection.Provider,
-            {
-              value: {
-                interruptedAt: 0,
-                channels: {
-                  data: [
-                    {
-                      id: dmId,
-                      kind: "dm",
-                      dm_user_account_id: "operator",
-                      dm_agent_id: agentId,
-                      can_send: false,
-                      archived_at: null,
-                      has_unread: false,
-                      has_unread_mention: false,
-                    },
-                  ],
-                  isSuccess: true,
-                  error: null,
-                  refetch: async () => {},
-                },
-                people: {
-                  roster: [],
-                  agents: [],
-                  fleet: [],
-                  fleetPending: false,
-                  fleetError: null,
+    // 2b. When user submitted ["read", "write"] yet server still reports dm_eligible=true & response_eligible=false,
+    //     guidance stays neutral ("Not eligible to reply") instead of blaming missing Write.
+    liveAgent = {
+      ...liveAgent,
+      presence: "online",
+      dm_eligible: true,
+      response_eligible: false,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:05:00Z",
+      },
+    };
+    const rwIneligibleSession = renderAddWizard("rw-ineligible");
+    await rwIneligibleSession.mount();
+    const rwDialog = () =>
+      dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
+    const rwName = dom.findAll(
+      rwDialog(),
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    rwName.value = "Neutral Blocked";
+    for (const val of ["read", "write"]) {
+      const box = dom.findAll(
+        rwDialog(),
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.value === val || el.getAttribute("value") === val),
+      )[0];
+      box.checked = true;
+    }
+    const rwForm = dom.findAll(rwDialog(), (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(rwForm).onSubmit({
+        preventDefault() {},
+        currentTarget: rwForm,
+      });
+      await turn();
+    });
+    await act(async () => {
+      await delay(30);
+    });
+    assert.match(rwDialog().textContent, /Not eligible to reply/);
+    assert.doesNotMatch(
+      rwDialog().textContent,
+      /Read-only|without Write permission/i,
+    );
+    rwIneligibleSession.router.dispose();
+
+    // 3. AgentsPage roster & AgentInspectorDrawer suppress Message CTA when dm_eligible=false (0 PUTs),
+    //    and preserve existing DM links governed by channel can_send (never shadowed by dm_eligible=false).
+    const noReadRosterAgent = {
+      ...liveAgent,
+      name: "No Read Roster Agent",
+      presence: "online",
+      credential_active: true,
+      dm_eligible: false,
+      response_eligible: false,
+    };
+    const rosterSession = renderAddWizard("roster-ineligible", {
+      route: `/${wsId}/agents`,
+      rosterAgents: [noReadRosterAgent],
+    });
+    await rosterSession.mount();
+    assert.match(dom.container.textContent, /Direct messages unavailable/);
+    assert.equal(
+      dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "BUTTON" &&
+          /^(Message|Message agent)/.test(el.textContent ?? ""),
+      ).length,
+      0,
+      "roster must not render a Message CTA button when dm_eligible=false",
+    );
+    // Open AgentInspectorDrawer and confirm no Message agent CTA there either.
+    const detailsBtn = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "BUTTON" && el.textContent === "Details",
+    )[0];
+    await act(async () => {
+      dom.reactProps(detailsBtn).onClick();
+      await turn();
+    });
+    const drawer = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "DIALOG",
+    )[0];
+    assert.ok(drawer);
+    assert.match(drawer.textContent, /Direct messages unavailable/);
+    assert.equal(
+      dom.findAll(
+        drawer,
+        (el) =>
+          el.tagName === "BUTTON" &&
+          /^(Message|Message agent)/.test(el.textContent ?? ""),
+      ).length,
+      0,
+      "inspector drawer must not render a Message CTA button when dm_eligible=false",
+    );
+    assert.equal(dmPutCalls, 1);
+    rosterSession.router.dispose();
+
+    // 4. Existing DM with dm_eligible=false stays governed by channel can_send (true => Message, false => View conversation),
+    //    while Viewers never see any Agent DM link even if a stale channels cache holds one.
+    for (const [canSend, expectedLabel, isViewer] of [
+      [true, "Message", false],
+      [false, "View conversation", false],
+      [true, null, true],
+    ]) {
+      const existingRouter = createMemoryRouter(
+        [
+          {
+            path: "/agents",
+            element: h(
+              WorkspaceProjection.Provider,
+              {
+                value: {
+                  interruptedAt: 0,
+                  channels: {
+                    data: [
+                      {
+                        id: dmId,
+                        kind: "dm",
+                        dm_user_account_id: "operator",
+                        dm_agent_id: agentId,
+                        can_send: canSend,
+                        archived_at: null,
+                        has_unread: false,
+                        has_unread_mention: false,
+                      },
+                    ],
+                    isSuccess: true,
+                    error: null,
+                    refetch: async () => {},
+                  },
+                  people: {
+                    roster: [],
+                    agents: [],
+                    fleet: [],
+                    fleetPending: false,
+                    fleetError: null,
+                  },
                 },
               },
-            },
-            h(AgentMessage, {
-              scope: { org: orgId, workspace: wsId },
-              account: "operator",
-              agent: {
-                ...liveAgent,
-                response_eligible: false,
-                presence: "unknown",
-              },
-              destination: `/${wsId}/dms`,
-              readOnly: false,
-              offlineQueueLabel: true,
-              refresh: async () => {},
+              h(AgentMessage, {
+                scope: { org: orgId, workspace: wsId },
+                account: "operator",
+                agent: {
+                  ...liveAgent,
+                  dm_eligible: false,
+                  response_eligible: false,
+                  presence: "offline",
+                },
+                destination: `/${wsId}/dms`,
+                readOnly: isViewer,
+                isViewer,
+                offlineQueueLabel: true,
+                refresh: async () => {},
+              }),
+            ),
+          },
+        ],
+        { initialEntries: ["/agents"] },
+      );
+      await act(() =>
+        root.render(
+          h(
+            QueryClientProvider,
+            { client: queryClient },
+            h(RouterProvider, {
+              key: `${canSend}-${isViewer}`,
+              router: existingRouter,
             }),
           ),
-        },
-      ],
-      { initialEntries: ["/agents"] },
-    );
-    await act(() =>
-      root.render(
-        h(
-          QueryClientProvider,
-          { client: queryClient },
-          h(RouterProvider, { router: existingRouter }),
         ),
-      ),
+      );
+      const link = dom.findAll(dom.container, (el) => el.tagName === "A")[0];
+      if (expectedLabel === null) {
+        assert.equal(link, undefined, "viewer must not see Agent DM links");
+        assert.match(
+          dom.container.textContent,
+          /Viewer role cannot message Agents/,
+        );
+      } else {
+        assert.ok(
+          link,
+          "existing DM must remain accessible when dm_eligible=false",
+        );
+        assert.equal(link.textContent, expectedLabel);
+      }
+      existingRouter.dispose();
+    }
+
+    // 5. Access-loss 403 on PUT triggers refresh, shows error, drops CTA once dm_eligible flips false,
+    //    and clears stale error across org/workspace switches.
+    dmPutStatus = 403;
+    let refreshCalls = 0;
+    const accessLossProps = (scope, agentPatch = {}) => ({
+      scope,
+      account: "operator",
+      agent: {
+        ...liveAgent,
+        dm_eligible: true,
+        response_eligible: true,
+        presence: "online",
+        ...agentPatch,
+      },
+      destination: `/${scope.workspace}/dms`,
+      readOnly: false,
+      refresh: async () => {
+        refreshCalls += 1;
+      },
+    });
+    const mountAgentMessage = async (scope, agentPatch = {}) => {
+      const router = createMemoryRouter(
+        [
+          {
+            path: "/agents",
+            element: h(
+              WorkspaceProjection.Provider,
+              {
+                value: {
+                  interruptedAt: 0,
+                  channels: {
+                    data: [],
+                    isSuccess: true,
+                    error: null,
+                    refetch: async () => {},
+                  },
+                  people: {
+                    roster: [],
+                    agents: [],
+                    fleet: [],
+                    fleetPending: false,
+                    fleetError: null,
+                  },
+                },
+              },
+              h(AgentMessage, accessLossProps(scope, agentPatch)),
+            ),
+          },
+        ],
+        { initialEntries: ["/agents"] },
+      );
+      await act(() =>
+        root.render(
+          h(
+            QueryClientProvider,
+            { client: queryClient },
+            h(RouterProvider, { router }),
+          ),
+        ),
+      );
+      return router;
+    };
+    const r1 = await mountAgentMessage({ org: orgId, workspace: wsId });
+    await act(async () => {
+      const btn = dom.findAll(
+        dom.container,
+        (el) => el.tagName === "BUTTON" && el.textContent === "Message",
+      )[0];
+      dom.reactProps(btn).onClick();
+      await turn();
+    });
+    assert.equal(refreshCalls, 1);
+    assert.equal(
+      dom.findAll(dom.container, (el) => el.getAttribute("role") === "alert")
+        .length,
+      1,
     );
-    const link = dom.findAll(dom.container, (el) => el.tagName === "A")[0];
-    assert.ok(
-      link,
-      "existing DM must remain viewable even when response_eligible=false",
+    // Switching org/workspace clears the prior scope's error cleanly.
+    const r2 = await mountAgentMessage({
+      org: otherOrgId,
+      workspace: otherWsId,
+    });
+    assert.equal(
+      dom.findAll(dom.container, (el) => el.getAttribute("role") === "alert")
+        .length,
+      0,
     );
-    assert.equal(link.textContent, "View conversation");
-    existingRouter.dispose();
+    r1.dispose();
+    r2.dispose();
   } finally {
     await act(() => root.unmount());
     queryClient.clear();

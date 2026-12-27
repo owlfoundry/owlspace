@@ -119,6 +119,7 @@ test("Agent roster and DM actions localize readiness, history, and dynamic Detai
     "runtime.messageAgent",
     "runtime.viewConversation",
     "runtime.messageReadOnly",
+    "runtime.messageDmUnavailable",
     "runtime.messageOwnerReadOnly",
     "runtime.messageNoAttention",
     "runtime.messageUnverified",

@@ -611,23 +611,35 @@ export const zh = {
   "runtime.agentConnectedOwnerReadOnly":
     "凭据已激活，但此 Agent 的所有者当前缺少工作区写入权限。请检查工作区成员权限或组织状态。",
   "runtime.agentConnectedNoAttention":
-    "凭据已激活，但此 Agent 未启用消息回复能力。",
+    "凭据已激活，你可以打开私信对话，但此 Agent 未启用自动回复。",
   "runtime.agentConnectedNotEligible":
     "凭据已激活，但此 Agent 当前不具备回复条件。请检查 Agent 的读取与写入权限、你的工作区写入权限以及机器调度组授权。",
   "runtime.agentConnectedStatusUnconfirmed":
     "凭据已激活，但回复条件尚未确认，请刷新状态后重试。",
   "runtime.agentConnectedOffline":
     "凭据已激活，但设备当前离线。请在本机检查守护进程以恢复连接，或先打开私信（消息会在重连后排队处理）。",
+  "runtime.agentConnectedOfflineNoReply":
+    "凭据已激活，但设备当前离线，且此 Agent 当前不具备回复条件。请在本机检查守护进程以恢复连接，或先打开私信对话；如需自动回复，请检查读取与写入权限、工作区访问与机器调度授权。",
   "runtime.agentConnectedUnknownPresence":
     "凭据已激活，但设备当前在线状态未知。请刷新状态或检查本机守护进程，历史运行时上报不代表当前可用。",
+  "runtime.agentConnectedOnlineDmUnavailable":
+    "凭据已激活且设备在线，但此 Agent 暂不支持发起新私信。请检查 Agent 的读取权限、机器调度授权与工作区访问状态。",
+  "runtime.agentConnectedOfflineDmUnavailable":
+    "凭据已激活，但设备当前离线，且此 Agent 暂不支持发起新私信。请检查本机守护进程，以及 Agent 权限、机器调度授权与工作区访问状态。",
+  "runtime.agentConnectedUnknownDmUnavailable":
+    "凭据已激活，但设备当前在线状态未知，且此 Agent 暂不支持发起新私信。请刷新状态，或检查 Agent 权限、机器调度授权与工作区访问状态。",
   "runtime.agentConnectedOnlineNoRead":
-    "凭据已激活且设备在线，但此 Agent 注册时未授予「读取工作区数据」权限，无法发起私信或回复。如需私信对话与回复，请重新注册并勾选「读取」与「写入」权限。",
+    "凭据已激活且设备在线，但此 Agent 注册时未勾选「读取工作区数据」权限，无法发起私信或回复。如需私信对话并获得回复，请重新注册并勾选「读取」与「写入」权限。",
   "runtime.agentConnectedOfflineNoRead":
-    "凭据已激活，但设备当前离线。请在本机检查守护进程以恢复连接。此 Agent 注册时未授予「读取工作区数据」权限，无法发起私信；如需私信对话与回复，请重新注册并勾选「读取」与「写入」权限。",
+    "凭据已激活，但设备当前离线。请在本机检查守护进程以恢复连接。此 Agent 注册时未勾选「读取工作区数据」权限，无法发起私信；如需私信对话并获得回复，请重新注册并勾选「读取」与「写入」权限。",
   "runtime.agentConnectedUnknownNoRead":
-    "凭据已激活，但设备当前在线状态未知。请刷新状态或检查本机守护进程。此 Agent 注册时未授予「读取工作区数据」权限，无法发起私信；如需私信对话与回复，请重新注册并勾选「读取」与「写入」权限。",
+    "凭据已激活，但设备当前在线状态未知。请刷新状态或检查本机守护进程。此 Agent 注册时未勾选「读取工作区数据」权限，无法发起私信；如需私信对话并获得回复，请重新注册并勾选「读取」与「写入」权限。",
   "runtime.agentConnectedReadOnly":
-    "凭据已激活。此 Agent 已授予「读取」权限，可打开私信对话，但注册时未授予「写入」权限，因此无法发送回复。如需回复，请重新注册并同时勾选「读取」与「写入」权限。",
+    "凭据已激活。此 Agent 已授予「读取」权限，可打开私信对话，但注册时未勾选「写入」权限，因此无法发送回复。如需自动回复，请重新注册并同时勾选「读取」与「写入」权限。",
+  "runtime.agentConnectedOfflineReadOnly":
+    "凭据已激活，但设备当前离线。此 Agent 已授予「读取」权限，可打开私信对话，但注册时未勾选「写入」权限，因此无法发送回复。请检查本机守护进程以恢复连接；如需自动回复，请重新注册并同时勾选「读取」与「写入」权限。",
+  "runtime.agentConnectedUnknownReadOnly":
+    "凭据已激活，但设备当前在线状态未知。此 Agent 已授予「读取」权限，可打开私信对话，但注册时未勾选「写入」权限，因此无法发送回复。请刷新状态或检查本机守护进程；如需自动回复，请重新注册并同时勾选「读取」与「写入」权限。",
   "runtime.agentConnectExpired":
     "此一次性连接命令已过期。请为此 Agent 重新生成连接命令。",
   "runtime.agentConnectRevoked":
@@ -638,6 +650,7 @@ export const zh = {
   "runtime.generateNewCommand": "重新生成命令",
   "runtime.lastReportedRuntime": "上次上报：{runtime}",
   "runtime.replyEligibilityBlocked": "暂不具备回复条件",
+  "runtime.messageDmUnavailable": "无法发起私信",
   "runtime.dmUnavailableNoReadBadge": "未授予读取权限 · 无法私信",
   "runtime.readOnlyNoReplyBadge": "只读 · 无法回复",
   "runtime.agentPermissionsHint":
@@ -649,7 +662,7 @@ export const zh = {
   "runtime.viewConversation": "查看对话",
   "runtime.messageReadOnly": "工作区为只读",
   "runtime.messageOwnerReadOnly": "Agent 所有者没有写入权限",
-  "runtime.messageNoAttention": "此 Agent 无法接收消息",
+  "runtime.messageNoAttention": "未启用自动回复",
   "runtime.messageChecking": "正在检查对话",
   "runtime.openingConversation": "正在打开对话…",
   "runtime.attentionReady": "可接收消息",

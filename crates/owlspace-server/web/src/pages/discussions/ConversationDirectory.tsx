@@ -405,9 +405,17 @@ export function ConversationDirectory({
                       }
                       aria-busy={isOpening || undefined}
                       aria-describedby={reasonId}
-                      aria-label={t("discussions.messageAgentLabel", {
-                        name: agent.name,
-                      })}
+                      aria-label={
+                        state.kind === "existing"
+                          ? t("discussions.openDmWith", {
+                              name: agent.name,
+                            })
+                          : state.kind === "start"
+                            ? t("discussions.messageAgentLabel", {
+                                name: agent.name,
+                              })
+                            : agent.name
+                      }
                       onClick={() => {
                         if (state.kind === "existing") {
                           goToExisting(state.channel.id);

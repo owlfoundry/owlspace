@@ -1,10 +1,9 @@
-import { useId, useLayoutEffect, useRef } from "react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
 import { openDm, refreshDiscussions } from "../../api/discussions";
 import { type Schema } from "../../api/session";
 import { accessLost, readable, type Scope } from "../../api/workspace";
 import { Button, ErrorState } from "../../components/ui";
-import { useAction } from "../../components/ui/action";
 import { useLocale } from "../../i18n/provider";
 import { useWorkspaceProjection } from "../../shell/WorkspaceProjection";
 import { agentDmUnavailable, existingAgentDm } from "./agent-dm";
@@ -15,9 +14,11 @@ export function AgentMessage({
   agent,
   destination,
   readOnly,
+  isViewer = false,
   unverified = false,
   nextStep = false,
   offlineQueueLabel = false,
+  hideWhenUnavailable = false,
   buttonVariant = "quiet",
   credentialHintId,
   refresh,
@@ -27,9 +28,11 @@ export function AgentMessage({
   agent: Schema<"AgentRegistration">;
   destination: string;
   readOnly: boolean;
+  isViewer?: boolean;
   unverified?: boolean;
   nextStep?: boolean;
   offlineQueueLabel?: boolean;
+  hideWhenUnavailable?: boolean;
   buttonVariant?: "quiet" | "secondary" | "primary";
   credentialHintId?: string;
   refresh: () => Promise<unknown>;
@@ -38,22 +41,40 @@ export function AgentMessage({
   const { channels } = useWorkspaceProjection();
   const navigate = useNavigate();
   const { key } = useLocation();
-  const action = useAction();
+  const [opening, setOpening] = useState(false);
+  const [openError, setOpenError] = useState<unknown>(null);
   const hint = useId();
   const epoch = useRef<symbol | null>(null);
   useLayoutEffect(() => {
     epoch.current = Symbol();
+    setOpening(false);
+    setOpenError(null);
     return () => {
       epoch.current = null;
     };
-  }, [key, destination, account, agent.agent_id]);
+  }, [key, scope.org, scope.workspace, destination, account, agent.agent_id]);
+
+  if (isViewer) {
+    if (hideWhenUnavailable) return null;
+    return (
+      <div className="agent-message">
+        <small className="muted" id={hint}>
+          {t("discussions.agentDmViewerRestricted")}
+        </small>
+      </div>
+    );
+  }
 
   const summaries = readable(channels);
   const existing = existingAgentDm(summaries ?? [], account, agent.agent_id);
   const unavailable = agentDmUnavailable(agent, { readOnly, unverified });
-  const isOffline = agent.presence === "offline";
+  const queuesOffline =
+    offlineQueueLabel &&
+    agent.presence === "offline" &&
+    agent.credential_active &&
+    agent.response_eligible === true;
   const message = t(
-    offlineQueueLabel && isOffline && !unavailable
+    queuesOffline
       ? "runtime.messageQueuedOffline"
       : nextStep
         ? "runtime.messageAgent"
@@ -61,9 +82,7 @@ export function AgentMessage({
   );
   if (existing) {
     const viewOnly =
-      Boolean(unavailable) ||
-      Boolean(existing.archived_at) ||
-      existing.can_send !== true;
+      readOnly || Boolean(existing.archived_at) || existing.can_send !== true;
     const linkClass =
       buttonVariant === "secondary"
         ? "button button--secondary button--sm"
@@ -77,14 +96,48 @@ export function AgentMessage({
     );
   }
 
-  const reason =
-    unavailable ?? (!summaries ? "runtime.messageChecking" : undefined);
-  const sharedHint =
-    reason === "runtime.noActiveCredential" ? credentialHintId : undefined;
+  if (unavailable) {
+    const sharedHint =
+      unavailable === "runtime.noActiveCredential"
+        ? credentialHintId
+        : undefined;
+    if (hideWhenUnavailable || sharedHint) {
+      if (!openError && (summaries || !channels.error)) return null;
+      return (
+        <div className="agent-message">
+          <ErrorState error={openError} />
+          {!summaries && (
+            <ErrorState
+              error={channels.error}
+              again={() => void channels.refetch()}
+            />
+          )}
+        </div>
+      );
+    }
+    return (
+      <div className="agent-message">
+        <small className="muted" id={hint}>
+          {t(unavailable)}
+        </small>
+        <ErrorState error={openError} />
+        {!summaries && (
+          <ErrorState
+            error={channels.error}
+            again={() => void channels.refetch()}
+          />
+        )}
+      </div>
+    );
+  }
+
+  const checking = !summaries ? "runtime.messageChecking" : undefined;
   const open = () => {
-    if (reason || !epoch.current) return;
+    if (checking || opening || !epoch.current) return;
     const attempt = epoch.current;
-    void action.run(async () => {
+    setOpening(true);
+    setOpenError(null);
+    void (async () => {
       try {
         const result = await openDm(scope, "agent", agent.agent_id);
         if (epoch.current !== attempt) return;
@@ -92,13 +145,15 @@ export function AgentMessage({
         void navigate(`${destination}/${result.id}`);
       } catch (error) {
         if (epoch.current !== attempt) return;
+        setOpenError(error);
         if (accessLost(error)) {
           void refreshDiscussions(scope);
           void refresh();
         }
-        throw error;
+      } finally {
+        if (epoch.current === attempt) setOpening(false);
       }
-    });
+    })();
   };
 
   return (
@@ -106,18 +161,18 @@ export function AgentMessage({
       <Button
         variant={buttonVariant}
         size="sm"
-        disabled={!!reason || action.pending}
-        aria-describedby={reason ? (sharedHint ?? hint) : undefined}
+        disabled={!!checking || opening}
+        aria-describedby={checking ? hint : undefined}
         onClick={open}
       >
-        {action.pending ? t("runtime.openingConversation") : message}
+        {opening ? t("runtime.openingConversation") : message}
       </Button>
-      {reason && !sharedHint && (
+      {checking && (
         <small className="muted" id={hint}>
-          {t(reason)}
+          {t(checking)}
         </small>
       )}
-      <ErrorState error={action.error} {...(reason ? {} : { again: open })} />
+      <ErrorState error={openError} {...(checking ? {} : { again: open })} />
       {!summaries && (
         <ErrorState
           error={channels.error}

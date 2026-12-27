@@ -656,7 +656,9 @@ type IssuedConnection = {
   expiresAt: string;
   harness: string;
   channel: string;
-  grantedPermissions?: readonly Schema<"AgentPermission">[] | undefined;
+  // Ephemeral record of the checkboxes submitted in this RegisterAgent wizard,
+  // used solely to sharpen explanatory copy when consistent with server state.
+  submittedPermissions?: readonly Schema<"AgentPermission">[] | undefined;
 };
 
 const runtimeSourceLabel = {
@@ -868,14 +870,18 @@ function ConnectionInstructions({
   useDialogChrome?: boolean;
 }) {
   const { t } = useLocale();
-  const { path, code, harness, channel, grantedPermissions } = connection;
+  const { path, code, harness, channel, submittedPermissions } = connection;
   const { machine, workspace, agent: agentId } = path;
-  const knownMissingRead =
-    grantedPermissions !== undefined && !grantedPermissions.includes("read");
-  const knownReadOnly =
-    grantedPermissions !== undefined &&
-    grantedPermissions.includes("read") &&
-    !grantedPermissions.includes("write");
+  const missingReadHint =
+    !status.dmEligible &&
+    submittedPermissions !== undefined &&
+    !submittedPermissions.includes("read");
+  const readOnlyHint =
+    status.dmEligible &&
+    status.replyEligibility === "ineligible" &&
+    submittedPermissions !== undefined &&
+    submittedPermissions.includes("read") &&
+    !submittedPermissions.includes("write");
   const statusTone =
     status.phase === "expired" ||
     status.phase === "revoked" ||
@@ -1038,17 +1044,21 @@ function ConnectionInstructions({
                       {t(runtimeSourceLabel[status.runtimeSource])}
                     </Pill>
                   )}
-                {knownMissingRead ? (
+                {!status.dmEligible ? (
                   <Pill tone="warning">
-                    {t("runtime.dmUnavailableNoReadBadge")}
+                    {t(
+                      missingReadHint
+                        ? "runtime.dmUnavailableNoReadBadge"
+                        : "runtime.messageDmUnavailable",
+                    )}
+                  </Pill>
+                ) : readOnlyHint ? (
+                  <Pill tone="warning">
+                    {t("runtime.readOnlyNoReplyBadge")}
                   </Pill>
                 ) : status.phase === "online" ? (
                   status.canReply ? (
                     <Pill tone="success">{t("discussions.agentCanReply")}</Pill>
-                  ) : knownReadOnly ? (
-                    <Pill tone="warning">
-                      {t("runtime.readOnlyNoReplyBadge")}
-                    </Pill>
                   ) : status.replyEligibility === "owner_read_only" ? (
                     <Pill tone="warning">
                       {t("runtime.messageOwnerReadOnly")}
@@ -1063,23 +1073,45 @@ function ConnectionInstructions({
                       {t("runtime.replyEligibilityBlocked")}
                     </Pill>
                   ) : null
+                ) : status.replyEligibility === "owner_read_only" ? (
+                  <Pill tone="warning">
+                    {t("runtime.messageOwnerReadOnly")}
+                  </Pill>
+                ) : status.replyEligibility === "no_attention" ? (
+                  <Pill tone="warning">{t("runtime.messageNoAttention")}</Pill>
+                ) : status.replyEligibility === "ineligible" ? (
+                  <Pill tone="warning">
+                    {t("runtime.replyEligibilityBlocked")}
+                  </Pill>
                 ) : null}
               </div>
               <p className="onboarding-status-copy">
-                {knownMissingRead
-                  ? status.phase === "connected"
-                    ? status.presence === "unknown"
-                      ? t("runtime.agentConnectedUnknownNoRead")
-                      : t("runtime.agentConnectedOfflineNoRead")
-                    : t("runtime.agentConnectedOnlineNoRead")
-                  : status.phase === "connected"
-                    ? status.presence === "unknown"
-                      ? t("runtime.agentConnectedUnknownPresence")
-                      : t("runtime.agentConnectedOffline")
-                    : status.canReply
-                      ? t("runtime.agentConnectedCanReply")
-                      : knownReadOnly
-                        ? t("runtime.agentConnectedReadOnly")
+                {!status.dmEligible
+                  ? missingReadHint
+                    ? status.phase === "connected"
+                      ? status.presence === "unknown"
+                        ? t("runtime.agentConnectedUnknownNoRead")
+                        : t("runtime.agentConnectedOfflineNoRead")
+                      : t("runtime.agentConnectedOnlineNoRead")
+                    : status.phase === "connected"
+                      ? status.presence === "unknown"
+                        ? t("runtime.agentConnectedUnknownDmUnavailable")
+                        : t("runtime.agentConnectedOfflineDmUnavailable")
+                      : t("runtime.agentConnectedOnlineDmUnavailable")
+                  : readOnlyHint
+                    ? status.phase === "connected"
+                      ? status.presence === "unknown"
+                        ? t("runtime.agentConnectedUnknownReadOnly")
+                        : t("runtime.agentConnectedOfflineReadOnly")
+                      : t("runtime.agentConnectedReadOnly")
+                    : status.phase === "connected"
+                      ? status.presence === "unknown"
+                        ? t("runtime.agentConnectedUnknownPresence")
+                        : status.replyEligibility === "eligible"
+                          ? t("runtime.agentConnectedOffline")
+                          : t("runtime.agentConnectedOfflineNoReply")
+                      : status.canReply
+                        ? t("runtime.agentConnectedCanReply")
                         : status.replyEligibility === "owner_read_only"
                           ? t("runtime.agentConnectedOwnerReadOnly")
                           : status.replyEligibility === "no_attention"
@@ -1367,7 +1399,6 @@ export function RegisterAgent({
   nextSteps?: (
     _agentId: string,
     _agent?: Schema<"AgentRegistration">,
-    _grantedPermissions?: readonly Schema<"AgentPermission">[],
   ) => ReactNode;
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
 }) {
@@ -1424,7 +1455,7 @@ export function RegisterAgent({
       expiresAt: expires_at,
       harness: current.harness,
       channel: current.channel,
-      grantedPermissions: current.grantedPermissions,
+      submittedPermissions: current.submittedPermissions,
     });
     refresh();
   };
@@ -1507,11 +1538,7 @@ export function RegisterAgent({
       cancelWarn={() => setWarn(false)}
       confirmClose={close}
       close={exit}
-      nextSteps={nextSteps?.(
-        reveal.path.agent,
-        connection.agent,
-        reveal.grantedPermissions,
-      )}
+      nextSteps={nextSteps?.(reveal.path.agent, connection.agent)}
       useDialogChrome={useDialogChrome}
     />
   ) : (
@@ -1564,7 +1591,7 @@ export function RegisterAgent({
             expiresAt: expires_at,
             harness: selected.harness,
             channel: selected.channel,
-            grantedPermissions,
+            submittedPermissions: grantedPermissions,
           });
           refresh();
         }}

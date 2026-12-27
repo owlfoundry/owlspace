@@ -268,7 +268,8 @@ test("AgentsPage renders single truthful status badge and offline queue CTA with
       name: "Builder",
       presence: "online",
       credential_active: true,
-      attention_ready: true,
+      dm_eligible: true,
+      response_eligible: true,
       dispatch_eligible: true,
       delivery_purposes: ["attention"],
       owner_can_write: true,
@@ -278,7 +279,8 @@ test("AgentsPage renders single truthful status badge and offline queue CTA with
       name: "Reviewer",
       presence: "offline",
       credential_active: true,
-      attention_ready: true,
+      dm_eligible: true,
+      response_eligible: true,
       dispatch_eligible: false,
       delivery_purposes: ["attention"],
       owner_can_write: true,
@@ -288,9 +290,21 @@ test("AgentsPage renders single truthful status badge and offline queue CTA with
       name: "Broken Runner",
       presence: "offline",
       credential_active: false,
-      attention_ready: false,
+      dm_eligible: false,
+      response_eligible: false,
       dispatch_eligible: false,
       delivery_purposes: [],
+      owner_can_write: true,
+    },
+    {
+      agent_id: "0194f320-0014-7000-8000-000000000000",
+      name: "No Read Bot",
+      presence: "online",
+      credential_active: true,
+      dm_eligible: false,
+      response_eligible: false,
+      dispatch_eligible: false,
+      delivery_purposes: ["attention"],
       owner_can_write: true,
     },
   ];
@@ -326,7 +340,9 @@ test("AgentsPage renders single truthful status badge and offline queue CTA with
   assert.match(html, /Online/);
   assert.match(html, /Offline/);
   assert.match(html, /Needs setup/);
+  assert.match(html, /Direct messages unavailable/);
   assert.match(html, /Message · Queues until online/);
+  assert.doesNotMatch(html, /<div class="agent-message"><\/div>/);
   assert.doesNotMatch(html, /Credential active/);
   assert.doesNotMatch(html, /Attention ready/);
 });
