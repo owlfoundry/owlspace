@@ -308,6 +308,21 @@ impl CredentialStore {
         self.put_locked(identity, secret)
     }
 
+    /// Verify that this profile's configured backend is writable and that any existing file
+    /// credential slot is readable and schema-compatible before redeeming a one-time code.
+    /// Missing slots are allowed; corrupt or future-schema slots fail without modifying them.
+    pub(super) fn verify_replaceable_locked(
+        &self,
+        identity: CredentialIdentity,
+    ) -> StateResult<()> {
+        Self::probe_backend(&self.state, self.backend())?;
+        if self.backend() == CredentialBackend::File {
+            let path = credential_path(&self.state.dir.join("credentials"), &self.key(identity));
+            storage::load::<StoredSecret>(&path, Format::Json)?;
+        }
+        Ok(())
+    }
+
     pub(super) fn put_locked(
         &self,
         identity: CredentialIdentity,

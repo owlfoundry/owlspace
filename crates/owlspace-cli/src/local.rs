@@ -292,7 +292,9 @@ fn enrollment_failure(context: &mut Context<'_>, error: StateError) -> Failure {
         context.scope.origin = Some(origin.clone());
         context.scope.machine_id = Some(*machine_id);
         context.scope.organization_id = None;
-    } else if let StateError::EnrollmentUncertain { machine_id } = &error {
+    } else if let StateError::EnrollmentUncertain { machine_id }
+    | StateError::CredentialRecoveryUncertain { machine_id } = &error
+    {
         context.scope.machine_id = Some(*machine_id);
     }
     error.into()

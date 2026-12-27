@@ -350,7 +350,8 @@ impl StateHome {
         if state.drain_owner(profile.installation_id)?.is_some() {
             return Err(StateError::ProfileDrained);
         }
-        CredentialStore::probe_backend(&state, profile.credential_backend)?;
+        CredentialStore::with_profile(&state, &profile)
+            .verify_replaceable_locked(CredentialIdentity::Machine)?;
         drop(profile_lock);
         drop(root_lock);
         state
@@ -696,7 +697,7 @@ impl ProfileState {
         profile: &Profile,
         code: &Secret,
     ) -> StateResult<()> {
-        let uncertain = || StateError::EnrollmentUncertain {
+        let uncertain = || StateError::CredentialRecoveryUncertain {
             machine_id: profile.machine_id,
         };
         let issued = client

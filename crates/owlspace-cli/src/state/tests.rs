@@ -1891,7 +1891,7 @@ async fn active_profile_recovery_replaces_only_machine_credential_and_matches_al
 
     assert!(matches!(
         recover(Some(&second_alias), "owls_enroll_rec_3").await,
-        Err(StateError::EnrollmentUncertain { machine_id }) if machine_id == machine_b
+        Err(StateError::CredentialRecoveryUncertain { machine_id }) if machine_id == machine_b
     ));
     server.join().unwrap();
     assert_eq!(
@@ -1899,4 +1899,109 @@ async fn active_profile_recovery_replaces_only_machine_credential_and_matches_al
         "owls_machine_new_b"
     );
     assert_eq!(stored_secret(&state_b, agent_id), "owls_agent_keep");
+}
+
+#[tokio::test]
+async fn active_profile_recovery_validates_file_slot_before_redeem() {
+    let (_temp, home) = home();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let alias: ProfileAlias = "default".parse().unwrap();
+    let (machine_id, installation_id) = (Uuid::new_v4(), Uuid::new_v4());
+    let state = seed_active_profile(
+        &home,
+        &origin,
+        &alias,
+        machine_id,
+        installation_id,
+        "owls_machine_old",
+    );
+    let slot_path = state.dir.join("credentials").join(format!(
+        "{}.json",
+        state
+            .credentials()
+            .unwrap()
+            .key(CredentialIdentity::Machine)
+    ));
+    let same_code = "owls_enroll_slot_check";
+
+    let server = thread::spawn(move || {
+        // Two rejected attempts (corrupt JSON, future schema) must stop at inspect without redeeming.
+        for _ in 0..2 {
+            let (mut socket, _) = listener.accept().unwrap();
+            assert_eq!(
+                read_mock_request(&mut socket).0,
+                "POST /api/machine/enrollments/inspect HTTP/1.1"
+            );
+            mock_enrollment_reply(
+                &mut socket,
+                &json!({"organization_id": ORG, "kind": "local_daemon", "workspace_ids": [], "recovery_machine_id": machine_id}),
+            );
+        }
+        // After removing the damaged slot, the exact same code proceeds to inspect + redeem.
+        let (mut socket, _) = listener.accept().unwrap();
+        assert_eq!(
+            read_mock_request(&mut socket).0,
+            "POST /api/machine/enrollments/inspect HTTP/1.1"
+        );
+        mock_enrollment_reply(
+            &mut socket,
+            &json!({"organization_id": ORG, "kind": "local_daemon", "workspace_ids": [], "recovery_machine_id": machine_id}),
+        );
+        let (mut redeem, _) = listener.accept().unwrap();
+        assert_eq!(
+            read_mock_request(&mut redeem).0,
+            "POST /api/machine/enrollments/redeem HTTP/1.1"
+        );
+        mock_enrollment_reply(
+            &mut redeem,
+            &json!({"organization_id": ORG, "machine_id": machine_id, "credential": "owls_machine_recovered"}),
+        );
+    });
+
+    let corrupt = b"{truncated-json";
+    fs::write(&slot_path, corrupt).unwrap();
+    assert!(matches!(
+        home.recover_machine_from_code(
+            Some(&alias),
+            &origin,
+            &Secret::new(same_code.into()),
+            |_, _| {}
+        )
+        .await,
+        Err(StateError::InvalidState)
+    ));
+    assert_eq!(fs::read(&slot_path).unwrap(), corrupt);
+
+    let future = br#"{"schema_version":999,"secret":"owls_machine_future"}"#;
+    fs::write(&slot_path, future).unwrap();
+    assert!(matches!(
+        home.recover_machine_from_code(
+            Some(&alias),
+            &origin,
+            &Secret::new(same_code.into()),
+            |_, _| {}
+        )
+        .await,
+        Err(StateError::FutureSchema { version: 999 })
+    ));
+    assert_eq!(fs::read(&slot_path).unwrap(), future);
+
+    // Missing file slot is allowed; the exact same unconsumed code now succeeds.
+    fs::remove_file(&slot_path).unwrap();
+    let (matched, recovered) = home
+        .recover_machine_from_code(
+            Some(&alias),
+            &origin,
+            &Secret::new(same_code.into()),
+            |_, _| {},
+        )
+        .await
+        .unwrap();
+    server.join().unwrap();
+    assert_eq!(matched, alias);
+    assert_eq!(
+        stored_secret(&recovered, CredentialIdentity::Machine),
+        "owls_machine_recovered"
+    );
 }

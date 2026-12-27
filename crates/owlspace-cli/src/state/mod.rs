@@ -109,6 +109,10 @@ pub enum StateError {
         "Machine {machine_id} may already have been enrolled; recover the saved credential or reconcile the registration before using a fresh code"
     )]
     EnrollmentUncertain { machine_id: Uuid },
+    #[error(
+        "Machine {machine_id} credential replacement outcome is unknown; verify its credential status in the PWA before issuing a fresh recovery code"
+    )]
+    CredentialRecoveryUncertain { machine_id: Uuid },
     #[error("Machine {machine_id} has a pending enrollment under profile '{alias}' at {origin}")]
     PendingEnrollment {
         alias: ProfileAlias,
