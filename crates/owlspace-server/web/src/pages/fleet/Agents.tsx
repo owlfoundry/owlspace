@@ -656,6 +656,9 @@ type IssuedConnection = {
   expiresAt: string;
   harness: string;
   channel: string;
+  // Ephemeral record of the checkboxes submitted in this RegisterAgent wizard,
+  // used solely to sharpen explanatory copy when consistent with server state.
+  submittedPermissions?: readonly Schema<"AgentPermission">[] | undefined;
 };
 
 const runtimeSourceLabel = {
@@ -867,8 +870,18 @@ function ConnectionInstructions({
   useDialogChrome?: boolean;
 }) {
   const { t } = useLocale();
-  const { path, code, harness, channel } = connection;
+  const { path, code, harness, channel, submittedPermissions } = connection;
   const { machine, workspace, agent: agentId } = path;
+  const missingReadHint =
+    !status.dmEligible &&
+    submittedPermissions !== undefined &&
+    !submittedPermissions.includes("read");
+  const readOnlyHint =
+    status.dmEligible &&
+    status.replyEligibility === "ineligible" &&
+    submittedPermissions !== undefined &&
+    submittedPermissions.includes("read") &&
+    !submittedPermissions.includes("write");
   const statusTone =
     status.phase === "expired" ||
     status.phase === "revoked" ||
@@ -1033,7 +1046,15 @@ function ConnectionInstructions({
                   )}
                 {!status.dmEligible ? (
                   <Pill tone="warning">
-                    {t("runtime.messageDmUnavailable")}
+                    {t(
+                      missingReadHint
+                        ? "runtime.dmUnavailableNoReadBadge"
+                        : "runtime.messageDmUnavailable",
+                    )}
+                  </Pill>
+                ) : readOnlyHint ? (
+                  <Pill tone="warning">
+                    {t("runtime.readOnlyNoReplyBadge")}
                   </Pill>
                 ) : status.phase === "online" ? (
                   status.canReply ? (
@@ -1066,28 +1087,40 @@ function ConnectionInstructions({
               </div>
               <p className="onboarding-status-copy">
                 {!status.dmEligible
-                  ? status.phase === "connected"
-                    ? status.presence === "unknown"
-                      ? t("runtime.agentConnectedUnknownDmUnavailable")
-                      : t("runtime.agentConnectedOfflineDmUnavailable")
-                    : t("runtime.agentConnectedOnlineDmUnavailable")
-                  : status.phase === "connected"
-                    ? status.presence === "unknown"
-                      ? t("runtime.agentConnectedUnknownPresence")
-                      : status.replyEligibility === "eligible"
-                        ? t("runtime.agentConnectedOffline")
-                        : t("runtime.agentConnectedOfflineNoReply")
-                    : status.canReply
-                      ? t("runtime.agentConnectedCanReply")
-                      : status.replyEligibility === "owner_read_only"
-                        ? t("runtime.agentConnectedOwnerReadOnly")
-                        : status.replyEligibility === "no_attention"
-                          ? t("runtime.agentConnectedNoAttention")
-                          : status.replyEligibility === "ineligible"
-                            ? t("runtime.agentConnectedNotEligible")
-                            : !status.runtimeReported
-                              ? t("runtime.agentConnectedNoRuntime")
-                              : t("runtime.agentConnectedStatusUnconfirmed")}
+                  ? missingReadHint
+                    ? status.phase === "connected"
+                      ? status.presence === "unknown"
+                        ? t("runtime.agentConnectedUnknownNoRead")
+                        : t("runtime.agentConnectedOfflineNoRead")
+                      : t("runtime.agentConnectedOnlineNoRead")
+                    : status.phase === "connected"
+                      ? status.presence === "unknown"
+                        ? t("runtime.agentConnectedUnknownDmUnavailable")
+                        : t("runtime.agentConnectedOfflineDmUnavailable")
+                      : t("runtime.agentConnectedOnlineDmUnavailable")
+                  : readOnlyHint
+                    ? status.phase === "connected"
+                      ? status.presence === "unknown"
+                        ? t("runtime.agentConnectedUnknownReadOnly")
+                        : t("runtime.agentConnectedOfflineReadOnly")
+                      : t("runtime.agentConnectedReadOnly")
+                    : status.phase === "connected"
+                      ? status.presence === "unknown"
+                        ? t("runtime.agentConnectedUnknownPresence")
+                        : status.replyEligibility === "eligible"
+                          ? t("runtime.agentConnectedOffline")
+                          : t("runtime.agentConnectedOfflineNoReply")
+                      : status.canReply
+                        ? t("runtime.agentConnectedCanReply")
+                        : status.replyEligibility === "owner_read_only"
+                          ? t("runtime.agentConnectedOwnerReadOnly")
+                          : status.replyEligibility === "no_attention"
+                            ? t("runtime.agentConnectedNoAttention")
+                            : status.replyEligibility === "ineligible"
+                              ? t("runtime.agentConnectedNotEligible")
+                              : !status.runtimeReported
+                                ? t("runtime.agentConnectedNoRuntime")
+                                : t("runtime.agentConnectedStatusUnconfirmed")}
               </p>
               {status.phase === "connected" && (
                 <RuntimeLocalGuidance mode="offline" defaultOpen />
@@ -1422,6 +1455,7 @@ export function RegisterAgent({
       expiresAt: expires_at,
       harness: current.harness,
       channel: current.channel,
+      submittedPermissions: current.submittedPermissions,
     });
     refresh();
   };
@@ -1557,6 +1591,7 @@ export function RegisterAgent({
             expiresAt: expires_at,
             harness: selected.harness,
             channel: selected.channel,
+            submittedPermissions: grantedPermissions,
           });
           refresh();
         }}

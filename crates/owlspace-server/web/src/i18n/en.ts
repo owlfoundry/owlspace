@@ -654,7 +654,7 @@ export const en = {
   "runtime.agentConnectedOwnerReadOnly":
     "Credential is active, but the Agent owner currently lacks Workspace write access. Check Workspace membership or organization status before expecting replies.",
   "runtime.agentConnectedNoAttention":
-    "Credential is active. You can open a direct message, but this Agent is not configured for automatic attention replies.",
+    "Credential is active. You can open a direct message, but this Agent is not configured for automatic replies.",
   "runtime.agentConnectedNotEligible":
     "Credential is active, but this Agent is not currently eligible to reply. Check its Read and Write permissions, your Workspace write access, and Machine dispatch group grants.",
   "runtime.agentConnectedStatusUnconfirmed":
@@ -671,6 +671,18 @@ export const en = {
     "Credential is active, but the device is currently offline and new direct messages are unavailable for this Agent. Check the local daemon, Agent permissions, Machine dispatch grants, and Workspace access.",
   "runtime.agentConnectedUnknownDmUnavailable":
     "Credential is active, but device presence is currently unknown and new direct messages are unavailable for this Agent. Refresh status or check its permissions, Machine dispatch grants, and Workspace access.",
+  "runtime.agentConnectedOnlineNoRead":
+    "Credential is active and the device is online, but this Agent was registered without Read permission and cannot open direct messages or reply. Register an Agent with Read and Write permissions if you want to chat with it.",
+  "runtime.agentConnectedOfflineNoRead":
+    "Credential is active, but the device is currently offline. Check the daemon on your device to reconnect. This Agent was registered without Read permission, so direct messages are unavailable; register an Agent with Read and Write permissions if you want to chat with it.",
+  "runtime.agentConnectedUnknownNoRead":
+    "Credential is active, but device presence is currently unknown. Refresh status or check the local daemon. This Agent was registered without Read permission, so direct messages are unavailable; register an Agent with Read and Write permissions if you want to chat with it.",
+  "runtime.agentConnectedReadOnly":
+    "Credential is active. This Agent has Read permission so you can open a direct message, but it was registered without Write permission and cannot post replies. Register an Agent with Read and Write permissions if you want replies.",
+  "runtime.agentConnectedOfflineReadOnly":
+    "Credential is active, but the device is currently offline. This Agent has Read permission so you can open a direct message, but it was registered without Write permission and cannot post replies. Check the local daemon to reconnect, and register an Agent with Read and Write permissions if you want replies.",
+  "runtime.agentConnectedUnknownReadOnly":
+    "Credential is active, but device presence is currently unknown. This Agent has Read permission so you can open a direct message, but it was registered without Write permission and cannot post replies. Refresh status or check the local daemon; register an Agent with Read and Write permissions if you want replies.",
   "runtime.agentConnectExpired":
     "This one-time connection command has expired. Generate a new command for this Agent to continue.",
   "runtime.agentConnectRevoked":
@@ -683,6 +695,8 @@ export const en = {
   "runtime.lastReportedRuntime": "Last reported: {runtime}",
   "runtime.replyEligibilityBlocked": "Not eligible to reply",
   "runtime.messageDmUnavailable": "Direct messages unavailable",
+  "runtime.dmUnavailableNoReadBadge": "No Read permission · Cannot DM",
+  "runtime.readOnlyNoReplyBadge": "Read-only · Cannot reply",
   "runtime.agentPermissionsHint":
     "Grants are never added automatically. Select Read and Write Workspace data if this Agent should read messages and reply in DMs or Channels.",
   "runtime.cloudMachine": "Cloud",
@@ -692,7 +706,7 @@ export const en = {
   "runtime.viewConversation": "View conversation",
   "runtime.messageReadOnly": "Workspace is read-only",
   "runtime.messageOwnerReadOnly": "Agent owner lacks write access",
-  "runtime.messageNoAttention": "Attention replies off",
+  "runtime.messageNoAttention": "Auto-replies off",
   "runtime.messageChecking": "Checking conversations",
   "runtime.openingConversation": "Opening conversation…",
   "runtime.attentionReady": "Attention ready",

@@ -1116,7 +1116,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
     });
     assert.match(
       dom.container.textContent,
-      /not configured for automatic attention replies/,
+      /not configured for automatic replies/,
     );
     assert.doesNotMatch(
       dom.container.textContent,
@@ -3189,7 +3189,21 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
           if (refreshBtn) dom.reactProps(refreshBtn).onClick();
           await delay(20);
         });
-        assert.match(dialog().textContent, /Direct messages unavailable/);
+        if (checks.includes("read")) {
+          // User checked Read, yet server says dm_eligible=false/undefined -> stay neutral (never blame missing Read).
+          assert.match(dialog().textContent, /Direct messages unavailable/);
+          assert.doesNotMatch(
+            dialog().textContent,
+            /No Read permission · Cannot DM|without Read permission/i,
+          );
+        } else {
+          // User submitted [] without Read AND server agrees dm_eligible=false -> explain missing Read specifically.
+          assert.match(dialog().textContent, /No Read permission · Cannot DM/);
+          assert.match(
+            dialog().textContent,
+            /without Read permission.*register an Agent with Read and Write permissions/i,
+          );
+        }
         assert.doesNotMatch(
           dialog().textContent,
           /Message agent|Message · Queues until online|messages will queue|Can reply|Read-only · Cannot reply/,
@@ -3276,8 +3290,8 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
       /Message · Queues until online|messages will queue/,
     );
 
-    // online with dm_eligible=true, response_eligible=false stays neutral ("Not eligible to reply", not "Read-only")
-    // and still opens DM on click.
+    // online with dm_eligible=true, response_eligible=false after submitting ["read"] explains missing Write specifically
+    // while keeping Message agent openable (and never promising Can reply or offline queue).
     liveAgent = {
       ...liveAgent,
       presence: "online",
@@ -3301,8 +3315,15 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
         .onClick();
       await delay(20);
     });
-    assert.match(roDialog().textContent, /Not eligible to reply/);
-    assert.doesNotMatch(roDialog().textContent, /Can reply|Read-only/);
+    assert.match(roDialog().textContent, /Read-only · Cannot reply/);
+    assert.match(
+      roDialog().textContent,
+      /without Write permission.*Register an Agent with Read and Write permissions/i,
+    );
+    assert.doesNotMatch(
+      roDialog().textContent,
+      /Can reply|messages will queue/,
+    );
     await act(async () => {
       dom
         .reactProps(
@@ -3321,6 +3342,59 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
       `/${wsId}/dms/${dmId}`,
     );
     readOnlySession.router.dispose();
+
+    // 2b. When user submitted ["read", "write"] yet server still reports dm_eligible=true & response_eligible=false,
+    //     guidance stays neutral ("Not eligible to reply") instead of blaming missing Write.
+    liveAgent = {
+      ...liveAgent,
+      presence: "online",
+      dm_eligible: true,
+      response_eligible: false,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:05:00Z",
+      },
+    };
+    const rwIneligibleSession = renderAddWizard("rw-ineligible");
+    await rwIneligibleSession.mount();
+    const rwDialog = () =>
+      dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
+    const rwName = dom.findAll(
+      rwDialog(),
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    rwName.value = "Neutral Blocked";
+    for (const val of ["read", "write"]) {
+      const box = dom.findAll(
+        rwDialog(),
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.value === val || el.getAttribute("value") === val),
+      )[0];
+      box.checked = true;
+    }
+    const rwForm = dom.findAll(rwDialog(), (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(rwForm).onSubmit({
+        preventDefault() {},
+        currentTarget: rwForm,
+      });
+      await turn();
+    });
+    await act(async () => {
+      await delay(30);
+    });
+    assert.match(rwDialog().textContent, /Not eligible to reply/);
+    assert.doesNotMatch(
+      rwDialog().textContent,
+      /Read-only|without Write permission/i,
+    );
+    rwIneligibleSession.router.dispose();
 
     // 3. AgentsPage roster & AgentInspectorDrawer suppress Message CTA when dm_eligible=false (0 PUTs),
     //    and preserve existing DM links governed by channel can_send (never shadowed by dm_eligible=false).
