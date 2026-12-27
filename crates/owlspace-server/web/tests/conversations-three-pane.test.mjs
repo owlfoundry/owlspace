@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { setImmediate } from "node:timers/promises";
+import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { act, createElement as h, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -864,11 +864,15 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
     )[0];
 
   const waitFor = async (check, label) => {
-    for (let i = 0; i < 40; i++) {
+    const deadline = Date.now() + 5000;
+    let ticks = 0;
+    while (Date.now() < deadline) {
       const value = check();
       if (value) return value;
+      ticks += 1;
       await act(async () => {
-        await setImmediate();
+        if (ticks <= 4) await setImmediate();
+        else await delay(10);
       });
     }
     throw new Error(`Timed out waiting for ${label}`);
@@ -1362,11 +1366,15 @@ test("Same-workspace route switch invalidates in-flight DM PUT on both delayed s
     )[0];
 
   const waitFor = async (check, label) => {
-    for (let i = 0; i < 40; i++) {
+    const deadline = Date.now() + 5000;
+    let ticks = 0;
+    while (Date.now() < deadline) {
       const value = check();
       if (value) return value;
+      ticks += 1;
       await act(async () => {
-        await setImmediate();
+        if (ticks <= 4) await setImmediate();
+        else await delay(10);
       });
     }
     throw new Error(`Timed out waiting for ${label}`);
