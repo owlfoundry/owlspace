@@ -1118,7 +1118,7 @@ export const zh = {
   "cloud.rotateSecret": "轮换签名密钥",
   "cloud.configureSecret": "配置签名密钥",
   "cloud.signingSecretReplace": "替换现有密钥，并在云服务中同步更新",
-  "cloud.connectionName": "机器名称",
+  "cloud.connectionName": "设备名称",
   "cloud.serviceUrl": "服务地址",
   "cloud.rotateKey": "轮换 API 密钥",
   "cloud.rotateKeyWarning":

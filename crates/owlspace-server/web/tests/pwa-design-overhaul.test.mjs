@@ -833,7 +833,14 @@ test("AddCloudMachine prefills provider names, preserves manual edits, collapses
     assert.equal(footers.length, 1);
     assert.match(footers[0].textContent, /Cancel.*Connect service/);
 
-    // Default machine name matches initial provider and updates across switches.
+    // Default device name field uses Device name label and updates across provider switches.
+    const nameLabelId = nameInput().getAttribute("aria-labelledby");
+    const nameLabel = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute("id") === nameLabelId,
+    );
+    assert.equal(nameLabel.length, 1);
+    assert.equal(nameLabel[0].textContent, "Device name");
     assert.equal(dom.reactProps(nameInput()).value, "A13N Service");
 
     const advancedBtn = findButton((el) =>
@@ -1370,5 +1377,64 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
   } finally {
     await act(() => root.unmount());
     queryClient.clear();
+  }
+});
+
+test("OperationForm renders inline ErrorState directly without an empty spacer node when idle", async (t) => {
+  const dom = createTestDom();
+  class TestFormData extends globalThis.FormData {
+    constructor() {
+      super();
+    }
+  }
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { FormData: TestFormData, HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const { OperationForm } = await vite.ssrLoadModule(
+    "/src/components/ui/Operations.tsx",
+  );
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          OperationForm,
+          {
+            label: "Save changes",
+            onSubmit: async () => {
+              throw new Error("Inline form error");
+            },
+          },
+          h("input", { name: "title", defaultValue: "Alpha" }),
+        ),
+      ),
+    );
+
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    const elementChildren = () =>
+      form.childNodes.filter((node) => node.nodeType === 1);
+    // Only the field and .form-actions should be direct element children when there is no error.
+    assert.equal(elementChildren().length, 2);
+    assert.equal(elementChildren()[0].tagName, "INPUT");
+    assert.match(
+      elementChildren()[1].getAttribute("class") ?? "",
+      /form-actions/,
+    );
+
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await setImmediate();
+    });
+
+    assert.equal(elementChildren().length, 3);
+    assert.equal(elementChildren()[1].getAttribute("role"), "alert");
+    assert.match(elementChildren()[1].textContent, /Inline form error/);
+  } finally {
+    await act(() => root.unmount());
   }
 });

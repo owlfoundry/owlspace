@@ -69,7 +69,6 @@ export function OperationForm({
 }) {
   const { t } = useLocale();
   const action = useAction();
-  const errorContainer = useRef<HTMLDivElement>(null);
   const [lastResetKey, setLastResetKey] = useState(resetKey);
   if (lastResetKey !== resetKey) {
     setLastResetKey(resetKey);
@@ -78,11 +77,6 @@ export function OperationForm({
   useEffect(() => {
     onErrorChange?.(action.error);
   }, [action.error, onErrorChange]);
-  useEffect(() => {
-    if (!hideError && action.error) {
-      errorContainer.current?.scrollIntoView?.({ block: "nearest" });
-    }
-  }, [action.error, hideError]);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -115,11 +109,7 @@ export function OperationForm({
   return (
     <form id={formId} className="stack" onSubmit={submit}>
       {typeof children === "function" ? children(action.pending) : children}
-      {!hideError && (
-        <div ref={errorContainer}>
-          <ErrorState error={action.error} />
-        </div>
-      )}
+      {!hideError && <ErrorState error={action.error} />}
       {!hideActions && (
         <div className="form-actions verified-actions">
           {actionNote}

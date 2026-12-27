@@ -1188,7 +1188,7 @@ export const en = {
   "cloud.configureSecret": "Configure signing secret",
   "cloud.signingSecretReplace":
     "Replace the current secret and update it at the provider",
-  "cloud.connectionName": "Machine name",
+  "cloud.connectionName": "Device name",
   "cloud.serviceUrl": "Service URL",
   "cloud.rotateKey": "Rotate API key",
   "cloud.rotateKeyWarning":
