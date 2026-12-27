@@ -10,7 +10,10 @@
 }
 .inbox-groups {
   display: grid;
-  margin-block: 12px;
+  margin: 0;
+}
+.inbox-groups:empty {
+  display: none;
 }
 .inbox-group {
   min-inline-size: 0;

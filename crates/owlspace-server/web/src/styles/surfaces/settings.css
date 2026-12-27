@@ -1,4 +1,7 @@
-.settings-page .settings-card + .settings-card,
+.settings-page > .settings-card + .settings-card {
+  margin-block-start: 8px;
+}
+.settings-page :not(.settings-page) > .settings-card + .settings-card,
 .settings-stack > * + * {
   margin-block-start: 24px;
 }

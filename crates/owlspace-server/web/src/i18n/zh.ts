@@ -556,6 +556,8 @@ export const zh = {
   "runtime.agentInstructions": "给 Agent 的操作指令",
   "runtime.machineAgentInstructions":
     "粘贴给目标机器上的 Claude Code、Codex、OpenClaw 等编码 Agent，由它自动安装并注册 OwlSpace。",
+  "runtime.agentPromptAfterRegister":
+    "在左侧生成注册命令后，可在此直接预览并一键复制给你的 Agent。",
   "runtime.connectAgentInstructions":
     "粘贴给已注册机器上的编码 Agent，由它完成运行时连接。",
   "runtime.waitingForMachine": "正在等待机器完成注册…",

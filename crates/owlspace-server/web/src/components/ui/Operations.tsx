@@ -41,6 +41,8 @@ export function OperationForm({
   disabled = false,
   alternative,
   actionNote,
+  formId,
+  hideActions = false,
 }: {
   label: string;
   onSubmit: (_data: FormData) => Promise<void>;
@@ -49,6 +51,8 @@ export function OperationForm({
   disabled?: boolean;
   actionNote?: ReactNode;
   alternative?: (_pending: boolean) => ReactNode;
+  formId?: string | undefined;
+  hideActions?: boolean;
 }) {
   const { t } = useLocale();
   const action = useAction();
@@ -82,14 +86,16 @@ export function OperationForm({
     </Button>
   );
   return (
-    <form className="stack" onSubmit={submit}>
+    <form id={formId} className="stack" onSubmit={submit}>
       {typeof children === "function" ? children(action.pending) : children}
       <ErrorState error={action.error} />
-      <div className="form-actions verified-actions">
-        {actionNote}
-        {alternative?.(action.pending)}
-        {submitButton}
-      </div>
+      {!hideActions && (
+        <div className="form-actions verified-actions">
+          {actionNote}
+          {alternative?.(action.pending)}
+          {submitButton}
+        </div>
+      )}
     </form>
   );
 }

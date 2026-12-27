@@ -1,6 +1,3 @@
-.files-page > :not(:first-child, dialog) {
-  margin-block-start: 12px;
-}
 @media (prefers-reduced-motion: no-preference) {
   .file-guide-version {
     animation: file-version 180ms var(--owl-easing) 320ms backwards;
@@ -22,9 +19,6 @@
       transform-origin: center;
     }
   }
-}
-.files-tabs {
-  margin-block-end: 4px;
 }
 .files-usage-summary {
   display: flex;

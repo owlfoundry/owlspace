@@ -74,7 +74,7 @@ test("PageShell enforces 3-tier widths and SettingsNav groups workspace advanced
   );
   assert.match(
     render(h(ListPage, null, "Directory")),
-    /data-page-width="standard"/,
+    /data-page-width="fluid"/,
   );
   assert.match(render(h(CanvasPage, null, "Board")), /data-page-width="fluid"/);
 
@@ -758,6 +758,134 @@ test("MachineInstructionsDialog blocks ×/Esc while PUT is pending and fences la
     assert.equal(dialogs().length, 1);
     assert.deepEqual(closedSessions, []);
     assert.equal(dom.reactProps(getTextarea()).value, "Session 2 fresh draft");
+  } finally {
+    await act(() => root.unmount());
+    client.clear();
+  }
+});
+
+test("AddCloudMachine prefills provider names, preserves manual edits, collapses advanced settings, and uses fixed footer", async (t) => {
+  const dom = createTestDom();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const { AddMachine } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AddMachine.tsx",
+  );
+  const { useLocalEnrollment } = await vite.ssrLoadModule(
+    "/src/pages/fleet/local-enrollment.ts",
+  );
+
+  function Host() {
+    const enrollment = useLocalEnrollment(oid);
+    return h(AddMachine, {
+      org,
+      workspace,
+      initial: "cloud",
+      enrollment,
+      machines: [],
+      machinesReady: true,
+      refresh: async () => {},
+      close: () => {},
+    });
+  }
+
+  const nameInput = () =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+  const providerRadio = (index) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "connection-provider" ||
+          el.getAttribute("name") === "connection-provider"),
+    )[index];
+  const findButton = (predicate) =>
+    dom.findAll(
+      dom.container,
+      (el) => el.tagName === "BUTTON" && predicate(el),
+    )[0];
+
+  try {
+    await act(() =>
+      root.render(
+        h(QueryClientProvider, { client }, h(MemoryRouter, null, h(Host))),
+      ),
+    );
+
+    // Fixed dialog footer with Connect submit button and Cancel button.
+    const footers = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FOOTER" &&
+        el.getAttribute("class")?.includes("dialog-footer"),
+    );
+    assert.equal(footers.length, 1);
+    assert.match(footers[0].textContent, /Cancel.*Add cloud machine/);
+
+    // Default machine name matches initial provider and updates across switches.
+    assert.equal(dom.reactProps(nameInput()).value, "A13N Service");
+
+    const advancedBtn = findButton((el) =>
+      el.textContent.includes("Advanced (optional)"),
+    );
+    assert.equal(advancedBtn.getAttribute("aria-expanded"), "false");
+
+    await act(() => dom.reactProps(providerRadio(1)).onChange());
+    assert.equal(dom.reactProps(nameInput()).value, "Claude Managed Agents");
+
+    await act(() => dom.reactProps(providerRadio(2)).onChange());
+    assert.equal(dom.reactProps(nameInput()).value, "OpenAI Agents");
+
+    // Manual edit is preserved when switching back.
+    await act(() =>
+      dom.reactProps(nameInput()).onChange({
+        currentTarget: { value: "Team Prod Runner" },
+      }),
+    );
+    assert.equal(dom.reactProps(nameInput()).value, "Team Prod Runner");
+    await act(() => dom.reactProps(providerRadio(0)).onChange());
+    assert.equal(dom.reactProps(nameInput()).value, "Team Prod Runner");
+
+    // Segmented workspace scope toggles cleanly between Selected and All workspaces.
+    const allWorkspacesTab = findButton(
+      (el) =>
+        el.getAttribute("role") === "radio" &&
+        el.textContent === "All workspaces",
+    );
+    const selectedWorkspacesTab = findButton(
+      (el) =>
+        el.getAttribute("role") === "radio" &&
+        el.textContent === "Selected workspaces",
+    );
+    assert.equal(selectedWorkspacesTab.getAttribute("aria-checked"), "true");
+    assert.equal(
+      dom.findAll(
+        dom.container,
+        (el) => el.getAttribute("class") === "workspace-scope-list",
+      ).length,
+      1,
+    );
+
+    await act(() => dom.reactProps(allWorkspacesTab).onClick());
+    assert.equal(allWorkspacesTab.getAttribute("aria-checked"), "true");
+    assert.equal(
+      dom.findAll(
+        dom.container,
+        (el) => el.getAttribute("class") === "workspace-scope-list",
+      ).length,
+      0,
+    );
   } finally {
     await act(() => root.unmount());
     client.clear();

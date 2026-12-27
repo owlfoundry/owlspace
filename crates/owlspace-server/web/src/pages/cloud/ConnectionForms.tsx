@@ -1,14 +1,23 @@
 import { ValidationError } from "../../i18n/validation-error.ts";
-import { useState } from "react";
+import { useId, useState } from "react";
 import { cloudBaseUrl, cloudOrg, connectionUpdate } from "../../api/cloud";
 import { cloudWorkspaceSelection } from "../../api/machine-scope";
 import { workspaceCapabilities } from "../../api/capabilities";
 import { api, type Schema } from "../../api/session";
-import { Button, Dialog, Field, Input, Checkbox } from "../../components/ui";
+import {
+  Button,
+  Checkbox,
+  Dialog,
+  Field,
+  Icon,
+  Input,
+  SegmentedControl,
+} from "../../components/ui";
 import { authorizedData, OperationForm } from "../../components/ui/Operations";
 import { field } from "../../components/ui/action";
 import type { Org } from "../../routes";
 import { useLocale } from "../../i18n/provider";
+import { providers } from "./providers";
 
 type ConnectionFormProps = {
   org: Org;
@@ -23,16 +32,39 @@ export function ConnectionForm(
   props: ConnectionFormProps & { close: () => void },
 ) {
   const { t } = useLocale();
+  const formId = useId();
   const [pending, setPending] = useState(false);
+  const [dirty, setDirty] = useState(false);
   return (
     <Dialog
       title={t("cloud.edit")}
-      kind="machine-setup"
+      kind="connection-setup"
       open
       close={props.close}
       dismissible={!pending}
+      footer={
+        <>
+          <Button disabled={pending} onClick={props.close}>
+            {t("common.cancel")}
+          </Button>
+          <Button
+            type="submit"
+            form={formId}
+            variant="primary"
+            disabled={pending || !dirty}
+          >
+            {pending ? t("auth.saving") : t("connectionForms.saveConnection")}
+          </Button>
+        </>
+      }
     >
-      <ConnectionFields {...props} onPendingChange={setPending} />
+      <ConnectionFields
+        {...props}
+        formId={formId}
+        hideActions
+        onPendingChange={setPending}
+        onDirtyChange={setDirty}
+      />
     </Dialog>
   );
 }
@@ -40,17 +72,23 @@ export function ConnectionForm(
 export function ConnectionFields({
   org,
   kind,
-
   connection,
   workspace,
   done,
   onPendingChange,
+  onDirtyChange,
   cancel,
+  formId,
+  hideActions = false,
 }: ConnectionFormProps & {
   onPendingChange: (_pending: boolean) => void;
-  cancel?: () => void;
+  onDirtyChange?: (_dirty: boolean) => void;
+  cancel?: (() => void) | undefined;
+  formId?: string | undefined;
+  hideActions?: boolean;
 }) {
   const { t } = useLocale();
+  const scopeHeadingId = useId();
   const writable = org.workspaces.filter(
     (candidate) => workspaceCapabilities(org, candidate).workspaceWrite,
   );
@@ -62,11 +100,29 @@ export function ConnectionFields({
   const [workspaceScope, setWorkspaceScope] = useState<
     Schema<"CloudWorkspaceScope">
   >("selected_workspaces");
+  const defaultProviderName = (target: Schema<"CloudProviderKind">) =>
+    t(providers[target].label);
+  const [name, setName] = useState(
+    () => connection?.name ?? defaultProviderName(kind),
+  );
+  const [nameCustomized, setNameCustomized] = useState(Boolean(connection));
   const [advanced, setAdvanced] = useState(!!connection?.external_scope_id);
+  const [previousKind, setPreviousKind] = useState(kind);
+  if (previousKind !== kind) {
+    setPreviousKind(kind);
+    if (!connection && !nameCustomized) setName(defaultProviderName(kind));
+    if (kind === "openai_agents" && advanced) setAdvanced(false);
+  }
   const [rotate, setRotate] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const markDirty = () => {
+    setDirty(true);
+    onDirtyChange?.(true);
+  };
   return (
     <OperationForm
+      formId={formId}
+      hideActions={hideActions}
       label={
         connection
           ? t("connectionForms.saveConnection")
@@ -82,13 +138,13 @@ export function ConnectionFields({
       }
       disabled={!!connection && !dirty}
       onSubmit={async (data) => {
-        const name = field(data, "name").trim();
+        const submittedName = field(data, "name").trim();
         const baseUrl = field(data, "base_url").trim();
         const scope = field(data, "external_scope_id").trim();
         const key = field(data, "api_key").trim();
         if (connection) {
           const body = connectionUpdate(connection, {
-            name,
+            name: submittedName,
             baseUrl,
             scope,
             key,
@@ -110,7 +166,7 @@ export function ConnectionFields({
           );
         } else {
           const body: Schema<"CloudConnectionCreate"> = {
-            name,
+            name: submittedName,
             provider_kind: kind,
             api_key: key,
             ...cloudWorkspaceSelection(workspaceScope, workspaces),
@@ -137,13 +193,19 @@ export function ConnectionFields({
         <fieldset
           className="operation-fieldset stack"
           disabled={locked}
-          onChange={() => setDirty(true)}
+          onChange={markDirty}
         >
           <Field label={t("cloud.connectionName")}>
             <Input
               controlSize="full"
               name="name"
-              defaultValue={connection?.name}
+              value={name}
+              onChange={(event) => {
+                const next = event.currentTarget.value;
+                setName(next);
+                setNameCustomized(next.trim().length > 0);
+                markDirty();
+              }}
               required
             />
           </Field>
@@ -192,14 +254,23 @@ export function ConnectionFields({
             <div className="machine-form-disclosure">
               <Button
                 variant="quiet"
+                size="sm"
                 className="machine-disclosure"
                 aria-expanded={advanced}
                 disabled={locked}
                 onClick={() => setAdvanced(!advanced)}
               >
-                {t("runtime.optionalAdvanced")}
+                <span>{t("runtime.optionalAdvanced")}</span>
+                <Icon
+                  name="chevron"
+                  className={
+                    advanced
+                      ? "disclosure-chevron disclosure-chevron--open"
+                      : "disclosure-chevron"
+                  }
+                />
               </Button>
-              <div hidden={!advanced}>
+              <div hidden={!advanced} className="machine-disclosure-body">
                 <Field
                   label={t(
                     kind === "a13n_service"
@@ -217,69 +288,76 @@ export function ConnectionFields({
             </div>
           )}
           {!connection && (
-            <fieldset className="machine-form-disclosure stack">
-              <legend>{t("runtime.workspaceScope")}</legend>
-              <label className="row scope-choice scope-choice--all">
-                <Checkbox
-                  checked={workspaceScope === "all_workspaces"}
-                  disabled={locked}
-                  onChange={(event) =>
-                    setWorkspaceScope(
-                      event.currentTarget.checked
-                        ? "all_workspaces"
-                        : "selected_workspaces",
-                    )
-                  }
-                />
-                <span>
-                  <strong>{t("runtime.allWorkspaces")}</strong>
-                  <small className="muted scope-all-hint">
-                    {t("runtime.allWorkspacesCheckboxHint")}
-                  </small>
+            <div
+              className="workspace-scope-field"
+              role="group"
+              aria-labelledby={scopeHeadingId}
+            >
+              <div className="workspace-scope-head">
+                <span id={scopeHeadingId} className="workspace-scope-label">
+                  {t("runtime.workspaceScope")}
                 </span>
-              </label>
-              <p className="muted">
-                {workspaceScope === "all_workspaces"
-                  ? t("runtime.autoIncludeWorkspaces")
-                  : workspaces.length
-                    ? t("runtime.workspaceSelectionCount", {
-                        count: workspaces.length,
-                      })
-                    : t("runtime.unassignedMachine")}
-              </p>
-              {writable.length > 0 && (
-                <div className="scope-choices">
-                  {writable.map((item) => {
-                    const allSelected = workspaceScope === "all_workspaces";
-                    return (
-                      <label
-                        key={item.workspace_id}
-                        className="row scope-choice"
-                      >
-                        <Checkbox
-                          checked={
-                            allSelected ||
-                            workspaces.includes(item.workspace_id)
-                          }
-                          disabled={locked || allSelected}
-                          onChange={(event) => {
-                            const checked = event.currentTarget.checked;
-                            setWorkspaces((current) =>
-                              checked
-                                ? [...current, item.workspace_id]
-                                : current.filter(
-                                    (id) => id !== item.workspace_id,
-                                  ),
-                            );
-                          }}
-                        />
-                        {item.name}
-                      </label>
-                    );
-                  })}
+                {workspaceScope === "selected_workspaces" && (
+                  <span className="workspace-scope-count">
+                    {workspaces.length
+                      ? t("runtime.workspaceSelectionCount", {
+                          count: workspaces.length,
+                        })
+                      : t("runtime.unassignedMachine")}
+                  </span>
+                )}
+              </div>
+              <SegmentedControl
+                label={t("runtime.workspaceScope")}
+                value={workspaceScope}
+                disabled={locked}
+                onChange={setWorkspaceScope}
+                options={[
+                  {
+                    value: "all_workspaces",
+                    label: t("runtime.allWorkspaces"),
+                  },
+                  {
+                    value: "selected_workspaces",
+                    label: t("runtime.selectedWorkspaces"),
+                  },
+                ]}
+              />
+              {workspaceScope === "all_workspaces" ? (
+                <p className="muted onboarding-hint">
+                  {t("runtime.autoIncludeWorkspaces")}
+                </p>
+              ) : writable.length > 0 ? (
+                <div className="workspace-scope-list">
+                  {writable.map((item) => (
+                    <label
+                      key={item.workspace_id}
+                      className="workspace-scope-item"
+                    >
+                      <Checkbox
+                        checked={workspaces.includes(item.workspace_id)}
+                        disabled={locked}
+                        onChange={(event) => {
+                          const checked = event.currentTarget.checked;
+                          setWorkspaces((current) =>
+                            checked
+                              ? [...current, item.workspace_id]
+                              : current.filter(
+                                  (id) => id !== item.workspace_id,
+                                ),
+                          );
+                        }}
+                      />
+                      <span>{item.name}</span>
+                    </label>
+                  ))}
                 </div>
+              ) : (
+                <p className="muted onboarding-hint">
+                  {t("runtime.unassignedMachine")}
+                </p>
               )}
-            </fieldset>
+            </div>
           )}
         </fieldset>
       )}

@@ -262,11 +262,43 @@
   padding: 10px 12px;
   overflow-x: auto;
   overflow-wrap: normal;
-  scrollbar-width: thin;
-  scrollbar-color: var(--owl-border-strong) transparent;
   white-space: pre;
   text-align: left;
   font-size: 12px;
+  line-height: 1.5;
+}
+.code-block--wrap pre {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  overflow-x: hidden;
+}
+@supports not selector(::-webkit-scrollbar) {
+  .code-block pre,
+  .dialog-content {
+    scrollbar-width: thin;
+    scrollbar-color: var(--owl-border-strong) transparent;
+  }
+}
+.code-block pre::-webkit-scrollbar,
+.dialog-content::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+.code-block pre::-webkit-scrollbar-button,
+.dialog-content::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+.code-block pre::-webkit-scrollbar-track,
+.dialog-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+.code-block pre::-webkit-scrollbar-thumb,
+.dialog-content::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--owl-border-strong) 50%, transparent);
+  border-radius: 999px;
 }
 .code-block .button {
   min-block-size: 28px;
@@ -305,7 +337,7 @@ dialog[open] {
   display: flex;
   flex-direction: column;
   block-size: fit-content;
-  max-block-size: min(calc(var(--dialog-height) - 32px), 780px);
+  max-block-size: min(calc(var(--dialog-height) - 32px), 820px);
   overflow: hidden;
 }
 dialog::backdrop {
@@ -323,6 +355,7 @@ dialog::backdrop {
   font-size: 19px;
 }
 .dialog-content {
+  flex: 1 1 auto;
   display: grid;
   align-content: start;
   gap: 14px;
@@ -331,10 +364,20 @@ dialog::backdrop {
   padding: 16px 18px 20px;
   overflow-y: auto;
   overscroll-behavior: contain;
-  scrollbar-width: thin;
 }
 .dialog-content > .button {
   justify-self: start;
+}
+.dialog-footer {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 10px 12px;
+  padding: 12px 18px;
+  border-block-start: 1px solid var(--owl-border);
+  background: var(--owl-surface);
 }
 .empty {
   display: grid;

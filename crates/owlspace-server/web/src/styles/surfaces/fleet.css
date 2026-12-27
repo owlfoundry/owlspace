@@ -495,7 +495,6 @@ ul.runtime-section > li + li {
   flex-wrap: wrap;
   gap: 10px 14px;
   padding-block-end: 14px;
-  margin-block-end: 4px;
   border-block-end: 1px solid var(--owl-border);
 }
 .agent-directory-filters {

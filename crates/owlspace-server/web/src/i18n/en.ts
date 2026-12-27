@@ -593,6 +593,8 @@ export const en = {
   "runtime.agentInstructions": "Instructions for your Agent",
   "runtime.machineAgentInstructions":
     "Paste into Claude Code, Codex, OpenClaw, or another coding agent on the target Machine to install and enroll OwlSpace.",
+  "runtime.agentPromptAfterRegister":
+    "Generate a registration command on the left to preview and copy the prompt for your agent.",
   "runtime.connectAgentInstructions":
     "Paste into your coding agent on the enrolled Machine to connect this runtime.",
   "runtime.waitingForMachine": "Waiting for Machine to enroll…",

@@ -213,6 +213,13 @@ a.nav-label:hover {
   font-weight: 510;
   text-decoration: none;
 }
+button.nav-link {
+  inline-size: 100%;
+  border: 0;
+  background: transparent;
+  font-family: inherit;
+  text-align: start;
+}
 .nav-link > svg {
   flex: none;
   inline-size: 16px;
@@ -278,6 +285,13 @@ a.nav-label:hover {
   display: grid;
   gap: 8px;
   border-block-start: 1px solid var(--owl-border);
+}
+.sidebar-footer-links {
+  display: grid;
+  gap: 2px;
+}
+.sidebar-footer-links:empty {
+  display: none;
 }
 .profile-row,
 .profile-link {

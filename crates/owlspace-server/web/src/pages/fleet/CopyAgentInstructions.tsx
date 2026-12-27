@@ -15,10 +15,12 @@ export function CopyAgentInstructions({
   prompt,
   detail,
   primary = true,
+  expanded = false,
 }: {
   prompt: string;
   detail: string;
   primary?: boolean;
+  expanded?: boolean;
 }) {
   const { t } = useLocale();
   const previewId = useId();
@@ -46,6 +48,51 @@ export function CopyAgentInstructions({
         setState(resetCopiedFeedback);
       }, COPIED_RESET_MS);
     }
+  }
+
+  if (expanded) {
+    return (
+      <section className="onboarding-panel agent-instructions agent-instructions--expanded">
+        <div className="onboarding-panel-head">
+          <h3>{t("runtime.copyToAgentTitle")}</h3>
+        </div>
+        <p className="muted onboarding-note">{detail}</p>
+        <div
+          id={previewId}
+          className="agent-prompt-preview agent-prompt-preview--expanded"
+        >
+          <Textarea
+            className="agent-prompt-textarea agent-prompt-textarea--expanded"
+            aria-label={t("runtime.agentInstructions")}
+            dir="ltr"
+            readOnly
+            rows={8}
+            value={prompt}
+          />
+        </div>
+        <div className="row operation-wrap agent-instructions-actions agent-instructions-actions--expanded">
+          <Button
+            variant={primary ? "primary" : "secondary"}
+            icon={<Icon name={state.status === "copied" ? "check" : "copy"} />}
+            onClick={() => void handleCopy()}
+          >
+            {state.status === "copied"
+              ? t("common.copied")
+              : t("runtime.copyToAgent")}
+          </Button>
+          <span className="agent-copy-feedback" role="status">
+            {state.status === "copied" && (
+              <span className="sr-only">{t("common.copied")}</span>
+            )}
+            {state.status === "failed" && (
+              <span className="agent-copy-error">
+                {t("runtime.copyFailedFallbackHint")}
+              </span>
+            )}
+          </span>
+        </div>
+      </section>
+    );
   }
 
   return (

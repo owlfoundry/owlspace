@@ -328,11 +328,13 @@ export function Sidebar({
           accountActions,
         }}
       >
-        {bottomActions}
-        <SettingsCrossLinks
-          {...{ tenancy, org, workspace, state, close }}
-          exclude="personal"
-        />
+        <div className="sidebar-footer-links">
+          <SettingsCrossLinks
+            {...{ tenancy, org, workspace, state, close }}
+            exclude="personal"
+          />
+          {bottomActions}
+        </div>
       </SidebarAccount>
     </>
   );

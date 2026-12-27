@@ -41,7 +41,7 @@ import { SettingsCrossLinks, SettingsNav } from "./SettingsNav";
 import { Notices, settingsCommands } from "./AppShell";
 import {
   accountSurfaces,
-  organizationSurfaces,
+  organizationNavSurfaces,
   paletteSurfaces,
   surfaceLinks,
   surfaceOptions,
@@ -200,8 +200,8 @@ export function SettingsShell({
     }
   }
   const links = surfaceLinks(capabilities.surfaces);
-  const orgLinks = organizationSurfaces(links, org);
-  const extensions = surfaceOptions(orgLinks);
+  const orgNavLinks = organizationNavSurfaces(links, org);
+  const extensions = surfaceOptions(orgNavLinks);
   const scopeLabel = t(scopeLabels[target.scope]);
   const identityOrg =
     target.scope === "personal" && tenancy === "single_organization"
@@ -289,7 +289,7 @@ export function SettingsShell({
         >
           {target.scope === "organization" && (
             <SurfaceActions
-              links={orgLinks}
+              links={orgNavLinks}
               open={openExternal}
               className="nav-link"
             />
@@ -308,14 +308,16 @@ export function SettingsShell({
           <SurfaceActions links={accountSurfaces(links)} open={openExternal} />
         }
       >
-        <SettingsCrossLinks
-          tenancy={tenancy}
-          org={org}
-          workspace={workspace}
-          exclude={target.scope}
-          state={state}
-          close={close}
-        />
+        <div className="sidebar-footer-links">
+          <SettingsCrossLinks
+            tenancy={tenancy}
+            org={org}
+            workspace={workspace}
+            exclude={target.scope}
+            state={state}
+            close={close}
+          />
+        </div>
       </SidebarAccount>
     </>
   );

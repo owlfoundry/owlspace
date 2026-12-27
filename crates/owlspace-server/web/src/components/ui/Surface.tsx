@@ -72,15 +72,17 @@ export function CodeBlock({
   code,
   prompt = false,
   language,
+  wrap = false,
 }: {
   code: string;
   prompt?: boolean;
   language?: string;
+  wrap?: boolean;
 }) {
   const { t } = useLocale();
   const label = language ?? t("runtime.terminal");
   return (
-    <div className="code-block">
+    <div className={wrap ? "code-block code-block--wrap" : "code-block"}>
       <div className="code-block-header">
         <span>{label}</span>
         <CodeCopyButton key={code} code={code} />
@@ -122,6 +124,7 @@ export function Dialog({
   close,
   title,
   children,
+  footer,
   dismissible = true,
   dismissOnBackdrop = false,
   kind,
@@ -130,6 +133,7 @@ export function Dialog({
   close: () => void;
   title: string;
   children: ReactNode;
+  footer?: ReactNode;
   dismissible?: boolean;
   dismissOnBackdrop?: boolean;
   kind?:
@@ -209,6 +213,7 @@ export function Dialog({
         </Button>
       </header>
       <div className="dialog-content">{children}</div>
+      {footer && <footer className="dialog-footer">{footer}</footer>}
     </dialog>
   );
 }

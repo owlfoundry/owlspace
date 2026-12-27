@@ -56,6 +56,33 @@ export const organizationSurfaces = (
       )
     : [];
 
+function dedupeSurfaceTargets(links: readonly SurfaceLink[]): SurfaceLink[] {
+  const seen = new Set<string>();
+  const unique: SurfaceLink[] = [];
+  for (const link of links) {
+    const targetKey = JSON.stringify([link.surface_id, link.href]);
+    if (seen.has(targetKey)) continue;
+    seen.add(targetKey);
+    unique.push(link);
+  }
+  return unique;
+}
+
+export const organizationSidebarSurfaces = (
+  links: readonly SurfaceLink[],
+  org: Pick<Org, "organization_id"> | undefined,
+) =>
+  dedupeSurfaceTargets(
+    organizationSurfaces(links, org).filter(
+      ({ slot }) => slot === "sidebar" || slot === "navigation",
+    ),
+  );
+
+export const organizationNavSurfaces = (
+  links: readonly SurfaceLink[],
+  org: Pick<Org, "organization_id"> | undefined,
+) => dedupeSurfaceTargets(organizationSurfaces(links, org));
+
 export const surfaceOptions = (links: readonly SurfaceLink[]) =>
   links.map(({ key, label, href }) => ({
     value: `surface:${key}`,

@@ -65,7 +65,8 @@ import {
 
 import {
   accountSurfaces,
-  organizationSurfaces,
+  organizationNavSurfaces,
+  organizationSidebarSurfaces,
   paletteSurfaces,
   sameOriginPath,
   surfaceLinks,
@@ -303,7 +304,7 @@ export function AppShell({
   const guard = useShellGuard(logout.pending);
   const allowCreate = authority.organizationWrite;
   const links = surfaceLinks(capabilities.surfaces);
-  const orgLinks = organizationSurfaces(links, org);
+  const orgLinks = organizationNavSurfaces(links, org);
   const open = (path: string, state?: unknown) => {
     if (guard.locked) return;
     setDrawer(false);
@@ -442,7 +443,7 @@ export function AppShell({
       }
       bottomActions={
         <SurfaceActions
-          links={orgLinks.filter(({ slot }) => slot === "sidebar")}
+          links={organizationSidebarSurfaces(links, org)}
           open={guard.openExternal}
           className="nav-link"
         />
