@@ -355,6 +355,7 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
     );
   } finally {
     await queryClient.cancelQueries();
+    await flush(2);
     await act(() => root.unmount());
     router.dispose();
     queryClient.clear();
@@ -868,6 +869,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     assert.match(dom.container.textContent, /Automation runs 14d · Replay 30d/);
   } finally {
     await queryClient.cancelQueries();
+    await flush(2);
     await act(() => root.unmount());
     router.dispose();
     queryClient.clear();
@@ -960,8 +962,10 @@ test("ConnectorEditor Composio missing-key tab eliminates dead ends: Org Admin g
 
     // 1. Workspace scope + Org Admin: banner AND Composio tab share admin copy (never "Ask an Organization Admin").
     await waitFor(
-      () => !!button(dom, "Add connector"),
-      "Workspace connectors loaded",
+      () =>
+        !!button(dom, "Add connector") &&
+        dom.container.textContent.includes("Not configured"),
+      "Workspace connectors and Composio status loaded",
     );
     assert.match(
       dom.container.textContent,
@@ -1053,6 +1057,7 @@ test("ConnectorEditor Composio missing-key tab eliminates dead ends: Org Admin g
     );
   } finally {
     await queryClient.cancelQueries();
+    await flush(2);
     await act(() => root.unmount());
     router.dispose();
     queryClient.clear();
