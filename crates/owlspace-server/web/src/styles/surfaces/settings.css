@@ -329,6 +329,12 @@
 .webhook-inheritance > .error {
   margin: 12px 16px;
 }
+.setting-row:has(.webhook-target-control) {
+  grid-template-columns: minmax(0, 1fr);
+}
+.setting-row:has(.webhook-target-control) > .setting-row-control {
+  justify-self: stretch;
+}
 
 .quota-input-group {
   display: grid;

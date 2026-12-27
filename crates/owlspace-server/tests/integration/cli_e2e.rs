@@ -944,6 +944,105 @@ async fn pg17_cli_lost_enrollment_response_recovers_existing_machine() {
 }
 
 #[tokio::test]
+async fn pg17_cli_recovers_revoked_enrolled_machine_preserving_profile() {
+    let Some(binary) = cli_binary() else { return };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = kanban::fixture(url, pool).await;
+    let (origin, _server) = serve(f.app.clone()).await;
+    let cli_home = tempfile::tempdir().unwrap();
+    let cli = Cli {
+        binary,
+        home: cli_home.path().join("owlspace"),
+        workspace: f.scope.workspace_id,
+    };
+    let owner = owner(&f).await;
+
+    // Enroll two devices without --profile: first gets `default`, second gets an auto-generated alias.
+    let enroll_args = [
+        "enroll",
+        &origin,
+        "--credential-store",
+        "file",
+        "--token-stdin",
+    ];
+    let first_code = enrollment_code(&f, &owner).await;
+    let first = cli.run(&enroll_args, Some(&first_code), 0).await;
+    assert_eq!(first["scope"]["profile"], "default");
+
+    let second_code = enrollment_code(&f, &owner).await;
+    let second = cli.run(&enroll_args, Some(&second_code), 0).await;
+    let auto_alias = second["scope"]["profile"].as_str().unwrap().to_owned();
+    assert_ne!(auto_alias, "default");
+    let machine_id = uuid(&second["data"]["machine_id"]);
+    let installation_id = second["data"]["installation_id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    // Revoke the second device's credential in Core; bindings fail until recovered.
+    let revoke_path = format!(
+        "{BROWSER}/organizations/{}/machines/{machine_id}/credential",
+        f.scope.organization_id
+    );
+    expect(
+        call(
+            &f.app,
+            Method::DELETE,
+            &revoke_path,
+            Value::Null,
+            Some(&owner),
+        )
+        .await,
+        StatusCode::NO_CONTENT,
+    )
+    .await;
+    cli.run(&["machine", "bindings", "--profile", &auto_alias], None, 1)
+        .await;
+
+    // Wrong explicit --profile is rejected before consuming the recovery code.
+    let recovery = issue_enrollment(&f, &owner, Some(machine_id)).await;
+    cli.run(
+        &[
+            "enroll",
+            &origin,
+            "--profile",
+            "default",
+            "--recover-enrollment",
+            "--token-stdin",
+        ],
+        Some(&recovery),
+        2,
+    )
+    .await;
+
+    // Omitting --profile auto-matches the non-default alias and preserves machine_id + installation_id.
+    let recovered = cli
+        .run(
+            &["enroll", &origin, "--recover-enrollment", "--token-stdin"],
+            Some(&recovery),
+            0,
+        )
+        .await;
+    assert_eq!(recovered["scope"]["profile"], auto_alias);
+    assert_eq!(recovered["data"]["machine_id"], machine_id.to_string());
+    assert_eq!(recovered["data"]["installation_id"], installation_id);
+
+    let bindings = cli
+        .run(&["machine", "bindings", "--profile", &auto_alias], None, 0)
+        .await;
+    assert_eq!(
+        bindings["data"]["snapshot"]["machine_id"],
+        machine_id.to_string()
+    );
+    assert_eq!(
+        bindings["data"]["snapshot"]["bindings"][0]["workspace_id"],
+        cli.workspace.to_string()
+    );
+}
+
+#[tokio::test]
 async fn pg17_cli_discards_confirmed_uncommitted_enrollment() {
     let Some(binary) = cli_binary() else { return };
     let Some((_db, url, pool)) = common::postgres_migrated().await else {

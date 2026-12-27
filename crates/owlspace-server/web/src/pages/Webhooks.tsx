@@ -1,6 +1,6 @@
 import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api, required } from "../api/session";
 import { readable } from "../api/workspace";
 import {
@@ -37,6 +37,12 @@ export function Webhooks({
     ? workspace.effective_role === "admin"
     : isOrgAdmin(org);
   const [create, setCreate] = useState(false);
+  useEffect(() => {
+    setCreate(false);
+  }, [org.organization_id, workspace?.workspace_id]);
+  const orgWorkspaces = workspace
+    ? undefined
+    : org.workspaces.filter((space) => space.lifecycle !== "deleted");
   const writable =
     canDelete && (workspace ? !isReadOnly(org, workspace) : !org.suspended);
   const maintainable =
@@ -80,6 +86,11 @@ export function Webhooks({
           {"workspace" in scope && (
             <WorkspaceInheritance scope={scope} writable={maintainable} />
           )}
+          {workspace?.lifecycle === "archived" && (
+            <p className="callout" role="status">
+              {t("webhooks.archivedWorkspaceDeliveryPaused")}
+            </p>
+          )}
           {!!result?.webhooks.length && (
             <p className="muted">
               {t(workspace ? "webhook.workspaceDetail" : "webhook.orgDetail")}
@@ -98,6 +109,7 @@ export function Webhooks({
                     key={entry.id}
                     entry={entry}
                     catalog={result.event_types}
+                    workspaces={orgWorkspaces}
                     writable={maintainable}
                     canDelete={canDelete}
                   />
@@ -125,6 +137,7 @@ export function Webhooks({
             <RegistrationForm
               scope={scope}
               catalog={result.event_types}
+              workspaces={orgWorkspaces}
               close={() => setCreate(false)}
             />
           )}

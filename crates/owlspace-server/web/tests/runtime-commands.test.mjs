@@ -14,6 +14,7 @@ import {
   machineEnrollmentInstructions,
   personalExchangeCommand,
   qualifyRuntimeCommand,
+  recoverMachineCommand,
   uniqueVerifiedChannel,
   verifiedChannelsForHarness,
 } from "../src/api/runtime-commands.ts";
@@ -34,6 +35,10 @@ test("enrollment, agent connection and personal token exchange use one command",
   assert.equal(
     enrollMachineCommand("https://example.test:8443", "owls_enroll_token"),
     "owlspace enroll https://example.test:8443 --token owls_enroll_token",
+  );
+  assert.equal(
+    recoverMachineCommand("https://example.test:8443", "owls_enroll_recover"),
+    "owlspace enroll https://example.test:8443 --recover-enrollment --token owls_enroll_recover",
   );
   assert.equal(
     personalExchangeCommand("owls_exchange_code"),

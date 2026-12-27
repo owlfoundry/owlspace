@@ -1016,6 +1016,16 @@ dialog[data-dialog-kind="agent-inspector"] > .dialog-content {
 .machine-detail-tools {
   margin-block: 8px 16px;
 }
+.machine-retire-confirm {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  cursor: pointer;
+}
+.machine-retire-confirm > .checkbox {
+  flex: 0 0 auto;
+  margin-block-start: 2px;
+}
 .machine-detail > .segmented {
   margin-block-end: 18px;
 }

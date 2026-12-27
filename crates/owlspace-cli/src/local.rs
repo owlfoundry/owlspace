@@ -56,7 +56,7 @@ pub(super) struct Enroll {
     /// Activate a journaled enrollment using its already-saved credential.
     #[arg(long, conflicts_with_all = ["token_stdin", "machine_name", "credential_store"])]
     recover_local: bool,
-    /// Use a fresh replacement recovery code for the journaled Machine.
+    /// Replace a revoked or pending Machine credential using a fresh recovery code.
     #[arg(long, conflicts_with_all = ["recover_local", "machine_name", "credential_store"])]
     recover_enrollment: bool,
     /// Forget a journaled attempt only after confirming it did not commit in Core.
@@ -185,44 +185,38 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
         context.record_profile(&alias, &profile);
         return activation(&home, &alias, profile).await;
     }
-    let pending = if args.recover_enrollment || args.discard_pending {
+    if args.discard_pending {
         let home = StateHome::discover_read_only()?;
         let pending = home.pending_enrollment_profile(&alias)?;
         if pending.origin() != origin.as_str() {
             return Err(StateError::EnrollmentMismatch.into());
         }
         context.record_profile(&alias, &pending);
-        if args.discard_pending {
-            context.announce("Discard pending enrollment locally");
-            context.confirm("Confirm in the PWA that this Machine enrollment did not commit. Discard its local journal?")?;
-            home.discard_uncommitted_enrollment(&alias, pending.machine_id)?;
-            return Ok(json!({"discarded_pending": true, "machine_id": pending.machine_id}));
-        }
-        Some(pending)
-    } else {
-        None
-    };
-    let file_consent = pending.is_none() && consent_to_file(context, args.credential_store)?;
+        context.announce("Discard pending enrollment locally");
+        context.confirm("Confirm in the PWA that this Machine enrollment did not commit. Discard its local journal?")?;
+        home.discard_uncommitted_enrollment(&alias, pending.machine_id)?;
+        return Ok(json!({"discarded_pending": true, "machine_id": pending.machine_id}));
+    }
+    if args.recover_enrollment {
+        return recover_enrollment_command(context, &args, origin.as_str()).await;
+    }
+    let file_consent = consent_to_file(context, args.credential_store)?;
     let code = one_time_code(
         args.token.as_deref(),
         args.token_stdin,
         context.options.interactive(),
-        if pending.is_some() {
-            "Replacement recovery code: "
-        } else {
-            "Enrollment code: "
-        },
+        "Enrollment code: ",
         "owls_enroll_",
     )?;
     let home = StateHome::discover()?;
-    let automatic_alias = pending.is_none() && context.options.profile.is_none();
+    let automatic_alias = context.options.profile.is_none();
     if automatic_alias {
         alias = home
             .enrollment_alias(origin.as_str(), &code)
             .map_err(|error| enrollment_failure(context, error))?;
         context.scope.profile = Some(alias.to_string());
     }
-    let default_name = if pending.is_none() && args.machine_name.is_none() {
+    let default_name = if args.machine_name.is_none() {
         machine_hostname().await
     } else {
         None
@@ -231,34 +225,60 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
         alias: &alias,
         automatic_alias,
         origin: origin.as_str(),
-        organization_id: pending.as_ref().map(|profile| profile.organization_id),
-        name: pending.as_ref().map_or_else(
-            || {
-                args.machine_name
-                    .as_deref()
-                    .or(default_name.as_deref())
-                    .unwrap_or(alias.as_str())
-            },
-            |profile| profile.name.as_str(),
-        ),
+        organization_id: None,
+        name: args
+            .machine_name
+            .as_deref()
+            .or(default_name.as_deref())
+            .unwrap_or(alias.as_str()),
         backend: args.credential_store.into(),
         file_consent,
-        recovery_machine_id: pending.as_ref().map(|profile| profile.machine_id),
+        recovery_machine_id: None,
     };
     let state = home
         .enroll_from_code(&options, &code, |approval| {
             context.scope.organization_id = Some(approval.organization_id);
-            context.announce(if pending.is_some() {
-                "Recover Machine enrollment"
-            } else {
-                "Enroll Machine"
-            });
+            context.announce("Enroll Machine");
         })
         .await
         .map_err(|error| enrollment_failure(context, error))?;
     let profile = state.profile()?;
     context.record_profile(&alias, &profile);
     activation(&home, &alias, profile).await
+}
+
+async fn recover_enrollment_command(
+    context: &mut Context<'_>,
+    args: &Enroll,
+    origin: &str,
+) -> Result {
+    let explicit_alias = context.options.profile.clone();
+    context.scope.profile = explicit_alias.as_ref().map(ToString::to_string);
+    let code = one_time_code(
+        args.token.as_deref(),
+        args.token_stdin,
+        context.options.interactive(),
+        "Replacement recovery code: ",
+        "owls_enroll_",
+    )?;
+    let home = StateHome::discover_read_only()?;
+    let (matched_alias, state) = home
+        .recover_machine_from_code(
+            explicit_alias.as_ref(),
+            origin,
+            &code,
+            |matched_alias, approval| {
+                context.scope.profile = Some(matched_alias.to_string());
+                context.scope.organization_id = Some(approval.organization_id);
+                context.scope.machine_id = approval.recovery_machine_id;
+                context.announce("Recover Machine enrollment");
+            },
+        )
+        .await
+        .map_err(|error| enrollment_failure(context, error))?;
+    let profile = state.profile()?;
+    context.record_profile(&matched_alias, &profile);
+    activation(&home, &matched_alias, profile).await
 }
 
 fn enrollment_failure(context: &mut Context<'_>, error: StateError) -> Failure {
@@ -272,7 +292,9 @@ fn enrollment_failure(context: &mut Context<'_>, error: StateError) -> Failure {
         context.scope.origin = Some(origin.clone());
         context.scope.machine_id = Some(*machine_id);
         context.scope.organization_id = None;
-    } else if let StateError::EnrollmentUncertain { machine_id } = &error {
+    } else if let StateError::EnrollmentUncertain { machine_id }
+    | StateError::CredentialRecoveryUncertain { machine_id } = &error
+    {
         context.scope.machine_id = Some(*machine_id);
     }
     error.into()

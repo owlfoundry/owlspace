@@ -281,6 +281,9 @@ impl From<StateError> for Failure {
             E::EnrollmentUncertain { machine_id } | E::PendingEnrollment { machine_id, .. } => Self::new(4, "unknown_commit", message)
                 .with_data(json!({"machine_id": machine_id}))
                 .with_next("Use enroll with the same origin and --profile, plus --recover-local if the credential was saved. Otherwise reconcile the Machine in the PWA: if committed, revoke the unusable credential, issue a replacement recovery code for that Machine, and use --recover-enrollment; if confirmed not committed, use --discard-pending --yes before starting a new enrollment. Never replay an attempted code."),
+            E::CredentialRecoveryUncertain { machine_id } => Self::new(4, "unknown_commit", message)
+                .with_data(json!({"machine_id": machine_id}))
+                .with_next("Check this Machine's credential status in the PWA. If a replacement credential committed and is unusable locally, revoke it, issue a fresh recovery code for the same Machine, and run enroll --recover-enrollment on this host. Never replay the attempted code."),
             E::PurgeProfile { alias, source } => {
                 let mut failure = Self::from(*source);
                 failure.message = message;
@@ -633,5 +636,27 @@ mod one_line_tests {
         assert_eq!(error.reason, "invalid_connect_code");
         assert!(!error.message.contains(leaked));
         assert!(error.message.contains("--agent-secret-stdin"));
+    }
+
+    #[test]
+    fn unknown_commit_guidance_separates_pending_enrollment_from_active_recovery() {
+        let machine_id = Uuid::new_v4();
+        let active = Failure::from(StateError::CredentialRecoveryUncertain { machine_id });
+        assert_eq!(active.exit, 4);
+        assert_eq!(active.reason, "unknown_commit");
+        assert_eq!(
+            active.data.as_deref().unwrap()["machine_id"],
+            machine_id.to_string()
+        );
+        let active_next = active.next.unwrap();
+        assert!(active_next.contains("--recover-enrollment"));
+        assert!(active_next.contains("Never replay"));
+        assert!(!active_next.contains("--discard-pending"));
+        assert!(!active_next.contains("--recover-local"));
+
+        let pending = Failure::from(StateError::EnrollmentUncertain { machine_id });
+        assert_eq!(pending.exit, 4);
+        assert_eq!(pending.reason, "unknown_commit");
+        assert!(pending.next.unwrap().contains("--discard-pending"));
     }
 }

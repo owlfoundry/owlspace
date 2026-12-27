@@ -2158,7 +2158,7 @@ export const zh = {
     "将订阅的事件发送到此地址。",
   "webhookDialog.saveWebhook": "保存 Webhook",
   "workspaceInheritance.inheritOrganizationSubscriptionsInAdditionToWebhooks":
-    "组织默认订阅与下面的额外订阅同时生效。",
+    "除本工作区自有订阅外，同时接收面向此工作区的组织 Webhook。",
   "workspaceInheritance.inheritOrganizationWebhooks": "继承组织 Webhook",
   "common.copy": "复制",
   "common.copied": "已复制",
@@ -2354,7 +2354,8 @@ export const zh = {
   "credential.total": "共 {count} 项",
   "credential.stop": "「{name}」将立即失效。",
   "fleet.attachOnEnroll": "注册时添加到「{workspace}」",
-  "fleet.machineRevokeWarning": "「{name}」在整个组织中的连接凭据都会失效。",
+  "fleet.machineRevokeWarning":
+    "「{name}」在整个组织中的连接凭据会立即失效，但设备登记与工作区关联会保留，设备所有者可随时恢复。",
   "fleet.machineDetachWarning":
     "从「{workspace}」卸载「{name}」？这会移除该工作区内的 Agent，并撤销其凭据及调度授权。",
   "members.messageNamed": "向「{name}」发私信",
@@ -2597,4 +2598,45 @@ export const zh = {
   "runtime.emptyDevicesTitle": "尚未接入本地设备或云运行环境",
   "runtime.emptyDevicesDetail":
     "注册运行 OwlSpace 守护进程的本地设备，或接入托管云运行环境。",
+  "fleet.retireMachine": "永久退役",
+  "fleet.retireMachineTitle": "永久退役设备",
+  "fleet.retireMachineSummary":
+    "要将「{name}」从「{organization}」永久退役吗？此操作不可撤销，退役后无法再恢复该设备。",
+  "fleet.retireMachineEffects":
+    "退役会撤销该设备的凭据、取消待生效的恢复码与 Agent 连接码、从全部工作区解绑并移除其上的 Agent；已有对话与活动记录会保留。",
+  "fleet.retireMachineWorkspaces": "当前关联的工作区：{workspaces}",
+  "fleet.retireMachineHiddenWorkspaces": "你无权查看的工作区关联也会一并移除。",
+  "fleet.retireMachineConfirm": "我了解「{name}」将被永久退役且无法恢复。",
+  "fleet.machineRetiredToast": "已永久退役「{name}」。",
+  "fleet.revokedRecoverOwnerHint":
+    "此设备的凭据已撤销，但设备登记仍保留。你可以签发一次性恢复码重新连接，或直接将其永久退役。",
+  "fleet.revokedRecoverSuspendedHint":
+    "此设备的凭据已撤销。当前组织已暂停，无法签发恢复码，但你仍可将此设备永久退役。",
+  "fleet.revokedRecoverAdminHint":
+    "此设备的凭据已撤销。只有设备所有者可以签发恢复码，组织管理员可直接将其永久退役。",
+  "fleet.issueRecoveryCode": "签发恢复码",
+  "fleet.recoveryCodeTitle": "恢复「{name}」",
+  "fleet.recoveryCodeDetail":
+    "请在「{name}」上运行一次以下命令以替换已撤销的凭据。恢复码仅存于内存，过期时间为 {expires}。",
+  "fleet.recoveryProfileHint":
+    "该命令会自动匹配此设备的本地配置（含非 default 或自动生成的别名）；如有多个本地配置，可运行 owlspace profile list 后追加 --profile。",
+  "fleet.recoveryRetireNote":
+    "如果在兑换前永久退役此设备，该恢复码将立即失效。",
+  "validation.webhookWorkspaces":
+    "请至少选择一个工作区，或切换为「所有继承工作区」。",
+  "webhooks.targetWorkspaces": "目标工作区",
+  "webhooks.targetWorkspacesHint":
+    "仅已启用且开启组织继承的工作区会收到投递；已归档工作区仍可选中，归档期间暂停投递。",
+  "webhooks.allInheritingWorkspaces": "所有继承工作区",
+  "webhooks.selectedWorkspaces": "指定工作区",
+  "webhooks.chooseWorkspaces": "选择工作区",
+  "webhooks.archivedPaused": "已归档 · 暂停投递",
+  "webhooks.archivedPausedShort": "{name}（已归档）",
+  "webhooks.moreWorkspaces": "+{count} 个",
+  "webhooks.unlistedWorkspace": "不在当前加载的工作区列表中",
+  "webhooks.unlistedWorkspacesNotice":
+    "部分已选目标工作区不在当前列表中。不修改范围直接保存会完整保留原配置。",
+  "webhooks.noSelectableWorkspaces": "当前列表中没有可选的活动或归档工作区。",
+  "webhooks.archivedWorkspaceDeliveryPaused":
+    "此工作区已归档，恢复前暂停对外投递 Webhook。",
 } satisfies Record<keyof typeof en, string>;

@@ -224,32 +224,46 @@ impl CredentialStore {
         }
     }
 
+    pub(super) fn probe_backend(
+        state: &ProfileState,
+        backend: CredentialBackend,
+    ) -> StateResult<()> {
+        match backend {
+            CredentialBackend::Os => native::probe(),
+            CredentialBackend::File => {
+                let dir = state.dir.join("credentials");
+                storage::private_dir(&dir)?;
+                let path = dir.join(format!(".probe-{}", Uuid::new_v4()));
+                storage::write(&path, b"owlspace credential store probe", false)?;
+                storage::remove(&path)
+            }
+        }
+    }
+
     pub(super) fn select(
         state: &ProfileState,
         mode: CredentialStoreMode,
         file_consent: bool,
     ) -> StateResult<CredentialBackend> {
-        match mode {
-            CredentialStoreMode::File => (),
+        let backend = match mode {
+            CredentialStoreMode::File => CredentialBackend::File,
             CredentialStoreMode::Os => {
                 native::probe()?;
                 return Ok(CredentialBackend::Os);
             }
             CredentialStoreMode::Auto => match native::probe() {
                 Ok(()) => return Ok(CredentialBackend::Os),
-                Err(StateError::CredentialStoreUnavailable) if file_consent => (),
+                Err(StateError::CredentialStoreUnavailable) if file_consent => {
+                    CredentialBackend::File
+                }
                 Err(StateError::CredentialStoreUnavailable) => {
                     return Err(StateError::FileConsentRequired);
                 }
                 Err(error) => return Err(error),
             },
-        }
-        let dir = state.dir.join("credentials");
-        storage::private_dir(&dir)?;
-        let path = dir.join(format!(".probe-{}", Uuid::new_v4()));
-        storage::write(&path, b"owlspace credential store probe", false)?;
-        storage::remove(&path)?;
-        Ok(CredentialBackend::File)
+        };
+        Self::probe_backend(state, backend)?;
+        Ok(backend)
     }
 
     #[must_use]
@@ -292,6 +306,21 @@ impl CredentialStore {
             }
         }
         self.put_locked(identity, secret)
+    }
+
+    /// Verify that this profile's configured backend is writable and that any existing file
+    /// credential slot is readable and schema-compatible before redeeming a one-time code.
+    /// Missing slots are allowed; corrupt or future-schema slots fail without modifying them.
+    pub(super) fn verify_replaceable_locked(
+        &self,
+        identity: CredentialIdentity,
+    ) -> StateResult<()> {
+        Self::probe_backend(&self.state, self.backend())?;
+        if self.backend() == CredentialBackend::File {
+            let path = credential_path(&self.state.dir.join("credentials"), &self.key(identity));
+            storage::load::<StoredSecret>(&path, Format::Json)?;
+        }
+        Ok(())
     }
 
     pub(super) fn put_locked(
