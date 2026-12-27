@@ -339,6 +339,18 @@ export function settingsQuery(
   return queryString(clean);
 }
 
+function defaultSettingsOrganization(
+  organizations: Org[],
+  recent?: string | null,
+  selectedOrg?: Org,
+) {
+  return (
+    selectedOrg ??
+    inboxWorkspace(organizations, recent)?.org ??
+    organizations[0]
+  );
+}
+
 export function resolveSettings(
   pathname: string,
   search: string,
@@ -355,10 +367,11 @@ export function resolveSettings(
   const personal = personalRoute(pathname, multi);
   const organization = organizationRoute(pathname, multi);
   const work = resolveWorkspace(pathname, tenancy, organizations);
-  const currentOrg =
-    selectedOrg ??
-    inboxWorkspace(organizations, recent)?.org ??
-    organizations[0];
+  const currentOrg = defaultSettingsOrganization(
+    organizations,
+    recent,
+    selectedOrg,
+  );
   let target: SettingsTarget;
   let requested: string | undefined;
   const original = pathname + search;
@@ -581,15 +594,15 @@ function resolvedStateOrgId(
     orgScope.tenancy === "multi_organization",
   );
   if (!personal || personal.org) return undefined;
-  return (
+  return defaultSettingsOrganization(
+    orgScope.organizations,
+    orgScope.recent,
     settingsEntry(
       orgScope.tenancy,
       orgScope.organizations,
       orgScope.account,
       state,
-    ).org ??
-    inboxWorkspace(orgScope.organizations, orgScope.recent)?.org ??
-    orgScope.organizations[0]
+    ).org,
   )?.organization_id;
 }
 

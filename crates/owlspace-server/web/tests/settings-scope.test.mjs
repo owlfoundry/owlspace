@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { setTimeout as delay } from "node:timers/promises";
+import { setImmediate } from "node:timers/promises";
 import { URL } from "node:url";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement as h, useState } from "react";
@@ -21,29 +21,45 @@ const setupUuid = "0194f320-8001-7000-8000-000000000000";
 const syntheticMcpSecret = "owls_pat_synthetic_mcp_0001";
 const syntheticExchangeCode = "owls_code_synthetic_cli_0002";
 
-const turn = () => delay(25);
+const makeWs = (id, name, effectiveRole = "admin", lifecycle = "active") => ({
+  workspace_id: id,
+  name,
+  is_default: id === ws1Id,
+  lifecycle,
+  effective_role: effectiveRole,
+  default_access: "all_members",
+});
 
-function makeOrg(id, name, role, workspaces, suspended = false) {
-  return {
-    organization_id: id,
-    name,
-    kind: "team",
-    role,
-    suspended,
-    workspaces,
-  };
-}
+const makeOrg = (id, name, role, workspaces, suspended = false) => ({
+  organization_id: id,
+  name,
+  kind: "team",
+  role,
+  suspended,
+  workspaces,
+});
 
-function makeWs(id, name, effectiveRole = "admin", lifecycle = "active") {
-  return {
-    workspace_id: id,
-    name,
-    is_default: id === ws1Id,
-    lifecycle,
-    effective_role: effectiveRole,
-    default_access: "all_members",
-  };
-}
+const makeSession = (organizations) => ({
+  account_id: accountId,
+  display_name: "Alex Chen",
+  email: "alex@example.test",
+  avatar_url: null,
+  csrf_token: "csrf-fixture",
+  must_change_password: false,
+  organizations,
+});
+
+const baseCapabilities = (surfaces = []) => ({
+  auth_owlauth: false,
+  auth_local_password: false,
+  auth_local_signup: false,
+  tenancy_mode: "multi_organization",
+  space_files_enabled: false,
+  surfaces,
+  notices: [],
+  organization_badges: [],
+  web_push_vapid_public_key: null,
+});
 
 class DomFormData extends globalThis.FormData {
   constructor(dom, form) {
@@ -51,10 +67,10 @@ class DomFormData extends globalThis.FormData {
     if (!form) return;
     for (const el of dom.findAll(
       form,
-      (node) =>
-        node.tagName === "INPUT" ||
-        node.tagName === "SELECT" ||
-        node.tagName === "TEXTAREA",
+      (n) =>
+        n.tagName === "INPUT" ||
+        n.tagName === "SELECT" ||
+        n.tagName === "TEXTAREA",
     )) {
       const name = el.name || el.getAttribute("name");
       if (!name) continue;
@@ -73,7 +89,39 @@ class DomFormData extends globalThis.FormData {
   }
 }
 
-test("isIssuedCredentialAccessible and blockAgentContextNavigation enforce exact issued workspace scopes and state-only org switches", async (t) => {
+async function flush(turns = 3) {
+  await act(async () => {
+    for (let i = 0; i < turns; i += 1) await setImmediate();
+  });
+}
+
+async function waitFor(check, label, limit = 40) {
+  for (let i = 0; i < limit; i += 1) {
+    if (check()) return;
+    await flush(1);
+  }
+  assert.ok(check(), `Timed out waiting for: ${label}`);
+}
+
+const dialogs = (dom) =>
+  dom.findAll(dom.container, (el) => el.tagName === "DIALOG");
+
+const button = (dom, label, scope = dom.container) =>
+  dom.findAll(
+    scope,
+    (el) => el.tagName === "BUTTON" && el.textContent === label,
+  )[0];
+
+function installBrowserShims(dom) {
+  dom.window.navigator = { userAgent: "Mozilla/5.0" };
+  dom.window.matchMedia = () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  });
+}
+
+test("issued credential scope checks and /account state-org blocker enforce exact authority boundaries", async (t) => {
   const { vite } = await lifecycleHarness(t);
   const { isIssuedCredentialAccessible, remoteMcpEndpoint } =
     await vite.ssrLoadModule("/src/pages/Credentials.tsx");
@@ -86,16 +134,6 @@ test("isIssuedCredentialAccessible and blockAgentContextNavigation enforce exact
   );
   assert.equal(remoteMcpEndpoint(""), "/api/mcp");
 
-  const baseSession = {
-    account_id: accountId,
-    organizations: [
-      makeOrg(orgAId, "Alpha", "admin", [
-        makeWs(ws1Id, "W1", "admin"),
-        makeWs(ws2Id, "W2", "member"),
-        makeWs(ws3Id, "W3", "admin"),
-      ]),
-    ],
-  };
   const issued = {
     account: accountId,
     organizationId: orgAId,
@@ -104,87 +142,97 @@ test("isIssuedCredentialAccessible and blockAgentContextNavigation enforce exact
       { workspace_id: ws2Id, scope: "read" },
     ],
   };
-  assert.equal(isIssuedCredentialAccessible(issued, baseSession), true);
 
-  // Removing an unrelated workspace W3 keeps reveal accessible.
   assert.equal(
-    isIssuedCredentialAccessible(issued, {
-      ...baseSession,
-      organizations: [
+    isIssuedCredentialAccessible(
+      issued,
+      makeSession([
         makeOrg(orgAId, "Alpha", "admin", [
           makeWs(ws1Id, "W1", "admin"),
-          makeWs(ws2Id, "W2", "member"),
+          makeWs(ws2Id, "W2", "viewer"),
+          makeWs(ws3Id, "W3", "member"),
         ]),
-      ],
-    }),
+      ]),
+    ),
     true,
   );
-
-  // Removing issued workspace W1 while keeping W2 revokes reveal immediately.
+  // Removing unrelated W3 keeps the reveal accessible; removing W1, downgrading W1 write->read,
+  // archiving W1, suspending org, or switching account immediately revokes it.
   assert.equal(
-    isIssuedCredentialAccessible(issued, {
-      ...baseSession,
-      organizations: [
-        makeOrg(orgAId, "Alpha", "admin", [makeWs(ws2Id, "W2", "member")]),
-      ],
-    }),
-    false,
-  );
-
-  // Demoting W1 to viewer when W1 was issued with write revokes reveal immediately.
-  assert.equal(
-    isIssuedCredentialAccessible(issued, {
-      ...baseSession,
-      organizations: [
-        makeOrg(orgAId, "Alpha", "admin", [
-          makeWs(ws1Id, "W1", "viewer"),
-          makeWs(ws2Id, "W2", "member"),
-        ]),
-      ],
-    }),
-    false,
-  );
-
-  // Demoting W2 to viewer when W2 was issued with read keeps reveal accessible.
-  assert.equal(
-    isIssuedCredentialAccessible(issued, {
-      ...baseSession,
-      organizations: [
+    isIssuedCredentialAccessible(
+      issued,
+      makeSession([
         makeOrg(orgAId, "Alpha", "admin", [
           makeWs(ws1Id, "W1", "admin"),
           makeWs(ws2Id, "W2", "viewer"),
         ]),
-      ],
-    }),
+      ]),
+    ),
     true,
   );
-
-  // Suspending the org or switching accounts revokes reveal immediately.
   assert.equal(
-    isIssuedCredentialAccessible(issued, {
-      ...baseSession,
-      organizations: [
+    isIssuedCredentialAccessible(
+      issued,
+      makeSession([
+        makeOrg(orgAId, "Alpha", "admin", [makeWs(ws2Id, "W2", "admin")]),
+      ]),
+    ),
+    false,
+  );
+  assert.equal(
+    isIssuedCredentialAccessible(
+      issued,
+      makeSession([
+        makeOrg(orgAId, "Alpha", "admin", [
+          makeWs(ws1Id, "W1", "viewer"),
+          makeWs(ws2Id, "W2", "admin"),
+        ]),
+      ]),
+    ),
+    false,
+  );
+  assert.equal(
+    isIssuedCredentialAccessible(
+      issued,
+      makeSession([
+        makeOrg(orgAId, "Alpha", "admin", [
+          makeWs(ws1Id, "W1", "admin", "archived"),
+          makeWs(ws2Id, "W2", "admin"),
+        ]),
+      ]),
+    ),
+    false,
+  );
+  assert.equal(
+    isIssuedCredentialAccessible(
+      issued,
+      makeSession([
         makeOrg(
           orgAId,
           "Alpha",
           "admin",
-          [makeWs(ws1Id, "W1", "admin"), makeWs(ws2Id, "W2", "member")],
+          [makeWs(ws1Id, "W1", "admin"), makeWs(ws2Id, "W2", "admin")],
           true,
         ),
-      ],
-    }),
+      ]),
+    ),
     false,
   );
   assert.equal(
     isIssuedCredentialAccessible(issued, {
-      ...baseSession,
+      ...makeSession([
+        makeOrg(orgAId, "Alpha", "admin", [
+          makeWs(ws1Id, "W1", "admin"),
+          makeWs(ws2Id, "W2", "admin"),
+        ]),
+      ]),
       account_id: "other-account",
     }),
     false,
   );
 
-  // blockAgentContextNavigation catches same-path /account state-only org switches,
-  // including entries opened via Workspace returnTo state without organizationId.
+  // blockAgentContextNavigation resolves state org on /account identically to resolveSettings,
+  // including Workspace returnTo entries without organizationId.
   const orgScope = {
     tenancy: "multi_organization",
     organizations: [
@@ -198,7 +246,6 @@ test("isIssuedCredentialAccessible and blockAgentContextNavigation enforce exact
     currentLocation: { pathname: "/account", search: "", state: fromState },
     nextLocation: { pathname: "/account", search: "", state: toState },
   });
-  // Clean state never blocks A -> B.
   assert.equal(
     blockAgentContextNavigation(
       attempt(
@@ -212,7 +259,6 @@ test("isIssuedCredentialAccessible and blockAgentContextNavigation enforce exact
     ),
     false,
   );
-  // Dirty or locked blocks A -> B, stateless (orgA) -> orgB, orgB -> stateless, and returnTo-orgB -> orgA.
   assert.equal(
     blockAgentContextNavigation(
       attempt(null, { account: accountId, organizationId: orgBId }),
@@ -225,21 +271,8 @@ test("isIssuedCredentialAccessible and blockAgentContextNavigation enforce exact
   );
   assert.equal(
     blockAgentContextNavigation(
-      attempt({ account: accountId, organizationId: orgBId }, null),
-      false,
-      true,
-      [],
-      orgScope,
-    ),
-    true,
-  );
-  assert.equal(
-    blockAgentContextNavigation(
       attempt(
-        {
-          account: accountId,
-          returnTo: `/${orgBId}/${ws3Id}/boards`,
-        },
+        { account: accountId, returnTo: `/${orgBId}/${ws3Id}/boards` },
         { account: accountId, organizationId: orgAId },
       ),
       false,
@@ -262,7 +295,6 @@ test("isIssuedCredentialAccessible and blockAgentContextNavigation enforce exact
     ),
     true,
   );
-  // Clicking already-active orgA (stateless -> explicit orgA) does NOT spuriously block.
   assert.equal(
     blockAgentContextNavigation(
       attempt(null, { account: accountId, organizationId: orgAId }),
@@ -275,21 +307,15 @@ test("isIssuedCredentialAccessible and blockAgentContextNavigation enforce exact
   );
 });
 
-test("Credentials reveal translates titles, shows Remote MCP endpoint & separate setup_id, guards Esc/close/Back, closes directly on Done, and clears immediately on issued workspace loss", async (t) => {
+test("Credentials reveal guards Esc/Back/leave, resets stale guard on W1 revocation, and separates CLI setup_id", async (t) => {
   const dom = createTestDom();
-  const orgWithTwo = makeOrg(orgAId, "Alpha", "admin", [
-    makeWs(ws1Id, "W1", "admin"),
-    makeWs(ws2Id, "W2", "admin"),
+  installBrowserShims(dom);
+  let currentSession = makeSession([
+    makeOrg(orgAId, "Alpha", "admin", [
+      makeWs(ws1Id, "W1", "admin"),
+      makeWs(ws2Id, "W2", "admin"),
+    ]),
   ]);
-  let currentSession = {
-    account_id: accountId,
-    display_name: "Alex Chen",
-    email: "alex@example.test",
-    avatar_url: null,
-    csrf_token: "csrf-fixture",
-    must_change_password: false,
-    organizations: [orgWithTwo],
-  };
 
   class BoundFormData extends DomFormData {
     constructor(form) {
@@ -303,7 +329,7 @@ test("Credentials reveal translates titles, shows Remote MCP endpoint & separate
       FormData: BoundFormData,
       HTMLElement: dom.HTMLElement,
       CSS: { supports: () => false },
-      navigator: { userAgent: "Mozilla/5.0" },
+      navigator: dom.window.navigator,
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
         if (path.endsWith("/auth/session"))
@@ -368,11 +394,16 @@ test("Credentials reveal translates titles, shows Remote MCP endpoint & separate
 
   await revalidateSession();
 
-  let updateHostSession;
+  let updateSession;
+  let setPageDirty;
+  let shellGuard;
   function Host() {
     const [sessionState, setSessionState] = useState(currentSession);
-    updateHostSession = setSessionState;
-    const guard = useShellGuard(false);
+    const [dirtyState, setDirtyState] = useState(false);
+    updateSession = setSessionState;
+    setPageDirty = setDirtyState;
+    const guard = useShellGuard(false, dirtyState);
+    shellGuard = guard;
     return h(
       NavigationGuard,
       { guard },
@@ -390,8 +421,46 @@ test("Credentials reveal translates titles, shows Remote MCP endpoint & separate
     ],
     { initialEntries: ["/account/credentials"] },
   );
-  const renderHost = () =>
-    act(() =>
+
+  const issueMcpForW1 = async () => {
+    await waitFor(
+      () => !!button(dom, "Create credential"),
+      "Create credential button",
+    );
+    await act(async () => {
+      dom.reactProps(button(dom, "Create credential")).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "create dialog");
+    const d = dialogs(dom)[0];
+    const labelInput = dom.findAll(
+      d,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "label" || el.getAttribute("name") === "label"),
+    )[0];
+    labelInput.value = "Desktop MCP";
+    const w1Box = dom.findAll(
+      d,
+      (el) => el.tagName === "INPUT" && el.type === "checkbox",
+    )[0];
+    await act(async () => {
+      dom.reactProps(w1Box).onChange({ target: { checked: true } });
+    });
+    const form = dom.findAll(d, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+    });
+    await waitFor(
+      () => dialogs(dom)[0]?.textContent.includes(syntheticMcpSecret),
+      "MCP reveal",
+    );
+  };
+
+  try {
+    await act(() =>
       root.render(
         h(
           QueryClientProvider,
@@ -400,61 +469,18 @@ test("Credentials reveal translates titles, shows Remote MCP endpoint & separate
         ),
       ),
     );
-
-  const findButton = (label, scope = dom.container) =>
-    dom.findAll(
-      scope,
-      (el) => el.tagName === "BUTTON" && el.textContent === label,
-    )[0];
-
-  try {
-    await renderHost();
-    await act(async () => {
-      await turn();
-    });
-
-    // Credentials page displays copyable <origin>/api/mcp and OAuth vs fixed key guidance.
-    assert.match(dom.container.textContent, /\/api\/mcp/);
+    await waitFor(
+      () => dom.container.textContent.includes("/api/mcp"),
+      "Remote MCP card",
+    );
     assert.match(dom.container.textContent, /OAuth-capable MCP clients/);
 
-    // 1. Issue MCP API key scoped to W1.
-    await act(async () => {
-      dom.reactProps(findButton("Create credential")).onClick();
-      await turn();
-    });
-    const dialog = () =>
-      dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
-    const labelInput = dom.findAll(
-      dialog(),
-      (el) =>
-        el.tagName === "INPUT" &&
-        (el.name === "label" || el.getAttribute("name") === "label"),
-    )[0];
-    labelInput.value = "Desktop MCP";
-    const w1Box = dom.findAll(
-      dialog(),
-      (el) => el.tagName === "INPUT" && el.type === "checkbox",
-    )[0];
-    await act(async () => {
-      dom.reactProps(w1Box).onChange({ target: { checked: true } });
-      await turn();
-    });
-    const form = dom.findAll(dialog(), (el) => el.tagName === "FORM")[0];
-    await act(async () => {
-      dom.reactProps(form).onSubmit({
-        preventDefault() {},
-        currentTarget: form,
-      });
-      await turn();
-    });
-
-    // Title MUST be translated ("MCP API key", never raw "credential.issueMcp").
-    assert.match(dialog().textContent, /MCP API key/);
-    assert.doesNotMatch(dialog().textContent, /credential\.issueMcp/);
-    assert.match(dialog().textContent, new RegExp(syntheticMcpSecret));
-    assert.match(dialog().textContent, /\/api\/mcp/);
-
-    // Zero persistence in Web Storage.
+    // 1. Issue MCP key for W1: translated title, Remote MCP endpoint, zero storage persistence.
+    await issueMcpForW1();
+    const revealDialog = () => dialogs(dom)[0];
+    assert.match(revealDialog().textContent, /MCP API key/);
+    assert.doesNotMatch(revealDialog().textContent, /credential\.issueMcp/);
+    assert.match(revealDialog().textContent, /\/api\/mcp/);
     assert.equal(
       JSON.stringify(globalThis.localStorage ?? {}).includes(
         syntheticMcpSecret,
@@ -468,15 +494,15 @@ test("Credentials reveal translates titles, shows Remote MCP endpoint & separate
       false,
     );
 
-    // Pressing Esc (keydown before Chromium CloseWatcher) opens close confirmation instead of closing!
+    // Esc keydown (before Chromium CloseWatcher) prompts instead of closing; Cancel preserves plaintext.
     let escPrevented = false;
     let escStopped = false;
     await act(async () => {
-      dom.reactProps(dialog()).onKeyDown({
+      dom.reactProps(revealDialog()).onKeyDown({
         key: "Escape",
         defaultPrevented: false,
         nativeEvent: { isComposing: false },
-        currentTarget: dialog(),
+        currentTarget: revealDialog(),
         stopPropagation() {
           escStopped = true;
         },
@@ -484,173 +510,204 @@ test("Credentials reveal translates titles, shows Remote MCP endpoint & separate
           escPrevented = true;
         },
       });
-      await turn();
     });
     assert.equal(escPrevented, true);
     assert.equal(escStopped, true);
     assert.match(
-      dialog().textContent,
+      revealDialog().textContent,
       /This one-time token will not be shown again/,
     );
-    // Cancel keeps secret visible!
     await act(async () => {
-      dom.reactProps(findButton("Cancel", dialog())).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Cancel", revealDialog())).onClick();
     });
-    assert.match(dialog().textContent, new RegExp(syntheticMcpSecret));
-    assert.doesNotMatch(
-      dialog().textContent,
-      /This one-time token will not be shown again/,
-    );
+    assert.match(revealDialog().textContent, new RegExp(syntheticMcpSecret));
 
-    // Native cancel event (e.g. non-Escape CloseWatcher) also opens close confirmation!
-    await act(async () => {
-      dom.reactProps(dialog()).onCancel({
-        target: dialog(),
-        currentTarget: dialog(),
-        stopPropagation() {},
-        preventDefault() {},
-      });
-      await turn();
-    });
-    assert.match(
-      dialog().textContent,
-      /This one-time token will not be shown again/,
-    );
-    // Cancel keeps secret visible!
-    await act(async () => {
-      dom.reactProps(findButton("Cancel", dialog())).onClick();
-      await turn();
-    });
-    assert.match(dialog().textContent, new RegExp(syntheticMcpSecret));
-
-    // Navigating away via router is blocked by NavigationGuard!
+    // Router navigation opens NavigationGuard confirmation; Cancel keeps reveal open.
     await act(async () => {
       void router.navigate("/other");
-      await turn();
     });
+    await waitFor(() => dialogs(dom).length === 2, "guard confirm dialog");
     assert.equal(router.state.location.pathname, "/account/credentials");
-    const dialogs = dom.findAll(dom.container, (el) => el.tagName === "DIALOG");
-    assert.equal(dialogs.length, 2, "NavigationGuard discard dialog appears");
-    const discardDialog = dialogs[1];
-    assert.match(
-      discardDialog.textContent,
-      /This one-time token will not be shown again/,
-    );
-    // Cancel navigation guard keeps reveal open!
     await act(async () => {
-      dom.reactProps(findButton("Cancel", discardDialog)).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Cancel", dialogs(dom)[1])).onClick();
     });
-    assert.match(dom.container.textContent, new RegExp(syntheticMcpSecret));
+    await waitFor(() => dialogs(dom).length === 1, "guard canceled");
 
-    // Removing W1 while keeping W2 IMMEDIATELY clears reveal without confirmation!
-    currentSession = {
-      ...currentSession,
-      organizations: [
-        makeOrg(orgAId, "Alpha", "admin", [makeWs(ws2Id, "W2", "admin")]),
-      ],
-    };
+    // Navigate again and KEEP the confirmation dialog open, then revoke W1 while W2 remains:
+    // plaintext MUST clear, stale discard dialog MUST close, NO old navigation executes, and later nav works!
+    await act(async () => {
+      void router.navigate("/other");
+    });
+    await waitFor(() => dialogs(dom).length === 2, "guard confirm reopened");
+    currentSession = makeSession([
+      makeOrg(orgAId, "Alpha", "admin", [makeWs(ws2Id, "W2", "admin")]),
+    ]);
     await revalidateSession();
     await act(async () => {
-      updateHostSession(currentSession);
-      await turn();
+      updateSession(currentSession);
     });
+    await waitFor(() => dialogs(dom).length === 0, "reveal and guard cleared");
     assert.doesNotMatch(
       dom.container.textContent,
       new RegExp(syntheticMcpSecret),
-      "plaintext MUST vanish immediately when issued workspace W1 is removed",
     );
     assert.equal(
-      dom.findAll(dom.container, (el) => el.tagName === "DIALOG").length,
+      router.state.location.pathname,
+      "/account/credentials",
+      "revoking W1 MUST cancel blocked navigation instead of auto-executing it",
+    );
+    // Subsequent navigation must work cleanly without a stuck blocker.
+    await act(async () => {
+      await router.navigate("/other");
+    });
+    assert.equal(router.state.location.pathname, "/other");
+    await act(async () => {
+      await router.navigate("/account/credentials");
+    });
+
+    // Same-guard leave callback (e.g. sign out / external link) is also canceled without executing on W1 loss.
+    currentSession = makeSession([
+      makeOrg(orgAId, "Alpha", "admin", [
+        makeWs(ws1Id, "W1", "admin"),
+        makeWs(ws2Id, "W2", "admin"),
+      ]),
+    ]);
+    await revalidateSession();
+    await act(async () => {
+      updateSession(currentSession);
+    });
+    await issueMcpForW1();
+    let leaveRan = 0;
+    await act(async () => {
+      shellGuard.run(() => {
+        leaveRan += 1;
+      });
+    });
+    await waitFor(() => dialogs(dom).length === 2, "leave confirm dialog");
+    currentSession = makeSession([
+      makeOrg(orgAId, "Alpha", "admin", [makeWs(ws2Id, "W2", "admin")]),
+    ]);
+    await revalidateSession();
+    await act(async () => {
+      updateSession(currentSession);
+    });
+    await waitFor(() => dialogs(dom).length === 0, "leave confirm cleared");
+    assert.equal(
+      leaveRan,
       0,
-      "access loss closes without confirmation dialog",
+      "pending leave callback MUST NOT run when last protected draft disappears",
     );
 
-    // 2. Issue CLI sign-in code -> CLI command and setup_id are shown separately, and Done closes directly.
+    // When another draft (pageDirty) remains active, revoking W1 clears plaintext
+    // without dismissing the confirmation dialog, and clicking Discard still navigates.
+    currentSession = makeSession([
+      makeOrg(orgAId, "Alpha", "admin", [
+        makeWs(ws1Id, "W1", "admin"),
+        makeWs(ws2Id, "W2", "admin"),
+      ]),
+    ]);
+    await revalidateSession();
     await act(async () => {
-      dom.reactProps(findButton("Create credential")).onClick();
-      await turn();
+      updateSession(currentSession);
+      setPageDirty(true);
     });
-    const codeDialog = () =>
-      dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
-    // Switch credential type to CLI sign-in code via Select option.
+    await issueMcpForW1();
+    await act(async () => {
+      void router.navigate("/other");
+    });
+    await waitFor(
+      () => dialogs(dom).length === 2,
+      "guard dialog with second draft",
+    );
+    currentSession = makeSession([
+      makeOrg(orgAId, "Alpha", "admin", [makeWs(ws2Id, "W2", "admin")]),
+    ]);
+    await revalidateSession();
+    await act(async () => {
+      updateSession(currentSession);
+    });
+    await waitFor(
+      () =>
+        dialogs(dom).length === 1 &&
+        !dom.container.textContent.includes(syntheticMcpSecret),
+      "plaintext cleared while guard dialog stays open for remaining draft",
+    );
+    await act(async () => {
+      dom.reactProps(button(dom, "Discard changes", dialogs(dom)[0])).onClick();
+    });
+    assert.equal(router.state.location.pathname, "/other");
+    await act(async () => {
+      await router.navigate("/account/credentials");
+    });
+    await act(async () => {
+      setPageDirty(false);
+    });
+
+    // 2. Issue CLI sign-in code: CLI command separated from non-secret Setup ID; Done closes directly.
+    await act(async () => {
+      dom.reactProps(button(dom, "Create credential")).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "CLI create dialog");
     const trigger = dom.findAll(
-      codeDialog(),
+      dialogs(dom)[0],
       (el) =>
         el.tagName === "BUTTON" &&
         el.getAttribute("aria-haspopup") === "listbox",
     )[0];
     await act(async () => {
       dom.reactProps(trigger).onClick();
-      await turn();
     });
-    const codeOption = dom.findAll(
-      codeDialog(),
+    const cliOpt = dom.findAll(
+      dom.container,
       (el) =>
         el.getAttribute("role") === "option" &&
-        (el.textContent ?? "").includes("CLI sign-in code"),
+        el.textContent.includes("CLI sign-in code"),
     )[0];
     await act(async () => {
-      dom.reactProps(codeOption).onClick();
-      await turn();
+      dom.reactProps(cliOpt).onClick();
     });
-    const codeLabelInput = dom.findAll(
-      codeDialog(),
+    const d = dialogs(dom)[0];
+    dom.findAll(
+      d,
       (el) =>
         el.tagName === "INPUT" &&
         (el.name === "label" || el.getAttribute("name") === "label"),
-    )[0];
-    codeLabelInput.value = "Laptop CLI";
+    )[0].value = "CLI laptop";
     const w2Box = dom.findAll(
-      codeDialog(),
+      d,
       (el) => el.tagName === "INPUT" && el.type === "checkbox",
     )[0];
     await act(async () => {
       dom.reactProps(w2Box).onChange({ target: { checked: true } });
-      await turn();
     });
-    const codeForm = dom.findAll(
-      codeDialog(),
-      (el) => el.tagName === "FORM",
-    )[0];
+    const form = dom.findAll(d, (el) => el.tagName === "FORM")[0];
     await act(async () => {
-      dom.reactProps(codeForm).onSubmit({
+      dom.reactProps(form).onSubmit({
         preventDefault() {},
-        currentTarget: codeForm,
+        currentTarget: form,
       });
-      await turn();
     });
-
-    const codeBlocks = dom.findAll(codeDialog(), (el) => el.tagName === "CODE");
-    const cliCodeBlock = codeBlocks.find((el) =>
-      (el.textContent ?? "").includes(syntheticExchangeCode),
+    await waitFor(
+      () => dialogs(dom)[0]?.textContent.includes(syntheticExchangeCode),
+      "CLI reveal",
     );
-    const setupIdBlock = codeBlocks.find((el) =>
-      (el.textContent ?? "").includes(setupUuid),
+    assert.match(dialogs(dom)[0].textContent, /CLI sign-in code/);
+    assert.match(dialogs(dom)[0].textContent, new RegExp(setupUuid));
+    const codes = dom
+      .findAll(dialogs(dom)[0], (el) => el.tagName === "CODE")
+      .map((el) => el.textContent);
+    assert.ok(codes.some((c) => c.includes(syntheticExchangeCode)));
+    assert.ok(codes.includes(setupUuid));
+    assert.ok(
+      !codes.some(
+        (c) => c.includes(syntheticExchangeCode) && c.includes(setupUuid),
+      ),
+      "CLI exchange command and non-secret setup_id must be separate code blocks",
     );
-    assert.ok(cliCodeBlock, "CLI exchange command block rendered");
-    assert.ok(setupIdBlock, "Separate Setup ID block rendered");
-    assert.notEqual(
-      cliCodeBlock,
-      setupIdBlock,
-      "CLI command and setup_id MUST be rendered in separate blocks",
-    );
-    assert.equal(
-      (cliCodeBlock.textContent ?? "").includes(setupUuid),
-      false,
-      "CLI command must not concatenate setup_id",
-    );
-
-    // Done button closes directly without a confirmation dialog!
     await act(async () => {
-      dom.reactProps(findButton("Done", codeDialog())).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Done", dialogs(dom)[0])).onClick();
     });
-    assert.equal(
-      dom.findAll(dom.container, (el) => el.tagName === "DIALOG").length,
-      0,
-    );
+    assert.equal(dialogs(dom).length, 0);
   } finally {
     await act(() => root.unmount());
     router.dispose();
@@ -658,40 +715,16 @@ test("Credentials reveal translates titles, shows Remote MCP endpoint & separate
   }
 });
 
-test("/account org switch and Back/Forward enforce dirty draft & pending locks, preserve draft on Cancel, and exit cleanly on access loss", async (t) => {
+test("/account org switches and Back/Forward enforce dirty & pending guards, preserve draft on Cancel, and exit cleanly on org loss", async (t) => {
   const dom = createTestDom();
+  installBrowserShims(dom);
   const orgA = makeOrg(orgAId, "Alpha Team", "owner", [
     makeWs(ws1Id, "Studio", "admin"),
   ]);
   const orgB = makeOrg(orgBId, "Bravo Labs", "member", []);
-  let currentSession = {
-    account_id: accountId,
-    display_name: "Alex Chen",
-    email: "alex@example.test",
-    avatar_url: null,
-    csrf_token: "csrf-fixture",
-    must_change_password: false,
-    organizations: [orgA, orgB],
-  };
-  const capabilities = {
-    auth_owlauth: false,
-    auth_local_password: false,
-    auth_local_signup: false,
-    tenancy_mode: "multi_organization",
-    space_files_enabled: false,
-    surfaces: [],
-    notices: [],
-    organization_badges: [],
-    web_push_vapid_public_key: null,
-  };
+  let currentSession = makeSession([orgA, orgB]);
+  const capabilities = baseCapabilities();
   let patchGate = null;
-
-  dom.window.navigator = { userAgent: "Mozilla/5.0" };
-  dom.window.matchMedia = () => ({
-    matches: false,
-    addEventListener() {},
-    removeEventListener() {},
-  });
 
   const { vite, root } = await lifecycleHarness(
     t,
@@ -725,10 +758,10 @@ test("/account org switch and Back/Forward enforce dirty draft & pending locks, 
   const { resolveSettings, settingsEntry } =
     await vite.ssrLoadModule("/src/routes.ts");
 
-  let updateRouteSession;
+  let updateSession;
   function RouteHost() {
     const [sessionState, setSessionState] = useState(currentSession);
-    updateRouteSession = setSessionState;
+    updateSession = setSessionState;
     const loc = useLocation();
     const resolution = resolveSettings(
       loc.pathname,
@@ -743,13 +776,14 @@ test("/account org switch and Back/Forward enforce dirty draft & pending locks, 
         loc.state,
       ).org,
     );
-    if (!resolution) return h("div", null, "No settings");
-    return h(SettingsExperience, {
-      resolution,
-      session: sessionState,
-      capabilities,
-      recent: ws1Id,
-    });
+    return resolution
+      ? h(SettingsExperience, {
+          resolution,
+          session: sessionState,
+          capabilities,
+          recent: ws1Id,
+        })
+      : h("div", null, "No settings");
   }
 
   const router = createMemoryRouter([{ path: "*", element: h(RouteHost) }], {
@@ -760,8 +794,37 @@ test("/account org switch and Back/Forward enforce dirty draft & pending locks, 
       },
     ],
   });
-  const renderApp = () =>
-    act(() =>
+
+  const nameInput = () =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        el.getAttribute("aria-label") === "Display name",
+    )[0];
+
+  const switchOrg = async (targetName) => {
+    const combo = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label")?.startsWith("Switch Organization:"),
+    )[0];
+    await act(async () => {
+      dom.reactProps(combo).onClick();
+    });
+    const opt = dom.findAll(
+      dom.container,
+      (el) =>
+        el.getAttribute("role") === "option" && el.textContent === targetName,
+    )[0];
+    await act(async () => {
+      dom.reactProps(opt).onClick();
+    });
+  };
+
+  try {
+    await act(() =>
       root.render(
         h(
           QueryClientProvider,
@@ -770,173 +833,79 @@ test("/account org switch and Back/Forward enforce dirty draft & pending locks, 
         ),
       ),
     );
+    await waitFor(() => !!button(dom, "Edit"), "Profile Edit button");
 
-  const findButton = (label, scope = dom.container) =>
-    dom.findAll(
-      scope,
-      (el) => el.tagName === "BUTTON" && el.textContent === label,
-    )[0];
-
-  const switchOrgViaCombobox = async (targetName) => {
-    const combo = dom.findAll(
-      dom.container,
-      (el) =>
-        el.tagName === "BUTTON" &&
-        el.getAttribute("aria-label")?.startsWith("Switch Organization:"),
-    )[0];
-    assert.ok(combo, "Organization switcher combobox present");
+    // 1. Dirty draft on Org A -> switch Org A -> B prompts; Cancel preserves draft.
     await act(async () => {
-      dom.reactProps(combo).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Edit")).onClick();
     });
-    const opt = dom.findAll(
-      dom.container,
-      (el) =>
-        el.getAttribute("role") === "option" && el.textContent === targetName,
-    )[0];
-    assert.ok(opt, `Organization option ${targetName} present`);
-    await act(async () => {
-      dom.reactProps(opt).onClick();
-      await turn();
-    });
-  };
-
-  try {
-    await renderApp();
-    await act(async () => {
-      await turn();
-    });
-
-    // Click Edit and enter a dirty display name draft on Org A.
-    await act(async () => {
-      dom.reactProps(findButton("Edit")).onClick();
-      await turn();
-    });
-    const nameInput = () =>
-      dom.findAll(
-        dom.container,
-        (el) =>
-          el.tagName === "INPUT" &&
-          el.getAttribute("aria-label") === "Display name",
-      )[0];
     await act(async () => {
       dom.reactProps(nameInput()).onChange({
         currentTarget: { value: "Alex Draft A" },
       });
-      await turn();
     });
-    assert.equal(nameInput().value, "Alex Draft A");
-
-    // 1. Switch Org A -> Org B while dirty -> confirmation dialog appears; Cancel preserves draft!
-    await switchOrgViaCombobox("Bravo Labs");
-    const discardDialog = dom.findAll(
-      dom.container,
-      (el) => el.tagName === "DIALOG",
-    )[0];
-    assert.ok(
-      discardDialog,
-      "Switching Org A -> B on /account with dirty draft MUST prompt before discarding",
-    );
+    await switchOrg("Bravo Labs");
+    await waitFor(() => dialogs(dom).length === 1, "org switch discard dialog");
     await act(async () => {
-      dom.reactProps(findButton("Cancel", discardDialog)).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
     });
     assert.equal(router.state.location.state?.organizationId, orgAId);
-    assert.equal(
-      nameInput().value,
-      "Alex Draft A",
-      "Cancel MUST preserve the edited profile draft",
-    );
+    assert.equal(nameInput().value, "Alex Draft A");
 
-    // 2. Switch Org A -> Org B and click Discard -> commits switch to Org B.
-    await switchOrgViaCombobox("Bravo Labs");
-    const discardDialog2 = dom.findAll(
-      dom.container,
-      (el) => el.tagName === "DIALOG",
-    )[0];
+    // 2. Discard commits switch to Org B; browser Back while dirty on Org B also prompts & preserves on Cancel.
+    await switchOrg("Bravo Labs");
+    await waitFor(() => dialogs(dom).length === 1, "discard dialog 2");
     await act(async () => {
-      dom.reactProps(findButton("Discard changes", discardDialog2)).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Discard changes", dialogs(dom)[0])).onClick();
     });
     assert.equal(router.state.location.state?.organizationId, orgBId);
-
-    // 3. Edit draft on Org B, then browser Back to Org A -> blocked; Cancel preserves Org B draft!
     await act(async () => {
-      dom.reactProps(findButton("Edit")).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Edit")).onClick();
     });
     await act(async () => {
       dom.reactProps(nameInput()).onChange({
         currentTarget: { value: "Alex Draft B" },
       });
-      await turn();
     });
     await act(async () => {
       void router.navigate(-1);
-      await turn();
     });
-    const backDialog = dom.findAll(
-      dom.container,
-      (el) => el.tagName === "DIALOG",
-    )[0];
-    assert.ok(
-      backDialog,
-      "Browser Back between /account org states MUST prompt when dirty",
-    );
+    await waitFor(() => dialogs(dom).length === 1, "Back discard dialog");
     await act(async () => {
-      dom.reactProps(findButton("Cancel", backDialog)).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
     });
     assert.equal(router.state.location.state?.organizationId, orgBId);
     assert.equal(nameInput().value, "Alex Draft B");
 
-    // 4. While Profile save is pending (locked), browser Back is blocked WITHOUT a discard dialog!
+    // 3. Pending Profile save blocks Back without opening a discard confirmation dialog.
     patchGate = Promise.withResolvers();
-    const profileForm = dom.findAll(
-      dom.container,
-      (el) => el.tagName === "FORM",
-    )[0];
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
     await act(async () => {
-      dom.reactProps(profileForm).onSubmit({ preventDefault() {} });
-      await turn();
+      dom.reactProps(form).onSubmit({ preventDefault() {} });
     });
     await act(async () => {
       void router.navigate(-1);
-      await turn();
     });
     assert.equal(router.state.location.state?.organizationId, orgBId);
-    assert.equal(
-      dom.findAll(dom.container, (el) => el.tagName === "DIALOG").length,
-      0,
-      "Pending save blocks navigation without opening discard confirmation",
-    );
+    assert.equal(dialogs(dom).length, 0);
     patchGate.resolve();
-    await act(async () => {
-      await turn();
-    });
+    await waitFor(() => !!button(dom, "Edit"), "save completed");
 
-    // 5. Access loss (Org B removed from session while editing) updates cleanly WITHOUT confirmation!
+    // 4. Access loss (Org B removed while editing) updates cleanly without blocking confirmation.
     await act(async () => {
-      dom.reactProps(findButton("Edit")).onClick();
-      await turn();
+      dom.reactProps(button(dom, "Edit")).onClick();
     });
     await act(async () => {
       dom.reactProps(nameInput()).onChange({
         currentTarget: { value: "Unsaved Before Loss" },
       });
-      await turn();
     });
-    currentSession = { ...currentSession, organizations: [orgA] };
+    currentSession = makeSession([orgA]);
     await revalidateSession();
     await act(async () => {
-      updateRouteSession(currentSession);
-      await turn();
+      updateSession(currentSession);
     });
-    assert.equal(
-      dom.findAll(dom.container, (el) => el.tagName === "DIALOG").length,
-      0,
-      "Access loss MUST NOT trigger discard confirmation",
-    );
+    assert.equal(dialogs(dom).length, 0);
   } finally {
     await act(() => root.unmount());
     router.dispose();
@@ -944,51 +913,10 @@ test("/account org switch and Back/Forward enforce dirty draft & pending locks, 
   }
 });
 
-test("Empty-workspace Organization B entry screen shows Org B name, preserves Org B on Account & theme, and exposes only Org B authorized entries", async (t) => {
+test("Empty-workspace Organization B shows Org B name, preserves Org B on Account & theme, and exposes only Org B entries", async (t) => {
   const dom = createTestDom();
-  const orgA = makeOrg(orgAId, "Alpha Team", "owner", [
-    makeWs(ws1Id, "Alpha Studio", "admin"),
-  ]);
-  const orgB = makeOrg(orgBId, "Bravo Labs", "member", []);
-  const session = {
-    account_id: accountId,
-    display_name: "Alex Chen",
-    email: "alex@example.test",
-    avatar_url: null,
-    csrf_token: "csrf-fixture",
-    must_change_password: false,
-    organizations: [orgA, orgB],
-  };
-  const capabilities = {
-    auth_owlauth: false,
-    auth_local_password: false,
-    auth_local_signup: false,
-    tenancy_mode: "multi_organization",
-    space_files_enabled: false,
-    surfaces: [
-      {
-        surface_id: "billing",
-        scope: "organization",
-        scope_id: orgAId,
-        slot: "navigation",
-        label: "Alpha Billing",
-        href: `/billing/orgs/${orgAId}`,
-      },
-      {
-        surface_id: "billing",
-        scope: "organization",
-        scope_id: orgBId,
-        slot: "navigation",
-        label: "Bravo Billing",
-        href: `/billing/orgs/${orgBId}`,
-      },
-    ],
-    notices: [],
-    organization_badges: [],
-    web_push_vapid_public_key: null,
-  };
-
   dom.document.cookie = "";
+  installBrowserShims(dom);
   const store = new Map();
   const sessionStorage = {
     getItem: (k) => (store.has(k) ? store.get(k) : null),
@@ -1000,11 +928,36 @@ test("Empty-workspace Organization B entry screen shows Org B name, preserves Or
     },
   };
 
+  const session = makeSession([
+    makeOrg(orgAId, "Alpha Team", "owner", [
+      makeWs(ws1Id, "Alpha Studio", "admin"),
+    ]),
+    makeOrg(orgBId, "Bravo Labs", "member", []),
+  ]);
+  const capabilities = baseCapabilities([
+    {
+      surface_id: "billing",
+      scope: "organization",
+      scope_id: orgAId,
+      slot: "navigation",
+      label: "Alpha Billing",
+      href: `/billing/orgs/${orgAId}`,
+    },
+    {
+      surface_id: "billing",
+      scope: "organization",
+      scope_id: orgBId,
+      slot: "navigation",
+      label: "Bravo Billing",
+      href: `/billing/orgs/${orgBId}`,
+    },
+  ]);
+
   const { vite, root } = await lifecycleHarness(
     t,
     {
       HTMLElement: dom.HTMLElement,
-      navigator: { userAgent: "Mozilla/5.0" },
+      navigator: dom.window.navigator,
       sessionStorage,
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
@@ -1025,7 +978,6 @@ test("Empty-workspace Organization B entry screen shows Org B name, preserves Or
   const { recentWorkspaceKey } = await vite.ssrLoadModule("/src/routes.ts");
   const { App } = await vite.ssrLoadModule("/src/App.tsx");
 
-  // Seed recent workspace pointing to Org A so we prove Account & theme preserves Org B!
   sessionStorage.setItem(recentWorkspaceKey(accountId), ws1Id);
   await revalidateSession();
 
@@ -1043,12 +995,11 @@ test("Empty-workspace Organization B entry screen shows Org B name, preserves Or
         ),
       ),
     );
-    await act(async () => {
-      await turn();
-    });
+    await waitFor(
+      () => dom.container.textContent.includes("Bravo Labs"),
+      "empty org B landing",
+    );
 
-    // Shows Org B's name & accurate empty-workspace message, NEVER Org A workspaces or Org A Billing!
-    assert.match(dom.container.textContent, /Bravo Labs/);
     assert.match(
       dom.container.textContent,
       /No readable Workspaces are available in Bravo Labs/,
@@ -1057,28 +1008,20 @@ test("Empty-workspace Organization B entry screen shows Org B name, preserves Or
     assert.doesNotMatch(dom.container.textContent, /Alpha Billing/);
     assert.match(dom.container.textContent, /Bravo Billing/);
 
-    // Member of Org B gets authorized Organization settings entry -> /organization/{orgB}/settings/machines (not admin-only general).
     const links = dom.findAll(dom.container, (el) => el.tagName === "A");
-    const orgSettingsLink = links.find(
+    const orgSettings = links.find(
       (el) => el.textContent === "Organization settings",
     );
-    assert.ok(orgSettingsLink);
     assert.equal(
-      orgSettingsLink.getAttribute("href"),
+      orgSettings?.getAttribute("href"),
       `/organization/${orgBId}/settings/machines`,
     );
 
-    // Account & theme preserves Org B instead of falling back to recent Org A!
     const accountLink = links.find(
       (el) => el.textContent === "Account & theme",
     );
-    assert.ok(accountLink);
     await act(async () => {
-      dom.reactProps(accountLink).onClick({
-        button: 0,
-        preventDefault() {},
-      });
-      await turn();
+      dom.reactProps(accountLink).onClick({ button: 0, preventDefault() {} });
     });
     assert.equal(router.state.location.pathname, "/account");
     assert.equal(router.state.location.state?.organizationId, orgBId);

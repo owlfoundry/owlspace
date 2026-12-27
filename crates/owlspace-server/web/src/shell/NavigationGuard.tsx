@@ -59,8 +59,11 @@ export function useShellGuard(
   );
   const blocker = useBlocker(shouldBlock);
   useEffect(() => {
-    if (locked && blocker.state === "blocked") blocker.reset();
-  }, [blocker, locked]);
+    if (locked || !dirty) {
+      if (blocker.state === "blocked") blocker.reset();
+      setLeave(null);
+    }
+  }, [blocker, locked, dirty]);
   useEffect(() => {
     if (!locked && !dirty) return;
     const prevent = (event: BeforeUnloadEvent) => {

@@ -91,12 +91,10 @@ export type IssuedCredentialScope = {
 
 export function isIssuedCredentialAccessible(
   issued: IssuedCredentialScope,
-  session: Pick<Schema<"SessionContext">, "account_id"> & {
-    organizations?: readonly Org[] | undefined;
-  },
+  session: Pick<Schema<"SessionContext">, "account_id" | "organizations">,
 ) {
   if (session.account_id !== issued.account) return false;
-  const org = (session.organizations ?? []).find(
+  const org = session.organizations.find(
     (entry) => entry.organization_id === issued.organizationId,
   );
   if (!org || org.suspended || issued.workspaces.length === 0) return false;
@@ -117,11 +115,16 @@ export function isIssuedCredentialAccessible(
   });
 }
 
-type IssuedReveal = IssuedCredentialScope & {
-  kind: IssueKind;
-  reveal: Reveal;
-  setupId?: string | undefined;
-};
+type IssuedReveal =
+  | (IssuedCredentialScope & {
+      kind: "code";
+      setupId: string;
+      reveal: Reveal;
+    })
+  | (IssuedCredentialScope & {
+      kind: "mcp" | "pat";
+      reveal: Reveal;
+    });
 
 function IssueCredential({
   org,
@@ -167,16 +170,14 @@ function IssueCredential({
     return (
       <SecretReveal reveal={issuedReveal.reveal} close={close}>
         {issuedReveal.kind === "code" ? (
-          issuedReveal.setupId ? (
-            <div className="stack credential-reveal-extra">
-              <CodeBlock
-                code={issuedReveal.setupId}
-                language={t("secrets.setupId")}
-                wrap
-              />
-              <p className="muted">{t("credentials.setupIdSeparateHint")}</p>
-            </div>
-          ) : null
+          <div className="stack credential-reveal-extra">
+            <CodeBlock
+              code={issuedReveal.setupId}
+              language={t("secrets.setupId")}
+              wrap
+            />
+            <p className="muted">{t("credentials.setupIdSeparateHint")}</p>
+          </div>
         ) : (
           <div className="stack credential-reveal-extra">
             <CodeBlock
@@ -229,6 +230,7 @@ function IssueCredential({
               workspace: workspace_id,
             })),
           );
+          let nextReveal: IssuedReveal;
           if (kind === "code") {
             const data = authorizedData(
               await api.POST("/api/browser/pat-exchange-codes", {
@@ -237,47 +239,38 @@ function IssueCredential({
               }),
             );
             proof();
-            const issuedWorkspaces = data.exchange?.workspaces ?? workspaces;
-            const nextReveal: IssuedReveal = {
+            nextReveal = {
               account,
-              organizationId:
-                data.exchange?.organization_id ?? org.organization_id,
-              workspaces: issuedWorkspaces,
+              organizationId: data.exchange.organization_id,
+              workspaces: data.exchange.workspaces,
               kind,
-              setupId: data.exchange?.setup_id,
+              setupId: data.exchange.setup_id,
               reveal: {
                 label: t(issueTitles.code),
                 command: personalExchangeCommand(data.code),
               },
             };
-            issued();
-            if (isIssuedCredentialAccessible(nextReveal, session)) {
-              setIssuedReveal(nextReveal);
-            } else {
-              close();
-            }
           } else {
             const data = authorizedData(
               await api.POST("/api/browser/pats", { body, headers: proof() }),
             );
             proof();
-            const issuedWorkspaces = data.pat?.workspaces ?? workspaces;
-            const nextReveal: IssuedReveal = {
+            nextReveal = {
               account,
-              organizationId: data.pat?.organization_id ?? org.organization_id,
-              workspaces: issuedWorkspaces,
+              organizationId: data.pat.organization_id,
+              workspaces: data.pat.workspaces,
               kind,
               reveal: {
                 label: t(issueTitles[kind]),
                 value: data.token,
               },
             };
-            issued();
-            if (isIssuedCredentialAccessible(nextReveal, session)) {
-              setIssuedReveal(nextReveal);
-            } else {
-              close();
-            }
+          }
+          issued();
+          if (isIssuedCredentialAccessible(nextReveal, session)) {
+            setIssuedReveal(nextReveal);
+          } else {
+            close();
           }
         }}
       >
