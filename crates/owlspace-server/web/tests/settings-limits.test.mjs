@@ -369,14 +369,18 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     makeWs(ws1Id, "Studio", "admin"),
   ]);
   const orgB = makeOrg(orgBId, "Bravo Labs", "owner", []);
-  const session = makeSession([orgA, orgB]);
+  let activeSession = makeSession([orgA, orgB]);
 
   let orgUsageGate = Promise.withResolvers();
+  let orgUsageFail = false;
+  let orgDefaultQuotaBytes = 512 * 1024 * 1024;
   let wsUsageGate = Promise.withResolvers();
   let defaultQuotaMode = "fail"; // "fail" -> 500, "hold" -> pending promise
   let defaultQuotaHold = null;
-  let guardPutMode = "conflict"; // "conflict" -> 409, "hold" -> pending promise
+  let guardPutMode = "conflict"; // "conflict" -> 409, "fail" -> 500, "hold" -> pending promise, "ok" -> 200 JSON
   let guardHold = null;
+  let guardGetFail = false;
+  let guardGetCount = 0;
   let serverGuard = { warning: 15, hard_stop: 30 };
   const memberQuotaPuts = [];
   const externalAssignments = [];
@@ -414,10 +418,19 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       },
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
-        if (path.endsWith("/auth/session")) return Response.json(session);
+        if (path.endsWith("/auth/session")) return Response.json(activeSession);
         if (path.endsWith(`/organizations/${orgAId}/usage`)) {
           if (orgUsageGate) await orgUsageGate.promise;
-          return Response.json(makeOrgUsage());
+          if (orgUsageFail) {
+            return Response.json(
+              { message: "Usage temporarily unavailable" },
+              { status: 500 },
+            );
+          }
+          const usage = makeOrgUsage();
+          usage.space_file_drives.default_personal_file_quota_bytes =
+            orgDefaultQuotaBytes;
+          return Response.json(usage);
         }
         if (path.endsWith(`/organizations/${orgBId}/usage`)) {
           return Response.json(
@@ -460,14 +473,34 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
           return new Response(null, { status: 204 });
         }
         if (path.endsWith("/loop-guard-policy")) {
-          if (request.method === "GET") return Response.json(serverGuard);
+          if (request.method === "GET") {
+            guardGetCount += 1;
+            if (guardGetFail) {
+              return Response.json(
+                { message: "Loop guard read unavailable" },
+                { status: 500 },
+              );
+            }
+            return Response.json(serverGuard);
+          }
           if (request.method === "PUT") {
+            const payload = await request.json();
             if (guardPutMode === "hold" && guardHold) await guardHold.promise;
+            if (guardPutMode === "fail") {
+              return Response.json(
+                { message: "Loop guard write failed" },
+                { status: 500 },
+              );
+            }
             if (guardPutMode === "conflict") {
               serverGuard = { warning: 20, hard_stop: 40 };
-              return Response.json({ code: "conflict" }, { status: 409 });
+              return Response.json(
+                { code: "conflict", current: serverGuard },
+                { status: 409 },
+              );
             }
-            return new Response(null, { status: 204 });
+            serverGuard = payload.policy;
+            return Response.json(serverGuard);
           }
         }
         return Response.json({});
@@ -520,9 +553,11 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
               editable: view.editable,
             }),
           )
-        : h(WorkspaceUsageSummary, {
-            scope: { org: orgAId, workspace: ws1Id },
-          }),
+        : view.mode === "workspace"
+          ? h(WorkspaceUsageSummary, {
+              scope: { org: orgAId, workspace: ws1Id },
+            })
+          : h("div", null, "Signed out"),
     );
   }
 
@@ -682,9 +717,37 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       0,
       "pending save locks without discard prompt",
     );
+    // Successful PUT (204) followed by failing GET /usage (500) keeps confirmed 256 MiB in input & Current policy!
+    orgUsageFail = true;
     defaultQuotaMode = "ok";
     defaultQuotaHold.resolve();
-    await waitFor(() => !button(dom, "Cancel"), "quota saved & clean");
+    await waitFor(
+      () =>
+        !button(dom, "Cancel") &&
+        dom.container.textContent.includes("Current policy: 256 MiB"),
+      "quota saved & retains 256 MiB despite refresh 500",
+    );
+    assert.equal(
+      quotaInput().value,
+      "256",
+      "input keeps confirmed 256 MiB when post-save /usage GET fails",
+    );
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Current policy: 512 MiB/,
+      "Current policy must not snap back to stale 512 MiB",
+    );
+    // Subsequent authoritative /usage GET (200) updates both Current policy and input.
+    orgUsageFail = false;
+    orgDefaultQuotaBytes = 384 * 1024 * 1024;
+    await act(async () => {
+      dom.reactProps(button(dom, "Refresh usage")).onClick();
+    });
+    await waitFor(
+      () => dom.container.textContent.includes("Current policy: 384 MiB"),
+      "authoritative refresh updates default quota to 384 MiB",
+    );
+    assert.equal(quotaInput().value, "384");
 
     // 2. MemberQuotaDialog: confirmDiscard blocks implicit Enter/form submit (0 PUTs),
     // Cancel preserves draft, explicit Save issues 1 PUT, and Org A -> Org B clears open dialog.
@@ -730,6 +793,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
     });
     assert.equal(memberInput().value, "64");
+    orgUsageFail = true;
     await act(async () => {
       dom.reactProps(memberForm()).onSubmit({ preventDefault() {} });
     });
@@ -738,6 +802,12 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       "explicit member quota save committed once",
     );
     assert.deepEqual(memberQuotaPuts, [{ quota_bytes: 64 * 1024 * 1024 }]);
+    assert.match(
+      dom.container.textContent,
+      /Sam Rivera.*64 MiB/s,
+      "member row retains confirmed 64 MiB when post-save /usage GET fails",
+    );
+    orgUsageFail = false;
 
     // Re-open dialog and switch to Org B -> clears Org A's open dialog & foreign manage_url is hidden!
     await act(async () => {
@@ -811,7 +881,79 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     );
     assert.equal(warningInput().value, "25", "409 conflict preserves draft");
 
-    // Access loss (editable -> false) clears draft & releases guard without blocking.
+    // Rebase after 409; write failure (500) preserves draft; then 200 OK JSON updates cache without immediate GET.
+    await act(async () => {
+      dom.reactProps(button(dom, "Retry changes")).onClick();
+    });
+    guardPutMode = "fail";
+    await act(async () => {
+      dom.reactProps(guardForm).onSubmit({
+        preventDefault() {},
+        currentTarget: guardForm,
+      });
+    });
+    await waitFor(
+      () =>
+        dom
+          .findAll(dom.container, (el) => el.getAttribute("role") === "alert")
+          .some((el) => el.textContent.includes("Try again")),
+      "LoopGuard 500 write failure",
+    );
+    assert.equal(warningInput().value, "25", "500 write error preserves draft");
+
+    const guardGetsBeforeSave = guardGetCount;
+    guardPutMode = "ok";
+    await act(async () => {
+      dom.reactProps(guardForm).onSubmit({
+        preventDefault() {},
+        currentTarget: guardForm,
+      });
+    });
+    await waitFor(
+      () =>
+        !button(dom, "Cancel") &&
+        dom.container.textContent.includes("Effective: 25 · Organization"),
+      "LoopGuard saved from PUT JSON response",
+    );
+    assert.equal(
+      guardGetCount,
+      guardGetsBeforeSave,
+      "successful LoopGuard PUT uses response JSON without an immediate refetch",
+    );
+    assert.equal(warningInput().value, "25");
+
+    // A later failing GET /loop-guard-policy (500) retains confirmed 25, then a healthy GET (200) updates to 35.
+    guardGetFail = true;
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["organization-guard", orgAId],
+      });
+    });
+    assert.equal(guardGetCount, guardGetsBeforeSave + 1);
+    assert.equal(
+      warningInput().value,
+      "25",
+      "failed post-save LoopGuard GET keeps confirmed saved policy",
+    );
+    guardGetFail = false;
+    serverGuard = { warning: 35, hard_stop: 50 };
+    await act(async () => {
+      await queryClient.invalidateQueries({
+        queryKey: ["organization-guard", orgAId],
+      });
+    });
+    await waitFor(
+      () => dom.container.textContent.includes("Effective: 35 · Organization"),
+      "subsequent authoritative LoopGuard GET updates cache",
+    );
+    assert.equal(warningInput().value, "35");
+
+    // Access loss (editable -> false) clears dirty draft & releases guard without blocking.
+    await act(async () => {
+      dom
+        .reactProps(warningInput())
+        .onChange({ target: { value: "42" }, currentTarget: { value: "42" } });
+    });
     await act(async () => {
       setView({ org: orgA, editable: false, mode: "org" });
     });
@@ -867,6 +1009,69 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     assert.match(dom.container.textContent, /Minimum interval: 5m/);
     assert.match(dom.container.textContent, /3 \/ 15/);
     assert.match(dom.container.textContent, /Automation runs 14d · Replay 30d/);
+
+    // 5. Sign-out / authority loss during in-flight quota & LoopGuard PUTs never recreates evicted cache data.
+    await act(async () => {
+      setView({ org: orgA, editable: true, mode: "org" });
+    });
+    await waitFor(
+      () =>
+        dom.container.textContent.includes("Save Automatic run limits") &&
+        !!quotaInput(),
+      "returned to org view for sign-out guard check",
+    );
+    await act(async () => {
+      dom
+        .reactProps(quotaInput())
+        .onChange({ currentTarget: { value: "128" } });
+      dom
+        .reactProps(warningInput())
+        .onChange({ target: { value: "55" }, currentTarget: { value: "55" } });
+    });
+    defaultQuotaMode = "hold";
+    defaultQuotaHold = Promise.withResolvers();
+    guardPutMode = "hold";
+    guardHold = Promise.withResolvers();
+    const quotaForm2 = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FORM" &&
+        dom.findAll(el, (c) => c === quotaInput()).length > 0,
+    )[0];
+    const guardForm2 = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FORM" &&
+        dom.findAll(el, (c) => c === warningInput()).length > 0,
+    )[0];
+    await act(async () => {
+      dom.reactProps(quotaForm2).onSubmit({ preventDefault() {} });
+      dom.reactProps(guardForm2).onSubmit({
+        preventDefault() {},
+        currentTarget: guardForm2,
+      });
+    });
+    // Revoke orgA from the session and unmount orgA's view while both PUTs are in flight.
+    activeSession = makeSession([orgB]);
+    await act(async () => {
+      setView({ org: orgB, editable: true, mode: "signed-out" });
+      await revalidateSession();
+    });
+    defaultQuotaMode = "ok";
+    defaultQuotaHold.resolve();
+    guardPutMode = "ok";
+    guardHold.resolve();
+    await flush(4);
+    assert.equal(
+      queryClient.getQueryData(["organization-guard", orgAId]),
+      undefined,
+      "late PUT response after org revocation must not recreate evicted LoopGuard cache",
+    );
+    assert.equal(
+      queryClient.getQueryData(["organization-usage", orgAId]),
+      undefined,
+      "late PUT response after org revocation must not recreate evicted organization-usage cache",
+    );
   } finally {
     await queryClient.cancelQueries();
     await flush(2);

@@ -2,14 +2,14 @@ import { useLocale } from "../i18n/provider";
 import { useEffect, useState } from "react";
 import { guardMode, guardOverride } from "../api/loop-guard";
 import { skipToken, useQuery } from "@tanstack/react-query";
-import { api, required, type Schema } from "../api/session";
+import { api, queryClient, required, type Schema } from "../api/session";
 import {
   readable,
   workspaceApi,
   workspaceKey,
   type Scope,
 } from "../api/workspace";
-import { refreshWorkspace } from "../api/ws";
+import { workspaceDomains } from "../api/workspace-cache";
 import {
   Button,
   ErrorState,
@@ -270,11 +270,19 @@ export function GuardPolicy({
                   await current.refetch();
                   return;
                 }
-                required(result);
-                await current.refetch();
+                const saved = required(result);
+                queryClient.setQueryData<Policy>(
+                  organization ? organizationKey : workspaceGuardKey,
+                  (prev) => (prev ? saved : prev),
+                );
                 setConflicted(false);
                 setDraft(undefined);
-                if (wsPath) await refreshWorkspace(wsPath);
+                if (wsPath) {
+                  void queryClient.invalidateQueries({
+                    predicate: ({ queryKey }) =>
+                      workspaceDomains(queryKey, wsPath, "boards", "channels"),
+                  });
+                }
               });
             }}
           >

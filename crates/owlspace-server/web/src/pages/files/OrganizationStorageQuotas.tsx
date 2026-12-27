@@ -1190,6 +1190,25 @@ function DefaultPersonalQuotaCard({
     action.clear();
   };
 
+  const saveQuota = async (nextBytes: number | null) => {
+    await setDefaultPersonalFileQuota(orgId, nextBytes);
+    queryClient.setQueryData<Schema<"OrganizationUsageResponse">>(
+      organizationUsageKey(orgId),
+      (prev) =>
+        prev
+          ? {
+              ...prev,
+              space_file_drives: {
+                ...prev.space_file_drives,
+                default_personal_file_quota_bytes: nextBytes,
+              },
+            }
+          : prev,
+    );
+    resetDraft(nextBytes);
+    await onSaved();
+  };
+
   return (
     <SettingsCard
       title={t("storage.defaultPersonalTitle")}
@@ -1203,9 +1222,7 @@ function DefaultPersonalQuotaCard({
           void action.run(async () => {
             if (!parsed.ok)
               throw new ValidationError("validation.defaultQuotaValue");
-            await setDefaultPersonalFileQuota(orgId, parsed.bytes);
-            resetDraft(parsed.bytes);
-            await onSaved();
+            await saveQuota(parsed.bytes);
           });
         }}
       >
@@ -1259,11 +1276,7 @@ function DefaultPersonalQuotaCard({
               variant="quiet"
               disabled={action.pending || currentBytes === 0}
               onClick={() => {
-                void action.run(async () => {
-                  await setDefaultPersonalFileQuota(orgId, 0);
-                  resetDraft(0);
-                  await onSaved();
-                });
+                void action.run(() => saveQuota(0));
               }}
             >
               {t("storage.disableUploadsPreset")}
@@ -1272,11 +1285,7 @@ function DefaultPersonalQuotaCard({
               variant="quiet"
               disabled={action.pending || currentBytes === null}
               onClick={() => {
-                void action.run(async () => {
-                  await setDefaultPersonalFileQuota(orgId, null);
-                  resetDraft(null);
-                  await onSaved();
-                });
+                void action.run(() => saveQuota(null));
               }}
             >
               {t("storage.clearLimit")}
@@ -1350,6 +1359,35 @@ function MemberQuotaDialog({
     </>
   ) : undefined;
 
+  const saveMemberQuota = async (nextBytes: number | null) => {
+    await setMemberPersonalFileQuota(orgId, member.account_id, nextBytes);
+    queryClient.setQueryData<Schema<"OrganizationUsageResponse">>(
+      organizationUsageKey(orgId),
+      (prev) =>
+        prev
+          ? {
+              ...prev,
+              space_file_drives: {
+                ...prev.space_file_drives,
+                members: prev.space_file_drives.members.map((entry) =>
+                  entry.account_id === member.account_id
+                    ? {
+                        ...entry,
+                        limit:
+                          nextBytes ??
+                          prev.space_file_drives
+                            .default_personal_file_quota_bytes ??
+                          null,
+                      }
+                    : entry,
+                ),
+              },
+            }
+          : prev,
+    );
+    await onSaved();
+  };
+
   return (
     <Dialog
       open
@@ -1367,12 +1405,7 @@ function MemberQuotaDialog({
           void action.run(async () => {
             if (!parsed.ok)
               throw new ValidationError("validation.memberQuotaValue");
-            await setMemberPersonalFileQuota(
-              orgId,
-              member.account_id,
-              parsed.bytes,
-            );
-            await onSaved();
+            await saveMemberQuota(parsed.bytes);
           });
         }}
       >
@@ -1439,16 +1472,7 @@ function MemberQuotaDialog({
             <Button
               variant="secondary"
               disabled={action.pending}
-              onClick={() =>
-                void action.run(async () => {
-                  await setMemberPersonalFileQuota(
-                    orgId,
-                    member.account_id,
-                    null,
-                  );
-                  await onSaved();
-                })
-              }
+              onClick={() => void action.run(() => saveMemberQuota(null))}
             >
               {t("storage.useOrgDefault")}
             </Button>
