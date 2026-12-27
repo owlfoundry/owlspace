@@ -51,17 +51,17 @@ test("empty discussions offer only actions available for this kind and Workspace
   queryClient.setQueryData(list.queryKey, [
     { id: "team", kind: "public", name: "team" },
   ]);
-  assert.match(render(), /Choose a Channel/);
+  assert.match(render(), /Workspace channels/);
   const dm = render({ direct: true });
   assert.match(dm, /No direct messages yet/);
-  assert.match(dm, /Open DM/);
+  assert.match(dm, /Select a teammate or available Agent from the directory/);
   assert.doesNotMatch(
     render({ direct: true, suspended: true }),
-    /Open DM|Choose someone/,
+    /Select a teammate or available Agent/,
   );
   assert.doesNotMatch(
     render({ direct: true, reference: "peer" }),
-    /No direct messages yet|Open DM/,
+    /No direct messages yet/,
   );
 
   queryClient.setQueryData(list.queryKey, []);

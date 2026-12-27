@@ -57,6 +57,7 @@ import {
   writablePromoteTargets,
   type PromoteOrg,
 } from "../../api/space-files-model";
+import { agentRuntimeIcon } from "../fleet/Runtime";
 import { AttachmentRow } from "../files/ChatFilesTab";
 
 type Message = Schema<"Message">;
@@ -593,11 +594,17 @@ export function MessageRow({
   const agent = entry.author_account_id
     ? undefined
     : people.agents.find((item) => item.agent_id === entry.author_principal_id);
-  const name = entry.author_account_id
-    ? (people.roster.find(
+  const member = entry.author_account_id
+    ? people.roster.find(
         (person) => person.account_id === entry.author_account_id,
-      )?.display_name ?? t("chat.authorMember"))
+      )
+    : undefined;
+  const name = entry.author_account_id
+    ? (member?.display_name ?? t("chat.authorMember"))
     : (agent?.name ?? t("discussions.agent"));
+  const agentIcon = agent
+    ? agentRuntimeIcon(agent.observed_runtime_state?.effective.harness)
+    : undefined;
   const attachments = useQuery({
     ...messageAttachmentsOptions({ ...path, message: entry.id }, generation),
     enabled: attachmentsEnabled && !entry.deleted_at && !body.unavailable,
@@ -618,9 +625,13 @@ export function MessageRow({
       {!continued && (
         <div className="message-avatar">
           {entry.author_account_id ? (
-            <Avatar name={name} />
+            <Avatar name={name} src={member?.avatar_url} />
           ) : (
-            <AgentBadge name={name} status={agent?.presence ?? "unknown"} />
+            <AgentBadge
+              name={name}
+              status={agent?.presence ?? "unknown"}
+              {...agentIcon}
+            />
           )}
         </div>
       )}

@@ -181,9 +181,20 @@
 }
 .avatar {
   border-radius: 50%;
+  overflow: hidden;
   background: var(--swatch-bg);
   border-color: var(--swatch-border);
   color: var(--swatch-ink);
+}
+.avatar--photo {
+  background: var(--owl-surface-subtle);
+  border-color: var(--owl-border);
+}
+.avatar img {
+  inline-size: 100%;
+  block-size: 100%;
+  object-fit: cover;
+  display: block;
 }
 .avatar--lg {
   flex-basis: 52px;

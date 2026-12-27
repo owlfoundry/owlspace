@@ -54,12 +54,30 @@ export function runtimeName(harness: string) {
     ? (runtimes[harness]?.label ?? harness)
     : harness;
 }
+const monoRuntimes = new Set([
+  "cline",
+  "cursor",
+  "copilot",
+  "githubcopilot",
+  "opencode",
+  "windsurf",
+]);
+
 function iconUrl(harness: string | null | undefined) {
   const icon =
     harness && Object.hasOwn(runtimes, harness)
       ? runtimes[harness]?.icon
       : undefined;
   return icon ? appUrl(`runtimes/${icon}`) : undefined;
+}
+
+export function agentRuntimeIcon(harness: string | null | undefined): {
+  image?: string;
+  mono: boolean;
+} {
+  const image = iconUrl(harness);
+  const mono = !!harness && monoRuntimes.has(harness);
+  return image ? { image, mono } : { mono: false };
 }
 
 export function MachineMark() {

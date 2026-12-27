@@ -264,17 +264,17 @@ button.nav-link {
 .presence-dot {
   margin-inline: 4px 5px;
 }
-.presence-dot--online,
-.presence-dot--busy {
-  background: var(--owl-accent);
+.presence-dot--online {
+  background: light-dark(#327749, #7bc393);
 }
 .presence-dot--busy {
+  background: var(--owl-warning);
   animation: identity-pulse 2s var(--owl-easing) 3;
 }
 .presence-dot--offline,
 .presence-dot--unknown {
-  background: transparent;
-  border: 1px solid var(--owl-subtle);
+  background: var(--owl-surface);
+  border: 1.5px solid var(--owl-subtle);
 }
 .presence-dot--unknown {
   border-style: dashed;
@@ -714,8 +714,8 @@ body:has(.shell--work, .shell--settings) {
 }
 .nav-avatar > .presence-dot {
   position: absolute;
-  inset-inline-start: -1px;
-  inset-block-end: 0;
+  inset-inline-end: -1px;
+  inset-block-end: -1px;
   margin: 0;
   inline-size: 6px;
   block-size: 6px;

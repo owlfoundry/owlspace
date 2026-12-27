@@ -1,3 +1,5 @@
+import { useState } from "react";
+import { trustedAvatarUrl } from "../../api/avatar";
 import { codeLabel } from "../../i18n/labels";
 import { useLocale } from "../../i18n/provider";
 function avatarTone(name: string) {
@@ -10,19 +12,34 @@ function avatarTone(name: string) {
 
 export function Avatar({
   name,
+  src,
   size = "sm",
 }: {
   name: string;
+  src?: string | null | undefined;
   size?: "sm" | "lg";
 }) {
   const trimmed = name.trim();
+  const safeSrc = trustedAvatarUrl(src);
+  const [failedSrc, setFailedSrc] = useState<string | null>(null);
+  const showPhoto = Boolean(safeSrc && failedSrc !== safeSrc);
   return (
     <span
-      className={`avatar avatar--${size}`}
+      className={`avatar avatar--${size}${showPhoto ? " avatar--photo" : ""}`}
       data-avatar-tone={avatarTone(name)}
       aria-hidden="true"
     >
-      {Array.from(trimmed)[0]?.toLocaleUpperCase() ?? "?"}
+      {showPhoto && safeSrc ? (
+        <img
+          src={safeSrc}
+          alt=""
+          decoding="async"
+          loading="lazy"
+          onError={() => setFailedSrc(safeSrc)}
+        />
+      ) : (
+        (Array.from(trimmed)[0]?.toLocaleUpperCase() ?? "?")
+      )}
     </span>
   );
 }

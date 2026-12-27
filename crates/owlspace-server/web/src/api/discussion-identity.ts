@@ -62,7 +62,12 @@ export function discussionIdentity(
   people: Pick<People, "agents" | "roster">,
   t: Translate,
   fallback?: string,
-): { name: string; presence: People["agents"][number]["presence"] } {
+): {
+  name: string;
+  presence: People["agents"][number]["presence"];
+  avatarUrl: string | null;
+  harness: string | null;
+} {
   if (channel.kind === "dm") {
     const agent = people.agents.find(
       (item) => item.agent_id === channel.dm_agent_id,
@@ -70,6 +75,8 @@ export function discussionIdentity(
     return {
       name: agent?.name ?? fallback ?? t("chat.agentDm"),
       presence: agent?.presence ?? "unknown",
+      avatarUrl: null,
+      harness: agent?.observed_runtime_state?.effective.harness ?? null,
     };
   }
   if (channel.kind === "human_dm") {
@@ -81,10 +88,14 @@ export function discussionIdentity(
     return {
       name: member?.display_name ?? fallback ?? t("chat.humanDm"),
       presence: member?.presence ?? "unknown",
+      avatarUrl: member?.avatar_url ?? null,
+      harness: null,
     };
   }
   return {
     name: channel.name ?? fallback ?? t("chat.channel"),
     presence: "unknown",
+    avatarUrl: null,
+    harness: null,
   };
 }

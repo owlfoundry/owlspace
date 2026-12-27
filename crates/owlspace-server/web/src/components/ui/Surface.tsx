@@ -149,6 +149,7 @@ export function Dialog({
     | "inspector"
     | "agent-inspector"
     | "card-properties"
+    | "conversation-directory"
     | "file-details";
 }) {
   const { t } = useLocale();
