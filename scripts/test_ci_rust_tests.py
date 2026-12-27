@@ -41,18 +41,21 @@ def test_pwa_plan_selects_only_server_unit_and_integration_pwa_tests():
     server = ci["SERVER"]
     unit = (server, "owlspace_server", "lib-bin", "pwa::tests::checks_embedded_hashes")
     integration = (server, "integration", "integration-bin", "pwa::routes_the_embedded_bundle")
-    inventory = {unit, integration, (server, "integration", "integration-bin", "cli_e2e::smoke"),
+    focused = (server, "pwa", "pwa-bin", "pwa::routes_the_embedded_bundle")
+    inventory = {unit, integration, focused, (server, "integration", "integration-bin", "cli_e2e::smoke"),
                  ("crates/owlspace-client", "integration", "client-bin", "pwa::unrelated")}
-    assert ci["pwa_tests"](inventory) == sorted((unit, integration))
+    assert ci["pwa_tests"](inventory, "pwa") == sorted((unit, focused))
+    assert ci["pwa_tests"](inventory, "integration") == sorted((unit, integration))
+    for target, selected in (("pwa", focused), ("integration", integration)):
+        for missing in (unit, selected):
+            try:
+                ci["pwa_tests"](inventory - {missing}, target)
+            except ValueError:
+                continue
+            raise AssertionError(f"accepted missing PWA target: {missing}")
     assert ci["matrix"]("pwa") == {"include": [{"suite": "pwa", "versity": False, "interop": False}]}
     assert ci["matrix"]("cli-e2e") == {"include": [{"suite": "cli-e2e", "versity": False, "interop": False}]}
     assert [row["suite"] for row in ci["matrix"]("cli-pwa")["include"]] == ["cli-e2e", "pwa"]
-    for missing in (unit, integration):
-        try:
-            ci["pwa_tests"](inventory - {missing})
-        except ValueError:
-            continue
-        raise AssertionError(f"accepted missing PWA target: {missing}")
 
 
 def test_missing_or_duplicate_results_fail():

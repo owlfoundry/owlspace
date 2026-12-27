@@ -14,6 +14,12 @@ include = ["Cargo.toml", "build.rs", "src/**", "migrations/**", "skills/**", "we
 [[bin]]
 name = "owlspace-server"
 path = "src/main.rs"
+test = false # Startup and process behavior are covered by integration tests.
+
+[[test]]
+name = "pwa"
+# The full integration target already runs these cases.
+test = false
 
 [lints]
 workspace = true
