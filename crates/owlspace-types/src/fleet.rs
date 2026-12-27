@@ -180,7 +180,7 @@ pub struct AgentConnectExchange {
 #[derive(Serialize, Deserialize, ToSchema)]
 #[expect(
     clippy::struct_excessive_bools,
-    reason = "independent credential, owner, automation and response facts"
+    reason = "independent credential, owner, automation, DM and response facts"
 )]
 pub struct AgentRegistration {
     pub agent_id: Uuid,
@@ -192,6 +192,11 @@ pub struct AgentRegistration {
     #[serde(default)]
     #[schema(required = true)]
     pub dispatch_eligible: bool,
+    /// Whether the current Browser caller can open a new DM with this Agent at this snapshot.
+    /// Existing conversation access and posting use the Channel's own authority.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub dm_eligible: bool,
     /// Caller dispatch and Agent attention/read/write eligibility before Channel-specific checks.
     #[serde(default)]
     #[schema(required = true)]

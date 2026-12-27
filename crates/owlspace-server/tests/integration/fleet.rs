@@ -1117,6 +1117,10 @@ async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner
         "55P03"
     );
     admitted.rollback().await.unwrap();
+    let agent = id(&member_agent, "agent_id");
+    let registration = format!("{}/agents/{agent}", binding(restricted, member_machine));
+    let live = browser_fleet_get(&f, &registration, &f.owner, S::OK).await;
+    assert_eq!(live["dm_eligible"], true);
     let mut tx = f.auth.begin().await.unwrap();
     assert!(
         f.auth
@@ -1138,6 +1142,11 @@ async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner
         .await
         .unwrap();
     tx.commit().await.unwrap();
+    let demoted = browser_fleet_get(&f, &registration, &f.owner, S::OK).await;
+    assert_eq!(demoted["credential_active"], true);
+    assert_eq!(demoted["owner_can_write"], false);
+    assert_eq!(demoted["dm_eligible"], false);
+    expect_agent_dm(&f, restricted, agent, S::FORBIDDEN).await;
     let mut tx = f.auth.begin().await.unwrap();
     assert!(
         f.auth
@@ -3378,6 +3387,21 @@ async fn browser_fleet_get(f: &Fixture, path: &str, caller: &Browser, status: S)
     .await
 }
 
+async fn expect_agent_dm(f: &Fixture, scope: WorkspaceScope, agent: Uuid, status: S) {
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &format!("{}/agent-dms/{agent}", ws(scope)),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        status,
+    )
+    .await;
+}
+
 async fn expect_grouped_agents(f: &Fixture, browser: &Browser, scope: WorkspaceScope) -> Value {
     let grouped = browser_fleet_get(f, &format!("{}/agents", ws(scope)), browser, S::OK).await;
     let groups = grouped.as_array().unwrap();
@@ -3415,6 +3439,7 @@ fn assert_online_registrations(rows: &Value, online: Uuid, revoked: Uuid, can_wr
         assert_eq!(row["owner_can_write"], true);
         assert_eq!(row["dispatch_eligible"], can_write && active);
         assert_eq!(row["response_eligible"], can_write && active);
+        assert_eq!(row["dm_eligible"], can_write && active);
         assert_eq!(row["presence"], "online");
         assert!(row.get("credential").is_none());
     }
@@ -3450,8 +3475,6 @@ async fn workspace_agents_match_visible_machine_lists_and_scoped_registration_st
         S::NO_CONTENT,
     )
     .await;
-    open_machine(&f.app, f.scope.workspace_id, &shared_token).await;
-
     let private_path = format!("{}/agents", ws(private));
     let member = signup_without_workspace_membership(&f, "list-reader@example.test").await;
     expect(
@@ -3491,6 +3514,12 @@ async fn workspace_agents_match_visible_machine_lists_and_scoped_registration_st
         )
         .await;
     }
+    let registration = format!("{}/agents/{online}", binding(f.scope, shared));
+    let offline = browser_fleet_get(&f, &registration, &f.owner, S::OK).await;
+    assert_eq!(offline["presence"], "offline");
+    assert_eq!(offline["dm_eligible"], true);
+    open_machine(&f.app, f.scope.workspace_id, &shared_token).await;
+    expect_agent_dm(&f, f.scope, online, S::OK).await;
     for (browser, length, can_write) in [(&f.owner, 2, true), (&member.owner, 1, false)] {
         let list = expect_grouped_agents(&f, browser, f.scope).await;
         let groups = list.as_array().unwrap();
@@ -4334,6 +4363,67 @@ async fn workspace_owned_fleet_reuses_the_binding_and_enforces_schema_boundaries
         FROM agents a WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(agent).fetch_one(&pool).await.unwrap();
     assert_eq!(current, ("Renamed peer".into(), None, true, false));
+}
+
+#[tokio::test]
+async fn workspace_owned_read_only_agent_can_open_dm_while_enabled() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let scope = f.scope;
+    let machine = Uuid::new_v4();
+    let agent = Uuid::new_v4();
+    let mut tx = f.auth.begin().await.unwrap();
+    let _ = f
+        .auth
+        .register_workspace_machine(
+            &mut tx,
+            f.caller,
+            scope,
+            machine,
+            Uuid::new_v4(),
+            "Shared DM Machine",
+        )
+        .await
+        .unwrap();
+    let _ = f
+        .auth
+        .register_workspace_agent(
+            &mut tx,
+            f.caller,
+            &ManagedAgentRegistration {
+                scope,
+                machine_id: machine,
+                agent: AgentRegistrationRequest {
+                    agent_id: agent,
+                    name: "Shared DM Agent".into(),
+                    permissions: vec![AgentPermission::Read],
+                },
+                delivery_purposes: vec![DeliveryPurpose::Attention],
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    let registration = format!("{}/agents/{agent}", binding(scope, machine));
+    for enabled in [false, true] {
+        let mut tx = f.auth.begin().await.unwrap();
+        let _ = f
+            .auth
+            .set_workspace_agent_enabled(&mut tx, f.caller, scope, machine, agent, enabled)
+            .await
+            .unwrap();
+        tx.commit().await.unwrap();
+        let detail = browser_fleet_get(&f, &registration, &f.owner, S::OK).await;
+        let grouped =
+            browser_fleet_get(&f, &format!("{}/agents", ws(scope)), &f.owner, S::OK).await;
+        assert_eq!(grouped[0]["agents"], json!([detail]));
+        assert_eq!(detail["credential_active"], enabled);
+        assert_eq!(detail["owner_can_write"], false);
+        assert_eq!(detail["dm_eligible"], enabled);
+        expect_agent_dm(&f, scope, agent, if enabled { S::OK } else { S::FORBIDDEN }).await;
+    }
 }
 
 #[tokio::test]

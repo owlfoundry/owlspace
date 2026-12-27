@@ -427,18 +427,17 @@ impl AuthService {
             WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3) AND m.retired_at IS NULL")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(&mut *tx).await?;
         let byo = provider_kind.is_some();
+        let organization_suspended = self
+            .authority
+            .organization_suspended(&mut tx, scope.organization_id)
+            .await?;
         let owner_can_write = match self
             .authority
             .authorizer()
             .agent_ceiling(&mut tx, scope, owner, WorkspaceAction::Write)
             .await
         {
-            Ok(()) if owner.is_none() => {
-                !self
-                    .authority
-                    .organization_suspended(&mut tx, scope.organization_id)
-                    .await?
-            }
+            Ok(()) if owner.is_none() => !organization_suspended,
             Ok(()) => true,
             Err(AuthorityError::Denied) => false,
             Err(error) => return Err(error.into()),
@@ -497,7 +496,7 @@ impl AuthService {
                     .unwrap_or(owlspace_types::fleet::AgentPresence::Offline);
                 let admits_write = owner_can_write
                     && (owner.is_some() || row.credential_active && row.can_respond);
-                row.registration(can_dispatch, admits_write, state)
+                row.registration(can_dispatch, admits_write, organization_suspended, state)
             })
             .collect();
         Ok(WorkspaceMachine {
@@ -710,6 +709,7 @@ pub(super) const AGENT_REGISTRATION_COLUMNS: &str = "a.id, a.name, to_jsonb(a.de
         (SELECT 1 FROM agent_credentials credential
          WHERE (credential.organization_id, credential.workspace_id, credential.agent_id, credential.credential_version) =
               (a.organization_id, a.workspace_id, a.id, a.credential_version) AND credential.revoked_at IS NULL)) AS credential_active,
+    a.permissions @> ARRAY['read'] AS can_read,
     a.permissions @> ARRAY['read','write'] AS can_respond,
     a.desired_runtime_config, a.observed_runtime_state";
 
@@ -719,6 +719,7 @@ pub(super) struct AgentRegistrationRow {
     name: String,
     delivery_purposes: Json<Vec<DeliveryPurpose>>,
     pub(super) credential_active: bool,
+    can_read: bool,
     pub(super) can_respond: bool,
     desired_runtime_config: Option<Json<AgentRuntimeConfig>>,
     observed_runtime_state: Option<Json<ObservedAgentRuntimeState>>,
@@ -729,6 +730,7 @@ impl AgentRegistrationRow {
         self,
         can_dispatch: bool,
         owner_can_write: bool,
+        organization_suspended: bool,
         presence: owlspace_types::fleet::AgentPresence,
     ) -> AgentRegistration {
         let eligible = can_dispatch && self.credential_active;
@@ -736,6 +738,7 @@ impl AgentRegistrationRow {
         AgentRegistration {
             agent_id: self.id,
             name: self.name,
+            dm_eligible: eligible && self.can_read && !organization_suspended,
             response_eligible: eligible
                 && self.can_respond
                 && purposes.contains(&DeliveryPurpose::Attention),

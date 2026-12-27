@@ -83,12 +83,12 @@ impl AuthService {
         let owner_admissions = authorizer
             .workspace_admissions(&mut tx, scope, &owners.into_iter().collect::<Vec<_>>())
             .await?;
-        let shared_can_write = admission.active
-            && rows.iter().any(|row| row.owner.is_none())
-            && !self
+        let organization_suspended = !rows.is_empty()
+            && self
                 .authority
                 .organization_suspended(&mut tx, scope.organization_id)
                 .await?;
+        let shared_can_write = admission.active && !organization_suspended;
         let caller_can_write = admission
             .authorize(caller.account_id, WorkspaceAction::Write)
             .is_ok();
@@ -126,7 +126,12 @@ impl AuthService {
                             || row.agent.credential_active && row.agent.can_respond);
                     (
                         index,
-                        row.agent.registration(can_dispatch, admits_write, presence),
+                        row.agent.registration(
+                            can_dispatch,
+                            admits_write,
+                            organization_suspended,
+                            presence,
+                        ),
                     )
                 }
             })

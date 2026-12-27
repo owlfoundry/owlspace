@@ -3691,6 +3691,11 @@ export interface components {
             desired_runtime_config?: components["schemas"]["AgentRuntimeConfig"] | null;
             /** @description Whether the caller can target this Agent for automation, independent of presence. */
             dispatch_eligible: boolean;
+            /**
+             * @description Whether the current Browser caller can open a new DM with this Agent at this snapshot.
+             *     Existing conversation access and posting use the Channel's own authority.
+             */
+            dm_eligible: boolean;
             name: string;
             observed_runtime_state?: components["schemas"]["ObservedAgentRuntimeState"] | null;
             owner_can_write: boolean;
