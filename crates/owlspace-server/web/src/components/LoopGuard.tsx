@@ -1,15 +1,20 @@
 import { useLocale } from "../i18n/provider";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { guardMode, guardOverride } from "../api/loop-guard";
 import { skipToken, useQuery } from "@tanstack/react-query";
-import { api, required, type Schema } from "../api/session";
+import {
+  api,
+  identityEpoch,
+  queryClient,
+  required,
+  type Schema,
+} from "../api/session";
 import {
   readable,
   workspaceApi,
   workspaceKey,
   type Scope,
 } from "../api/workspace";
-import { refreshWorkspace } from "../api/ws";
 import {
   Button,
   ErrorState,
@@ -21,6 +26,7 @@ import {
   Skeleton,
 } from "./ui";
 import { field, useAction } from "./ui/action";
+import { useNavigationDraft, useNavigationLock } from "./ui/navigation-lock";
 
 type Threshold = Schema<"LoopGuardThreshold">;
 export type Policy = Schema<"LoopGuardPolicy">;
@@ -42,6 +48,20 @@ export function guardDraftValue(value: number | null | undefined) {
 
 export function parseGuardDraft(value: string) {
   return value === "Inherit" ? null : value === "Off" ? 0 : Number(value);
+}
+
+function isInheritedLoopGuardQuery(
+  key: readonly unknown[],
+  scope: Scope | { org: string },
+) {
+  if (key[0] !== "workspace" || key[1] !== scope.org) return false;
+  if ("workspace" in scope && key[2] !== scope.workspace) return false;
+  const [, , , domain, , part] = key;
+  return (
+    (domain === "boards" && key.length === 4) ||
+    (domain === "board" && key.length === 6 && part === "settings") ||
+    (domain === "channels" && (key.length === 4 || key.length === 5))
+  );
 }
 
 export function GuardThreshold({
@@ -200,6 +220,16 @@ export function GuardPolicy({
     (guardDraftValue(policy.warning) !== guardDraftValue(draft.base.warning) ||
       guardDraftValue(policy.hard_stop) !==
         guardDraftValue(draft.base.hard_stop));
+  const hasUnsaved =
+    editable && Boolean(draft && (dirty || conflicted || baseChanged));
+  useNavigationDraft(hasUnsaved);
+  useNavigationLock(action.pending);
+  useEffect(() => {
+    if (!editable || !policy) {
+      setDraft(undefined);
+      setConflicted(false);
+    }
+  }, [editable, policy]);
   function effective(name: keyof Policy): Threshold | undefined {
     const value = policy?.[name];
     if (value != null)
@@ -243,6 +273,22 @@ export function GuardPolicy({
               )
                 return;
               const form = new FormData(event.currentTarget);
+              const targetKey = organization
+                ? organizationKey
+                : workspaceGuardKey;
+              const targetQuery = queryClient.getQueryCache().find({
+                queryKey: targetKey,
+                exact: true,
+              });
+              const startIdentity = identityEpoch();
+              const isSameOwner = () =>
+                identityEpoch() === startIdentity &&
+                targetQuery !== undefined &&
+                queryClient.getQueryCache().find({
+                  queryKey: targetKey,
+                  exact: true,
+                }) === targetQuery &&
+                targetQuery.state.data !== undefined;
               void action.run(async () => {
                 const body = {
                   expected: draft.base,
@@ -254,16 +300,27 @@ export function GuardPolicy({
                 const result = wsPath
                   ? await api.PUT(wsApi, { params: { path: wsPath }, body })
                   : await api.PUT(orgApi, { params: { path: orgPath }, body });
+                if (!isSameOwner()) return;
                 if (result.response.status === 409) {
                   setConflicted(true);
                   await current.refetch();
                   return;
                 }
-                required(result);
-                await current.refetch();
+                const saved = required(result);
+                await queryClient.cancelQueries({
+                  queryKey: targetKey,
+                  exact: true,
+                });
+                if (!isSameOwner()) return;
+                queryClient.setQueryData<Policy>(targetKey, (prev) =>
+                  prev ? saved : prev,
+                );
                 setConflicted(false);
                 setDraft(undefined);
-                if (wsPath) await refreshWorkspace(wsPath);
+                void queryClient.invalidateQueries({
+                  predicate: ({ queryKey }) =>
+                    isInheritedLoopGuardQuery(queryKey, scope),
+                });
               });
             }}
           >
@@ -335,6 +392,18 @@ export function GuardPolicy({
             )}
             {editable && (
               <FormActions>
+                {dirty && !baseChanged && !conflicted && (
+                  <Button
+                    variant="quiet"
+                    disabled={action.pending}
+                    onClick={() => {
+                      setDraft(undefined);
+                      setConflicted(false);
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                )}
                 <Button
                   type="submit"
                   variant={

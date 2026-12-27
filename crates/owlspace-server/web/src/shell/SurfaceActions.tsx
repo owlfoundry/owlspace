@@ -1,5 +1,8 @@
-import { Icon } from "../components/ui";
-import type { SurfaceLink } from "./extension-surfaces";
+import { Icon, Pill } from "../components/ui";
+import type {
+  ResolvedOrganizationBadge,
+  SurfaceLink,
+} from "./extension-surfaces";
 
 export function SurfaceActions({
   links,
@@ -21,4 +24,46 @@ export function SurfaceActions({
       <span dir="auto">{label}</span>
     </button>
   ));
+}
+
+export function OrganizationOptionLabel({
+  name,
+  badge,
+}: {
+  name: string;
+  badge?: ResolvedOrganizationBadge | undefined;
+}) {
+  if (!badge) return name;
+  return (
+    <span className="org-badge-option">
+      <bdi className="org-badge-option-name">{name}</bdi>
+      <Pill tone={badge.tone}>{badge.label}</Pill>
+    </span>
+  );
+}
+
+export function OrganizationBadgeStrip({
+  badge,
+  open,
+  showLabel = true,
+}: {
+  badge?: ResolvedOrganizationBadge | undefined;
+  open: (_href: string) => void;
+  showLabel?: boolean;
+}) {
+  if (!badge || (!showLabel && !badge.action)) return null;
+  return (
+    <div className="org-badge-strip">
+      {showLabel && <Pill tone={badge.tone}>{badge.label}</Pill>}
+      {badge.action && (
+        <button
+          type="button"
+          className="org-badge-action"
+          onClick={() => open(badge.action!.href)}
+        >
+          <span dir="auto">{badge.action.label}</span>
+        </button>
+      )}
+    </div>
+  );
 }

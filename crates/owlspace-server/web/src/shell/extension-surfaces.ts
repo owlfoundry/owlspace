@@ -2,7 +2,51 @@ import type { Schema } from "../api/session";
 import type { Org, Workspace } from "../routes";
 
 type Surface = Schema<"ExtensionSurface">;
+type Badge = Schema<"OrganizationBadge">;
 export type SurfaceLink = Surface & { key: string };
+export type OrganizationBadgeTone = "neutral" | "accent" | "warning";
+export type ResolvedOrganizationBadge = {
+  organizationId: string;
+  label: string;
+  tone: OrganizationBadgeTone;
+  action?: { label: string; href: string };
+};
+
+function badgeTone(tone: string | null | undefined): OrganizationBadgeTone {
+  return tone === "accent" || tone === "warning" ? tone : "neutral";
+}
+
+export function organizationBadges(
+  badges: readonly Badge[] | null | undefined,
+  organizations: readonly Pick<Org, "organization_id">[],
+  origin = location.origin,
+): Map<string, ResolvedOrganizationBadge> {
+  const result = new Map<string, ResolvedOrganizationBadge>();
+  if (!badges?.length || !organizations.length) return result;
+  const visible = new Set(organizations.map((org) => org.organization_id));
+  for (const badge of badges) {
+    const label = badge.label.trim();
+    if (
+      !label ||
+      !visible.has(badge.organization_id) ||
+      result.has(badge.organization_id)
+    )
+      continue;
+    const actionLabel = badge.action_label?.trim();
+    const actionHref = actionLabel
+      ? sameOriginPath(badge.action_href, origin)
+      : null;
+    result.set(badge.organization_id, {
+      organizationId: badge.organization_id,
+      label,
+      tone: badgeTone(badge.tone),
+      ...(actionLabel && actionHref
+        ? { action: { label: actionLabel, href: actionHref } }
+        : {}),
+    });
+  }
+  return result;
+}
 
 export function sameOriginPath(
   href: string | null | undefined,

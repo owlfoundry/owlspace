@@ -58,11 +58,12 @@ import { AppShellSkeleton, isShellStartupPath } from "./shell/AppShellSkeleton";
 import { useShellGuard } from "./shell/NavigationGuard";
 import {
   accountSurfaces,
+  organizationBadges,
   organizationNavSurfaces,
   resolveSurfaceOpen,
   surfaceLinks,
 } from "./shell/extension-surfaces";
-import { SurfaceActions } from "./shell/SurfaceActions";
+import { OrganizationBadgeStrip, SurfaceActions } from "./shell/SurfaceActions";
 import { ListPage } from "./components/layout/PageLayout";
 
 const Boards = lazy(() =>
@@ -128,21 +129,31 @@ function OpenSurface({ target }: { target: string | null }) {
 
 function EntrySurfaces({
   capabilities,
+  organizations,
   org,
 }: {
   capabilities: Schema<"CapabilitiesResponse">;
+  organizations: readonly Org[];
   org?: Org | undefined;
 }) {
   const guard = useShellGuard(false);
   const links = surfaceLinks(capabilities.surfaces);
+  const badge = org
+    ? organizationBadges(capabilities.organization_badges, organizations).get(
+        org.organization_id,
+      )
+    : undefined;
   return (
-    <SurfaceActions
-      links={[
-        ...organizationNavSurfaces(links, org),
-        ...accountSurfaces(links),
-      ]}
-      open={guard.openExternal}
-    />
+    <>
+      <OrganizationBadgeStrip badge={badge} open={guard.openExternal} />
+      <SurfaceActions
+        links={[
+          ...organizationNavSurfaces(links, org),
+          ...accountSurfaces(links),
+        ]}
+        open={guard.openExternal}
+      />
+    </>
   );
 }
 
@@ -419,7 +430,11 @@ function AvailableWorkspaces({
           />
         </>
       )}
-      <EntrySurfaces capabilities={capabilities} org={scopedOrg} />
+      <EntrySurfaces
+        capabilities={capabilities}
+        organizations={session.organizations}
+        org={scopedOrg}
+      />
       <Link to="/account" state={scopedOrgState}>
         {t("app.accountAmpTheme")}
       </Link>

@@ -63,7 +63,7 @@ export function Files({
     <ListPage className="files-page">
       {(chat || !enabled) && <WorkBar />}
       <div
-        className="surface-tabs files-tabs"
+        className="surface-tabs"
         role="tablist"
         aria-label={t("files.driveScope")}
       >

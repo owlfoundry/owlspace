@@ -6,6 +6,7 @@ import { workspaceApi, workspaceKey, type Scope } from "./workspace";
 export const attachmentUsageOptions = (scope: Scope) =>
   queryOptions({
     queryKey: workspaceKey(scope, "files", "usage"),
+    meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${workspaceApi}/usage`, {

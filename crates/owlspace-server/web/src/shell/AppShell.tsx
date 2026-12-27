@@ -65,6 +65,7 @@ import {
 
 import {
   accountSurfaces,
+  organizationBadges,
   organizationNavSurfaces,
   organizationSidebarSurfaces,
   paletteSurfaces,
@@ -304,6 +305,10 @@ export function AppShell({
   const allowCreate = authority.organizationWrite;
   const links = surfaceLinks(capabilities.surfaces);
   const orgLinks = organizationNavSurfaces(links, org);
+  const badges = organizationBadges(
+    capabilities.organization_badges,
+    session.organizations,
+  );
   const open = (path: string, state?: unknown) => {
     if (guard.locked) return;
     setDrawer(false);
@@ -470,6 +475,7 @@ export function AppShell({
           tenancy={tenancy}
           organizations={session.organizations}
           orgLinks={orgLinks}
+          badges={badges}
           openSurface={guard.openExternal}
           allowCreate={allowCreate}
           inbox={section === "inbox"}
