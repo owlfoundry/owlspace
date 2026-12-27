@@ -212,6 +212,7 @@ export function SettingsShell({
   const links = surfaceLinks(capabilities.surfaces);
   const orgNavLinks = organizationNavSurfaces(links, org);
   const extensions = surfaceOptions(orgNavLinks);
+  const sidebarLinks = target.scope === "organization" ? orgNavLinks : [];
   const badges = organizationBadges(
     capabilities.organization_badges,
     session.organizations,
@@ -255,61 +256,57 @@ export function SettingsShell({
             />
           )}
           {tenancy === "multi_organization" ? (
-            <>
-              <Combobox
-                aria-label={t("nav.switchOrganization")}
-                className={
-                  target.scope === "workspace"
-                    ? "organization-switcher"
-                    : "workspace-switcher"
-                }
-                value={identityOrg.organization_id}
-                options={[
-                  ...session.organizations.map((entry) => {
-                    const badge = badges.get(entry.organization_id);
-                    return {
-                      value: entry.organization_id,
-                      label: entry.name,
-                      ...(badge
-                        ? {
-                            presentation: (
-                              <OrganizationOptionLabel
-                                name={entry.name}
-                                badge={badge}
-                              />
-                            ),
-                          }
-                        : {}),
-                    };
-                  }),
-                  ...extensions,
-                ]}
-                onValueChange={(value) => {
-                  const extension = extensions.find(
-                    (entry) => entry.value === value,
-                  );
-                  if (extension) openExternal(extension.href);
-                  else switchOrganization(value);
-                }}
-              />
-              <OrganizationBadgeStrip
-                badge={activeBadge}
-                open={openExternal}
-                showLabel={false}
-              />
-            </>
-          ) : target.scope !== "workspace" ? (
-            <>
+            <Combobox
+              aria-label={t("nav.switchOrganization")}
+              className={
+                target.scope === "workspace"
+                  ? "organization-switcher"
+                  : "workspace-switcher"
+              }
+              value={identityOrg.organization_id}
+              options={[
+                ...session.organizations.map((entry) => {
+                  const badge = badges.get(entry.organization_id);
+                  return {
+                    value: entry.organization_id,
+                    label: entry.name,
+                    ...(badge
+                      ? {
+                          presentation: (
+                            <OrganizationOptionLabel
+                              name={entry.name}
+                              badge={badge}
+                            />
+                          ),
+                        }
+                      : {}),
+                  };
+                }),
+                ...extensions,
+              ]}
+              onValueChange={(value) => {
+                const extension = extensions.find(
+                  (entry) => entry.value === value,
+                );
+                if (extension) openExternal(extension.href);
+                else switchOrganization(value);
+              }}
+            />
+          ) : (
+            target.scope !== "workspace" && (
               <Tooltip text={identityOrg.name}>
                 <bdi className="settings-static-name" tabIndex={0}>
                   {identityOrg.name}
                 </bdi>
               </Tooltip>
-              <OrganizationBadgeStrip badge={activeBadge} open={openExternal} />
-            </>
-          ) : (
-            <OrganizationBadgeStrip badge={activeBadge} open={openExternal} />
+            )
           )}
+          <OrganizationBadgeStrip
+            badge={activeBadge}
+            navigation={sidebarLinks}
+            open={openExternal}
+            showLabel={tenancy !== "multi_organization"}
+          />
         </div>
       )}
     </div>
@@ -329,13 +326,11 @@ export function SettingsShell({
           state={state}
           close={close}
         >
-          {target.scope === "organization" && (
-            <SurfaceActions
-              links={orgNavLinks}
-              open={openExternal}
-              className="nav-link"
-            />
-          )}
+          <SurfaceActions
+            links={sidebarLinks}
+            open={openExternal}
+            className="nav-link"
+          />
         </SettingsNav>
       </div>
       <SidebarAccount

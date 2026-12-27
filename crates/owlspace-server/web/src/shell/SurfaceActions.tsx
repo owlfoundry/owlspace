@@ -44,24 +44,33 @@ export function OrganizationOptionLabel({
 
 export function OrganizationBadgeStrip({
   badge,
+  navigation,
   open,
   showLabel = true,
 }: {
   badge?: ResolvedOrganizationBadge | undefined;
+  navigation: readonly SurfaceLink[];
   open: (_href: string) => void;
   showLabel?: boolean;
 }) {
-  if (!badge || (!showLabel && !badge.action)) return null;
+  if (!badge) return null;
+  const { action } = badge;
+  const showAction =
+    action &&
+    !navigation.some(
+      ({ label, href }) => label === action.label && href === action.href,
+    );
+  if (!showLabel && !showAction) return null;
   return (
     <div className="org-badge-strip">
       {showLabel && <Pill tone={badge.tone}>{badge.label}</Pill>}
-      {badge.action && (
+      {showAction && (
         <button
           type="button"
           className="org-badge-action"
-          onClick={() => open(badge.action!.href)}
+          onClick={() => open(action.href)}
         >
-          <span dir="auto">{badge.action.label}</span>
+          <span dir="auto">{action.label}</span>
         </button>
       )}
     </div>

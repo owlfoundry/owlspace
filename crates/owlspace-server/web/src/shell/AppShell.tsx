@@ -305,6 +305,7 @@ export function AppShell({
   const allowCreate = authority.organizationWrite;
   const links = surfaceLinks(capabilities.surfaces);
   const orgLinks = organizationNavSurfaces(links, org);
+  const sidebarLinks = organizationSidebarSurfaces(links, org);
   const badges = organizationBadges(
     capabilities.organization_badges,
     session.organizations,
@@ -455,7 +456,7 @@ export function AppShell({
       }
       bottomActions={
         <SurfaceActions
-          links={organizationSidebarSurfaces(links, org)}
+          links={sidebarLinks}
           open={guard.openExternal}
           className="nav-link"
         />
@@ -475,6 +476,7 @@ export function AppShell({
           tenancy={tenancy}
           organizations={session.organizations}
           orgLinks={orgLinks}
+          sidebarLinks={sidebarLinks}
           badges={badges}
           openSurface={guard.openExternal}
           allowCreate={allowCreate}

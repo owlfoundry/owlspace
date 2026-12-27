@@ -952,6 +952,14 @@ test("Empty-workspace Organization B shows Org B name, preserves Org B on Accoun
       href: `/billing/orgs/${orgBId}`,
     },
   ]);
+  capabilities.organization_badges = [
+    {
+      organization_id: orgBId,
+      label: "Growth",
+      action_label: "Bravo Billing",
+      action_href: `/billing/orgs/${orgBId}`,
+    },
+  ];
 
   const { vite, root } = await lifecycleHarness(
     t,
@@ -1006,7 +1014,8 @@ test("Empty-workspace Organization B shows Org B name, preserves Org B on Accoun
     );
     assert.doesNotMatch(dom.container.textContent, /Alpha Studio/);
     assert.doesNotMatch(dom.container.textContent, /Alpha Billing/);
-    assert.match(dom.container.textContent, /Bravo Billing/);
+    assert.match(dom.container.textContent, /Growth/);
+    assert.equal(dom.container.textContent.match(/Bravo Billing/g)?.length, 1);
 
     const links = dom.findAll(dom.container, (el) => el.tagName === "A");
     const orgSettings = links.find(
