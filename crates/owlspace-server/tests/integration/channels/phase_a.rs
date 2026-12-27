@@ -996,7 +996,7 @@ async fn roster_presence_and_private_hints_follow_committed_carrier_edges() {
     for row in members {
         assert!(row.as_object().unwrap().keys().all(|key| matches!(
             key.as_str(),
-            "account_id" | "display_name" | "presence" | "principal_id"
+            "account_id" | "display_name" | "presence" | "principal_id" | "avatar_url"
         )));
         assert!(row["display_name"].is_string());
         assert_eq!(row["presence"], "offline");

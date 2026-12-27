@@ -683,6 +683,8 @@ async fn human_roster(
     }))
 }
 
+type HumanRosterRow = (Uuid, String, bool, Option<Uuid>, Option<Vec<u8>>);
+
 pub(super) async fn roster_rows(
     db: &mut sqlx::PgConnection,
     scope: WorkspaceScope,
@@ -690,9 +692,9 @@ pub(super) async fn roster_rows(
     query: Option<&str>,
     limit: i64,
 ) -> Result<Vec<WorkspaceHuman>> {
-    let rows: Vec<(Uuid, String, bool, Option<Uuid>)> = sqlx::query_as(concat!(
+    let rows: Vec<HumanRosterRow> = sqlx::query_as(concat!(
         "SELECT a.id, a.display_name, ", presence::visible_sql!("$1", "$2", "a.id"),
-        ", p.id FROM organization_members om JOIN accounts a ON a.id = om.account_id
+        ", p.id, a.avatar_sha256 FROM organization_members om JOIN accounts a ON a.id = om.account_id
         LEFT JOIN members m ON (m.organization_id, m.workspace_id, m.account_id) = ($1, $2, a.id) AND m.active
         LEFT JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id)
         WHERE om.organization_id = $1 AND om.active AND a.status = 'active'
@@ -705,7 +707,8 @@ pub(super) async fn roster_rows(
     Ok(rows
         .into_iter()
         .map(
-            |(account_id, display_name, online, principal_id)| WorkspaceHuman {
+            |(account_id, display_name, online, principal_id, avatar_hash)| WorkspaceHuman {
+                avatar_url: super::avatar::url(account_id, avatar_hash.as_deref()),
                 account_id,
                 principal_id,
                 display_name,

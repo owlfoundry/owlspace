@@ -174,6 +174,7 @@ struct Row {
     id: Uuid,
     organization_id: Uuid,
     workspace_id: Option<Uuid>,
+    target_workspace_ids: Option<Vec<Uuid>>,
     url: String,
     enabled: bool,
     event_types: Vec<String>,
@@ -190,6 +191,7 @@ impl TryFrom<Row> for OutboundWebhook {
             id: row.id,
             organization_id: row.organization_id,
             workspace_id: row.workspace_id,
+            target_workspace_ids: row.target_workspace_ids,
             url: row.url,
             enabled: row.enabled,
             event_types: row.event_types,
@@ -201,7 +203,7 @@ impl TryFrom<Row> for OutboundWebhook {
 }
 
 async fn registration(db: &mut PgConnection, path: &HookPath) -> Result<Row> {
-    sqlx::query_as("SELECT id, organization_id, workspace_id, url, enabled, event_types, revision, created_at, updated_at
+    sqlx::query_as("SELECT id, organization_id, workspace_id, target_workspace_ids, url, enabled, event_types, revision, created_at, updated_at
         FROM outbound_webhooks WHERE organization_id = $1 AND workspace_id IS NOT DISTINCT FROM $2 AND id = $3")
         .bind(path.org).bind(path.workspace).bind(path.webhook).fetch_optional(db).await?
         .ok_or(AuthError::NotFound)
@@ -239,7 +241,7 @@ async fn list(
     Path(scope): Path<Scope>,
 ) -> Result<Json<OutboundWebhooksResponse>> {
     let (mut tx, _) = read_scope(&auth, &session, scope).await?;
-    let rows: Vec<Row> = sqlx::query_as("SELECT id, organization_id, workspace_id, url, enabled, event_types, revision, created_at, updated_at
+    let rows: Vec<Row> = sqlx::query_as("SELECT id, organization_id, workspace_id, target_workspace_ids, url, enabled, event_types, revision, created_at, updated_at
         FROM outbound_webhooks WHERE organization_id = $1 AND workspace_id IS NOT DISTINCT FROM $2 ORDER BY created_at, id")
         .bind(scope.org).bind(scope.workspace).fetch_all(&mut *tx).await?;
     tx.commit().await?;
@@ -250,6 +252,35 @@ async fn list(
             .collect::<Result<_>>()?,
         event_types: EVENT_TYPES.iter().map(ToString::to_string).collect(),
     }))
+}
+
+async fn validate_targets(
+    tx: &mut PgConnection,
+    scope: Scope,
+    targets: Option<Vec<Uuid>>,
+) -> Result<Option<Vec<Uuid>>> {
+    let Some(mut targets) = targets else {
+        return Ok(None);
+    };
+    targets.sort_unstable();
+    if scope.workspace.is_some()
+        || targets.is_empty()
+        || targets.windows(2).any(|ids| ids[0] == ids[1])
+    {
+        return Err(AuthError::Invalid);
+    }
+    let locked: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM workspaces WHERE organization_id = $1 AND id = ANY($2)
+            AND status <> 'deleted' ORDER BY id FOR UPDATE",
+    )
+    .bind(scope.org)
+    .bind(&targets)
+    .fetch_all(tx)
+    .await?;
+    if locked != targets {
+        return Err(AuthError::Invalid);
+    }
+    Ok(Some(targets))
 }
 
 async fn create(
@@ -266,6 +297,7 @@ async fn create(
     let envelope = wrap(&auth, scope, id, &body.signing_secret)?;
     let events = validate_events(body.event_types)?;
     let url = OutboundUrl::parse(&body.url).map_err(|_| AuthError::Invalid)?;
+    let targets = validate_targets(&mut tx, scope, body.target_workspace_ids).await?;
     if let Some(limit) = limits.max_webhooks_per_namespace {
         let count = if let Some(workspace) = scope.workspace {
             sqlx::query_scalar("SELECT count(*) FROM outbound_webhooks WHERE organization_id = $1 AND workspace_id = $2")
@@ -293,9 +325,9 @@ async fn create(
                 .await);
         }
     }
-    let row: Row = sqlx::query_as("INSERT INTO outbound_webhooks (id, organization_id, workspace_id, url, signing_secret_envelope, enabled, event_types)
-        VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING id, organization_id, workspace_id, url, enabled, event_types, revision, created_at, updated_at")
-        .bind(id).bind(scope.org).bind(scope.workspace).bind(url.as_str()).bind(envelope.as_slice()).bind(body.enabled).bind(events)
+    let row: Row = sqlx::query_as("INSERT INTO outbound_webhooks (id, organization_id, workspace_id, url, signing_secret_envelope, enabled, event_types, target_workspace_ids)
+        VALUES ($1,$2,$3,$4,$5,$6,$7,$8) RETURNING id, organization_id, workspace_id, target_workspace_ids, url, enabled, event_types, revision, created_at, updated_at")
+        .bind(id).bind(scope.org).bind(scope.workspace).bind(url.as_str()).bind(envelope.as_slice()).bind(body.enabled).bind(events).bind(targets)
         .fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok((StatusCode::CREATED, Json(row.try_into()?)))
@@ -331,11 +363,15 @@ async fn update(
         .as_deref()
         .map(|secret| wrap(&auth, path.scope(), path.webhook, secret))
         .transpose()?;
+    let replace_targets = body.target_workspace_ids.is_some();
+    let targets =
+        validate_targets(&mut tx, path.scope(), body.target_workspace_ids.flatten()).await?;
     let row: Row = sqlx::query_as("UPDATE outbound_webhooks SET enabled = COALESCE($4, enabled), event_types = COALESCE($5, event_types),
+        target_workspace_ids = CASE WHEN $7 THEN $8 ELSE target_workspace_ids END,
         signing_secret_envelope = COALESCE($6, signing_secret_envelope), revision = revision + 1, updated_at = clock_timestamp()
         WHERE organization_id = $1 AND workspace_id IS NOT DISTINCT FROM $2 AND id = $3
-        RETURNING id, organization_id, workspace_id, url, enabled, event_types, revision, created_at, updated_at")
-        .bind(path.org).bind(path.workspace).bind(path.webhook).bind(body.enabled).bind(events).bind(envelope.as_ref().map(<[u8; 61]>::as_slice))
+        RETURNING id, organization_id, workspace_id, target_workspace_ids, url, enabled, event_types, revision, created_at, updated_at")
+        .bind(path.org).bind(path.workspace).bind(path.webhook).bind(body.enabled).bind(events).bind(envelope.as_ref().map(<[u8; 61]>::as_slice)).bind(replace_targets).bind(targets)
         .fetch_one(&mut *tx).await?;
     tx.commit().await?;
     Ok(Json(row.try_into()?))

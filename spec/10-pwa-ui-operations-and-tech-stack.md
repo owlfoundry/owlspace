@@ -188,6 +188,18 @@ Set `OWLSPACE_CONNECTOR_ALLOW_PRIVATE_HTTP=false` to require HTTPS DNS endpoints
 
 The production target is zero-downtime Core-only rollouts without dropping Gateway sockets, in both topologies. Use compatible database and internal contract changes across rolling deployments; apply compatible expand migrations first and retire the prior Core before contract migrations. Readiness covers schema, required serving dependencies, and any registered `ReadinessCheck` extension hooks. Validate Core replacement under live sockets, failed pushes, worker recovery after scale-to-zero, and the shared contract against both gateways. Track event lag, delivery age, dead letters, Guard trips, socket failures, and notification outcomes without logging secrets or payloads.
 
+### Roll out Machine retirement and webhook Workspace selection
+
+Apply the expand migrations while the new writes are closed. At every ingress, including direct Core Browser API access, block Machine retirement (`DELETE` on the Machine resource) and Organization webhook `POST`/`PATCH` requests that set a Workspace selection. If the ingress cannot filter request bodies, block Organization webhook create/update during the cutover. Hiding a Browser control does not close the API.
+
+Remove the old Core from request and internal Gateway routing and from external tick targets. Gracefully stop all old processes (send `SIGTERM` to the standalone binary on Unix) to stop internal scheduling and drain in-flight work. If graceful shutdown cannot finish, terminate the old process and allow its outstanding leases to expire. Confirm that no incompatible process can still serve a request or emit a webhook before opening the writes. A compatible reader and consumer can be staged while the write gate is closed.
+
+Durable queued deliveries stay in PostgreSQL. Compatible consumers check the live selection before each send, including retries recovered from expired leases. An interrupted send can be retried under the existing attempt budget if its Workspace is still eligible; an expired fifth attempt records `attempt_outcome_unknown`. A request that already reached a receiver cannot be recalled. Receivers [deduplicate by event ID per subscription](05-event-bus-wakeup-and-loop-guard.md#outbound-webhooks).
+
+Route every Machine redemption to a compatible Core before issuing Local Daemon setup IDs that clients can poll. An old Core can consume a code without recording its Machine ID, leaving the receipt unusable. Drain every old OwlAuth projection writer, including sign-in, webhook, and recovery paths, before enabling avatar projection on the new Core. An old writer can accept a newer profile without clearing or refreshing an image that the new Core stored.
+
+Core enforces the current state and authorization within a compatible replica. It cannot exclude an old replica; deployment routing, job ownership, and access to direct endpoints govern the cutover. After either a retirement or a non-null selection commits, roll back only to a reader and consumer that honors both contracts. Keep compatible receipt readers and redemption writers for outstanding setup IDs and compatible OwlAuth projection writers once avatars have been stored. Keep the expand schema and durable state intact; do not clear tombstones or selections to make an older binary usable.
+
 ## Demand-driven scheduling and hibernation
 
 Wake the Core for requests, committed work deadlines, and low-frequency maintenance (default every 6 hours). This design supports idle scale-to-zero without high-frequency polling; deployments choose capacity and inactivity tuning.
@@ -276,6 +288,10 @@ Repository CI runs image smoke on pull requests. The embedded root `LICENSE` sel
 A push that changes only `site/scripts/test-*.mjs` runs Repository CI site checks without triggering the Site deployment workflow or dispatching a production site update to OwlSpace Cloud.
 
 Native CLI tests cover traversal, symlinks and Windows reparse points, user-only Unix domain socket versus named pipe IPC, SHA-256 verified binary swap and forward-compatible local state migration, per-user service definition generation, and zero-residue Skill install, sync, and uninstall.
+
+### OwlAuth avatar sources
+
+Core fetches provider avatars over HTTPS from exact DNS hostnames. `OWLSPACE_AVATAR_ALLOWED_HOSTS` overrides the defaults with a comma-separated list; an explicitly empty value disables remote avatar fetching. The defaults are `avatars.githubusercontent.com`, `lh3.googleusercontent.com`, and the configured OwlAuth HTTPS origin’s hostname. Core pins each request to checked public DNS answers, prohibits credentials, proxies, and redirects, and accepts at most 256 KiB with matching PNG, JPEG, or WebP type and signature. Browser responses use [same-origin avatar resources](09-http-ws-cli-and-mcp-contracts.md#account-avatar-responses).
 
 ## Extension seams
 

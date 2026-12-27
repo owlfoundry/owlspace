@@ -2,6 +2,7 @@
 
 mod account_change;
 mod administration;
+pub(crate) mod avatar;
 pub(crate) mod channels;
 mod delegated;
 pub(crate) mod directory;

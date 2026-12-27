@@ -1,5 +1,7 @@
 //! Read projections for Browser administration and Organization metadata edits.
 
+type WorkspaceMembershipRow = (Uuid, Uuid, String, WorkspaceRole, Option<Vec<u8>>);
+
 use std::collections::BTreeMap;
 
 use owlspace_types::{TenancyMode, administration as dto};
@@ -178,8 +180,8 @@ impl Authority {
         self.authorizer()
             .organization(tx, caller, org, OrgAction::ChangeMembership)
             .await?;
-        let rows: Vec<(Uuid, String, OrgRole)> = sqlx::query_as(
-            "SELECT a.id, a.display_name, om.role FROM organization_members om
+        let rows: Vec<(Uuid, String, OrgRole, Option<Vec<u8>>)> = sqlx::query_as(
+            "SELECT a.id, a.display_name, om.role, a.avatar_sha256 FROM organization_members om
              JOIN accounts a ON a.id = om.account_id WHERE om.organization_id = $1 AND om.active
              AND a.status = 'active' ORDER BY a.display_name, a.id",
         )
@@ -188,11 +190,14 @@ impl Authority {
         .await?;
         Ok(rows
             .into_iter()
-            .map(|(account_id, display_name, role)| dto::OrgMembership {
-                account_id,
-                display_name,
-                role: role.into(),
-            })
+            .map(
+                |(account_id, display_name, role, avatar_hash)| dto::OrgMembership {
+                    avatar_url: crate::auth::avatar::url(account_id, avatar_hash.as_deref()),
+                    account_id,
+                    display_name,
+                    role: role.into(),
+                },
+            )
             .collect())
     }
 
@@ -205,8 +210,8 @@ impl Authority {
         self.authorizer()
             .workspace(tx, caller, scope, WorkspaceAction::ManageMembers)
             .await?;
-        let rows: Vec<(Uuid, Uuid, String, WorkspaceRole)> = sqlx::query_as(
-            "SELECT a.id, p.id, a.display_name, m.role FROM members m
+        let rows: Vec<WorkspaceMembershipRow> = sqlx::query_as(
+            "SELECT a.id, p.id, a.display_name, m.role, a.avatar_sha256 FROM members m
              JOIN accounts a ON a.id = m.account_id
              JOIN organization_members om ON (om.organization_id, om.account_id) = (m.organization_id, m.account_id)
              JOIN principals p ON (p.organization_id, p.workspace_id, p.member_id) = (m.organization_id, m.workspace_id, m.id)
@@ -216,11 +221,14 @@ impl Authority {
         Ok(rows
             .into_iter()
             .map(
-                |(account_id, principal_id, display_name, role)| dto::WorkspaceMembership {
-                    account_id,
-                    principal_id,
-                    display_name,
-                    role: role.into(),
+                |(account_id, principal_id, display_name, role, avatar_hash)| {
+                    dto::WorkspaceMembership {
+                        avatar_url: crate::auth::avatar::url(account_id, avatar_hash.as_deref()),
+                        account_id,
+                        principal_id,
+                        display_name,
+                        role: role.into(),
+                    }
                 },
             )
             .collect())

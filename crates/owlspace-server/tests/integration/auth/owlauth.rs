@@ -576,6 +576,7 @@ fn config(provider: &Provider, db: owlspace_server::config::SecretSource) -> Ser
             encryption_key: Some(secret(B64.encode([73; 32]))),
             webhook_secret: Some(secret(B64.encode(CURRENT))),
             previous_webhook_secret: Some(secret(B64.encode(PREVIOUS))),
+            avatar_allowed_hosts: Some(String::new()),
         },
         ..ServerConfig::default()
     }
@@ -1831,7 +1832,10 @@ async fn jwks_handoff_live_introspection_fenced_refresh_webhooks_and_operator_re
     )
     .await;
 
-    let updated = event(&provider, "user.projection.updated", APP, 4, "Newest");
+    sqlx::query("UPDATE accounts SET avatar_bytes=$2, avatar_mime='image/png', avatar_sha256=$3 WHERE id=$1")
+        .bind(account).bind(b"\x89PNG\r\n\x1a\n".as_slice()).bind([8_u8; 32].as_slice()).execute(&pool).await.unwrap();
+    let mut updated = event(&provider, "user.projection.updated", APP, 4, "Newest");
+    updated["projection"]["picture_url"] = Value::Null;
     expect(
         webhook(&app, &updated, &CURRENT, 301).await,
         S::UNAUTHORIZED,
@@ -1863,6 +1867,8 @@ async fn jwks_handoff_live_introspection_fenced_refresh_webhooks_and_operator_re
     ] {
         expect(webhook(&app, delivery, &CURRENT, 0).await, S::NO_CONTENT).await;
     }
+    assert!(sqlx::query_scalar::<_, bool>("SELECT avatar_bytes IS NULL AND avatar_sha256 IS NULL AND avatar_mime IS NULL FROM accounts WHERE id=$1")
+        .bind(account).fetch_one(&pool).await.unwrap());
     let late = event(
         &provider,
         "user.projection.disabled",

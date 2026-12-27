@@ -205,7 +205,9 @@ Web Push uses RFC 8291 `aes128gcm` encryption and RFC 8292 VAPID authentication 
 
 ### Outbound webhooks
 
-Organization owners and admins manage Organization default webhooks. A Workspace inherits those defaults unless inheritance is disabled. Callers with Workspace policy authority manage registrations for that Workspace. Each registration has its own identity, immutable HTTPS URL, signing key, enabled state, and explicit event types. Two registrations with the same destination receive independent deliveries. See [Browser management](09-http-ws-cli-and-mcp-contracts.md#outbound-webhook-management).
+Organization owners and admins manage Organization default webhooks. An active Workspace inherits an Organization registration when inheritance is on and its ID matches the registration’s optional Workspace selection. Core rechecks the selection before each send attempt. A pending delivery whose Workspace is now excluded finishes as `skipped_ineligible`; an outstanding send retains its existing outcome and lease semantics.
+
+Callers with Workspace policy authority manage registrations for that Workspace. Each registration has its own identity, immutable HTTPS URL, signing key, enabled state, and explicit event types. Two registrations with the same destination receive independent deliveries. See [Browser management](09-http-ws-cli-and-mcp-contracts.md#outbound-webhook-management).
 
 Each delivery contains exactly `event_id`, `event_type`, `occurred_at` (UTC RFC 3339), `organization_id`, `workspace_id`, and `data`. Every `data` object contains UUIDs `card_id` and `board_id` and integer `revision`. The event catalog has five entries:
 

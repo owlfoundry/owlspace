@@ -34,8 +34,9 @@ macro_rules! dispatch_targets_sql {
     ($target:literal, $filter:literal) => {
         concat!("SELECT a.id, a.machine_id, a.owner_account_id, a.permissions FROM workspace_machines b
             JOIN agents a USING (organization_id, workspace_id, machine_id)
+            JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
             WHERE (b.organization_id, b.workspace_id) = ($1, $2)
-              AND b.detached_at IS NULL AND a.removed_at IS NULL AND a.disabled_at IS NULL
+              AND b.detached_at IS NULL AND m.retired_at IS NULL AND a.removed_at IS NULL AND a.disabled_at IS NULL
               AND (a.ownership_mode='workspace_shared' OR EXISTS (SELECT 1 FROM agent_credentials c WHERE
                   (c.organization_id, c.workspace_id, c.agent_id, c.credential_version) = (a.organization_id, a.workspace_id, a.id, a.credential_version)
                   AND c.revoked_at IS NULL)) AND ", $target, $filter)
@@ -517,7 +518,7 @@ pub(crate) async fn dispatch_target_owner(
     machine: Uuid,
 ) -> Result<Option<Uuid>> {
     sqlx::query_scalar(
-        "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2)",
+        "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2) AND retired_at IS NULL",
     )
     .bind(scope.organization_id)
     .bind(machine)

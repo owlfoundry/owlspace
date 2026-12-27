@@ -78,8 +78,19 @@ pub struct EnrollmentRequest {
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct EnrollmentIssued {
     pub code: String,
+    pub setup_id: Uuid,
     #[schema(value_type = String, format = DateTime)]
     pub expires_at: String,
+}
+
+/// Status of a local enrollment issued to the signed-in account.
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct EnrollmentReceipt {
+    pub setup_id: Uuid,
+    #[schema(format = DateTime)]
+    pub expires_at: String,
+    #[schema(required = true)]
+    pub redeemed_machine_id: Option<Uuid>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]

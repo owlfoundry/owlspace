@@ -41,6 +41,8 @@ pub enum AuthProvider {
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct SessionContext {
+    #[schema(required = true)]
+    pub avatar_url: Option<String>,
     pub account_id: Uuid,
     pub csrf_token: String,
     pub must_change_password: bool,
@@ -118,6 +120,8 @@ pub struct CreatedWorkspace {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct OrgMembership {
+    #[schema(required = true)]
+    pub avatar_url: Option<String>,
     pub account_id: Uuid,
     pub display_name: String,
     pub role: OrgRole,
@@ -130,6 +134,8 @@ pub struct OrgMembershipUpdate {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct WorkspaceMembership {
+    #[schema(required = true)]
+    pub avatar_url: Option<String>,
     pub account_id: Uuid,
     pub principal_id: Uuid,
     pub display_name: String,

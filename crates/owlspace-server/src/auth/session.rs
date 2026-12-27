@@ -83,6 +83,7 @@ pub(super) struct SessionLive {
     account_id: Uuid,
     pub(super) email: Option<String>,
     pub(super) display_name: String,
+    pub(super) avatar_sha256: Option<Vec<u8>>,
     verifier: Vec<u8>,
     pub(super) push_enrollment_generation: i64,
     pub(super) password_version: Option<i64>,
@@ -222,7 +223,7 @@ impl AuthService {
     }
 
     async fn session_row(&self, db: &mut PgConnection, id: Uuid) -> Result<SessionLive> {
-        let row: SessionLive = sqlx::query_as("SELECT s.account_id, a.email, a.display_name, s.verifier, s.password_version, s.push_enrollment_generation,
+        let row: SessionLive = sqlx::query_as("SELECT s.account_id, a.email, a.display_name, a.avatar_sha256, s.verifier, s.password_version, s.push_enrollment_generation,
             coalesce(c.must_change_password AND s.password_version IS NOT NULL, false) AS must_change_password,
             s.owlauth_project_id, s.owlauth_app_id, s.owlauth_subject, s.provider_session_id, s.provider_tokens,
             s.provider_access_expires_at, s.refresh_claim, s.expires_at, s.refresh_deadline,

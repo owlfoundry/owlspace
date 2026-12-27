@@ -116,6 +116,7 @@ pub(super) async fn read_session(
         idle_renewal_available: session.idle_renewal_available(),
         email: profile.email,
         display_name: profile.display_name,
+        avatar_url: super::avatar::url(account_id, profile.avatar_sha256.as_deref()),
         organizations,
         capabilities: Some(capabilities),
     }))

@@ -105,6 +105,21 @@ pub struct ExtensionSurface {
     pub href: String,
 }
 
+/// Caller-scoped label for one Organization in Browser discovery.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct OrganizationBadge {
+    pub organization_id: Uuid,
+    pub label: String,
+    /// Optional semantic tone, such as `neutral`, `accent`, or `warning`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tone: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_label: Option<String>,
+    /// Same-origin absolute path, under the same rules as an extension surface.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_href: Option<String>,
+}
+
 /// Caller-scoped notice returned by Browser discovery.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct DeploymentNotice {
@@ -165,6 +180,9 @@ pub struct CapabilitiesResponse {
     pub space_files_enabled: bool,
     /// Authorized extension surfaces for the current caller.
     pub surfaces: Vec<ExtensionSurface>,
+    /// Authorized Organization labels for the current caller.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub organization_badges: Vec<OrganizationBadge>,
     /// Active deployment banners for the current caller.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub notices: Option<Vec<DeploymentNotice>>,
@@ -364,6 +382,8 @@ pub enum HumanPresence {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 pub struct WorkspaceHuman {
+    #[schema(required = true)]
+    pub avatar_url: Option<String>,
     pub account_id: Uuid,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub principal_id: Option<Uuid>,
@@ -642,7 +662,7 @@ mod openapi_paths {
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
         auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::renew_session, auth_openapi::logout,
         auth_openapi::change_password, auth_openapi::complete_password_reset,
-        auth_openapi::owner_create_account, auth_openapi::owner_issue_reset, auth_openapi::owner_list_accounts,
+        auth_openapi::account_avatar, auth_openapi::owner_create_account, auth_openapi::owner_issue_reset, auth_openapi::owner_list_accounts,
         auth_openapi::owner_disable_account, auth_openapi::owner_restore_account, auth_openapi::owner_revoke_account_sessions,
         auth_openapi::owlauth_config, auth_openapi::owlauth_start, auth_openapi::owlauth_callback,
         auth_openapi::mint_pat, auth_openapi::mint_code, auth_openapi::list_pat_credentials,
@@ -662,10 +682,12 @@ mod openapi_paths {
         cloud_agents_openapi::get_cloud_webhook,
         cloud_agents_openapi::put_cloud_webhook_secret,
         fleet_openapi::issue_enrollment,
+        fleet_openapi::enrollment_receipt,
         fleet_openapi::list_organization_machines,
         fleet_openapi::list_workspace_machines,
         fleet_openapi::list_workspace_agents,
         fleet_openapi::get_machine,
+        fleet_openapi::retire_machine,
         fleet_openapi::revoke_machine,
         fleet_openapi::get_binding,
         fleet_openapi::attach_machine,
@@ -789,6 +811,7 @@ mod openapi_paths {
         DeploymentCapabilities,
         SurfaceScope,
         ExtensionSurface,
+        OrganizationBadge,
         DeploymentNotice,
         CapabilitiesResponse,
         pages::PagesListResponse,

@@ -205,6 +205,7 @@ pub(super) struct Batch {
     pub(super) oldest_expiry: Option<OffsetDateTime>,
     pub(super) automation: Option<AutomationCursor>,
     pub(super) advanced: bool,
+    pub(super) budget_yield: super::BudgetYield,
     pub(super) failure: Option<BatchFailure>,
 }
 
@@ -588,8 +589,9 @@ async fn slice(
 
     let mut outcome = DueJobOutcome::default();
     let mut failure = None;
+    let mut yielded_kinds = 0;
     for _ in 0..MAX_BATCHES {
-        let runnable = pass.runnable(hooks);
+        let runnable = pass.runnable(hooks) & !yielded_kinds;
         if runnable == 0 {
             break;
         }
@@ -655,6 +657,7 @@ async fn slice(
             }
         };
         let failed = batch.failure.is_some();
+        let budget_yield = batch.budget_yield == super::BudgetYield::Unattempted;
         if let Some(BatchFailure::Error(error)) = batch.failure.take() {
             tracing::warn!(maintenance_kind = kind.name(), %error, "maintenance batch failed");
             failure.get_or_insert(error);
@@ -702,7 +705,7 @@ async fn slice(
             }
         } else if !matches!(kind, Kind::Extensions) {
             let progressing = batch.more_possible && (batch.processed > 0 || batch.advanced);
-            if failed || !progressing {
+            if failed || (!progressing && !budget_yield) {
                 let prior = pass
                     .kind_stalls
                     .get(&index)
@@ -715,6 +718,9 @@ async fn slice(
             }
             // A healthy intermediate page says nothing about blocked rows at the end
             // of a revisited scan. Clear the stall history only when the kind completes.
+        }
+        if budget_yield {
+            yielded_kinds |= 1 << index;
         }
         if let Some(cursor) = batch.automation {
             pass.automation_cursor = sqlx::types::Json(cursor);

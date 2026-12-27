@@ -157,6 +157,7 @@ impl AuthService {
                     .delete(logout),
             )
             .route("/auth/session/renew", post(renew_session))
+            .route("/accounts/{account}/avatar", get(super::avatar::get))
             .merge(super::administration::routes(self.tenancy))
             .route("/auth/invite", post(accept_invite))
             .route(
@@ -242,9 +243,15 @@ pub(super) const CONTENT_JSON_LIMIT: DefaultBodyLimit = DefaultBodyLimit::max(2 
 
 async fn no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
-    response
-        .headers_mut()
-        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    if response
+        .extensions()
+        .get::<super::avatar::PrivateAvatar>()
+        .is_none()
+    {
+        response
+            .headers_mut()
+            .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    }
     response.headers_mut().insert(
         header::REFERRER_POLICY,
         HeaderValue::from_static("no-referrer"),
@@ -419,6 +426,14 @@ struct AccountListQuery {
     limit: Option<u16>,
 }
 
+type AccountListRow = (
+    Uuid,
+    String,
+    crate::authority::OrgRole,
+    i64,
+    Option<Vec<u8>>,
+);
+
 async fn list_accounts(
     State(service): State<AuthService>,
     session: VerifiedSession,
@@ -430,8 +445,8 @@ async fn list_accounts(
     }
     let mut tx = service.begin_read().await?;
     let org = read_fixed_owner(&service, &mut tx, &session).await?;
-    let rows: Vec<(Uuid, String, crate::authority::OrgRole, i64)> = sqlx::query_as(
-        "SELECT a.id,a.display_name,m.role,a.access_revision
+    let rows: Vec<AccountListRow> = sqlx::query_as(
+        "SELECT a.id,a.display_name,m.role,a.access_revision,CASE WHEN a.status = 'active' THEN a.avatar_sha256 END
         FROM organization_members m JOIN accounts a ON a.id=m.account_id
         WHERE m.organization_id=$1 AND m.active AND a.status=$2 AND ($3::uuid IS NULL OR a.id>$3)
         ORDER BY a.id LIMIT $4",
@@ -451,7 +466,8 @@ async fn list_accounts(
         .into_iter()
         .take(usize::from(limit))
         .map(
-            |(account_id, display_name, role, revision)| AccountSummary {
+            |(account_id, display_name, role, revision, avatar_hash)| AccountSummary {
+                avatar_url: super::avatar::url(account_id, avatar_hash.as_deref()),
                 account_id,
                 display_name,
                 role: role.into(),

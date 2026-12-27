@@ -212,8 +212,9 @@ pub(crate) async fn enqueue_batch<'a>(
     ), matching AS MATERIALIZED (
         SELECT h.id,h.scope_key,h.event_types FROM outbound_webhooks h JOIN workspaces w
           ON w.organization_id=h.organization_id AND w.id=$2
-        WHERE h.organization_id=$1 AND h.enabled AND h.event_types && $4
+        WHERE h.organization_id=$1 AND w.status = 'active' AND h.enabled AND h.event_types && $4
           AND (h.workspace_id=w.id OR (h.workspace_id IS NULL AND w.inherit_org_webhooks))
+          AND (h.target_workspace_ids IS NULL OR w.id = ANY(h.target_workspace_ids))
         ORDER BY h.id FOR KEY SHARE OF h
     ), inserted AS (
         INSERT INTO notification_deliveries (id,organization_id,workspace_id,kind,state,

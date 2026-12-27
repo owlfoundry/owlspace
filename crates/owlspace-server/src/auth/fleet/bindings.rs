@@ -272,7 +272,7 @@ impl AuthService {
                 JOIN workspaces w ON (w.organization_id,w.id)=(b.organization_id,b.workspace_id)
                 WHERE (b.organization_id,b.machine_id)=(m.organization_id,m.id)
                     AND b.detached_at IS NULL AND w.status<>'deleted')
-             FROM machines m WHERE (m.organization_id,m.id)=($1,$2)",
+             FROM machines m WHERE (m.organization_id,m.id)=($1,$2) AND m.retired_at IS NULL",
         )
         .bind(machine.organization_id)
         .bind(machine.id)
@@ -298,7 +298,7 @@ impl AuthService {
         let mut tx = self.begin_read().await?;
         let machine = self.read_machine_credential(&mut tx, bearer).await?;
         let (current, machine_kind): (i64, String) = sqlx::query_as(
-            "SELECT binding_version, kind FROM machines WHERE (organization_id,id)=($1,$2)",
+            "SELECT binding_version, kind FROM machines WHERE (organization_id,id)=($1,$2) AND retired_at IS NULL",
         )
         .bind(machine.organization_id)
         .bind(machine.id)
@@ -394,7 +394,7 @@ impl AuthService {
         let authorizer = self.authority.authorizer();
         attached(tx, scope, id).await?;
         let owner: Option<Uuid> = sqlx::query_scalar(
-            "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2)",
+            "SELECT owner_account_id FROM machines WHERE (organization_id, id) = ($1, $2) AND retired_at IS NULL",
         )
         .bind(scope.organization_id)
         .bind(id)
@@ -424,7 +424,7 @@ impl AuthService {
         let (name, kind, default_agent_id, owner, provider_kind, workspace_scope): WorkspaceMachineRow = sqlx::query_as("SELECT m.name, m.kind, b.default_agent_id, m.owner_account_id, c.provider_kind, c.workspace_scope
             FROM workspace_machines b JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
             LEFT JOIN cloud_service_connections c ON (c.organization_id, c.machine_id) = (m.organization_id, m.id)
-            WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3)")
+            WHERE (b.organization_id, b.workspace_id, b.machine_id) = ($1, $2, $3) AND m.retired_at IS NULL")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(&mut *tx).await?;
         let byo = provider_kind.is_some();
         let owner_can_write = match self

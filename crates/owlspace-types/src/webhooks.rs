@@ -12,6 +12,9 @@ pub struct OutboundWebhook {
     /// Null for an Organization default.
     #[schema(required = true)]
     pub workspace_id: Option<Uuid>,
+    /// Selected Workspaces for an Organization registration; null means all.
+    #[schema(required = true)]
+    pub target_workspace_ids: Option<Vec<Uuid>>,
     pub url: String,
     pub enabled: bool,
     pub event_types: Vec<String>,
@@ -39,6 +42,9 @@ pub struct CreateOutboundWebhook {
     pub signing_secret: String,
     pub enabled: bool,
     pub event_types: Vec<String>,
+    /// Omit or send null to target all Workspaces.
+    #[serde(default)]
+    pub target_workspace_ids: Option<Vec<Uuid>>,
 }
 
 /// Change a registration using its current revision.
@@ -48,6 +54,14 @@ pub struct UpdateOutboundWebhook {
     pub expected_revision: i64,
     pub enabled: Option<bool>,
     pub event_types: Option<Vec<String>>,
+    /// Omit to keep the selection; null restores all Workspaces.
+    #[serde(
+        default,
+        deserialize_with = "crate::kanban::present",
+        skip_serializing_if = "Option::is_none"
+    )]
+    #[schema(value_type = Option<Vec<Uuid>>)]
+    pub target_workspace_ids: Option<Option<Vec<Uuid>>>,
     /// Replacement 32-byte HMAC key, encoded as unpadded base64url.
     #[schema(write_only)]
     pub signing_secret: Option<String>,

@@ -86,6 +86,8 @@ pub enum AccountStatus {
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct AccountSummary {
+    #[schema(required = true)]
+    pub avatar_url: Option<String>,
     pub account_id: Uuid,
     pub display_name: String,
     pub role: crate::administration::OrgRole,
