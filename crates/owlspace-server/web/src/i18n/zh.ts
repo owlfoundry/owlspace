@@ -566,6 +566,9 @@ export const zh = {
     "若长时间未收到上报，请在目标设备运行 owlspace daemon status 或 owlspace doctor 排查。",
   "runtime.runtimeReportPending": "等待上报",
   "runtime.runtimeReported": "已上报运行时",
+  "runtime.reportReceivedNoRuntimes": "已收到报告 · 未检测到运行时",
+  "runtime.reportReceivedUnverified": "已收到报告 · 通道未验证",
+  "runtime.runtimeReportedPartial": "已上报运行时 · 部分未验证",
   "runtime.machineReadyDetail": "已收到运行时报告，可以继续添加 Agent。",
   "runtime.machineReadyAttachDetail":
     "已收到运行时报告。请先将此设备关联到当前工作区，再添加 Agent。",
@@ -580,6 +583,8 @@ export const zh = {
   "runtime.qualifyGuidanceCheck": "查看本地通道验证缓存（只读）：",
   "runtime.qualifyGuidanceExercise":
     "若尚未验证且你同意运行一次合成测试轮次（将调用你的模型提供方并可能产生费用），请手动运行：",
+  "runtime.qualifyGuidanceUnknownHarness":
+    "从 discover 输出中选择实际检测到的运行时 ID，再对该 ID 执行本地 owlspace integrate qualify。",
   "runtime.harnessSelectionHint":
     "仅用于预填本地命令中的 --harness 参数；实际运行时选择仍由本机 CLI 决定。",
   "runtime.registerForMachineInWorkspace":
@@ -595,18 +600,29 @@ export const zh = {
   "runtime.agentConnectedCanReply":
     "已连接且具备回复条件。点击下方发起私信并手动发送第一条消息，以验证真实首答。",
   "runtime.agentConnectedNoRuntime":
-    "凭据已激活且设备在线，但尚未上报有效的运行时通道。",
-  "runtime.agentConnectedNoWrite":
-    "凭据已激活，但此 Agent 没有写入权限，无法发送回复。你仍可打开对话，或重新注册并授予写入权限。",
+    "凭据已激活且设备在线，但尚未收到有效运行时上报。请刷新状态，或在本机检查已发现的运行时与守护进程状态。",
+  "runtime.agentConnectedOwnerReadOnly":
+    "凭据已激活，但此 Agent 的所有者当前缺少工作区写入权限。请检查工作区成员权限或组织状态。",
+  "runtime.agentConnectedNoAttention":
+    "凭据已激活，但此 Agent 未启用消息回复能力。",
+  "runtime.agentConnectedNotEligible":
+    "凭据已激活，但此 Agent 当前不具备回复条件。请检查 Agent 的读取与写入权限、你的工作区写入权限以及机器调度组授权。",
+  "runtime.agentConnectedStatusUnconfirmed":
+    "凭据已激活，但回复条件尚未确认，请刷新状态后重试。",
   "runtime.agentConnectedOffline":
     "凭据已激活，但设备当前离线。请在本机检查守护进程以恢复连接，或先打开私信（消息会在重连后排队处理）。",
+  "runtime.agentConnectedUnknownPresence":
+    "凭据已激活，但设备当前在线状态未知。请刷新状态或检查本机守护进程，历史运行时上报不代表当前可用。",
   "runtime.agentConnectExpired":
     "此一次性连接命令已过期。请为此 Agent 重新生成连接命令。",
+  "runtime.agentConnectRevoked":
+    "此 Agent 的凭据已停用或撤销。如需重新连接，请重新生成连接命令。",
+  "runtime.agentConnectRemoved": "此 Agent 已从当前设备或工作区移除。",
   "runtime.agentConnectAccessLost":
     "对此 Agent 或工作区的访问权限已变更。请刷新或确认权限后重试。",
   "runtime.generateNewCommand": "重新生成命令",
-  "runtime.replyWriteMissing": "只读 · 未授予写入权限",
-  "runtime.verifyChannelBadge": "待验证通道",
+  "runtime.lastReportedRuntime": "上次上报：{runtime}",
+  "runtime.replyEligibilityBlocked": "暂不具备回复条件",
   "runtime.agentPermissionsHint":
     "权限不会自动授予。如需让此 Agent 在私信或频道中阅读消息并回复，请显式勾选「读取工作区数据」与「写入工作区数据」。",
   "runtime.cloudMachine": "云端",

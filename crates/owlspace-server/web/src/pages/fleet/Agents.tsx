@@ -605,41 +605,63 @@ function useAgentConnectionStatus(
         machine: reveal.path.machine,
       }
     : { org: "", workspace: "", machine: "" };
-  const binding = useQuery({
-    ...machineBindingOptions(bindingPath),
-    enabled: Boolean(reveal),
-    refetchOnWindowFocus: false,
-  });
-  const agent = reveal
-    ? readable(binding)?.agents.find(
-        (row) => row.agent_id === reveal.path.agent,
-      )
-    : undefined;
-  const [expiredKey, setExpiredKey] = useState<string>();
   const revealKey = reveal
     ? `${reveal.path.agent}:${reveal.expiresAt}`
     : undefined;
+  const binding = useQuery({
+    ...machineBindingOptions(bindingPath),
+    queryKey: ["machine-binding", bindingPath, "onboarding", revealKey],
+    enabled: Boolean(reveal),
+    refetchOnWindowFocus: false,
+  });
+  const bindingSnapshot = reveal ? readable(binding) : undefined;
+  const bindingLoaded = bindingSnapshot !== undefined;
+  const agent = bindingSnapshot?.agents.find(
+    (row) => row.agent_id === reveal?.path.agent,
+  );
+  const [expiredKey, setExpiredKey] = useState<string>();
+  const [activatedKey, setActivatedKey] = useState<string>();
+  const wasActivated = Boolean(
+    revealKey && (activatedKey === revealKey || agent?.credential_active),
+  );
   const expired = Boolean(
     reveal &&
     revealKey &&
     (expiredKey === revealKey ||
       (!agent?.credential_active &&
+        !wasActivated &&
         Date.parse(reveal.expiresAt) <= Date.now())),
   );
 
   useEffect(() => {
-    if (!reveal || !revealKey || agent?.credential_active || expired) return;
+    if (revealKey && agent?.credential_active && activatedKey !== revealKey) {
+      setActivatedKey(revealKey);
+    }
+  }, [revealKey, agent?.credential_active, activatedKey]);
+
+  useEffect(() => {
+    if (
+      !reveal ||
+      !revealKey ||
+      agent?.credential_active ||
+      wasActivated ||
+      expired
+    )
+      return;
     const delayMs = Math.max(0, Date.parse(reveal.expiresAt) - Date.now());
     const timer = setTimeout(() => {
       setExpiredKey(revealKey);
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [reveal, revealKey, agent?.credential_active, expired]);
+  }, [reveal, revealKey, agent?.credential_active, wasActivated, expired]);
 
   const manualRefresh = useAction();
   const lost = accessLost(binding.error) || accessLost(manualRefresh.error);
   const state = deriveAgentOnboardingState({
     codeIssued: Boolean(reveal),
+    hasCode: Boolean(reveal?.code),
+    wasActivated,
+    agentMissing: Boolean(reveal && bindingLoaded && !agent),
     expired,
     accessLost: lost,
     agent,
@@ -703,6 +725,7 @@ function ConnectionInstructions({
   confirmClose,
   close,
   nextSteps,
+  useDialogChrome = false,
 }: {
   connection: IssuedConnection;
   status: AgentOnboardingState;
@@ -718,13 +741,16 @@ function ConnectionInstructions({
   confirmClose: () => void;
   close: () => void;
   nextSteps?: ReactNode;
+  useDialogChrome?: boolean;
 }) {
   const { t } = useLocale();
   const { path, code, harness } = connection;
   const { machine, workspace, agent: agentId } = path;
   const statusTone =
-    status.phase === "expired"
-      ? "expired"
+    status.phase === "expired" ||
+    status.phase === "revoked" ||
+    status.phase === "removed"
+      ? status.phase
       : status.phase === "access_lost"
         ? "access_lost"
         : status.phase === "online" && status.canReply
@@ -734,6 +760,9 @@ function ConnectionInstructions({
             : "waiting";
   const showCommands = status.phase === "waiting" && Boolean(code);
   const qualifyTarget = harness || status.observedHarness || undefined;
+  const observedLabel = status.observedHarness
+    ? `${runtimeName(status.observedHarness)}${status.observedChannel ? ` · ${status.observedChannel}` : ""}`
+    : undefined;
   return (
     <div className="stack">
       {showCommands && code && (
@@ -776,134 +805,169 @@ function ConnectionInstructions({
           </div>
         </>
       )}
-      <section
-        className="onboarding-status"
-        data-state={statusTone}
-        role="status"
-        aria-live="polite"
-      >
-        {status.phase === "waiting" ? (
-          <div className="onboarding-status-row">
-            <div className="onboarding-status-copy-group">
-              <span className="onboarding-dot" aria-hidden="true" />
-              <div className="onboarding-status-text">
-                <strong>{t("runtime.waitingForAgentConnection")}</strong>
-              </div>
-            </div>
-            <Button size="sm" pending={refreshing} onClick={onRefresh}>
-              {t("runtime.refreshStatus")}
-            </Button>
-          </div>
-        ) : status.phase === "expired" ? (
-          <div className="onboarding-status-row">
-            <p className="onboarding-status-copy">
-              {t("runtime.agentConnectExpired")}
-            </p>
-            {onRegenerate && (
-              <Button
-                size="sm"
-                variant="primary"
-                pending={Boolean(regenerating)}
-                onClick={onRegenerate}
-              >
-                {t("runtime.generateNewCommand")}
-              </Button>
-            )}
-          </div>
-        ) : status.phase === "access_lost" ? (
-          <p className="onboarding-status-copy">
-            {t("runtime.agentConnectAccessLost")}
-          </p>
-        ) : (
-          <>
+      {!(useDialogChrome && status.phase === "waiting") && (
+        <section
+          className="onboarding-status"
+          data-state={statusTone}
+          role="status"
+          aria-live="polite"
+        >
+          {status.phase === "waiting" ? (
             <div className="onboarding-status-row">
-              <div className="onboarding-status-identity">
-                <Icon name="check" className="onboarding-status-icon" />
-                <strong>
-                  <bdi>{agent?.name ?? agentId.slice(0, 8)}</bdi>
-                </strong>
+              <div className="onboarding-status-copy-group">
+                <span className="onboarding-dot" aria-hidden="true" />
+                <div className="onboarding-status-text">
+                  <strong>{t("runtime.waitingForAgentConnection")}</strong>
+                </div>
               </div>
-              {(status.phase === "connected" ||
-                status.needsRuntimeQualification) && (
+              <Button size="sm" pending={refreshing} onClick={onRefresh}>
+                {t("runtime.refreshStatus")}
+              </Button>
+            </div>
+          ) : status.phase === "expired" || status.phase === "revoked" ? (
+            <div className="onboarding-status-row">
+              <p className="onboarding-status-copy">
+                {t(
+                  status.phase === "revoked"
+                    ? "runtime.agentConnectRevoked"
+                    : "runtime.agentConnectExpired",
+                )}
+              </p>
+              {onRegenerate && (
                 <Button
                   size="sm"
-                  variant="quiet"
-                  icon={<Icon name="refresh" />}
-                  pending={refreshing}
-                  onClick={onRefresh}
+                  variant="primary"
+                  pending={Boolean(regenerating)}
+                  onClick={onRegenerate}
                 >
-                  {t("runtime.refreshStatus")}
+                  {t("runtime.generateNewCommand")}
                 </Button>
               )}
             </div>
-            <div className="onboarding-status-pills">
-              <Pill tone="success">{t("runtime.credentialActive")}</Pill>
-              <Pill
-                tone={
-                  status.presence === "online" || status.presence === "busy"
-                    ? "success"
-                    : "neutral"
-                }
-              >
-                {codeLabel(t, status.presence ?? "offline")}
-              </Pill>
-              {status.observedHarness ? (
-                <Pill tone="neutral">
-                  {runtimeName(status.observedHarness)}
-                  {status.observedChannel ? ` · ${status.observedChannel}` : ""}
-                </Pill>
-              ) : (
-                <Pill tone="warning">{t("discussions.agentNoRuntime")}</Pill>
-              )}
-              {status.runtimeSource && status.observedHarness && (
-                <Pill tone="neutral">
-                  {t(runtimeSourceLabel[status.runtimeSource])}
-                </Pill>
-              )}
-              {status.canReply ? (
-                <Pill tone="success">{t("discussions.agentCanReply")}</Pill>
-              ) : status.missingReplyWrite ? (
-                <Pill tone="warning">{t("runtime.replyWriteMissing")}</Pill>
-              ) : status.needsRuntimeQualification ? (
-                <Pill tone="warning">{t("runtime.verifyChannelBadge")}</Pill>
-              ) : null}
-            </div>
+          ) : status.phase === "removed" ? (
             <p className="onboarding-status-copy">
-              {status.phase === "connected"
-                ? t("runtime.agentConnectedOffline")
-                : status.missingReplyWrite
-                  ? t("runtime.agentConnectedNoWrite")
-                  : status.needsRuntimeQualification
-                    ? t("runtime.agentConnectedNoRuntime")
-                    : t("runtime.agentConnectedCanReply")}
+              {t("runtime.agentConnectRemoved")}
             </p>
-            {status.phase === "connected" && (
-              <RuntimeLocalGuidance mode="offline" defaultOpen />
-            )}
-            {status.phase === "online" && status.needsRuntimeQualification && (
-              <RuntimeLocalGuidance
-                mode="qualify"
-                harness={qualifyTarget}
-                defaultOpen
-              />
-            )}
-          </>
-        )}
-      </section>
-      <ErrorState
-        error={regenerateError ?? error}
-        {...(status.phase === "access_lost" ? {} : { again: onRefresh })}
-      />
-      {status.connected && nextSteps}
-      {warn ? (
-        <CodeCloseWarning cancel={cancelWarn} close={confirmClose} />
-      ) : (
-        <div className="form-actions">
-          <Button variant="secondary" onClick={close}>
-            {t(status.connected ? "common.done" : "runtime.closeSetup")}
-          </Button>
-        </div>
+          ) : status.phase === "access_lost" ? (
+            <p className="onboarding-status-copy">
+              {t("runtime.agentConnectAccessLost")}
+            </p>
+          ) : (
+            <>
+              <div className="onboarding-status-row">
+                <div className="onboarding-status-identity">
+                  <Icon name="check" className="onboarding-status-icon" />
+                  <strong>
+                    <bdi>{agent?.name ?? agentId.slice(0, 8)}</bdi>
+                  </strong>
+                </div>
+                {!status.canReply && (
+                  <Button
+                    size="sm"
+                    variant="quiet"
+                    icon={<Icon name="refresh" />}
+                    pending={refreshing}
+                    onClick={onRefresh}
+                  >
+                    {t("runtime.refreshStatus")}
+                  </Button>
+                )}
+              </div>
+              <div className="onboarding-status-pills">
+                <Pill tone="success">{t("runtime.credentialActive")}</Pill>
+                <Pill
+                  tone={
+                    status.presence === "online" || status.presence === "busy"
+                      ? "success"
+                      : "neutral"
+                  }
+                >
+                  {codeLabel(t, status.presence ?? "offline")}
+                </Pill>
+                {observedLabel ? (
+                  <Pill tone="neutral">
+                    {status.phase === "online"
+                      ? observedLabel
+                      : t("runtime.lastReportedRuntime", {
+                          runtime: observedLabel,
+                        })}
+                  </Pill>
+                ) : (
+                  <Pill tone="warning">{t("discussions.agentNoRuntime")}</Pill>
+                )}
+                {status.phase === "online" &&
+                  status.runtimeSource &&
+                  status.observedHarness && (
+                    <Pill tone="neutral">
+                      {t(runtimeSourceLabel[status.runtimeSource])}
+                    </Pill>
+                  )}
+                {status.phase === "online" &&
+                  (status.canReply ? (
+                    <Pill tone="success">{t("discussions.agentCanReply")}</Pill>
+                  ) : status.replyEligibility === "owner_read_only" ? (
+                    <Pill tone="warning">
+                      {t("runtime.messageOwnerReadOnly")}
+                    </Pill>
+                  ) : status.replyEligibility === "no_attention" ? (
+                    <Pill tone="warning">
+                      {t("runtime.messageNoAttention")}
+                    </Pill>
+                  ) : status.replyEligibility === "ineligible" ||
+                    status.replyEligibility === "unknown" ? (
+                    <Pill tone="warning">
+                      {t("runtime.replyEligibilityBlocked")}
+                    </Pill>
+                  ) : null)}
+              </div>
+              <p className="onboarding-status-copy">
+                {status.phase === "connected"
+                  ? status.presence === "unknown"
+                    ? t("runtime.agentConnectedUnknownPresence")
+                    : t("runtime.agentConnectedOffline")
+                  : status.canReply
+                    ? t("runtime.agentConnectedCanReply")
+                    : status.replyEligibility === "owner_read_only"
+                      ? t("runtime.agentConnectedOwnerReadOnly")
+                      : status.replyEligibility === "no_attention"
+                        ? t("runtime.agentConnectedNoAttention")
+                        : status.replyEligibility === "ineligible"
+                          ? t("runtime.agentConnectedNotEligible")
+                          : !status.runtimeReported
+                            ? t("runtime.agentConnectedNoRuntime")
+                            : t("runtime.agentConnectedStatusUnconfirmed")}
+              </p>
+              {status.phase === "connected" && (
+                <RuntimeLocalGuidance mode="offline" defaultOpen />
+              )}
+              {status.phase === "online" && !status.runtimeReported && (
+                <RuntimeLocalGuidance
+                  mode={qualifyTarget ? "qualify" : "discover"}
+                  harness={qualifyTarget}
+                  defaultOpen
+                />
+              )}
+            </>
+          )}
+        </section>
       )}
+      {!useDialogChrome && (
+        <ErrorState
+          error={regenerateError ?? error}
+          {...(status.phase === "access_lost" ? {} : { again: onRefresh })}
+        />
+      )}
+      {status.connected && nextSteps}
+      {!useDialogChrome &&
+        (warn ? (
+          <CodeCloseWarning cancel={cancelWarn} close={confirmClose} />
+        ) : (
+          <div className="form-actions">
+            <Button variant="secondary" onClick={close}>
+              {t(status.connected ? "common.done" : "runtime.closeSetup")}
+            </Button>
+          </div>
+        ))}
     </div>
   );
 }
@@ -920,9 +984,11 @@ function ConnectCodeDialog({
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
+  const formId = useId();
   const detected = observed?.harnesses ?? [];
   const harnesses = availableHarnesses(detected);
   const [issuing, setIssuing] = useState(false);
+  const [formError, setFormError] = useState<unknown>(null);
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [warn, setWarn] = useState(false);
   const regenerate = useAction();
@@ -951,6 +1017,7 @@ function ConnectCodeDialog({
         { params: { path } },
       ),
     );
+    setFormError(null);
     setReveal({
       path: { ...path, agent: agent_id },
       code,
@@ -962,6 +1029,65 @@ function ConnectCodeDialog({
 
   const exit = () =>
     connection.state.shouldWarnOnClose ? setWarn(true) : close();
+  const connectError = regenerate.error ?? connection.error;
+  const alert: ReactNode = reveal ? (
+    connectError ? (
+      <ErrorState
+        error={connectError}
+        {...(connection.state.phase === "access_lost"
+          ? {}
+          : { again: connection.refreshNow })}
+      />
+    ) : undefined
+  ) : formError ? (
+    <ErrorState error={formError} />
+  ) : undefined;
+  const footer = reveal ? (
+    warn ? (
+      <CodeCloseWarning cancel={() => setWarn(false)} close={close} />
+    ) : connection.state.phase === "waiting" ? (
+      <div className="onboarding-footer">
+        <div
+          className="onboarding-footer-status"
+          data-state="waiting"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="onboarding-dot" aria-hidden="true" />
+          <span className="onboarding-footer-label">
+            {t("runtime.waitingForAgentConnection")}
+          </span>
+          <Button
+            variant="quiet"
+            size="sm"
+            icon={<Icon name="refresh" />}
+            pending={connection.refreshing}
+            onClick={connection.refreshNow}
+          >
+            {t("runtime.refreshStatus")}
+          </Button>
+        </div>
+        <div className="onboarding-footer-actions">
+          <Button variant="secondary" onClick={exit}>
+            {t("runtime.closeSetup")}
+          </Button>
+        </div>
+      </div>
+    ) : (
+      <Button variant="secondary" onClick={exit}>
+        {t(connection.state.connected ? "common.done" : "runtime.closeSetup")}
+      </Button>
+    )
+  ) : (
+    <>
+      <Button disabled={issuing} onClick={close}>
+        {t("common.cancel")}
+      </Button>
+      <Button type="submit" form={formId} variant="primary" disabled={issuing}>
+        {issuing ? t("auth.saving") : t("runtime.generateToken")}
+      </Button>
+    </>
+  );
   return (
     <Dialog
       title={t("runtime.connectAgent")}
@@ -969,6 +1095,8 @@ function ConnectCodeDialog({
       close={exit}
       dismissible={!issuing && !regenerate.pending}
       kind="agent-setup"
+      alert={alert}
+      footer={footer}
     >
       {reveal ? (
         <ConnectionInstructions
@@ -987,16 +1115,16 @@ function ConnectCodeDialog({
           cancelWarn={() => setWarn(false)}
           confirmClose={close}
           close={exit}
+          useDialogChrome
         />
       ) : (
         <OperationForm
+          formId={formId}
+          hideActions
+          hideError
+          onErrorChange={setFormError}
           label={t("runtime.generateToken")}
           onPendingChange={setIssuing}
-          alternative={(locked) => (
-            <Button disabled={locked} onClick={close}>
-              {t("common.cancel")}
-            </Button>
-          )}
           onSubmit={async (form) => {
             await issueForExisting(
               field(form, "harness") || initialHarness(harnesses),
@@ -1053,6 +1181,7 @@ export function RegisterAgent({
   close,
   refresh,
   embed,
+  render,
   onDialogState,
   nextSteps,
 }: {
@@ -1067,6 +1196,12 @@ export function RegisterAgent({
     _content: ReactNode,
     _state: { close: () => void; locked: boolean },
   ) => ReactNode;
+  render?: (
+    _content: ReactNode,
+    _footer: ReactNode,
+    _alert: ReactNode,
+    _state: { close: () => void; locked: boolean },
+  ) => ReactNode;
   nextSteps?: (
     _agentId: string,
     _agent?: Schema<"AgentRegistration">,
@@ -1074,11 +1209,13 @@ export function RegisterAgent({
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
 }) {
   const { t } = useLocale();
+  const formId = useId();
   const [agentId] = useState(() => crypto.randomUUID());
   const detected = observed?.harnesses ?? [];
   const harnesses = availableHarnesses(detected);
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [issuing, setIssuing] = useState(false);
+  const [formError, setFormError] = useState<unknown>(null);
   const [warn, setWarn] = useState(false);
   const regenerate = useAction();
   const connection = useAgentConnectionStatus(
@@ -1124,6 +1261,67 @@ export function RegisterAgent({
     refresh();
   };
 
+  const useDialogChrome = !embed;
+  const connectError = regenerate.error ?? connection.error;
+  const alert: ReactNode = reveal ? (
+    connectError ? (
+      <ErrorState
+        error={connectError}
+        {...(connection.state.phase === "access_lost"
+          ? {}
+          : { again: connection.refreshNow })}
+      />
+    ) : undefined
+  ) : formError ? (
+    <ErrorState error={formError} />
+  ) : undefined;
+  const footer = reveal ? (
+    warn ? (
+      <CodeCloseWarning cancel={() => setWarn(false)} close={close} />
+    ) : connection.state.phase === "waiting" ? (
+      <div className="onboarding-footer">
+        <div
+          className="onboarding-footer-status"
+          data-state="waiting"
+          role="status"
+          aria-live="polite"
+        >
+          <span className="onboarding-dot" aria-hidden="true" />
+          <span className="onboarding-footer-label">
+            {t("runtime.waitingForAgentConnection")}
+          </span>
+          <Button
+            variant="quiet"
+            size="sm"
+            icon={<Icon name="refresh" />}
+            pending={connection.refreshing}
+            onClick={connection.refreshNow}
+          >
+            {t("runtime.refreshStatus")}
+          </Button>
+        </div>
+        <div className="onboarding-footer-actions">
+          <Button variant="secondary" onClick={exit}>
+            {t("runtime.closeSetup")}
+          </Button>
+        </div>
+      </div>
+    ) : (
+      <Button variant="secondary" onClick={exit}>
+        {t(connection.state.connected ? "common.done" : "runtime.closeSetup")}
+      </Button>
+    )
+  ) : (
+    <>
+      <Button disabled={issuing} onClick={exit}>
+        {t("common.cancel")}
+      </Button>
+      <Button type="submit" form={formId} variant="primary" disabled={issuing}>
+        {issuing ? t("auth.saving") : t("agents.registerAgent")}
+      </Button>
+    </>
+  );
+
   const content = reveal ? (
     <ConnectionInstructions
       connection={reveal}
@@ -1142,6 +1340,7 @@ export function RegisterAgent({
       confirmClose={close}
       close={exit}
       nextSteps={nextSteps?.(reveal.path.agent, connection.agent)}
+      useDialogChrome={useDialogChrome}
     />
   ) : (
     <>
@@ -1159,6 +1358,10 @@ export function RegisterAgent({
         <p className="muted">{t("runtime.runtimesNotReported")}</p>
       )}
       <OperationForm
+        formId={useDialogChrome ? formId : undefined}
+        hideActions={useDialogChrome}
+        hideError={useDialogChrome}
+        onErrorChange={useDialogChrome ? setFormError : undefined}
         onPendingChange={setIssuing}
         label={t("agents.registerAgent")}
         onSubmit={async (form) => {
@@ -1181,6 +1384,7 @@ export function RegisterAgent({
               },
             ),
           );
+          setFormError(null);
           setReveal({
             path: { ...path, agent: agent_id },
             code,
@@ -1202,32 +1406,34 @@ export function RegisterAgent({
               />
             </Field>
             <HarnessPicker detected={detected} disabled={pending} />
-            <fieldset className="scope-choices">
+            <fieldset className="scope-choices agent-permission-choices">
               <legend>{t("agents.agentPermissions")}</legend>
               <p className="muted scope-hint">
                 {t("runtime.agentPermissionsHint")}
               </p>
-              {permissions.map(({ value, label }) => (
-                <label key={value} className="row scope-choice">
-                  <Checkbox
-                    name="permissions"
-                    value={value}
-                    defaultChecked={value === "read"}
-                  />
-                  {t(label)}
-                </label>
-              ))}
+              <div className="agent-permission-grid">
+                {permissions.map(({ value, label }) => (
+                  <label key={value} className="row scope-choice">
+                    <Checkbox name="permissions" value={value} />
+                    {t(label)}
+                  </label>
+                ))}
+              </div>
             </fieldset>
           </fieldset>
         )}
       </OperationForm>
     </>
   );
+  const embeddedState = {
+    ...state,
+    locked: issuing || regenerate.pending || !!reveal,
+  };
+  if (render) {
+    return render(content, footer, alert, embeddedState);
+  }
   return embed ? (
-    embed(content, {
-      ...state,
-      locked: issuing || regenerate.pending || !!reveal,
-    })
+    embed(content, embeddedState)
   ) : (
     <Dialog
       title={t("agents.registerAgent")}
@@ -1235,6 +1441,8 @@ export function RegisterAgent({
       close={exit}
       dismissible={!issuing && !regenerate.pending}
       kind="agent-setup"
+      alert={alert}
+      footer={footer}
     >
       {content}
     </Dialog>

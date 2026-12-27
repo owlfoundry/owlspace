@@ -587,7 +587,8 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
     const inflightA = pendingReceipts.get(setupA);
     assert.ok(inflightA, "setup A receipt check should be in flight");
 
-    // Switch workspace to Beta and issue Setup B BEFORE Setup A's receipt resolves!
+    // Switch workspace to Beta WITHOUT issuing Setup B yet:
+    // Setup A's in-flight receipt check must abort immediately and scrub code A.
     await act(async () => {
       dom.reactProps(named(dom, "Alpha")).onClick();
       await turn();
@@ -602,18 +603,23 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
       dom.reactProps(betaOption).onClick();
       await turn();
     });
-    await act(async () => {
-      dom
-        .reactProps(named(dom, "Register with this workspace scope"))
-        .onClick();
-      await turn();
-    });
     assert.equal(
       inflightA.signal.aborted,
       true,
-      "issuing Setup B must abort Setup A's in-flight receipt check",
+      "switching workspace must immediately abort Setup A's in-flight receipt check",
     );
-    // Resolve stale Setup A late with machA: MUST NOT bind onto Setup B!
+    assert.equal(
+      issueCount,
+      1,
+      "switching workspace must not auto-issue a new enrollment code",
+    );
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /owls_enr_secret_1/,
+      "switching workspace must immediately scrub Setup A's one-time code",
+    );
+
+    // Resolve stale Setup A late with machA while Beta has NOT issued: MUST NOT bind!
     await act(async () => {
       inflightA.resolve(
         Response.json({
@@ -622,6 +628,50 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
           redeemed_machine_id: machA,
         }),
       );
+      await turn();
+    });
+    assert.doesNotMatch(dom.container.textContent, /Target Device A/);
+
+    // Switch back A -> B -> A without issuing: old code A and late machA MUST NOT reappear.
+    await act(async () => {
+      dom.reactProps(named(dom, "Beta")).onClick();
+      await turn();
+    });
+    const [alphaOption] = dom.findAll(
+      dom.container,
+      (el) =>
+        el.getAttribute("role") === "option" &&
+        el.getAttribute("aria-label") === "Alpha",
+    );
+    await act(async () => {
+      dom.reactProps(alphaOption).onClick();
+      await turn();
+    });
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /owls_enr_secret_1|Target Device A/,
+      "A -> B -> A must never revive a cleared one-time code or stale receipt",
+    );
+
+    // Switch to Beta and explicitly issue Setup B.
+    await act(async () => {
+      dom.reactProps(named(dom, "Alpha")).onClick();
+      await turn();
+    });
+    const [betaAgain] = dom.findAll(
+      dom.container,
+      (el) =>
+        el.getAttribute("role") === "option" &&
+        el.getAttribute("aria-label") === "Beta",
+    );
+    await act(async () => {
+      dom.reactProps(betaAgain).onClick();
+      await turn();
+    });
+    await act(async () => {
+      dom
+        .reactProps(named(dom, "Register with this workspace scope"))
+        .onClick();
       await turn();
     });
     assert.match(dom.container.textContent, /owls_enr_secret_2/);
@@ -683,6 +733,8 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
     desired_runtime_config: null,
     observed_runtime_state: null,
   };
+
+  let currentAgents = [currentAgent];
 
   class TestFormData extends globalThis.FormData {
     constructor(form) {
@@ -757,7 +809,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
               credential_active: true,
               workspace_ids: [wsId],
             },
-            agents: [currentAgent],
+            agents: currentAgents,
           });
         }
         if (
@@ -869,7 +921,43 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
       /owlspace integrate qualify --harness codex/,
     );
 
-    // 2. Explicit grants: Write is NOT checked automatically.
+    // 2. Explicit grants: NO permission is checked by default; verify empty, read-only, and read+write payloads.
+    const permissionCheckboxes = () =>
+      dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.type === "checkbox" || el.getAttribute("type") === "checkbox") &&
+          (el.name === "permissions" ||
+            el.getAttribute("name") === "permissions"),
+      );
+    for (const box of permissionCheckboxes()) {
+      const props = dom.reactProps(box);
+      assert.equal(
+        Boolean(box.checked ?? props?.checked ?? props?.defaultChecked),
+        false,
+        "no Agent permission may be checked by default",
+      );
+    }
+
+    // Verify the primary submit button lives in the fixed dialog footer and targets the form.
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    const footer = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "FOOTER",
+    )[0];
+    assert.ok(footer, "RegisterAgent dialog should render a fixed footer");
+    const submitBtn = dom.findAll(
+      footer,
+      (el) => el.tagName === "BUTTON" && el.getAttribute("type") === "submit",
+    )[0];
+    assert.ok(
+      submitBtn,
+      "submit button should live in the fixed dialog footer",
+    );
+    assert.equal(submitBtn.getAttribute("form"), form.getAttribute("id"));
+
+    // Submit with default (empty) grants first.
     const nameInput = dom.findAll(
       dom.container,
       (el) =>
@@ -877,7 +965,6 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
         (el.name === "name" || el.getAttribute("name") === "name"),
     )[0];
     nameInput.value = "Repo Reviewer";
-    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
     await act(async () => {
       dom.reactProps(form).onSubmit({
         preventDefault() {},
@@ -886,7 +973,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
       await turn();
     });
     assert.equal(registerPayloads.length, 1);
-    assert.deepEqual(registerPayloads[0].permissions, ["read"]);
+    assert.deepEqual(registerPayloads[0].permissions, []);
     assert.equal(connectCodeCalls, 1);
     assert.match(dom.container.textContent, /owls_aconn_initial_secret/);
     assert.equal(dmPutCalls, 0);
@@ -898,47 +985,127 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
       credential_active: true,
       presence: "offline",
       response_eligible: true,
-      observed_runtime_state: null,
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:00:00Z",
+      },
     };
+    currentAgents = [currentAgent];
     await act(async () => {
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await turn();
     });
     assert.doesNotMatch(dom.container.textContent, /owls_aconn_initial_secret/);
+    assert.match(dom.container.textContent, /Last reported: Claude Code/);
+    assert.doesNotMatch(dom.container.textContent, /Can reply/);
     assert.match(dom.container.textContent, /owlspace daemon status/);
     assert.match(dom.container.textContent, /Message · Queues until online/);
     assert.equal(dmPutCalls, 0);
     assert.equal(messagePostCalls, 0);
 
-    // 4. Connected + Online WITHOUT observed runtime & WITHOUT Write grant:
-    //    must NOT claim "Can reply", and must show missing write grant!
+    // 3b. Connected + Unknown presence with historical runtime must NOT claim live readiness.
+    currentAgent = {
+      ...currentAgent,
+      presence: "unknown",
+    };
+    currentAgents = [currentAgent];
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /device presence is currently unknown/,
+    );
+    assert.doesNotMatch(dom.container.textContent, /Can reply/);
+
+    // 4. Connected + Online WITHOUT observed runtime & response_eligible=false:
+    //    must show neutral eligibility guidance (not assume missing Write) and never emit <harness-id>.
     currentAgent = {
       ...currentAgent,
       credential_active: true,
       presence: "online",
       response_eligible: false,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
       observed_runtime_state: null,
     };
+    currentAgents = [currentAgent];
     await act(async () => {
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await turn();
     });
     assert.match(dom.container.textContent, /No runtime reported/);
-    assert.match(dom.container.textContent, /Read-only · No write grant/);
-    assert.doesNotMatch(dom.container.textContent, /Can reply/);
+    assert.match(dom.container.textContent, /Not eligible to reply/);
+    assert.match(
+      dom.container.textContent,
+      /Check its Read and Write permissions, your Workspace write access, and Machine dispatch group grants/,
+    );
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Can reply|Verify channel|<harness-id>/,
+    );
     assert.equal(dmPutCalls, 0);
     assert.equal(messagePostCalls, 0);
+
+    // 4b. owner_can_write=false with observed runtime must NOT fall through to Can reply!
+    currentAgent = {
+      ...currentAgent,
+      response_eligible: false,
+      owner_can_write: false,
+      delivery_purposes: ["attention"],
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:00:03Z",
+      },
+    };
+    currentAgents = [currentAgent];
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(dom.container.textContent, /Agent owner lacks write access/);
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Can reply|Connected and eligible to reply/,
+    );
+
+    // 4c. Missing attention capability with observed runtime must NOT fall through to Can reply!
+    currentAgent = {
+      ...currentAgent,
+      response_eligible: false,
+      owner_can_write: true,
+      delivery_purposes: ["work", "automation"],
+    };
+    currentAgents = [currentAgent];
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /not configured for message replies/,
+    );
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Can reply|Connected and eligible to reply/,
+    );
 
     // 5. Online + observed runtime + response_eligible=true -> shows Can reply, still 0 auto-sent messages.
     currentAgent = {
       ...currentAgent,
       response_eligible: true,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
       observed_runtime_state: {
         config_source: "local_override",
         effective: { harness: "claude", channel: "headless-stream" },
         reported_at: "2026-12-27T00:00:05Z",
       },
     };
+    currentAgents = [currentAgent];
     await act(async () => {
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await turn();
@@ -959,6 +1126,251 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
   } finally {
     await act(() => root.unmount());
     router.dispose();
+    queryClient.clear();
+  }
+});
+
+test("RegisterAgent sends exact read-only and read+write payloads and handles post-activation revocation/removal without reverting to waiting", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const machineId = "10000000-0000-4000-8000-000000000031";
+  const agentId = "10000000-0000-4000-8000-000000000042";
+
+  const registerPayloads = [];
+  let bindingAgents = [
+    {
+      agent_id: agentId,
+      name: "Explicit Agent",
+      credential_active: false,
+      presence: "offline",
+      response_eligible: false,
+      dispatch_eligible: false,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      desired_runtime_config: null,
+      observed_runtime_state: null,
+    },
+  ];
+
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT" || node.tagName === "SELECT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const type = el.type || el.getAttribute("type");
+          const props = dom.reactProps(el);
+          if (type === "checkbox") {
+            const checked =
+              el.checked !== undefined
+                ? el.checked
+                : Boolean(props?.checked ?? props?.defaultChecked);
+            if (checked) this.append(fieldName, el.value ?? props?.value ?? "");
+          } else {
+            this.append(fieldName, String(el.value ?? ""));
+          }
+        }
+      }
+    }
+  }
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "operator",
+            csrf_token: "fixture",
+            organizations: [],
+          });
+        if (path.endsWith("/agents/connect-code")) {
+          registerPayloads.push(await request.json());
+          return Response.json({
+            agent_id: agentId,
+            code: `owls_aconn_secret_${registerPayloads.length}`,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/agents/${agentId}/connect-code`)) {
+          return Response.json({
+            agent_id: agentId,
+            code: "owls_aconn_recovered_after_revoke",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machines/${machineId}`)) {
+          return Response.json({
+            machine: {
+              machine_id: machineId,
+              organization_id: orgId,
+              name: "Studio MacBook",
+              kind: "local_daemon",
+              owned_by_me: true,
+              credential_active: true,
+              workspace_ids: [wsId],
+            },
+            agents: bindingAgents,
+          });
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { RegisterAgent } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Agents.tsx",
+  );
+
+  const renderFreshForm = (key) =>
+    act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RegisterAgent, {
+            key,
+            path: { org: orgId, workspace: wsId, machine: machineId },
+            machine: "Studio MacBook",
+            workspaceName: "Studio",
+            observed: { reported_at: "2026-12-27T00:00:00Z", harnesses: [] },
+            close: () => {},
+            refresh: () => {},
+          }),
+        ),
+      ),
+    );
+
+  try {
+    // 1. Read-only explicit selection sends ["read"].
+    await renderFreshForm("read-only");
+    const name1 = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    name1.value = "Observer";
+    const readBox1 = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.value === "read" || el.getAttribute("value") === "read"),
+    )[0];
+    readBox1.checked = true;
+    const form1 = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form1).onSubmit({
+        preventDefault() {},
+        currentTarget: form1,
+      });
+      await turn();
+    });
+    assert.deepEqual(registerPayloads[0].permissions, ["read"]);
+
+    // 2. Explicit Read + Write selection sends ["read", "write"].
+    await renderFreshForm("read-write");
+    const name2 = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    name2.value = "Responder";
+    for (const val of ["read", "write"]) {
+      const box = dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.value === val || el.getAttribute("value") === val),
+      )[0];
+      box.checked = true;
+    }
+    const form2 = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form2).onSubmit({
+        preventDefault() {},
+        currentTarget: form2,
+      });
+      await turn();
+    });
+    assert.deepEqual(registerPayloads[1].permissions, ["read", "write"]);
+
+    // 3. Activate credential (code scrubbed), then revoke credential -> must show revoked recovery, NOT code-less waiting.
+    bindingAgents = [
+      {
+        ...bindingAgents[0],
+        credential_active: true,
+        presence: "online",
+        response_eligible: true,
+        observed_runtime_state: null,
+      },
+    ];
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.doesNotMatch(dom.container.textContent, /owls_aconn_secret_2/);
+    // Unknown harness + online + no reported runtime must guide discover, NEVER emit <harness-id>!
+    assert.match(dom.container.textContent, /owlspace integrate discover/);
+    assert.doesNotMatch(dom.container.textContent, /<harness-id>/);
+
+    // Revoke credential:
+    bindingAgents = [
+      {
+        ...bindingAgents[0],
+        credential_active: false,
+        presence: "offline",
+        response_eligible: false,
+      },
+    ];
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(dom.container.textContent, /credential was deactivated/i);
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Waiting for runtime to connect/,
+    );
+    assert.ok(named(dom, "Generate new command"));
+
+    // 4. Regenerate and then remove Agent from successful binding snapshot -> must show removed, NOT waiting.
+    await act(async () => {
+      dom.reactProps(named(dom, "Generate new command")).onClick();
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /owls_aconn_recovered_after_revoke/,
+    );
+    bindingAgents = [];
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /no longer present on the device or workspace/i,
+    );
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Waiting for runtime to connect|owls_aconn_recovered_after_revoke/,
+    );
+    assert.equal(named(dom, "Generate new command"), undefined);
+  } finally {
+    await act(() => root.unmount());
     queryClient.clear();
   }
 });
@@ -1140,6 +1552,12 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
       dom.container.textContent,
       /No runtimes were reported in the last scan/,
     );
+    assert.match(
+      dom.container.textContent,
+      /Report received · No runtimes/,
+      "empty report footer must not contradict the empty runtime list",
+    );
+    assert.doesNotMatch(dom.container.textContent, /Runtime reported/);
     assert.match(dom.container.textContent, /owlspace integrate discover/);
     assert.match(dom.container.textContent, /owlspace daemon status/);
     assert.ok(named(dom, "Add Agent"), "manual Add Agent path stays available");
@@ -1196,6 +1614,231 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
     assert.match(dom.container.textContent, /owls_aconn_fresh_recovery/);
   } finally {
     await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("AgentsPage AgentNextSteps prefers the freshly confirmed live binding over a stale roster entry", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const machId = "10000000-0000-4000-8000-000000000031";
+  const agentId = "10000000-0000-4000-8000-000000000055";
+  const workspace = {
+    workspace_id: wsId,
+    name: "Studio",
+    lifecycle: "active",
+    effective_role: "admin",
+    default_access: "all_members",
+  };
+  const org = {
+    organization_id: orgId,
+    name: "OwlFoundry",
+    role: "owner",
+    suspended: false,
+    workspaces: [workspace],
+  };
+  const machine = {
+    machine_id: machId,
+    organization_id: orgId,
+    name: "Studio MacBook",
+    kind: "local_daemon",
+    owned_by_me: true,
+    credential_active: true,
+    workspace_ids: [wsId],
+    observed_runtime_capabilities: {
+      reported_at: "2026-12-27T00:00:00Z",
+      harnesses: [
+        {
+          harness: "claude",
+          version: "1.0.2",
+          available_channels: ["headless-stream"],
+        },
+      ],
+    },
+  };
+  const staleRosterAgent = {
+    agent_id: agentId,
+    machine_id: machId,
+    machine_name: "Studio MacBook",
+    name: "Fresh Agent",
+    credential_active: false,
+    presence: "offline",
+    response_eligible: false,
+    dispatch_eligible: false,
+    owner_can_write: true,
+    delivery_purposes: ["attention"],
+    desired_runtime_config: null,
+    observed_runtime_state: null,
+  };
+  const liveBindingAgent = {
+    agent_id: agentId,
+    name: "Fresh Agent",
+    credential_active: true,
+    presence: "online",
+    response_eligible: true,
+    dispatch_eligible: true,
+    owner_can_write: true,
+    delivery_purposes: ["work", "attention", "automation"],
+    desired_runtime_config: null,
+    observed_runtime_state: {
+      config_source: "local_override",
+      effective: { harness: "claude", channel: "headless-stream" },
+      reported_at: "2026-12-27T00:01:00Z",
+    },
+  };
+
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT" || node.tagName === "SELECT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const type = el.type || el.getAttribute("type");
+          const props = dom.reactProps(el);
+          if (type === "checkbox") {
+            const checked =
+              el.checked !== undefined
+                ? el.checked
+                : Boolean(props?.checked ?? props?.defaultChecked);
+            if (checked) this.append(fieldName, el.value ?? props?.value ?? "");
+          } else {
+            this.append(fieldName, String(el.value ?? ""));
+          }
+        }
+      }
+    }
+  }
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "operator",
+            csrf_token: "fixture",
+            organizations: [org],
+          });
+        if (path.endsWith("/cloud/connections")) return Response.json([]);
+        if (path.endsWith("/agents/connect-code")) {
+          return Response.json({
+            agent_id: agentId,
+            code: "owls_aconn_live_pref",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machines/${machId}`)) {
+          return Response.json({
+            machine,
+            agents: [liveBindingAgent],
+          });
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AgentsPage } = await vite.ssrLoadModule("/src/pages/Fleet.tsx");
+  const { WorkspaceProjection } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceProjection.ts",
+  );
+
+  queryClient.setQueryData(["cloud-connections", orgId], []);
+  const router = createMemoryRouter(
+    [
+      {
+        path: `/${wsId}/agents`,
+        element: h(
+          WorkspaceProjection.Provider,
+          {
+            value: {
+              interruptedAt: 0,
+              channels: {
+                data: [],
+                isSuccess: true,
+                error: null,
+                refetch: async () => {},
+              },
+              people: {
+                roster: [],
+                agents: [staleRosterAgent],
+                fleet: [
+                  { machine, agents: [staleRosterAgent], pending: false },
+                ],
+                fleetPending: false,
+                fleetError: null,
+              },
+            },
+          },
+          h(AgentsPage, {
+            org,
+            workspace,
+            tenancy: "single_organization",
+            account: "operator",
+          }),
+        ),
+      },
+    ],
+    { initialEntries: [`/${wsId}/agents?machine=${machId}&add=1`] },
+  );
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+    const nameInput = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    nameInput.value = "Fresh Agent";
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await turn();
+    });
+    await act(async () => {
+      await delay(30);
+    });
+    // Live binding reports credential_active=true + online + response_eligible=true,
+    // so AgentNextSteps MUST show "Message agent" despite staleRosterAgent having credential_active=false.
+    const dialog = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "DIALOG",
+    )[0];
+    assert.ok(dialog, "Add Agent dialog should remain open");
+    assert.ok(
+      dom.findAll(
+        dialog,
+        (el) => el.tagName === "BUTTON" && el.textContent === "Message agent",
+      )[0],
+      "live binding must not be overwritten by stale roster entry",
+    );
+    assert.doesNotMatch(dialog.textContent, /Message · Queues until online/);
+  } finally {
+    await act(() => root.unmount());
+    router.dispose();
     queryClient.clear();
   }
 });

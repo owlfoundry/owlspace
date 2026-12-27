@@ -604,6 +604,9 @@ export const en = {
     "If no report arrives, run owlspace daemon status or owlspace doctor on the device.",
   "runtime.runtimeReportPending": "Awaiting report",
   "runtime.runtimeReported": "Runtime reported",
+  "runtime.reportReceivedNoRuntimes": "Report received · No runtimes",
+  "runtime.reportReceivedUnverified": "Report received · Unverified",
+  "runtime.runtimeReportedPartial": "Runtime reported · Some unverified",
   "runtime.machineReadyDetail":
     "Runtime report received — ready to add an Agent.",
   "runtime.machineReadyAttachDetail":
@@ -622,6 +625,8 @@ export const en = {
     "Inspect cached channel qualification (read-only):",
   "runtime.qualifyGuidanceExercise":
     "If unverified and you approve running a synthetic test turn (calls your model provider and may incur usage), run:",
+  "runtime.qualifyGuidanceUnknownHarness":
+    "Pick a detected runtime ID from the discover output, then run owlspace integrate qualify for that ID.",
   "runtime.harnessSelectionHint":
     "Pre-fills --harness in the local command. Your local CLI still owns the actual runtime selection.",
   "runtime.registerForMachineInWorkspace":
@@ -638,18 +643,30 @@ export const en = {
   "runtime.agentConnectedCanReply":
     "Connected and eligible to reply. Open a direct message and send the first message yourself to verify its reply.",
   "runtime.agentConnectedNoRuntime":
-    "Credential is active and the device is online, but no active runtime channel has been reported yet.",
-  "runtime.agentConnectedNoWrite":
-    "Credential is active, but this Agent does not have Write permission to post replies. You can still open the conversation, or register an Agent with Write permission to enable replies.",
+    "Credential is active and the device is online, but no active runtime has been reported yet. Refresh status or inspect detected runtimes and daemon health on your device.",
+  "runtime.agentConnectedOwnerReadOnly":
+    "Credential is active, but the Agent owner currently lacks Workspace write access. Check Workspace membership or organization status before expecting replies.",
+  "runtime.agentConnectedNoAttention":
+    "Credential is active, but this Agent is not configured for message replies.",
+  "runtime.agentConnectedNotEligible":
+    "Credential is active, but this Agent is not currently eligible to reply. Check its Read and Write permissions, your Workspace write access, and Machine dispatch group grants.",
+  "runtime.agentConnectedStatusUnconfirmed":
+    "Credential is active, but reply eligibility could not be confirmed yet. Refresh status to recheck.",
   "runtime.agentConnectedOffline":
     "Credential is active, but the device is currently offline. Check the daemon on your device to reconnect, or open a conversation now — messages will queue until it reconnects.",
+  "runtime.agentConnectedUnknownPresence":
+    "Credential is active, but device presence is currently unknown. Refresh status or check the local daemon; prior runtime reports do not confirm live availability.",
   "runtime.agentConnectExpired":
     "This one-time connection command has expired. Generate a new command for this Agent to continue.",
+  "runtime.agentConnectRevoked":
+    "This Agent’s credential was deactivated. Generate a new connection command to reconnect.",
+  "runtime.agentConnectRemoved":
+    "This Agent is no longer present on the device or workspace.",
   "runtime.agentConnectAccessLost":
     "Access to this Agent or Workspace changed. Refresh or check permissions before trying again.",
   "runtime.generateNewCommand": "Generate new command",
-  "runtime.replyWriteMissing": "Read-only · No write grant",
-  "runtime.verifyChannelBadge": "Verify channel",
+  "runtime.lastReportedRuntime": "Last reported: {runtime}",
+  "runtime.replyEligibilityBlocked": "Not eligible to reply",
   "runtime.agentPermissionsHint":
     "Grants are never added automatically. Select Read and Write Workspace data if this Agent should read messages and reply in DMs or Channels.",
   "runtime.cloudMachine": "Cloud",

@@ -10,7 +10,6 @@ import {
   applyPromptCopyResult,
   deriveAgentOnboardingState,
   deriveMachineOnboardingState,
-  hasVerifiedFirstReply,
   initialPromptCopyState,
   resetCopiedFeedback,
   startVisibilityPolling,
@@ -199,9 +198,10 @@ test("AddMachine distinguishes empty reports, unverified installations, revoked 
   }
 });
 
-test("Agent onboarding separates credential activation, online presence, observed runtime, write grant, expiry, and access loss", () => {
+test("Agent onboarding separates credential activation, live presence, observed runtime, reply eligibility, revocation, removal, expiry, and access loss", () => {
   const waiting = deriveAgentOnboardingState({
     codeIssued: true,
+    hasCode: true,
     agent: {
       name: "Release helper",
       credential_active: false,
@@ -212,6 +212,20 @@ test("Agent onboarding separates credential activation, online presence, observe
   assert.equal(waiting.connected, false);
   assert.equal(waiting.shouldPoll, true);
   assert.equal(waiting.shouldWarnOnClose, true);
+
+  // Never fall into a code-less waiting state if the code has been scrubbed.
+  const codeLess = deriveAgentOnboardingState({
+    codeIssued: true,
+    hasCode: false,
+    agent: {
+      name: "Release helper",
+      credential_active: false,
+      presence: "offline",
+    },
+  });
+  assert.equal(codeLess.phase, "expired");
+  assert.equal(codeLess.shouldPoll, false);
+  assert.equal(codeLess.canRegenerate, true);
 
   const expired = deriveAgentOnboardingState({
     codeIssued: true,
@@ -227,6 +241,35 @@ test("Agent onboarding separates credential activation, online presence, observe
   assert.equal(expired.shouldWarnOnClose, false);
   assert.equal(expired.canRegenerate, true);
 
+  // Credential revoked after activation never reverts to waiting.
+  const revoked = deriveAgentOnboardingState({
+    codeIssued: true,
+    hasCode: false,
+    wasActivated: true,
+    agent: {
+      name: "Release helper",
+      credential_active: false,
+      presence: "offline",
+    },
+  });
+  assert.equal(revoked.phase, "revoked");
+  assert.equal(revoked.shouldPoll, false);
+  assert.equal(revoked.shouldWarnOnClose, false);
+  assert.equal(revoked.canRegenerate, true);
+
+  // Target Agent removed from a successful binding snapshot never reverts to waiting.
+  const removed = deriveAgentOnboardingState({
+    codeIssued: true,
+    hasCode: false,
+    wasActivated: true,
+    agentMissing: true,
+    agent: undefined,
+  });
+  assert.equal(removed.phase, "removed");
+  assert.equal(removed.shouldPoll, false);
+  assert.equal(removed.shouldWarnOnClose, false);
+  assert.equal(removed.canRegenerate, false);
+
   const accessLostState = deriveAgentOnboardingState({
     codeIssued: true,
     accessLost: true,
@@ -236,22 +279,33 @@ test("Agent onboarding separates credential activation, online presence, observe
   assert.equal(accessLostState.shouldPoll, false);
   assert.equal(accessLostState.shouldWarnOnClose, false);
 
-  const activatedOffline = deriveAgentOnboardingState({
-    codeIssued: true,
-    agent: {
-      name: "Release helper",
-      credential_active: true,
-      presence: "offline",
-      response_eligible: true,
-      observed_runtime_state: null,
-    },
-  });
-  assert.equal(activatedOffline.phase, "connected");
-  assert.equal(activatedOffline.connected, true);
-  assert.equal(activatedOffline.presence, "offline");
-  assert.equal(activatedOffline.canReply, false);
-  assert.equal(activatedOffline.shouldPoll, true);
-  assert.equal(activatedOffline.shouldWarnOnClose, false);
+  // Offline or unknown presence with a historical runtime report never implies live availability.
+  for (const presence of ["offline", "unknown"]) {
+    const notLive = deriveAgentOnboardingState({
+      codeIssued: true,
+      hasCode: false,
+      wasActivated: true,
+      agent: {
+        name: "Release helper",
+        credential_active: true,
+        presence,
+        response_eligible: true,
+        owner_can_write: true,
+        delivery_purposes: ["attention"],
+        observed_runtime_state: {
+          config_source: "local_override",
+          effective: { harness: "claude", channel: "headless-stream" },
+          reported_at: "2026-12-27T00:00:00Z",
+        },
+      },
+    });
+    assert.equal(notLive.phase, "connected");
+    assert.equal(notLive.connected, true);
+    assert.equal(notLive.presence, presence);
+    assert.equal(notLive.canReply, false);
+    assert.equal(notLive.shouldPoll, true);
+    assert.equal(notLive.shouldWarnOnClose, false);
+  }
 
   // Online presence without an observed runtime must NOT report canReply.
   const onlineWithoutRuntime = deriveAgentOnboardingState({
@@ -270,12 +324,12 @@ test("Agent onboarding separates credential activation, online presence, observe
   });
   assert.equal(onlineWithoutRuntime.phase, "online");
   assert.equal(onlineWithoutRuntime.runtimeReported, false);
-  assert.equal(onlineWithoutRuntime.needsRuntimeQualification, true);
+  assert.equal(onlineWithoutRuntime.replyEligibility, "eligible");
   assert.equal(onlineWithoutRuntime.canReply, false);
   assert.equal(onlineWithoutRuntime.shouldPoll, false);
 
-  // Online with observed runtime but missing write grant cannot reply.
-  const onlineNoWrite = deriveAgentOnboardingState({
+  // response_eligible=false without owner_can_write=false or missing attention stays neutral ("ineligible").
+  const onlineIneligible = deriveAgentOnboardingState({
     codeIssued: true,
     agent: {
       name: "Release helper",
@@ -291,13 +345,53 @@ test("Agent onboarding separates credential activation, online presence, observe
       },
     },
   });
-  assert.equal(onlineNoWrite.phase, "online");
-  assert.equal(onlineNoWrite.runtimeReported, true);
-  assert.equal(onlineNoWrite.observedHarness, "claude");
-  assert.equal(onlineNoWrite.observedChannel, "headless-stream");
-  assert.equal(onlineNoWrite.runtimeSource, "local_override");
-  assert.equal(onlineNoWrite.missingReplyWrite, true);
-  assert.equal(onlineNoWrite.canReply, false);
+  assert.equal(onlineIneligible.phase, "online");
+  assert.equal(onlineIneligible.runtimeReported, true);
+  assert.equal(onlineIneligible.observedHarness, "claude");
+  assert.equal(onlineIneligible.observedChannel, "headless-stream");
+  assert.equal(onlineIneligible.runtimeSource, "local_override");
+  assert.equal(onlineIneligible.replyEligibility, "ineligible");
+  assert.equal(onlineIneligible.canReply, false);
+
+  // owner_can_write=false with an observed runtime must NOT report canReply.
+  const ownerReadOnly = deriveAgentOnboardingState({
+    codeIssued: true,
+    agent: {
+      name: "Release helper",
+      credential_active: true,
+      presence: "online",
+      response_eligible: false,
+      owner_can_write: false,
+      delivery_purposes: ["attention"],
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:00:00Z",
+      },
+    },
+  });
+  assert.equal(ownerReadOnly.replyEligibility, "owner_read_only");
+  assert.equal(ownerReadOnly.canReply, false);
+
+  // Missing attention capability with an observed runtime must NOT report canReply.
+  const noAttention = deriveAgentOnboardingState({
+    codeIssued: true,
+    agent: {
+      name: "Release helper",
+      credential_active: true,
+      presence: "online",
+      response_eligible: false,
+      owner_can_write: true,
+      delivery_purposes: ["work", "automation"],
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:00:00Z",
+      },
+    },
+  });
+  assert.equal(noAttention.replyEligibility, "no_attention");
+  assert.equal(noAttention.canReply, false);
 
   // Active credential + online + observed runtime + response_eligible proves reply eligibility.
   const ready = deriveAgentOnboardingState({
@@ -317,103 +411,10 @@ test("Agent onboarding separates credential activation, online presence, observe
     },
   });
   assert.equal(ready.phase, "online");
+  assert.equal(ready.replyEligibility, "eligible");
   assert.equal(ready.canReply, true);
-  assert.equal(ready.needsRuntimeQualification, false);
-  assert.equal(ready.missingReplyWrite, false);
   assert.equal(ready.shouldPoll, false);
   assert.equal(ready.shouldWarnOnClose, false);
-});
-
-test("hasVerifiedFirstReply requires a durable subsequent target-Agent message in the same DM and thread epoch", () => {
-  const query = {
-    channelId: "dm-1",
-    threadEpoch: 2,
-    agentId: "agent-target",
-    afterSeq: 5,
-  };
-
-  assert.equal(hasVerifiedFirstReply([], query), false);
-  assert.equal(
-    hasVerifiedFirstReply(
-      [
-        // Human message after seq 5
-        {
-          channel_id: "dm-1",
-          thread_epoch: 2,
-          entry_kind: "message",
-          seq: 6,
-          author_principal_id: null,
-        },
-        // Wrong Agent
-        {
-          channel_id: "dm-1",
-          thread_epoch: 2,
-          entry_kind: "message",
-          seq: 7,
-          author_principal_id: "agent-other",
-        },
-        // Wrong epoch
-        {
-          channel_id: "dm-1",
-          thread_epoch: 1,
-          entry_kind: "message",
-          seq: 8,
-          author_principal_id: "agent-target",
-        },
-        // Wrong channel
-        {
-          channel_id: "dm-2",
-          thread_epoch: 2,
-          entry_kind: "message",
-          seq: 9,
-          author_principal_id: "agent-target",
-        },
-        // Context divider
-        {
-          channel_id: "dm-1",
-          thread_epoch: 2,
-          entry_kind: "context_divider",
-          seq: 10,
-          author_principal_id: "agent-target",
-        },
-        // Deleted reply
-        {
-          channel_id: "dm-1",
-          thread_epoch: 2,
-          entry_kind: "message",
-          seq: 11,
-          deleted_at: "2026-12-27T00:00:01Z",
-          author_principal_id: "agent-target",
-        },
-        // Earlier seq <= 5
-        {
-          channel_id: "dm-1",
-          thread_epoch: 2,
-          entry_kind: "message",
-          seq: 5,
-          author_principal_id: "agent-target",
-        },
-      ],
-      query,
-    ),
-    false,
-  );
-
-  assert.equal(
-    hasVerifiedFirstReply(
-      [
-        {
-          channel_id: "dm-1",
-          thread_epoch: 2,
-          entry_kind: "message",
-          seq: 6,
-          author_principal_id: "agent-target",
-        },
-      ],
-      query,
-    ),
-    true,
-  );
 });
 
 test("CopyAgentInstructions supports manual preview toggle, transient copied feedback, and clipboard failure fallback", () => {

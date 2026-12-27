@@ -187,7 +187,17 @@ export type AgentConnectionSnapshot = {
 };
 
 export type AgentOnboardingPhase =
-  "idle" | "waiting" | "expired" | "access_lost" | "connected" | "online";
+  | "idle"
+  | "waiting"
+  | "expired"
+  | "revoked"
+  | "removed"
+  | "access_lost"
+  | "connected"
+  | "online";
+
+export type AgentReplyEligibility =
+  "eligible" | "owner_read_only" | "no_attention" | "ineligible" | "unknown";
 
 export type AgentOnboardingState = {
   phase: AgentOnboardingPhase;
@@ -197,94 +207,105 @@ export type AgentOnboardingState = {
   observedChannel: string | undefined;
   runtimeSource: Schema<"RuntimeConfigSource"> | undefined;
   runtimeReported: boolean;
+  replyEligibility: AgentReplyEligibility;
   canReply: boolean;
-  missingReplyWrite: boolean;
-  needsRuntimeQualification: boolean;
   shouldPoll: boolean;
   shouldWarnOnClose: boolean;
   canRegenerate: boolean;
 };
 
+function inactiveAgentState(
+  phase: "idle" | "waiting" | "expired" | "revoked" | "removed" | "access_lost",
+  {
+    presence,
+    shouldPoll = false,
+    shouldWarnOnClose = false,
+    canRegenerate = false,
+  }: {
+    presence?: AgentPresence | undefined;
+    shouldPoll?: boolean;
+    shouldWarnOnClose?: boolean;
+    canRegenerate?: boolean;
+  } = {},
+): AgentOnboardingState {
+  return {
+    phase,
+    connected: false,
+    presence,
+    observedHarness: undefined,
+    observedChannel: undefined,
+    runtimeSource: undefined,
+    runtimeReported: false,
+    replyEligibility: "unknown",
+    canReply: false,
+    shouldPoll,
+    shouldWarnOnClose,
+    canRegenerate,
+  };
+}
+
+function classifyReplyEligibility(
+  agent: AgentConnectionSnapshot,
+): AgentReplyEligibility {
+  if (agent.response_eligible === true) return "eligible";
+  if (agent.owner_can_write === false) return "owner_read_only";
+  if (
+    agent.delivery_purposes !== undefined &&
+    !agent.delivery_purposes.includes("attention")
+  ) {
+    return "no_attention";
+  }
+  if (agent.response_eligible === false) return "ineligible";
+  return "unknown";
+}
+
 export function deriveAgentOnboardingState({
   codeIssued,
+  hasCode = true,
+  wasActivated = false,
+  agentMissing = false,
   expired = false,
   accessLost = false,
   agent,
 }: {
   codeIssued: boolean;
+  hasCode?: boolean;
+  wasActivated?: boolean;
+  agentMissing?: boolean;
   expired?: boolean;
   accessLost?: boolean;
   agent: AgentConnectionSnapshot | undefined;
 }): AgentOnboardingState {
   if (!codeIssued) {
-    return {
-      phase: "idle",
-      connected: false,
-      presence: undefined,
-      observedHarness: undefined,
-      observedChannel: undefined,
-      runtimeSource: undefined,
-      runtimeReported: false,
-      canReply: false,
-      missingReplyWrite: false,
-      needsRuntimeQualification: false,
-      shouldPoll: false,
-      shouldWarnOnClose: false,
-      canRegenerate: false,
-    };
+    return inactiveAgentState("idle");
   }
 
   if (accessLost && !agent?.credential_active) {
-    return {
-      phase: "access_lost",
-      connected: false,
-      presence: agent?.presence,
-      observedHarness: undefined,
-      observedChannel: undefined,
-      runtimeSource: undefined,
-      runtimeReported: false,
-      canReply: false,
-      missingReplyWrite: false,
-      needsRuntimeQualification: false,
-      shouldPoll: false,
-      shouldWarnOnClose: false,
-      canRegenerate: false,
-    };
+    return inactiveAgentState("access_lost", { presence: agent?.presence });
+  }
+
+  if (agentMissing && !agent) {
+    return inactiveAgentState("removed");
   }
 
   if (!agent || !agent.credential_active) {
-    if (expired) {
-      return {
-        phase: "expired",
-        connected: false,
+    if (wasActivated) {
+      return inactiveAgentState("revoked", {
         presence: agent?.presence,
-        observedHarness: undefined,
-        observedChannel: undefined,
-        runtimeSource: undefined,
-        runtimeReported: false,
-        canReply: false,
-        missingReplyWrite: false,
-        needsRuntimeQualification: false,
-        shouldPoll: false,
-        shouldWarnOnClose: false,
         canRegenerate: true,
-      };
+      });
     }
-    return {
-      phase: "waiting",
-      connected: false,
+    if (expired || !hasCode) {
+      return inactiveAgentState("expired", {
+        presence: agent?.presence,
+        canRegenerate: true,
+      });
+    }
+    return inactiveAgentState("waiting", {
       presence: agent?.presence,
-      observedHarness: undefined,
-      observedChannel: undefined,
-      runtimeSource: undefined,
-      runtimeReported: false,
-      canReply: false,
-      missingReplyWrite: false,
-      needsRuntimeQualification: false,
       shouldPoll: true,
       shouldWarnOnClose: true,
-      canRegenerate: false,
-    };
+    });
   }
 
   const live = agent.presence === "online" || agent.presence === "busy";
@@ -294,19 +315,15 @@ export function deriveAgentOnboardingState({
     agent.observed_runtime_state?.effective.channel?.trim() || undefined;
   const runtimeSource = agent.observed_runtime_state?.config_source;
   const runtimeReported = Boolean(observedHarness);
-  const hasAttention =
-    agent.delivery_purposes === undefined ||
-    agent.delivery_purposes.includes("attention");
-  const ownerCanWrite = agent.owner_can_write !== false;
-  const missingReplyWrite =
-    agent.response_eligible === false && ownerCanWrite && hasAttention;
-  // Online presence never by itself certifies reply readiness: we require an
-  // active credential, server response eligibility, and an observed runtime.
+  const replyEligibility = classifyReplyEligibility(agent);
+  // Positive reply readiness requires live presence, an active credential,
+  // explicit server response_eligible=true, and an observed runtime. Offline,
+  // unknown presence, or historical reports never imply live readiness.
   const canReply =
+    live &&
     agent.credential_active &&
-    agent.response_eligible === true &&
+    replyEligibility === "eligible" &&
     runtimeReported;
-  const needsRuntimeQualification = !runtimeReported;
 
   return {
     phase: live ? "online" : "connected",
@@ -316,51 +333,12 @@ export function deriveAgentOnboardingState({
     observedChannel,
     runtimeSource,
     runtimeReported,
+    replyEligibility,
     canReply,
-    missingReplyWrite,
-    needsRuntimeQualification,
     shouldPoll: !live && !accessLost,
     shouldWarnOnClose: false,
     canRegenerate: false,
   };
-}
-
-export type FirstReplyEntry = {
-  channel_id: string;
-  thread_epoch: number;
-  entry_kind: "message" | "context_divider";
-  seq: number;
-  deleted_at?: string | null;
-  author_principal_id?: string | null;
-};
-
-/**
- * Only a durable, non-deleted subsequent message authored by the target Agent
- * in the exact same DM channel and thread epoch proves a real first reply.
- */
-export function hasVerifiedFirstReply(
-  entries: readonly FirstReplyEntry[],
-  {
-    channelId,
-    threadEpoch,
-    agentId,
-    afterSeq,
-  }: {
-    channelId: string;
-    threadEpoch: number;
-    agentId: string;
-    afterSeq: number;
-  },
-): boolean {
-  return entries.some(
-    (entry) =>
-      entry.entry_kind === "message" &&
-      !entry.deleted_at &&
-      entry.channel_id === channelId &&
-      entry.thread_epoch === threadEpoch &&
-      entry.author_principal_id === agentId &&
-      entry.seq > afterSeq,
-  );
 }
 
 export type PromptCopyState = {

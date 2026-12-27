@@ -240,8 +240,9 @@ function AddLocalMachine({
   chooseWorkspace?: boolean;
 }) {
   const { t } = useLocale();
-  const { issue, start, checkReceipt, markExpired } = enrollment;
+  const { issue, start, reset, checkReceipt, markExpired } = enrollment;
   const [scope, setScope] = useState(workspace?.workspace_id ?? "");
+  const [scopeChangedAfterIssue, setScopeChangedAfterIssue] = useState(false);
   const selectedIssue = issue?.workspace === scope ? issue : undefined;
   const setupId = selectedIssue?.setupId;
   const expiresAt = selectedIssue?.expiresAt;
@@ -312,6 +313,7 @@ function AddLocalMachine({
 
   const register = () => {
     setPollError(undefined);
+    setScopeChangedAfterIssue(false);
     start(scope);
   };
 
@@ -410,7 +412,15 @@ function AddLocalMachine({
                   : "warning"
               }
             >
-              {t("runtime.runtimeReported")}
+              {t(
+                onboarding.runtimeDiagnosis === "verified"
+                  ? "runtime.runtimeReported"
+                  : onboarding.runtimeDiagnosis === "empty"
+                    ? "runtime.reportReceivedNoRuntimes"
+                    : onboarding.runtimeDiagnosis === "unverified_only"
+                      ? "runtime.reportReceivedUnverified"
+                      : "runtime.runtimeReportedPartial",
+              )}
             </Pill>
             <Button
               variant="quiet"
@@ -473,10 +483,12 @@ function AddLocalMachine({
       <Combobox
         value={scope}
         onValueChange={(next) => {
+          if (next === scope) return;
+          if (issue) setScopeChangedAfterIssue(true);
+          reset();
           setScope(next);
           setPollError(undefined);
         }}
-        disabled={selectedIssue?.pending}
       >
         <Option value="">{t("runtime.deviceOrganizationOnly")}</Option>
         {org.workspaces
@@ -519,7 +531,7 @@ function AddLocalMachine({
                     <div>
                       <Button size="sm" variant="primary" onClick={register}>
                         {t(
-                          issue?.setupId && !selectedIssue
+                          scopeChangedAfterIssue && !selectedIssue
                             ? "runtime.applyDeviceWorkspace"
                             : selectedIssue?.error ||
                                 onboarding.phase === "expired" ||

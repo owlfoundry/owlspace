@@ -14,7 +14,6 @@ import {
   machineEnrollmentInstructions,
   personalExchangeCommand,
   qualifyRuntimeCommand,
-  verifiedHarnesses,
 } from "../src/api/runtime-commands.ts";
 
 test("all-workspace creation cannot send selected IDs", () => {
@@ -347,16 +346,7 @@ test("local discovery, qualification, and daemon guidance commands default to re
     qualifyRuntimeCommand("codex", { exerciseTurn: true }),
     "owlspace integrate qualify --harness codex --exercise-turn",
   );
-  assert.equal(
-    qualifyRuntimeCommand("bad;rm -rf"),
-    "owlspace integrate qualify --harness <harness-id>",
-  );
-  assert.deepEqual(
-    verifiedHarnesses([
-      { harness: "claude", available_channels: ["headless-stream"] },
-      { harness: "codex", available_channels: [] },
-      { harness: "bad;id", available_channels: ["pty"] },
-    ]),
-    ["claude"],
-  );
+  assert.equal(qualifyRuntimeCommand(undefined), undefined);
+  assert.equal(qualifyRuntimeCommand(""), undefined);
+  assert.equal(qualifyRuntimeCommand("bad;rm -rf"), undefined);
 });

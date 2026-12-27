@@ -314,114 +314,126 @@ function AddAgent({
       {body}
     </>
   );
-  return (
+  const renderDialog = (
+    body: ReactNode,
+    footer?: ReactNode,
+    alert?: ReactNode,
+  ) => (
     <Dialog
       kind="agent-setup"
       open
       title={t("runtime.addAgent")}
       close={() => (dialogControls.current?.close ?? close)()}
       dismissible={!locked}
+      footer={footer}
+      alert={alert}
     >
-      {choice ? (
-        choice.source === "local" ? (
-          <RegisterAgent
-            key={id}
-            path={{ ...scope, machine: choice.id }}
-            machine={choice.name}
-            workspaceName={props.workspace.name}
-            observed={choice.machine.observed_runtime_capabilities}
-            close={close}
-            refresh={() => void runtime.refresh()}
-            embed={shell}
-            onDialogState={receiveDialogState}
-            nextSteps={next}
-          />
-        ) : (
-          <CloudAgentSetup
-            key={id}
-            scope={scope}
-            machine={choice.id}
-            mayWrite
-            canReadBinding={false}
-            catalogAccess={authority.organizationAdmin}
-            canCleanup={false}
-            canUnbind={false}
-            credentialChanged={() => {}}
-            close={close}
-            refresh={() => void runtime.refresh()}
-            embed={shell}
-            onDialogState={receiveDialogState}
-            nextSteps={next}
-          />
-        )
-      ) : (
-        <div className="stack agent-source-chooser">
-          <h3>{t("runtime.chooseSource")}</h3>
-          {(["cloud", "local"] as const).map((kind) => {
-            const items = choices.filter((item) => item.source === kind);
-            if (
-              !items.length &&
-              !(kind === "cloud"
-                ? authority.organizationWrite
-                : authority.machineEnroll)
-            )
-              return null;
-            return (
-              <section className="stack" key={kind}>
-                <h4>
+      {body}
+    </Dialog>
+  );
+  if (choice?.source === "local") {
+    return (
+      <RegisterAgent
+        key={id}
+        path={{ ...scope, machine: choice.id }}
+        machine={choice.name}
+        workspaceName={props.workspace.name}
+        observed={choice.machine.observed_runtime_capabilities}
+        close={close}
+        refresh={() => void runtime.refresh()}
+        render={(content, footer, alert, state) =>
+          renderDialog(shell(content, state), footer, alert)
+        }
+        onDialogState={receiveDialogState}
+        nextSteps={next}
+      />
+    );
+  }
+  return renderDialog(
+    choice ? (
+      <CloudAgentSetup
+        key={id}
+        scope={scope}
+        machine={choice.id}
+        mayWrite
+        canReadBinding={false}
+        catalogAccess={authority.organizationAdmin}
+        canCleanup={false}
+        canUnbind={false}
+        credentialChanged={() => {}}
+        close={close}
+        refresh={() => void runtime.refresh()}
+        embed={shell}
+        onDialogState={receiveDialogState}
+        nextSteps={next}
+      />
+    ) : (
+      <div className="stack agent-source-chooser">
+        <h3>{t("runtime.chooseSource")}</h3>
+        {(["cloud", "local"] as const).map((kind) => {
+          const items = choices.filter((item) => item.source === kind);
+          if (
+            !items.length &&
+            !(kind === "cloud"
+              ? authority.organizationWrite
+              : authority.machineEnroll)
+          )
+            return null;
+          return (
+            <section className="stack" key={kind}>
+              <h4>
+                {t(
+                  kind === "cloud"
+                    ? "runtime.cloudSources"
+                    : "runtime.localSources",
+                )}
+              </h4>
+              {items.map((item) => (
+                <button
+                  key={item.id}
+                  className="agent-source-option"
+                  type="button"
+                  onClick={() => setId(item.id)}
+                >
+                  {item.source === "cloud" ? (
+                    <ProviderIcon kind={item.connection.provider_kind} />
+                  ) : (
+                    <MachineMark />
+                  )}
+                  <span>
+                    <strong>{item.name}</strong>
+                    <small className="muted">
+                      {item.source === "cloud" ? (
+                        <ProviderLabel kind={item.connection.provider_kind} />
+                      ) : (
+                        t("provider.local")
+                      )}
+                    </small>
+                  </span>
+                  <Icon className="agent-source-arrow" name="chevron" />
+                </button>
+              ))}
+              {!items.length && (
+                <Link
+                  to={buildPath(props, "machines", {
+                    setup: kind,
+                    return: "agents",
+                  })}
+                  state={entry}
+                >
                   {t(
                     kind === "cloud"
-                      ? "runtime.cloudSources"
-                      : "runtime.localSources",
-                  )}
-                </h4>
-                {items.map((item) => (
-                  <button
-                    key={item.id}
-                    className="agent-source-option"
-                    type="button"
-                    onClick={() => setId(item.id)}
-                  >
-                    {item.source === "cloud" ? (
-                      <ProviderIcon kind={item.connection.provider_kind} />
-                    ) : (
-                      <MachineMark />
-                    )}
-                    <span>
-                      <strong>{item.name}</strong>
-                      <small className="muted">
-                        {item.source === "cloud" ? (
-                          <ProviderLabel kind={item.connection.provider_kind} />
-                        ) : (
-                          t("provider.local")
-                        )}
-                      </small>
-                    </span>
-                    <Icon className="agent-source-arrow" name="chevron" />
-                  </button>
-                ))}
-                {!items.length && (
-                  <Link
-                    to={buildPath(props, "machines", {
-                      setup: kind,
-                      return: "agents",
-                    })}
-                    state={entry}
-                  >
-                    {t(
-                      kind === "cloud"
-                        ? "runtime.connectService"
-                        : "runtime.attachMachine",
-                    )}{" "}
-                    →
-                  </Link>
-                )}
-              </section>
-            );
-          })}
-        </div>
-      )}
-    </Dialog>
+                      ? "runtime.connectService"
+                      : "runtime.attachMachine",
+                  )}{" "}
+                  →
+                </Link>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    ),
   );
 }
 
@@ -442,9 +454,10 @@ function AgentNextSteps({
   const entry = useSettingsEntry(props.account);
   const { org, tenancy, workspace } = props;
   const agent =
+    liveAgent ??
     runtime.people.agents.find(
       (row) => row.agent_id === agentId && row.machine_id === machine,
-    ) ?? liveAgent;
+    );
   return (
     <div className="row operation-wrap runtime-next-steps">
       {agent?.credential_active && (

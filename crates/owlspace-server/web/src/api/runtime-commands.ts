@@ -171,7 +171,8 @@ export function qualifyRuntimeCommand(
   harness?: string,
   { exerciseTurn = false }: { exerciseTurn?: boolean } = {},
 ) {
-  const target = harness && harnessId.test(harness) ? harness : "<harness-id>";
+  const target = harness?.trim();
+  if (!target || !harnessId.test(target)) return undefined;
   return `owlspace integrate qualify --harness ${target}${exerciseTurn ? " --exercise-turn" : ""}`;
 }
 
@@ -189,22 +190,6 @@ export function availableHarnesses(
   return [
     ...new Set(
       harnesses
-        .map(({ harness }) => harness.trim())
-        .filter((harness) => harnessId.test(harness)),
-    ),
-  ];
-}
-
-export function verifiedHarnesses(
-  harnesses: readonly {
-    harness: string;
-    available_channels: readonly string[];
-  }[] = [],
-) {
-  return [
-    ...new Set(
-      harnesses
-        .filter((entry) => entry.available_channels.length > 0)
         .map(({ harness }) => harness.trim())
         .filter((harness) => harnessId.test(harness)),
     ),

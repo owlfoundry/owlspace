@@ -182,7 +182,13 @@ export function RuntimeLocalGuidance({
       </details>
     );
   }
-  if (mode === "discover") {
+  const checkCommand =
+    mode === "qualify" ? qualifyRuntimeCommand(harness) : undefined;
+  const exerciseCommand =
+    mode === "qualify"
+      ? qualifyRuntimeCommand(harness, { exerciseTurn: true })
+      : undefined;
+  if (mode === "discover" || !checkCommand || !exerciseCommand) {
     return (
       <details className="runtime-guidance" open={defaultOpen}>
         <summary>{t("runtime.discoverGuidanceTitle")}</summary>
@@ -195,6 +201,11 @@ export function RuntimeLocalGuidance({
             <span>{t("runtime.discoverGuidanceStep2")}</span>
             <code dir="ltr">{daemonStatusCommand()}</code>
           </li>
+          {mode === "qualify" && (
+            <li>
+              <span>{t("runtime.qualifyGuidanceUnknownHarness")}</span>
+            </li>
+          )}
         </ol>
       </details>
     );
@@ -205,13 +216,11 @@ export function RuntimeLocalGuidance({
       <ol className="runtime-guidance-steps">
         <li>
           <span>{t("runtime.qualifyGuidanceCheck")}</span>
-          <code dir="ltr">{qualifyRuntimeCommand(harness)}</code>
+          <code dir="ltr">{checkCommand}</code>
         </li>
         <li>
           <span>{t("runtime.qualifyGuidanceExercise")}</span>
-          <code dir="ltr">
-            {qualifyRuntimeCommand(harness, { exerciseTurn: true })}
-          </code>
+          <code dir="ltr">{exerciseCommand}</code>
         </li>
       </ol>
     </details>
