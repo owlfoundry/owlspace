@@ -100,20 +100,14 @@ function formatChatPolicyHint(
   chat: Schema<"ChatFileUsage">,
   locale: "en" | "zh",
   t: Translate,
-  includeOrgPoolLimit: boolean,
 ): string {
-  const parts: string[] = [];
-  if (includeOrgPoolLimit) {
-    parts.push(
-      t("limits.chatOrgPoolHint", { limit: formatBytes(chat.limit, locale) }),
-    );
-  }
-  parts.push(
+  const parts = [
+    t("limits.chatOrgPoolHint", { limit: formatBytes(chat.limit, locale) }),
     t("limits.maxFileSizeHint", {
       size: formatBytes(chat.max_file_size_bytes, locale),
     }),
-  );
-  parts.push(t("limits.attachmentCapHint", { count: chat.attachment_cap }));
+    t("limits.attachmentCapHint", { count: chat.attachment_cap }),
+  ];
   if (chat.retention_seconds != null) {
     parts.push(
       t("limits.retentionHint", {
@@ -122,6 +116,27 @@ function formatChatPolicyHint(
     );
   }
   return parts.join(" · ");
+}
+
+function ChatFilesUsageRow({ chat }: { chat: Schema<"ChatFileUsage"> }) {
+  const { locale, t } = useLocale();
+  const visible = t("limits.visibleChatUsed", {
+    used: formatBytes(chat.used, locale),
+  });
+  return (
+    <SettingRow
+      label={t("limits.chatFiles")}
+      hint={formatChatPolicyHint(chat, locale, t)}
+    >
+      <span className="mono storage-metric-value">
+        {chat.reserved > 0
+          ? `${visible} · ${t("limits.myReservedCount", {
+              reserved: formatBytes(chat.reserved, locale),
+            })}`
+          : visible}
+      </span>
+    </SettingRow>
+  );
 }
 
 function ManageUsageButton({
@@ -138,7 +153,7 @@ function ManageUsageButton({
       size="sm"
       disabled={nav?.locked}
       onClick={() => {
-        if (nav) nav.run(() => location.assign(href));
+        if (nav) nav.openExternal(href);
         else location.assign(href);
       }}
     >
@@ -221,33 +236,7 @@ export function OrganizationResourceUsage({ org }: { org: Org }) {
               })}
             </span>
           </SettingRow>
-          <SettingRow
-            label={t("limits.chatFiles")}
-            hint={formatChatPolicyHint(usage.chat_files, locale, t, false)}
-          >
-            <div className="storage-metric-cell">
-              <span className="mono storage-metric-value">
-                {`${formatBytes(usage.chat_files.used, locale)} / ${formatBytes(usage.chat_files.limit, locale)}`}
-              </span>
-              {usage.chat_files.reserved > 0 && (
-                <small className="muted mono">
-                  {t("storage.reservedCount", {
-                    reserved: formatBytes(usage.chat_files.reserved, locale),
-                  })}
-                </small>
-              )}
-              {usage.chat_files.limit > 0 && (
-                <progress
-                  className="storage-meter"
-                  value={Math.min(
-                    usage.chat_files.used + usage.chat_files.reserved,
-                    usage.chat_files.limit,
-                  )}
-                  max={usage.chat_files.limit}
-                />
-              )}
-            </div>
-          </SettingRow>
+          <ChatFilesUsageRow chat={usage.chat_files} />
           <SettingRow
             label={t("limits.retentionAndMaxFile")}
             hint={t("limits.maxSpaceFileSizeHint", {
@@ -373,19 +362,7 @@ export function WorkspaceUsageSummary({ scope }: { scope: Scope }) {
                     )}
                 </div>
               </SettingRow>
-              <SettingRow
-                label={t("limits.chatFiles")}
-                hint={formatChatPolicyHint(usage.chat_files, locale, t, true)}
-              >
-                <span className="mono storage-metric-value">
-                  {formatUsedWithReserved(
-                    usage.chat_files.used,
-                    usage.chat_files.reserved,
-                    locale,
-                    t,
-                  )}
-                </span>
-              </SettingRow>
+              <ChatFilesUsageRow chat={usage.chat_files} />
               <SettingRow label={t("limits.machinesAndAgents")}>
                 <span className="mono storage-metric-value">
                   {t("limits.machinesAgentsSummary", {
@@ -1349,7 +1326,6 @@ function MemberQuotaDialog({
   const dirty = !unchanged;
 
   useNavigationDraft(dirty);
-  useNavigationLock(action.pending);
 
   const requestClose = () => {
     if (action.pending) return;
@@ -1387,7 +1363,7 @@ function MemberQuotaDialog({
         className="stack"
         onSubmit={(event) => {
           event.preventDefault();
-          if (action.pending || unchanged) return;
+          if (action.pending || unchanged || confirmDiscard) return;
           void action.run(async () => {
             if (!parsed.ok)
               throw new ValidationError("validation.memberQuotaValue");

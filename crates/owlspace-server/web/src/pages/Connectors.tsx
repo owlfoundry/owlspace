@@ -246,12 +246,19 @@ function ConnectorDirectory({
     ? (status.configuration_revision ?? undefined)
     : undefined;
   const canConfigureOrgComposio = isOrgAdmin(orgModel) && !orgModel.suspended;
+  const missingKeyDetailKey = orgModel.suspended
+    ? "connectors.composioSuspendedHint"
+    : canConfigureOrgComposio
+      ? showConfig
+        ? "connectors.composioMissingOrgAdminHere"
+        : "connectors.composioMissingOrgAdminElsewhere"
+      : "connectors.missingKeyHint";
   const pageProjectFeedback = (
     <>
       {config.isPending && <Skeleton label={t("connectors.loadingConfig")} />}
       <ErrorState error={config.error} again={() => void config.refetch()} />
       {projectConfigured === false && !showWorkspaceReadiness && (
-        <p className="muted">{t("connectors.missingKeyHint")}</p>
+        <p className="muted">{t(missingKeyDetailKey)}</p>
       )}
     </>
   );
@@ -263,13 +270,7 @@ function ConnectorDirectory({
         <EmptyState
           variant="section"
           title={t("connectors.composioMissingTitle")}
-          detail={t(
-            canConfigureOrgComposio
-              ? showConfig
-                ? "connectors.composioMissingOrgAdminHere"
-                : "connectors.composioMissingOrgAdminElsewhere"
-              : "connectors.missingKeyHint",
-          )}
+          detail={t(missingKeyDetailKey)}
         >
           {canConfigureOrgComposio &&
             (showConfig && status ? (
@@ -415,7 +416,7 @@ function ConnectorDirectory({
               {t(
                 status.configured
                   ? "connectors.workspaceComposioReady"
-                  : "connectors.missingKeyHint",
+                  : missingKeyDetailKey,
               )}
             </p>
           </div>

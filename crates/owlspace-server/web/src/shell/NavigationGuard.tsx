@@ -108,7 +108,10 @@ export function useShellGuard(
 }
 
 type Guard = ReturnType<typeof useShellGuard>;
-const GuardContext = createContext<Pick<Guard, "run" | "locked"> | null>(null);
+const GuardContext = createContext<Pick<
+  Guard,
+  "run" | "openExternal" | "locked"
+> | null>(null);
 export const useLocalNavigation = () => useContext(GuardContext);
 
 // A pending discussion submit navigates to its result before the dialog releases its lock.

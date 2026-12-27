@@ -1265,7 +1265,9 @@ export const zh = {
   "limits.maxFileSizeHint": "单文件上限 {size}",
   "limits.maxSpaceFileSizeHint": "单个空间文件上限：{size}",
   "limits.attachmentCapHint": "每条消息最多 {count} 个附件",
-  "limits.chatOrgPoolHint": "组织总池上限 {limit}",
+  "limits.chatOrgPoolHint": "组织在线/暂存池上限各 {limit}",
+  "limits.visibleChatUsed": "可见 {used}",
+  "limits.myReservedCount": "我的预留 {reserved}",
   "limits.retentionHint": "保留 {duration}",
   "limits.daysValue": "{count} 天",
   "limits.hoursValue": "{count} 小时",
@@ -2583,6 +2585,8 @@ export const zh = {
     "请先添加组织级 Composio API 密钥，再浏览和连接工具集。",
   "connectors.composioMissingOrgAdminElsewhere":
     "请先前往组织设置添加组织级 Composio API 密钥，再创建 Composio 连接器。",
+  "connectors.composioSuspendedHint":
+    "当前组织已暂停，Composio 配置为只读状态。",
   "runtime.filterAllDevices": "全部（{count}）",
   "runtime.filterLocalDevices": "本地设备（{count}）",
   "runtime.filterCloudRuntimes": "云运行环境（{count}）",

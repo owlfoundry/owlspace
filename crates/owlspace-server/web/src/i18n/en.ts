@@ -1341,7 +1341,9 @@ export const en = {
   "limits.maxFileSizeHint": "Max file {size}",
   "limits.maxSpaceFileSizeHint": "Max Space File size: {size}",
   "limits.attachmentCapHint": "Up to {count} attachments per message",
-  "limits.chatOrgPoolHint": "Org pool limit {limit}",
+  "limits.chatOrgPoolHint": "Org live/staging pool limit {limit} each",
+  "limits.visibleChatUsed": "{used} visible",
+  "limits.myReservedCount": "{reserved} my uploads",
   "limits.retentionHint": "Retained {duration}",
   "limits.daysValue": "{count}d",
   "limits.hoursValue": "{count}h",
@@ -2734,6 +2736,8 @@ export const en = {
     "Add an Organization Composio API key to browse and connect toolkits.",
   "connectors.composioMissingOrgAdminElsewhere":
     "Add an Organization Composio API key in Organization settings before creating Composio connectors.",
+  "connectors.composioSuspendedHint":
+    "This Organization is suspended, so Composio configuration is read-only.",
   "runtime.filterAllDevices": "All ({count})",
   "runtime.filterLocalDevices": "Local devices ({count})",
   "runtime.filterCloudRuntimes": "Cloud runtimes ({count})",

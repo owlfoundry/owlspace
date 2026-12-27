@@ -54,7 +54,7 @@ const makeOrgUsage = (overrides = {}) => ({
   },
   chat_files: {
     used: 12 * 1024 * 1024,
-    reserved: 0,
+    reserved: 4 * 1024 * 1024,
     limit: 512 * 1024 * 1024,
     max_file_size_bytes: 64 * 1024 * 1024,
     attachment_cap: 16,
@@ -113,7 +113,7 @@ const makeWorkspaceUsage = (overrides = {}) => ({
   },
   chat_files: {
     used: 8 * 1024 * 1024,
-    reserved: 0,
+    reserved: 4 * 1024 * 1024,
     limit: 512 * 1024 * 1024,
     max_file_size_bytes: 64 * 1024 * 1024,
     attachment_cap: 16,
@@ -377,6 +377,11 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
   let guardPutMode = "conflict"; // "conflict" -> 409, "hold" -> pending promise
   let guardHold = null;
   let serverGuard = { warning: 15, hard_stop: 30 };
+  const memberQuotaPuts = [];
+  const externalAssignments = [];
+
+  const fireBeforeUnload = () =>
+    !dom.window.dispatchEvent({ type: "beforeunload", cancelable: true });
 
   class BoundFormData extends DomFormData {
     constructor(form) {
@@ -391,6 +396,21 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       HTMLElement: dom.HTMLElement,
       CSS: { supports: () => false },
       navigator: dom.window.navigator,
+      location: {
+        origin: "https://owlspace.test",
+        assign: (href) => {
+          externalAssignments.push({
+            href,
+            beforeUnloadPrevented: fireBeforeUnload(),
+          });
+        },
+        replace: (href) => {
+          externalAssignments.push({
+            href,
+            beforeUnloadPrevented: fireBeforeUnload(),
+          });
+        },
+      },
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
         if (path.endsWith("/auth/session")) return Response.json(session);
@@ -419,6 +439,10 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
               role: "member",
             },
           ]);
+        }
+        if (path.endsWith("/personal-file-quota") && request.method === "PUT") {
+          memberQuotaPuts.push(await request.json());
+          return new Response(null, { status: 204 });
         }
         if (
           path.endsWith("/file-quotas/default-personal") &&
@@ -543,7 +567,22 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     assert.match(dom.container.textContent, /3 · Unlimited/); // machines
     assert.match(dom.container.textContent, /6 \/ 20/); // agents
     assert.match(dom.container.textContent, /3 schedules · 5 event triggers/);
-    assert.match(dom.container.textContent, /12 MiB \/ 512 MiB/); // chat files
+    // Chat files show caller-visible usage + caller-owned staging reservation, with per-pool limit in hint
+    // and NO combined used+reserved/limit fraction or progress meter.
+    assert.match(
+      dom.container.textContent,
+      /12 MiB visible · 4 MiB my uploads/,
+    );
+    assert.match(
+      dom.container.textContent,
+      /Org live\/staging pool limit 512 MiB each/,
+    );
+    assert.doesNotMatch(dom.container.textContent, /12 MiB \/ 512 MiB|16 MiB/);
+    assert.equal(
+      dom.findAll(dom.container, (el) => el.tagName === "PROGRESS").length,
+      1,
+      "only Space Files pool renders a progress bar, never Chat files",
+    );
     assert.match(dom.container.textContent, /Replay 30d · Audit 90d/);
     assert.match(dom.container.textContent, /150 MiB \/ 1 GiB/);
     assert.doesNotMatch(dom.container.textContent, /170 MiB/);
@@ -553,7 +592,8 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       "same-origin manage_url button shown",
     );
 
-    // 1. Default personal quota edit: guards leave (Cancel preserves), preserves draft on 500 error, locks while pending.
+    // 1. Default personal quota edit: guards leave & Manage limits (openExternal skips second beforeunload),
+    // preserves draft on Cancel & 500 error, locks while pending.
     const quotaInput = () =>
       dom.findAll(
         dom.container,
@@ -567,14 +607,42 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
         .reactProps(quotaInput())
         .onChange({ currentTarget: { value: "256" } });
     });
+    await flush(2);
+    // Unapproved beforeunload stays protected while dirty!
+    assert.equal(
+      fireBeforeUnload(),
+      true,
+      "unapproved beforeunload is guarded",
+    );
+    // Manage limits while dirty prompts once; Cancel preserves draft and keeps beforeunload guarded.
     await act(async () => {
-      void router.navigate("/other");
+      dom.reactProps(button(dom, "Manage limits")).onClick();
     });
-    await waitFor(() => dialogs(dom).length === 1, "quota nav guard");
+    await waitFor(() => dialogs(dom).length === 1, "Manage limits confirm");
     await act(async () => {
       dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
     });
+    assert.equal(externalAssignments.length, 0);
     assert.equal(quotaInput().value, "256", "Cancel preserves quota draft");
+    assert.equal(
+      fireBeforeUnload(),
+      true,
+      "beforeunload stays guarded after Cancel",
+    );
+    // Confirming Manage limits approves unload (openExternal) so beforeunload is NOT triggered a second time!
+    await act(async () => {
+      dom.reactProps(button(dom, "Manage limits")).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "Manage limits confirm 2");
+    await act(async () => {
+      dom.reactProps(button(dom, "Discard changes", dialogs(dom)[0])).onClick();
+    });
+    assert.deepEqual(externalAssignments, [
+      {
+        href: `https://owlspace.test/billing/orgs/${orgAId}`,
+        beforeUnloadPrevented: false,
+      },
+    ]);
 
     // Submit failure (500) preserves draft!
     const quotaForm = dom.findAll(
@@ -617,7 +685,8 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     defaultQuotaHold.resolve();
     await waitFor(() => !button(dom, "Cancel"), "quota saved & clean");
 
-    // 2. MemberQuotaDialog: guards dirty close/Esc, clears on Org A -> Org B switch (zero cross-org leak).
+    // 2. MemberQuotaDialog: confirmDiscard blocks implicit Enter/form submit (0 PUTs),
+    // Cancel preserves draft, explicit Save issues 1 PUT, and Org A -> Org B clears open dialog.
     await act(async () => {
       dom.reactProps(button(dom, "Set quota")).onClick();
     });
@@ -635,6 +704,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
         .reactProps(memberInput())
         .onChange({ currentTarget: { value: "64" } });
     });
+    // Enter confirmDiscard state via Esc/Cancel.
     await act(async () => {
       dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
     });
@@ -642,7 +712,37 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       dialogs(dom)[0].textContent,
       /This will discard your unsaved changes/,
     );
-    // Switching to Org B immediately clears Org A's open dialog & foreign manage_url is hidden!
+    // Implicit Enter submit on the form while confirmDiscard is open MUST issue 0 PUTs!
+    const memberForm = () =>
+      dom.findAll(dialogs(dom)[0], (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(memberForm()).onSubmit({ preventDefault() {} });
+    });
+    assert.equal(
+      memberQuotaPuts.length,
+      0,
+      "submitting form during discard confirmation must not write",
+    );
+    assert.equal(dialogs(dom).length, 1);
+    // Cancel discard confirmation preserves draft "64", then explicit Save writes once!
+    await act(async () => {
+      dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
+    });
+    assert.equal(memberInput().value, "64");
+    await act(async () => {
+      dom.reactProps(memberForm()).onSubmit({ preventDefault() {} });
+    });
+    await waitFor(
+      () => memberQuotaPuts.length === 1 && dialogs(dom).length === 0,
+      "explicit member quota save committed once",
+    );
+    assert.deepEqual(memberQuotaPuts, [{ quota_bytes: 64 * 1024 * 1024 }]);
+
+    // Re-open dialog and switch to Org B -> clears Org A's open dialog & foreign manage_url is hidden!
+    await act(async () => {
+      dom.reactProps(button(dom, "Set quota")).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "reopened member dialog");
     await act(async () => {
       setView({ org: orgB, editable: true, mode: "org" });
     });
@@ -751,8 +851,16 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     );
     assert.match(dom.container.textContent, /50 MiB \/ 512 MiB/);
     assert.match(dom.container.textContent, /10 MiB reserved/);
-    assert.match(dom.container.textContent, /8 MiB/);
-    assert.match(dom.container.textContent, /Org pool limit 512 MiB/);
+    assert.match(dom.container.textContent, /8 MiB visible · 4 MiB my uploads/);
+    assert.match(
+      dom.container.textContent,
+      /Org live\/staging pool limit 512 MiB each/,
+    );
+    assert.equal(
+      dom.findAll(dom.container, (el) => el.tagName === "PROGRESS").length,
+      1,
+      "workspace summary renders progress bar only for Space Files, not Chat files",
+    );
     assert.match(dom.container.textContent, /2 machines · 4 agents/);
     assert.match(dom.container.textContent, /2 \/ 10/);
     assert.match(dom.container.textContent, /Minimum interval: 5m/);
@@ -850,7 +958,16 @@ test("ConnectorEditor Composio missing-key tab eliminates dead ends: Org Admin g
       ),
     );
 
-    // 1. Workspace scope + Org Admin: Composio tab shows clear guidance + link to Org Connectors (NO blank dead end).
+    // 1. Workspace scope + Org Admin: banner AND Composio tab share admin copy (never "Ask an Organization Admin").
+    await waitFor(
+      () => !!button(dom, "Add connector"),
+      "Workspace connectors loaded",
+    );
+    assert.match(
+      dom.container.textContent,
+      /Add an Organization Composio API key in Organization settings/,
+    );
+    assert.doesNotMatch(dom.container.textContent, /Ask an Organization Admin/);
     await openComposioTab();
     assert.match(
       dialogs(dom)[0].textContent,
@@ -866,6 +983,33 @@ test("ConnectorEditor Composio missing-key tab eliminates dead ends: Org Admin g
     await act(async () => {
       dom.reactProps(button(dom, "×", dialogs(dom)[0])).onClick();
     });
+
+    // Suspended Org Admin sees read-only suspended guidance & Organization settings (no Configure key write CTA).
+    const suspendedAdminOrg = makeOrg(
+      orgAId,
+      "Alpha Team",
+      "owner",
+      [ws],
+      true,
+    );
+    await act(async () => {
+      setProps({ scope: "workspace", org: suspendedAdminOrg, workspace: ws });
+    });
+    assert.match(
+      dom.container.textContent,
+      /Organization is suspended, so Composio configuration is read-only/,
+    );
+    assert.equal(
+      dom
+        .findAll(dom.container, (el) => el.tagName === "A")
+        .find((a) => a.textContent === "Configure key"),
+      undefined,
+    );
+    assert.ok(
+      dom
+        .findAll(dom.container, (el) => el.tagName === "A")
+        .find((a) => a.textContent === "Organization settings"),
+    );
 
     // 2. Workspace scope + non-Org-Admin member: points to Organization admin, NO org-settings link!
     await act(async () => {
