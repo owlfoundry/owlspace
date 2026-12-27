@@ -572,6 +572,10 @@ export const zh = {
   "runtime.machineReadyDetail": "已收到运行时报告，可以继续添加 Agent。",
   "runtime.machineReadyAttachDetail":
     "已收到运行时报告。请先将此设备关联到当前工作区，再添加 Agent。",
+  "runtime.machineOrgOnlyAttachDetail":
+    "设备已完成组织级登记，尚未挂载到任何工作区。请先前往该设备的挂载设置显式挂载到目标工作区，再添加 Agent。",
+  "runtime.machineOrgOnlyNoWriteDetail":
+    "设备已完成组织级登记，尚未挂载到任何工作区。你需要目标工作区的写入权限才能挂载此设备并添加 Agent。",
   "runtime.machineReadyEmptyRuntimes":
     "最近一次上报未包含任何运行时。你可以先在本机排查，也可以继续手动添加 Agent。",
   "runtime.machineReadyUnverifiedRuntimes":
@@ -586,11 +590,14 @@ export const zh = {
   "runtime.qualifyGuidanceUnknownHarness":
     "从 discover 输出中选择实际检测到的运行时 ID，再对该 ID 执行本地 owlspace integrate qualify。",
   "runtime.harnessSelectionHint":
-    "仅用于预填本地命令中的 --harness 参数；实际运行时选择仍由本机 CLI 决定。",
+    "仅用于预填本地命令中的 --harness（及唯一已验证的 --channel）；实际运行时选择仍由本机 CLI 决定。",
+  "runtime.channelSelectionHint":
+    "可选：预填该运行时已验证的 --channel，不选时由本机 CLI 自行确认。",
   "runtime.registerForMachineInWorkspace":
     "在工作区「{workspace}」的设备「{machine}」上注册 Agent。",
   "runtime.attachedWorkspaceBadge": "已关联到 {workspace}",
   "runtime.notAttachedWorkspaceBadge": "尚未关联到 {workspace}",
+  "runtime.orgOnlyUnattachedBadge": "仅组织级登记 · 未挂载工作区",
   "runtime.registrationUnavailable":
     "此注册命令已失效，可能已过期、设备已移除或权限已变更。",
   "runtime.deviceRevokedDetail":

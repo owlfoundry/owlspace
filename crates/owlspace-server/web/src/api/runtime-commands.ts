@@ -1,8 +1,8 @@
 import type { components } from "../generated/browser-api";
 
 // CLI arguments come from the browser origin and server-issued identifiers and codes.
-// Runtime reports supply harness IDs, not shell fragments.
-const harnessId = /^[a-z0-9][a-z0-9-]*$/;
+// Runtime reports supply harness and channel IDs, not shell fragments.
+const runtimeId = /^[a-z0-9][a-z0-9-]*$/;
 function shellArgument(value: string) {
   return /^[\w./:@%+=-]+$/.test(value) ? value : shellLiteral(value);
 }
@@ -131,9 +131,12 @@ export function agentConnectCommand(
   agent: string,
   code: string,
   harness = "",
+  channel = "",
 ) {
   const args = `--machine ${shellArgument(machine)} --workspace ${shellArgument(workspace)} --agent ${shellArgument(agent)}`;
-  return `owlspace integrate connect ${args}${harnessId.test(harness) ? ` --harness ${harness}` : ""} --token ${shellArgument(code)}`;
+  const validHarness = runtimeId.test(harness) ? harness : "";
+  const validChannel = validHarness && runtimeId.test(channel) ? channel : "";
+  return `owlspace integrate connect ${args}${validHarness ? ` --harness ${validHarness}` : ""}${validChannel ? ` --channel ${validChannel}` : ""} --token ${shellArgument(code)}`;
 }
 
 export function agentConnectionPrompt(
@@ -142,16 +145,30 @@ export function agentConnectionPrompt(
   agent: string,
   code: string,
   harness = "",
+  channel = "",
 ) {
-  const connect = agentConnectCommand(machine, workspace, agent, code, harness);
+  const validHarness = runtimeId.test(harness) ? harness : "";
+  const validChannel = validHarness && runtimeId.test(channel) ? channel : "";
+  const connect = agentConnectCommand(
+    machine,
+    workspace,
+    agent,
+    code,
+    validHarness,
+    validChannel,
+  );
   return [
     `Connect this runtime to its registered OwlSpace Agent. Run on the enrolled Machine (${machine}) as the user who enrolled it.`,
     "Check owlspace daemon status --json. If data.state is not running, start the installed user service with owlspace daemon start or keep owlspace daemon running in a separate session.",
-    ...(harnessId.test(harness)
-      ? []
-      : [
-          "Run owlspace integrate discover --json and append --harness with the discovered ID for this runtime. If you cannot identify it, ask the user before connecting.",
-        ]),
+    ...(!validHarness
+      ? [
+          "Run owlspace integrate discover --json and append --harness (and --channel when needed from available_channels) with the discovered ID for this runtime. If you cannot identify it, ask the user before connecting.",
+        ]
+      : !validChannel
+        ? [
+            `Run owlspace integrate discover --json to check available_channels for ${validHarness}, and append --channel with a verified channel before connecting if the default channel is not available.`,
+          ]
+        : []),
     `Run this command once: ${connect} --non-interactive --json`,
     `Verify scope.machine_id matches ${machine} and retain scope.profile for follow-up commands. Report a missing or ambiguous local match to the user.`,
     "Report connection success separately from unattended-dispatch readiness. If connection succeeds but data.qualification.qualified_for_unattended is false, ask the user before running a qualification turn: it calls their model provider and may incur usage.",
@@ -169,11 +186,19 @@ export function discoverRuntimesCommand() {
 
 export function qualifyRuntimeCommand(
   harness?: string,
-  { exerciseTurn = false }: { exerciseTurn?: boolean } = {},
+  {
+    channel,
+    exerciseTurn = false,
+  }: { channel?: string | undefined; exerciseTurn?: boolean } = {},
 ) {
   const target = harness?.trim();
-  if (!target || !harnessId.test(target)) return undefined;
-  return `owlspace integrate qualify --harness ${target}${exerciseTurn ? " --exercise-turn" : ""}`;
+  if (!target || !runtimeId.test(target)) return undefined;
+  const trimmedChannel = channel?.trim();
+  const channelFlag =
+    trimmedChannel && runtimeId.test(trimmedChannel)
+      ? ` --channel ${trimmedChannel}`
+      : "";
+  return `owlspace integrate qualify --harness ${target}${channelFlag}${exerciseTurn ? " --exercise-turn" : ""}`;
 }
 
 export function daemonStatusCommand() {
@@ -191,9 +216,40 @@ export function availableHarnesses(
     ...new Set(
       harnesses
         .map(({ harness }) => harness.trim())
-        .filter((harness) => harnessId.test(harness)),
+        .filter((harness) => runtimeId.test(harness)),
     ),
   ];
+}
+
+export function verifiedChannelsForHarness(
+  harnesses: readonly {
+    harness: string;
+    available_channels?: readonly string[];
+  }[] = [],
+  harness = "",
+) {
+  const target = harness.trim();
+  if (!target || !runtimeId.test(target)) return [];
+  return [
+    ...new Set(
+      harnesses
+        .filter((entry) => entry.harness.trim() === target)
+        .flatMap((entry) => entry.available_channels ?? [])
+        .map((channel) => channel.trim())
+        .filter((channel) => runtimeId.test(channel)),
+    ),
+  ];
+}
+
+export function uniqueVerifiedChannel(
+  harnesses: readonly {
+    harness: string;
+    available_channels?: readonly string[];
+  }[] = [],
+  harness = "",
+) {
+  const channels = verifiedChannelsForHarness(harnesses, harness);
+  return channels.length === 1 ? (channels[0] ?? "") : "";
 }
 
 export function initialHarness(harnesses: readonly string[]) {

@@ -160,10 +160,12 @@ export function AgentIdentity({
 export function RuntimeLocalGuidance({
   mode,
   harness,
+  channel,
   defaultOpen = false,
 }: {
   mode: "discover" | "qualify" | "offline";
   harness?: string | undefined;
+  channel?: string | undefined;
   defaultOpen?: boolean;
 }) {
   const { t } = useLocale();
@@ -183,10 +185,12 @@ export function RuntimeLocalGuidance({
     );
   }
   const checkCommand =
-    mode === "qualify" ? qualifyRuntimeCommand(harness) : undefined;
+    mode === "qualify"
+      ? qualifyRuntimeCommand(harness, { channel })
+      : undefined;
   const exerciseCommand =
     mode === "qualify"
-      ? qualifyRuntimeCommand(harness, { exerciseTurn: true })
+      ? qualifyRuntimeCommand(harness, { channel, exerciseTurn: true })
       : undefined;
   if (mode === "discover" || !checkCommand || !exerciseCommand) {
     return (

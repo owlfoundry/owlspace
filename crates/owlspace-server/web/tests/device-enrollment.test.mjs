@@ -240,7 +240,6 @@ for (const result of ["attached", "unattached", "organization-only"]) {
     const orgId = "10000000-0000-4000-8000-000000000011";
     const a = "10000000-0000-4000-8000-000000000021";
     const b = "10000000-0000-4000-8000-000000000022";
-    const machA = "10000000-0000-4000-8000-000000000031";
     const machB = "10000000-0000-4000-8000-000000000032";
     const setupA = "20000000-0000-4000-8000-000000000011";
     const setupB = "20000000-0000-4000-8000-000000000012";
@@ -373,15 +372,9 @@ for (const result of ["attached", "unattached", "organization-only"]) {
       assert.deepEqual(issued, [], "opening a deep link does not issue a code");
       await click(inDialog("Register device"));
       assert.deepEqual(issued, [[a]]);
-      await redeemAndRefresh(setupA, machine(machA, "Device A", [a]));
-      assert.match(dialog().textContent, /Device A/);
-      assert.doesNotMatch(
-        dialog().textContent,
-        /fixture-code-1/,
-        "one-time enrollment code must be scrubbed from DOM once redeemed",
-      );
-      assert.ok(inDialog("Add Agent"));
+      assert.match(dialog().textContent, /fixture-code-1/);
 
+      // While still unredeemed, changing workspace scope scrubs the prior code without auto-issuing.
       const orgOnly = result === "organization-only";
       await click(inDialog("Workspace A"));
       const [option] = dom.findAll(
@@ -399,7 +392,7 @@ for (const result of ["attached", "unattached", "organization-only"]) {
       );
       assert.doesNotMatch(
         dialog().textContent,
-        /Device A|fixture-code-1|Runtime reported/,
+        /fixture-code-1|Runtime reported/,
       );
       assert.equal(inDialog("Add Agent"), undefined);
       assert.equal(inDialog("Attach to Workspace"), undefined);
@@ -412,12 +405,33 @@ for (const result of ["attached", "unattached", "organization-only"]) {
         machine(machB, "Device B", result === "attached" ? [b] : []),
       );
       assert.match(dialog().textContent, /Device B.*Runtime reported/);
+      assert.doesNotMatch(
+        dialog().textContent,
+        /fixture-code-2|Associate workspace/,
+        "once redeemed, the issuance scope picker and one-time code must be removed",
+      );
       if (orgOnly) {
         assert.equal(inDialog("Add Agent"), undefined);
-        assert.equal(inDialog("Attach to Workspace"), undefined);
+        assert.match(dialog().textContent, /Organization only · Not attached/);
+        assert.match(
+          dialog().textContent,
+          /Device registered in the organization only — not attached to any Workspace yet/,
+        );
         assert.doesNotMatch(
           dialog().textContent,
-          /Attach this device to the Workspace/,
+          /ready to add an Agent|continue to add an Agent/i,
+        );
+        // Clicking Attach to Workspace routes to the SAME enrolled device's attachment review without reissuing.
+        await click(inDialog("Attach to Workspace"));
+        assert.deepEqual(
+          issued,
+          [[a], []],
+          "routing to workspace attachment must never reissue a new enrollment code",
+        );
+        assert.equal(router.state.location.pathname, machinePath);
+        assert.deepEqual(
+          Object.fromEntries(new URLSearchParams(router.state.location.search)),
+          { machine: machB, workspace: a, return: "agents" },
         );
         return;
       }
@@ -1269,7 +1283,11 @@ test("RegisterAgent sends exact read-only and read+write payloads and handles po
         (el.value === "read" || el.getAttribute("value") === "read"),
     )[0];
     readBox1.checked = true;
-    const form1 = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    const connectDialog = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "DIALOG",
+    )[0];
+    const form1 = dom.findAll(connectDialog, (el) => el.tagName === "FORM")[0];
     await act(async () => {
       dom.reactProps(form1).onSubmit({
         preventDefault() {},
@@ -1836,6 +1854,1014 @@ test("AgentsPage AgentNextSteps prefers the freshly confirmed live binding over 
       "live binding must not be overwritten by stale roster entry",
     );
     assert.doesNotMatch(dialog.textContent, /Message · Queues until online/);
+  } finally {
+    await act(() => root.unmount());
+    router.dispose();
+    queryClient.clear();
+  }
+});
+
+test("RegisterAgent carries unique non-default verified --channel across connect, prompt, regenerate, and qualify without inventing defaults when multiple exist", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const machId = "10000000-0000-4000-8000-000000000031";
+  const agentId = "10000000-0000-4000-8000-000000000077";
+
+  let bindingAgent = {
+    agent_id: agentId,
+    name: "Claude PTY Agent",
+    credential_active: false,
+    presence: "offline",
+    response_eligible: false,
+    dispatch_eligible: false,
+    owner_can_write: true,
+    delivery_purposes: ["work", "attention", "automation"],
+    desired_runtime_config: null,
+    observed_runtime_state: null,
+  };
+  let issueStep = 0;
+
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT" || node.tagName === "SELECT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const type = el.type || el.getAttribute("type");
+          const props = dom.reactProps(el);
+          if (type === "checkbox") {
+            const checked =
+              el.checked !== undefined
+                ? el.checked
+                : Boolean(props?.checked ?? props?.defaultChecked);
+            if (checked) this.append(fieldName, el.value ?? props?.value ?? "");
+          } else {
+            this.append(fieldName, String(el.value ?? props?.value ?? ""));
+          }
+        }
+      }
+    }
+  }
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "operator",
+            csrf_token: "fixture",
+            organizations: [],
+          });
+        if (path.endsWith("/agents/connect-code")) {
+          issueStep += 1;
+          return Response.json({
+            agent_id: agentId,
+            code: `owls_aconn_pty_${issueStep}`,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/agents/${agentId}/connect-code`)) {
+          issueStep += 1;
+          return Response.json({
+            agent_id: agentId,
+            code: `owls_aconn_pty_regen_${issueStep}`,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machines/${machId}`)) {
+          return Response.json({
+            machine: {
+              machine_id: machId,
+              organization_id: orgId,
+              name: "PTY Laptop",
+              kind: "local_daemon",
+              owned_by_me: true,
+              credential_active: true,
+              workspace_ids: [wsId],
+            },
+            agents: [bindingAgent],
+          });
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { RegisterAgent } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Agents.tsx",
+  );
+
+  try {
+    // 1. Single harness (claude) with only non-default verified channel (interactive-pty).
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RegisterAgent, {
+            key: "single-pty",
+            path: { org: orgId, workspace: wsId, machine: machId },
+            machine: "PTY Laptop",
+            workspaceName: "Studio",
+            observed: {
+              reported_at: "2026-12-27T00:00:00Z",
+              harnesses: [
+                {
+                  harness: "claude",
+                  version: "1.0.2",
+                  available_channels: ["interactive-pty"],
+                },
+              ],
+            },
+            close: () => {},
+            refresh: () => {},
+          }),
+        ),
+      ),
+    );
+    const nameInput = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    nameInput.value = "Claude PTY Agent";
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /--harness claude --channel interactive-pty --token owls_aconn_pty_1/,
+      "unique non-default verified channel must be passed in connect command",
+    );
+    const promptTextarea = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "TEXTAREA",
+    )[0];
+    const promptValue =
+      promptTextarea.value ||
+      dom.reactProps(promptTextarea)?.value ||
+      promptTextarea.textContent;
+    assert.match(
+      promptValue,
+      /--harness claude --channel interactive-pty --token owls_aconn_pty_1 --non-interactive --json/,
+      "agent prompt must carry the same non-default channel",
+    );
+
+    // Activate then revoke -> regenerate must preserve --harness claude --channel interactive-pty!
+    bindingAgent = {
+      ...bindingAgent,
+      credential_active: true,
+      presence: "online",
+      response_eligible: true,
+      observed_runtime_state: null,
+    };
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /owlspace integrate qualify --harness claude --channel interactive-pty/,
+      "online unreported qualify guidance must pass the same non-default channel",
+    );
+
+    bindingAgent = {
+      ...bindingAgent,
+      credential_active: false,
+      presence: "offline",
+    };
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    await act(async () => {
+      dom.reactProps(named(dom, "Generate new command")).onClick();
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /--harness claude --channel interactive-pty --token owls_aconn_pty_regen_2/,
+      "regenerated command must keep the verified non-default channel",
+    );
+
+    // 2. Multiple verified channels -> never picks a default automatically; renders channel selector.
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RegisterAgent, {
+            key: "multi-channel",
+            path: { org: orgId, workspace: wsId, machine: machId },
+            machine: "PTY Laptop",
+            workspaceName: "Studio",
+            observed: {
+              reported_at: "2026-12-27T00:00:00Z",
+              harnesses: [
+                {
+                  harness: "claude",
+                  version: "1.0.2",
+                  available_channels: ["headless-stream", "interactive-pty"],
+                },
+              ],
+            },
+            close: () => {},
+            refresh: () => {},
+          }),
+        ),
+      ),
+    );
+    const channelInput = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "channel" || el.getAttribute("name") === "channel"),
+    )[0];
+    assert.ok(
+      channelInput,
+      "multiple verified channels must expose a channel picker",
+    );
+    assert.match(dom.container.textContent, /Connection method/);
+    const name2 = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    name2.value = "Multi Channel Agent";
+    const form2 = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form2).onSubmit({
+        preventDefault() {},
+        currentTarget: form2,
+      });
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /--harness claude --token owls_aconn_pty_3/,
+      "omitting channel selection must not fabricate a channel",
+    );
+    assert.doesNotMatch(dom.container.textContent, /--channel headless-stream/);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("prewarmed shared ['machine-binding', path] credential_active:true cache never scrubs freshly issued codes on reissue or registration", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const machId = "10000000-0000-4000-8000-000000000031";
+  const agentId = "10000000-0000-4000-8000-000000000088";
+  const bindingPath = { org: orgId, workspace: wsId, machine: machId };
+  const machineRow = {
+    machine_id: machId,
+    organization_id: orgId,
+    name: "Studio MacBook",
+    kind: "local_daemon",
+    owned_by_me: true,
+    credential_active: true,
+    workspace_ids: [wsId],
+  };
+  const makeAgent = (active) => ({
+    agent_id: agentId,
+    name: "Reconnect Agent",
+    credential_active: active,
+    presence: active ? "online" : "offline",
+    response_eligible: active,
+    dispatch_eligible: active,
+    owner_can_write: true,
+    delivery_purposes: ["work", "attention", "automation"],
+    desired_runtime_config: null,
+    observed_runtime_state: active
+      ? {
+          config_source: "local_override",
+          effective: { harness: "claude", channel: "headless-stream" },
+          reported_at: "2026-12-27T00:05:00Z",
+        }
+      : null,
+  });
+
+  const bindingRequests = [];
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT" || node.tagName === "SELECT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const type = el.type || el.getAttribute("type");
+          const props = dom.reactProps(el);
+          if (type === "checkbox") {
+            if (el.checked ?? props?.defaultChecked)
+              this.append(fieldName, el.value ?? props?.value ?? "");
+          } else {
+            this.append(fieldName, String(el.value ?? props?.value ?? ""));
+          }
+        }
+      }
+    }
+  }
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "operator",
+            csrf_token: "fixture",
+            organizations: [],
+          });
+        if (path.endsWith(`/agents/${agentId}/connect-code`)) {
+          return Response.json({
+            agent_id: agentId,
+            code: "owls_aconn_reissued_secret_no_scrub",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith("/agents/connect-code")) {
+          return Response.json({
+            agent_id: agentId,
+            code: "owls_aconn_registered_secret_no_scrub",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machines/${machId}`)) {
+          const deferred = Promise.withResolvers();
+          bindingRequests.push({ ...deferred, signal: request.signal });
+          return deferred.promise;
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { queryAuthorityScope } = await vite.ssrLoadModule(
+    "/src/api/runtime-authority.ts",
+  );
+  const { LocalAgentDetails, RegisterAgent, machineBindingOptions } =
+    await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+
+  try {
+    // Prewarm shared ["machine-binding", bindingPath] cache with stale credential_active:true (NO invalidateQueries).
+    queryClient.setQueryData(machineBindingOptions(bindingPath).queryKey, {
+      machine: machineRow,
+      agents: [makeAgent(true)],
+    });
+
+    // Path 1: Reissue via LocalAgentDetails -> ConnectCodeDialog after revocation.
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(LocalAgentDetails, {
+            path: { ...bindingPath, agent: agentId },
+            agent: makeAgent(false),
+            observedMachine: {
+              reported_at: "2026-12-27T00:00:00Z",
+              harnesses: [],
+            },
+            edit: true,
+            cleanup: true,
+            reconnect: true,
+            includeInstructions: false,
+            refresh: async () => {},
+          }),
+        ),
+      ),
+    );
+    await act(async () => {
+      dom.reactProps(named(dom, "Connect Agent")).onClick();
+      await turn();
+    });
+    const connectDialog = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "DIALOG",
+    )[0];
+    const form1 = dom.findAll(connectDialog, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form1).onSubmit({
+        preventDefault() {},
+        currentTarget: form1,
+      });
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /owls_aconn_reissued_secret_no_scrub/,
+      "stale active cache must NOT scrub freshly reissued code before new GET resolves",
+    );
+    assert.equal(bindingRequests.length, 1);
+
+    // Ensure no queryKey in QueryClient contains the secret and scope matching is preserved.
+    for (const q of queryClient.getQueryCache().getAll()) {
+      const serialized = JSON.stringify(q.queryKey);
+      assert.ok(
+        !serialized.includes("owls_aconn_"),
+        `queryKey must never contain a secret: ${serialized}`,
+      );
+      if (q.queryKey[0] === "machine-binding") {
+        assert.deepEqual(queryAuthorityScope(q.queryKey), {
+          org: orgId,
+          workspace: wsId,
+        });
+      }
+    }
+
+    // Delayed first GET returns inactive -> must remain waiting with code intact!
+    await act(async () => {
+      bindingRequests[0].resolve(
+        Response.json({ machine: machineRow, agents: [makeAgent(false)] }),
+      );
+      await delay(10);
+    });
+    assert.match(
+      dom.container.textContent,
+      /owls_aconn_reissued_secret_no_scrub/,
+    );
+    assert.match(dom.container.textContent, /Waiting for runtime to connect/);
+
+    // Subsequent real activation GET returns active -> now scrubs code and activates!
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.equal(bindingRequests.length, 2);
+    await act(async () => {
+      bindingRequests[1].resolve(
+        Response.json({ machine: machineRow, agents: [makeAgent(true)] }),
+      );
+      await delay(10);
+    });
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /owls_aconn_reissued_secret_no_scrub/,
+    );
+    assert.match(dom.container.textContent, /Connected and eligible to reply/);
+
+    // Path 2: Fresh registration via RegisterAgent with prewarmed active shared cache.
+    bindingRequests.length = 0;
+    queryClient.setQueryData(machineBindingOptions(bindingPath).queryKey, {
+      machine: machineRow,
+      agents: [makeAgent(true)],
+    });
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RegisterAgent, {
+            key: "fresh-with-stale-cache",
+            path: bindingPath,
+            machine: "Studio MacBook",
+            workspaceName: "Studio",
+            observed: { reported_at: "2026-12-27T00:00:00Z", harnesses: [] },
+            close: () => {},
+            refresh: () => {},
+          }),
+        ),
+      ),
+    );
+    const nameInput = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    nameInput.value = "Reconnect Agent";
+    const form2 = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form2).onSubmit({
+        preventDefault() {},
+        currentTarget: form2,
+      });
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /owls_aconn_registered_secret_no_scrub/,
+    );
+    assert.equal(bindingRequests.length, 1);
+    await act(async () => {
+      bindingRequests[0].resolve(
+        Response.json({ machine: machineRow, agents: [makeAgent(false)] }),
+      );
+      await delay(10);
+    });
+    assert.match(
+      dom.container.textContent,
+      /owls_aconn_registered_secret_no_scrub/,
+    );
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    await act(async () => {
+      bindingRequests[1].resolve(
+        Response.json({ machine: machineRow, agents: [makeAgent(true)] }),
+      );
+      await delay(10);
+    });
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /owls_aconn_registered_secret_no_scrub/,
+    );
+    assert.match(dom.container.textContent, /Connected and eligible to reply/);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage preserves requested machine across delayed projection refresh without bypassing choices or overriding user selection", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const newMachId = "10000000-0000-4000-8000-000000000091";
+  const otherMachId = "10000000-0000-4000-8000-000000000092";
+  const unauthMachId = "10000000-0000-4000-8000-000000000093";
+  const setupId = "20000000-0000-4000-8000-000000000091";
+  const workspace = {
+    workspace_id: wsId,
+    name: "Studio",
+    lifecycle: "active",
+    effective_role: "admin",
+    default_access: "all_members",
+  };
+  const org = {
+    organization_id: orgId,
+    name: "OwlFoundry",
+    role: "owner",
+    suspended: false,
+    workspaces: [workspace],
+  };
+  const makeMachine = (machine_id, name, overrides = {}) => ({
+    machine_id,
+    organization_id: orgId,
+    name,
+    kind: "local_daemon",
+    owned_by_me: true,
+    credential_active: true,
+    workspace_ids: [wsId],
+    observed_runtime_capabilities: {
+      reported_at: "2026-12-27T00:00:00Z",
+      harnesses: [
+        {
+          harness: "claude",
+          version: "1.0.2",
+          available_channels: ["headless-stream"],
+        },
+      ],
+    },
+    ...overrides,
+  });
+
+  let workspaceFleetFetches = 0;
+  let orgMachines = [];
+  let redeemed = false;
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "operator",
+            csrf_token: "fixture",
+            organizations: [org],
+          });
+        if (path.endsWith("/capabilities"))
+          return Response.json({ auth_owlauth: false });
+        if (path.endsWith("/cloud/connections")) return Response.json([]);
+        if (path.endsWith(`/workspaces/${wsId}/agents`)) {
+          workspaceFleetFetches += 1;
+          return Response.json([]);
+        }
+        if (path.endsWith(`/organizations/${orgId}/machines`)) {
+          return Response.json(orgMachines);
+        }
+        if (
+          path.endsWith("/machine-enrollments") &&
+          request.method === "POST"
+        ) {
+          return Response.json({
+            setup_id: setupId,
+            code: "owls_enr_first_device",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machine-enrollments/${setupId}`)) {
+          return Response.json({
+            setup_id: setupId,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            redeemed_machine_id: redeemed ? newMachId : null,
+          });
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { workspaceAgentsOptions } =
+    await vite.ssrLoadModule("/src/api/boards.ts");
+  const { FirstDeviceGuide } = await vite.ssrLoadModule(
+    "/src/pages/boards/FirstDeviceGuide.tsx",
+  );
+  const { AgentsPage } = await vite.ssrLoadModule("/src/pages/Fleet.tsx");
+  const { WorkspaceProjection } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceProjection.ts",
+  );
+
+  queryClient.setQueryData(["capabilities", 0, true], { auth_owlauth: false });
+  queryClient.setQueryData(["cloud-connections", orgId], []);
+  // Seed a stale empty workspace fleet query (simulating AppShell holding an empty projection when WS misses).
+  const wsFleetOpts = workspaceAgentsOptions({ org: orgId, workspace: wsId });
+  queryClient.setQueryData(wsFleetOpts.queryKey, []);
+  const invalidateSpy = t.mock.method(queryClient, "invalidateQueries");
+
+  // Part 1: FirstDeviceGuide clicking Add Agent invalidates the target workspace fleet and navigates to ?machine=<id>&add=1.
+  const guideRouter = createMemoryRouter(
+    [
+      {
+        path: `/${wsId}/boards`,
+        element: h(FirstDeviceGuide, {
+          props: { org, workspace, tenancy: "single_organization" },
+          account: "operator",
+        }),
+      },
+      { path: `/${wsId}/agents`, element: h("div", null, "Agents Target") },
+    ],
+    { initialEntries: [`/${wsId}/boards`] },
+  );
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router: guideRouter }),
+        ),
+      ),
+    );
+    await act(async () => {
+      await delay(20);
+    });
+    await act(async () => {
+      dom.reactProps(named(dom, "Register device")).onClick();
+      await turn();
+    });
+    orgMachines = [makeMachine(newMachId, "Fresh Studio Mac")];
+    redeemed = true;
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await delay(20);
+    });
+    const beforeCalls = invalidateSpy.mock.callCount();
+    await act(async () => {
+      dom.reactProps(named(dom, "Add Agent")).onClick();
+      await turn();
+    });
+    assert.ok(
+      invalidateSpy.mock.callCount() > beforeCalls,
+      "FirstDeviceGuide Add Agent must trigger workspace fleet refresh",
+    );
+    assert.equal(guideRouter.state.location.pathname, `/${wsId}/agents`);
+    assert.deepEqual(
+      Object.fromEntries(
+        new URLSearchParams(guideRouter.state.location.search),
+      ),
+      { machine: newMachId, add: "1" },
+    );
+
+    // Part 2: AgentsPage opened while AppShell projection is still empty -> preserves requested ID until authorized choice appears.
+    let setFleetExternal;
+    function DelayedAgentsHost({ initialUrl }) {
+      const [fleet, setFleet] = useState([]);
+      setFleetExternal = setFleet;
+      const [router] = useState(() =>
+        createMemoryRouter(
+          [
+            {
+              path: `/${wsId}/agents`,
+              element: h(AgentsPage, {
+                org,
+                workspace,
+                tenancy: "single_organization",
+                account: "operator",
+              }),
+            },
+          ],
+          { initialEntries: [initialUrl] },
+        ),
+      );
+      return h(
+        WorkspaceProjection.Provider,
+        {
+          value: {
+            interruptedAt: 0,
+            channels: {
+              data: [],
+              isSuccess: true,
+              error: null,
+              refetch: async () => {},
+            },
+            people: {
+              roster: [],
+              agents: [],
+              fleet,
+              fleetPending: false,
+              fleetError: null,
+            },
+          },
+        },
+        h(RouterProvider, { router }),
+      );
+    }
+
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(DelayedAgentsHost, {
+            key: "delayed-target",
+            initialUrl: `/${wsId}/agents?machine=${newMachId}&add=1`,
+          }),
+        ),
+      ),
+    );
+    await act(async () => {
+      await delay(10);
+    });
+    // Initially fleet is empty -> chooser is shown (no unauthorized bypass).
+    assert.match(dom.container.textContent, /Where will this Agent run\?/);
+    // Now delayed projection arrives with authorized newMachId -> AddAgent auto-selects it!
+    await act(async () => {
+      setFleetExternal([
+        {
+          machine: makeMachine(newMachId, "Fresh Studio Mac"),
+          agents: [],
+          pending: false,
+        },
+      ]);
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /Register an Agent on Fresh Studio Mac in workspace Studio/,
+    );
+
+    // Part 3: User manually selects another machine while requested target is delayed -> later refresh MUST NOT override user choice.
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(DelayedAgentsHost, {
+            key: "user-override",
+            initialUrl: `/${wsId}/agents?machine=${newMachId}&add=1`,
+          }),
+        ),
+      ),
+    );
+    await act(async () => {
+      setFleetExternal([
+        {
+          machine: makeMachine(otherMachId, "Existing Box"),
+          agents: [],
+          pending: false,
+        },
+      ]);
+      await turn();
+    });
+    const pickOther = button(dom, (el) =>
+      el.textContent.includes("Existing Box"),
+    );
+    await act(async () => {
+      dom.reactProps(pickOther).onClick();
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /Register an Agent on Existing Box/,
+    );
+    // Now requested target arrives late -> must keep Existing Box!
+    await act(async () => {
+      setFleetExternal([
+        {
+          machine: makeMachine(otherMachId, "Existing Box"),
+          agents: [],
+          pending: false,
+        },
+        {
+          machine: makeMachine(newMachId, "Fresh Studio Mac"),
+          agents: [],
+          pending: false,
+        },
+      ]);
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /Register an Agent on Existing Box/,
+    );
+
+    // Part 4: Unauthorized requested machine (owned_by_me: false) must NEVER bypass choices!
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(DelayedAgentsHost, {
+            key: "unauth-target",
+            initialUrl: `/${wsId}/agents?machine=${unauthMachId}&add=1`,
+          }),
+        ),
+      ),
+    );
+    await act(async () => {
+      setFleetExternal([
+        {
+          machine: makeMachine(unauthMachId, "Foreign Machine", {
+            owned_by_me: false,
+          }),
+          agents: [],
+          pending: false,
+        },
+      ]);
+      await turn();
+    });
+    const unauthDialog = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "DIALOG",
+    )[0];
+    assert.match(unauthDialog.textContent, /Where will this Agent run\?/);
+    assert.doesNotMatch(unauthDialog.textContent, /Foreign Machine/);
+    void workspaceFleetFetches;
+  } finally {
+    await act(() => root.unmount());
+    guideRouter.dispose();
+    queryClient.clear();
+  }
+});
+
+test("organization-only enrollment without workspace write access states the requirement truthfully and hides Attach/Add Agent", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const machId = "10000000-0000-4000-8000-000000000099";
+  const setupId = "20000000-0000-4000-8000-000000000098";
+  const org = {
+    organization_id: orgId,
+    role: "member",
+    suspended: false,
+    workspaces: [
+      {
+        workspace_id: wsId,
+        name: "Viewer Space",
+        lifecycle: "active",
+        effective_role: "viewer",
+      },
+    ],
+  };
+  let machines = [];
+  let redeemed = false;
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      CSS: { supports: () => false },
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "member-no-ws-write",
+            csrf_token: "fixture",
+            organizations: [org],
+          });
+        if (path.endsWith("/capabilities"))
+          return Response.json({ auth_owlauth: false });
+        if (path.endsWith("/machines"))
+          return Response.json(path.includes("/workspaces/") ? [] : machines);
+        if (path.endsWith("/machine-enrollments")) {
+          return Response.json({
+            setup_id: setupId,
+            code: "owls_enr_org_only_no_write",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machine-enrollments/${setupId}`)) {
+          return Response.json({
+            setup_id: setupId,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            redeemed_machine_id: redeemed ? machId : null,
+          });
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { MachinesPage } = await vite.ssrLoadModule("/src/pages/Machines.tsx");
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/organization/settings/machines",
+        element: h(MachinesPage, {
+          org,
+          account: "member-no-ws-write",
+          tenancy: "single_organization",
+        }),
+      },
+    ],
+    { initialEntries: ["/organization/settings/machines?setup=local"] },
+  );
+  queryClient.setQueryData(
+    ["organization-machines", orgId, false, "member-no-ws-write"],
+    machines,
+  );
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+    await act(async () => {
+      dom.reactProps(named(dom, "Register device")).onClick();
+      await turn();
+    });
+    machines = [
+      {
+        machine_id: machId,
+        name: "Org Only Laptop",
+        workspace_ids: [],
+        kind: "local_daemon",
+        owned_by_me: true,
+        credential_active: true,
+        observed_runtime_capabilities: {
+          reported_at: "2026-12-27T00:00:00Z",
+          harnesses: [],
+        },
+      },
+    ];
+    redeemed = true;
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await delay(10);
+    });
+    assert.match(dom.container.textContent, /Organization only · Not attached/);
+    assert.match(
+      dom.container.textContent,
+      /Workspace write access is required to attach this device and add an Agent/,
+    );
+    assert.equal(named(dom, "Attach to Workspace"), undefined);
+    assert.equal(named(dom, "Add Agent"), undefined);
+    assert.ok(named(dom, "Done"));
   } finally {
     await act(() => root.unmount());
     router.dispose();

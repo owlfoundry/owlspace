@@ -8,6 +8,8 @@ import {
   agentConnectionPrompt,
   availableHarnesses,
   initialHarness,
+  uniqueVerifiedChannel,
+  verifiedChannelsForHarness,
 } from "../../api/runtime-commands";
 import { codeLabel } from "../../i18n/labels";
 import type { ReactNode } from "react";
@@ -15,7 +17,13 @@ import { ValidationError } from "../../i18n/validation-error.ts";
 import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import { api, ensureOk, required, type Schema } from "../../api/session";
+import {
+  api,
+  ensureOk,
+  queryClient,
+  required,
+  type Schema,
+} from "../../api/session";
 import {
   authorizedData,
   ConfirmAction,
@@ -521,6 +529,24 @@ export function InheritedMachineInstructionsSummary({
   );
 }
 
+function resolveSelectedRuntime(
+  form: FormData,
+  detected: readonly Schema<"DetectedHarness">[],
+  harnesses: readonly string[],
+) {
+  const harness = field(form, "harness") || initialHarness(harnesses);
+  if (!harness) return { harness: "", channel: "" };
+  const verified = verifiedChannelsForHarness(detected, harness);
+  const chosenChannel = field(form, "channel").trim();
+  if (chosenChannel && verified.includes(chosenChannel)) {
+    return { harness, channel: chosenChannel };
+  }
+  return {
+    harness,
+    channel: uniqueVerifiedChannel(detected, harness),
+  };
+}
+
 function HarnessPicker({
   detected,
   disabled,
@@ -529,7 +555,14 @@ function HarnessPicker({
   disabled: boolean;
 }) {
   const harnesses = availableHarnesses(detected);
-  if (harnesses.length <= 1) return null;
+  if (harnesses.length === 0) return null;
+  const singleHarness = initialHarness(harnesses);
+  if (
+    singleHarness &&
+    verifiedChannelsForHarness(detected, singleHarness).length <= 1
+  ) {
+    return null;
+  }
   return (
     <HarnessField
       harnesses={harnesses}
@@ -549,42 +582,80 @@ function HarnessField({
   disabled: boolean;
 }) {
   const { t } = useLocale();
-  const [selection, setSelection] = useState("");
+  const singleHarness = initialHarness(harnesses);
+  const [selection, setSelection] = useState(singleHarness);
+  const [channelSelection, setChannelSelection] = useState("");
+  const activeHarness = singleHarness || selection;
+  const verifiedChannels = verifiedChannelsForHarness(detected, activeHarness);
   return (
-    <Field
-      label={t("runtime.fieldHarness")}
-      hint={t("runtime.harnessSelectionHint")}
-    >
-      <Select
-        name="harness"
-        controlSize="full"
-        value={selection}
-        onValueChange={setSelection}
-        disabled={disabled}
-      >
-        <Option value="">{t("runtime.autoDetectHarness")}</Option>
-        {harnesses.map((harness) => {
-          const entry = detected.find((item) => item.harness === harness);
-          const channels = entry?.available_channels ?? [];
-          const description = channels.length
-            ? channels.join(", ")
-            : t("runtime.noVerifiedChannels");
-          return (
-            <Option key={harness} value={harness} description={description}>
-              {runtimeName(harness)}
-            </Option>
-          );
-        })}
-      </Select>
-    </Field>
+    <>
+      {!singleHarness && (
+        <Field
+          label={t("runtime.fieldHarness")}
+          hint={t("runtime.harnessSelectionHint")}
+        >
+          <Select
+            name="harness"
+            controlSize="full"
+            value={selection}
+            onValueChange={(next) => {
+              setSelection(next);
+              setChannelSelection("");
+            }}
+            disabled={disabled}
+          >
+            <Option value="">{t("runtime.autoDetectHarness")}</Option>
+            {harnesses.map((harness) => {
+              const channels = verifiedChannelsForHarness(detected, harness);
+              const description = channels.length
+                ? channels.join(", ")
+                : t("runtime.noVerifiedChannels");
+              return (
+                <Option key={harness} value={harness} description={description}>
+                  {runtimeName(harness)}
+                </Option>
+              );
+            })}
+          </Select>
+        </Field>
+      )}
+      {verifiedChannels.length > 1 && (
+        <Field
+          label={t("runtime.fieldChannel")}
+          hint={t("runtime.channelSelectionHint")}
+        >
+          <Select
+            name="channel"
+            controlSize="full"
+            value={channelSelection}
+            onValueChange={setChannelSelection}
+            disabled={disabled}
+          >
+            <Option value="">{t("runtime.autoDetectHarness")}</Option>
+            {verifiedChannels.map((channel) => (
+              <Option key={channel} value={channel}>
+                {channel}
+              </Option>
+            ))}
+          </Select>
+        </Field>
+      )}
+    </>
   );
 }
 
+let nextConnectAttemptId = 1;
+function createConnectAttemptId() {
+  return nextConnectAttemptId++;
+}
+
 type IssuedConnection = {
+  attemptId: number;
   path: AgentPath;
   code: string | undefined;
   expiresAt: string;
   harness: string;
+  channel: string;
 };
 
 const runtimeSourceLabel = {
@@ -595,7 +666,7 @@ const runtimeSourceLabel = {
 
 function useAgentConnectionStatus(
   reveal: IssuedConnection | undefined,
-  onClearCode: () => void,
+  onClearCode: (_attemptId: number) => void,
   refresh: () => unknown,
 ) {
   const bindingPath: BindingPath = reveal
@@ -605,44 +676,94 @@ function useAgentConnectionStatus(
         machine: reveal.path.machine,
       }
     : { org: "", workspace: "", machine: "" };
-  const revealKey = reveal
-    ? `${reveal.path.agent}:${reveal.expiresAt}`
-    : undefined;
+  const attemptId = reveal?.attemptId;
+  const agentId = reveal?.path.agent ?? "";
+  // Keyed per non-secret client attemptId under the ["machine-binding", path]
+  // authority family so pre-existing cached credential_active:true snapshots or
+  // late responses from a prior issuance can never scrub a freshly issued code.
+  const attemptQueryKey = [
+    "machine-binding",
+    bindingPath,
+    "connect-attempt",
+    agentId,
+    attemptId ?? 0,
+  ] as const;
   const binding = useQuery({
-    ...machineBindingOptions(bindingPath),
-    queryKey: ["machine-binding", bindingPath, "onboarding", revealKey],
+    queryKey: attemptQueryKey,
+    meta: { clearOnAccessLoss: true },
+    queryFn: async ({ signal }) =>
+      required(
+        await api.GET(
+          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}",
+          { params: { path: bindingPath }, signal },
+        ),
+      ),
     enabled: Boolean(reveal),
+    staleTime: 0,
+    gcTime: 0,
     refetchOnWindowFocus: false,
   });
-  const bindingSnapshot = reveal ? readable(binding) : undefined;
+
+  useEffect(() => {
+    if (!reveal) return;
+    const key = [
+      "machine-binding",
+      {
+        org: reveal.path.org,
+        workspace: reveal.path.workspace,
+        machine: reveal.path.machine,
+      },
+      "connect-attempt",
+      reveal.path.agent,
+      reveal.attemptId,
+    ] as const;
+    return () => {
+      void queryClient.cancelQueries({ queryKey: key, exact: true });
+      queryClient.removeQueries({ queryKey: key, exact: true });
+    };
+  }, [
+    reveal?.attemptId,
+    reveal?.path.org,
+    reveal?.path.workspace,
+    reveal?.path.machine,
+    reveal?.path.agent,
+  ]);
+
+  const bindingSnapshot =
+    reveal && binding.dataUpdatedAt > 0 ? readable(binding) : undefined;
   const bindingLoaded = bindingSnapshot !== undefined;
   const agent = bindingSnapshot?.agents.find(
     (row) => row.agent_id === reveal?.path.agent,
   );
-  const [expiredKey, setExpiredKey] = useState<string>();
-  const [activatedKey, setActivatedKey] = useState<string>();
+  const [expiredAttempt, setExpiredAttempt] = useState<number>();
+  const [activatedAttempt, setActivatedAttempt] = useState<number>();
   const wasActivated = Boolean(
-    revealKey && (activatedKey === revealKey || agent?.credential_active),
+    attemptId !== undefined &&
+    (activatedAttempt === attemptId || agent?.credential_active),
   );
   const expired = Boolean(
     reveal &&
-    revealKey &&
-    (expiredKey === revealKey ||
+    attemptId !== undefined &&
+    (expiredAttempt === attemptId ||
       (!agent?.credential_active &&
         !wasActivated &&
         Date.parse(reveal.expiresAt) <= Date.now())),
   );
 
   useEffect(() => {
-    if (revealKey && agent?.credential_active && activatedKey !== revealKey) {
-      setActivatedKey(revealKey);
+    if (
+      attemptId !== undefined &&
+      agent?.credential_active &&
+      activatedAttempt !== attemptId
+    ) {
+      setActivatedAttempt(attemptId);
     }
-  }, [revealKey, agent?.credential_active, activatedKey]);
+  }, [attemptId, agent?.credential_active, activatedAttempt]);
 
   useEffect(() => {
     if (
       !reveal ||
-      !revealKey ||
+      attemptId === undefined ||
       agent?.credential_active ||
       wasActivated ||
       expired
@@ -650,10 +771,10 @@ function useAgentConnectionStatus(
       return;
     const delayMs = Math.max(0, Date.parse(reveal.expiresAt) - Date.now());
     const timer = setTimeout(() => {
-      setExpiredKey(revealKey);
+      setExpiredAttempt(attemptId);
     }, delayMs);
     return () => clearTimeout(timer);
-  }, [reveal, revealKey, agent?.credential_active, wasActivated, expired]);
+  }, [reveal, attemptId, agent?.credential_active, wasActivated, expired]);
 
   const manualRefresh = useAction();
   const lost = accessLost(binding.error) || accessLost(manualRefresh.error);
@@ -670,16 +791,16 @@ function useAgentConnectionStatus(
   const clearCodeRef = useRef(onClearCode);
   clearCodeRef.current = onClearCode;
   useEffect(() => {
-    if (reveal?.code && state.phase !== "waiting") {
-      clearCodeRef.current();
+    if (attemptId !== undefined && reveal?.code && state.phase !== "waiting") {
+      clearCodeRef.current(attemptId);
     }
-  }, [reveal?.code, state.phase]);
+  }, [attemptId, reveal?.code, state.phase]);
 
   const refetchRef = useRef(binding.refetch);
   refetchRef.current = binding.refetch;
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
-  const syncedKey = useRef<string | undefined>(undefined);
+  const syncedAttempt = useRef<number | undefined>(undefined);
 
   useEffect(() => {
     if (!state.shouldPoll) return;
@@ -689,11 +810,11 @@ function useAgentConnectionStatus(
   }, [state.shouldPoll]);
 
   useEffect(() => {
-    if (!revealKey || !state.connected) return;
-    if (syncedKey.current === revealKey) return;
-    syncedKey.current = revealKey;
+    if (attemptId === undefined || !state.connected) return;
+    if (syncedAttempt.current === attemptId) return;
+    syncedAttempt.current = attemptId;
     void refreshRef.current();
-  }, [revealKey, state.connected]);
+  }, [attemptId, state.connected]);
 
   const refreshNow = () => {
     void manualRefresh.run(async () => {
@@ -744,7 +865,7 @@ function ConnectionInstructions({
   useDialogChrome?: boolean;
 }) {
   const { t } = useLocale();
-  const { path, code, harness } = connection;
+  const { path, code, harness, channel } = connection;
   const { machine, workspace, agent: agentId } = path;
   const statusTone =
     status.phase === "expired" ||
@@ -760,6 +881,10 @@ function ConnectionInstructions({
             : "waiting";
   const showCommands = status.phase === "waiting" && Boolean(code);
   const qualifyTarget = harness || status.observedHarness || undefined;
+  const qualifyChannel =
+    qualifyTarget && qualifyTarget === harness
+      ? channel || undefined
+      : status.observedChannel || undefined;
   const observedLabel = status.observedHarness
     ? `${runtimeName(status.observedHarness)}${status.observedChannel ? ` · ${status.observedChannel}` : ""}`
     : undefined;
@@ -786,6 +911,7 @@ function ConnectionInstructions({
                   agentId,
                   code,
                   harness,
+                  channel,
                 )}
                 wrap
               />
@@ -797,6 +923,7 @@ function ConnectionInstructions({
                 agentId,
                 code,
                 harness,
+                channel,
               )}
               detail={t("runtime.connectAgentInstructions")}
               primary
@@ -944,6 +1071,7 @@ function ConnectionInstructions({
                 <RuntimeLocalGuidance
                   mode={qualifyTarget ? "qualify" : "discover"}
                   harness={qualifyTarget}
+                  channel={qualifyChannel}
                   defaultOpen
                 />
               )}
@@ -994,9 +1122,11 @@ function ConnectCodeDialog({
   const regenerate = useAction();
   const connection = useAgentConnectionStatus(
     reveal,
-    () =>
+    (clearedAttempt) =>
       setReveal((current) =>
-        current ? { ...current, code: undefined } : undefined,
+        current && current.attemptId === clearedAttempt
+          ? { ...current, code: undefined }
+          : current,
       ),
     refresh,
   );
@@ -1010,7 +1140,10 @@ function ConnectCodeDialog({
     if (!connection.state.shouldWarnOnClose && warn) setWarn(false);
   }, [connection.state.shouldWarnOnClose, warn]);
 
-  const issueForExisting = async (selectedHarness: string) => {
+  const issueForExisting = async (
+    selectedHarness: string,
+    selectedChannel: string,
+  ) => {
     const { code, agent_id, expires_at } = authorizedData(
       await api.POST(
         "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
@@ -1019,10 +1152,12 @@ function ConnectCodeDialog({
     );
     setFormError(null);
     setReveal({
+      attemptId: createConnectAttemptId(),
       path: { ...path, agent: agent_id },
       code,
       expiresAt: expires_at,
       harness: selectedHarness,
+      channel: selectedChannel,
     });
     void refresh();
   };
@@ -1109,7 +1244,9 @@ function ConnectCodeDialog({
           regenerateError={regenerate.error}
           onRefresh={connection.refreshNow}
           onRegenerate={() =>
-            void regenerate.run(() => issueForExisting(reveal.harness))
+            void regenerate.run(() =>
+              issueForExisting(reveal.harness, reveal.channel),
+            )
           }
           warn={warn}
           cancelWarn={() => setWarn(false)}
@@ -1126,9 +1263,8 @@ function ConnectCodeDialog({
           label={t("runtime.generateToken")}
           onPendingChange={setIssuing}
           onSubmit={async (form) => {
-            await issueForExisting(
-              field(form, "harness") || initialHarness(harnesses),
-            );
+            const selected = resolveSelectedRuntime(form, detected, harnesses);
+            await issueForExisting(selected.harness, selected.channel);
             setIssuing(false);
           }}
         >
@@ -1220,9 +1356,11 @@ export function RegisterAgent({
   const regenerate = useAction();
   const connection = useAgentConnectionStatus(
     reveal,
-    () =>
+    (clearedAttempt) =>
       setReveal((current) =>
-        current ? { ...current, code: undefined } : undefined,
+        current && current.attemptId === clearedAttempt
+          ? { ...current, code: undefined }
+          : current,
       ),
     refresh,
   );
@@ -1253,10 +1391,12 @@ export function RegisterAgent({
       ),
     );
     setReveal({
+      attemptId: createConnectAttemptId(),
       path: { ...current.path, agent: agent_id },
       code,
       expiresAt: expires_at,
       harness: current.harness,
+      channel: current.channel,
     });
     refresh();
   };
@@ -1384,12 +1524,15 @@ export function RegisterAgent({
               },
             ),
           );
+          const selected = resolveSelectedRuntime(form, detected, harnesses);
           setFormError(null);
           setReveal({
+            attemptId: createConnectAttemptId(),
             path: { ...path, agent: agent_id },
             code,
             expiresAt: expires_at,
-            harness: field(form, "harness") || initialHarness(harnesses),
+            harness: selected.harness,
+            channel: selected.channel,
           });
           refresh();
         }}

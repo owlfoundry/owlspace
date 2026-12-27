@@ -31,6 +31,7 @@ import { useLocale } from "../i18n/provider";
 import { organizationSettingsPath, type Workspace } from "../routes";
 import {
   buildPath,
+  refreshRuntime,
   useOrganizationFleet,
   type OrganizationFleetProps,
 } from "./Fleet";
@@ -584,6 +585,13 @@ export function MachinesPage(props: OrganizationFleetProps) {
           workspaceCapabilities(org, space).workspaceWrite,
       )
     : undefined;
+  const canAttachAnyWorkspace =
+    !org.suspended &&
+    org.workspaces.some(
+      (space) =>
+        space.lifecycle !== "deleted" &&
+        workspaceCapabilities(org, space).workspaceWrite,
+    );
   const locals: Machine[] = (readable(registrations) ?? [])
     .filter((item) => item.kind === "local_daemon")
     .map((registration) => ({
@@ -916,6 +924,10 @@ export function MachinesPage(props: OrganizationFleetProps) {
             ? {
                 addAgent: (id: string) => {
                   close();
+                  void refreshRuntime(
+                    org.organization_id,
+                    enrollmentWorkspace.workspace_id,
+                  );
                   void navigate(
                     buildPath(
                       { ...props, workspace: enrollmentWorkspace },
@@ -928,12 +940,16 @@ export function MachinesPage(props: OrganizationFleetProps) {
                     { state: where.state },
                   );
                 },
+              }
+            : {})}
+          {...(enrollmentWorkspace || canAttachAnyWorkspace
+            ? {
                 reviewAttachment: (id: string) => {
                   close();
-                  const next = new URLSearchParams({
-                    machine: id,
-                    workspace: enrollmentWorkspace.workspace_id,
-                  });
+                  const next = new URLSearchParams({ machine: id });
+                  const focusWorkspace = enrollmentWorkspace ?? targetWrite;
+                  if (focusWorkspace)
+                    next.set("workspace", focusWorkspace.workspace_id);
                   if (returnToAgents) next.set("return", "agents");
                   void navigate(machinePath(props, next), {
                     state: where.state,

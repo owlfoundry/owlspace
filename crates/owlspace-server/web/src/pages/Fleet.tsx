@@ -261,7 +261,8 @@ function AddAgent({
   close: () => void;
 }) {
   const { t } = useLocale();
-  const [id, setId] = useState(initial);
+  const [pickedId, setPickedId] = useState<string | undefined>(undefined);
+  const [userCleared, setUserCleared] = useState(false);
   const dialogControls = useRef<{ close: () => void; locked: boolean }>(null);
   const [locked, setLocked] = useState(false);
   const receiveDialogState = useCallback(
@@ -271,7 +272,10 @@ function AddAgent({
     },
     [],
   );
-  const choice = choices.find((item) => item.id === id);
+  const effectiveId = userCleared ? pickedId : (pickedId ?? initial);
+  const choice = effectiveId
+    ? choices.find((item) => item.id === effectiveId)
+    : undefined;
   const { scope, authority } = runtime;
   const entry = useSettingsEntry(props.account);
   const guard = useLocalNavigation();
@@ -287,7 +291,8 @@ function AddAgent({
   const change = () => {
     dialogControls.current = null;
     setLocked(false);
-    setId(undefined);
+    setPickedId(undefined);
+    setUserCleared(true);
   };
   const shell = (
     body: ReactNode,
@@ -334,7 +339,7 @@ function AddAgent({
   if (choice?.source === "local") {
     return (
       <RegisterAgent
-        key={id}
+        key={choice.id}
         path={{ ...scope, machine: choice.id }}
         machine={choice.name}
         workspaceName={props.workspace.name}
@@ -352,7 +357,7 @@ function AddAgent({
   return renderDialog(
     choice ? (
       <CloudAgentSetup
-        key={id}
+        key={choice.id}
         scope={scope}
         machine={choice.id}
         mayWrite
@@ -393,7 +398,10 @@ function AddAgent({
                   key={item.id}
                   className="agent-source-option"
                   type="button"
-                  onClick={() => setId(item.id)}
+                  onClick={() => {
+                    setPickedId(item.id);
+                    setUserCleared(false);
+                  }}
                 >
                   {item.source === "cloud" ? (
                     <ProviderIcon kind={item.connection.provider_kind} />
@@ -535,12 +543,12 @@ export function AgentsPage(props: FleetProps) {
   const params = new URLSearchParams(where.search);
   const [adding, setAdding] = useState(false);
   const [agentId, setAgentId] = useState<string>();
-  const requested = params.get("machine");
-  const selected = people.fleet.some(
-    ({ machine }) => machine.machine_id === requested,
-  )
-    ? requested
-    : null;
+  const requested = params.get("machine")?.trim() || undefined;
+  const selected =
+    requested &&
+    people.fleet.some(({ machine }) => machine.machine_id === requested)
+      ? requested
+      : null;
   const eligible = authority.organizationMember && authority.workspaceWrite;
   const canManageMachines = authority.organizationMember;
   const sourcesReady =
@@ -574,6 +582,30 @@ export function AgentsPage(props: FleetProps) {
         item.connection.api_key_configured
       : item.machine.owned_by_me && item.machine.credential_active,
   );
+  const requestedRefreshRef = useRef<string | undefined>(undefined);
+  const refreshRequested = useRef(refresh);
+  refreshRequested.current = refresh;
+  const hasRequestedChoice = Boolean(
+    requested && choices.some((item) => item.id === requested),
+  );
+  useEffect(() => {
+    if (!eligible || params.get("add") !== "1" || !requested) {
+      requestedRefreshRef.current = undefined;
+      return;
+    }
+    if (hasRequestedChoice) return;
+    const key = `${scope.org}:${scope.workspace}:${requested}`;
+    if (requestedRefreshRef.current === key) return;
+    requestedRefreshRef.current = key;
+    void refreshRequested.current();
+  }, [
+    eligible,
+    requested,
+    hasRequestedChoice,
+    scope.org,
+    scope.workspace,
+    where.search,
+  ]);
   const empty = !busy && !error && !roster.length;
   const needsMachine =
     empty && !selected && eligible && sourcesReady && !choices.length;
@@ -849,7 +881,7 @@ export function AgentsPage(props: FleetProps) {
           props={props}
           runtime={runtime}
           choices={choices}
-          initial={selected ?? ""}
+          {...(requested ? { initial: requested } : {})}
           close={close}
         />
       )}

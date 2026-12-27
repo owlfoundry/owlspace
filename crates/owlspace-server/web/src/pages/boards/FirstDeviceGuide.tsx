@@ -2,7 +2,7 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "../../components/ui";
 import { useLocale } from "../../i18n/provider";
-import { buildPath } from "../Fleet";
+import { buildPath, refreshRuntime } from "../Fleet";
 import type { WorkspaceProps } from "../Workspace";
 import { AddMachine } from "../fleet/AddMachine";
 import {
@@ -101,6 +101,7 @@ export function FirstDeviceGuide({
           close={close}
           addAgent={(id) => {
             close();
+            void refreshRuntime(org.organization_id, workspace.workspace_id);
             void navigate(
               buildPath(props, "agents", { machine: id, add: "1" }),
             );

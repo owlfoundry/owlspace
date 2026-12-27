@@ -504,7 +504,7 @@ function AddLocalMachine({
 
   return render(
     <>
-      {!isRedeemed ? (
+      {!isRedeemed && (
         <LocalMachineInstructions
           token={activeToken}
           primaryCopy
@@ -548,8 +548,6 @@ function AddLocalMachine({
             </div>
           }
         />
-      ) : (
-        workspaceScopePicker
       )}
       {showDetailBanner && (
         <section
@@ -598,7 +596,7 @@ function AddLocalMachine({
                       {machine.id.slice(0, 8)}
                     </code>
                   </div>
-                  {targetWorkspaceName && (
+                  {targetWorkspaceName ? (
                     <Pill tone={machine.attached ? "success" : "warning"}>
                       {t(
                         machine.attached
@@ -607,11 +605,21 @@ function AddLocalMachine({
                         { workspace: targetWorkspaceName },
                       )}
                     </Pill>
+                  ) : (
+                    <Pill tone="warning">
+                      {t("runtime.orgOnlyUnattachedBadge")}
+                    </Pill>
                   )}
                 </div>
                 <p className="onboarding-status-copy">
-                  {!machine.attached && reviewAttachment
-                    ? t("runtime.machineReadyAttachDetail")
+                  {!machine.attached
+                    ? reviewAttachment
+                      ? t(
+                          targetWorkspaceName
+                            ? "runtime.machineReadyAttachDetail"
+                            : "runtime.machineOrgOnlyAttachDetail",
+                        )
+                      : t("runtime.machineOrgOnlyNoWriteDetail")
                     : onboarding.runtimeDiagnosis === "empty"
                       ? t("runtime.machineReadyEmptyRuntimes")
                       : onboarding.runtimeDiagnosis === "unverified_only"

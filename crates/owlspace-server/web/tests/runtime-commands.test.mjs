@@ -14,6 +14,8 @@ import {
   machineEnrollmentInstructions,
   personalExchangeCommand,
   qualifyRuntimeCommand,
+  uniqueVerifiedChannel,
+  verifiedChannelsForHarness,
 } from "../src/api/runtime-commands.ts";
 
 test("all-workspace creation cannot send selected IDs", () => {
@@ -50,6 +52,39 @@ test("enrollment, agent connection and personal token exchange use one command",
       "codex",
     ),
     "owlspace integrate connect --machine machine --workspace space --agent agent --harness codex --token owls_connect_code",
+  );
+  assert.equal(
+    agentConnectCommand(
+      "machine",
+      "space",
+      "agent",
+      "owls_connect_code",
+      "claude",
+      "interactive-pty",
+    ),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --harness claude --channel interactive-pty --token owls_connect_code",
+  );
+  assert.equal(
+    agentConnectCommand(
+      "machine",
+      "space",
+      "agent",
+      "code",
+      "",
+      "interactive-pty",
+    ),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --token code",
+  );
+  assert.equal(
+    agentConnectCommand(
+      "machine",
+      "space",
+      "agent",
+      "code",
+      "claude",
+      "bad;channel",
+    ),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --harness claude --token code",
   );
   assert.equal(
     agentConnectCommand("machine", "space", "agent", "code", "runtime's name"),
@@ -266,7 +301,15 @@ test("Agent binding resolves the exact Machine profile and selects a harness bef
     workspace,
     agent,
     code,
-    "codex",
+    "claude",
+    "interactive-pty",
+  );
+  const harnessOnly = agentConnectionPrompt(
+    machine,
+    workspace,
+    agent,
+    code,
+    "claude",
   );
   assert.ok(auto.includes(`enrolled Machine (${machine})`));
   assert.match(
@@ -282,10 +325,14 @@ test("Agent binding resolves the exact Machine profile and selects a harness bef
   );
   assert.ok(
     explicit.includes(
-      `${agentConnectCommand(machine, workspace, agent, code, "codex")} --non-interactive --json`,
+      `${agentConnectCommand(machine, workspace, agent, code, "claude", "interactive-pty")} --non-interactive --json`,
     ),
   );
   assert.doesNotMatch(explicit, /owlspace integrate discover/);
+  assert.match(
+    harnessOnly,
+    /owlspace integrate discover --json to check available_channels for claude.*--channel/,
+  );
   const untrusted = agentConnectionPrompt(
     machine,
     workspace,
@@ -346,7 +393,62 @@ test("local discovery, qualification, and daemon guidance commands default to re
     qualifyRuntimeCommand("codex", { exerciseTurn: true }),
     "owlspace integrate qualify --harness codex --exercise-turn",
   );
+  assert.equal(
+    qualifyRuntimeCommand("claude", { channel: "interactive-pty" }),
+    "owlspace integrate qualify --harness claude --channel interactive-pty",
+  );
+  assert.equal(
+    qualifyRuntimeCommand("claude", {
+      channel: "interactive-pty",
+      exerciseTurn: true,
+    }),
+    "owlspace integrate qualify --harness claude --channel interactive-pty --exercise-turn",
+  );
+  assert.equal(
+    qualifyRuntimeCommand("claude", { channel: "bad;rm -rf" }),
+    "owlspace integrate qualify --harness claude",
+  );
   assert.equal(qualifyRuntimeCommand(undefined), undefined);
   assert.equal(qualifyRuntimeCommand(""), undefined);
   assert.equal(qualifyRuntimeCommand("bad;rm -rf"), undefined);
+
+  // Only a unique verified channel is auto-selected; multiple channels never pick an unverified default.
+  assert.deepEqual(
+    verifiedChannelsForHarness(
+      [
+        {
+          harness: "claude",
+          available_channels: ["interactive-pty", "bad;cmd", "interactive-pty"],
+        },
+      ],
+      "claude",
+    ),
+    ["interactive-pty"],
+  );
+  assert.equal(
+    uniqueVerifiedChannel(
+      [{ harness: "claude", available_channels: ["interactive-pty"] }],
+      "claude",
+    ),
+    "interactive-pty",
+  );
+  assert.equal(
+    uniqueVerifiedChannel(
+      [
+        {
+          harness: "claude",
+          available_channels: ["headless-stream", "interactive-pty"],
+        },
+      ],
+      "claude",
+    ),
+    "",
+  );
+  assert.equal(
+    uniqueVerifiedChannel(
+      [{ harness: "claude", available_channels: [] }],
+      "claude",
+    ),
+    "",
+  );
 });

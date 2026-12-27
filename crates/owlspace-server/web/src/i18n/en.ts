@@ -611,6 +611,10 @@ export const en = {
     "Runtime report received — ready to add an Agent.",
   "runtime.machineReadyAttachDetail":
     "Runtime report received. Attach this device to the Workspace before adding an Agent.",
+  "runtime.machineOrgOnlyAttachDetail":
+    "Device registered in the organization only — not attached to any Workspace yet. Review workspace attachments to attach this device before adding an Agent.",
+  "runtime.machineOrgOnlyNoWriteDetail":
+    "Device registered in the organization only — not attached to any Workspace. Workspace write access is required to attach this device and add an Agent.",
   "runtime.machineReadyEmptyRuntimes":
     "No runtimes were reported in the last scan. Check your device locally or continue to add an Agent manually.",
   "runtime.machineReadyUnverifiedRuntimes":
@@ -628,11 +632,14 @@ export const en = {
   "runtime.qualifyGuidanceUnknownHarness":
     "Pick a detected runtime ID from the discover output, then run owlspace integrate qualify for that ID.",
   "runtime.harnessSelectionHint":
-    "Pre-fills --harness in the local command. Your local CLI still owns the actual runtime selection.",
+    "Pre-fills --harness (and any unique verified --channel) in the local command. Your local CLI still owns the actual runtime selection.",
+  "runtime.channelSelectionHint":
+    "Optional: pre-fills --channel with a verified channel for this runtime instead of letting the CLI choose.",
   "runtime.registerForMachineInWorkspace":
     "Register an Agent on {machine} in workspace {workspace}.",
   "runtime.attachedWorkspaceBadge": "Attached to {workspace}",
   "runtime.notAttachedWorkspaceBadge": "Not attached to {workspace}",
+  "runtime.orgOnlyUnattachedBadge": "Organization only · Not attached",
   "runtime.registrationUnavailable":
     "This registration command is no longer active. It may have expired, been retired, or your access changed.",
   "runtime.deviceRevokedDetail":
