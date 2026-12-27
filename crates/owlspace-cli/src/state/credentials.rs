@@ -224,32 +224,46 @@ impl CredentialStore {
         }
     }
 
+    pub(super) fn probe_backend(
+        state: &ProfileState,
+        backend: CredentialBackend,
+    ) -> StateResult<()> {
+        match backend {
+            CredentialBackend::Os => native::probe(),
+            CredentialBackend::File => {
+                let dir = state.dir.join("credentials");
+                storage::private_dir(&dir)?;
+                let path = dir.join(format!(".probe-{}", Uuid::new_v4()));
+                storage::write(&path, b"owlspace credential store probe", false)?;
+                storage::remove(&path)
+            }
+        }
+    }
+
     pub(super) fn select(
         state: &ProfileState,
         mode: CredentialStoreMode,
         file_consent: bool,
     ) -> StateResult<CredentialBackend> {
-        match mode {
-            CredentialStoreMode::File => (),
+        let backend = match mode {
+            CredentialStoreMode::File => CredentialBackend::File,
             CredentialStoreMode::Os => {
                 native::probe()?;
                 return Ok(CredentialBackend::Os);
             }
             CredentialStoreMode::Auto => match native::probe() {
                 Ok(()) => return Ok(CredentialBackend::Os),
-                Err(StateError::CredentialStoreUnavailable) if file_consent => (),
+                Err(StateError::CredentialStoreUnavailable) if file_consent => {
+                    CredentialBackend::File
+                }
                 Err(StateError::CredentialStoreUnavailable) => {
                     return Err(StateError::FileConsentRequired);
                 }
                 Err(error) => return Err(error),
             },
-        }
-        let dir = state.dir.join("credentials");
-        storage::private_dir(&dir)?;
-        let path = dir.join(format!(".probe-{}", Uuid::new_v4()));
-        storage::write(&path, b"owlspace credential store probe", false)?;
-        storage::remove(&path)?;
-        Ok(CredentialBackend::File)
+        };
+        Self::probe_backend(state, backend)?;
+        Ok(backend)
     }
 
     #[must_use]

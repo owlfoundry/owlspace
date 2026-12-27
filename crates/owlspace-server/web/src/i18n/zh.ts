@@ -2619,8 +2619,7 @@ export const zh = {
   "fleet.recoveryCodeDetail":
     "请在「{name}」上运行一次以下命令以替换已撤销的凭据。恢复码仅存于内存，过期时间为 {expires}。",
   "fleet.recoveryProfileHint":
-    "使用自定义配置别名注册的设备，请追加 --profile 参数指定对应别名。",
-  "fleet.recoverySetupId": "安装 ID",
+    "该命令会自动匹配此设备的本地配置（含非 default 或自动生成的别名）；如有多个本地配置，可运行 owlspace profile list 后追加 --profile。",
   "fleet.recoveryRetireNote":
     "如果在兑换前永久退役此设备，该恢复码将立即失效。",
   "validation.webhookWorkspaces":

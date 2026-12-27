@@ -212,6 +212,244 @@ impl StateHome {
         Ok(state)
     }
 
+    /// Replace a pending or already-enrolled Machine credential using a recovery code.
+    /// When `explicit_alias` is `None`, selects the unique local profile whose origin,
+    /// Organization, and Machine ID match the inspected recovery code.
+    /// # Errors
+    /// Rejects non-recovery codes, mismatched or ambiguous profiles, drained profiles,
+    /// unavailable credential backends, and uncertain redemptions without corrupting local state.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Recovery coordinates pre-network checks, read-only inspect, target matching, locking, and atomic replacement"
+    )]
+    pub async fn recover_machine_from_code(
+        &self,
+        explicit_alias: Option<&ProfileAlias>,
+        origin: &str,
+        code: &Secret,
+        report: impl FnOnce(&ProfileAlias, &EnrollmentApproval),
+    ) -> StateResult<(ProfileAlias, ProfileState)> {
+        let origin = deployment_origin(origin)?;
+        let fp = fingerprint(code);
+        if let Some(alias) = explicit_alias {
+            let state = self.profile_path(alias);
+            let active = state.active_profile()?;
+            let pending = state.pending_enrollment()?;
+            if let Some(journal) = &pending
+                && journal.attempted_codes.contains(&fp)
+            {
+                return Err(StateError::EnrollmentUncertain {
+                    machine_id: journal.intended.machine_id,
+                });
+            }
+            if let Some(profile) = &active {
+                if profile.origin() != origin.as_str() || profile.kind != MachineKind::LocalDaemon {
+                    return Err(StateError::EnrollmentMismatch);
+                }
+                if state.drain_owner(profile.installation_id)?.is_some() {
+                    return Err(StateError::ProfileDrained);
+                }
+            } else if let Some(journal) = &pending {
+                if journal.intended.origin() != origin.as_str()
+                    || journal.intended.kind != MachineKind::LocalDaemon
+                {
+                    return Err(StateError::EnrollmentMismatch);
+                }
+                match CredentialStore::with_profile(&state, &journal.intended)
+                    .get(CredentialIdentity::Machine)
+                {
+                    Ok(_) => {
+                        return Err(StateError::EnrollmentUncertain {
+                            machine_id: journal.intended.machine_id,
+                        });
+                    }
+                    Err(StateError::CredentialMissing) => (),
+                    Err(error) => return Err(error),
+                }
+            } else {
+                return Err(StateError::ProfileMissing);
+            }
+            self.enrollment_slots(origin.as_str(), &fp, Some(alias), false)?;
+        } else {
+            self.enrollment_slots(origin.as_str(), &fp, None, false)?;
+            if !self.has_recovery_candidate(origin.as_str())? {
+                return Err(StateError::EnrollmentMismatch);
+            }
+        }
+        let client = OwlSpaceClient::new(origin.as_str())?;
+        let approval = client
+            .inspect_enrollment(&EnrollmentInspection {
+                code: code.expose().into(),
+            })
+            .await?;
+        let Some(recovery_machine_id) = approval.recovery_machine_id else {
+            return Err(StateError::EnrollmentMismatch);
+        };
+        if approval.kind != MachineKind::LocalDaemon {
+            return Err(StateError::EnrollmentMismatch);
+        }
+        let (alias, is_pending) = self.resolve_recovery_target(
+            explicit_alias,
+            origin.as_str(),
+            approval.organization_id,
+            recovery_machine_id,
+        )?;
+        report(&alias, &approval);
+        let root_lock = self.lock()?;
+        self.check_alias(&alias)?;
+        let state = self.profile_path(&alias);
+        let _operation = state.try_lock_enrollment()?;
+        let profile_lock = state.lock()?;
+        if is_pending {
+            if state.active_profile()?.is_some() {
+                return Err(StateError::AliasCollision);
+            }
+            let Some(mut journal) = state.pending_enrollment()? else {
+                return Err(StateError::ProfileMissing);
+            };
+            let options = EnrollmentOptions {
+                alias: &alias,
+                automatic_alias: false,
+                origin: origin.as_str(),
+                organization_id: Some(approval.organization_id),
+                name: &journal.intended.name.clone(),
+                backend: CredentialStoreMode::Auto,
+                file_consent: false,
+                recovery_machine_id: Some(recovery_machine_id),
+            };
+            check_recovery(Some(&journal), &options, origin.as_str(), &fp)?;
+            match CredentialStore::with_profile(&state, &journal.intended)
+                .get(CredentialIdentity::Machine)
+            {
+                Ok(_) => {
+                    return Err(StateError::EnrollmentUncertain {
+                        machine_id: journal.intended.machine_id,
+                    });
+                }
+                Err(StateError::CredentialMissing) => (),
+                Err(error) => return Err(error),
+            }
+            journal.attempted_codes.insert(fp);
+            storage::save(&state.dir.join(JOURNAL), Format::Json, &journal, true)?;
+            drop(profile_lock);
+            drop(root_lock);
+            state.redeem_and_save(&client, &journal, code, true).await?;
+            return Ok((alias, state));
+        }
+        let Some(profile) = state.active_profile()? else {
+            return Err(StateError::ProfileMissing);
+        };
+        if !matches_recovery_identity(
+            &profile,
+            origin.as_str(),
+            approval.organization_id,
+            recovery_machine_id,
+        ) {
+            return Err(StateError::EnrollmentMismatch);
+        }
+        if state.drain_owner(profile.installation_id)?.is_some() {
+            return Err(StateError::ProfileDrained);
+        }
+        CredentialStore::probe_backend(&state, profile.credential_backend)?;
+        drop(profile_lock);
+        drop(root_lock);
+        state
+            .redeem_and_replace_machine_credential(&client, &profile, code)
+            .await?;
+        Ok((alias, state))
+    }
+
+    fn has_recovery_candidate(&self, origin: &str) -> StateResult<bool> {
+        let profiles = self.root.join("profiles");
+        if !self.exists()? || !storage::directory_exists(&profiles)? {
+            return Ok(false);
+        }
+        for entry in fs::read_dir(profiles)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let folded = name.to_string_lossy().to_ascii_lowercase();
+            let Ok(alias) = folded.parse::<ProfileAlias>() else {
+                continue;
+            };
+            if name != folded.as_str() {
+                continue;
+            }
+            let state = self.profile_path(&alias);
+            if let Some(profile) = state.active_profile()? {
+                if profile.origin() == origin && profile.kind == MachineKind::LocalDaemon {
+                    return Ok(true);
+                }
+            } else if let Some(journal) = state.pending_enrollment()?
+                && journal.intended.origin() == origin
+                && journal.intended.kind == MachineKind::LocalDaemon
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
+    fn resolve_recovery_target(
+        &self,
+        explicit_alias: Option<&ProfileAlias>,
+        origin: &str,
+        organization_id: Uuid,
+        machine_id: Uuid,
+    ) -> StateResult<(ProfileAlias, bool)> {
+        if let Some(alias) = explicit_alias {
+            let state = self.profile_path(alias);
+            if let Some(profile) = state.active_profile()? {
+                if !matches_recovery_identity(&profile, origin, organization_id, machine_id) {
+                    return Err(StateError::EnrollmentMismatch);
+                }
+                return Ok((alias.clone(), false));
+            }
+            if let Some(journal) = state.pending_enrollment()? {
+                if !matches_recovery_identity(
+                    &journal.intended,
+                    origin,
+                    organization_id,
+                    machine_id,
+                ) {
+                    return Err(StateError::EnrollmentMismatch);
+                }
+                return Ok((alias.clone(), true));
+            }
+            return Err(StateError::ProfileMissing);
+        }
+        let profiles = self.root.join("profiles");
+        if !self.exists()? || !storage::directory_exists(&profiles)? {
+            return Err(StateError::EnrollmentMismatch);
+        }
+        let mut matched = Vec::new();
+        for entry in fs::read_dir(profiles)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let folded = name.to_string_lossy().to_ascii_lowercase();
+            let Ok(alias) = folded.parse::<ProfileAlias>() else {
+                continue;
+            };
+            if name != folded.as_str() {
+                continue;
+            }
+            let state = self.profile_path(&alias);
+            if let Some(profile) = state.active_profile()? {
+                if matches_recovery_identity(&profile, origin, organization_id, machine_id) {
+                    matched.push((alias, false));
+                }
+            } else if let Some(journal) = state.pending_enrollment()?
+                && matches_recovery_identity(&journal.intended, origin, organization_id, machine_id)
+            {
+                matched.push((alias, true));
+            }
+        }
+        if matched.len() == 1 {
+            Ok(matched.remove(0))
+        } else {
+            Err(StateError::EnrollmentMismatch)
+        }
+    }
+
     /// Discard a credential-less journal after confirming remotely that its registration did not
     /// commit. For a committed and revoked Machine, reuse its journal and a fresh recovery code.
     /// # Errors
@@ -343,6 +581,18 @@ fn choose_alias(host: &str, occupied: &BTreeSet<String>) -> StateResult<ProfileA
     Err(StateError::AliasCollision)
 }
 
+fn matches_recovery_identity(
+    profile: &Profile,
+    origin: &str,
+    organization_id: Uuid,
+    machine_id: Uuid,
+) -> bool {
+    profile.origin() == origin
+        && profile.organization_id == organization_id
+        && profile.machine_id == machine_id
+        && profile.kind == MachineKind::LocalDaemon
+}
+
 fn check_recovery(
     journal: Option<&EnrollmentJournal>,
     options: &EnrollmentOptions<'_>,
@@ -436,6 +686,60 @@ impl ProfileState {
             CredentialStore::with_profile(self, profile)
                 .put_locked(CredentialIdentity::Machine, Secret::new(issued.credential))?;
             self.commit_profile(profile)
+        };
+        save().map_err(|_| uncertain())
+    }
+
+    async fn redeem_and_replace_machine_credential(
+        &self,
+        client: &OwlSpaceClient,
+        profile: &Profile,
+        code: &Secret,
+    ) -> StateResult<()> {
+        let uncertain = || StateError::EnrollmentUncertain {
+            machine_id: profile.machine_id,
+        };
+        let issued = client
+            .redeem_enrollment(&EnrollmentRedemption {
+                code: code.expose().into(),
+                organization_id: profile.organization_id,
+                machine_id: profile.machine_id,
+                installation_id: profile.installation_id,
+                name: profile.name.clone(),
+            })
+            .await;
+        if matches!(
+            issued,
+            Err(ClientError::Transport | ClientError::UnknownCommit | ClientError::HttpStatus(_))
+        ) {
+            return Err(uncertain());
+        }
+        let issued = issued?;
+        if issued.organization_id != profile.organization_id
+            || issued.machine_id != profile.machine_id
+        {
+            return Err(uncertain());
+        }
+        let _profile_lock = self.lock().map_err(|_| uncertain())?;
+        let current = self.active_profile().map_err(|_| uncertain())?;
+        if !current.is_some_and(|current| {
+            current.origin() == profile.origin()
+                && current.organization_id == profile.organization_id
+                && current.machine_id == profile.machine_id
+                && current.installation_id == profile.installation_id
+                && current.kind == profile.kind
+                && current.credential_backend == profile.credential_backend
+        }) || self
+            .drain_owner(profile.installation_id)
+            .map_err(|_| uncertain())?
+            .is_some()
+        {
+            return Err(uncertain());
+        }
+        let save = || -> StateResult<()> {
+            owlspace_client::MachineCredential::new(&issued.credential)?;
+            CredentialStore::with_profile(self, profile)
+                .put_locked(CredentialIdentity::Machine, Secret::new(issued.credential))
         };
         save().map_err(|_| uncertain())
     }

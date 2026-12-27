@@ -2772,8 +2772,7 @@ export const en = {
   "fleet.recoveryCodeDetail":
     "Run this command once on “{name}” to replace its revoked credential. The code stays in memory only and expires at {expires}.",
   "fleet.recoveryProfileHint":
-    "If this device was enrolled under a custom profile alias, add --profile with that alias name.",
-  "fleet.recoverySetupId": "Setup ID",
+    "Automatically matches this device’s local profile (including non-default aliases). If multiple profiles exist, run owlspace profile list and add --profile.",
   "fleet.recoveryRetireNote":
     "If this device is permanently retired before redemption, this recovery code stops working.",
   "validation.webhookWorkspaces":

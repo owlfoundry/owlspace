@@ -73,7 +73,10 @@ export function RegistrationForm({
   const workspaceOptions = [
     ...workspaces.map((space) => ({
       value: space.workspace_id,
-      label: space.name,
+      label:
+        space.lifecycle === "archived"
+          ? t("webhooks.archivedPausedShort", { name: space.name })
+          : space.name,
       ...(space.lifecycle === "archived"
         ? { description: t("webhooks.archivedPaused") }
         : {}),
@@ -288,7 +291,7 @@ export function RegistrationForm({
                 label={t("webhooks.targetWorkspaces")}
                 hint={t("webhooks.targetWorkspacesHint")}
               >
-                <div className="stack">
+                <div className="stack webhook-target-control">
                   <SegmentedControl
                     label={t("webhooks.targetWorkspaces")}
                     value={targetMode}
@@ -349,7 +352,16 @@ export function RegistrationForm({
           <EditConflict
             revision={draft.revision}
             latestRevision={latest.revision}
-            acceptLatest={draft.acceptLatest}
+            acceptLatest={() => {
+              draft.acceptLatest();
+              if (isOrgScope && !scopeEdited) {
+                const nextTargets = latest.target_workspace_ids ?? null;
+                setTargetMode(nextTargets != null ? "selected" : "all");
+                setSelectedWorkspaces(
+                  nextTargets ? normalizeWorkspaceIds(nextTargets) : [],
+                );
+              }
+            }}
             refresh={() => refreshHooks(scope)}
           >
             <dl className="collab-facts">

@@ -39,7 +39,10 @@ import {
 } from "../components/ui";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { useAction } from "../components/ui/action";
-import { useNavigationDraft } from "../components/ui/navigation-lock";
+import {
+  useNavigationDraft,
+  useNavigationLock,
+} from "../components/ui/navigation-lock";
 import { ConfirmAction } from "../components/ui/Operations";
 import { formatDate } from "../i18n/locale";
 import { useLocale } from "../i18n/provider";
@@ -304,7 +307,7 @@ function MachineRecoveryDialog({
   const { locale, t } = useLocale();
   const [warnClose, setWarnClose] = useState(false);
   const refreshing = useAction();
-  useNavigationDraft(true);
+  useNavigationDraft(true, "machine", "runtime.tokenCloseWarning");
 
   const command = recoverMachineCommand(location.origin, recovery.code);
   const alert = warnClose ? (
@@ -356,7 +359,7 @@ function MachineRecoveryDialog({
         </div>
         <p className="meta">{t("fleet.recoveryProfileHint")}</p>
         <p className="meta">
-          {t("fleet.recoverySetupId")}: <code>{recovery.setupId}</code>
+          {t("secrets.setupId")}: <code>{recovery.setupId}</code>
         </p>
         <p className="muted">{t("fleet.recoveryRetireNote")}</p>
         <ErrorState error={refreshing.error} />
@@ -417,6 +420,7 @@ function MachineDetails({
     item.own &&
     isMemberOrAdmin &&
     !org.suspended;
+  useNavigationLock(recoveryAction.pending && canRecover);
   const scopeKeyRef = useRef(`${org.organization_id}:${item.id}`);
   scopeKeyRef.current = `${org.organization_id}:${item.id}`;
   useEffect(() => {

@@ -1702,3 +1702,201 @@ fn short_account_references_cover_setup_and_registered_slots_without_allowing_re
     assert!(state.local_account_operation(slot, true).is_err());
     assert!(proof().is_err());
 }
+
+fn seed_active_profile(
+    home: &StateHome,
+    origin: &str,
+    alias: &ProfileAlias,
+    machine_id: Uuid,
+    installation_id: Uuid,
+    credential: &str,
+) -> ProfileState {
+    let state = home.profile_path(alias);
+    storage::private_dir(&state.dir).unwrap();
+    let profile = Profile {
+        origin: origin.into(),
+        organization_id: ORG,
+        machine_id,
+        installation_id,
+        kind: MachineKind::LocalDaemon,
+        name: format!("Machine-{alias}"),
+        credential_backend: CredentialBackend::File,
+    };
+    storage::save(
+        &state.dir.join("profile.toml"),
+        Format::Toml,
+        &profile,
+        false,
+    )
+    .unwrap();
+    state
+        .credentials_for(&profile)
+        .put(CredentialIdentity::Machine, Secret::new(credential.into()))
+        .unwrap();
+    state
+}
+
+fn spawn_active_recovery_server(
+    listener: TcpListener,
+    machine_b: Uuid,
+    install_b: Uuid,
+) -> thread::JoinHandle<()> {
+    thread::spawn(move || {
+        for recovery_id in [Some(machine_b), None] {
+            let (mut socket, _) = listener.accept().unwrap();
+            let (route, _) = read_mock_request(&mut socket);
+            assert_eq!(route, "POST /api/machine/enrollments/inspect HTTP/1.1");
+            mock_enrollment_reply(
+                &mut socket,
+                &json!({"organization_id": ORG, "kind": "local_daemon", "workspace_ids": [], "recovery_machine_id": recovery_id}),
+            );
+        }
+        let (mut socket, _) = listener.accept().unwrap();
+        assert_eq!(
+            read_mock_request(&mut socket).0,
+            "POST /api/machine/enrollments/inspect HTTP/1.1"
+        );
+        mock_enrollment_reply(
+            &mut socket,
+            &json!({"organization_id": ORG, "kind": "local_daemon", "workspace_ids": [], "recovery_machine_id": machine_b}),
+        );
+        let (mut redeem, _) = listener.accept().unwrap();
+        let (route, body) = read_mock_request(&mut redeem);
+        assert_eq!(route, "POST /api/machine/enrollments/redeem HTTP/1.1");
+        assert_eq!(body["organization_id"], ORG.to_string());
+        assert_eq!(body["machine_id"], machine_b.to_string());
+        assert_eq!(body["installation_id"], install_b.to_string());
+        mock_enrollment_reply(
+            &mut redeem,
+            &json!({"organization_id": ORG, "machine_id": machine_b, "credential": "owls_machine_new_b"}),
+        );
+        let (mut socket, _) = listener.accept().unwrap();
+        assert_eq!(
+            read_mock_request(&mut socket).0,
+            "POST /api/machine/enrollments/inspect HTTP/1.1"
+        );
+        mock_enrollment_reply(
+            &mut socket,
+            &json!({"organization_id": ORG, "kind": "local_daemon", "workspace_ids": [], "recovery_machine_id": machine_b}),
+        );
+        let (mut redeem, _) = listener.accept().unwrap();
+        assert_eq!(
+            read_mock_request(&mut redeem).0,
+            "POST /api/machine/enrollments/redeem HTTP/1.1"
+        );
+        drop(redeem);
+    })
+}
+
+fn stored_secret(state: &ProfileState, identity: CredentialIdentity) -> String {
+    state
+        .credentials()
+        .unwrap()
+        .get(identity)
+        .unwrap()
+        .expose()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn active_profile_recovery_replaces_only_machine_credential_and_matches_aliases() {
+    let (_temp, home) = home();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let origin = format!("http://{}/", listener.local_addr().unwrap());
+    let default_alias: ProfileAlias = "default".parse().unwrap();
+    let second_alias: ProfileAlias = "work".parse().unwrap();
+    let (machine_a, install_a) = (Uuid::new_v4(), Uuid::new_v4());
+    let (machine_b, install_b) = (Uuid::new_v4(), Uuid::new_v4());
+    let state_a = seed_active_profile(
+        &home,
+        &origin,
+        &default_alias,
+        machine_a,
+        install_a,
+        "owls_machine_old_a",
+    );
+    let state_b = seed_active_profile(
+        &home,
+        &origin,
+        &second_alias,
+        machine_b,
+        install_b,
+        "owls_machine_old_b",
+    );
+    let agent_id = CredentialIdentity::Agent {
+        workspace_id: WORKSPACE,
+        agent_id: AGENT,
+    };
+    state_b
+        .credentials()
+        .unwrap()
+        .put(agent_id, Secret::new("owls_agent_keep".into()))
+        .unwrap();
+    storage::save(
+        &state_b.dir.join("projects.json"),
+        Format::Json,
+        &json!({"projects": [{"name": "repo", "path": "/repo"}]}),
+        false,
+    )
+    .unwrap();
+
+    let ordinary_opts = EnrollmentOptions {
+        alias: &second_alias,
+        automatic_alias: false,
+        origin: &origin,
+        organization_id: None,
+        name: "Overwrite",
+        backend: CredentialStoreMode::File,
+        file_consent: true,
+        recovery_machine_id: None,
+    };
+    assert!(matches!(
+        home.enroll(&ordinary_opts, &Secret::new("owls_enroll_new".into()))
+            .await,
+        Err(StateError::AliasCollision)
+    ));
+
+    let server = spawn_active_recovery_server(listener, machine_b, install_b);
+    let recover = |alias, code: &str| {
+        let secret = Secret::new(code.into());
+        let origin = origin.clone();
+        let home = &home;
+        async move {
+            home.recover_machine_from_code(alias, &origin, &secret, |_, _| {})
+                .await
+        }
+    };
+    assert!(matches!(
+        recover(Some(&default_alias), "owls_enroll_rec_1").await,
+        Err(StateError::EnrollmentMismatch)
+    ));
+    assert_eq!(
+        stored_secret(&state_a, CredentialIdentity::Machine),
+        "owls_machine_old_a"
+    );
+    assert!(matches!(
+        recover(None, "owls_enroll_ordinary").await,
+        Err(StateError::EnrollmentMismatch)
+    ));
+
+    let (matched, recovered) = recover(None, "owls_enroll_rec_2").await.unwrap();
+    assert_eq!(matched, second_alias);
+    assert_eq!(recovered.profile().unwrap().installation_id, install_b);
+    assert_eq!(
+        stored_secret(&recovered, CredentialIdentity::Machine),
+        "owls_machine_new_b"
+    );
+    assert_eq!(stored_secret(&recovered, agent_id), "owls_agent_keep");
+    assert_eq!(recovered.projects().unwrap()[0].directory.name, "repo");
+
+    assert!(matches!(
+        recover(Some(&second_alias), "owls_enroll_rec_3").await,
+        Err(StateError::EnrollmentUncertain { machine_id }) if machine_id == machine_b
+    ));
+    server.join().unwrap();
+    assert_eq!(
+        stored_secret(&state_b, CredentialIdentity::Machine),
+        "owls_machine_new_b"
+    );
+    assert_eq!(stored_secret(&state_b, agent_id), "owls_agent_keep");
+}

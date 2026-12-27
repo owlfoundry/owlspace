@@ -543,6 +543,7 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
     ],
     {
       initialEntries: [
+        `/organization/${orgAId}/settings/machines`,
         `/organization/${orgAId}/settings/machines?machine=${localOwnId}`,
       ],
     },
@@ -563,9 +564,21 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
       "owner recovery CTA visible",
     );
 
+    // Pending recovery issuance locks same-path Back navigation so the one-time result is not lost.
+    recoveryHold = Promise.withResolvers();
     await act(async () => {
       dom.reactProps(button(dom, "Issue recovery code")).onClick();
     });
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    assert.equal(
+      router.state.location.search,
+      `?machine=${localOwnId}`,
+      "pending recovery issuance blocks same-path Back",
+    );
+    recoveryHold.resolve();
+    recoveryHold = undefined;
     await waitFor(() => dialogs(dom).length === 1, "recovery dialog opened");
     assert.deepEqual(enrollmentBodies, [
       {
@@ -583,6 +596,54 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
       /0194f320-8888-7000-8000-000000000000/,
     );
     assert.doesNotMatch(dialogs(dom)[0].textContent, /<alias>/);
+
+    // Same-path POP (Back from ?machine=... to list) opens NavigationGuard confirmation; Cancel preserves code.
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    await waitFor(
+      () => dialogs(dom).length === 2,
+      "same-path POP opens NavigationGuard discard dialog",
+    );
+    const guardDialog = () => dialogs(dom)[1];
+    assert.match(
+      guardDialog().textContent,
+      /This one-time token will not be shown again/,
+    );
+    assert.equal(router.state.location.search, `?machine=${localOwnId}`);
+    await act(async () => {
+      dom.reactProps(button(dom, "Cancel", guardDialog())).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "Cancel kept recovery code");
+    assert.match(dialogs(dom)[0].textContent, /owls_enroll_synthetic_recover/);
+
+    // Confirming Discard proceeds with same-path POP to list.
+    await act(async () => {
+      await router.navigate(-1);
+    });
+    await waitFor(() => dialogs(dom).length === 2, "guard reopened on Back");
+    await act(async () => {
+      dom.reactProps(button(dom, "Discard changes", guardDialog())).onClick();
+    });
+    await waitFor(
+      () => router.state.location.search === "" && dialogs(dom).length === 0,
+      "Discard navigated back to Machines list",
+    );
+
+    // Re-enter detail, re-issue code, verify × confirm and active-credential auto-clear.
+    await act(async () => {
+      await router.navigate(
+        `/organization/${orgAId}/settings/machines?machine=${localOwnId}`,
+      );
+    });
+    await waitFor(
+      () => !!button(dom, "Issue recovery code"),
+      "detail reopened",
+    );
+    await act(async () => {
+      dom.reactProps(button(dom, "Issue recovery code")).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "recovery dialog reopened");
 
     // Dismissing with × asks for confirmation; Cancel keeps it; Done closes directly.
     await act(async () => {
@@ -624,7 +685,7 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
     );
     assert.equal(button(dom, "Issue recovery code"), undefined);
 
-    // Org switch while recovery POST is in flight discards late code.
+    // Access loss while recovery POST is in flight unlocks navigation and discards late code.
     await act(async () => {
       currentOrg = makeOrg(orgAId, "Alpha Team", "member", [ws1], false);
       setOrg(currentOrg);
@@ -635,11 +696,20 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
       dom.reactProps(button(dom, "Issue recovery code")).onClick();
     });
     await act(async () => {
-      setOrg(orgB);
+      currentOrg = makeOrg(orgAId, "Alpha Team", "viewer", [ws1], false);
+      setOrg(currentOrg);
+    });
+    await act(async () => {
       await router.navigate(`/organization/${orgBId}/settings/machines`);
+      setOrg(orgB);
     });
     recoveryHold.resolve();
     await flush(4);
+    assert.equal(
+      router.state.location.pathname,
+      `/organization/${orgBId}/settings/machines`,
+      "access loss releases pending lock",
+    );
     assert.equal(
       dialogs(dom).length,
       0,
@@ -677,7 +747,7 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
   ];
   const posts = [];
   const patches = [];
-  let conflictOnce = false;
+  let conflictTarget = undefined;
 
   class BoundFormData extends DomFormData {
     constructor(form) {
@@ -721,14 +791,15 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
           const body = await request.json();
           patches.push(body);
           const id = path.split("/").at(-1);
-          if (conflictOnce) {
-            conflictOnce = false;
+          if (conflictTarget !== undefined) {
+            const nextTargets = conflictTarget;
+            conflictTarget = undefined;
             webhooks = webhooks.map((entry) =>
               entry.id === id
                 ? {
                     ...entry,
                     revision: entry.revision + 1,
-                    target_workspace_ids: [ws2Id],
+                    target_workspace_ids: nextTargets,
                   }
                 : entry,
             );
@@ -810,18 +881,13 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
     );
     assert.deepEqual(webhooks[0].target_workspace_ids, [ws1Id, wsUnlistedId]);
 
-    // 2. Edit -> 409 conflict displays server's updated archived target -> switch to All inheriting Workspaces sends null!
+    // 2. Untouched scope + 409 where server changed scope to null -> Use latest revision syncs selector to All and retry still omits target_workspace_ids.
     await openActionMenu(dom);
     await act(async () => {
       dom.reactProps(button(dom, "Edit webhook")).onClick();
     });
-    await waitFor(() => dialogs(dom).length === 1, "edit dialog 2");
-    await act(async () => {
-      dom
-        .reactProps(button(dom, "All inheriting Workspaces", dialogs(dom)[0]))
-        .onClick();
-    });
-    conflictOnce = true;
+    await waitFor(() => dialogs(dom).length === 1, "edit dialog untouched 409");
+    conflictTarget = null;
     await act(async () => {
       dom
         .reactProps(editForm())
@@ -829,7 +895,71 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
     });
     await waitFor(
       () => dialogs(dom)[0].textContent.includes("Use latest revision"),
-      "409 conflict banner shown",
+      "untouched 409 conflict banner shown",
+    );
+    await act(async () => {
+      dom
+        .reactProps(button(dom, "Use latest revision", dialogs(dom)[0]))
+        .onClick();
+    });
+    await waitFor(
+      () => !dialogs(dom)[0].textContent.includes(wsUnlistedId),
+      "accepting latest revision synced untouched selector away from stale unlisted ID",
+    );
+    assert.equal(
+      button(dom, "All inheriting Workspaces", dialogs(dom)[0])?.getAttribute(
+        "aria-checked",
+      ),
+      "true",
+    );
+    await act(async () => {
+      dom
+        .reactProps(editForm())
+        .onSubmit({ preventDefault() {}, currentTarget: editForm() });
+    });
+    await waitFor(
+      () => patches.length === 3 && dialogs(dom).length === 0,
+      "untouched 409 retry succeeded",
+    );
+    assert.equal(
+      Object.hasOwn(patches[2], "target_workspace_ids"),
+      false,
+      "untouched scope after Use latest revision still omits target_workspace_ids",
+    );
+    assert.equal(webhooks[0].target_workspace_ids, null);
+
+    // 3. Actively edited scope + 409 preserves user draft after Use latest revision and sends selected array!
+    await openActionMenu(dom);
+    await act(async () => {
+      dom.reactProps(button(dom, "Edit webhook")).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "edit dialog edited 409");
+    await act(async () => {
+      dom
+        .reactProps(button(dom, "Selected Workspaces", dialogs(dom)[0]))
+        .onClick();
+    });
+    const editWsPicker = buttons(dom, dialogs(dom)[0]).find((el) =>
+      el.textContent.includes("Choose Workspaces"),
+    );
+    await act(async () => {
+      dom.reactProps(editWsPicker).onClick();
+    });
+    const studioOption = dom
+      .findAll(dom.container, (el) => el.getAttribute("role") === "option")
+      .find((el) => el.textContent.includes("Studio"));
+    await act(async () => {
+      dom.reactProps(studioOption).onClick();
+    });
+    conflictTarget = [ws2Id];
+    await act(async () => {
+      dom
+        .reactProps(editForm())
+        .onSubmit({ preventDefault() {}, currentTarget: editForm() });
+    });
+    await waitFor(
+      () => dialogs(dom)[0].textContent.includes("Use latest revision"),
+      "edited 409 conflict banner shown",
     );
     assert.match(
       dialogs(dom)[0].textContent,
@@ -841,19 +971,23 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
         .reactProps(button(dom, "Use latest revision", dialogs(dom)[0]))
         .onClick();
     });
+    assert.equal(
+      button(dom, "Selected Workspaces", dialogs(dom)[0])?.getAttribute(
+        "aria-checked",
+      ),
+      "true",
+      "edited scope draft preserved on Use latest revision",
+    );
     await act(async () => {
       dom
         .reactProps(editForm())
         .onSubmit({ preventDefault() {}, currentTarget: editForm() });
     });
     await waitFor(
-      () =>
-        patches.length === 3 &&
-        dialogs(dom).length === 0 &&
-        dom.container.textContent.includes("All inheriting Workspaces"),
-      "retried PATCH sent target_workspace_ids: null and refreshed list",
+      () => patches.length === 5 && dialogs(dom).length === 0,
+      "edited 409 retry sent user's selected workspace target",
     );
-    assert.equal(patches[2].target_workspace_ids, null);
+    assert.deepEqual(patches[4].target_workspace_ids, [ws1Id]);
 
     // 3. Create dialog rejects empty selected subset (0 POSTs), then accepts archived Workspace selection.
     await act(async () => {
