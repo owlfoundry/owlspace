@@ -74,7 +74,7 @@ test("PageShell enforces 3-tier widths and SettingsNav groups workspace advanced
   );
   assert.match(
     render(h(ListPage, null, "Directory")),
-    /data-page-width="standard"/,
+    /data-page-width="fluid"/,
   );
   assert.match(render(h(CanvasPage, null, "Board")), /data-page-width="fluid"/);
 
@@ -761,5 +761,680 @@ test("MachineInstructionsDialog blocks ×/Esc while PUT is pending and fences la
   } finally {
     await act(() => root.unmount());
     client.clear();
+  }
+});
+
+test("AddCloudMachine prefills provider names, preserves manual edits, collapses advanced settings, and uses fixed footer", async (t) => {
+  const dom = createTestDom();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity, retry: false } },
+  });
+  const { AddMachine } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AddMachine.tsx",
+  );
+  const { useLocalEnrollment } = await vite.ssrLoadModule(
+    "/src/pages/fleet/local-enrollment.ts",
+  );
+
+  function Host() {
+    const enrollment = useLocalEnrollment(oid);
+    return h(AddMachine, {
+      org,
+      workspace,
+      initial: "cloud",
+      enrollment,
+      machines: [],
+      machinesReady: true,
+      refresh: async () => {},
+      close: () => {},
+    });
+  }
+
+  const nameInput = () =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+  const providerRadio = (index) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "connection-provider" ||
+          el.getAttribute("name") === "connection-provider"),
+    )[index];
+  const findButton = (predicate) =>
+    dom.findAll(
+      dom.container,
+      (el) => el.tagName === "BUTTON" && predicate(el),
+    )[0];
+
+  try {
+    await act(() =>
+      root.render(
+        h(QueryClientProvider, { client }, h(MemoryRouter, null, h(Host))),
+      ),
+    );
+
+    // Fixed dialog footer with Connect submit button and Cancel button.
+    const footers = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FOOTER" &&
+        el.getAttribute("class")?.includes("dialog-footer"),
+    );
+    assert.equal(footers.length, 1);
+    assert.match(footers[0].textContent, /Cancel.*Connect service/);
+
+    // Default device name field uses Device name label and updates across provider switches.
+    const nameLabelId = nameInput().getAttribute("aria-labelledby");
+    const nameLabel = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute("id") === nameLabelId,
+    );
+    assert.equal(nameLabel.length, 1);
+    assert.equal(nameLabel[0].textContent, "Device name");
+    assert.equal(dom.reactProps(nameInput()).value, "A13N Service");
+
+    const advancedBtn = findButton((el) =>
+      el.textContent.includes("Advanced (optional)"),
+    );
+    assert.equal(advancedBtn.getAttribute("aria-expanded"), "false");
+
+    await act(() => dom.reactProps(providerRadio(1)).onChange());
+    assert.equal(dom.reactProps(nameInput()).value, "Claude Managed Agents");
+
+    await act(() => dom.reactProps(providerRadio(2)).onChange());
+    assert.equal(dom.reactProps(nameInput()).value, "OpenAI Agents");
+
+    // Manual edit is preserved when switching back.
+    await act(() =>
+      dom.reactProps(nameInput()).onChange({
+        currentTarget: { value: "Team Prod Runner" },
+      }),
+    );
+    assert.equal(dom.reactProps(nameInput()).value, "Team Prod Runner");
+    await act(() => dom.reactProps(providerRadio(0)).onChange());
+    assert.equal(dom.reactProps(nameInput()).value, "Team Prod Runner");
+
+    // Segmented workspace scope toggles cleanly between Selected and All workspaces.
+    const allWorkspacesTab = findButton(
+      (el) =>
+        el.getAttribute("role") === "radio" &&
+        el.textContent === "All workspaces",
+    );
+    const selectedWorkspacesTab = findButton(
+      (el) =>
+        el.getAttribute("role") === "radio" &&
+        el.textContent === "Selected workspaces",
+    );
+    assert.equal(selectedWorkspacesTab.getAttribute("aria-checked"), "true");
+    assert.equal(
+      dom.findAll(
+        dom.container,
+        (el) => el.getAttribute("class") === "workspace-scope-list",
+      ).length,
+      1,
+    );
+
+    await act(() => dom.reactProps(allWorkspacesTab).onClick());
+    assert.equal(allWorkspacesTab.getAttribute("aria-checked"), "true");
+    assert.equal(
+      dom.findAll(
+        dom.container,
+        (el) => el.getAttribute("class") === "workspace-scope-list",
+      ).length,
+      0,
+    );
+  } finally {
+    await act(() => root.unmount());
+    client.clear();
+  }
+});
+
+test("AddCloudMachine clears credentials, external scope, provider fields, and stale errors across provider switches while keeping manual name and workspace selection", async (t) => {
+  const dom = createTestDom();
+  const submitted = [];
+  const secondWorkspace = {
+    workspace_id: "0194f320-0002-7000-8000-000000000002",
+    name: "Platform Core",
+    lifecycle: "active",
+    effective_role: "admin",
+    default_access: "write",
+    is_default: false,
+  };
+  const multiOrg = {
+    ...org,
+    workspaces: [workspace, secondWorkspace],
+  };
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const props = dom.reactProps(el);
+          if (props?.value !== undefined)
+            this.append(fieldName, String(props.value));
+        }
+      }
+    }
+  }
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      fetch: async (request) => {
+        const path = new globalThis.URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) {
+          return globalThis.Response.json({
+            account_id: "alex",
+            csrf_token: "fixture-csrf",
+            organizations: [multiOrg],
+          });
+        }
+        assert.match(path, /\/cloud\/connections$/);
+        const body = await request.json();
+        submitted.push(body);
+        return globalThis.Response.json({
+          machine_id: cloudId,
+          name: body.name,
+          provider_kind: body.provider_kind,
+          base_url: body.base_url ?? "",
+          external_scope_id: body.external_scope_id ?? null,
+          owner_account_id: "alex",
+          api_key_configured: true,
+          workspace_scope: body.workspace_scope,
+          workspace_ids: body.workspace_ids ?? [],
+        });
+      },
+    },
+    { dom },
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AddMachine } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AddMachine.tsx",
+  );
+  const { useLocalEnrollment } = await vite.ssrLoadModule(
+    "/src/pages/fleet/local-enrollment.ts",
+  );
+
+  function Host() {
+    const enrollment = useLocalEnrollment(oid);
+    return h(AddMachine, {
+      org: multiOrg,
+      workspace,
+      initial: "cloud",
+      enrollment,
+      machines: [],
+      machinesReady: true,
+      refresh: async () => {},
+      close: () => {},
+    });
+  }
+
+  const inputByName = (name) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === name || el.getAttribute("name") === name),
+    )[0];
+  const providerRadio = (index) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "connection-provider" ||
+          el.getAttribute("name") === "connection-provider"),
+    )[index];
+  const workspaceCheckboxes = () =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.type === "checkbox" || el.getAttribute("type") === "checkbox"),
+    );
+  const findButton = (predicate) =>
+    dom.findAll(
+      dom.container,
+      (el) => el.tagName === "BUTTON" && predicate(el),
+    )[0];
+  const errorBox = () =>
+    dom.findAll(dom.container, (el) => el.getAttribute("role") === "alert")[0];
+  const submitForm = () =>
+    act(async () => {
+      const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await setImmediate();
+    });
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(MemoryRouter, null, h(Host)),
+        ),
+      ),
+    );
+
+    // 1. In A13N: customize name, pick second workspace, enter fake base_url (invalid query to trigger error), fake api_key, and fake external_scope_id.
+    await act(() =>
+      dom.reactProps(inputByName("name")).onChange({
+        currentTarget: { value: "Custom Cross-Provider Name" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(workspaceCheckboxes()[1]).onChange({
+        currentTarget: { checked: true },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("base_url")).onChange({
+        currentTarget: { value: "https://fake-a13n.test/service?bad=1" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-a13n-key-001" },
+      }),
+    );
+    await act(() =>
+      dom
+        .reactProps(
+          findButton((el) => el.textContent.includes("Advanced (optional)")),
+        )
+        .onClick(),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("external_scope_id")).onChange({
+        currentTarget: { value: "fake-a13n-scope-001" },
+      }),
+    );
+
+    await submitForm();
+    assert.ok(errorBox(), "invalid A13N URL should surface a validation error");
+    assert.equal(submitted.length, 0);
+
+    // 2. Switch to Anthropic: manual name and workspace selection stay; credentials, external scope, advanced disclosure, and stale error reset.
+    await act(() => dom.reactProps(providerRadio(1)).onChange());
+    assert.equal(
+      dom.reactProps(inputByName("name")).value,
+      "Custom Cross-Provider Name",
+    );
+    assert.equal(dom.reactProps(inputByName("api_key")).value, "");
+    assert.equal(dom.reactProps(inputByName("external_scope_id")).value, "");
+    assert.equal(
+      findButton((el) =>
+        el.textContent.includes("Advanced (optional)"),
+      ).getAttribute("aria-expanded"),
+      "false",
+    );
+    assert.equal(errorBox(), undefined);
+    assert.deepEqual(
+      workspaceCheckboxes().map((el) => dom.reactProps(el).checked),
+      [true, true],
+    );
+
+    // 3. Enter fake Anthropic key, switch to OpenAI and back to A13N: provider-specific fields and keys stay clean.
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-anthropic-key-002" },
+      }),
+    );
+    await act(() => dom.reactProps(providerRadio(2)).onChange());
+    assert.equal(dom.reactProps(inputByName("api_key")).value, "");
+    assert.equal(inputByName("external_scope_id"), undefined);
+
+    await act(() => dom.reactProps(providerRadio(0)).onChange());
+    assert.equal(dom.reactProps(inputByName("base_url")).value, "");
+    assert.equal(dom.reactProps(inputByName("api_key")).value, "");
+    assert.equal(dom.reactProps(inputByName("external_scope_id")).value, "");
+
+    // 4. Populate A13N again, switch to Anthropic, fill ONLY fresh Anthropic fake key, and submit: payload must contain zero A13N fields.
+    await act(() =>
+      dom.reactProps(inputByName("base_url")).onChange({
+        currentTarget: { value: "https://fake-a13n.test/service" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-a13n-key-stale" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("external_scope_id")).onChange({
+        currentTarget: { value: "fake-a13n-scope-stale" },
+      }),
+    );
+
+    await act(() => dom.reactProps(providerRadio(1)).onChange());
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-anthropic-key-final" },
+      }),
+    );
+    await submitForm();
+
+    assert.equal(submitted.length, 1);
+    assert.deepEqual(submitted[0], {
+      name: "Custom Cross-Provider Name",
+      provider_kind: "anthropic_managed",
+      api_key: "fake-anthropic-key-final",
+      workspace_scope: "selected_workspaces",
+      workspace_ids: [wid, secondWorkspace.workspace_id],
+    });
+    assert.equal("base_url" in submitted[0], false);
+    assert.equal("external_scope_id" in submitted[0], false);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on both submit click and Enter submit, and AddLocalMachine uses Close while waiting and Done once enrolled", async (t) => {
+  const dom = createTestDom();
+  let failPost = true;
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const props = dom.reactProps(el);
+          if (props?.value !== undefined)
+            this.append(fieldName, String(props.value));
+        }
+      }
+    }
+  }
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      fetch: async (request) => {
+        const path = new globalThis.URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) {
+          return globalThis.Response.json({
+            account_id: "alex",
+            csrf_token: "fixture-csrf",
+            organizations: [org],
+          });
+        }
+        if (path.endsWith("/capabilities")) {
+          return globalThis.Response.json({
+            auth_owlauth: false,
+            cli_install: { source: "github", auto_upgrade: true },
+          });
+        }
+        if (path.endsWith("/machine-enrollments")) {
+          return globalThis.Response.json({
+            code: "owl_enr_test_close_done",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith("/cloud/connections") && failPost) {
+          return new globalThis.Response("Service Unavailable", {
+            status: 503,
+          });
+        }
+        return globalThis.Response.json({});
+      },
+    },
+    { dom },
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AddMachine } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AddMachine.tsx",
+  );
+  const { useLocalEnrollment } = await vite.ssrLoadModule(
+    "/src/pages/fleet/local-enrollment.ts",
+  );
+
+  function CloudHost() {
+    const enrollment = useLocalEnrollment(oid);
+    return h(AddMachine, {
+      org,
+      workspace,
+      initial: "cloud",
+      enrollment,
+      machines: [],
+      machinesReady: true,
+      refresh: async () => {},
+      close: () => {},
+    });
+  }
+
+  const inputByName = (name) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === name || el.getAttribute("name") === name),
+    )[0];
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(MemoryRouter, null, h(CloudHost)),
+        ),
+      ),
+    );
+
+    await act(() =>
+      dom.reactProps(inputByName("base_url")).onChange({
+        currentTarget: { value: "https://fake-a13n.test/service" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-key-503" },
+      }),
+    );
+
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await setImmediate();
+    });
+
+    // Error must appear inside fixed .dialog-alert (outside scrolling .dialog-content) with role="alert".
+    const alertSlots = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute("class") === "dialog-alert",
+    );
+    assert.equal(alertSlots.length, 1);
+    const alertInSlot = dom.findAll(
+      alertSlots[0],
+      (el) => el.getAttribute("role") === "alert",
+    );
+    assert.equal(alertInSlot.length, 1);
+    const contentDiv = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute("class") === "dialog-content",
+    )[0];
+    assert.equal(
+      dom.findAll(contentDiv, (el) => el.getAttribute("role") === "alert")
+        .length,
+      0,
+    );
+
+    // Local device dialog: shows Close while waiting and Done after a device is enrolled.
+    let setMachinesExternal;
+    function LocalHost() {
+      const enrollment = useLocalEnrollment(oid);
+      const [machines, setMachines] = useState([]);
+      setMachinesExternal = setMachines;
+      return h(AddMachine, {
+        org,
+        workspace,
+        initial: "local",
+        enrollment,
+        machines,
+        machinesReady: true,
+        refresh: async () => {
+          throw new Error("Refresh 503");
+        },
+        close: () => {},
+      });
+    }
+
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(MemoryRouter, null, h(LocalHost)),
+        ),
+      ),
+    );
+    const footerButtons = () => {
+      const footer = dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "FOOTER" &&
+          el.getAttribute("class") === "dialog-footer",
+      )[0];
+      return dom.findAll(footer, (el) => el.tagName === "BUTTON");
+    };
+    assert.ok(
+      footerButtons().some((el) => el.textContent === "Close"),
+      "waiting/pre-enroll footer button must say Close, not Done",
+    );
+    assert.equal(
+      footerButtons().some((el) => el.textContent === "Done"),
+      false,
+    );
+
+    // Register -> waiting state still says Close, manual Refresh failure surfaces role="alert" in fixed dialog-alert.
+    const regBtn = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "BUTTON" && el.textContent === "Register device",
+    )[0];
+    await act(async () => {
+      dom.reactProps(regBtn).onClick();
+      await setImmediate();
+    });
+    assert.ok(footerButtons().some((el) => el.textContent === "Close"));
+    const refreshBtn = footerButtons().find(
+      (el) => el.textContent === "Refresh status",
+    );
+    assert.ok(refreshBtn);
+    await act(async () => {
+      dom.reactProps(refreshBtn).onClick();
+      await setImmediate();
+    });
+    const localAlertSlot = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute("class") === "dialog-alert",
+    )[0];
+    assert.ok(localAlertSlot);
+    assert.equal(
+      dom.findAll(localAlertSlot, (el) => el.getAttribute("role") === "alert")
+        .length,
+      1,
+    );
+
+    // Once a device is enrolled, footer button switches to Done.
+    await act(() =>
+      setMachinesExternal([
+        { id: mid, name: "Studio MacBook", attached: true, reported: true },
+      ]),
+    );
+    assert.ok(footerButtons().some((el) => el.textContent === "Done"));
+    assert.equal(
+      footerButtons().some((el) => el.textContent === "Close"),
+      false,
+    );
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("OperationForm renders inline ErrorState directly without an empty spacer node when idle", async (t) => {
+  const dom = createTestDom();
+  class TestFormData extends globalThis.FormData {
+    constructor() {
+      super();
+    }
+  }
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { FormData: TestFormData, HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const { OperationForm } = await vite.ssrLoadModule(
+    "/src/components/ui/Operations.tsx",
+  );
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          OperationForm,
+          {
+            label: "Save changes",
+            onSubmit: async () => {
+              throw new Error("Inline form error");
+            },
+          },
+          h("input", { name: "title", defaultValue: "Alpha" }),
+        ),
+      ),
+    );
+
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    const elementChildren = () =>
+      form.childNodes.filter((node) => node.nodeType === 1);
+    // Only the field and .form-actions should be direct element children when there is no error.
+    assert.equal(elementChildren().length, 2);
+    assert.equal(elementChildren()[0].tagName, "INPUT");
+    assert.match(
+      elementChildren()[1].getAttribute("class") ?? "",
+      /form-actions/,
+    );
+
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await setImmediate();
+    });
+
+    assert.equal(elementChildren().length, 3);
+    assert.equal(elementChildren()[1].getAttribute("role"), "alert");
+    assert.match(elementChildren()[1].textContent, /Inline form error/);
+  } finally {
+    await act(() => root.unmount());
   }
 });

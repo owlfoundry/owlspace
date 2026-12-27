@@ -1,7 +1,14 @@
 import { Tooltip } from "./Tooltip";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
-import { useLayoutEffect, useRef, type FormEvent, type ReactNode } from "react";
+import {
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { ensureOk, required, type Schema } from "../../api/session";
 import {
   Button,
@@ -37,21 +44,39 @@ export function OperationForm({
   label,
   onSubmit,
   onPendingChange,
+  onErrorChange,
   children,
   disabled = false,
   alternative,
   actionNote,
+  formId,
+  hideActions = false,
+  hideError = false,
+  resetKey,
 }: {
   label: string;
   onSubmit: (_data: FormData) => Promise<void>;
   onPendingChange?: (_pending: boolean) => void;
+  onErrorChange?: ((_error: unknown) => void) | undefined;
   children?: ReactNode | ((_pending: boolean) => ReactNode);
   disabled?: boolean;
   actionNote?: ReactNode;
   alternative?: (_pending: boolean) => ReactNode;
+  formId?: string | undefined;
+  hideActions?: boolean;
+  hideError?: boolean;
+  resetKey?: string | number | undefined;
 }) {
   const { t } = useLocale();
   const action = useAction();
+  const [lastResetKey, setLastResetKey] = useState(resetKey);
+  if (lastResetKey !== resetKey) {
+    setLastResetKey(resetKey);
+    action.clear();
+  }
+  useEffect(() => {
+    onErrorChange?.(action.error);
+  }, [action.error, onErrorChange]);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -82,14 +107,16 @@ export function OperationForm({
     </Button>
   );
   return (
-    <form className="stack" onSubmit={submit}>
+    <form id={formId} className="stack" onSubmit={submit}>
       {typeof children === "function" ? children(action.pending) : children}
-      <ErrorState error={action.error} />
-      <div className="form-actions verified-actions">
-        {actionNote}
-        {alternative?.(action.pending)}
-        {submitButton}
-      </div>
+      {!hideError && <ErrorState error={action.error} />}
+      {!hideActions && (
+        <div className="form-actions verified-actions">
+          {actionNote}
+          {alternative?.(action.pending)}
+          {submitButton}
+        </div>
+      )}
     </form>
   );
 }

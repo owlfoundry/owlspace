@@ -53,7 +53,11 @@ export function AddMachine(
   const { t } = useLocale();
   const kind = props.initial;
   const [cloudLocked, setCloudLocked] = useState(false);
-  const render = (content: ReactNode) => (
+  const render = (
+    content: ReactNode,
+    footer?: ReactNode,
+    alert?: ReactNode,
+  ) => (
     <Dialog
       title={t(
         kind === "local"
@@ -63,19 +67,20 @@ export function AddMachine(
       open
       close={props.close}
       dismissible={!cloudLocked}
-      kind="machine-setup"
+      kind={kind === "local" ? "machine-setup" : "connection-setup"}
+      alert={alert}
+      footer={footer}
     >
       {content}
     </Dialog>
   );
   return kind === "cloud" ? (
-    render(
-      <AddCloudMachine
-        {...props}
-        changed={() => void props.refresh()}
-        onLock={setCloudLocked}
-      />,
-    )
+    <AddCloudMachine
+      {...props}
+      render={render}
+      changed={() => void props.refresh()}
+      onLock={setCloudLocked}
+    />
   ) : (
     <AddLocalMachine {...props} render={render} />
   );
@@ -117,7 +122,7 @@ function LocalMachineInstructions({
   return (
     <>
       <p className="muted onboarding-lead">{t("runtime.enrollAsAgentUser")}</p>
-      <div className="onboarding-paths">
+      <div className="onboarding-paths onboarding-paths--dual">
         <section className="onboarding-panel machine-terminal">
           <div className="onboarding-panel-head">
             <h3>{t("runtime.terminal")}</h3>
@@ -146,7 +151,7 @@ function LocalMachineInstructions({
               </div>
               {install ? (
                 <>
-                  <CodeBlock code={install} language={language} />
+                  <CodeBlock code={install} language={language} wrap />
                   <p className="muted onboarding-hint">
                     {t("runtime.installAutoDaemon")}
                   </p>
@@ -172,7 +177,11 @@ function LocalMachineInstructions({
               </div>
               {instructions && (
                 <>
-                  <CodeBlock code={instructions.enroll} language={language} />
+                  <CodeBlock
+                    code={instructions.enroll}
+                    language={language}
+                    wrap
+                  />
                   <p className="muted onboarding-hint">
                     {t("runtime.enrollDaemonHint")} <code>owlspace daemon</code>
                   </p>
@@ -182,12 +191,27 @@ function LocalMachineInstructions({
             </li>
           </ol>
         </section>
-        {instructions && capabilities.data && (
+        {instructions && capabilities.data ? (
           <CopyAgentInstructions
             prompt={instructions.agentPrompt}
             detail={t("runtime.machineAgentInstructions")}
             primary={primaryCopy}
+            expanded
           />
+        ) : (
+          <section className="onboarding-panel agent-instructions agent-instructions--expanded agent-instructions--placeholder">
+            <div className="onboarding-panel-head">
+              <h3>{t("runtime.copyToAgentTitle")}</h3>
+            </div>
+            <p className="muted onboarding-note">
+              {t("runtime.machineAgentInstructions")}
+            </p>
+            <div className="agent-prompt-placeholder">
+              <p className="muted onboarding-hint">
+                {t("runtime.agentPromptAfterRegister")}
+              </p>
+            </div>
+          </section>
         )}
       </div>
     </>
@@ -208,7 +232,11 @@ function AddLocalMachine({
   enrollment,
   chooseWorkspace,
 }: AddMachineProps & {
-  render: (_content: ReactNode) => ReactNode;
+  render: (
+    _content: ReactNode,
+    _footer?: ReactNode,
+    _alert?: ReactNode,
+  ) => ReactNode;
   enrollment: ReturnType<typeof useLocalEnrollment>;
   chooseWorkspace?: boolean;
 }) {
@@ -282,6 +310,142 @@ function AddLocalMachine({
   );
   const fallbackSelectPrompt =
     !known && refreshed && machinesReady && machines.length > 0;
+  const activeIssue = Boolean(issued && !expiredBeforeEnrollment);
+  const showDetailBanner =
+    activeIssue &&
+    ((onboarding.phase === "waiting" &&
+      refreshed &&
+      machinesReady &&
+      machines.length === 0) ||
+      Boolean(
+        machine &&
+        (onboarding.phase !== "reported" ||
+          machine.attached ||
+          reviewAttachment ||
+          (machine.harnesses && machine.harnesses.length > 0)),
+      ));
+
+  const footer = (
+    <div className="onboarding-footer">
+      <div
+        className="onboarding-footer-status"
+        data-state={activeIssue ? onboarding.phase : undefined}
+        role="status"
+        aria-live="polite"
+      >
+        {activeIssue ? (
+          onboarding.phase === "waiting" ? (
+            <>
+              <span className="onboarding-dot" aria-hidden="true" />
+              <span className="onboarding-footer-label">
+                {t(
+                  fallbackSelectPrompt
+                    ? "runtime.chooseEnrolledMachine"
+                    : "runtime.waitingForMachine",
+                )}
+              </span>
+              <Button
+                variant="quiet"
+                size="sm"
+                icon={<Icon name="refresh" />}
+                pending={update.pending}
+                onClick={manualRefresh}
+              >
+                {t("runtime.refreshStatus")}
+              </Button>
+            </>
+          ) : onboarding.phase === "ambiguous" ? (
+            <>
+              <span className="onboarding-dot" aria-hidden="true" />
+              <span className="onboarding-footer-label">
+                {t("runtime.multipleMachinesDetected", {
+                  count: onboarding.detected.length,
+                })}
+              </span>
+              <Button
+                variant="quiet"
+                size="sm"
+                icon={<Icon name="refresh" />}
+                pending={update.pending}
+                onClick={manualRefresh}
+              >
+                {t("runtime.refreshStatus")}
+              </Button>
+            </>
+          ) : (
+            machine && (
+              <>
+                {onboarding.phase === "reported" ? (
+                  <Icon name="check" className="onboarding-status-icon" />
+                ) : (
+                  <span className="onboarding-dot" aria-hidden="true" />
+                )}
+                <strong className="onboarding-footer-machine">
+                  <bdi>{machine.name}</bdi>
+                </strong>
+                <code className="onboarding-short-id">
+                  {machine.id.slice(0, 8)}
+                </code>
+                {isNewlyDetected && (
+                  <Pill tone="accent">{t("runtime.newlyDetected")}</Pill>
+                )}
+                <Pill
+                  tone={onboarding.phase === "reported" ? "success" : "warning"}
+                >
+                  {t(
+                    onboarding.phase === "reported"
+                      ? "runtime.runtimeReported"
+                      : "runtime.runtimeReportPending",
+                  )}
+                </Pill>
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  icon={<Icon name="refresh" />}
+                  pending={update.pending}
+                  onClick={manualRefresh}
+                >
+                  {t("runtime.refreshStatus")}
+                </Button>
+              </>
+            )
+          )
+        ) : issue?.pending ? (
+          <>
+            <span className="onboarding-dot" aria-hidden="true" />
+            <span className="onboarding-footer-label">
+              {t("runtime.preparingRegistration")}
+            </span>
+          </>
+        ) : expiredBeforeEnrollment ? (
+          <span className="onboarding-footer-label muted">
+            {t("runtime.registrationExpired")}
+          </span>
+        ) : null}
+      </div>
+      <div className="onboarding-footer-actions">
+        <Button
+          variant={machine && !hasNextAction ? "primary" : "secondary"}
+          onClick={close}
+        >
+          {t(machine ? "common.done" : "runtime.closeSetup")}
+        </Button>
+        {activeIssue && machine && !machine.attached && reviewAttachment && (
+          <Button
+            variant="primary"
+            onClick={() => reviewAttachment(machine.id)}
+          >
+            {t("fleet.attachToWorkspace")}
+          </Button>
+        )}
+        {activeIssue && machine?.attached && addAgent && (
+          <Button variant="primary" onClick={() => addAgent(machine.id)}>
+            {t("runtime.addAgent")}
+          </Button>
+        )}
+      </div>
+    </div>
+  );
 
   return render(
     <>
@@ -322,7 +486,6 @@ function AddLocalMachine({
               </p>
             ) : (
               <>
-                <ErrorState error={selectedIssue?.error} />
                 {expiredBeforeEnrollment && (
                   <p className="muted onboarding-hint" role="status">
                     {t("runtime.registrationExpired")}
@@ -346,170 +509,80 @@ function AddLocalMachine({
           </div>
         }
       />
-      {issued && !expiredBeforeEnrollment && (
-        <div className="stack">
-          <section
-            className="onboarding-status"
-            data-state={onboarding.phase}
-            role="status"
-            aria-live="polite"
-          >
-            {onboarding.phase === "waiting" ? (
-              <div className="onboarding-status-row">
-                <div className="onboarding-status-copy-group">
-                  <span className="onboarding-dot" aria-hidden="true" />
-                  <div className="onboarding-status-text">
-                    <strong>
-                      {t(
-                        fallbackSelectPrompt
-                          ? "runtime.chooseEnrolledMachine"
-                          : "runtime.waitingForMachine",
-                      )}
-                    </strong>
-                    {refreshed && machinesReady && machines.length === 0 && (
-                      <p className="muted onboarding-hint">
-                        {t("runtime.noEnrolledMachines")}{" "}
-                        <code>owlspace doctor</code>
-                      </p>
-                    )}
-                  </div>
-                </div>
-                <Button
-                  size="sm"
-                  pending={update.pending}
-                  onClick={manualRefresh}
-                >
-                  {t("runtime.refreshStatus")}
-                </Button>
-              </div>
-            ) : onboarding.phase === "ambiguous" ? (
-              <div className="onboarding-status-copy-group">
-                <span className="onboarding-dot" aria-hidden="true" />
-                <div className="onboarding-status-text">
-                  <strong>
-                    {t("runtime.multipleMachinesDetected", {
-                      count: onboarding.detected.length,
-                    })}
-                  </strong>
-                </div>
-              </div>
-            ) : (
-              machine && (
-                <>
-                  <div className="onboarding-status-identity">
-                    {onboarding.phase === "reported" ? (
-                      <Icon name="check" className="onboarding-status-icon" />
-                    ) : (
-                      <span className="onboarding-dot" aria-hidden="true" />
-                    )}
-                    <strong>
-                      <bdi>{machine.name}</bdi>
-                    </strong>
-                    <code className="onboarding-short-id">
-                      {machine.id.slice(0, 8)}
-                    </code>
-                    {isNewlyDetected && (
-                      <Pill tone="accent">{t("runtime.newlyDetected")}</Pill>
-                    )}
-                    <Pill
-                      tone={
-                        onboarding.phase === "reported" ? "success" : "warning"
-                      }
-                    >
-                      {t(
-                        onboarding.phase === "reported"
-                          ? "runtime.runtimeReported"
-                          : "runtime.runtimeReportPending",
-                      )}
-                    </Pill>
-                  </div>
-                  {(onboarding.phase !== "reported" ||
-                    machine.attached ||
-                    reviewAttachment) && (
-                    <p className="onboarding-status-copy">
-                      {onboarding.phase === "reported"
-                        ? t(
-                            machine.attached
-                              ? "runtime.machineReadyDetail"
-                              : "runtime.machineReadyAttachDetail",
-                          )
-                        : t("runtime.machineEnrolledWaitingReport")}
-                    </p>
-                  )}
-                  {onboarding.phase === "enrolled" && (
+      {showDetailBanner && (
+        <section
+          className="onboarding-status"
+          data-state={onboarding.phase}
+          role="status"
+          aria-live="polite"
+        >
+          {onboarding.phase === "waiting" ? (
+            <p className="muted onboarding-hint">
+              {t("runtime.noEnrolledMachines")} <code>owlspace doctor</code>
+            </p>
+          ) : (
+            machine && (
+              <>
+                {(onboarding.phase !== "reported" ||
+                  machine.attached ||
+                  reviewAttachment) && (
+                  <p className="onboarding-status-copy">
+                    {onboarding.phase === "reported"
+                      ? t(
+                          machine.attached
+                            ? "runtime.machineReadyDetail"
+                            : "runtime.machineReadyAttachDetail",
+                        )
+                      : t("runtime.machineEnrolledWaitingReport")}
+                  </p>
+                )}
+                {onboarding.phase === "enrolled" && (
+                  <p className="muted onboarding-hint">
+                    {t("runtime.machineDaemonFallbackHint")}
+                  </p>
+                )}
+                {onboarding.phase === "reported" &&
+                  machine.harnesses &&
+                  machine.harnesses.length > 0 && (
                     <p className="muted onboarding-hint">
-                      {t("runtime.machineDaemonFallbackHint")}
+                      {t("runtime.detectedRuntimes")}:{" "}
+                      {machine.harnesses.map(runtimeName).join(", ")}
                     </p>
                   )}
-                  {onboarding.phase === "reported" &&
-                    machine.harnesses &&
-                    machine.harnesses.length > 0 && (
-                      <p className="muted onboarding-hint">
-                        {t("runtime.detectedRuntimes")}:{" "}
-                        {machine.harnesses.map(runtimeName).join(", ")}
-                      </p>
-                    )}
-                </>
-              )
-            )}
-          </section>
-          {onboarding.showPicker && (
-            <Field label={t("runtime.pickMachine")}>
-              <Combobox
-                value={machine?.id ?? selection}
-                onValueChange={setSelection}
-                disabled={update.pending}
-              >
-                <Option value="">{t("runtime.chooseMachineLabel")}</Option>
-                {pickerOptions.map(({ id, name, attached }) => (
-                  <Option
-                    key={id}
-                    value={id}
-                    description={`${id.slice(0, 8)}${attached ? ` · ${t("runtime.workspaceAttached")}` : ""}`}
-                  >
-                    {name}
-                    {known &&
-                      !known.has(id) &&
-                      ` · ${t("runtime.newlyDetected")}`}
-                  </Option>
-                ))}
-              </Combobox>
-            </Field>
+              </>
+            )
           )}
-          <ErrorState error={update.error ?? pollError ?? refreshError} />
-          <div className="form-actions">
-            {onboarding.phase !== "waiting" && (
-              <Button
-                variant="quiet"
-                className="onboarding-action-leading"
-                pending={update.pending}
-                onClick={manualRefresh}
+        </section>
+      )}
+      {activeIssue && onboarding.showPicker && (
+        <Field label={t("runtime.pickMachine")}>
+          <Combobox
+            value={machine?.id ?? selection}
+            onValueChange={setSelection}
+            disabled={update.pending}
+          >
+            <Option value="">{t("runtime.chooseMachineLabel")}</Option>
+            {pickerOptions.map(({ id, name, attached }) => (
+              <Option
+                key={id}
+                value={id}
+                description={`${id.slice(0, 8)}${attached ? ` · ${t("runtime.workspaceAttached")}` : ""}`}
               >
-                {t("runtime.refreshStatus")}
-              </Button>
-            )}
-            <Button
-              variant={machine && !hasNextAction ? "primary" : "secondary"}
-              onClick={close}
-            >
-              {t("common.done")}
-            </Button>
-            {machine && !machine.attached && reviewAttachment && (
-              <Button
-                variant="primary"
-                onClick={() => reviewAttachment(machine.id)}
-              >
-                {t("fleet.attachToWorkspace")}
-              </Button>
-            )}
-            {machine?.attached && addAgent && (
-              <Button variant="primary" onClick={() => addAgent(machine.id)}>
-                {t("runtime.addAgent")}
-              </Button>
-            )}
-          </div>
-        </div>
+                {name}
+                {known && !known.has(id) && ` · ${t("runtime.newlyDetected")}`}
+              </Option>
+            ))}
+          </Combobox>
+        </Field>
       )}
     </>,
+    footer,
+    selectedIssue?.error || update.error || refreshError ? (
+      <ErrorState
+        error={selectedIssue?.error ?? update.error ?? refreshError}
+      />
+    ) : pollError ? (
+      <ErrorState error={pollError} polite />
+    ) : undefined,
   );
 }

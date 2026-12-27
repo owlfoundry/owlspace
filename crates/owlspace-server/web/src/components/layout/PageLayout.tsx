@@ -34,7 +34,7 @@ export function CanvasPage({
 }
 
 export function ListPage({
-  width = "standard",
+  width = "fluid",
   className = "",
   ...props
 }: PageShellProps) {

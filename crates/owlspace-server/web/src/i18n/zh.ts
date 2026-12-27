@@ -496,7 +496,7 @@ export const zh = {
     "在电脑或服务器上运行 OwlSpace 守护进程，让它的 Agent 加入工作区。",
   "runtime.connectFirstService": "连接托管 Agent 服务，供关联的工作区使用。",
   "runtime.connectService": "连接服务",
-  "runtime.enrollMachineTitle": "注册机器",
+  "runtime.enrollMachineTitle": "注册设备",
   "runtime.connectionConfigured": "已配置",
   "runtime.targetWorkspace": "选定的工作区",
   "runtime.inspectGroups": "检查调度组",
@@ -544,9 +544,10 @@ export const zh = {
   "runtime.ifNotInstalled": "已安装可跳过",
   "runtime.installSourceUnavailable":
     "CLI 安装源不可用，请联系部署管理员获取安装程序。",
-  "runtime.installAutoDaemon": "安装 CLI 并自动注册、启动后台守护进程。",
-  "runtime.enrollMachine": "注册这台机器",
-  "runtime.enrollAsAgentUser": "请在目标机器上使用运行 Agent 的系统账号。",
+  "runtime.installAutoDaemon":
+    "安装 CLI 并尝试启动后台服务；随后完成下方第 2 步以登记设备。",
+  "runtime.enrollMachine": "注册这台设备",
+  "runtime.enrollAsAgentUser": "请在目标设备上使用运行 Agent 的系统账号。",
   "runtime.enrollDaemonHint": "若系统无用户级服务管理器，可前台启动守护进程：",
   "runtime.copyToAgent": "复制给 Agent",
   "runtime.copyToAgentTitle": "交给你的 Agent 执行",
@@ -555,13 +556,16 @@ export const zh = {
   "runtime.copyFailedFallbackHint": "无法访问剪贴板，请手动复制下方指令。",
   "runtime.agentInstructions": "给 Agent 的操作指令",
   "runtime.machineAgentInstructions":
-    "粘贴给目标机器上的 Claude Code、Codex、OpenClaw 等编码 Agent，由它自动安装并注册 OwlSpace。",
+    "粘贴给目标设备上的 Claude Code、Codex、OpenClaw 等编码 Agent，由它自动安装并注册 OwlSpace。",
+  "runtime.agentPromptAfterRegister":
+    "在左侧生成注册命令后，可在此直接预览并一键复制给你的 Agent。",
   "runtime.connectAgentInstructions":
     "粘贴给已注册机器上的编码 Agent，由它完成运行时连接。",
-  "runtime.waitingForMachine": "正在等待机器完成注册…",
+  "runtime.waitingForMachine": "正在等待设备完成注册…",
+  "runtime.closeSetup": "关闭",
   "runtime.multipleMachinesDetected":
-    "检测到 {count} 台新机器，请选择你刚注册的那一台。",
-  "runtime.machineEnrolledWaitingReport": "机器已注册，正在等待运行时上报…",
+    "检测到 {count} 台新设备，请选择你刚注册的那一台。",
+  "runtime.machineEnrolledWaitingReport": "设备已注册，正在等待运行时上报…",
   "runtime.machineDaemonFallbackHint":
     "若长时间未收到上报，请在目标机器运行 owlspace daemon 或 owlspace doctor 排查。",
   "runtime.runtimeReportPending": "等待上报",
@@ -615,8 +619,8 @@ export const zh = {
   "runtime.orgSharedDescription": "由整个组织共享的云端机器。",
   "runtime.otherLocalMachines": "你的其他本地机器",
   "runtime.addMachine": "添加机器",
-  "runtime.registerDevice": "注册本地设备",
-  "runtime.deviceWorkspace": "绑定到工作区",
+  "runtime.registerDevice": "注册设备",
+  "runtime.deviceWorkspace": "关联工作区",
   "runtime.deviceOrganizationOnly": "仅注册到组织",
   "runtime.applyDeviceWorkspace": "按此工作区范围重新注册",
   "runtime.preparingRegistration": "正在准备注册命令…",
@@ -1114,7 +1118,7 @@ export const zh = {
   "cloud.rotateSecret": "轮换签名密钥",
   "cloud.configureSecret": "配置签名密钥",
   "cloud.signingSecretReplace": "替换现有密钥，并在云服务中同步更新",
-  "cloud.connectionName": "机器名称",
+  "cloud.connectionName": "设备名称",
   "cloud.serviceUrl": "服务地址",
   "cloud.rotateKey": "轮换 API 密钥",
   "cloud.rotateKeyWarning":
@@ -1932,7 +1936,7 @@ export const zh = {
   "cloudWebhook.generate": "生成",
   "cloudWebhook.import": "导入",
   "connectionForms.saveConnection": "保存机器",
-  "connectionForms.connect": "添加云端机器",
+  "connectionForms.connect": "连接服务",
   "connectionForms.workspaceId": "预期的 A13N 工作区 ID（可选）",
   "connectionForms.anthropicWorkspaceId": "Anthropic 工作区 ID（可选）",
   "connectionForms.newApiKey": "新 API 密钥",

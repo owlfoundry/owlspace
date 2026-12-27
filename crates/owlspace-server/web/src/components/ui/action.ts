@@ -20,7 +20,10 @@ export function useAction() {
       setPending(false);
     }
   }
-  return { run, pending, error };
+  const clear = () => {
+    if (!lock.current) setError(null);
+  };
+  return { run, clear, pending, error };
 }
 
 export const isRevisionConflict = (error: unknown) =>

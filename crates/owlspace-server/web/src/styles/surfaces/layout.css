@@ -435,12 +435,15 @@ dialog[data-dialog-kind="compact"] {
 
 .page-shell {
   min-inline-size: 0;
+  inline-size: 100%;
 }
 .page-shell[data-page-width="narrow"] {
-  max-inline-size: calc(780px + 2 * var(--page-gutter, 24px));
+  max-inline-size: calc(840px + 2 * var(--page-gutter, 24px));
+  margin-inline: auto;
 }
 .page-shell[data-page-width="standard"] {
   max-inline-size: calc(1080px + 2 * var(--page-gutter, 24px));
+  margin-inline: auto;
 }
 .page-shell[data-page-width="fluid"] {
   max-inline-size: none;
@@ -458,29 +461,25 @@ dialog[data-dialog-kind="compact"] {
 }
 .list-page,
 .settings-page {
-  display: flow-root;
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
   min-inline-size: 0;
   padding: 24px var(--page-gutter, 24px) 48px;
+}
+:is(.list-page, .settings-page) > :is(.button, .segmented) {
+  align-self: flex-start;
 }
 :where(.list-page, .settings-page) :where(.empty--page) {
   inline-size: 100%;
   min-block-size: min(44dvh, 22rem);
-  padding: 32px 24px;
-  border: 1px dashed var(--owl-border);
-  border-radius: var(--radius-lg);
-  background: color-mix(
-    in srgb,
-    var(--owl-surface-subtle) 55%,
-    var(--owl-surface)
-  );
-}
-.empty-guide :where(.empty--page) {
-  border: 0;
-  background: transparent;
+  padding: 40px 24px;
 }
 .list-page > .board-tools {
-  padding: 0 0 12px;
-  margin-block-end: 12px;
+  padding: 0;
+}
+.board-index:empty {
+  display: none;
 }
 
 /* Full-width directory rows share geometry; feature styles own the columns. */

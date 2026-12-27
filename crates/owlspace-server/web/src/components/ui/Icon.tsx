@@ -127,6 +127,7 @@ const shapes = {
     </>
   ),
   server: <path d="M2.5 3h11v4h-11zM2.5 9h11v4h-11zM5 5h.1M5 11h.1" />,
+  refresh: <path d="M13 8a5 5 0 1 1-1.3-3.4M13 2.8v2.6h-2.6" />,
 } satisfies Record<string, ReactNode>;
 
 export type IconName = keyof typeof shapes;

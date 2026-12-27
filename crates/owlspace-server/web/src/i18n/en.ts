@@ -527,7 +527,7 @@ export const en = {
   "runtime.connectFirstService":
     "Connect a hosted agent service so attached workspaces can use it.",
   "runtime.connectService": "Connect service",
-  "runtime.enrollMachineTitle": "Enroll machine",
+  "runtime.enrollMachineTitle": "Register device",
   "runtime.connectionConfigured": "Configured",
   "runtime.targetWorkspace": "Selected workspace",
   "runtime.inspectGroups": "Inspect dispatch groups",
@@ -578,10 +578,10 @@ export const en = {
   "runtime.installSourceUnavailable":
     "The configured CLI source is unavailable. Ask your deployment administrator for the installer.",
   "runtime.installAutoDaemon":
-    "Installs the CLI and automatically registers and starts the background daemon.",
-  "runtime.enrollMachine": "Enroll this Machine",
+    "Installs the CLI and attempts to start the background service. Complete step 2 below to register the device.",
+  "runtime.enrollMachine": "Register this device",
   "runtime.enrollAsAgentUser":
-    "Use the account that will run your Agent on the target Machine.",
+    "Use the system account that will run your Agent on the target device.",
   "runtime.enrollDaemonHint":
     "No user service manager? Start the daemon in the foreground:",
   "runtime.copyToAgent": "Copy to your agent",
@@ -592,14 +592,17 @@ export const en = {
     "Clipboard access was blocked. Copy the instructions below manually.",
   "runtime.agentInstructions": "Instructions for your Agent",
   "runtime.machineAgentInstructions":
-    "Paste into Claude Code, Codex, OpenClaw, or another coding agent on the target Machine to install and enroll OwlSpace.",
+    "Paste into Claude Code, Codex, OpenClaw, or another coding agent on the target device to install and register OwlSpace.",
+  "runtime.agentPromptAfterRegister":
+    "Generate a registration command on the left to preview and copy the prompt for your agent.",
   "runtime.connectAgentInstructions":
     "Paste into your coding agent on the enrolled Machine to connect this runtime.",
-  "runtime.waitingForMachine": "Waiting for Machine to enroll…",
+  "runtime.waitingForMachine": "Waiting for device to register…",
+  "runtime.closeSetup": "Close",
   "runtime.multipleMachinesDetected":
-    "{count} new Machines detected — select the Machine you just enrolled.",
+    "{count} new devices detected — select the device you just registered.",
   "runtime.machineEnrolledWaitingReport":
-    "Machine enrolled — waiting for runtime report…",
+    "Device registered — waiting for runtime report…",
   "runtime.machineDaemonFallbackHint":
     "If no report arrives, run owlspace daemon or owlspace doctor on the Machine.",
   "runtime.runtimeReportPending": "Awaiting report",
@@ -659,8 +662,8 @@ export const en = {
     "Cloud machines shared across the organization.",
   "runtime.otherLocalMachines": "Your other local machines",
   "runtime.addMachine": "Add machine",
-  "runtime.registerDevice": "Register local device",
-  "runtime.deviceWorkspace": "Attach to workspace",
+  "runtime.registerDevice": "Register device",
+  "runtime.deviceWorkspace": "Associate workspace",
   "runtime.deviceOrganizationOnly": "Organization only",
   "runtime.applyDeviceWorkspace": "Register with this workspace scope",
   "runtime.preparingRegistration": "Preparing your registration command…",
@@ -1185,7 +1188,7 @@ export const en = {
   "cloud.configureSecret": "Configure signing secret",
   "cloud.signingSecretReplace":
     "Replace the current secret and update it at the provider",
-  "cloud.connectionName": "Machine name",
+  "cloud.connectionName": "Device name",
   "cloud.serviceUrl": "Service URL",
   "cloud.rotateKey": "Rotate API key",
   "cloud.rotateKeyWarning":
@@ -2050,7 +2053,7 @@ export const en = {
   "cloudWebhook.generate": "Generate",
   "cloudWebhook.import": "Import",
   "connectionForms.saveConnection": "Save machine",
-  "connectionForms.connect": "Add cloud machine",
+  "connectionForms.connect": "Connect service",
   "connectionForms.workspaceId": "Expected A13N Workspace ID (optional)",
   "connectionForms.anthropicWorkspaceId": "Anthropic Workspace ID (optional)",
   "connectionForms.newApiKey": "New API key",

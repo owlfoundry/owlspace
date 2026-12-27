@@ -3,6 +3,8 @@ import { test } from "node:test";
 import { safeReturn, surfaceOpenId } from "../src/routes.ts";
 import {
   accountSurfaces,
+  organizationNavSurfaces,
+  organizationSidebarSurfaces,
   organizationSurfaces,
   paletteSurfaces,
   resolveSurfaceOpen,
@@ -67,6 +69,46 @@ test("surface placement preserves distinct account actions, scopes and slots", (
   assert.deepEqual(
     organizationSurfaces(links, orgA).map(({ slot }) => slot),
     ["navigation", "sidebar"],
+  );
+  assert.deepEqual(
+    organizationSidebarSurfaces(links, orgA).map(({ surface_id, href }) => [
+      surface_id,
+      href,
+    ]),
+    [["extension", `${origin}/org-a`]],
+  );
+  assert.deepEqual(
+    organizationNavSurfaces(links, orgA).map(({ surface_id, href }) => [
+      surface_id,
+      href,
+    ]),
+    [["extension", `${origin}/org-a`]],
+  );
+  assert.deepEqual(
+    organizationSidebarSurfaces(
+      surfaceLinks(
+        [
+          surface(
+            "billing",
+            "organization",
+            "/billing/org-a",
+            "org-a",
+            "navigation",
+          ),
+          surface(
+            "upgrade",
+            "organization",
+            "/upgrade/org-a",
+            "org-a",
+            "sidebar",
+          ),
+          surface("hidden", "organization", "/hidden/org-a", "org-a", "footer"),
+        ],
+        origin,
+      ),
+      orgA,
+    ).map(({ surface_id }) => surface_id),
+    ["billing", "upgrade"],
   );
   assert.deepEqual(
     organizationSurfaces(links, orgB).map(({ href }) => href),
