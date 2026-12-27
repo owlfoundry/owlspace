@@ -162,11 +162,11 @@ export function agentConnectionPrompt(
     "Check owlspace daemon status --json. If data.state is not running, start the installed user service with owlspace daemon start or keep owlspace daemon running in a separate session.",
     ...(!validHarness
       ? [
-          "Run owlspace integrate discover --json and append --harness (and --channel when needed from available_channels) with the discovered ID for this runtime. If you cannot identify it, ask the user before connecting.",
+          'Run owlspace integrate discover --json and inspect data.harnesses[] (installed, candidate_channels, and qualifications[].channel with evidence.status). Append --harness with the installed harness ID for this runtime, and append --channel with a channel whose evidence.status is "qualified" (or the only entry in candidate_channels when none is qualified and it has not failed). If you cannot determine the harness or channel (for example, none installed, multiple installed harnesses, multiple qualified channels, or multiple candidate_channels with none qualified), ask the user before connecting and do not run --exercise-turn without explicit approval.',
         ]
       : !validChannel
         ? [
-            `Run owlspace integrate discover --json to check available_channels for ${validHarness}, and append --channel with a verified channel before connecting if the default channel is not available.`,
+            `Run owlspace integrate discover --json and inspect data.harnesses[] for ${validHarness} (installed, candidate_channels, and qualifications[].channel with evidence.status). Append --channel with the channel whose evidence.status is "qualified" (or the only entry in candidate_channels when none is qualified and it has not failed). If ${validHarness} is not installed, multiple channels are qualified, multiple candidate_channels exist with none qualified, or you cannot determine the channel, ask the user before connecting and do not run --exercise-turn without explicit approval.`,
           ]
         : []),
     `Run this command once: ${connect} --non-interactive --json`,

@@ -317,7 +317,15 @@ test("Agent binding resolves the exact Machine profile and selects a harness bef
     /Verify scope\.machine_id matches machine-id and retain scope\.profile/,
   );
   assert.doesNotMatch(auto, /profile list|--profile PROFILE/);
-  assert.match(auto, /owlspace integrate discover --json.*--harness/);
+  assert.doesNotMatch(auto, /available_channels/);
+  assert.match(
+    auto,
+    /owlspace integrate discover --json.*data\.harnesses\[\].*installed.*candidate_channels.*qualifications\[\]\.channel.*evidence\.status.*--harness.*--channel.*"qualified"/,
+  );
+  assert.match(
+    auto,
+    /ask the user before connecting.*do not run --exercise-turn without explicit approval/,
+  );
   assert.ok(
     auto.includes(
       `${agentConnectCommand(machine, workspace, agent, code)} --non-interactive --json`,
@@ -329,9 +337,14 @@ test("Agent binding resolves the exact Machine profile and selects a harness bef
     ),
   );
   assert.doesNotMatch(explicit, /owlspace integrate discover/);
+  assert.doesNotMatch(harnessOnly, /available_channels/);
   assert.match(
     harnessOnly,
-    /owlspace integrate discover --json to check available_channels for claude.*--channel/,
+    /owlspace integrate discover --json.*data\.harnesses\[\] for claude.*installed.*candidate_channels.*qualifications\[\]\.channel.*evidence\.status.*--channel.*"qualified"/,
+  );
+  assert.match(
+    harnessOnly,
+    /ask the user before connecting.*do not run --exercise-turn without explicit approval/,
   );
   const untrusted = agentConnectionPrompt(
     machine,
