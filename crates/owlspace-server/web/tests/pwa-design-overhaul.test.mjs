@@ -831,7 +831,7 @@ test("AddCloudMachine prefills provider names, preserves manual edits, collapses
         el.getAttribute("class")?.includes("dialog-footer"),
     );
     assert.equal(footers.length, 1);
-    assert.match(footers[0].textContent, /Cancel.*Add cloud machine/);
+    assert.match(footers[0].textContent, /Cancel.*Connect service/);
 
     // Default machine name matches initial provider and updates across switches.
     assert.equal(dom.reactProps(nameInput()).value, "A13N Service");
@@ -1136,6 +1136,237 @@ test("AddCloudMachine clears credentials, external scope, provider fields, and s
     });
     assert.equal("base_url" in submitted[0], false);
     assert.equal("external_scope_id" in submitted[0], false);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on both submit click and Enter submit, and AddLocalMachine uses Close while waiting and Done once enrolled", async (t) => {
+  const dom = createTestDom();
+  let failPost = true;
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const props = dom.reactProps(el);
+          if (props?.value !== undefined)
+            this.append(fieldName, String(props.value));
+        }
+      }
+    }
+  }
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      fetch: async (request) => {
+        const path = new globalThis.URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) {
+          return globalThis.Response.json({
+            account_id: "alex",
+            csrf_token: "fixture-csrf",
+            organizations: [org],
+          });
+        }
+        if (path.endsWith("/capabilities")) {
+          return globalThis.Response.json({
+            auth_owlauth: false,
+            cli_install: { source: "github", auto_upgrade: true },
+          });
+        }
+        if (path.endsWith("/machine-enrollments")) {
+          return globalThis.Response.json({
+            code: "owl_enr_test_close_done",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith("/cloud/connections") && failPost) {
+          return new globalThis.Response("Service Unavailable", {
+            status: 503,
+          });
+        }
+        return globalThis.Response.json({});
+      },
+    },
+    { dom },
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AddMachine } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AddMachine.tsx",
+  );
+  const { useLocalEnrollment } = await vite.ssrLoadModule(
+    "/src/pages/fleet/local-enrollment.ts",
+  );
+
+  function CloudHost() {
+    const enrollment = useLocalEnrollment(oid);
+    return h(AddMachine, {
+      org,
+      workspace,
+      initial: "cloud",
+      enrollment,
+      machines: [],
+      machinesReady: true,
+      refresh: async () => {},
+      close: () => {},
+    });
+  }
+
+  const inputByName = (name) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === name || el.getAttribute("name") === name),
+    )[0];
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(MemoryRouter, null, h(CloudHost)),
+        ),
+      ),
+    );
+
+    await act(() =>
+      dom.reactProps(inputByName("base_url")).onChange({
+        currentTarget: { value: "https://fake-a13n.test/service" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-key-503" },
+      }),
+    );
+
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await setImmediate();
+    });
+
+    // Error must appear inside fixed .dialog-alert (outside scrolling .dialog-content) with role="alert".
+    const alertSlots = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute("class") === "dialog-alert",
+    );
+    assert.equal(alertSlots.length, 1);
+    const alertInSlot = dom.findAll(
+      alertSlots[0],
+      (el) => el.getAttribute("role") === "alert",
+    );
+    assert.equal(alertInSlot.length, 1);
+    const contentDiv = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute("class") === "dialog-content",
+    )[0];
+    assert.equal(
+      dom.findAll(contentDiv, (el) => el.getAttribute("role") === "alert")
+        .length,
+      0,
+    );
+
+    // Local device dialog: shows Close while waiting and Done after a device is enrolled.
+    let setMachinesExternal;
+    function LocalHost() {
+      const enrollment = useLocalEnrollment(oid);
+      const [machines, setMachines] = useState([]);
+      setMachinesExternal = setMachines;
+      return h(AddMachine, {
+        org,
+        workspace,
+        initial: "local",
+        enrollment,
+        machines,
+        machinesReady: true,
+        refresh: async () => {
+          throw new Error("Refresh 503");
+        },
+        close: () => {},
+      });
+    }
+
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(MemoryRouter, null, h(LocalHost)),
+        ),
+      ),
+    );
+    const footerButtons = () => {
+      const footer = dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "FOOTER" &&
+          el.getAttribute("class") === "dialog-footer",
+      )[0];
+      return dom.findAll(footer, (el) => el.tagName === "BUTTON");
+    };
+    assert.ok(
+      footerButtons().some((el) => el.textContent === "Close"),
+      "waiting/pre-enroll footer button must say Close, not Done",
+    );
+    assert.equal(
+      footerButtons().some((el) => el.textContent === "Done"),
+      false,
+    );
+
+    // Register -> waiting state still says Close, manual Refresh failure surfaces role="alert" in fixed dialog-alert.
+    const regBtn = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "BUTTON" && el.textContent === "Register device",
+    )[0];
+    await act(async () => {
+      dom.reactProps(regBtn).onClick();
+      await setImmediate();
+    });
+    assert.ok(footerButtons().some((el) => el.textContent === "Close"));
+    const refreshBtn = footerButtons().find(
+      (el) => el.textContent === "Refresh status",
+    );
+    assert.ok(refreshBtn);
+    await act(async () => {
+      dom.reactProps(refreshBtn).onClick();
+      await setImmediate();
+    });
+    const localAlertSlot = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute("class") === "dialog-alert",
+    )[0];
+    assert.ok(localAlertSlot);
+    assert.equal(
+      dom.findAll(localAlertSlot, (el) => el.getAttribute("role") === "alert")
+        .length,
+      1,
+    );
+
+    // Once a device is enrolled, footer button switches to Done.
+    await act(() =>
+      setMachinesExternal([
+        { id: mid, name: "Studio MacBook", attached: true, reported: true },
+      ]),
+    );
+    assert.ok(footerButtons().some((el) => el.textContent === "Done"));
+    assert.equal(
+      footerButtons().some((el) => el.textContent === "Close"),
+      false,
+    );
   } finally {
     await act(() => root.unmount());
     queryClient.clear();

@@ -166,7 +166,7 @@ test("the local wizard renders first, issues once per click, and discards a late
     );
     assert.equal(requests.length, 0);
     await act(async () => {
-      const click = dom.reactProps(named(dom, "Register local device")).onClick;
+      const click = dom.reactProps(named(dom, "Register device")).onClick;
       click();
       click();
       await turn();
@@ -201,7 +201,7 @@ test("the local wizard renders first, issues once per click, and discards a late
     await act(() => dom.reactProps(named(dom, "Reopen")).onClick());
     assert.doesNotMatch(dom.container.textContent, /stale-fixture-code/);
     await act(async () => {
-      dom.reactProps(named(dom, "Register local device")).onClick();
+      dom.reactProps(named(dom, "Register device")).onClick();
       await turn();
     });
     assert.equal(requests.length, 2);
@@ -340,7 +340,7 @@ for (const result of ["attached", "unattached", "organization-only"]) {
         ),
       );
       assert.deepEqual(issued, [], "opening a deep link does not issue a code");
-      await click(inDialog("Register local device"));
+      await click(inDialog("Register device"));
       assert.deepEqual(issued, [[a]]);
       await report(machine(machA, "Device A", [a]));
       assert.match(dialog().textContent, /Device A/);

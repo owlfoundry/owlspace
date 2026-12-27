@@ -124,6 +124,7 @@ export function Dialog({
   close,
   title,
   children,
+  alert,
   footer,
   dismissible = true,
   dismissOnBackdrop = false,
@@ -133,6 +134,7 @@ export function Dialog({
   close: () => void;
   title: string;
   children: ReactNode;
+  alert?: ReactNode;
   footer?: ReactNode;
   dismissible?: boolean;
   dismissOnBackdrop?: boolean;
@@ -213,6 +215,7 @@ export function Dialog({
         </Button>
       </header>
       <div className="dialog-content">{children}</div>
+      {alert && <div className="dialog-alert">{alert}</div>}
       {footer && <footer className="dialog-footer">{footer}</footer>}
     </dialog>
   );
@@ -288,9 +291,11 @@ const requestErrors: Readonly<
 export function ErrorState({
   error,
   again,
+  polite = false,
 }: {
   error: unknown;
   again?: () => void;
+  polite?: boolean;
 }) {
   const { t, locale } = useLocale();
   if (!error || (error instanceof DOMException && error.name === "AbortError"))
@@ -300,7 +305,11 @@ export function ErrorState({
       ? formatBytes(value, locale)
       : new Intl.NumberFormat(locale).format(value);
   return (
-    <div className="error" role="alert">
+    <div
+      className="error"
+      role={polite ? "status" : "alert"}
+      aria-live={polite ? "polite" : undefined}
+    >
       {error instanceof QuotaError
         ? error.quota.current == null
           ? t("error.quotaLimit", { limit: formatQuota(error.quota.limit) })

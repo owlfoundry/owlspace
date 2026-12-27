@@ -8,6 +8,7 @@ import {
   Button,
   Checkbox,
   Dialog,
+  ErrorState,
   Field,
   Icon,
   Input,
@@ -34,6 +35,7 @@ export function ConnectionForm(
   const formId = useId();
   const [pending, setPending] = useState(false);
   const [dirty, setDirty] = useState(false);
+  const [formError, setFormError] = useState<unknown>(null);
   return (
     <Dialog
       title={t("cloud.edit")}
@@ -41,6 +43,7 @@ export function ConnectionForm(
       open
       close={props.close}
       dismissible={!pending}
+      alert={formError ? <ErrorState error={formError} /> : undefined}
       footer={
         <>
           <Button disabled={pending} onClick={props.close}>
@@ -61,8 +64,10 @@ export function ConnectionForm(
         {...props}
         formId={formId}
         hideActions
+        hideError
         onPendingChange={setPending}
         onDirtyChange={setDirty}
+        onErrorChange={setFormError}
       />
     </Dialog>
   );
@@ -76,15 +81,19 @@ export function ConnectionFields({
   done,
   onPendingChange,
   onDirtyChange,
+  onErrorChange,
   cancel,
   formId,
   hideActions = false,
+  hideError = false,
 }: ConnectionFormProps & {
   onPendingChange: (_pending: boolean) => void;
   onDirtyChange?: (_dirty: boolean) => void;
+  onErrorChange?: ((_error: unknown) => void) | undefined;
   cancel?: (() => void) | undefined;
   formId?: string | undefined;
   hideActions?: boolean;
+  hideError?: boolean;
 }) {
   const { t } = useLocale();
   const scopeHeadingId = useId();
@@ -132,6 +141,8 @@ export function ConnectionFields({
     <OperationForm
       formId={formId}
       hideActions={hideActions}
+      hideError={hideError}
+      onErrorChange={onErrorChange}
       resetKey={connection ? undefined : kind}
       label={
         connection

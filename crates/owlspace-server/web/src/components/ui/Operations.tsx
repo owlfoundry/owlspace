@@ -2,6 +2,7 @@ import { Tooltip } from "./Tooltip";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
   useState,
@@ -43,32 +44,45 @@ export function OperationForm({
   label,
   onSubmit,
   onPendingChange,
+  onErrorChange,
   children,
   disabled = false,
   alternative,
   actionNote,
   formId,
   hideActions = false,
+  hideError = false,
   resetKey,
 }: {
   label: string;
   onSubmit: (_data: FormData) => Promise<void>;
   onPendingChange?: (_pending: boolean) => void;
+  onErrorChange?: ((_error: unknown) => void) | undefined;
   children?: ReactNode | ((_pending: boolean) => ReactNode);
   disabled?: boolean;
   actionNote?: ReactNode;
   alternative?: (_pending: boolean) => ReactNode;
   formId?: string | undefined;
   hideActions?: boolean;
+  hideError?: boolean;
   resetKey?: string | number | undefined;
 }) {
   const { t } = useLocale();
   const action = useAction();
+  const errorContainer = useRef<HTMLDivElement>(null);
   const [lastResetKey, setLastResetKey] = useState(resetKey);
   if (lastResetKey !== resetKey) {
     setLastResetKey(resetKey);
     action.clear();
   }
+  useEffect(() => {
+    onErrorChange?.(action.error);
+  }, [action.error, onErrorChange]);
+  useEffect(() => {
+    if (!hideError && action.error) {
+      errorContainer.current?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [action.error, hideError]);
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -101,7 +115,11 @@ export function OperationForm({
   return (
     <form id={formId} className="stack" onSubmit={submit}>
       {typeof children === "function" ? children(action.pending) : children}
-      <ErrorState error={action.error} />
+      {!hideError && (
+        <div ref={errorContainer}>
+          <ErrorState error={action.error} />
+        </div>
+      )}
       {!hideActions && (
         <div className="form-actions verified-actions">
           {actionNote}

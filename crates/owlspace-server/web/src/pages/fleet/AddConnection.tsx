@@ -1,5 +1,5 @@
 import { useId, useState, type ReactNode } from "react";
-import { Button, Icon } from "../../components/ui";
+import { Button, ErrorState, Icon } from "../../components/ui";
 import { updateCloudConnection } from "../cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "../cloud/providers";
 import { ConnectionFields } from "../cloud/ConnectionForms";
@@ -27,13 +27,18 @@ export function AddCloudMachine({
   changed: () => void;
   onLock: (_pending: boolean) => void;
   addAgent?: (_id: string) => void;
-  render?: (_content: ReactNode, _footer?: ReactNode) => ReactNode;
+  render?: (
+    _content: ReactNode,
+    _footer?: ReactNode,
+    _alert?: ReactNode,
+  ) => ReactNode;
 }) {
   const { t } = useLocale();
   const formId = useId();
   const [provider, setProvider] =
     useState<Schema<"CloudProviderKind">>("a13n_service");
   const [pending, setPending] = useState(false);
+  const [formError, setFormError] = useState<unknown>(null);
   const [created, setCreated] = useState<Schema<"CloudConnection">>();
   const workspaces = org.workspaces.filter((item) =>
     created?.workspace_ids.includes(item.workspace_id),
@@ -98,6 +103,8 @@ export function AddCloudMachine({
         kind={provider}
         formId={useDialogFooter ? formId : undefined}
         hideActions={useDialogFooter}
+        hideError={useDialogFooter}
+        onErrorChange={useDialogFooter ? setFormError : undefined}
         {...(workspace ? { workspace: workspace.workspace_id } : {})}
         cancel={useDialogFooter ? undefined : close}
         onPendingChange={(locked) => {
@@ -105,6 +112,7 @@ export function AddCloudMachine({
           onLock(locked);
         }}
         done={(connection) => {
+          setFormError(null);
           updateCloudConnection(org.organization_id, connection);
           setCreated(connection);
           changed();
@@ -138,5 +146,8 @@ export function AddCloudMachine({
     </>
   );
 
-  return render ? render(content, footer) : content;
+  const alert =
+    !created && formError ? <ErrorState error={formError} /> : undefined;
+
+  return render ? render(content, footer, alert) : content;
 }

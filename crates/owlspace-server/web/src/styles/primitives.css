@@ -368,6 +368,17 @@ dialog::backdrop {
 .dialog-content > .button {
   justify-self: start;
 }
+.dialog-alert {
+  flex: none;
+  padding: 10px 18px;
+  max-block-size: min(26dvh, 140px);
+  overflow-y: auto;
+  border-block-start: 1px solid var(--owl-border);
+  background: var(--owl-surface);
+}
+.dialog-alert:empty {
+  display: none;
+}
 .dialog-footer {
   flex: none;
   display: flex;

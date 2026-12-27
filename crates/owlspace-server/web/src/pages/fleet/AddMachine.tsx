@@ -53,7 +53,11 @@ export function AddMachine(
   const { t } = useLocale();
   const kind = props.initial;
   const [cloudLocked, setCloudLocked] = useState(false);
-  const render = (content: ReactNode, footer?: ReactNode) => (
+  const render = (
+    content: ReactNode,
+    footer?: ReactNode,
+    alert?: ReactNode,
+  ) => (
     <Dialog
       title={t(
         kind === "local"
@@ -64,6 +68,7 @@ export function AddMachine(
       close={props.close}
       dismissible={!cloudLocked}
       kind={kind === "local" ? "machine-setup" : "connection-setup"}
+      alert={alert}
       footer={footer}
     >
       {content}
@@ -227,7 +232,11 @@ function AddLocalMachine({
   enrollment,
   chooseWorkspace,
 }: AddMachineProps & {
-  render: (_content: ReactNode, _footer?: ReactNode) => ReactNode;
+  render: (
+    _content: ReactNode,
+    _footer?: ReactNode,
+    _alert?: ReactNode,
+  ) => ReactNode;
   enrollment: ReturnType<typeof useLocalEnrollment>;
   chooseWorkspace?: boolean;
 }) {
@@ -419,7 +428,7 @@ function AddLocalMachine({
           variant={machine && !hasNextAction ? "primary" : "secondary"}
           onClick={close}
         >
-          {t("common.done")}
+          {t(machine ? "common.done" : "runtime.closeSetup")}
         </Button>
         {activeIssue && machine && !machine.attached && reviewAttachment && (
           <Button
@@ -477,7 +486,6 @@ function AddLocalMachine({
               </p>
             ) : (
               <>
-                <ErrorState error={selectedIssue?.error} />
                 {expiredBeforeEnrollment && (
                   <p className="muted onboarding-hint" role="status">
                     {t("runtime.registrationExpired")}
@@ -567,8 +575,14 @@ function AddLocalMachine({
           </Combobox>
         </Field>
       )}
-      <ErrorState error={update.error ?? pollError ?? refreshError} />
     </>,
     footer,
+    selectedIssue?.error || update.error || refreshError ? (
+      <ErrorState
+        error={selectedIssue?.error ?? update.error ?? refreshError}
+      />
+    ) : pollError ? (
+      <ErrorState error={pollError} polite />
+    ) : undefined,
   );
 }
