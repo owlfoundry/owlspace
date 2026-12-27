@@ -185,7 +185,7 @@ test("conversation-directory separates Agent presence from DM availability and r
     account: accAlex,
     channels,
     readOnly: false,
-    workspaceWrite: true,
+    isViewer: false,
   });
   assert.equal(onlineNoCred.kind, "unavailable");
   assert.equal(onlineNoCred.status, "unavailable");
@@ -213,7 +213,7 @@ test("conversation-directory separates Agent presence from DM availability and r
     account: accAlex,
     channels,
     readOnly: false,
-    workspaceWrite: true,
+    isViewer: false,
   });
   assert.deepEqual(attentionOnly, {
     kind: "start",
@@ -239,7 +239,7 @@ test("conversation-directory separates Agent presence from DM availability and r
     account: accAlex,
     channels,
     readOnly: false,
-    workspaceWrite: true,
+    isViewer: false,
   });
   assert.deepEqual(readOnlyAgent, {
     kind: "start",
@@ -270,7 +270,7 @@ test("conversation-directory separates Agent presence from DM availability and r
     account: accAlex,
     channels,
     readOnly: false,
-    workspaceWrite: true,
+    isViewer: false,
   });
   assert.deepEqual(connectedNoRuntime, {
     kind: "start",
@@ -295,7 +295,7 @@ test("conversation-directory separates Agent presence from DM availability and r
     account: accAlex,
     channels,
     readOnly: false,
-    workspaceWrite: true,
+    isViewer: false,
   });
   assert.deepEqual(managedCloudAgent, {
     kind: "start",
@@ -304,6 +304,18 @@ test("conversation-directory separates Agent presence from DM availability and r
   });
 
   // Existing server-visible Agent DM is governed by server readability and can_send (not local guesses).
+  const channelsWithAgentDm = [
+    ...channels,
+    {
+      id: chNewAgentDm,
+      kind: "dm",
+      dm_user_account_id: accAlex,
+      dm_agent_id: agReady,
+      can_send: false,
+      has_unread: false,
+      has_unread_mention: false,
+    },
+  ];
   const existingReadOnlyAgentDm = agentDmState({
     agent: {
       agent_id: agReady,
@@ -317,20 +329,9 @@ test("conversation-directory separates Agent presence from DM availability and r
     },
     machineKind: "local_daemon",
     account: accAlex,
-    channels: [
-      ...channels,
-      {
-        id: chNewAgentDm,
-        kind: "dm",
-        dm_user_account_id: accAlex,
-        dm_agent_id: agReady,
-        can_send: false,
-        has_unread: false,
-        has_unread_mention: false,
-      },
-    ],
+    channels: channelsWithAgentDm,
     readOnly: false,
-    workspaceWrite: true,
+    isViewer: false,
   });
   assert.equal(existingReadOnlyAgentDm.kind, "existing");
   assert.equal(existingReadOnlyAgentDm.viewOnly, true);
@@ -340,7 +341,29 @@ test("conversation-directory separates Agent presence from DM availability and r
     "discussions.readOnlyHistory",
   );
 
-  // Online eligible Agent viewed by a Viewer cannot be DMed.
+  // Suspended/archived non-viewer keeps read-only access to existing Agent DM history.
+  const suspendedNonViewerExisting = agentDmState({
+    agent: {
+      agent_id: agReady,
+      name: "Historical Agent",
+      presence: "offline",
+      credential_active: true,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      dispatch_eligible: false,
+      response_eligible: false,
+    },
+    machineKind: "local_daemon",
+    account: accAlex,
+    channels: channelsWithAgentDm,
+    readOnly: true,
+    isViewer: false,
+  });
+  assert.equal(suspendedNonViewerExisting.kind, "existing");
+  assert.equal(suspendedNonViewerExisting.viewOnly, true);
+  assert.equal(suspendedNonViewerExisting.status, "read_only");
+
+  // Viewer MUST NOT gain access to Agent DMs even if stale client channels cache holds an entry.
   const viewerAgent = agentDmState({
     agent: {
       agent_id: agReady,
@@ -354,9 +377,9 @@ test("conversation-directory separates Agent presence from DM availability and r
     },
     machineKind: "local_daemon",
     account: accAlex,
-    channels,
+    channels: channelsWithAgentDm,
     readOnly: false,
-    workspaceWrite: false,
+    isViewer: true,
   });
   assert.equal(viewerAgent.kind, "unavailable");
   assert.equal(viewerAgent.reasonKey, "discussions.agentDmViewerRestricted");
@@ -377,7 +400,7 @@ test("conversation-directory separates Agent presence from DM availability and r
     account: accAlex,
     channels,
     readOnly: false,
-    workspaceWrite: true,
+    isViewer: false,
   });
   assert.deepEqual(offlineReady, {
     kind: "start",
@@ -924,7 +947,7 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
     assert.ok(agentRow);
     assert.equal(agentRow.disabled, false);
     assert.match(agentRow.textContent, /Offline/);
-    assert.match(agentRow.textContent, /Queues offline/);
+    assert.match(agentRow.textContent, /Messages queue/);
     await act(async () => {
       dom.reactProps(agentRow).onClick();
       await setImmediate();
@@ -1128,5 +1151,472 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
   } finally {
     await act(() => root.unmount());
     client.clear();
+  }
+});
+
+test("Same-workspace route switch invalidates in-flight DM PUT on both delayed success and delayed error without hijacking drafts", async (t) => {
+  const dom = createTestDom();
+  dom.window.matchMedia = mockMatchMedia;
+  let pendingSam = null;
+  let failSam = false;
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      fetch: async (request) => {
+        const path = new globalThis.URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) {
+          return globalThis.Response.json({
+            account_id: accAlex,
+            display_name: "Alex Chen",
+            avatar_url: alexAvatar,
+            csrf_token: "csrf-token",
+            organizations: [],
+          });
+        }
+        if (path.endsWith("/channels") && request.method === "GET") {
+          return globalThis.Response.json([
+            {
+              id: chGeneral,
+              kind: "public",
+              name: "general",
+              is_default: true,
+              has_unread: false,
+              has_unread_mention: false,
+            },
+            {
+              id: chExistingDm,
+              kind: "human_dm",
+              human_low_account_id: accAlex,
+              human_high_account_id: accMei,
+              is_default: false,
+              can_send: true,
+              has_unread: false,
+              has_unread_mention: false,
+            },
+          ]);
+        }
+        const msgMatch = /\/channels\/([^/]+)\/messages$/.exec(path);
+        if (msgMatch && request.method === "GET") {
+          return globalThis.Response.json({
+            messages: [],
+            has_earlier: false,
+            has_more: false,
+          });
+        }
+        if (path.endsWith(`/channels/${chGeneral}`)) {
+          return globalThis.Response.json({
+            id: chGeneral,
+            kind: "public",
+            name: "general",
+            topic: "",
+            instructions: "",
+            is_default: true,
+            posting_policy: "all_members",
+            revision: 1,
+            thread_epoch: 1,
+            created_at: "2026-12-27T00:00:00Z",
+            updated_at: "2026-12-27T00:00:00Z",
+            members: [],
+            agent_activities: [],
+          });
+        }
+        if (path.endsWith(`/channels/${chExistingDm}`)) {
+          return globalThis.Response.json({
+            id: chExistingDm,
+            kind: "human_dm",
+            human_low_account_id: accAlex,
+            human_high_account_id: accMei,
+            can_send: true,
+            topic: "",
+            instructions: "",
+            is_default: false,
+            revision: 1,
+            thread_epoch: 1,
+            created_at: "2026-12-27T00:00:00Z",
+            updated_at: "2026-12-27T00:00:00Z",
+            members: [],
+            agent_activities: [],
+          });
+        }
+        if (path.endsWith("/members")) {
+          return globalThis.Response.json({
+            members: [
+              {
+                account_id: accAlex,
+                display_name: "Alex Chen",
+                avatar_url: alexAvatar,
+                presence: "online",
+              },
+              {
+                account_id: accMei,
+                display_name: "Mei Lin",
+                avatar_url: meiAvatar,
+                presence: "online",
+              },
+              {
+                account_id: accSam,
+                display_name: "Sam Park",
+                avatar_url: null,
+                presence: "offline",
+              },
+            ],
+            next_cursor: null,
+          });
+        }
+        if (path.endsWith("/agents")) return globalThis.Response.json([]);
+        if (path.endsWith(`/human-dms/${accSam}`) && request.method === "PUT") {
+          await pendingSam.promise;
+          if (failSam) {
+            return new globalThis.Response("Service Unavailable", {
+              status: 503,
+            });
+          }
+          return globalThis.Response.json({
+            id: chNewHumanDm,
+            kind: "human_dm",
+            human_low_account_id: accAlex,
+            human_high_account_id: accSam,
+          });
+        }
+        return globalThis.Response.json({});
+      },
+    },
+    { dom },
+  );
+
+  const { Discussions } = await vite.ssrLoadModule(
+    "/src/pages/Discussions.tsx",
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { WorkspaceProjection } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceProjection.ts",
+  );
+  const { useNavigate } = await import("react-router");
+
+  const orgA = {
+    organization_id: oid,
+    name: "OwlFoundry",
+    role: "owner",
+    suspended: false,
+    workspaces: [
+      {
+        workspace_id: wid,
+        name: "Studio",
+        lifecycle: "active",
+        effective_role: "admin",
+        default_access: "write",
+        is_default: true,
+      },
+    ],
+  };
+
+  let latestPath = "";
+  let goTo;
+  function Harness() {
+    const location = useLocation();
+    const navigate = useNavigate();
+    latestPath = location.pathname;
+    goTo = navigate;
+    const parts = location.pathname.split("/").filter(Boolean);
+    return h(
+      WorkspaceProjection,
+      {
+        value: {
+          people: {
+            roster: [],
+            members: [],
+            agents: [],
+            fleet: [],
+            fleetPending: false,
+            fleetError: null,
+            rosterPending: false,
+            rosterError: null,
+            agentsReady: true,
+            refetchRoster: async () => {},
+            refetchFleet: async () => {},
+          },
+          channels: { data: [] },
+          interruptedAt: 0,
+        },
+      },
+      h(Discussions, {
+        org: orgA,
+        workspace: orgA.workspaces[0],
+        tenancy: "multi_organization",
+        direct: parts[2] === "dms",
+        reference: parts[3],
+        account: accAlex,
+      }),
+    );
+  }
+
+  const findRowButton = (text) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "BUTTON" &&
+        (el.getAttribute("class") ?? "").includes("directory-row") &&
+        el.textContent.includes(text),
+    )[0];
+
+  const waitFor = async (check, label) => {
+    for (let i = 0; i < 40; i++) {
+      const value = check();
+      if (value) return value;
+      await act(async () => {
+        await setImmediate();
+      });
+    }
+    throw new Error(`Timed out waiting for ${label}`);
+  };
+
+  try {
+    await act(async () => {
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(
+            MemoryRouter,
+            { initialEntries: [`/${oid}/${wid}/channels/${chGeneral}`] },
+            h(Harness),
+          ),
+        ),
+      );
+      await setImmediate();
+    });
+
+    // 1. Start PUT for Sam from #general, then switch in the SAME workspace to Mei's DM and enter a draft.
+    pendingSam = Promise.withResolvers();
+    const samBtn = await waitFor(() => findRowButton("Sam Park"), "Sam Park");
+    await act(async () => {
+      dom.reactProps(samBtn).onClick();
+      await setImmediate();
+    });
+    await act(async () => {
+      goTo(`/${oid}/${wid}/dms/${chExistingDm}`);
+      await setImmediate();
+    });
+    const composer = await waitFor(
+      () => dom.findAll(dom.container, (el) => el.tagName === "TEXTAREA")[0],
+      "Mei DM composer",
+    );
+    await act(async () => {
+      dom.reactProps(composer).onChange({
+        currentTarget: { value: "Unsent draft in Mei DM" },
+      });
+      await setImmediate();
+    });
+
+    // Delayed PUT success for Sam MUST NOT navigate away from Mei DM or discard the draft.
+    await act(async () => {
+      pendingSam.resolve();
+      await setImmediate();
+      await setImmediate();
+    });
+    assert.equal(latestPath, `/${oid}/${wid}/dms/${chExistingDm}`);
+    assert.equal(
+      dom.reactProps(
+        dom.findAll(dom.container, (el) => el.tagName === "TEXTAREA")[0],
+      ).value,
+      "Unsent draft in Mei DM",
+    );
+
+    // 2. Start PUT for Sam again from Mei DM, switch back to #general, and let Sam's PUT fail with 503:
+    // delayed failure MUST NOT leak an alert into #general!
+    failSam = true;
+    pendingSam = Promise.withResolvers();
+    await act(async () => {
+      dom.reactProps(findRowButton("Sam Park")).onClick();
+      await setImmediate();
+    });
+    await act(async () => {
+      goTo(`/${oid}/${wid}/channels/${chGeneral}`);
+      await setImmediate();
+    });
+    await act(async () => {
+      pendingSam.resolve();
+      await setImmediate();
+      await setImmediate();
+    });
+    assert.equal(latestPath, `/${oid}/${wid}/channels/${chGeneral}`);
+    assert.equal(
+      dom.findAll(dom.container, (el) =>
+        (el.getAttribute("class") ?? "").includes("directory-alert"),
+      ).length,
+      0,
+    );
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("ConversationDirectory keeps active filter clearable when totalCount drops below 8, and mobile /dms?new=1 keeps directory drawer open after stripping query", async (t) => {
+  const dom = createTestDom();
+  // Simulate mobile viewport (< 1024px)
+  dom.window.matchMedia = () => ({
+    matches: false,
+    media: "",
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const { ConversationDirectory } = await vite.ssrLoadModule(
+    "/src/pages/discussions/ConversationDirectory.tsx",
+  );
+  const { Discussions } = await vite.ssrLoadModule(
+    "/src/pages/Discussions.tsx",
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+
+  const makeRoster = (count) =>
+    Array.from({ length: count }, (_, idx) => ({
+      account_id: `0194f320-0003-7000-8000-0000000000${String(idx + 1).padStart(2, "0")}`,
+      display_name: idx === 0 ? "Mei Lin" : `Member ${idx + 1}`,
+      avatar_url: null,
+      presence: "online",
+    }));
+
+  let setCount;
+  function FilterHost() {
+    const [count, updateCount] = useState(8);
+    setCount = updateCount;
+    return h(
+      MemoryRouter,
+      { initialEntries: [`/${oid}/${wid}/dms`] },
+      h(ConversationDirectory, {
+        scope: { org: oid, workspace: wid },
+        account: accAlex,
+        dmsBase: `/${oid}/${wid}/dms`,
+        selectedChannelId: undefined,
+        channels: [],
+        people: {
+          roster: makeRoster(count),
+          members: [],
+          agents: [],
+          fleet: [],
+          fleetPending: false,
+          fleetError: null,
+          rosterPending: false,
+          rosterError: null,
+          agentsReady: true,
+          refetchRoster: async () => {},
+          refetchFleet: async () => {},
+        },
+        readOnly: false,
+        isViewer: false,
+      }),
+    );
+  }
+
+  try {
+    await act(() => root.render(h(FilterHost)));
+    const searchInput = () =>
+      dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.type === "search" || el.getAttribute("type") === "search"),
+      )[0];
+    assert.ok(searchInput(), "filter input shows at 8 entries");
+
+    await act(() =>
+      dom.reactProps(searchInput()).onChange({
+        currentTarget: { value: "Mei" },
+      }),
+    );
+    assert.equal(
+      dom.findAll(dom.container, (el) =>
+        (el.getAttribute("class") ?? "").includes("directory-row"),
+      ).length,
+      1,
+    );
+
+    // Drop totalCount from 8 -> 7: search input MUST remain visible so the user can clear it!
+    await act(() => setCount(7));
+    assert.ok(
+      searchInput(),
+      "active filter input stays visible when totalCount drops below 8",
+    );
+    assert.equal(dom.reactProps(searchInput()).value, "Mei");
+
+    // Clearing the filter restores all 7 rows and hides the search box cleanly.
+    await act(() =>
+      dom.reactProps(searchInput()).onChange({
+        currentTarget: { value: "" },
+      }),
+    );
+    assert.equal(searchInput(), undefined);
+    assert.equal(
+      dom.findAll(dom.container, (el) =>
+        (el.getAttribute("class") ?? "").includes("directory-row"),
+      ).length,
+      7,
+    );
+
+    // Part 2: Mobile /dms?new=1 strips ?new=1 via replace WITHOUT closing the mobile directory drawer!
+    let loc;
+    function MobileNewHost() {
+      loc = useLocation();
+      return h(Discussions, {
+        org: {
+          organization_id: oid,
+          name: "OwlFoundry",
+          role: "owner",
+          suspended: false,
+          workspaces: [],
+        },
+        workspace: {
+          workspace_id: wid,
+          name: "Studio",
+          lifecycle: "active",
+          effective_role: "admin",
+          default_access: "write",
+          is_default: true,
+        },
+        tenancy: "multi_organization",
+        direct: true,
+        reference: undefined,
+        account: accAlex,
+      });
+    }
+    queryClient.setQueryData(["workspace", oid, wid, "channels"], []);
+    await act(async () => {
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(
+            MemoryRouter,
+            { initialEntries: [`/${oid}/${wid}/dms?new=1`] },
+            h(MobileNewHost),
+          ),
+        ),
+      );
+      await setImmediate();
+      await setImmediate();
+    });
+    assert.equal(loc.search, "");
+    const mobileDialogs = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "DIALOG" &&
+        el.getAttribute("data-dialog-kind") === "conversation-directory",
+    );
+    assert.equal(
+      mobileDialogs.length,
+      1,
+      "mobile directory drawer must remain open after stripping ?new=1",
+    );
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
   }
 });

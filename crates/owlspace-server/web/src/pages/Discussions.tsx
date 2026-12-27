@@ -342,7 +342,8 @@ export function Discussions({
   const toggleRef = useRef<HTMLButtonElement>(null);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const readOnly = isReadOnly(org, workspace);
-  const workspaceWrite = !readOnly && workspace.effective_role !== "viewer";
+  const isViewer = workspace.effective_role === "viewer";
+  const workspaceWrite = !readOnly && !isViewer;
   const workspaceAdmin = canManageWorkspace(org, workspace);
   const navigate = useNavigate();
   const where = useLocation();
@@ -354,10 +355,11 @@ export function Discussions({
     ? desktopDirectoryOpen
     : mobileDirectoryOpen;
 
-  // Close transient drawer when switching accounts, organizations, workspaces, or routes.
+  // Close transient drawer when switching accounts, organizations, workspaces, or pathnames.
+  // Depend on pathname (not location.key) so stripping ?new=1 via replace keeps the drawer open.
   useEffect(() => {
     setMobileDirectoryOpen(false);
-  }, [account, scope.org, scope.workspace, where.key]);
+  }, [account, scope.org, scope.workspace, where.pathname]);
 
   // Close mobile directory drawer automatically when resizing to desktop width.
   useEffect(() => {
@@ -374,7 +376,12 @@ export function Discussions({
   }, [mobileDirectoryOpen]);
 
   const openNew = search.get("new") === "1";
-  const clearNewParam = () =>
+
+  // Gracefully route legacy /dms?new=1 links straight into the Members & Agents directory.
+  useEffect(() => {
+    if (!direct || !openNew) return;
+    if (isDesktopDirectory) setDesktopDirectoryOpen(true);
+    else setMobileDirectoryOpen(true);
     setSearch(
       (previous) => {
         const next = new URLSearchParams(previous);
@@ -383,14 +390,7 @@ export function Discussions({
       },
       { replace: true },
     );
-
-  // Gracefully route legacy /dms?new=1 links straight into the Members & Agents directory.
-  useEffect(() => {
-    if (!direct || !openNew) return;
-    if (isDesktopDirectory) setDesktopDirectoryOpen(true);
-    else setMobileDirectoryOpen(true);
-    clearNewParam();
-  });
+  }, [direct, openNew, isDesktopDirectory, setSearch]);
 
   const setOpenCreate = (value: boolean) =>
     setSearch(
@@ -679,7 +679,7 @@ export function Discussions({
                     channels={allChannels}
                     people={people}
                     readOnly={readOnly}
-                    workspaceWrite={workspaceWrite}
+                    isViewer={isViewer}
                     embedded
                   />
                 </div>
@@ -702,7 +702,7 @@ export function Discussions({
             channels={allChannels}
             people={people}
             readOnly={readOnly}
-            workspaceWrite={workspaceWrite}
+            isViewer={isViewer}
           />
         </aside>
       </div>
@@ -722,7 +722,7 @@ export function Discussions({
           channels={allChannels}
           people={people}
           readOnly={readOnly}
-          workspaceWrite={workspaceWrite}
+          isViewer={isViewer}
           embedded
           onNavigate={() => setMobileDirectoryOpen(false)}
         />

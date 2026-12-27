@@ -54,10 +54,10 @@ test("empty discussions offer only actions available for this kind and Workspace
   assert.match(render(), /Workspace channels/);
   const dm = render({ direct: true });
   assert.match(dm, /No direct messages yet/);
-  assert.match(dm, /Select a teammate or Agent from the directory/);
+  assert.match(dm, /Select a teammate or available Agent from the directory/);
   assert.doesNotMatch(
     render({ direct: true, suspended: true }),
-    /Select a teammate or Agent/,
+    /Select a teammate or available Agent/,
   );
   assert.doesNotMatch(
     render({ direct: true, reference: "peer" }),

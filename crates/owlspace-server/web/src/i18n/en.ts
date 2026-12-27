@@ -1959,7 +1959,7 @@ export const en = {
   "discussions.noAgentsInWorkspace": "No Agents in this Workspace",
   "discussions.youTag": "You",
   "discussions.agentCanReply": "Can reply",
-  "discussions.agentQueuedOffline": "Queues offline",
+  "discussions.agentQueuedOffline": "Messages queue",
   "discussions.agentCanMessage": "Can message",
   "discussions.agentNoRuntime": "No runtime reported",
   "discussions.agentDmViewerRestricted": "Viewer role cannot message Agents",
@@ -1972,7 +1972,7 @@ export const en = {
   "discussions.backToDms": "Back to Direct messages",
   "discussions.browseDirectory": "Browse members & Agents",
   "discussions.chooseFromDirectory":
-    "Select a teammate or Agent from the directory to start a conversation.",
+    "Select a teammate or available Agent from the directory to start a conversation.",
   "fleet.localMachine": "Local Machine",
   "fleet.managedService": "Managed service",
   "fleet.presenceUnknown": "Presence unknown",

@@ -1848,7 +1848,7 @@ export const zh = {
   "discussions.noAgentsInWorkspace": "当前工作区暂无 Agent",
   "discussions.youTag": "我",
   "discussions.agentCanReply": "可回复",
-  "discussions.agentQueuedOffline": "离线排队",
+  "discussions.agentQueuedOffline": "消息排队",
   "discussions.agentCanMessage": "可发消息",
   "discussions.agentNoRuntime": "未上报运行环境",
   "discussions.agentDmViewerRestricted": "查看者不可私信 Agent",
@@ -1861,7 +1861,7 @@ export const zh = {
   "discussions.backToDms": "返回私信列表",
   "discussions.browseDirectory": "浏览成员与 Agent",
   "discussions.chooseFromDirectory":
-    "从成员与 Agent 列表中点击任意对象即可开始一对一私信。",
+    "从成员与 Agent 列表中选择一位联系人，开始一对一私信。",
   "fleet.localMachine": "本地机器",
   "fleet.managedService": "托管服务",
   "fleet.presenceUnknown": "在线状态未知",

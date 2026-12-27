@@ -61,7 +61,8 @@ export function humanDmState({
     return {
       kind: "existing",
       channel: existing,
-      viewOnly: Boolean(existing.archived_at) || existing.can_send !== true,
+      viewOnly:
+        readOnly || Boolean(existing.archived_at) || existing.can_send !== true,
     };
   }
   if (readOnly)
@@ -137,11 +138,14 @@ function activeAgentStatus(
  * Resolve Agent DM actionability and honest secondary status.
  *
  * Server admission rules (`bindings.rs`, `channels/access.rs`, `channels/mod.rs`, `channels/posting.rs`):
+ * - Viewers cannot read or open Agent DMs, even if a stale client cache holds an older summary.
+ * - Non-viewer callers in suspended/archived scopes keep read access to existing Agent DMs (`viewOnly: true`).
  * - `dispatch_eligible` is automation-only; attention-only Agents can have `dispatch_eligible=false` and still allow DM.
  * - `response_eligible` requires Agent `write` permission as well as dispatch/read/attention; `response_eligible=false`
  *   must not be treated as "the caller cannot open a DM", nor should `presence=online` promise replies when credentials
  *   are inactive or no local runtime has been observed.
- * - Existing Agent DMs returned by the server are always readable; writability follows server `can_send` and `archived_at`.
+ * - Existing Agent DMs returned by the server for non-viewers are readable; writability follows `readOnly`, `archived_at`,
+ *   and server `can_send`.
  */
 export function agentDmState({
   agent,
@@ -149,19 +153,28 @@ export function agentDmState({
   account,
   channels,
   readOnly,
-  workspaceWrite,
+  isViewer,
 }: {
   agent: Schema<"AgentRegistration">;
   machineKind?: Schema<"MachineKind"> | undefined;
   account: string;
   channels: readonly Schema<"ChannelSummary">[];
   readOnly: boolean;
-  workspaceWrite: boolean;
+  isViewer: boolean;
 }): AgentDmState {
+  if (isViewer) {
+    return {
+      kind: "unavailable",
+      status: "unavailable",
+      reasonKey: "discussions.agentDmViewerRestricted",
+      statusKey: "discussions.agentDmViewerRestricted",
+    };
+  }
+
   const existing = existingAgentDm(channels, account, agent.agent_id);
   if (existing) {
     const viewOnly =
-      Boolean(existing.archived_at) || existing.can_send !== true;
+      readOnly || Boolean(existing.archived_at) || existing.can_send !== true;
     if (viewOnly) {
       return {
         kind: "existing",
@@ -181,12 +194,7 @@ export function agentDmState({
     };
   }
 
-  let reasonKey: AgentDmReasonKey | undefined;
-  if (!workspaceWrite && !readOnly) {
-    reasonKey = "discussions.agentDmViewerRestricted";
-  } else {
-    reasonKey = agentDmUnavailable(agent, { readOnly });
-  }
+  const reasonKey = agentDmUnavailable(agent, { readOnly });
   if (reasonKey) {
     return {
       kind: "unavailable",

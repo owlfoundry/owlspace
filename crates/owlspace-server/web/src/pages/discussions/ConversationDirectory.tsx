@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { useNavigate } from "react-router";
+import { useLocation, useNavigate } from "react-router";
 import type { People } from "../../api/boards";
 import { openDm, refreshDiscussions } from "../../api/discussions";
 import type { Schema } from "../../api/session";
@@ -30,7 +30,7 @@ export function ConversationDirectory({
   channels,
   people,
   readOnly,
-  workspaceWrite,
+  isViewer,
   embedded = false,
   onNavigate,
 }: {
@@ -41,33 +41,46 @@ export function ConversationDirectory({
   channels: readonly Schema<"ChannelSummary">[];
   people: People;
   readOnly: boolean;
-  workspaceWrite: boolean;
+  isViewer: boolean;
   embedded?: boolean;
   onNavigate?: () => void;
 }) {
   const { t } = useLocale();
   const navigate = useNavigate();
+  const location = useLocation();
   const idPrefix = useId();
   const [filter, setFilter] = useState("");
   const [openingKey, setOpeningKey] = useState<string | null>(null);
   const [openError, setOpenError] = useState<unknown>(null);
-  const epoch = useRef<symbol | null>(null);
+  const openEpoch = useRef<symbol | null>(null);
 
   useLayoutEffect(() => {
-    epoch.current = Symbol();
     setFilter("");
+  }, [account, scope.org, scope.workspace]);
+
+  // Any account, scope, or route navigation invalidates in-flight DM opens so
+  // delayed responses or failures never hijack a newly selected conversation.
+  useLayoutEffect(() => {
+    openEpoch.current = Symbol();
     setOpeningKey(null);
     setOpenError(null);
     return () => {
-      epoch.current = null;
+      openEpoch.current = null;
     };
-  }, [account, scope.org, scope.workspace]);
+  }, [
+    account,
+    scope.org,
+    scope.workspace,
+    location.pathname,
+    selectedChannelId,
+  ]);
 
   const callerRostered =
     people.rosterPending ||
     people.roster.some((member) => member.account_id === account);
-  const needle = filter.trim().toLowerCase();
   const totalCount = people.roster.length + people.agents.length;
+  const showFilter = totalCount > 0 && (totalCount >= 8 || filter.length > 0);
+  const needle = showFilter ? filter.trim().toLowerCase() : "";
 
   const sortedMembers = sortMembers(people.roster, account).filter((member) =>
     needle ? member.display_name.toLowerCase().includes(needle) : true,
@@ -81,7 +94,7 @@ export function ConversationDirectory({
         account,
         channels,
         readOnly,
-        workspaceWrite,
+        isViewer,
       }),
     ]),
   );
@@ -90,6 +103,8 @@ export function ConversationDirectory({
   );
 
   function goToExisting(channelId: string) {
+    openEpoch.current = Symbol();
+    setOpeningKey(null);
     setOpenError(null);
     void navigate(`${dmsBase}/${channelId}`);
     onNavigate?.();
@@ -97,18 +112,18 @@ export function ConversationDirectory({
 
   async function startDirect(kind: "human" | "agent", targetId: string) {
     const key = `${kind}:${targetId}`;
-    if (openingKey || !epoch.current) return;
-    const attempt = epoch.current;
+    if (openingKey || !openEpoch.current) return;
+    const attempt = openEpoch.current;
     setOpeningKey(key);
     setOpenError(null);
     try {
       const channel = await openDm(scope, kind, targetId);
-      if (epoch.current !== attempt) return;
+      if (openEpoch.current !== attempt) return;
       void refreshDiscussions(scope);
       void navigate(`${dmsBase}/${channel.id}`);
       onNavigate?.();
     } catch (error) {
-      if (epoch.current !== attempt) return;
+      if (openEpoch.current !== attempt) return;
       setOpenError(error);
       if (accessLost(error)) {
         void refreshDiscussions(scope);
@@ -116,7 +131,7 @@ export function ConversationDirectory({
         void people.refetchFleet();
       }
     } finally {
-      if (epoch.current === attempt) setOpeningKey(null);
+      if (openEpoch.current === attempt) setOpeningKey(null);
     }
   }
 
@@ -136,7 +151,7 @@ export function ConversationDirectory({
           </span>
         </header>
       )}
-      {totalCount >= 8 && (
+      {showFilter && (
         <div className="directory-search">
           <Input
             controlSize="full"
@@ -359,7 +374,7 @@ export function ConversationDirectory({
                     account,
                     channels,
                     readOnly,
-                    workspaceWrite,
+                    isViewer,
                   });
                 const isOpening = openingKey === `agent:${agent.agent_id}`;
                 const active =
