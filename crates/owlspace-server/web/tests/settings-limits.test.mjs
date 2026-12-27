@@ -377,11 +377,17 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
   let wsUsageGate = Promise.withResolvers();
   let defaultQuotaMode = "fail"; // "fail" -> 500, "hold" -> pending promise
   let defaultQuotaHold = null;
-  let guardPutMode = "conflict"; // "conflict" -> 409, "fail" -> 500, "hold" -> pending promise, "ok" -> 200 JSON
-  let guardHold = null;
+  let guardPutMode = "conflict"; // "conflict" -> 409, "fail" -> 500, "hold-body" -> delay Response.text(), "ok" -> 200 JSON
+  let guardBodyStarted = null;
+  let guardBodyHold = null;
   let guardGetFail = false;
+  let guardGetStarted = null;
+  let guardGetHold = null;
+  let guardGetSignal = null;
   let guardGetCount = 0;
+  let wsGuardGetCount = 0;
   let serverGuard = { warning: 15, hard_stop: 30 };
+  let wsServerGuard = { warning: 10, hard_stop: 20 };
   const memberQuotaPuts = [];
   const externalAssignments = [];
 
@@ -473,19 +479,53 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
           return new Response(null, { status: 204 });
         }
         if (path.endsWith("/loop-guard-policy")) {
+          const isWs = path.includes(`/workspaces/${ws1Id}/`);
           if (request.method === "GET") {
+            if (isWs) {
+              wsGuardGetCount += 1;
+              return Response.json(wsServerGuard);
+            }
             guardGetCount += 1;
+            const snapshot = { ...serverGuard };
+            if (guardGetHold) {
+              const started = guardGetStarted;
+              const hold = guardGetHold;
+              guardGetStarted = null;
+              guardGetHold = null;
+              guardGetSignal = request.signal;
+              started?.resolve();
+              await hold.promise;
+            }
             if (guardGetFail) {
               return Response.json(
                 { message: "Loop guard read unavailable" },
                 { status: 500 },
               );
             }
-            return Response.json(serverGuard);
+            return Response.json(snapshot);
           }
           if (request.method === "PUT") {
             const payload = await request.json();
-            if (guardPutMode === "hold" && guardHold) await guardHold.promise;
+            if (isWs) {
+              wsServerGuard = payload.policy;
+              return Response.json(wsServerGuard);
+            }
+            if (guardPutMode === "hold-body" && guardBodyHold) {
+              const started = guardBodyStarted;
+              const hold = guardBodyHold;
+              guardBodyStarted = null;
+              guardBodyHold = null;
+              const res = new Response(null, {
+                status: 200,
+                headers: { "content-type": "application/json" },
+              });
+              res.text = async () => {
+                started?.resolve();
+                await hold.promise;
+                return JSON.stringify(payload.policy);
+              };
+              return res;
+            }
             if (guardPutMode === "fail") {
               return Response.json(
                 { message: "Loop guard write failed" },
@@ -509,9 +549,8 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     { dom },
   );
 
-  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
-    "/src/api/session.ts",
-  );
+  const { api, queryClient, required, revalidateSession } =
+    await vite.ssrLoadModule("/src/api/session.ts");
   await revalidateSession();
   const {
     OrganizationResourceUsage,
@@ -554,9 +593,17 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
             }),
           )
         : view.mode === "workspace"
-          ? h(WorkspaceUsageSummary, {
-              scope: { org: orgAId, workspace: ws1Id },
-            })
+          ? h(
+              "div",
+              null,
+              h(WorkspaceUsageSummary, {
+                scope: { org: orgAId, workspace: ws1Id },
+              }),
+              h(GuardPolicy, {
+                scope: { org: orgAId, workspace: ws1Id },
+                editable: view.editable,
+              }),
+            )
           : h("div", null, "Signed out"),
     );
   }
@@ -901,7 +948,54 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     );
     assert.equal(warningInput().value, "25", "500 write error preserves draft");
 
+    // Seed dependent board/channel queries (same org, second workspace, and another org) to verify scoped invalidation.
+    const ws2Id = "0194f320-2002-7000-8000-000000000000";
+    const depKeys = {
+      ws1Boards: ["workspace", orgAId, ws1Id, "boards"],
+      ws1BoardSettings: ["workspace", orgAId, ws1Id, "board", "b1", "settings"],
+      ws1BoardColumns: ["workspace", orgAId, ws1Id, "board", "b1", "columns"],
+      ws1BoardCards: ["workspace", orgAId, ws1Id, "board", "b1", "cards", {}],
+      ws1Channels: ["workspace", orgAId, ws1Id, "channels"],
+      ws1ChannelDetail: ["workspace", orgAId, ws1Id, "channels", "c1"],
+      ws1ChannelHistory: [
+        "workspace",
+        orgAId,
+        ws1Id,
+        "channels",
+        "c1",
+        "history",
+      ],
+      ws2BoardSettings: ["workspace", orgAId, ws2Id, "board", "b2", "settings"],
+      orgBBoards: ["workspace", orgBId, "ws-b", "boards"],
+      orgBBoardSettings: [
+        "workspace",
+        orgBId,
+        "ws-b",
+        "board",
+        "b-other",
+        "settings",
+      ],
+      orgBChannelDetail: ["workspace", orgBId, "ws-b", "channels", "c-other"],
+    };
+    const seedDepQueries = () => {
+      for (const key of Object.values(depKeys)) {
+        queryClient.setQueryData(key, { seeded: true });
+      }
+    };
+    seedDepQueries();
+
+    // Start a slow background GET holding stale 20/40 before submitting PUT 25/40:
+    // successful PUT must cancel the stale GET before writing 25/40 so the delayed 20/40 cannot overwrite cache.
+    guardGetStarted = Promise.withResolvers();
+    guardGetHold = Promise.withResolvers();
+    const staleGetStarted = guardGetStarted.promise;
+    const staleGetHold = guardGetHold;
+    void queryClient.invalidateQueries({
+      queryKey: ["organization-guard", orgAId],
+    });
+    await staleGetStarted;
     const guardGetsBeforeSave = guardGetCount;
+
     guardPutMode = "ok";
     await act(async () => {
       dom.reactProps(guardForm).onSubmit({
@@ -920,7 +1014,60 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       guardGetsBeforeSave,
       "successful LoopGuard PUT uses response JSON without an immediate refetch",
     );
+    // Release the delayed stale 20/40 GET after 25/40 is displayed; cache and input must stay at 25/40.
+    staleGetHold.resolve();
+    await flush(4);
+    assert.deepEqual(queryClient.getQueryData(["organization-guard", orgAId]), {
+      warning: 25,
+      hard_stop: 30,
+    });
     assert.equal(warningInput().value, "25");
+
+    // Org LoopGuard save invalidates inherited boards/board-settings/channels across orgA only, not columns/cards/history or orgB.
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1Boards)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1BoardSettings)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1Channels)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1ChannelDetail)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws2BoardSettings)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1BoardColumns)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1BoardCards)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1ChannelHistory)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.orgBBoards)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.orgBBoardSettings)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.orgBChannelDetail)?.isInvalidated,
+      false,
+    );
 
     // A later failing GET /loop-guard-policy (500) retains confirmed 25, then a healthy GET (200) updates to 35.
     guardGetFail = true;
@@ -1010,7 +1157,75 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     assert.match(dom.container.textContent, /3 \/ 15/);
     assert.match(dom.container.textContent, /Automation runs 14d · Replay 30d/);
 
-    // 5. Sign-out / authority loss during in-flight quota & LoopGuard PUTs never recreates evicted cache data.
+    // Workspace LoopGuard save updates ws1 cache with zero extra GET and invalidates ws1 board settings & channels only.
+    await waitFor(
+      () => dom.container.textContent.includes("Effective: 10 · Workspace"),
+      "workspace LoopGuard loaded",
+    );
+    seedDepQueries();
+    const wsGuardGetsBefore = wsGuardGetCount;
+    await act(async () => {
+      dom
+        .reactProps(warningInput())
+        .onChange({ target: { value: "18" }, currentTarget: { value: "18" } });
+    });
+    const wsGuardForm = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FORM" &&
+        dom.findAll(el, (c) => c === warningInput()).length > 0,
+    )[0];
+    await act(async () => {
+      dom.reactProps(wsGuardForm).onSubmit({
+        preventDefault() {},
+        currentTarget: wsGuardForm,
+      });
+    });
+    await waitFor(
+      () => dom.container.textContent.includes("Effective: 18 · Workspace"),
+      "workspace LoopGuard saved from PUT JSON",
+    );
+    assert.equal(wsGuardGetCount, wsGuardGetsBefore);
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1Boards)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1BoardSettings)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1Channels)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1ChannelDetail)?.isInvalidated,
+      true,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1BoardColumns)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1BoardCards)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws1ChannelHistory)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.ws2BoardSettings)?.isInvalidated,
+      false,
+    );
+    assert.equal(
+      queryClient.getQueryState(depKeys.orgBBoardSettings)?.isInvalidated,
+      false,
+    );
+
+    // 5. Delayed PUT Response.text() body parse after onResponse + account switch to another account that can also read orgA:
+    // late body (55) must neither cancel Account 2's active GET nor overwrite Account 2's loaded cache (14),
+    // and evicted organization-usage must not be recreated.
     await act(async () => {
       setView({ org: orgA, editable: true, mode: "org" });
     });
@@ -1018,7 +1233,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       () =>
         dom.container.textContent.includes("Save Automatic run limits") &&
         !!quotaInput(),
-      "returned to org view for sign-out guard check",
+      "returned to org view for post-onResponse account switch check",
     );
     await act(async () => {
       dom
@@ -1030,8 +1245,11 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     });
     defaultQuotaMode = "hold";
     defaultQuotaHold = Promise.withResolvers();
-    guardPutMode = "hold";
-    guardHold = Promise.withResolvers();
+    guardPutMode = "hold-body";
+    guardBodyStarted = Promise.withResolvers();
+    guardBodyHold = Promise.withResolvers();
+    const bodyStarted = guardBodyStarted.promise;
+    const bodyHold = guardBodyHold;
     const quotaForm2 = dom.findAll(
       dom.container,
       (el) =>
@@ -1051,27 +1269,67 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
         currentTarget: guardForm2,
       });
     });
-    // Revoke orgA from the session and unmount orgA's view while both PUTs are in flight.
-    activeSession = makeSession([orgB]);
+    // Wait until PUT 200 headers passed onResponse and openapi-fetch entered response.text().
+    await bodyStarted;
+
+    // Switch to Account 2 (different account_id/csrf_token) who can ALSO read orgA, where orgA policy is warning=14.
+    activeSession = {
+      ...makeSession([orgA, orgB]),
+      account_id: member2Id,
+      display_name: "Sam Rivera",
+      email: "sam@example.test",
+      csrf_token: "csrf-account-2",
+    };
+    serverGuard = { warning: 14, hard_stop: 30 };
     await act(async () => {
-      setView({ org: orgB, editable: true, mode: "signed-out" });
+      setView({ org: orgA, editable: true, mode: "signed-out" });
       await revalidateSession();
     });
+    // Account 2 loads ["organization-guard", orgAId] as warning=14, then starts a refresh GET on the same key.
+    await queryClient.fetchQuery({
+      queryKey: ["organization-guard", orgAId],
+      queryFn: async () => ({ warning: 14, hard_stop: 30 }),
+    });
+    guardGetStarted = Promise.withResolvers();
+    guardGetHold = Promise.withResolvers();
+    const acct2GetStarted = guardGetStarted.promise;
+    const acct2GetHold = guardGetHold;
+    const acct2Refresh = queryClient.fetchQuery({
+      queryKey: ["organization-guard", orgAId],
+      staleTime: 0,
+      queryFn: async ({ signal }) =>
+        required(
+          await api.GET("/api/browser/organizations/{org}/loop-guard-policy", {
+            params: { path: { org: orgAId } },
+            signal,
+          }),
+        ),
+    });
+    await acct2GetStarted;
+    const acct2Signal = guardGetSignal;
+
+    // Release Account 1's delayed PUT body (warning=55) and held default-quota PUT.
     defaultQuotaMode = "ok";
     defaultQuotaHold.resolve();
-    guardPutMode = "ok";
-    guardHold.resolve();
-    await flush(4);
+    bodyHold.resolve();
+    await flush(6);
     assert.equal(
+      acct2Signal?.aborted,
+      false,
+      "Account 1's late PUT body must not cancel Account 2's in-flight GET",
+    );
+    assert.deepEqual(
       queryClient.getQueryData(["organization-guard", orgAId]),
-      undefined,
-      "late PUT response after org revocation must not recreate evicted LoopGuard cache",
+      { warning: 14, hard_stop: 30 },
+      "Account 1's late PUT body (55) must not overwrite Account 2's cache (14)",
     );
     assert.equal(
       queryClient.getQueryData(["organization-usage", orgAId]),
       undefined,
-      "late PUT response after org revocation must not recreate evicted organization-usage cache",
+      "Account 1's late default-quota PUT must not recreate evicted organization-usage cache",
     );
+    acct2GetHold.resolve();
+    await acct2Refresh;
   } finally {
     await queryClient.cancelQueries();
     await flush(2);
