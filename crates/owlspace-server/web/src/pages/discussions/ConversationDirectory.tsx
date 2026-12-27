@@ -75,7 +75,14 @@ export function ConversationDirectory({
   const agentStates = new Map(
     people.agents.map((agent) => [
       agent.agent_id,
-      agentDmState({ agent, account, channels, readOnly, workspaceWrite }),
+      agentDmState({
+        agent,
+        machineKind: agent.machine_kind,
+        account,
+        channels,
+        readOnly,
+        workspaceWrite,
+      }),
     ]),
   );
   const sortedAgents = sortAgents(people.agents, agentStates).filter((agent) =>
@@ -348,6 +355,7 @@ export function ConversationDirectory({
                   agentStates.get(agent.agent_id) ??
                   agentDmState({
                     agent,
+                    machineKind: agent.machine_kind,
                     account,
                     channels,
                     readOnly,
@@ -361,15 +369,9 @@ export function ConversationDirectory({
                 const badgeIcon = agentRuntimeIcon(
                   agent.observed_runtime_state?.effective.harness,
                 );
-                const availabilityText = isOpening
+                const statusText = isOpening
                   ? t("runtime.openingConversation")
-                  : state.kind === "unavailable"
-                    ? t(state.reasonKey)
-                    : state.kind === "existing" && state.viewOnly
-                      ? t("discussions.readOnlyHistory")
-                      : state.availability === "ready"
-                        ? t("discussions.agentReady")
-                        : t("discussions.agentQueuedOffline");
+                  : t(state.statusKey);
                 const unreadMention =
                   state.kind === "existing" && state.channel.has_unread_mention;
                 const unread =
@@ -416,18 +418,18 @@ export function ConversationDirectory({
                         <span
                           className="directory-meta"
                           id={reasonId}
-                          data-availability={state.availability}
+                          data-availability={state.status}
                         >
                           <span>{codeLabel(t, agent.presence)}</span>
                           <span aria-hidden="true">·</span>
                           <span
                             className={
-                              state.availability === "unavailable"
+                              state.status === "unavailable"
                                 ? "directory-availability directory-availability--unavailable"
                                 : "directory-availability"
                             }
                           >
-                            {availabilityText}
+                            {statusText}
                           </span>
                         </span>
                       </span>

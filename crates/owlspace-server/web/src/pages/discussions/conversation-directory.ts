@@ -7,8 +7,15 @@ export type HumanDmReasonKey =
 
 export type AgentDmReasonKey =
   | NonNullable<ReturnType<typeof agentDmUnavailable>>
-  | "discussions.agentDmViewerRestricted"
-  | "discussions.agentDmNoDispatch";
+  | "discussions.agentDmViewerRestricted";
+
+export type AgentDmStatusKey =
+  | AgentDmReasonKey
+  | "discussions.readOnlyHistory"
+  | "discussions.agentCanReply"
+  | "discussions.agentQueuedOffline"
+  | "discussions.agentCanMessage"
+  | "discussions.agentNoRuntime";
 
 export function existingHumanDm(
   channels: readonly Schema<"ChannelSummary">[],
@@ -54,11 +61,7 @@ export function humanDmState({
     return {
       kind: "existing",
       channel: existing,
-      viewOnly:
-        readOnly ||
-        !callerRostered ||
-        Boolean(existing.archived_at) ||
-        existing.can_send !== true,
+      viewOnly: Boolean(existing.archived_at) || existing.can_send !== true,
     };
   }
   if (readOnly)
@@ -68,79 +71,136 @@ export function humanDmState({
   return { kind: "start" };
 }
 
-export type AgentDmAvailability = "ready" | "queued" | "unavailable";
+export type AgentDmStatus =
+  | "can_reply"
+  | "queued_offline"
+  | "can_message"
+  | "no_runtime"
+  | "read_only"
+  | "unavailable";
 
 export type AgentDmState =
   | {
       kind: "existing";
       channel: Schema<"ChannelSummary">;
       viewOnly: boolean;
-      availability: AgentDmAvailability;
-      reasonKey?: AgentDmReasonKey | undefined;
+      status: Exclude<AgentDmStatus, "unavailable">;
+      statusKey: AgentDmStatusKey;
     }
   | {
       kind: "start";
-      availability: "ready" | "queued";
+      status: "can_reply" | "queued_offline" | "can_message" | "no_runtime";
+      statusKey: AgentDmStatusKey;
     }
   | {
       kind: "unavailable";
-      availability: "unavailable";
+      status: "unavailable";
       reasonKey: AgentDmReasonKey;
+      statusKey: AgentDmReasonKey;
     };
 
+function hasObservedRuntime(
+  agent: Pick<Schema<"AgentRegistration">, "observed_runtime_state">,
+) {
+  return Boolean(agent.observed_runtime_state?.effective.harness?.trim());
+}
+
+function activeAgentStatus(
+  agent: Pick<
+    Schema<"AgentRegistration">,
+    "presence" | "response_eligible" | "observed_runtime_state"
+  >,
+  machineKind?: Schema<"MachineKind"> | undefined,
+): {
+  status: "can_reply" | "queued_offline" | "can_message" | "no_runtime";
+  statusKey: AgentDmStatusKey;
+} {
+  const isOffline = agent.presence !== "online" && agent.presence !== "busy";
+  if (isOffline) {
+    return agent.response_eligible
+      ? {
+          status: "queued_offline",
+          statusKey: "discussions.agentQueuedOffline",
+        }
+      : { status: "can_message", statusKey: "discussions.agentCanMessage" };
+  }
+  if (!agent.response_eligible) {
+    return { status: "can_message", statusKey: "discussions.agentCanMessage" };
+  }
+  if (hasObservedRuntime(agent) || machineKind === "managed_service") {
+    return { status: "can_reply", statusKey: "discussions.agentCanReply" };
+  }
+  return { status: "no_runtime", statusKey: "discussions.agentNoRuntime" };
+}
+
+/**
+ * Resolve Agent DM actionability and honest secondary status.
+ *
+ * Server admission rules (`bindings.rs`, `channels/access.rs`, `channels/mod.rs`, `channels/posting.rs`):
+ * - `dispatch_eligible` is automation-only; attention-only Agents can have `dispatch_eligible=false` and still allow DM.
+ * - `response_eligible` requires Agent `write` permission as well as dispatch/read/attention; `response_eligible=false`
+ *   must not be treated as "the caller cannot open a DM", nor should `presence=online` promise replies when credentials
+ *   are inactive or no local runtime has been observed.
+ * - Existing Agent DMs returned by the server are always readable; writability follows server `can_send` and `archived_at`.
+ */
 export function agentDmState({
   agent,
+  machineKind,
   account,
   channels,
   readOnly,
   workspaceWrite,
 }: {
   agent: Schema<"AgentRegistration">;
+  machineKind?: Schema<"MachineKind"> | undefined;
   account: string;
   channels: readonly Schema<"ChannelSummary">[];
   readOnly: boolean;
   workspaceWrite: boolean;
 }): AgentDmState {
-  const existing = workspaceWrite
-    ? existingAgentDm(channels, account, agent.agent_id)
-    : undefined;
+  const existing = existingAgentDm(channels, account, agent.agent_id);
+  if (existing) {
+    const viewOnly =
+      Boolean(existing.archived_at) || existing.can_send !== true;
+    if (viewOnly) {
+      return {
+        kind: "existing",
+        channel: existing,
+        viewOnly: true,
+        status: "read_only",
+        statusKey: "discussions.readOnlyHistory",
+      };
+    }
+    const active = activeAgentStatus(agent, machineKind);
+    return {
+      kind: "existing",
+      channel: existing,
+      viewOnly: false,
+      status: active.status,
+      statusKey: active.statusKey,
+    };
+  }
+
   let reasonKey: AgentDmReasonKey | undefined;
   if (!workspaceWrite && !readOnly) {
     reasonKey = "discussions.agentDmViewerRestricted";
   } else {
     reasonKey = agentDmUnavailable(agent, { readOnly });
-    if (!reasonKey && agent.dispatch_eligible === false) {
-      reasonKey = "discussions.agentDmNoDispatch";
-    }
-  }
-  const availability: AgentDmAvailability = reasonKey
-    ? "unavailable"
-    : agent.presence === "online" || agent.presence === "busy"
-      ? "ready"
-      : "queued";
-
-  if (existing) {
-    return {
-      kind: "existing",
-      channel: existing,
-      viewOnly:
-        Boolean(reasonKey) ||
-        Boolean(existing.archived_at) ||
-        existing.can_send !== true,
-      availability,
-      reasonKey,
-    };
   }
   if (reasonKey) {
     return {
       kind: "unavailable",
-      availability: "unavailable",
+      status: "unavailable",
       reasonKey,
+      statusKey: reasonKey,
     };
   }
+
+  const active = activeAgentStatus(agent, machineKind);
   return {
     kind: "start",
-    availability: availability === "ready" ? "ready" : "queued",
+    status: active.status,
+    statusKey: active.statusKey,
   };
 }
 
@@ -165,9 +225,11 @@ export function sortAgents(
 ) {
   const rank = (agent: People["agents"][number]) => {
     const state = states.get(agent.agent_id);
-    if (!state || state.availability === "unavailable") return 3;
-    if (agent.presence === "online" || agent.presence === "busy") return 0;
-    return 1;
+    if (!state || state.status === "unavailable") return 4;
+    if (state.status === "read_only") return 3;
+    if (state.status === "can_reply") return 0;
+    if (agent.presence === "online" || agent.presence === "busy") return 1;
+    return 2;
   };
   return [...agents].sort((left, right) => {
     const diff = rank(left) - rank(right);

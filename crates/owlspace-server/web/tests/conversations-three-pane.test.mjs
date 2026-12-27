@@ -169,7 +169,7 @@ test("conversation-directory separates Agent presence from DM availability and r
     { kind: "start" },
   );
 
-  // Online Agent WITHOUT active credential is unavailable (online != available).
+  // Online Agent WITHOUT active credential is unavailable (online != available; backend rejects with 403).
   const onlineNoCred = agentDmState({
     agent: {
       agent_id: agOnlineNoCred,
@@ -178,23 +178,56 @@ test("conversation-directory separates Agent presence from DM availability and r
       credential_active: false,
       owner_can_write: true,
       delivery_purposes: ["attention"],
-      dispatch_eligible: true,
+      dispatch_eligible: false,
       response_eligible: false,
     },
+    machineKind: "local_daemon",
     account: accAlex,
     channels,
     readOnly: false,
     workspaceWrite: true,
   });
   assert.equal(onlineNoCred.kind, "unavailable");
-  assert.equal(onlineNoCred.availability, "unavailable");
+  assert.equal(onlineNoCred.status, "unavailable");
   assert.equal(onlineNoCred.reasonKey, "runtime.noActiveCredential");
 
-  // Online Agent WITHOUT dispatch permission is unavailable.
-  const onlineNoDispatch = agentDmState({
+  // Counterexample 1: Attention-only Agent with read+write has dispatch_eligible=false (automation-only)
+  // and response_eligible=true; it MUST remain DM-enabled, NOT disabled!
+  const attentionOnly = agentDmState({
+    agent: {
+      agent_id: agReady,
+      name: "Attention Only Reviewer",
+      presence: "online",
+      credential_active: true,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      dispatch_eligible: false,
+      response_eligible: true,
+      observed_runtime_state: {
+        config_source: "auto_detected",
+        reported_at: "2026-12-27T02:00:00Z",
+        effective: { harness: "claude", channel: "stdio" },
+      },
+    },
+    machineKind: "local_daemon",
+    account: accAlex,
+    channels,
+    readOnly: false,
+    workspaceWrite: true,
+  });
+  assert.deepEqual(attentionOnly, {
+    kind: "start",
+    status: "can_reply",
+    statusKey: "discussions.agentCanReply",
+  });
+
+  // Counterexample 2: response_eligible=false (e.g., read-only Agent without write grant) with active
+  // credential, owner write, and attention MUST NOT be misclassified as "user cannot open DM",
+  // AND must not falsely promise replies.
+  const readOnlyAgent = agentDmState({
     agent: {
       agent_id: agOnlineNoCred,
-      name: "Locked Runner",
+      name: "Observer Agent",
       presence: "online",
       credential_active: true,
       owner_can_write: true,
@@ -202,13 +235,110 @@ test("conversation-directory separates Agent presence from DM availability and r
       dispatch_eligible: false,
       response_eligible: false,
     },
+    machineKind: "local_daemon",
     account: accAlex,
     channels,
     readOnly: false,
     workspaceWrite: true,
   });
-  assert.equal(onlineNoDispatch.kind, "unavailable");
-  assert.equal(onlineNoDispatch.reasonKey, "discussions.agentDmNoDispatch");
+  assert.deepEqual(readOnlyAgent, {
+    kind: "start",
+    status: "can_message",
+    statusKey: "discussions.agentCanMessage",
+  });
+
+  // Counterexample 3 (Infra PG17 observation): Connected local daemon with credential_active=true
+  // and response_eligible=true, but empty effective harness/channel MUST stay openable (no hard cutoff
+  // for external/custom runners) while NOT promising Ready / Can reply.
+  const connectedNoRuntime = agentDmState({
+    agent: {
+      agent_id: agReady,
+      name: "Fresh Local Runner",
+      presence: "online",
+      credential_active: true,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      dispatch_eligible: false,
+      response_eligible: true,
+      observed_runtime_state: {
+        config_source: "auto_detected",
+        reported_at: "2026-12-27T02:00:00Z",
+        effective: { harness: null, channel: null },
+      },
+    },
+    machineKind: "local_daemon",
+    account: accAlex,
+    channels,
+    readOnly: false,
+    workspaceWrite: true,
+  });
+  assert.deepEqual(connectedNoRuntime, {
+    kind: "start",
+    status: "no_runtime",
+    statusKey: "discussions.agentNoRuntime",
+  });
+
+  // Managed service Agent with null observed_runtime_state remains openable and can_reply.
+  const managedCloudAgent = agentDmState({
+    agent: {
+      agent_id: agReady,
+      name: "Managed Cloud Agent",
+      presence: "online",
+      credential_active: true,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      dispatch_eligible: false,
+      response_eligible: true,
+      observed_runtime_state: null,
+    },
+    machineKind: "managed_service",
+    account: accAlex,
+    channels,
+    readOnly: false,
+    workspaceWrite: true,
+  });
+  assert.deepEqual(managedCloudAgent, {
+    kind: "start",
+    status: "can_reply",
+    statusKey: "discussions.agentCanReply",
+  });
+
+  // Existing server-visible Agent DM is governed by server readability and can_send (not local guesses).
+  const existingReadOnlyAgentDm = agentDmState({
+    agent: {
+      agent_id: agReady,
+      name: "Historical Agent",
+      presence: "online",
+      credential_active: true,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      dispatch_eligible: true,
+      response_eligible: true,
+    },
+    machineKind: "local_daemon",
+    account: accAlex,
+    channels: [
+      ...channels,
+      {
+        id: chNewAgentDm,
+        kind: "dm",
+        dm_user_account_id: accAlex,
+        dm_agent_id: agReady,
+        can_send: false,
+        has_unread: false,
+        has_unread_mention: false,
+      },
+    ],
+    readOnly: false,
+    workspaceWrite: true,
+  });
+  assert.equal(existingReadOnlyAgentDm.kind, "existing");
+  assert.equal(existingReadOnlyAgentDm.viewOnly, true);
+  assert.equal(existingReadOnlyAgentDm.status, "read_only");
+  assert.equal(
+    existingReadOnlyAgentDm.statusKey,
+    "discussions.readOnlyHistory",
+  );
 
   // Online eligible Agent viewed by a Viewer cannot be DMed.
   const viewerAgent = agentDmState({
@@ -222,6 +352,7 @@ test("conversation-directory separates Agent presence from DM availability and r
       dispatch_eligible: true,
       response_eligible: true,
     },
+    machineKind: "local_daemon",
     account: accAlex,
     channels,
     readOnly: false,
@@ -239,15 +370,20 @@ test("conversation-directory separates Agent presence from DM availability and r
       credential_active: true,
       owner_can_write: true,
       delivery_purposes: ["attention"],
-      dispatch_eligible: true,
+      dispatch_eligible: false,
       response_eligible: true,
     },
+    machineKind: "local_daemon",
     account: accAlex,
     channels,
     readOnly: false,
     workspaceWrite: true,
   });
-  assert.deepEqual(offlineReady, { kind: "start", availability: "queued" });
+  assert.deepEqual(offlineReady, {
+    kind: "start",
+    status: "queued_offline",
+    statusKey: "discussions.agentQueuedOffline",
+  });
 });
 
 test("Sidebar removes the + button from Direct messages while keeping Create Channel + and rendering trusted avatars", async (t) => {
@@ -535,13 +671,28 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
               },
               agents: [
                 {
+                  agent_id: agReady,
+                  name: "Local Daemon Bot",
+                  presence: "online",
+                  credential_active: true,
+                  owner_can_write: true,
+                  delivery_purposes: ["attention"],
+                  dispatch_eligible: false,
+                  response_eligible: true,
+                  observed_runtime_state: {
+                    config_source: "auto_detected",
+                    reported_at: "2026-12-27T02:00:00Z",
+                    effective: { harness: null, channel: null },
+                  },
+                },
+                {
                   agent_id: agOnlineNoCred,
                   name: "Unverified Online Bot",
                   presence: "online",
                   credential_active: false,
                   owner_can_write: true,
                   delivery_purposes: ["attention"],
-                  dispatch_eligible: true,
+                  dispatch_eligible: false,
                   response_eligible: false,
                 },
                 {
@@ -551,7 +702,7 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
                   credential_active: true,
                   owner_can_write: true,
                   delivery_purposes: ["attention"],
-                  dispatch_eligible: true,
+                  dispatch_eligible: false,
                   response_eligible: true,
                 },
               ],
@@ -724,6 +875,14 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
     assert.equal(badAgentRow.disabled, true);
     assert.match(badAgentRow.textContent, /Online/);
     assert.match(badAgentRow.textContent, /No active credential/);
+
+    // 1b. Online attention-only local daemon with empty runtime stays clickable and never promises Ready.
+    const noRuntimeRow = findRowButton("Local Daemon Bot");
+    assert.ok(noRuntimeRow);
+    assert.equal(noRuntimeRow.disabled, false);
+    assert.match(noRuntimeRow.textContent, /Online/);
+    assert.match(noRuntimeRow.textContent, /No runtime reported/);
+    assert.doesNotMatch(noRuntimeRow.textContent, /Ready|Can reply/);
 
     // 2. Clicking mobile Back from default channel #general navigates to /channels with conversationDirectory state and shows channel list (does NOT bounce back to #general).
     const mobileBack = await waitFor(

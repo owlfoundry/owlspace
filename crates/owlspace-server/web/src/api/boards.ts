@@ -198,7 +198,11 @@ export function usePeople(scope: Scope) {
     fleetError: fleetQuery.error,
     refetchFleet: () => fleetQuery.refetch(),
     agents: fleet.flatMap(({ machine, agents }) =>
-      agents.map((agent) => ({ ...agent, machine_id: machine.machine_id })),
+      agents.map((agent) => ({
+        ...agent,
+        machine_id: machine.machine_id,
+        machine_kind: machine.kind,
+      })),
     ),
     agentsReady: fleetQuery.isSuccess,
   };
