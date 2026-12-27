@@ -185,3 +185,22 @@ json_endpoint!(list_oauth_grants, get "/api/browser/organizations/{org}/oauth-gr
     params(("org" = Uuid, Path)), security(("browser_session" = [])));
 endpoint!(revoke_oauth_grant, delete "/api/browser/organizations/{org}/oauth-grants/{grant}", 204 "OAuth grant family revoked",
     params(("org" = Uuid, Path), ("grant" = Uuid, Path)), security(("browser_session" = [], "origin" = [], "csrf" = [])));
+
+#[utoipa::path(get, path = "/api/browser/accounts/{account}/avatar", operation_id = "account_avatar",
+    params(("account" = uuid::Uuid, Path)), security(("browser_session" = [])),
+    responses(
+        (status = 200, description = "Visible account avatar", content((AvatarImage = "image/png"), (AvatarImage = "image/jpeg"), (AvatarImage = "image/webp")),
+            headers(("ETag" = String), ("Cache-Control" = String, description = "private, no-cache"), ("X-Content-Type-Options" = String, description = "nosniff"))),
+        (status = 304, description = "Visible avatar matches If-None-Match",
+            headers(("ETag" = String), ("Cache-Control" = String, description = "private, no-cache"), ("X-Content-Type-Options" = String, description = "nosniff"))),
+        (status = 404, description = "Avatar missing or not visible", body = AuthFailure),
+        (status = "default", description = "Authentication failed", body = AuthFailure)
+    )
+)]
+#[allow(dead_code)]
+fn account_avatar() {}
+
+#[derive(utoipa::ToSchema)]
+#[schema(value_type = String, format = Binary)]
+#[allow(dead_code)]
+struct AvatarImage(Vec<u8>);

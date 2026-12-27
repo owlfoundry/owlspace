@@ -222,6 +222,7 @@ pub(super) async fn files(
         more_possible: result.more_possible,
         blocked: result.blocked,
         advanced: result.advanced,
+        budget_yield: result.budget_yield,
         failure: (result.failed != 0).then_some(BatchFailure::Error(JobError::FileMaintenance {
             processed,
             failed: result.failed,

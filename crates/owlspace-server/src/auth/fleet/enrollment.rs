@@ -1,6 +1,6 @@
 use owlspace_types::fleet::{
-    EnrollmentApproval, EnrollmentIssued, EnrollmentRedemption, EnrollmentRequest,
-    MachineCredentialIssued, MachineKind, MachineRegistration,
+    EnrollmentApproval, EnrollmentIssued, EnrollmentReceipt, EnrollmentRedemption,
+    EnrollmentRequest, MachineCredentialIssued, MachineKind, MachineRegistration,
 };
 use sqlx::{PgConnection, Postgres, Transaction};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -13,8 +13,9 @@ use super::{
 use crate::{
     auth::{AuthError, AuthService, Result, Secret, VerifiedSession, matches_digest},
     authority::{
-        AuthorizedHuman, FleetAddition, HumanCaller, InviteScope, OrgAction, OrgRole,
-        OwnershipMode, WorkspaceAction, WorkspaceAdmission, lock_accounts, lock_workspace_set,
+        AuthorityError, AuthorizedHuman, FleetAddition, HumanCaller, InviteScope, OrgAction,
+        OrgRole, OwnershipMode, WorkspaceAction, WorkspaceAdmission, lock_accounts,
+        lock_workspace_set,
         records::{AuditOutcome, audit},
         workspace_authority_sql,
     },
@@ -289,7 +290,53 @@ impl AuthService {
         tx.commit().await?;
         Ok(EnrollmentIssued {
             code: secret.encode(ENROLLMENT_PREFIX),
+            setup_id: secret.id,
             expires_at,
+        })
+    }
+
+    pub(super) async fn enrollment_receipt(
+        &self,
+        session: &VerifiedSession,
+        org: Uuid,
+        setup_id: Uuid,
+    ) -> Result<EnrollmentReceipt> {
+        let mut tx = self.begin_read().await?;
+        let caller = self.recheck_caller(&mut tx, session).await?;
+        match self
+            .fleet_role(&mut tx, caller, org, OrgAction::IssueEnrollment)
+            .await
+        {
+            Ok(_) => {}
+            Err(AuthError::Authority(
+                AuthorityError::Denied | AuthorityError::OrganizationSuspended,
+            )) => {
+                return Err(AuthError::NotFound);
+            }
+            Err(error) => return Err(error),
+        }
+        let (expires_at, redeemed_machine_id): (OffsetDateTime, Option<Uuid>) = sqlx::query_as(
+            "SELECT e.expires_at, e.redeemed_machine_id FROM enrollments e
+                WHERE (e.organization_id,e.id,e.account_id) = ($1,$2,$3)
+                  AND e.kind = 'local_daemon' AND e.expires_at > clock_timestamp()
+                  AND (e.consumed_at IS NULL OR EXISTS (
+                    SELECT 1 FROM machines m WHERE (m.organization_id,m.id,m.owner_account_id)
+                        = (e.organization_id,e.redeemed_machine_id,e.account_id)
+                    AND m.retired_at IS NULL))",
+        )
+        .bind(org)
+        .bind(setup_id)
+        .bind(caller.account_id)
+        .fetch_optional(&mut *tx)
+        .await?
+        .ok_or(AuthError::NotFound)?;
+        tx.commit().await?;
+        Ok(EnrollmentReceipt {
+            setup_id,
+            expires_at: expires_at
+                .format(&Rfc3339)
+                .map_err(|_| AuthError::Internal)?,
+            redeemed_machine_id,
         })
     }
 
@@ -397,9 +444,9 @@ impl AuthService {
         prepare_machine(&mut tx, machine, caller, &row, &request).await?;
         let credential = issue_credential(&mut tx, machine).await?;
         let wake = attach_workspaces(&mut tx, machine, workspace_ids).await?;
-        let consumed = sqlx::query("UPDATE enrollments SET consumed_at = clock_timestamp()
+        let consumed = sqlx::query("UPDATE enrollments SET consumed_at = clock_timestamp(), redeemed_machine_id = $3
             WHERE (organization_id, id) = ($1, $2) AND expires_at > clock_timestamp() AND consumed_at IS NULL")
-            .bind(organization_id).bind(secret.id).execute(&mut *tx).await?.rows_affected();
+            .bind(organization_id).bind(secret.id).bind(machine.id).execute(&mut *tx).await?.rows_affected();
         if consumed == 0 {
             return Err(AuthError::Unauthorized);
         }

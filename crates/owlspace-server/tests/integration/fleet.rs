@@ -1,6 +1,8 @@
+mod avatars;
 mod connect_codes;
 pub(super) mod gateway;
 mod projects;
+mod retirement;
 mod runtime_accounts;
 
 use crate::common::{self, auth as browser};

@@ -20,6 +20,12 @@ Every human user has one internal immutable `account_id` in `accounts` (with opt
   - Handle upstream identity merges manually if needed. Preserve historical audit attribution and require explicit resolution of memberships, credentials, and Organization ownership.
 - **Hybrid identity boundary:** Linking a local password identity to an OwlAuth identity requires explicit authorization from the existing account and proof of the OwlAuth identity. A matching email is not proof of control. In a single Organization, the operator can run `grant-owner` to recover an OwlAuth-bound owner disabled by upstream projection after verifying the restored upstream identity. The [account lifecycle](#account-suspension-and-restoration) defines which transitions can restore access.
 
+### Account avatars
+
+Core copies the picture from a verified OwlAuth Application profile on first sign-in, when a current sign-in can fill a missing avatar, on accepted signed profile events, and on verified restoration. Projection ordering and account suspension fence these writes. A profile that withdraws the picture clears it. Failure to fetch an image does not fail authentication or restore access.
+
+An active account can see its own image. Access to another active account's image requires current Organization membership for both accounts and either Organization administration or a readable, non-deleted Workspace whose roster includes that account. This includes the Organization administrators visible on that roster. See [Account avatar responses](09-http-ws-cli-and-mcp-contracts.md#account-avatar-responses).
+
 ### Shared BFF sessions and lifecycle
 
 - All authentication modes share the same opaque revocable `__Host-` session cookie and live local account and scope checks. The [sign-in binding cookie](09-http-ws-cli-and-mcp-contracts.md#browser-session-and-administration) keeps delayed renewal responses from changing the signed-in browser's identity. Browser mutations and Browser WS admission require exact `Origin`. Authenticated Browser mutations also require session-bound CSRF proof.
@@ -187,6 +193,10 @@ Core authorizes access to the Connector. Its upstream credential determines upst
 A browser human with the existing Fleet read authority for a specific Agent may read its effective runtime account usage while `share_runtime_usage` is enabled. The switch defaults on; the Agent owner and Machine owner can still read with it off. Dispatch is independent. The summary carries no account ID, name, email, or external identifier and grants no Machine account directory access. Another Agent linked to the same pool can still share it.
 
 Only the Machine owner can read the Machine account directory, Agent account policy, and last verified slot ID. Changing sharing or account policy requires the Machine owner and current Browser write authority in the Agent’s attached Workspace. Web sign-in requires the same authority in an attached Workspace. Local registration and unregistration use the enrolled Machine Credential; they do not change any Agent grant. An administrator acting for someone else does not inherit this authority. The Machine Credential can publish only on its own current live bindings. See [runtime accounts and usage](07-daemon-and-agent-integrations.md#runtime-accounts-and-usage).
+
+### Owner-bound Local Daemon retirement
+
+A current Organization Member can retire a Local Daemon they own. An Organization Owner or Admin can also retire another account's Local Daemon. Retirement is permanent: the Machine no longer admits credentials or carriers, contributes dispatch targets, or accepts attachments or recovery. Credential revocation alone preserves the registration for recovery. Workspace detach affects only that Workspace; Cloud connection and Workspace-owned Machine lifecycles are separate.
 
 ### Local Machine project authority
 

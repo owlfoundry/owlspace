@@ -115,6 +115,18 @@ fn browser_context_routes() -> Router<AuthService> {
         )
 }
 
+fn organization_enrollment_routes() -> Router<AuthService> {
+    Router::new()
+        .route(
+            "/organizations/{org}/machine-enrollments",
+            post(issue_enrollment),
+        )
+        .route(
+            "/organizations/{org}/machine-enrollments/{setup_id}",
+            get(enrollment_receipt),
+        )
+}
+
 impl AuthService {
     pub(in crate::auth) fn browser_fleet_routes() -> Router<Self> {
         let binding_routes = Router::new()
@@ -162,13 +174,12 @@ impl AuthService {
                     .put(renew_runtime_login)
                     .delete(cancel_runtime_login),
             );
-        Router::new()
-            .route(
-                "/organizations/{org}/machine-enrollments",
-                post(issue_enrollment),
-            )
+        organization_enrollment_routes()
             .route("/organizations/{org}/machines", get(organization_machines))
-            .route("/organizations/{org}/machines/{machine}", get(get_machine))
+            .route(
+                "/organizations/{org}/machines/{machine}",
+                get(get_machine).delete(retire_machine),
+            )
             .route(
                 "/organizations/{org}/machines/{machine}/runtime-accounts",
                 get(runtime_accounts),
@@ -292,6 +303,16 @@ async fn issue_enrollment(
     ))
 }
 
+async fn enrollment_receipt(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path((org, setup_id)): Path<(Uuid, Uuid)>,
+) -> Result<impl IntoResponse> {
+    Ok(Json(
+        service.enrollment_receipt(&session, org, setup_id).await?,
+    ))
+}
+
 async fn inspect_enrollment(
     State(service): State<AuthService>,
     Source(source): Source,
@@ -349,6 +370,16 @@ async fn get_machine(
             .machine_registration(&session, path.machine())
             .await?,
     ))
+}
+
+async fn retire_machine(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<OrgMachine>,
+) -> Result<Response> {
+    let session = service.verify_provider_session(session).await?;
+    let wake = service.retire_machine(&session, path.machine()).await?;
+    Ok(response(StatusCode::NO_CONTENT, wake))
 }
 
 async fn revoke_machine(

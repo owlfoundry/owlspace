@@ -81,7 +81,7 @@ impl Scenario<'_> {
             result,
             json!({"id": result["id"], "organization_id": self.fixture.scope.organization_id,
             "workspace_id": (parent.starts_with(&self.fixture.workspace())).then_some(self.fixture.scope.workspace_id),
-            "url": url, "enabled": true, "event_types": EVENT_TYPES, "revision": 1,
+            "url": url, "enabled": true, "event_types": EVENT_TYPES, "revision": 1, "target_workspace_ids": null,
             "created_at": result["created_at"], "updated_at": result["updated_at"] })
         );
         format!("{parent}/{}", uuid(&result["id"]))
@@ -287,6 +287,8 @@ async fn postgres_17_and_node_24_signed_webhook_interop() {
         &suspension,
     )
     .await;
+    suspension.0.store(false, Relaxed);
+    check_selected_workspace_targets(&s).await;
 }
 
 #[tokio::test]
@@ -1027,4 +1029,88 @@ async fn check_suspension(
             .unwrap();
     assert_eq!(count, 0);
     assert_eq!(s.history(org_hook).await.len(), 2);
+}
+
+async fn check_selected_workspace_targets(s: &Scenario<'_>) {
+    let ws = s.fixture.scope.workspace_id;
+    let pool = &s.fixture.pool;
+    let sibling: Uuid =
+        sqlx::query_scalar("SELECT id FROM workspaces WHERE organization_id=$1 AND name='Sibling'")
+            .bind(s.fixture.scope.organization_id)
+            .fetch_one(pool)
+            .await
+            .unwrap();
+    let foreign: Uuid = sqlx::query_scalar("SELECT id FROM workspaces WHERE name='Foreign'")
+        .fetch_one(pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE workspaces SET inherit_org_webhooks=true WHERE id=$1")
+        .bind(ws)
+        .execute(pool)
+        .await
+        .unwrap();
+    let mut create = hook_body(&s.node.endpoint("/selected-workspaces"), 1);
+    for invalid in [
+        json!([]),
+        json!([ws, ws]),
+        json!([foreign]),
+        json!([Uuid::new_v4()]),
+    ] {
+        create["target_workspace_ids"] = invalid;
+        s.call(Method::POST, &s.org, create.clone(), S::BAD_REQUEST)
+            .await;
+    }
+    create["target_workspace_ids"] = json!([ws]);
+    s.call(Method::POST, &s.ws, create.clone(), S::BAD_REQUEST)
+        .await;
+    let registered = s.call(Method::POST, &s.org, create, S::CREATED).await;
+    assert_eq!(registered["target_workspace_ids"], json!([ws]));
+    let id = uuid(&registered["id"]);
+    let path = format!("{}/{id}", s.org);
+    let unchanged = s
+        .patch(&path, json!({"expected_revision":1,"enabled":true}), S::OK)
+        .await;
+    assert_eq!(unchanged["target_workspace_ids"], json!([ws]));
+
+    let (queued, _) = s.event("card.created", true).await;
+    let narrowed = s
+        .patch(
+            &path,
+            json!({"expected_revision":unchanged["revision"],"target_workspace_ids":[sibling]}),
+            S::OK,
+        )
+        .await;
+    assert_eq!(narrowed["target_workspace_ids"], json!([sibling]));
+    let (excluded, _) = s.event("card.created", true).await;
+    s.finish_due().await;
+    let states: Vec<(Uuid, String, Option<String>, i16)> = sqlx::query_as(
+        "SELECT event_id,state,outcome_code,attempt_count
+        FROM notification_deliveries WHERE webhook_id=$1 AND event_id=ANY($2)",
+    )
+    .bind(id)
+    .bind([queued, excluded])
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        states,
+        vec![(
+            queued,
+            "skipped".into(),
+            Some("skipped_ineligible".into()),
+            0
+        )]
+    );
+
+    let all = s
+        .patch(
+            &path,
+            json!({"expected_revision":narrowed["revision"],"target_workspace_ids":null}),
+            S::OK,
+        )
+        .await;
+    assert_eq!(all["target_workspace_ids"], Value::Null);
+    let (included, _) = s.event("card.created", true).await;
+    assert!(sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM notification_deliveries WHERE webhook_id=$1 AND event_id=$2)")
+        .bind(id).bind(included).fetch_one(pool).await.unwrap());
 }

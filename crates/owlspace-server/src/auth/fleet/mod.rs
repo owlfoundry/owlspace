@@ -16,6 +16,7 @@ mod instructions;
 mod listing;
 mod memory;
 mod projects;
+mod retirement;
 mod runtime;
 mod skills;
 mod workspace_managed;
@@ -120,7 +121,7 @@ async fn load_machine(db: &mut PgConnection, machine: Machine, lock: bool) -> Re
             EXISTS (SELECT 1 FROM machine_credentials c
                WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
                  AND c.revoked_at IS NULL) AS credential_active
-          FROM machines m WHERE (m.organization_id, m.id) = ($1, $2) AND m.ownership_mode = 'owner_bound'", $locking) };
+          FROM machines m WHERE (m.organization_id, m.id) = ($1, $2) AND m.ownership_mode = 'owner_bound' AND m.retired_at IS NULL", $locking) };
     }
     sqlx::query_as(if lock {
         lookup!(" FOR UPDATE OF m")
@@ -164,7 +165,7 @@ async fn machine_registrations(
             AND ($4 OR EXISTS (SELECT 1 FROM members member WHERE
               (member.organization_id, member.workspace_id, member.account_id) = (b.organization_id, b.workspace_id, $2)
               AND member.active)) ORDER BY b.workspace_id) AS workspace_ids
-        FROM machines m WHERE m.organization_id = $1
+        FROM machines m WHERE m.organization_id = $1 AND m.retired_at IS NULL
           AND ($3::uuid IS NOT NULL OR $4 OR m.owner_account_id = $2)
           AND ($5::uuid IS NULL OR m.id = $5)
           AND ($3::uuid IS NULL OR EXISTS (SELECT 1 FROM workspace_machines b
@@ -384,7 +385,7 @@ async fn load_machine_credential(
     let (organization_id, id, owner, verifier): (Uuid, Uuid, Uuid, Vec<u8>) = sqlx::query_as(
         "SELECT c.organization_id, c.machine_id, m.owner_account_id, c.verifier FROM machine_credentials c
          JOIN machines m ON (m.organization_id, m.id, m.credential_version) = (c.organization_id, c.machine_id, c.credential_version)
-         WHERE c.id = $1 AND c.revoked_at IS NULL",
+         WHERE c.id = $1 AND c.revoked_at IS NULL AND m.retired_at IS NULL",
     ).bind(secret.id).fetch_optional(db).await?.ok_or(AuthError::Unauthorized)?;
     if !matches_digest(&verifier, &secret.verifier()) {
         return Err(AuthError::Unauthorized);

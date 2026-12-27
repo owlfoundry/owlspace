@@ -54,6 +54,7 @@ pub enum OwnerSelector {
 }
 
 pub(super) struct OwlAuth {
+    avatar_hosts: super::avatar::AvatarHosts,
     client: reqwest::Client,
     runtime: Client,
     public_config: Mutex<Option<(Instant, Option<OwlAuthPublicConfig>)>>,
@@ -219,6 +220,8 @@ impl OwlAuth {
         let config = &config.owlauth;
         let configured_origin = required(config.origin.as_deref(), ORIGIN)?;
         let origin = parse_origin(configured_origin, ORIGIN)?;
+        let avatar_hosts =
+            super::avatar::AvatarHosts::new(config.avatar_allowed_hosts.as_deref(), &origin)?;
         let project_public_id = public_id(
             config.project_public_id.as_deref(),
             "OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID",
@@ -262,6 +265,7 @@ impl OwlAuth {
             webhook_keys.push(hmac::Key::new(hmac::HMAC_SHA256, &raw));
         }
         Ok(Self {
+            avatar_hosts,
             client,
             origin,
             seal_key,
@@ -286,6 +290,12 @@ impl OwlAuth {
     pub(super) fn matches_session(&self, row: &SessionLive) -> bool {
         row.owlauth_project_id.as_ref() == Some(&self.project_public_id)
             && row.owlauth_app_id.as_ref() == Some(&self.app_id)
+    }
+
+    async fn profile_avatar(&self, profile: &OwlAuthProjection) -> super::avatar::AvatarUpdate {
+        self.avatar_hosts
+            .snapshot(profile.picture_url.as_deref())
+            .await
     }
 
     fn path(&self, path: &str) -> Url {
@@ -709,6 +719,7 @@ pub(super) struct ProviderReactivation {
     application: String,
     security_revision: i64,
     projection: ServerProjection,
+    avatar: super::avatar::AvatarUpdate,
 }
 
 impl ProviderReactivation {
@@ -750,7 +761,8 @@ impl ProviderReactivation {
             SET revision = excluded.revision, disabled = false,
                 disabled_revision = GREATEST(projection_revisions.disabled_revision, excluded.revision)")
             .bind(&self.project).bind(&self.application).bind(self.projection.user_id).bind(self.projection.revision).execute(&mut *db).await?;
-        update_attributes(db, account, &self.projection.fields).await
+        update_attributes(db, account, &self.projection.fields).await?;
+        self.avatar.apply(db, account, false).await
     }
 }
 
@@ -805,7 +817,12 @@ impl AuthService {
                     AuthError::OwnerNotFound => AuthError::Conflict,
                     error => error,
                 })?;
+        let avatar = provider
+            .avatar_hosts
+            .snapshot(projection.fields.picture_url.as_deref())
+            .await;
         Ok(ProviderReactivation {
+            avatar,
             project,
             application: provider.app_id.clone(),
             security_revision,
@@ -912,6 +929,7 @@ impl AuthService {
         let provider = self.provider()?;
         let (checked, profile) = provider.finish(&login).await?;
         let subject = checked.claims.sub;
+        let avatar = provider.profile_avatar(&profile.fields).await;
         let mut tx = self.begin().await?;
         lock_subject(&mut tx, provider, subject).await?;
         let revision = projection_revision(&mut tx, provider, subject).await?;
@@ -921,6 +939,7 @@ impl AuthService {
             return Err(AuthError::Unauthorized);
         }
         let bound = bound_account(&mut tx, provider, subject).await?;
+        let advance_profile = revision.is_none_or(|(revision, _)| profile.revision > revision);
         let (account, created_org) = if let Some(account) = bound {
             lock_accounts(&mut tx, &[account, prior.map_or(account, |(id, _)| id)]).await?;
             crate::authority::active_account(&mut tx, account)
@@ -929,7 +948,7 @@ impl AuthService {
                     AuthorityError::Denied => AuthError::Unauthorized,
                     error => error.into(),
                 })?;
-            if revision.is_none_or(|(revision, _)| profile.revision > revision) {
+            if advance_profile {
                 update_attributes(&mut tx, account, &profile.fields).await?;
             }
             (account, None)
@@ -973,6 +992,9 @@ impl AuthService {
             };
             (account, org)
         };
+        avatar
+            .apply(&mut tx, account, bound.is_some() && !advance_profile)
+            .await?;
         record_projection(&mut tx, provider, subject, profile.revision, false).await?;
         let secret = Secret::mint()?;
         let envelope = provider.seal(secret.id.as_bytes(), &checked.tokens)?;
@@ -1287,6 +1309,15 @@ impl AuthService {
                 Some(event)
             }
         };
+        let avatar = match event.as_ref() {
+            Some(event) if !disabled => {
+                provider
+                    .avatar_hosts
+                    .snapshot(event.projection.picture_url.as_deref())
+                    .await
+            }
+            _ => super::avatar::AvatarUpdate::Unavailable,
+        };
         let mut tx = self.begin().await?;
         let mut effects = None;
         let receipt = sqlx::query("INSERT INTO webhook_receipts (project_id, app_id, event_id) VALUES ($1,$2,$3) ON CONFLICT DO NOTHING")
@@ -1330,6 +1361,14 @@ impl AuthService {
                     effects = Some(self.apply_upstream_disable(&mut tx, account).await?);
                 } else {
                     update_attributes(&mut tx, account, &event.projection).await?;
+                    let active: bool =
+                        sqlx::query_scalar("SELECT status = 'active' FROM accounts WHERE id = $1")
+                            .bind(account)
+                            .fetch_one(&mut *tx)
+                            .await?;
+                    if active {
+                        avatar.apply(&mut tx, account, false).await?;
+                    }
                 }
             }
         }

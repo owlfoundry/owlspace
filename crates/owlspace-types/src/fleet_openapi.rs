@@ -5,11 +5,12 @@ use crate::{
         AgentConnectCodeIssued, AgentConnectExchange, AgentCredentialIssued, AgentRegistration,
         AgentRegistrationRequest, CreateWorkspaceProject, DefaultAgentSelection,
         DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
-        EnrollmentRedemption, EnrollmentRequest, Instructions, MachineBindingManifest,
-        MachineBindingPage, MachineBindingPageQuery, MachineCredentialIssued,
-        MachineProjectDirectories, MachineRegistration, ProjectDirectories, ProjectRootMappings,
-        ReportRuntimeState, SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachine,
-        WorkspaceMachineAgents, WorkspaceProject, WorkspaceProjects,
+        EnrollmentReceipt, EnrollmentRedemption, EnrollmentRequest, Instructions,
+        MachineBindingManifest, MachineBindingPage, MachineBindingPageQuery,
+        MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
+        ProjectDirectories, ProjectRootMappings, ReportRuntimeState, SetAgentRuntimeConfig,
+        UpdateWorkspaceProject, WorkspaceMachine, WorkspaceMachineAgents, WorkspaceProject,
+        WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -35,6 +36,8 @@ json_endpoint!(issue_enrollment, post "/api/browser/organizations/{org}/machine-
     request_body (content = EnrollmentRequest),
     params(("org" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(enrollment_receipt, get "/api/browser/organizations/{org}/machine-enrollments/{setup_id}", 200 "Status of the caller's unexpired local enrollment" => EnrollmentReceipt,
+    params(("org" = Uuid, Path), ("setup_id" = Uuid, Path)), security(("browser_session" = [])));
 json_endpoint!(list_organization_machines, get "/api/browser/organizations/{org}/machines", 200 "Machines owned by the caller, or all Organization Machines for an administrator" => Vec<MachineRegistration>,
     params(("org" = Uuid, Path)), security(("browser_session" = [])));
 json_endpoint!(list_workspace_machines, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines", 200 "Attached Machines visible to the caller" => Vec<MachineRegistration>,
@@ -42,6 +45,9 @@ json_endpoint!(list_workspace_machines, get "/api/browser/organizations/{org}/wo
 json_endpoint!(get_machine, get "/api/browser/organizations/{org}/machines/{machine}", 200 "Organization Machine metadata without credentials" => MachineRegistration,
     params(("org" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [])));
+endpoint!(retire_machine, delete "/api/browser/organizations/{org}/machines/{machine}", 204 "Owner-bound Local Daemon permanently retired",
+    params(("org" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(revoke_machine, delete "/api/browser/organizations/{org}/machines/{machine}/credential", 204 "Machine Credential revoked",
     params(("org" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));

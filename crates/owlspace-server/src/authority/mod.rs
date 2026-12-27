@@ -1130,7 +1130,7 @@ pub(crate) fn visible_workspace_resource(
 
 pub(crate) async fn active_machines(db: &mut PgConnection, org: Uuid) -> Result<i64> {
     Ok(sqlx::query_scalar("SELECT count(*) FROM machines m
-        WHERE m.organization_id = $1 AND (EXISTS (SELECT 1 FROM machine_credentials c
+        WHERE m.organization_id = $1 AND m.retired_at IS NULL AND (EXISTS (SELECT 1 FROM machine_credentials c
         WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
         AND c.revoked_at IS NULL) OR EXISTS (SELECT 1 FROM cloud_service_connections c
         WHERE (c.organization_id,c.machine_id)=(m.organization_id,m.id) AND c.disconnected_at IS NULL)

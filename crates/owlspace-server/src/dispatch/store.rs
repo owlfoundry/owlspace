@@ -354,7 +354,7 @@ pub(super) async fn carrier_query(
         JOIN workspaces w ON (w.organization_id,w.id)=(c.organization_id,c.workspace_id)
         WHERE (c.organization_id,c.workspace_id,c.machine_id)=($1,$2,$3)
         AND c.kind='machine' AND c.state='open' AND c.kick_requested_at IS NULL
-        AND mc.revoked_at IS NULL AND b.detached_at IS NULL AND om.active AND a.status='active' AND w.status<>'deleted'");
+        AND m.retired_at IS NULL AND mc.revoked_at IS NULL AND b.detached_at IS NULL AND om.active AND a.status='active' AND w.status<>'deleted'");
     if commit_fence {
         query.push(" FOR SHARE OF c");
     }

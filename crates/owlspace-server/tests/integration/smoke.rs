@@ -23,7 +23,8 @@ use owlspace_server::{
     migrations::{self, MigrationError},
 };
 use owlspace_types::{
-    ApiCapability, CliInstall, CliInstallSource, DeploymentNotice, ExtensionSurface, SurfaceScope,
+    ApiCapability, CliInstall, CliInstallSource, DeploymentNotice, ExtensionSurface,
+    OrganizationBadge, SurfaceScope,
 };
 use serde_json::{Value, json};
 use sqlx::{
@@ -696,6 +697,10 @@ async fn assert_full_history(pool: &PgPool) {
             MAINTENANCE_EXTENSION_RETRIES_VERSION,
             MAINTENANCE_STALLS_VERSION,
             FILE_RETIREMENT_SCAN_VERSION,
+            20_261_227_000_001,
+            20_261_227_000_002,
+            20_261_227_000_003,
+            20_261_227_000_004,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -1084,6 +1089,37 @@ impl CapabilitiesProvider for ExtensionCapabilities {
             }
         })
     }
+
+    fn organization_badges<'a>(
+        &'a self,
+        caller: BrowserCapabilityCaller,
+        db: &'a mut PgConnection,
+    ) -> Pin<Box<dyn Future<Output = Vec<OrganizationBadge>> + Send + 'a>> {
+        Box::pin(async move {
+            assert!(!caller.must_change_password);
+            let organization_id =
+                sqlx::query_scalar("SELECT id FROM organizations WHERE kind = 'fixed'")
+                    .fetch_one(db)
+                    .await
+                    .unwrap();
+            vec![
+                OrganizationBadge {
+                    organization_id,
+                    label: "Example status".into(),
+                    tone: Some("accent".into()),
+                    action_label: Some("Details".into()),
+                    action_href: Some("/example".into()),
+                },
+                OrganizationBadge {
+                    organization_id,
+                    label: "Read only".into(),
+                    tone: None,
+                    action_label: Some("Unsafe".into()),
+                    action_href: Some("//outside.example/path".into()),
+                },
+            ]
+        })
+    }
 }
 
 async fn request(app: &Router, path: &str, caller: bool) -> axum::response::Response {
@@ -1255,12 +1291,33 @@ async fn extension_factory_uses_verified_pool_and_capability_discovery_does_not_
             browser,
         )
     };
+    assert!(
+        json_body(discover(None).await)
+            .await
+            .get("organization_badges")
+            .is_none()
+    );
     let response = tokio::time::timeout(Duration::from_secs(2), discover(Some(&session)))
         .await
         .expect("a read snapshot must not wait on the account writer");
     let browser = json_body(response).await;
     assert_eq!(browser["surfaces"][0]["surface_id"], "example");
     assert_eq!(browser["notices"][0]["notice_id"], "example-notice");
+    assert_eq!(browser["organization_badges"][0]["label"], "Example status");
+    assert_eq!(browser["organization_badges"][0]["tone"], "accent");
+    assert_eq!(browser["organization_badges"][0]["action_label"], "Details");
+    assert_eq!(browser["organization_badges"][0]["action_href"], "/example");
+    assert_eq!(browser["organization_badges"][1]["label"], "Read only");
+    assert!(
+        browser["organization_badges"][1]
+            .get("action_label")
+            .is_none()
+    );
+    assert!(
+        browser["organization_badges"][1]
+            .get("action_href")
+            .is_none()
+    );
     tx.rollback().await.unwrap();
     sqlx::query("UPDATE bff_sessions SET revoked_at=clock_timestamp() WHERE account_id=$1")
         .bind(account)
@@ -1270,6 +1327,7 @@ async fn extension_factory_uses_verified_pool_and_capability_discovery_does_not_
     let revoked = json_body(discover(Some(&session)).await).await;
     assert_eq!(revoked["surfaces"], json!([]));
     assert!(revoked.get("notices").is_none());
+    assert!(revoked.get("organization_badges").is_none());
     drop(app);
     assert!(
         weak.upgrade().is_none(),
@@ -1384,4 +1442,76 @@ async fn push_urgency_index_installs_and_matches_the_top_unread_query_on_pg17() 
     println!("{explain}");
     assert!(explain.contains(INDEX), "{explain}");
     assert!(!explain.contains("Sort"), "{explain}");
+}
+
+#[tokio::test]
+async fn wave3_expand_migrations_preserve_legacy_rows_without_inventing_state() {
+    let Some((_db, url, pool)) = postgres_empty().await else {
+        return;
+    };
+    Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= FILE_RETIREMENT_SCAN_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    let (account, organization, workspace, machine, enrollment, webhook) = (
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+        Uuid::new_v4(),
+    );
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Legacy')")
+        .bind(account)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO organizations (id,kind,name,default_workspace_id) VALUES ($1,'team','Legacy',$2)")
+        .bind(organization).bind(workspace).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Legacy')")
+        .bind(organization)
+        .bind(workspace)
+        .execute(&mut *tx)
+        .await
+        .unwrap();
+    sqlx::query(
+        "INSERT INTO organization_members (organization_id,account_id,role) VALUES ($1,$2,'owner')",
+    )
+    .bind(organization)
+    .bind(account)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO machines (organization_id,id,owner_account_id,installation_id,kind,name) VALUES ($1,$2,$3,$2,'local_daemon','Legacy')")
+        .bind(organization).bind(machine).bind(account).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO enrollments (id,organization_id,account_id,kind,verifier,expires_at,consumed_at)
+        VALUES ($1,$2,$3,'local_daemon',$4,clock_timestamp()+interval '1 minute',clock_timestamp())")
+        .bind(enrollment).bind(organization).bind(account).bind([0_u8;32].as_slice()).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO outbound_webhooks (id,organization_id,url,signing_secret_envelope,event_types)
+        VALUES ($1,$2,'https://example.test',$3,ARRAY['card.created'])",
+    )
+    .bind(webhook)
+    .bind(organization)
+    .bind([0_u8; 61].as_slice())
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    tx.commit().await.unwrap();
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_full_history(&pool).await;
+    let unchanged: (bool, bool, bool, bool) = sqlx::query_as("SELECT
+        (SELECT retired_at IS NULL FROM machines WHERE id=$1),
+        (SELECT redeemed_machine_id IS NULL AND consumed_at IS NOT NULL FROM enrollments WHERE id=$2),
+        (SELECT target_workspace_ids IS NULL AND scope_key=ARRAY[$4::uuid] FROM outbound_webhooks WHERE id=$3),
+        (SELECT avatar_bytes IS NULL AND avatar_mime IS NULL AND avatar_sha256 IS NULL FROM accounts WHERE id=$5)")
+        .bind(machine).bind(enrollment).bind(webhook).bind(organization).bind(account).fetch_one(&pool).await.unwrap();
+    assert_eq!(unchanged, (true, true, true, true));
 }

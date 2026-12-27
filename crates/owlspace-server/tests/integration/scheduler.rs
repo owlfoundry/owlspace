@@ -2179,3 +2179,122 @@ async fn due_tick_keeps_a_healthy_deadline_when_a_sibling_fails() {
         deadline
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn file_tail_yield_preserves_history_and_resumes_the_unattempted_scope() {
+    let Some((_db, url, pool)) = postgres_migrated().await else {
+        return;
+    };
+    let (_, org, _) = seed_cleanup_organization(&pool).await;
+    let (first, second) = (Uuid::from_u128(1), Uuid::from_u128(2));
+    sqlx::query(
+        "INSERT INTO workspaces(organization_id,id,name) VALUES ($1,$2,'First'),($1,$3,'Second')",
+    )
+    .bind(org)
+    .bind(first)
+    .bind(second)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO workspace_usage(organization_id,workspace_id,space_files_bytes) VALUES ($1,$2,10),($1,$3,10)")
+        .bind(org).bind(first).bind(second).execute(&pool).await.unwrap();
+    let storage = tempfile::tempdir().unwrap();
+    let jobs = ServerBuilder::single_organization(ServerConfig {
+        storage: Some(owlspace_server::config::PayloadStorage::Local(
+            storage.path().into(),
+        )),
+        ..config(url)
+    })
+    .build_server()
+    .await
+    .unwrap()
+    .jobs
+    .unwrap();
+    let history = json!({"6":{"consecutive_stalls":2,"retry_at":OffsetDateTime::now_utc()-time::Duration::seconds(1)}});
+    sqlx::query(
+        "UPDATE maintenance_pass SET cutoff_at=clock_timestamp(), ready_at=clock_timestamp(),
+        next_start_at=clock_timestamp()+interval '6 hours', remaining_kinds=1<<6, kind_stalls=$1",
+    )
+    .bind(&history)
+    .execute(&pool)
+    .await
+    .unwrap();
+
+    let mut blocked = pool.begin().await.unwrap();
+    sqlx::query("LOCK TABLE file_maintenance_cursor IN ACCESS EXCLUSIVE MODE")
+        .execute(&mut *blocked)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE file_maintenance_cursor SET needs_retry=true")
+        .execute(&mut *blocked)
+        .await
+        .unwrap();
+    let (yielded, ()) = tokio::join!(jobs.run_maintenance(Some(20)), async {
+        crate::feeds::wait_for_lock(&pool, "SELECT organization_id,scope_order,workspace_id,needs_revisit,needs_retry FROM file_maintenance_cursor").await;
+        tokio::time::sleep(Duration::from_millis(2800)).await;
+        blocked.commit().await.unwrap();
+    });
+    assert_eq!(yielded.unwrap().processed, 0);
+    let state: (i32, i16, Value, Uuid, bool) = sqlx::query_as(
+        "SELECT remaining_kinds,next_kind,kind_stalls,workspace_id,needs_retry
+        FROM maintenance_pass CROSS JOIN file_maintenance_cursor",
+    )
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, (1 << 6, 7, history, Uuid::nil(), true));
+
+    sqlx::raw_sql(
+        "CREATE FUNCTION fail_first_reconciliation() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN IF NEW.workspace_id='00000000-0000-0000-0000-000000000001'::uuid THEN
+            PERFORM pg_sleep(2.8);
+            RAISE EXCEPTION 'fixture accounting failure';
+        END IF;
+        RETURN NEW; END $$;
+        CREATE TRIGGER fail_first_reconciliation BEFORE UPDATE ON workspace_usage
+            FOR EACH ROW EXECUTE FUNCTION fail_first_reconciliation();",
+    )
+    .execute(&pool)
+    .await
+    .unwrap();
+    ready_maintenance_retry(&pool).await;
+    let result = jobs.run_maintenance(Some(20)).await;
+    assert!(
+        matches!(
+            result,
+            Err(JobError::FileMaintenance {
+                processed: 0,
+                failed: 1,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+    let state: (i32, Uuid, bool, i64) = sqlx::query_as(
+        "SELECT (kind_stalls->'6'->>'consecutive_stalls')::integer,workspace_id,needs_retry,
+        (SELECT space_files_bytes FROM workspace_usage WHERE workspace_id=$1)
+        FROM maintenance_pass CROSS JOIN file_maintenance_cursor",
+    )
+    .bind(second)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(state, (3, first, true, 10));
+    sqlx::query("DROP TRIGGER fail_first_reconciliation ON workspace_usage")
+        .execute(&pool)
+        .await
+        .unwrap();
+    ready_maintenance_retry(&pool).await;
+    jobs.run_maintenance(Some(20)).await.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT space_files_bytes FROM workspace_usage WHERE workspace_id=$1"
+        )
+        .bind(second)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+}

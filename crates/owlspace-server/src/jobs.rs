@@ -42,6 +42,14 @@ const TICK_BUDGET: WallDuration = WallDuration::from_secs(30);
 const CARRIER_RESERVE: WallDuration = WallDuration::from_secs(22);
 const NOTIFICATION_RESERVE: WallDuration = WallDuration::from_secs(18);
 
+/// A maintenance batch can yield without attempting its next unit of work.
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum BudgetYield {
+    #[default]
+    None,
+    Unattempted,
+}
+
 /// A UTC wake deadline and the number of items processed in this pass.
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct DueJobOutcome {

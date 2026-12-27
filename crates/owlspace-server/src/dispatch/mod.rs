@@ -210,7 +210,7 @@ impl Agent {
             m.kind='managed_service' AS managed FROM agents a
             JOIN workspace_machines b ON (b.organization_id,b.workspace_id,b.machine_id)=(a.organization_id,a.workspace_id,a.machine_id)
             JOIN machines m ON (m.organization_id,m.id)=(a.organization_id,a.machine_id)
-            WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND a.disabled_at IS NULL AND b.detached_at IS NULL
+            WHERE (a.organization_id,a.workspace_id,a.id)=($1,$2,$3) AND a.removed_at IS NULL AND a.disabled_at IS NULL AND b.detached_at IS NULL AND m.retired_at IS NULL
             AND (a.ownership_mode='workspace_shared' OR EXISTS (SELECT 1 FROM agent_credentials c WHERE
                 (c.organization_id,c.workspace_id,c.agent_id,c.credential_version)=(a.organization_id,a.workspace_id,a.id,a.credential_version)
                 AND c.revoked_at IS NULL))")

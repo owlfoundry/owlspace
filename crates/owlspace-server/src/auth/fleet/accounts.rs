@@ -170,7 +170,7 @@ impl AuthService {
                     to_jsonb(a.runtime_account_provider), a.runtime_account_policy_revision, a.observed_runtime_account,
                     m.owner_account_id
              FROM agents a JOIN machines m ON (m.organization_id, m.id) = (a.organization_id, a.machine_id)
-             WHERE (a.organization_id, a.workspace_id, a.machine_id, a.id) = ($1, $2, $3, $4) AND a.removed_at IS NULL",
+             WHERE (a.organization_id, a.workspace_id, a.machine_id, a.id) = ($1, $2, $3, $4) AND a.removed_at IS NULL AND m.retired_at IS NULL",
         ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent)
          .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
         let caller_is_owner = owner == actor.account_id;
@@ -205,7 +205,7 @@ impl AuthService {
                  JOIN agent_credentials ac ON (ac.organization_id, ac.workspace_id, ac.agent_id, ac.credential_version)
                     = (a.organization_id, a.workspace_id, a.id, a.credential_version) AND ac.revoked_at IS NULL
                  WHERE (a.organization_id, a.workspace_id, a.machine_id, a.id) = ($1, $2, $3, $4)
-                    AND ((a.allowed_runtime_accounts IS NULL AND NOT (ra.observation->>'selectable')::boolean)
+                    AND m.retired_at IS NULL AND ((a.allowed_runtime_accounts IS NULL AND NOT (ra.observation->>'selectable')::boolean)
                       OR (a.allowed_runtime_accounts IS NOT NULL AND a.desired_runtime_account = ra.slot_id
                           AND (ra.observation->>'selectable')::boolean))
                     AND (a.observed_runtime_state IS NULL OR a.observed_runtime_state #>> '{effective,harness}'

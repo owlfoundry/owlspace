@@ -20,6 +20,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/accounts/{account}/avatar": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["account_avatar"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/accounts/{account}/disable": {
         parameters: {
             query?: never;
@@ -756,6 +772,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/machine-enrollments/{setup_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["enrollment_receipt"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/machines": {
         parameters: {
             query?: never;
@@ -782,7 +814,7 @@ export interface paths {
         get: operations["get_machine"];
         put?: never;
         post?: never;
-        delete?: never;
+        delete: operations["retire_machine"];
         options?: never;
         head?: never;
         patch?: never;
@@ -3628,6 +3660,7 @@ export interface components {
         AccountSummary: {
             /** Format: uuid */
             account_id: string;
+            avatar_url: string | null;
             display_name: string;
             /** Format: int64 */
             revision: number;
@@ -3856,6 +3889,8 @@ export interface components {
         };
         /** @enum {string} */
         AutomationState: "active" | "paused" | "completed" | "deleted";
+        /** Format: binary */
+        AvatarImage: string;
         BlockingGate: {
             /** Format: uuid */
             id: string;
@@ -3925,6 +3960,8 @@ export interface components {
             cli_install?: components["schemas"]["CliInstall"] | null;
             /** @description Active deployment banners for the current caller. */
             notices?: components["schemas"]["DeploymentNotice"][] | null;
+            /** @description Authorized Organization labels for the current caller. */
+            organization_badges?: components["schemas"]["OrganizationBadge"][];
             /** @description Whether permanent files and discussion attachments have a payload store. */
             space_files_enabled: boolean;
             /** @description Authorized extension surfaces for the current caller. */
@@ -4652,6 +4689,8 @@ export interface components {
             event_types: string[];
             /** @description Caller-generated 32-byte HMAC key, encoded as unpadded base64url. */
             signing_secret: string;
+            /** @description Omit or send null to target all Workspaces. */
+            target_workspace_ids?: string[] | null;
             url: string;
         };
         CreateProjectRoot: {
@@ -4810,6 +4849,17 @@ export interface components {
             code: string;
             /** Format: date-time */
             expires_at: string;
+            /** Format: uuid */
+            setup_id: string;
+        };
+        /** @description Status of a local enrollment issued to the signed-in account. */
+        EnrollmentReceipt: {
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            redeemed_machine_id: string | null;
+            /** Format: uuid */
+            setup_id: string;
         };
         EnrollmentRequest: {
             kind: components["schemas"]["MachineKind"];
@@ -5442,6 +5492,17 @@ export interface components {
             /** Format: uuid */
             gate_id: string;
         };
+        /** @description Caller-scoped label for one Organization in Browser discovery. */
+        OrganizationBadge: {
+            /** @description Same-origin absolute path, under the same rules as an extension surface. */
+            action_href?: string | null;
+            action_label?: string | null;
+            label: string;
+            /** Format: uuid */
+            organization_id: string;
+            /** @description Optional semantic tone, such as `neutral`, `accent`, or `warning`. */
+            tone?: string | null;
+        };
         /** @enum {string} */
         OrganizationKind: "fixed" | "team";
         OrganizationSpaceFileDrives: {
@@ -5476,6 +5537,7 @@ export interface components {
         OrgMembership: {
             /** Format: uuid */
             account_id: string;
+            avatar_url: string | null;
             display_name: string;
             role: components["schemas"]["OrgRole"];
         };
@@ -5496,6 +5558,8 @@ export interface components {
             organization_id: string;
             /** Format: int64 */
             revision: number;
+            /** @description Selected Workspaces for an Organization registration; null means all. */
+            target_workspace_ids: string[] | null;
             /** Format: date-time */
             updated_at: string;
             url: string;
@@ -6154,6 +6218,7 @@ export interface components {
         SessionContext: {
             /** Format: uuid */
             account_id: string;
+            avatar_url: string | null;
             capabilities?: components["schemas"]["CapabilitiesResponse"] | null;
             csrf_token: string;
             display_name: string;
@@ -6514,6 +6579,8 @@ export interface components {
             expected_revision: number;
             /** @description Replacement 32-byte HMAC key, encoded as unpadded base64url. */
             signing_secret?: string | null;
+            /** @description Omit to keep the selection; null restores all Workspaces. */
+            target_workspace_ids?: string[] | null;
         };
         UpdateProjectRoot: {
             logical_name?: string | null;
@@ -6636,6 +6703,7 @@ export interface components {
         WorkspaceHuman: {
             /** Format: uuid */
             account_id: string;
+            avatar_url: string | null;
             display_name: string;
             presence: components["schemas"]["HumanPresence"];
             /** Format: uuid */
@@ -6665,6 +6733,7 @@ export interface components {
         WorkspaceMembership: {
             /** Format: uuid */
             account_id: string;
+            avatar_url: string | null;
             display_name: string;
             /** Format: uuid */
             principal_id: string;
@@ -6794,6 +6863,65 @@ export interface operations {
                 };
             };
             /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    account_avatar: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                account: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Visible account avatar */
+            200: {
+                headers: {
+                    /** @description private, no-cache */
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    /** @description nosniff */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "image/jpeg": components["schemas"]["AvatarImage"];
+                    "image/png": components["schemas"]["AvatarImage"];
+                    "image/webp": components["schemas"]["AvatarImage"];
+                };
+            };
+            /** @description Visible avatar matches If-None-Match */
+            304: {
+                headers: {
+                    /** @description private, no-cache */
+                    "Cache-Control"?: string;
+                    ETag?: string;
+                    /** @description nosniff */
+                    "X-Content-Type-Options"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Avatar missing or not visible */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            /** @description Authentication failed */
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -9080,6 +9208,40 @@ export interface operations {
             };
         };
     };
+    enrollment_receipt: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                org: string;
+                setup_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Status of the caller's unexpired local enrollment */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EnrollmentReceipt"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_organization_machines: {
         parameters: {
             query?: never;
@@ -9135,6 +9297,38 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["MachineRegistration"];
                 };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    retire_machine: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Owner-bound Local Daemon permanently retired */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Authentication or action failed */
             default: {

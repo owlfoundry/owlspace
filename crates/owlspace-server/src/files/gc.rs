@@ -10,7 +10,7 @@ use uuid::Uuid;
 use crate::{
     authority::{AuthorityError, lock_busy},
     jobs::{
-        JobError, maintenance_unit_deadline, save_maintenance_checkpoint,
+        JobError, save_maintenance_checkpoint,
         scan::{Attempt, Queue, Scan},
     },
 };
@@ -249,6 +249,7 @@ pub struct FileJobs {
 
 #[derive(Default)]
 pub(crate) struct FileMaintenance {
+    pub(crate) budget_yield: crate::jobs::BudgetYield,
     pub(crate) processed: u64,
     pub(crate) failed: u64,
     pub(crate) more_possible: bool,
@@ -868,6 +869,13 @@ impl SpaceFiles {
         deadline: Instant,
         lease_token: Uuid,
     ) -> std::result::Result<FileMaintenance, JobError> {
+        if files_maintenance_unit_deadline(deadline, Instant::now()).is_none() {
+            return Ok(FileMaintenance {
+                budget_yield: crate::jobs::BudgetYield::Unattempted,
+                more_possible: true,
+                ..FileMaintenance::default()
+            });
+        }
         let limit = i64::from(batch);
         let (organization_id, order, namespace, mut revisit, mut retry): (Uuid, i16, Uuid, bool, bool) = sqlx::query_as(
             "SELECT organization_id,scope_order,workspace_id,needs_revisit,needs_retry FROM file_maintenance_cursor WHERE singleton",
@@ -887,7 +895,9 @@ impl SpaceFiles {
         }
         let mut batch = FileMaintenance::default();
         for key @ (organization_id, order, namespace) in scopes {
-            let Some(unit_deadline) = maintenance_unit_deadline(deadline) else {
+            let Some(unit_deadline) = files_maintenance_unit_deadline(deadline, Instant::now())
+            else {
+                batch.budget_yield = crate::jobs::BudgetYield::Unattempted;
                 more_scopes = true;
                 break;
             };
@@ -989,6 +999,12 @@ impl SpaceFiles {
     }
 }
 
+fn files_maintenance_unit_deadline(deadline: Instant, now: Instant) -> Option<Instant> {
+    let reserve = std::time::Duration::from_millis(500);
+    let net_budget = std::time::Duration::from_secs(2);
+    (deadline.saturating_duration_since(now) >= net_budget + reserve).then(|| deadline - reserve)
+}
+
 // Every counter writer takes the Organization fence before its leaf, so this repair has a
 // stable snapshot and cannot overwrite a concurrent delta. Admission never runs these sums.
 async fn refresh_organization_total(db: &mut PgConnection, org: Uuid) -> sqlx::Result<()> {
@@ -1033,4 +1049,24 @@ pub(super) async fn locked_workspace_deleted(
     Ok(sqlx::query_scalar(
         "SELECT status = 'deleted' FROM workspaces WHERE (organization_id, id) = ($1,$2) FOR UPDATE",
     ).bind(scope.organization_id).bind(scope.workspace_id).fetch_optional(db).await?)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::{Instant, files_maintenance_unit_deadline};
+
+    #[test]
+    fn file_accounting_reserves_work_and_checkpoint_budget() {
+        let now = Instant::now();
+        assert_eq!(
+            files_maintenance_unit_deadline(now + Duration::from_millis(2_499), now),
+            None
+        );
+        assert_eq!(
+            files_maintenance_unit_deadline(now + Duration::from_millis(2_500), now),
+            Some(now + Duration::from_secs(2)),
+        );
+    }
 }

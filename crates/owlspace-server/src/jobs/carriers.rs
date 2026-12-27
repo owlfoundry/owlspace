@@ -266,7 +266,7 @@ pub(super) async fn run(
             UNION ALL SELECT LEAST(CASE WHEN state = 'pending' THEN pending_expires_at END, authority_expires_at), $2
                 FROM ws_connections WHERE kick_requested_at IS NULL AND (state = 'pending' OR authority_expires_at IS NOT NULL)
             UNION ALL SELECT COALESCE(binding_lease_until, binding_retry_at), $3
-                FROM machines WHERE binding_version > acked_binding_version
+                FROM machines WHERE retired_at IS NULL AND binding_version > acked_binding_version
             ) deadlines")
             .bind(kicked == 0 && promoted == 0).bind(promoted == 0).bind(bindings_sent == 0)
             .bind(RETRY_DELAY.as_seconds_f64()).fetch_one(pool),
@@ -344,7 +344,7 @@ async fn binding_round(pool: &PgPool, gateway: &GatewayClient, limit: u32) -> sq
     }
     let batch = i64::from(limit);
     let bindings: Vec<BindingAttempt> = sqlx::query_as("WITH due AS (SELECT organization_id, id FROM machines
-        WHERE binding_version > acked_binding_version AND COALESCE(binding_lease_until, binding_retry_at) <= statement_timestamp()
+        WHERE retired_at IS NULL AND binding_version > acked_binding_version AND COALESCE(binding_lease_until, binding_retry_at) <= statement_timestamp()
         ORDER BY COALESCE(binding_lease_until, binding_retry_at), organization_id, id LIMIT $1 FOR UPDATE SKIP LOCKED)
         UPDATE machines m SET binding_lease_until = statement_timestamp() + interval '5 minutes'
         FROM due WHERE (m.organization_id, m.id) = (due.organization_id, due.id)
@@ -538,7 +538,7 @@ async fn settle_binding(
         "SELECT c.* FROM ws_connections c JOIN machines m
         ON (c.organization_id, c.machine_id) = (m.organization_id, m.id)
         WHERE (m.organization_id, m.id, m.binding_lease_until) = ($1, $2, $3)
-        AND m.binding_version > m.acked_binding_version AND c.kind = 'machine' AND c.state = 'open'
+        AND m.retired_at IS NULL AND m.binding_version > m.acked_binding_version AND c.kind = 'machine' AND c.state = 'open'
         AND c.credential_version = m.credential_version AND c.kick_requested_at IS NULL
         ORDER BY c.connection_epoch DESC LIMIT 1",
     )

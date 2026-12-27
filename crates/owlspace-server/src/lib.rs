@@ -41,7 +41,7 @@ use axum::{
 use clap::ValueEnum;
 use owlspace_types::{
     ApiCapability, CapabilitiesResponse, CliInstall, DeploymentCapabilities, DeploymentNotice,
-    ExtensionSurface, HealthResponse, MachineCapabilitiesResponse, TenancyMode,
+    ExtensionSurface, HealthResponse, MachineCapabilitiesResponse, OrganizationBadge, TenancyMode,
 };
 use serde::Deserialize;
 use sqlx::{PgConnection, PgPool};
@@ -146,6 +146,15 @@ pub trait CapabilitiesProvider: Send + Sync + 'static {
         _db: &'a mut PgConnection,
     ) -> Pin<Box<dyn Future<Output = BrowserCapabilities> + Send + 'a>> {
         Box::pin(std::future::ready(BrowserCapabilities::default()))
+    }
+
+    /// Resolve Organization labels for an eligible caller on the same snapshot.
+    fn organization_badges<'a>(
+        &'a self,
+        _caller: BrowserCapabilityCaller,
+        _db: &'a mut PgConnection,
+    ) -> Pin<Box<dyn Future<Output = Vec<OrganizationBadge>> + Send + 'a>> {
+        Box::pin(std::future::ready(Vec::new()))
     }
 }
 
@@ -553,6 +562,7 @@ impl ServerBuilder {
                     auth_local_signup: config.auth_local_signup_enabled,
                     space_files_enabled: false,
                     surfaces: Vec::new(),
+                    organization_badges: Vec::new(),
                     notices: None,
                     web_push_vapid_public_key: None,
                     cli_install: config.cli_install.clone(),
@@ -876,9 +886,30 @@ impl BrowserDiscovery {
             let extensions = provider.browser_capabilities(caller, snapshot).await;
             response.surfaces = extensions.surfaces;
             response.notices = extensions.notices;
+            if let Some(caller) = caller.filter(|caller| !caller.must_change_password) {
+                response.organization_badges = provider.organization_badges(caller, snapshot).await;
+                for badge in &mut response.organization_badges {
+                    if badge
+                        .action_href
+                        .as_deref()
+                        .is_some_and(|href| !same_origin_path(href))
+                    {
+                        badge.action_href = None;
+                        badge.action_label = None;
+                    }
+                }
+            }
         }
         response
     }
+}
+
+fn same_origin_path(path: &str) -> bool {
+    path.starts_with('/')
+        && !path.starts_with("//")
+        && !path
+            .bytes()
+            .any(|byte| byte == b'\\' || byte <= b' ' || byte == 127)
 }
 
 #[derive(Clone)]

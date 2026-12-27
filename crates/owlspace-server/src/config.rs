@@ -594,6 +594,7 @@ impl Default for ServerConfig {
 #[derive(Clone, Debug, Default)]
 pub struct OwlAuthConfig {
     pub origin: Option<String>,
+    pub avatar_allowed_hosts: Option<String>,
     pub project_public_id: Option<String>,
     pub project_id: Option<String>,
     pub app_id: Option<String>,
@@ -895,6 +896,7 @@ impl ServerConfig {
             let base_secret = |name, file| secret_env(&env, name, &[name], &[file]);
             config.owlauth = OwlAuthConfig {
                 origin: env_text(&env, "OWLSPACE_OWLAUTH_ORIGIN")?,
+                avatar_allowed_hosts: env_text(&env, "OWLSPACE_AVATAR_ALLOWED_HOSTS")?,
                 project_public_id: env_text(&env, "OWLSPACE_OWLAUTH_PROJECT_PUBLIC_ID")?,
                 project_id: env_text(&env, "OWLSPACE_OWLAUTH_PROJECT_ID")?,
                 app_id: env_text(&env, "OWLSPACE_OWLAUTH_APP_ID")?,

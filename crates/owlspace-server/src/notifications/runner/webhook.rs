@@ -31,6 +31,7 @@ pub(super) struct Candidate {
 #[derive(sqlx::FromRow)]
 struct Registration {
     workspace_id: Option<Uuid>,
+    target_workspace_ids: Option<Vec<Uuid>>,
     url: String,
     signing_secret_envelope: Vec<u8>,
     enabled: bool,
@@ -156,9 +157,9 @@ impl WebhookRunner {
             tracing::debug!(queue = "webhook", skipped_busy = 1, "authority unavailable");
             return Ok(Claim::Unchanged);
         }
-        let registration: Option<Registration> = match sqlx::query_as("SELECT workspace_id, url, signing_secret_envelope, enabled, event_types
-            FROM outbound_webhooks WHERE organization_id = $1 AND id = $2 AND (workspace_id IS NULL OR workspace_id = $3) FOR NO KEY UPDATE NOWAIT")
-            .bind(key.organization_id).bind(key.webhook_id).bind(key.workspace_id).fetch_optional(&mut *tx).await
+        let registration: Option<Registration> = match sqlx::query_as("SELECT workspace_id, target_workspace_ids, url, signing_secret_envelope, enabled, event_types
+            FROM outbound_webhooks WHERE organization_id = $1 AND id = $2 FOR NO KEY UPDATE NOWAIT")
+             .bind(key.organization_id).bind(key.webhook_id).fetch_optional(&mut *tx).await
         {
             Ok(row) => row,
             Err(error) if lock_busy(&error) => {
@@ -212,6 +213,16 @@ impl WebhookRunner {
             .await?;
             tx.commit().await?;
             return Ok(Claim::Updated);
+        }
+        let in_scope = registration
+            .workspace_id
+            .is_none_or(|id| id == key.workspace_id)
+            && registration
+                .target_workspace_ids
+                .as_ref()
+                .is_none_or(|ids| ids.contains(&key.workspace_id));
+        if !in_scope {
+            return finish_without_send(tx, key, "skipped", "skipped_ineligible").await;
         }
         let workspace_allows: bool = sqlx::query_scalar(
             "SELECT status = 'active' AND ($3 OR inherit_org_webhooks)
