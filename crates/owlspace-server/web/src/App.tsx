@@ -38,7 +38,9 @@ import {
 import {
   agentsRedirect,
   defaultWorkspace,
+  firstSettings,
   inboxWorkspace,
+  organizationSettingsPath,
   recentWorkspaceKey,
   readRecentWorkspace,
   resolveSettings,
@@ -49,12 +51,14 @@ import {
   safeReturn,
   surfaceOpenId,
   workspacePath,
+  type Org,
 } from "./routes";
 import { AppShell } from "./shell/AppShell";
 import { AppShellSkeleton, isShellStartupPath } from "./shell/AppShellSkeleton";
 import { useShellGuard } from "./shell/NavigationGuard";
 import {
   accountSurfaces,
+  organizationNavSurfaces,
   resolveSurfaceOpen,
   surfaceLinks,
 } from "./shell/extension-surfaces";
@@ -124,13 +128,19 @@ function OpenSurface({ target }: { target: string | null }) {
 
 function EntrySurfaces({
   capabilities,
+  org,
 }: {
   capabilities: Schema<"CapabilitiesResponse">;
+  org?: Org | undefined;
 }) {
   const guard = useShellGuard(false);
+  const links = surfaceLinks(capabilities.surfaces);
   return (
     <SurfaceActions
-      links={accountSurfaces(surfaceLinks(capabilities.surfaces))}
+      links={[
+        ...organizationNavSurfaces(links, org),
+        ...accountSurfaces(links),
+      ]}
       open={guard.openExternal}
     />
   );
@@ -308,16 +318,32 @@ function AvailableWorkspaces({
   const empty = session.organizations.length === 0;
   const creatingFirstOrganization =
     tenancy === "multi_organization" && (empty || openingFirstOrganization);
+  const visibleWorkspaces = organizations.flatMap((org) =>
+    org.workspaces
+      .filter(({ lifecycle }) => lifecycle !== "deleted")
+      .map((ws) => ({ org, ws })),
+  );
+  const scopedOrgState = scopedOrg
+    ? {
+        account: session.account_id,
+        organizationId: scopedOrg.organization_id,
+      }
+    : undefined;
+  const scopedOrgSettingsPage = scopedOrg
+    ? firstSettings("organization", scopedOrg)
+    : undefined;
   return (
     <AuthFrame
-      kicker={t("cloud.access")}
-      title={t(
+      kicker={scopedOrg ? t("app.organization") : t("cloud.access")}
+      title={
         creatingFirstOrganization
-          ? "app.welcomeToOwlSpace"
+          ? t("app.welcomeToOwlSpace")
           : empty
-            ? "app.youReSignedIn"
-            : "app.openAWorkspace",
-      )}
+            ? t("app.youReSignedIn")
+            : scopedOrg
+              ? scopedOrg.name
+              : t("app.openAWorkspace")
+      }
       detail={t("app.signedInAs", {
         account: session.email ?? session.display_name,
       })}
@@ -347,22 +373,35 @@ function AvailableWorkspaces({
       ) : (
         <>
           <p className="muted">
-            {pathname === "/workspaces" || scopedOrg
-              ? t("app.noAccessibleDefaultWorkspaceWasFoundChoose")
-              : t("app.thisLinkDoesNotPointToA")}
+            {scopedOrg && visibleWorkspaces.length === 0
+              ? t("app.noReadableWorkspacesInOrganization", {
+                  name: scopedOrg.name,
+                })
+              : pathname === "/workspaces" || scopedOrg
+                ? t("app.noAccessibleDefaultWorkspaceWasFoundChoose")
+                : t("app.thisLinkDoesNotPointToA")}
           </p>
-          {organizations.flatMap((org) =>
-            org.workspaces
-              .filter(({ lifecycle }) => lifecycle !== "deleted")
-              .map((ws) => (
-                <Link
-                  className="button"
-                  key={ws.workspace_id}
-                  to={workspacePath(tenancy, org, ws)}
-                >
-                  {org.name} / {ws.name}
-                </Link>
-              )),
+          {visibleWorkspaces.map(({ org, ws }) => (
+            <Link
+              className="button"
+              key={ws.workspace_id}
+              to={workspacePath(tenancy, org, ws)}
+            >
+              {org.name} / {ws.name}
+            </Link>
+          ))}
+          {scopedOrg && scopedOrgSettingsPage && (
+            <Link
+              className="button"
+              to={organizationSettingsPath(
+                tenancy,
+                scopedOrg,
+                scopedOrgSettingsPage,
+              )}
+              state={scopedOrgState}
+            >
+              {t("settings.organization")}
+            </Link>
           )}
           {scopedOrg && (
             <Link to="/workspaces">{t("app.allAccessibleWorkspaces")}</Link>
@@ -380,8 +419,10 @@ function AvailableWorkspaces({
           />
         </>
       )}
-      <EntrySurfaces capabilities={capabilities} />
-      <Link to="/account">{t("app.accountAmpTheme")}</Link>
+      <EntrySurfaces capabilities={capabilities} org={scopedOrg} />
+      <Link to="/account" state={scopedOrgState}>
+        {t("app.accountAmpTheme")}
+      </Link>
       <ErrorState error={logout.error} />
       <Button
         disabled={logout.pending}

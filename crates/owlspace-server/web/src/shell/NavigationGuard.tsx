@@ -15,9 +15,17 @@ import {
   type DraftWarning,
 } from "../components/ui/navigation-lock";
 import { useLocale } from "../i18n/provider";
-import { blockAgentContextNavigation, type Section } from "../routes";
+import {
+  blockAgentContextNavigation,
+  type BlockOrgScope,
+  type Section,
+} from "../routes";
 
-export function useShellGuard(externalLock: boolean, pageDirty = false) {
+export function useShellGuard(
+  externalLock: boolean,
+  pageDirty = false,
+  orgScope?: BlockOrgScope,
+) {
   const [locks, setLocks] = useState(0);
   const acquireLock = useCallback(() => {
     setLocks((count) => count + 1);
@@ -36,6 +44,8 @@ export function useShellGuard(externalLock: boolean, pageDirty = false) {
   const dirty = pageDirty || drafts.length > 0;
   const [leave, setLeave] = useState<(() => void) | null>(null);
   const approvedUnload = useRef(false);
+  const orgScopeRef = useRef(orgScope);
+  orgScopeRef.current = orgScope;
   const shouldBlock = useCallback<BlockerFunction>(
     (attempt) =>
       blockAgentContextNavigation(
@@ -43,6 +53,7 @@ export function useShellGuard(externalLock: boolean, pageDirty = false) {
         locked,
         pageDirty,
         drafts.map(({ key }) => key),
+        orgScopeRef.current,
       ),
     [locked, pageDirty, drafts],
   );

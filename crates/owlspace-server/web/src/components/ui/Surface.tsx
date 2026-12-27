@@ -197,6 +197,22 @@ export function Dialog({
         )
           close();
       }}
+      onKeyDown={(event) => {
+        if (
+          event.key !== "Escape" ||
+          event.defaultPrevented ||
+          event.nativeEvent.isComposing
+        )
+          return;
+        try {
+          if (event.currentTarget.querySelector(":popover-open")) return;
+        } catch {
+          /* Minimal test DOM shims do not implement :popover-open. */
+        }
+        event.stopPropagation();
+        event.preventDefault();
+        if (dismissible) close();
+      }}
       onCancel={(event) => {
         if (event.target !== event.currentTarget) return;
         event.stopPropagation();

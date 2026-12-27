@@ -115,6 +115,21 @@
   gap: 12px;
   min-inline-size: 0;
 }
+.credential-mcp-card {
+  padding: 14px 16px;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+  background: var(--owl-surface-subtle);
+}
+.credential-mcp-card .eyebrow,
+.credential-reveal-extra .eyebrow {
+  color: var(--owl-subtle);
+  margin: 0;
+}
+.credential-mcp-card p,
+.credential-reveal-extra p {
+  margin: 0;
+}
 .credential-count {
   color: var(--owl-muted);
   font-size: 12px;

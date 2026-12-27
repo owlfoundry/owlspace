@@ -21,6 +21,7 @@ import {
   Option,
 } from "./index";
 import { useAction } from "./action";
+import { useNavigationDraft } from "./navigation-lock";
 
 export function authorized<T>({
   response,
@@ -127,13 +128,47 @@ export type Reveal = { label: string } & (
 export function SecretReveal({
   reveal,
   close,
+  guard = true,
+  children,
 }: {
   reveal: Reveal;
   close: () => void;
+  guard?: boolean;
+  children?: ReactNode;
 }) {
+  const { t } = useLocale();
+  const [warn, setWarn] = useState(false);
+  useNavigationDraft(guard, undefined, "runtime.tokenCloseWarning");
+  const requestClose = () => {
+    if (guard) setWarn(true);
+    else close();
+  };
+  const alert = warn ? (
+    <p className="callout" role="alert">
+      {t("runtime.tokenCloseWarning")}
+    </p>
+  ) : undefined;
+  const footer = warn ? (
+    <>
+      <Button onClick={() => setWarn(false)}>{t("common.cancel")}</Button>
+      <Button variant="danger" onClick={close}>
+        {t("common.close")}
+      </Button>
+    </>
+  ) : (
+    <Button variant="primary" onClick={close}>
+      {t("common.done")}
+    </Button>
+  );
   return (
-    <Dialog title={reveal.label} open close={close}>
-      <SecretContent reveal={reveal} close={close} />
+    <Dialog
+      title={reveal.label}
+      open
+      close={requestClose}
+      alert={alert}
+      footer={footer}
+    >
+      <SecretContent reveal={reveal}>{children}</SecretContent>
     </Dialog>
   );
 }
@@ -144,27 +179,33 @@ export function SecretContent({
   children,
 }: {
   reveal: Reveal;
-  close: () => void;
+  close?: () => void;
   children?: ReactNode;
 }) {
   const { t } = useLocale();
   return (
-    <>
+    <div className="stack">
       <p className="callout">{t("secrets.copyNow")}</p>
       {"command" in reveal ? (
         <div className="stack" aria-label={t("secrets.command")}>
-          <CodeBlock code={reveal.command} />
+          <CodeBlock
+            code={reveal.command}
+            language={t("secrets.command")}
+            wrap
+          />
         </div>
       ) : (
         <div className="stack" aria-label={t("secrets.oneTime")}>
-          <CodeBlock code={reveal.value} />
+          <CodeBlock code={reveal.value} language={t("secrets.oneTime")} wrap />
         </div>
       )}
       {children}
-      <FormActions>
-        <Button onClick={close}>{t("common.done")}</Button>
-      </FormActions>
-    </>
+      {close && (
+        <FormActions>
+          <Button onClick={close}>{t("common.done")}</Button>
+        </FormActions>
+      )}
+    </div>
   );
 }
 

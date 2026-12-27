@@ -564,17 +564,59 @@ export function workspaceReturn(
   );
 }
 
+export type BlockOrgScope = {
+  tenancy: Tenancy;
+  organizations: Org[];
+  account: string;
+  recent?: string | null | undefined;
+};
+
+function resolvedStateOrgId(
+  pathname: string,
+  state: unknown,
+  orgScope: BlockOrgScope,
+): string | undefined {
+  const personal = personalRoute(
+    pathname,
+    orgScope.tenancy === "multi_organization",
+  );
+  if (!personal || personal.org) return undefined;
+  return (
+    settingsEntry(
+      orgScope.tenancy,
+      orgScope.organizations,
+      orgScope.account,
+      state,
+    ).org ??
+    inboxWorkspace(orgScope.organizations, orgScope.recent)?.org ??
+    orgScope.organizations[0]
+  )?.organization_id;
+}
+
 export function blockAgentContextNavigation(
   { currentLocation, nextLocation }: Parameters<BlockerFunction>[0],
   navigationLocked: boolean,
   contextDirty: boolean,
   draftQueryKeys: readonly (string | undefined)[] = [],
+  orgScope?: BlockOrgScope,
 ) {
   const changedPath = currentLocation.pathname !== nextLocation.pathname;
+  const changedStateOrg =
+    !changedPath &&
+    orgScope !== undefined &&
+    resolvedStateOrgId(
+      currentLocation.pathname,
+      currentLocation.state,
+      orgScope,
+    ) !==
+      resolvedStateOrgId(nextLocation.pathname, nextLocation.state, orgScope);
   return navigationLocked
-    ? changedPath || currentLocation.search !== nextLocation.search
+    ? changedPath ||
+        currentLocation.search !== nextLocation.search ||
+        changedStateOrg
     : (contextDirty || draftQueryKeys.length > 0) &&
         (changedPath ||
+          changedStateOrg ||
           draftQueryKeys.some(
             (key) =>
               key !== undefined &&
