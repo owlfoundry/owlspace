@@ -343,6 +343,40 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
       `https://owlspace.test/billing/orgs/${orgAId}`,
     ]);
 
+    const navigation = {
+      surface_id: "manage",
+      scope: "organization",
+      scope_id: orgAId,
+      slot: "navigation",
+      label: "Manage",
+      href: `/billing/orgs/${orgAId}`,
+    };
+    const showLink = async (link) => {
+      await act(() => setCaps({ ...capsWithBadges, surfaces: [link] }));
+      return dom.findAll(
+        dom.container,
+        (el) => el.tagName === "BUTTON" && el.textContent === "Manage",
+      );
+    };
+    const actions = await showLink(navigation);
+    assert.equal(actions.length, 1);
+    const nav = dom.findAll(dom.container, (el) => el.tagName === "NAV")[0];
+    assert.equal(actions[0], button(dom, "Manage", nav));
+    assert.match(dom.container.textContent, /Growth/);
+    assert.equal(
+      (await showLink({ ...navigation, href: `${navigation.href}?view=all` }))
+        .length,
+      2,
+    );
+    assert.equal(
+      (await showLink({ ...navigation, label: "Details" })).length,
+      1,
+    );
+    assert.equal(
+      (await showLink({ ...navigation, scope_id: orgBId })).length,
+      1,
+    );
+
     // When organization_badges is omitted, zero badge strip placeholders render.
     await act(async () => {
       setCaps({ ...capsWithBadges, organization_badges: undefined });

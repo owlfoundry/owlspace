@@ -113,6 +113,9 @@
   flex: 1;
   min-inline-size: 0;
 }
+.workspace-switchers .picker-panel {
+  inline-size: min(280px, calc(100vw - 64px));
+}
 .workspace-switcher .picker-trigger {
   border-color: transparent;
   background: transparent;
@@ -140,19 +143,22 @@
 }
 .org-badge-option {
   display: inline-flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  min-inline-size: 0;
+  gap: 2px 6px;
   max-inline-size: 100%;
 }
-.org-badge-option-name {
+.picker-trigger .org-badge-option-name {
+  flex: 1 1 4em;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.org-badge-option > .pill {
-  flex: none;
+:is(.org-badge-option, .org-badge-strip) > .pill {
+  max-inline-size: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 .org-badge-strip {
   display: flex;

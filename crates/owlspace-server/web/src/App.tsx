@@ -138,6 +138,10 @@ function EntrySurfaces({
 }) {
   const guard = useShellGuard(false);
   const links = surfaceLinks(capabilities.surfaces);
+  const navigation = [
+    ...organizationNavSurfaces(links, org),
+    ...accountSurfaces(links),
+  ];
   const badge = org
     ? organizationBadges(capabilities.organization_badges, organizations).get(
         org.organization_id,
@@ -145,14 +149,12 @@ function EntrySurfaces({
     : undefined;
   return (
     <>
-      <OrganizationBadgeStrip badge={badge} open={guard.openExternal} />
-      <SurfaceActions
-        links={[
-          ...organizationNavSurfaces(links, org),
-          ...accountSurfaces(links),
-        ]}
+      <OrganizationBadgeStrip
+        badge={badge}
+        navigation={navigation}
         open={guard.openExternal}
       />
+      <SurfaceActions links={navigation} open={guard.openExternal} />
     </>
   );
 }

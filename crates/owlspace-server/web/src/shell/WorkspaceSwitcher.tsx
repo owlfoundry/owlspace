@@ -22,6 +22,7 @@ export function WorkspaceSwitcher({
   tenancy,
   organizations,
   orgLinks,
+  sidebarLinks,
   badges,
   openSurface,
   allowCreate,
@@ -32,6 +33,7 @@ export function WorkspaceSwitcher({
 }: WorkspaceProps & {
   organizations: Schema<"SessionContext">["organizations"];
   orgLinks: readonly SurfaceLink[];
+  sidebarLinks: readonly SurfaceLink[];
   badges?: ReadonlyMap<string, ResolvedOrganizationBadge>;
   openSurface: (_href: string) => void;
   allowCreate: boolean;
@@ -81,71 +83,68 @@ export function WorkspaceSwitcher({
             : []),
         ]}
       />
-      {tenancy === "multi_organization" ? (
-        <>
-          <Combobox
-            aria-label={t("nav.switchOrganization")}
-            className="organization-switcher"
-            value={org.organization_id}
-            onValueChange={(id) => {
-              const extension = extensions.find(({ value }) => value === id);
-              if (extension) return openSurface(extension.href);
-              if (id === createOrganization) {
-                createOrg();
-                return;
-              }
-              const candidates = organizations.filter(
-                (candidate) => candidate.organization_id === id,
-              );
-              const next = inbox
-                ? inboxWorkspace(candidates)
-                : defaultWorkspace(candidates);
-              open(
-                next
-                  ? workspacePath(
-                      tenancy,
-                      next.org,
-                      next.workspace,
-                      inbox ? "inbox" : undefined,
-                    )
-                  : `/organization/${id}`,
-              );
-            }}
-            options={[
-              ...organizations.map((candidate) => {
-                const badge = badges?.get(candidate.organization_id);
-                return {
-                  value: candidate.organization_id,
-                  label: candidate.name,
-                  ...(badge
-                    ? {
-                        presentation: (
-                          <OrganizationOptionLabel
-                            name={candidate.name}
-                            badge={badge}
-                          />
-                        ),
-                      }
-                    : {}),
-                };
-              }),
-              ...extensions,
-              {
-                value: createOrganization,
-                label: t("workspace.createOrganization"),
-                icon: <Icon name="plus" />,
-              },
-            ]}
-          />
-          <OrganizationBadgeStrip
-            badge={activeBadge}
-            open={openSurface}
-            showLabel={false}
-          />
-        </>
-      ) : (
-        <OrganizationBadgeStrip badge={activeBadge} open={openSurface} />
+      {tenancy === "multi_organization" && (
+        <Combobox
+          aria-label={t("nav.switchOrganization")}
+          className="organization-switcher"
+          value={org.organization_id}
+          onValueChange={(id) => {
+            const extension = extensions.find(({ value }) => value === id);
+            if (extension) return openSurface(extension.href);
+            if (id === createOrganization) {
+              createOrg();
+              return;
+            }
+            const candidates = organizations.filter(
+              (candidate) => candidate.organization_id === id,
+            );
+            const next = inbox
+              ? inboxWorkspace(candidates)
+              : defaultWorkspace(candidates);
+            open(
+              next
+                ? workspacePath(
+                    tenancy,
+                    next.org,
+                    next.workspace,
+                    inbox ? "inbox" : undefined,
+                  )
+                : `/organization/${id}`,
+            );
+          }}
+          options={[
+            ...organizations.map((candidate) => {
+              const badge = badges?.get(candidate.organization_id);
+              return {
+                value: candidate.organization_id,
+                label: candidate.name,
+                ...(badge
+                  ? {
+                      presentation: (
+                        <OrganizationOptionLabel
+                          name={candidate.name}
+                          badge={badge}
+                        />
+                      ),
+                    }
+                  : {}),
+              };
+            }),
+            ...extensions,
+            {
+              value: createOrganization,
+              label: t("workspace.createOrganization"),
+              icon: <Icon name="plus" />,
+            },
+          ]}
+        />
       )}
+      <OrganizationBadgeStrip
+        badge={activeBadge}
+        navigation={sidebarLinks}
+        open={openSurface}
+        showLabel={tenancy !== "multi_organization"}
+      />
     </div>
   );
 }
