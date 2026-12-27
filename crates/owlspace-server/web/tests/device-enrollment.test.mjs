@@ -110,6 +110,14 @@ test("the local wizard renders first, issues once per click, and discards a late
             organizations: [],
           });
         if (path.endsWith("/capabilities")) return Response.json(capabilities);
+        if (path.includes("/machine-enrollments/")) {
+          const setupId = path.split("/").pop();
+          return Response.json({
+            setup_id: setupId,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            redeemed_machine_id: null,
+          });
+        }
         assert.match(path, /\/machine-enrollments$/);
         const reply = Promise.withResolvers();
         requests.push({
@@ -133,7 +141,7 @@ test("the local wizard renders first, issues once per click, and discards a late
   const refresh = t.mock.fn(async () => {});
   function Fixture() {
     const [open, setOpen] = useState(true);
-    const enrollment = useLocalEnrollment(org.organization_id);
+    const enrollment = useLocalEnrollment("operator", org.organization_id);
     return open
       ? h(AddMachine, {
           org,
@@ -191,6 +199,7 @@ test("the local wizard renders first, issues once per click, and discards a late
     await act(async () => {
       requests[0].resolve(
         Response.json({
+          setup_id: "20000000-0000-4000-8000-000000000001",
           code: "stale-fixture-code",
           expires_at: new Date(Date.now() + 60_000).toISOString(),
         }),
@@ -208,6 +217,7 @@ test("the local wizard renders first, issues once per click, and discards a late
     await act(async () => {
       requests[1].resolve(
         Response.json({
+          setup_id: "20000000-0000-4000-8000-000000000002",
           code: "new-fixture-code",
           expires_at: new Date(Date.now() + 60_000).toISOString(),
         }),
@@ -225,13 +235,15 @@ test("the local wizard renders first, issues once per click, and discards a late
 });
 
 for (const result of ["attached", "unattached", "organization-only"]) {
-  test(`the organization wizard follows the reissued scope: ${result}`, async (t) => {
+  test(`the organization wizard follows the reissued scope via exact setup_id receipt: ${result}`, async (t) => {
     const dom = createTestDom();
     const orgId = "10000000-0000-4000-8000-000000000011";
     const a = "10000000-0000-4000-8000-000000000021";
     const b = "10000000-0000-4000-8000-000000000022";
     const machA = "10000000-0000-4000-8000-000000000031";
     const machB = "10000000-0000-4000-8000-000000000032";
+    const setupA = "20000000-0000-4000-8000-000000000011";
+    const setupB = "20000000-0000-4000-8000-000000000012";
     const workspace = (workspace_id, name) => ({
       workspace_id,
       name,
@@ -250,9 +262,19 @@ for (const result of ["attached", "unattached", "organization-only"]) {
       kind: "local_daemon",
       owned_by_me: true,
       credential_active: true,
-      observed_runtime_capabilities: { harnesses: [] },
+      observed_runtime_capabilities: {
+        reported_at: "2026-12-27T00:00:00Z",
+        harnesses: [
+          {
+            harness: "claude",
+            version: "1.0.2",
+            available_channels: ["headless-stream"],
+          },
+        ],
+      },
     });
     let machines = [];
+    const redeemedBySetup = new Map();
     const issued = [];
     const { vite, root } = await lifecycleHarness(
       t,
@@ -272,11 +294,21 @@ for (const result of ["attached", "unattached", "organization-only"]) {
             return Response.json({ auth_owlauth: false });
           if (path.endsWith("/machines"))
             return Response.json(path.includes("/workspaces/") ? [] : machines);
+          if (path.includes("/machine-enrollments/")) {
+            const setupId = path.split("/").pop();
+            return Response.json({
+              setup_id: setupId,
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+              redeemed_machine_id: redeemedBySetup.get(setupId) ?? null,
+            });
+          }
           assert.match(path, /\/machine-enrollments$/);
           assert.equal(request.method, "POST");
           const { workspace_ids } = await request.json();
           issued.push(workspace_ids);
+          const setup_id = issued.length === 1 ? setupA : setupB;
           return Response.json({
+            setup_id,
             code: `fixture-code-${issued.length}`,
             expires_at: new Date(Date.now() + 60_000).toISOString(),
           });
@@ -323,12 +355,11 @@ for (const result of ["attached", "unattached", "organization-only"]) {
     };
     const registrationKey = ["organization-machines", orgId, false, "operator"];
     queryClient.setQueryData(registrationKey, machines);
-    const report = (row) =>
-      act(async () => {
-        machines = [...machines, row];
-        queryClient.setQueryData(registrationKey, machines);
-        await delay(0);
-      });
+    const redeemAndRefresh = async (setupId, row) => {
+      machines = [...machines, row];
+      redeemedBySetup.set(setupId, row.machine_id);
+      await click(inDialog("Refresh status"));
+    };
     try {
       await act(() =>
         root.render(
@@ -342,8 +373,13 @@ for (const result of ["attached", "unattached", "organization-only"]) {
       assert.deepEqual(issued, [], "opening a deep link does not issue a code");
       await click(inDialog("Register device"));
       assert.deepEqual(issued, [[a]]);
-      await report(machine(machA, "Device A", [a]));
+      await redeemAndRefresh(setupA, machine(machA, "Device A", [a]));
       assert.match(dialog().textContent, /Device A/);
+      assert.doesNotMatch(
+        dialog().textContent,
+        /fixture-code-1/,
+        "one-time enrollment code must be scrubbed from DOM once redeemed",
+      );
       assert.ok(inDialog("Add Agent"));
 
       const orgOnly = result === "organization-only";
@@ -371,7 +407,8 @@ for (const result of ["attached", "unattached", "organization-only"]) {
       await click(inDialog("Register with this workspace scope"));
       assert.deepEqual(issued, [[a], orgOnly ? [] : [b]]);
       assert.match(dialog().textContent, /fixture-code-2/);
-      await report(
+      await redeemAndRefresh(
+        setupB,
         machine(machB, "Device B", result === "attached" ? [b] : []),
       );
       assert.match(dialog().textContent, /Device B.*Runtime reported/);
@@ -380,7 +417,7 @@ for (const result of ["attached", "unattached", "organization-only"]) {
         assert.equal(inDialog("Attach to Workspace"), undefined);
         assert.doesNotMatch(
           dialog().textContent,
-          /Attach this Machine to the Workspace/,
+          /Attach this device to the Workspace/,
         );
         return;
       }
@@ -408,3 +445,757 @@ for (const result of ["attached", "unattached", "organization-only"]) {
     }
   });
 }
+
+test("concurrent A/B out-of-order receipts, account switch, and 404 revocation never cross-bind or leak one-time codes", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsA = "10000000-0000-4000-8000-000000000021";
+  const wsB = "10000000-0000-4000-8000-000000000022";
+  const machA = "10000000-0000-4000-8000-000000000031";
+  const machB = "10000000-0000-4000-8000-000000000032";
+  const setupA = "20000000-0000-4000-8000-000000000021";
+  const setupB = "20000000-0000-4000-8000-000000000022";
+  const org = {
+    organization_id: orgId,
+    role: "owner",
+    workspaces: [
+      {
+        workspace_id: wsA,
+        name: "Alpha",
+        lifecycle: "active",
+        effective_role: "admin",
+      },
+      {
+        workspace_id: wsB,
+        name: "Beta",
+        lifecycle: "active",
+        effective_role: "admin",
+      },
+    ],
+  };
+
+  let issueCount = 0;
+  const pendingReceipts = new Map();
+  let return404ForSetupB = false;
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      CSS: { supports: () => false },
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "acct-1",
+            csrf_token: "fixture",
+            organizations: [org],
+          });
+        if (path.endsWith("/capabilities"))
+          return Response.json({ auth_owlauth: false });
+        if (path.endsWith("/machine-enrollments")) {
+          issueCount += 1;
+          const setup_id = issueCount === 1 ? setupA : setupB;
+          return Response.json({
+            setup_id,
+            code: `owls_enr_secret_${issueCount}`,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.includes("/machine-enrollments/")) {
+          const setupId = path.split("/").pop();
+          if (setupId === setupB && return404ForSetupB) {
+            return new Response("Not Found", { status: 404 });
+          }
+          const deferred = Promise.withResolvers();
+          pendingReceipts.set(setupId, {
+            ...deferred,
+            signal: request.signal,
+          });
+          return deferred.promise;
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AddMachine } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AddMachine.tsx",
+  );
+  const { useLocalEnrollment } = await vite.ssrLoadModule(
+    "/src/pages/fleet/local-enrollment.ts",
+  );
+  queryClient.setQueryData(["capabilities", 0, true], { auth_owlauth: false });
+
+  let setAccountExternal;
+  function Fixture() {
+    const [account, setAccount] = useState("acct-1");
+    setAccountExternal = setAccount;
+    const enrollment = useLocalEnrollment(account, orgId);
+    // Device B is ALREADY in the machines list before Setup A is redeemed!
+    return h(AddMachine, {
+      org,
+      workspace: org.workspaces[0],
+      initial: "local",
+      chooseWorkspace: true,
+      enrollment,
+      machines: [
+        {
+          id: machB,
+          name: "Concurrent Device B",
+          attached: true,
+          credentialActive: true,
+          reported: true,
+          runtimes: [
+            { harness: "claude", availableChannels: ["headless-stream"] },
+          ],
+        },
+        {
+          id: machA,
+          name: "Target Device A",
+          attached: true,
+          credentialActive: true,
+          reported: true,
+          runtimes: [],
+        },
+      ],
+      refresh: async () => {},
+      close: () => enrollment.reset(),
+    });
+  }
+
+  try {
+    await act(() =>
+      root.render(h(QueryClientProvider, { client: queryClient }, h(Fixture))),
+    );
+    // Issue Setup A; Device B is already in machines list, yet Setup A MUST stay waiting!
+    await act(async () => {
+      dom.reactProps(named(dom, "Register device")).onClick();
+      await turn();
+    });
+    assert.match(dom.container.textContent, /owls_enr_secret_1/);
+    assert.match(dom.container.textContent, /Waiting for device to register/);
+    assert.doesNotMatch(dom.container.textContent, /Concurrent Device B/);
+
+    // Start receipt check for Setup A (leaves request in flight).
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    const inflightA = pendingReceipts.get(setupA);
+    assert.ok(inflightA, "setup A receipt check should be in flight");
+
+    // Switch workspace to Beta and issue Setup B BEFORE Setup A's receipt resolves!
+    await act(async () => {
+      dom.reactProps(named(dom, "Alpha")).onClick();
+      await turn();
+    });
+    const [betaOption] = dom.findAll(
+      dom.container,
+      (el) =>
+        el.getAttribute("role") === "option" &&
+        el.getAttribute("aria-label") === "Beta",
+    );
+    await act(async () => {
+      dom.reactProps(betaOption).onClick();
+      await turn();
+    });
+    await act(async () => {
+      dom
+        .reactProps(named(dom, "Register with this workspace scope"))
+        .onClick();
+      await turn();
+    });
+    assert.equal(
+      inflightA.signal.aborted,
+      true,
+      "issuing Setup B must abort Setup A's in-flight receipt check",
+    );
+    // Resolve stale Setup A late with machA: MUST NOT bind onto Setup B!
+    await act(async () => {
+      inflightA.resolve(
+        Response.json({
+          setup_id: setupA,
+          expires_at: new Date(Date.now() + 60_000).toISOString(),
+          redeemed_machine_id: machA,
+        }),
+      );
+      await turn();
+    });
+    assert.match(dom.container.textContent, /owls_enr_secret_2/);
+    assert.doesNotMatch(dom.container.textContent, /Target Device A/);
+
+    // Receipt 404 (expired/revoked/retired) on Setup B stops tracking and scrubs the one-time code.
+    return404ForSetupB = true;
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.doesNotMatch(dom.container.textContent, /owls_enr_secret_2/);
+    assert.match(
+      dom.container.textContent,
+      /This registration command is no longer active/,
+    );
+    assert.ok(named(dom, "Retry"), "404 recovery must offer Retry");
+
+    // Account switch resets all in-memory issuance state cleanly.
+    return404ForSetupB = false;
+    await act(async () => {
+      dom.reactProps(named(dom, "Retry")).onClick();
+      await turn();
+    });
+    assert.match(dom.container.textContent, /owls_enr_secret_3/);
+    await act(async () => {
+      setAccountExternal("acct-2");
+      await turn();
+    });
+    assert.doesNotMatch(dom.container.textContent, /owls_enr_secret_3/);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, separates online vs runtime vs reply readiness, and opens DM only on user click without auto-sending", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const machineId = "10000000-0000-4000-8000-000000000031";
+  const agentId = "10000000-0000-4000-8000-000000000041";
+  const dmId = "10000000-0000-4000-8000-000000000051";
+
+  const registerPayloads = [];
+  let connectCodeCalls = 0;
+  let dmPutCalls = 0;
+  let messagePostCalls = 0;
+
+  let currentAgent = {
+    agent_id: agentId,
+    name: "Repo Reviewer",
+    credential_active: false,
+    presence: "offline",
+    response_eligible: false,
+    dispatch_eligible: false,
+    owner_can_write: true,
+    delivery_purposes: ["attention"],
+    desired_runtime_config: null,
+    observed_runtime_state: null,
+  };
+
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT" || node.tagName === "SELECT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const type = el.type || el.getAttribute("type");
+          const props = dom.reactProps(el);
+          if (type === "checkbox") {
+            const checked =
+              el.checked !== undefined
+                ? el.checked
+                : Boolean(props?.checked ?? props?.defaultChecked);
+            if (checked) this.append(fieldName, el.value ?? props?.value ?? "");
+          } else {
+            const value =
+              el.value !== undefined
+                ? el.value
+                : (props?.value ?? props?.defaultValue ?? "");
+            this.append(fieldName, String(value));
+          }
+        }
+      }
+    }
+  }
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "operator",
+            csrf_token: "fixture",
+            organizations: [],
+          });
+        if (path.endsWith("/agents/connect-code")) {
+          const body = await request.json();
+          registerPayloads.push(body);
+          connectCodeCalls += 1;
+          return Response.json({
+            agent_id: agentId,
+            code: "owls_aconn_initial_secret",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/agents/${agentId}/connect-code`)) {
+          connectCodeCalls += 1;
+          return Response.json({
+            agent_id: agentId,
+            code: "owls_aconn_regenerated_secret",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machines/${machineId}`)) {
+          return Response.json({
+            machine: {
+              machine_id: machineId,
+              organization_id: orgId,
+              name: "Studio MacBook",
+              kind: "local_daemon",
+              owned_by_me: true,
+              credential_active: true,
+              workspace_ids: [wsId],
+            },
+            agents: [currentAgent],
+          });
+        }
+        if (
+          path.endsWith(`/agent-dms/${agentId}`) &&
+          request.method === "PUT"
+        ) {
+          dmPutCalls += 1;
+          return Response.json({ id: dmId });
+        }
+        if (path.includes("/messages") && request.method === "POST") {
+          messagePostCalls += 1;
+          return Response.json({});
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { RegisterAgent } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Agents.tsx",
+  );
+  const { AgentMessage } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AgentMessage.tsx",
+  );
+  const { WorkspaceProjection } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceProjection.ts",
+  );
+
+  const scope = { org: orgId, workspace: wsId };
+  const observed = {
+    reported_at: "2026-12-27T00:00:00Z",
+    harnesses: [{ harness: "codex", version: "0.2.0", available_channels: [] }],
+  };
+
+  const router = createMemoryRouter(
+    [
+      {
+        path: "/ws/agents",
+        element: h(
+          WorkspaceProjection.Provider,
+          {
+            value: {
+              interruptedAt: 0,
+              channels: {
+                data: [],
+                isSuccess: true,
+                error: null,
+                refetch: async () => {},
+              },
+              people: {
+                roster: [],
+                agents: [],
+                fleet: [],
+                fleetPending: false,
+                fleetError: null,
+              },
+            },
+          },
+          h(RegisterAgent, {
+            path: { ...scope, machine: machineId },
+            machine: "Studio MacBook",
+            workspaceName: "Studio",
+            observed,
+            close: () => {},
+            refresh: () => {},
+            nextSteps: (_id, liveAgent) =>
+              liveAgent
+                ? h(AgentMessage, {
+                    scope,
+                    account: "operator",
+                    agent: liveAgent,
+                    destination: "/ws/dms",
+                    readOnly: false,
+                    buttonVariant: "primary",
+                    offlineQueueLabel: true,
+                    nextStep: true,
+                    refresh: async () => {},
+                  })
+                : null,
+          }),
+        ),
+      },
+      { path: "/ws/dms/:channelId", element: h("div", null, "DM Thread") },
+    ],
+    { initialEntries: ["/ws/agents"] },
+  );
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+
+    // 1. Confirms Device + Workspace mount, shows unverified channel with qualify guidance (no auto exercise-turn).
+    assert.match(
+      dom.container.textContent,
+      /Register an Agent on Studio MacBook in workspace Studio/,
+    );
+    assert.match(dom.container.textContent, /No verified connection method/);
+    assert.match(
+      dom.container.textContent,
+      /owlspace integrate qualify --harness codex/,
+    );
+
+    // 2. Explicit grants: Write is NOT checked automatically.
+    const nameInput = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    nameInput.value = "Repo Reviewer";
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await turn();
+    });
+    assert.equal(registerPayloads.length, 1);
+    assert.deepEqual(registerPayloads[0].permissions, ["read"]);
+    assert.equal(connectCodeCalls, 1);
+    assert.match(dom.container.textContent, /owls_aconn_initial_secret/);
+    assert.equal(dmPutCalls, 0);
+    assert.equal(messagePostCalls, 0);
+
+    // 3. Connected + Offline -> scrubs one-time code, shows offline recovery steps & offline-queue DM button!
+    currentAgent = {
+      ...currentAgent,
+      credential_active: true,
+      presence: "offline",
+      response_eligible: true,
+      observed_runtime_state: null,
+    };
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.doesNotMatch(dom.container.textContent, /owls_aconn_initial_secret/);
+    assert.match(dom.container.textContent, /owlspace daemon status/);
+    assert.match(dom.container.textContent, /Message · Queues until online/);
+    assert.equal(dmPutCalls, 0);
+    assert.equal(messagePostCalls, 0);
+
+    // 4. Connected + Online WITHOUT observed runtime & WITHOUT Write grant:
+    //    must NOT claim "Can reply", and must show missing write grant!
+    currentAgent = {
+      ...currentAgent,
+      credential_active: true,
+      presence: "online",
+      response_eligible: false,
+      observed_runtime_state: null,
+    };
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(dom.container.textContent, /No runtime reported/);
+    assert.match(dom.container.textContent, /Read-only · No write grant/);
+    assert.doesNotMatch(dom.container.textContent, /Can reply/);
+    assert.equal(dmPutCalls, 0);
+    assert.equal(messagePostCalls, 0);
+
+    // 5. Online + observed runtime + response_eligible=true -> shows Can reply, still 0 auto-sent messages.
+    currentAgent = {
+      ...currentAgent,
+      response_eligible: true,
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:00:05Z",
+      },
+    };
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(dom.container.textContent, /Claude Code · headless-stream/);
+    assert.match(dom.container.textContent, /Can reply/);
+    assert.equal(dmPutCalls, 0);
+    assert.equal(messagePostCalls, 0);
+
+    // 6. User explicitly clicks Message agent -> opens DM via PUT, navigates, 0 auto-sent messages.
+    await act(async () => {
+      dom.reactProps(named(dom, "Message agent")).onClick();
+      await turn();
+    });
+    assert.equal(dmPutCalls, 1);
+    assert.equal(messagePostCalls, 0);
+    assert.equal(router.state.location.pathname, `/ws/dms/${dmId}`);
+  } finally {
+    await act(() => root.unmount());
+    router.dispose();
+    queryClient.clear();
+  }
+});
+
+test("AddMachine empty runtime report stays neutral with discover steps, and expired Agent connect code regenerates without re-registering", async (t) => {
+  const dom = createTestDom();
+  const orgId = "10000000-0000-4000-8000-000000000011";
+  const wsId = "10000000-0000-4000-8000-000000000021";
+  const machId = "10000000-0000-4000-8000-000000000031";
+  const setupId = "20000000-0000-4000-8000-000000000099";
+  const agentId = "10000000-0000-4000-8000-000000000049";
+  const org = {
+    organization_id: orgId,
+    role: "owner",
+    workspaces: [
+      {
+        workspace_id: wsId,
+        name: "Studio",
+        lifecycle: "active",
+        effective_role: "admin",
+      },
+    ],
+  };
+
+  let registerCalls = 0;
+  let regenerateCalls = 0;
+
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const type = el.type || el.getAttribute("type");
+          const props = dom.reactProps(el);
+          if (type === "checkbox") {
+            if (el.checked ?? props?.defaultChecked)
+              this.append(fieldName, el.value ?? props?.value ?? "");
+          } else {
+            this.append(fieldName, String(el.value ?? ""));
+          }
+        }
+      }
+    }
+  }
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      navigator: { platform: "Linux" },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json({
+            account_id: "operator",
+            csrf_token: "fixture",
+            organizations: [org],
+          });
+        if (path.endsWith("/capabilities"))
+          return Response.json({ auth_owlauth: false });
+        if (path.endsWith("/machine-enrollments")) {
+          return Response.json({
+            setup_id: setupId,
+            code: "owls_enr_empty_report",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machine-enrollments/${setupId}`)) {
+          return Response.json({
+            setup_id: setupId,
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            redeemed_machine_id: machId,
+          });
+        }
+        if (path.endsWith("/agents/connect-code")) {
+          registerCalls += 1;
+          return Response.json({
+            agent_id: agentId,
+            code: "owls_aconn_expired_soon",
+            expires_at: new Date(Date.now() - 1_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/agents/${agentId}/connect-code`)) {
+          regenerateCalls += 1;
+          return Response.json({
+            agent_id: agentId,
+            code: "owls_aconn_fresh_recovery",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.endsWith(`/machines/${machId}`)) {
+          return Response.json({
+            machine: {
+              machine_id: machId,
+              organization_id: orgId,
+              name: "Bare Linux Box",
+              kind: "local_daemon",
+              owned_by_me: true,
+              credential_active: true,
+              workspace_ids: [wsId],
+            },
+            agents: [
+              {
+                agent_id: agentId,
+                name: "Recovery Agent",
+                credential_active: false,
+                presence: "offline",
+                response_eligible: false,
+                dispatch_eligible: false,
+                owner_can_write: true,
+                delivery_purposes: ["attention"],
+              },
+            ],
+          });
+        }
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AddMachine } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AddMachine.tsx",
+  );
+  const { useLocalEnrollment } = await vite.ssrLoadModule(
+    "/src/pages/fleet/local-enrollment.ts",
+  );
+  const { RegisterAgent } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Agents.tsx",
+  );
+  queryClient.setQueryData(["capabilities", 0, true], { auth_owlauth: false });
+
+  function EmptyReportHost() {
+    const enrollment = useLocalEnrollment("operator", orgId);
+    return h(AddMachine, {
+      org,
+      workspace: org.workspaces[0],
+      initial: "local",
+      enrollment,
+      machines: [
+        {
+          id: machId,
+          name: "Bare Linux Box",
+          attached: true,
+          credentialActive: true,
+          reported: true,
+          runtimes: [],
+        },
+      ],
+      refresh: async () => {},
+      addAgent: () => {},
+      close: () => enrollment.reset(),
+    });
+  }
+
+  try {
+    // Part 1: Empty runtime report stays neutral, provides discover/daemon commands, and keeps Add Agent reachable.
+    await act(() =>
+      root.render(
+        h(QueryClientProvider, { client: queryClient }, h(EmptyReportHost)),
+      ),
+    );
+    await act(async () => {
+      dom.reactProps(named(dom, "Register device")).onClick();
+      await turn();
+    });
+    await act(async () => {
+      dom.reactProps(named(dom, "Refresh status")).onClick();
+      await turn();
+    });
+    assert.match(
+      dom.container.textContent,
+      /No runtimes were reported in the last scan/,
+    );
+    assert.match(dom.container.textContent, /owlspace integrate discover/);
+    assert.match(dom.container.textContent, /owlspace daemon status/);
+    assert.ok(named(dom, "Add Agent"), "manual Add Agent path stays available");
+
+    // Part 2: Expired Agent connect code scrubs secret and regenerates via /agents/{agent}/connect-code.
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RegisterAgent, {
+            path: { org: orgId, workspace: wsId, machine: machId },
+            machine: "Bare Linux Box",
+            workspaceName: "Studio",
+            observed: { reported_at: "2026-12-27T00:00:00Z", harnesses: [] },
+            close: () => {},
+            refresh: () => {},
+          }),
+        ),
+      ),
+    );
+    const nameInput = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "name" || el.getAttribute("name") === "name"),
+    )[0];
+    nameInput.value = "Recovery Agent";
+    const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+    await act(async () => {
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await delay(20);
+    });
+    assert.equal(registerCalls, 1);
+    assert.doesNotMatch(dom.container.textContent, /owls_aconn_expired_soon/);
+    assert.match(
+      dom.container.textContent,
+      /This one-time connection command has expired/,
+    );
+
+    await act(async () => {
+      dom.reactProps(named(dom, "Generate new command")).onClick();
+      await turn();
+    });
+    assert.equal(
+      registerCalls,
+      1,
+      "recovery must not duplicate-register the Agent",
+    );
+    assert.equal(regenerateCalls, 1);
+    assert.match(dom.container.textContent, /owls_aconn_fresh_recovery/);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});

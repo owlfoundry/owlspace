@@ -30,14 +30,14 @@ import {
 } from "./onboarding-state";
 import type { useLocalEnrollment } from "./local-enrollment";
 import { workspaceCapabilities } from "../../api/capabilities";
-import { runtimeName } from "./Runtime";
+import { RuntimeLocalGuidance, runtimeName } from "./Runtime";
 
 type AddMachineProps = Pick<WorkspaceProps, "org"> & {
   workspace?: WorkspaceProps["workspace"] | undefined;
   close: () => void;
   refresh: () => Promise<unknown>;
   refreshError?: unknown;
-  machinesReady: boolean;
+  machinesReady?: boolean;
   machines: readonly LocalMachineCandidate[];
   addAgent?: (_id: string) => void;
   reviewAttachment?: (_id: string) => void;
@@ -225,7 +225,6 @@ function AddLocalMachine({
   refresh,
   refreshError,
   machines,
-  machinesReady,
   addAgent,
   reviewAttachment,
   render,
@@ -241,339 +240,410 @@ function AddLocalMachine({
   chooseWorkspace?: boolean;
 }) {
   const { t } = useLocale();
-  const { issue, start } = enrollment;
+  const { issue, start, checkReceipt, markExpired } = enrollment;
   const [scope, setScope] = useState(workspace?.workspace_id ?? "");
   const selectedIssue = issue?.workspace === scope ? issue : undefined;
-  const known = selectedIssue?.known;
-  const issued = selectedIssue?.receipt;
-  const [expiredCode, setExpiredCode] = useState<string>();
-  const [refreshed, setRefreshed] = useState(false);
-  const [selection, setSelection] = useState("");
+  const setupId = selectedIssue?.setupId;
+  const expiresAt = selectedIssue?.expiresAt;
+  const receiptStatus = selectedIssue?.receiptStatus;
+  const redeemedMachineId = selectedIssue?.redeemedMachineId;
+
   const [pollError, setPollError] = useState<unknown>();
   const update = useAction();
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
+  const checkReceiptRef = useRef(checkReceipt);
+  checkReceiptRef.current = checkReceipt;
+  const markExpiredRef = useRef(markExpired);
+  markExpiredRef.current = markExpired;
 
+  const alreadyExpired =
+    receiptStatus === "pending" &&
+    Boolean(expiresAt && Date.parse(expiresAt) <= Date.now());
+
+  // Expire only while waiting for redemption; a redeemed enrollment stays valid.
   useEffect(() => {
-    if (!issued) return;
-    const timeout = setTimeout(
-      () => setExpiredCode(issued.code),
-      Math.max(0, Date.parse(issued.expires_at) - Date.now()),
-    );
+    if (!setupId || !expiresAt || receiptStatus !== "pending") return;
+    const delayMs = Math.max(0, Date.parse(expiresAt) - Date.now());
+    if (delayMs === 0) {
+      markExpiredRef.current(setupId);
+      return;
+    }
+    const timeout = setTimeout(() => {
+      markExpiredRef.current(setupId);
+    }, delayMs);
     return () => clearTimeout(timeout);
-  }, [issued]);
+  }, [setupId, expiresAt, receiptStatus]);
 
   const onboarding = deriveMachineOnboardingState({
-    tokenIssued: Boolean(issued),
+    setupId,
+    receiptStatus: alreadyExpired ? "expired" : receiptStatus,
+    redeemedMachineId,
     machines,
-    machinesReady,
-    known,
-    selection,
-    refreshed,
   });
-  const expired = Boolean(issued && expiredCode === issued.code);
-  const expiredBeforeEnrollment = expired && onboarding.phase === "waiting";
-  const shouldPoll = onboarding.shouldPoll && !expiredBeforeEnrollment;
-  const machine = onboarding.selected;
-  const isNewlyDetected = Boolean(machine && known && !known.has(machine.id));
+  const machine = onboarding.machine;
+  const targetWorkspaceName = scope
+    ? (org.workspaces.find((space) => space.workspace_id === scope)?.name ??
+      workspace?.name)
+    : undefined;
 
   useEffect(() => {
-    if (!shouldPoll) return;
+    if (!onboarding.shouldPollReceipt || !setupId) return;
     return startVisibilityPolling({
-      poll: () => refreshRef.current(),
-      onSuccess: () => {
-        setPollError(undefined);
-        setRefreshed(true);
+      poll: async () => {
+        const result = await checkReceiptRef.current();
+        if (result.redeemedMachineId) {
+          await refreshRef.current();
+        }
       },
+      onSuccess: () => setPollError(undefined),
       onError: setPollError,
     });
-  }, [shouldPoll, issued]);
+  }, [onboarding.shouldPollReceipt, setupId]);
+
+  useEffect(() => {
+    if (!onboarding.shouldPollMachines || !redeemedMachineId) return;
+    return startVisibilityPolling({
+      poll: () => refreshRef.current(),
+      onSuccess: () => setPollError(undefined),
+      onError: setPollError,
+    });
+  }, [onboarding.shouldPollMachines, redeemedMachineId]);
 
   const register = () => {
-    setRefreshed(false);
-    setSelection("");
     setPollError(undefined);
-    start(scope, machinesReady ? machines : undefined);
+    start(scope);
   };
+
   const manualRefresh = () => {
     setPollError(undefined);
     void update.run(async () => {
-      await refresh();
-      setRefreshed(true);
+      if (onboarding.shouldPollReceipt) {
+        const result = await checkReceipt();
+        if (result.redeemedMachineId) {
+          await refresh();
+        }
+      } else {
+        await refresh();
+      }
     });
   };
-  const pickerOptions =
-    onboarding.detected.length > 1 ? onboarding.detected : machines;
+
+  const activeToken =
+    onboarding.phase === "waiting" ? selectedIssue?.code : undefined;
+  const isRedeemed = Boolean(redeemedMachineId);
   const hasNextAction = Boolean(
     machine &&
+    machine.credentialActive &&
     ((machine.attached && addAgent) || (!machine.attached && reviewAttachment)),
   );
-  const fallbackSelectPrompt =
-    !known && refreshed && machinesReady && machines.length > 0;
-  const activeIssue = Boolean(issued && !expiredBeforeEnrollment);
   const showDetailBanner =
-    activeIssue &&
-    ((onboarding.phase === "waiting" &&
-      refreshed &&
-      machinesReady &&
-      machines.length === 0) ||
-      Boolean(
-        machine &&
-        (onboarding.phase !== "reported" ||
-          machine.attached ||
-          reviewAttachment ||
-          (machine.harnesses && machine.harnesses.length > 0)),
-      ));
+    onboarding.phase === "enrolled" ||
+    onboarding.phase === "reported" ||
+    onboarding.phase === "revoked";
 
   const footer = (
     <div className="onboarding-footer">
       <div
         className="onboarding-footer-status"
-        data-state={activeIssue ? onboarding.phase : undefined}
+        data-state={onboarding.phase !== "idle" ? onboarding.phase : undefined}
         role="status"
         aria-live="polite"
       >
-        {activeIssue ? (
-          onboarding.phase === "waiting" ? (
-            <>
-              <span className="onboarding-dot" aria-hidden="true" />
-              <span className="onboarding-footer-label">
-                {t(
-                  fallbackSelectPrompt
-                    ? "runtime.chooseEnrolledMachine"
-                    : "runtime.waitingForMachine",
-                )}
-              </span>
-              <Button
-                variant="quiet"
-                size="sm"
-                icon={<Icon name="refresh" />}
-                pending={update.pending}
-                onClick={manualRefresh}
-              >
-                {t("runtime.refreshStatus")}
-              </Button>
-            </>
-          ) : onboarding.phase === "ambiguous" ? (
-            <>
-              <span className="onboarding-dot" aria-hidden="true" />
-              <span className="onboarding-footer-label">
-                {t("runtime.multipleMachinesDetected", {
-                  count: onboarding.detected.length,
-                })}
-              </span>
-              <Button
-                variant="quiet"
-                size="sm"
-                icon={<Icon name="refresh" />}
-                pending={update.pending}
-                onClick={manualRefresh}
-              >
-                {t("runtime.refreshStatus")}
-              </Button>
-            </>
-          ) : (
-            machine && (
+        {onboarding.phase === "waiting" ? (
+          <>
+            <span className="onboarding-dot" aria-hidden="true" />
+            <span className="onboarding-footer-label">
+              {t("runtime.waitingForMachine")}
+            </span>
+            <Button
+              variant="quiet"
+              size="sm"
+              icon={<Icon name="refresh" />}
+              pending={update.pending}
+              onClick={manualRefresh}
+            >
+              {t("runtime.refreshStatus")}
+            </Button>
+          </>
+        ) : onboarding.phase === "enrolled" ? (
+          <>
+            <span className="onboarding-dot" aria-hidden="true" />
+            {machine ? (
               <>
-                {onboarding.phase === "reported" ? (
-                  <Icon name="check" className="onboarding-status-icon" />
-                ) : (
-                  <span className="onboarding-dot" aria-hidden="true" />
-                )}
                 <strong className="onboarding-footer-machine">
                   <bdi>{machine.name}</bdi>
                 </strong>
                 <code className="onboarding-short-id">
                   {machine.id.slice(0, 8)}
                 </code>
-                {isNewlyDetected && (
-                  <Pill tone="accent">{t("runtime.newlyDetected")}</Pill>
-                )}
-                <Pill
-                  tone={onboarding.phase === "reported" ? "success" : "warning"}
-                >
-                  {t(
-                    onboarding.phase === "reported"
-                      ? "runtime.runtimeReported"
-                      : "runtime.runtimeReportPending",
-                  )}
-                </Pill>
-                <Button
-                  variant="quiet"
-                  size="sm"
-                  icon={<Icon name="refresh" />}
-                  pending={update.pending}
-                  onClick={manualRefresh}
-                >
-                  {t("runtime.refreshStatus")}
-                </Button>
+                <Pill tone="warning">{t("runtime.runtimeReportPending")}</Pill>
               </>
-            )
-          )
-        ) : issue?.pending ? (
+            ) : (
+              <span className="onboarding-footer-label">
+                {t("runtime.deviceEnrolledLoading")}
+              </span>
+            )}
+            <Button
+              variant="quiet"
+              size="sm"
+              icon={<Icon name="refresh" />}
+              pending={update.pending}
+              onClick={manualRefresh}
+            >
+              {t("runtime.refreshStatus")}
+            </Button>
+          </>
+        ) : onboarding.phase === "reported" && machine ? (
+          <>
+            <Icon name="check" className="onboarding-status-icon" />
+            <strong className="onboarding-footer-machine">
+              <bdi>{machine.name}</bdi>
+            </strong>
+            <code className="onboarding-short-id">
+              {machine.id.slice(0, 8)}
+            </code>
+            <Pill
+              tone={
+                onboarding.runtimeDiagnosis === "verified"
+                  ? "success"
+                  : "warning"
+              }
+            >
+              {t("runtime.runtimeReported")}
+            </Pill>
+            <Button
+              variant="quiet"
+              size="sm"
+              icon={<Icon name="refresh" />}
+              pending={update.pending}
+              onClick={manualRefresh}
+            >
+              {t("runtime.refreshStatus")}
+            </Button>
+          </>
+        ) : onboarding.phase === "revoked" && machine ? (
+          <>
+            <strong className="onboarding-footer-machine">
+              <bdi>{machine.name}</bdi>
+            </strong>
+            <Pill tone="warning">{t("cloud.revoked")}</Pill>
+          </>
+        ) : selectedIssue?.pending ? (
           <>
             <span className="onboarding-dot" aria-hidden="true" />
             <span className="onboarding-footer-label">
               {t("runtime.preparingRegistration")}
             </span>
           </>
-        ) : expiredBeforeEnrollment ? (
-          <span className="onboarding-footer-label muted">
-            {t("runtime.registrationExpired")}
-          </span>
         ) : null}
       </div>
       <div className="onboarding-footer-actions">
         <Button
-          variant={machine && !hasNextAction ? "primary" : "secondary"}
+          variant={isRedeemed && !hasNextAction ? "primary" : "secondary"}
           onClick={close}
         >
-          {t(machine ? "common.done" : "runtime.closeSetup")}
+          {t(isRedeemed ? "common.done" : "runtime.closeSetup")}
         </Button>
-        {activeIssue && machine && !machine.attached && reviewAttachment && (
-          <Button
-            variant="primary"
-            onClick={() => reviewAttachment(machine.id)}
-          >
-            {t("fleet.attachToWorkspace")}
-          </Button>
-        )}
-        {activeIssue && machine?.attached && addAgent && (
-          <Button variant="primary" onClick={() => addAgent(machine.id)}>
-            {t("runtime.addAgent")}
-          </Button>
-        )}
+        {machine &&
+          machine.credentialActive &&
+          !machine.attached &&
+          reviewAttachment && (
+            <Button
+              variant="primary"
+              onClick={() => reviewAttachment(machine.id)}
+            >
+              {t("fleet.attachToWorkspace")}
+            </Button>
+          )}
+        {machine &&
+          machine.credentialActive &&
+          machine.attached &&
+          addAgent && (
+            <Button variant="primary" onClick={() => addAgent(machine.id)}>
+              {t("runtime.addAgent")}
+            </Button>
+          )}
       </div>
     </div>
   );
 
+  const workspaceScopePicker = chooseWorkspace ? (
+    <Field label={t("runtime.deviceWorkspace")}>
+      <Combobox
+        value={scope}
+        onValueChange={(next) => {
+          setScope(next);
+          setPollError(undefined);
+        }}
+        disabled={selectedIssue?.pending}
+      >
+        <Option value="">{t("runtime.deviceOrganizationOnly")}</Option>
+        {org.workspaces
+          .filter((space) => workspaceCapabilities(org, space).workspaceWrite)
+          .map((space) => (
+            <Option key={space.workspace_id} value={space.workspace_id}>
+              {space.name}
+            </Option>
+          ))}
+      </Combobox>
+    </Field>
+  ) : null;
+
   return render(
     <>
-      <LocalMachineInstructions
-        token={expired ? undefined : issued?.code}
-        primaryCopy={!machine}
-        register={
-          <div className="stack machine-registration-controls">
-            {chooseWorkspace && (
-              <Field label={t("runtime.deviceWorkspace")}>
-                <Combobox
-                  value={scope}
-                  onValueChange={setScope}
-                  disabled={issue?.pending}
-                >
-                  <Option value="">
-                    {t("runtime.deviceOrganizationOnly")}
-                  </Option>
-                  {org.workspaces
-                    .filter(
-                      (space) =>
-                        workspaceCapabilities(org, space).workspaceWrite,
-                    )
-                    .map((space) => (
-                      <Option
-                        key={space.workspace_id}
-                        value={space.workspace_id}
-                      >
-                        {space.name}
-                      </Option>
-                    ))}
-                </Combobox>
-              </Field>
-            )}
-            {issue?.pending ? (
-              <p className="muted onboarding-hint" role="status">
-                {t("runtime.preparingRegistration")}
-              </p>
-            ) : (
-              <>
-                {expiredBeforeEnrollment && (
-                  <p className="muted onboarding-hint" role="status">
-                    {t("runtime.registrationExpired")}
-                  </p>
-                )}
-                {(!issued || expiredBeforeEnrollment) && (
-                  <div>
-                    <Button size="sm" variant="primary" onClick={register}>
-                      {t(
-                        issue?.receipt && !selectedIssue
-                          ? "runtime.applyDeviceWorkspace"
-                          : selectedIssue?.error || expiredBeforeEnrollment
-                            ? "common.retry"
-                            : "runtime.registerDevice",
-                      )}
-                    </Button>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
-        }
-      />
+      {!isRedeemed ? (
+        <LocalMachineInstructions
+          token={activeToken}
+          primaryCopy
+          register={
+            <div className="stack machine-registration-controls">
+              {workspaceScopePicker}
+              {selectedIssue?.pending ? (
+                <p className="muted onboarding-hint" role="status">
+                  {t("runtime.preparingRegistration")}
+                </p>
+              ) : (
+                <>
+                  {onboarding.phase === "expired" && (
+                    <p className="muted onboarding-hint" role="status">
+                      {t("runtime.registrationExpired")}
+                    </p>
+                  )}
+                  {onboarding.phase === "unavailable" && (
+                    <p className="muted onboarding-hint" role="status">
+                      {t("runtime.registrationUnavailable")}
+                    </p>
+                  )}
+                  {onboarding.canRetryIssue && (
+                    <div>
+                      <Button size="sm" variant="primary" onClick={register}>
+                        {t(
+                          issue?.setupId && !selectedIssue
+                            ? "runtime.applyDeviceWorkspace"
+                            : selectedIssue?.error ||
+                                onboarding.phase === "expired" ||
+                                onboarding.phase === "unavailable" ||
+                                onboarding.phase === "revoked"
+                              ? "common.retry"
+                              : "runtime.registerDevice",
+                        )}
+                      </Button>
+                    </div>
+                  )}
+                </>
+              )}
+            </div>
+          }
+        />
+      ) : (
+        workspaceScopePicker
+      )}
       {showDetailBanner && (
         <section
           className="onboarding-status"
-          data-state={onboarding.phase}
+          data-state={
+            onboarding.phase === "reported" &&
+            onboarding.runtimeDiagnosis !== "verified"
+              ? "warning"
+              : onboarding.phase
+          }
           role="status"
           aria-live="polite"
         >
-          {onboarding.phase === "waiting" ? (
-            <p className="muted onboarding-hint">
-              {t("runtime.noEnrolledMachines")} <code>owlspace doctor</code>
-            </p>
+          {onboarding.phase === "revoked" ? (
+            <>
+              <p className="onboarding-status-copy">
+                {t("runtime.deviceRevokedDetail")}
+              </p>
+              <div>
+                <Button size="sm" variant="primary" onClick={register}>
+                  {t("common.retry")}
+                </Button>
+              </div>
+            </>
+          ) : onboarding.phase === "enrolled" ? (
+            <>
+              <p className="onboarding-status-copy">
+                {machine
+                  ? t("runtime.machineEnrolledWaitingReport")
+                  : t("runtime.deviceEnrolledLoading")}
+              </p>
+              <p className="muted onboarding-hint">
+                {t("runtime.machineDaemonFallbackHint")}
+              </p>
+            </>
           ) : (
             machine && (
               <>
-                {(onboarding.phase !== "reported" ||
-                  machine.attached ||
-                  reviewAttachment) && (
-                  <p className="onboarding-status-copy">
-                    {onboarding.phase === "reported"
-                      ? t(
-                          machine.attached
-                            ? "runtime.machineReadyDetail"
-                            : "runtime.machineReadyAttachDetail",
-                        )
-                      : t("runtime.machineEnrolledWaitingReport")}
-                  </p>
-                )}
-                {onboarding.phase === "enrolled" && (
-                  <p className="muted onboarding-hint">
-                    {t("runtime.machineDaemonFallbackHint")}
-                  </p>
-                )}
-                {onboarding.phase === "reported" &&
-                  machine.harnesses &&
-                  machine.harnesses.length > 0 && (
-                    <p className="muted onboarding-hint">
-                      {t("runtime.detectedRuntimes")}:{" "}
-                      {machine.harnesses.map(runtimeName).join(", ")}
-                    </p>
+                <div className="onboarding-status-row">
+                  <div className="onboarding-status-identity">
+                    <Icon name="check" className="onboarding-status-icon" />
+                    <strong>
+                      <bdi>{machine.name}</bdi>
+                    </strong>
+                    <code className="onboarding-short-id">
+                      {machine.id.slice(0, 8)}
+                    </code>
+                  </div>
+                  {targetWorkspaceName && (
+                    <Pill tone={machine.attached ? "success" : "warning"}>
+                      {t(
+                        machine.attached
+                          ? "runtime.attachedWorkspaceBadge"
+                          : "runtime.notAttachedWorkspaceBadge",
+                        { workspace: targetWorkspaceName },
+                      )}
+                    </Pill>
                   )}
+                </div>
+                <p className="onboarding-status-copy">
+                  {!machine.attached && reviewAttachment
+                    ? t("runtime.machineReadyAttachDetail")
+                    : onboarding.runtimeDiagnosis === "empty"
+                      ? t("runtime.machineReadyEmptyRuntimes")
+                      : onboarding.runtimeDiagnosis === "unverified_only"
+                        ? t("runtime.machineReadyUnverifiedRuntimes")
+                        : t("runtime.machineReadyDetail")}
+                </p>
+                {machine.runtimes && machine.runtimes.length > 0 ? (
+                  <ul className="runtime-list">
+                    {machine.runtimes.map((runtime) => (
+                      <li className="row operation-wrap" key={runtime.harness}>
+                        <strong>{runtimeName(runtime.harness)}</strong>
+                        {runtime.version && <code>{runtime.version}</code>}
+                        {runtime.availableChannels.length > 0 ? (
+                          runtime.availableChannels.map((channel) => (
+                            <Pill key={channel} tone="success">
+                              {channel}
+                            </Pill>
+                          ))
+                        ) : (
+                          <Pill tone="warning">
+                            {t("runtime.noVerifiedChannels")}
+                          </Pill>
+                        )}
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+                {onboarding.runtimeDiagnosis === "empty" && (
+                  <RuntimeLocalGuidance mode="discover" defaultOpen />
+                )}
+                {(onboarding.runtimeDiagnosis === "unverified_only" ||
+                  onboarding.runtimeDiagnosis === "partial_verified") && (
+                  <RuntimeLocalGuidance
+                    mode="qualify"
+                    harness={onboarding.unverifiedHarnesses[0]}
+                    defaultOpen={
+                      onboarding.runtimeDiagnosis === "unverified_only"
+                    }
+                  />
+                )}
               </>
             )
           )}
         </section>
-      )}
-      {activeIssue && onboarding.showPicker && (
-        <Field label={t("runtime.pickMachine")}>
-          <Combobox
-            value={machine?.id ?? selection}
-            onValueChange={setSelection}
-            disabled={update.pending}
-          >
-            <Option value="">{t("runtime.chooseMachineLabel")}</Option>
-            {pickerOptions.map(({ id, name, attached }) => (
-              <Option
-                key={id}
-                value={id}
-                description={`${id.slice(0, 8)}${attached ? ` · ${t("runtime.workspaceAttached")}` : ""}`}
-              >
-                {name}
-                {known && !known.has(id) && ` · ${t("runtime.newlyDetected")}`}
-              </Option>
-            ))}
-          </Combobox>
-        </Field>
       )}
     </>,
     footer,

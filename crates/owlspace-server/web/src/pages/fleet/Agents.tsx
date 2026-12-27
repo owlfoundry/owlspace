@@ -40,6 +40,7 @@ import { field, useAction } from "../../components/ui/action";
 import {
   AgentRuntime,
   ObservedHarnesses,
+  RuntimeLocalGuidance,
   runtimeName,
   type AgentPath,
   type BindingPath,
@@ -521,27 +522,39 @@ export function InheritedMachineInstructionsSummary({
 }
 
 function HarnessPicker({
-  harnesses,
+  detected,
   disabled,
 }: {
-  harnesses: readonly string[];
+  detected: readonly Schema<"DetectedHarness">[];
   disabled: boolean;
 }) {
+  const harnesses = availableHarnesses(detected);
   if (harnesses.length <= 1) return null;
-  return <HarnessField harnesses={harnesses} disabled={disabled} />;
+  return (
+    <HarnessField
+      harnesses={harnesses}
+      detected={detected}
+      disabled={disabled}
+    />
+  );
 }
 
 function HarnessField({
   harnesses,
+  detected,
   disabled,
 }: {
   harnesses: readonly string[];
+  detected: readonly Schema<"DetectedHarness">[];
   disabled: boolean;
 }) {
   const { t } = useLocale();
   const [selection, setSelection] = useState("");
   return (
-    <Field label={t("runtime.fieldHarness")}>
+    <Field
+      label={t("runtime.fieldHarness")}
+      hint={t("runtime.harnessSelectionHint")}
+    >
       <Select
         name="harness"
         controlSize="full"
@@ -550,20 +563,39 @@ function HarnessField({
         disabled={disabled}
       >
         <Option value="">{t("runtime.autoDetectHarness")}</Option>
-        {harnesses.map((harness) => (
-          <Option key={harness} value={harness}>
-            {runtimeName(harness)}
-          </Option>
-        ))}
+        {harnesses.map((harness) => {
+          const entry = detected.find((item) => item.harness === harness);
+          const channels = entry?.available_channels ?? [];
+          const description = channels.length
+            ? channels.join(", ")
+            : t("runtime.noVerifiedChannels");
+          return (
+            <Option key={harness} value={harness} description={description}>
+              {runtimeName(harness)}
+            </Option>
+          );
+        })}
       </Select>
     </Field>
   );
 }
 
-type IssuedConnection = { path: AgentPath; code: string; harness: string };
+type IssuedConnection = {
+  path: AgentPath;
+  code: string | undefined;
+  expiresAt: string;
+  harness: string;
+};
+
+const runtimeSourceLabel = {
+  local_override: "runtime.sourceLocal",
+  remote_desired: "runtime.sourceRemote",
+  auto_detected: "runtime.sourceAuto",
+} as const;
 
 function useAgentConnectionStatus(
   reveal: IssuedConnection | undefined,
+  onClearCode: () => void,
   refresh: () => unknown,
 ) {
   const bindingPath: BindingPath = reveal
@@ -583,16 +615,49 @@ function useAgentConnectionStatus(
         (row) => row.agent_id === reveal.path.agent,
       )
     : undefined;
+  const [expiredKey, setExpiredKey] = useState<string>();
+  const revealKey = reveal
+    ? `${reveal.path.agent}:${reveal.expiresAt}`
+    : undefined;
+  const expired = Boolean(
+    reveal &&
+    revealKey &&
+    (expiredKey === revealKey ||
+      (!agent?.credential_active &&
+        Date.parse(reveal.expiresAt) <= Date.now())),
+  );
+
+  useEffect(() => {
+    if (!reveal || !revealKey || agent?.credential_active || expired) return;
+    const delayMs = Math.max(0, Date.parse(reveal.expiresAt) - Date.now());
+    const timer = setTimeout(() => {
+      setExpiredKey(revealKey);
+    }, delayMs);
+    return () => clearTimeout(timer);
+  }, [reveal, revealKey, agent?.credential_active, expired]);
+
+  const manualRefresh = useAction();
+  const lost = accessLost(binding.error) || accessLost(manualRefresh.error);
   const state = deriveAgentOnboardingState({
     codeIssued: Boolean(reveal),
+    expired,
+    accessLost: lost,
     agent,
   });
-  const manualRefresh = useAction();
+
+  const clearCodeRef = useRef(onClearCode);
+  clearCodeRef.current = onClearCode;
+  useEffect(() => {
+    if (reveal?.code && state.phase !== "waiting") {
+      clearCodeRef.current();
+    }
+  }, [reveal?.code, state.phase]);
+
   const refetchRef = useRef(binding.refetch);
   refetchRef.current = binding.refetch;
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
-  const syncedCode = useRef<string | undefined>(undefined);
+  const syncedKey = useRef<string | undefined>(undefined);
 
   useEffect(() => {
     if (!state.shouldPoll) return;
@@ -602,11 +667,11 @@ function useAgentConnectionStatus(
   }, [state.shouldPoll]);
 
   useEffect(() => {
-    if (!reveal || !state.connected) return;
-    if (syncedCode.current === reveal.code) return;
-    syncedCode.current = reveal.code;
+    if (!revealKey || !state.connected) return;
+    if (syncedKey.current === revealKey) return;
+    syncedKey.current = revealKey;
     void refreshRef.current();
-  }, [reveal, state.connected]);
+  }, [revealKey, state.connected]);
 
   const refreshNow = () => {
     void manualRefresh.run(async () => {
@@ -629,67 +694,88 @@ function ConnectionInstructions({
   agent,
   error,
   refreshing,
+  regenerating,
+  regenerateError,
   onRefresh,
+  onRegenerate,
   warn,
   cancelWarn,
   confirmClose,
   close,
+  nextSteps,
 }: {
   connection: IssuedConnection;
   status: AgentOnboardingState;
   agent: Schema<"AgentRegistration"> | undefined;
   error: unknown;
   refreshing: boolean;
+  regenerating?: boolean;
+  regenerateError?: unknown;
   onRefresh: () => void;
+  onRegenerate?: (() => void) | undefined;
   warn: boolean;
   cancelWarn: () => void;
   confirmClose: () => void;
   close: () => void;
+  nextSteps?: ReactNode;
 }) {
   const { t } = useLocale();
   const { path, code, harness } = connection;
   const { machine, workspace, agent: agentId } = path;
   const statusTone =
-    status.phase === "online"
-      ? "connected"
-      : status.phase === "connected"
-        ? "enrolled"
-        : "waiting";
+    status.phase === "expired"
+      ? "expired"
+      : status.phase === "access_lost"
+        ? "access_lost"
+        : status.phase === "online" && status.canReply
+          ? "connected"
+          : status.connected
+            ? "warning"
+            : "waiting";
+  const showCommands = status.phase === "waiting" && Boolean(code);
+  const qualifyTarget = harness || status.observedHarness || undefined;
   return (
     <div className="stack">
-      {!status.connected && (
-        <p className="muted onboarding-lead">{t("secrets.copyNow")}</p>
-      )}
-      <div className="onboarding-paths">
-        <section className="onboarding-panel" aria-label={t("secrets.command")}>
-          <div className="onboarding-panel-head">
-            <h3>{t("runtime.terminal")}</h3>
+      {showCommands && code && (
+        <>
+          <p className="muted onboarding-lead">{t("secrets.copyNow")}</p>
+          <div className="onboarding-paths onboarding-paths--dual">
+            <section
+              className="onboarding-panel"
+              aria-label={t("secrets.command")}
+            >
+              <div className="onboarding-panel-head">
+                <h3>{t("runtime.terminal")}</h3>
+              </div>
+              <p className="muted onboarding-note">
+                {t("fleet.runOnTargetMachine")}
+              </p>
+              <CodeBlock
+                code={agentConnectCommand(
+                  machine,
+                  workspace,
+                  agentId,
+                  code,
+                  harness,
+                )}
+                wrap
+              />
+            </section>
+            <CopyAgentInstructions
+              prompt={agentConnectionPrompt(
+                machine,
+                workspace,
+                agentId,
+                code,
+                harness,
+              )}
+              detail={t("runtime.connectAgentInstructions")}
+              primary
+              expanded
+            />
           </div>
-          <p className="muted onboarding-note">
-            {t("fleet.runOnTargetMachine")}
-          </p>
-          <CodeBlock
-            code={agentConnectCommand(
-              machine,
-              workspace,
-              agentId,
-              code,
-              harness,
-            )}
-          />
-        </section>
-        <CopyAgentInstructions
-          prompt={agentConnectionPrompt(
-            machine,
-            workspace,
-            agentId,
-            code,
-            harness,
-          )}
-          detail={t("runtime.connectAgentInstructions")}
-          primary={!status.connected}
-        />
-      </div>
+        </>
+      )}
       <section
         className="onboarding-status"
         data-state={statusTone}
@@ -708,6 +794,26 @@ function ConnectionInstructions({
               {t("runtime.refreshStatus")}
             </Button>
           </div>
+        ) : status.phase === "expired" ? (
+          <div className="onboarding-status-row">
+            <p className="onboarding-status-copy">
+              {t("runtime.agentConnectExpired")}
+            </p>
+            {onRegenerate && (
+              <Button
+                size="sm"
+                variant="primary"
+                pending={Boolean(regenerating)}
+                onClick={onRegenerate}
+              >
+                {t("runtime.generateNewCommand")}
+              </Button>
+            )}
+          </div>
+        ) : status.phase === "access_lost" ? (
+          <p className="onboarding-status-copy">
+            {t("runtime.agentConnectAccessLost")}
+          </p>
         ) : (
           <>
             <div className="onboarding-status-row">
@@ -716,40 +822,85 @@ function ConnectionInstructions({
                 <strong>
                   <bdi>{agent?.name ?? agentId.slice(0, 8)}</bdi>
                 </strong>
-                <Pill
-                  tone={
-                    status.presence === "online" || status.presence === "busy"
-                      ? "success"
-                      : "neutral"
-                  }
-                >
-                  {codeLabel(t, status.presence ?? "offline")}
-                </Pill>
               </div>
-              {status.phase === "connected" && (
-                <Button size="sm" pending={refreshing} onClick={onRefresh}>
+              {(status.phase === "connected" ||
+                status.needsRuntimeQualification) && (
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  icon={<Icon name="refresh" />}
+                  pending={refreshing}
+                  onClick={onRefresh}
+                >
                   {t("runtime.refreshStatus")}
                 </Button>
               )}
             </div>
+            <div className="onboarding-status-pills">
+              <Pill tone="success">{t("runtime.credentialActive")}</Pill>
+              <Pill
+                tone={
+                  status.presence === "online" || status.presence === "busy"
+                    ? "success"
+                    : "neutral"
+                }
+              >
+                {codeLabel(t, status.presence ?? "offline")}
+              </Pill>
+              {status.observedHarness ? (
+                <Pill tone="neutral">
+                  {runtimeName(status.observedHarness)}
+                  {status.observedChannel ? ` · ${status.observedChannel}` : ""}
+                </Pill>
+              ) : (
+                <Pill tone="warning">{t("discussions.agentNoRuntime")}</Pill>
+              )}
+              {status.runtimeSource && status.observedHarness && (
+                <Pill tone="neutral">
+                  {t(runtimeSourceLabel[status.runtimeSource])}
+                </Pill>
+              )}
+              {status.canReply ? (
+                <Pill tone="success">{t("discussions.agentCanReply")}</Pill>
+              ) : status.missingReplyWrite ? (
+                <Pill tone="warning">{t("runtime.replyWriteMissing")}</Pill>
+              ) : status.needsRuntimeQualification ? (
+                <Pill tone="warning">{t("runtime.verifyChannelBadge")}</Pill>
+              ) : null}
+            </div>
             <p className="onboarding-status-copy">
-              {status.phase === "online"
-                ? t("runtime.agentConnectedReady")
-                : t("runtime.agentConnectedWaitingOnline")}
+              {status.phase === "connected"
+                ? t("runtime.agentConnectedOffline")
+                : status.missingReplyWrite
+                  ? t("runtime.agentConnectedNoWrite")
+                  : status.needsRuntimeQualification
+                    ? t("runtime.agentConnectedNoRuntime")
+                    : t("runtime.agentConnectedCanReply")}
             </p>
+            {status.phase === "connected" && (
+              <RuntimeLocalGuidance mode="offline" defaultOpen />
+            )}
+            {status.phase === "online" && status.needsRuntimeQualification && (
+              <RuntimeLocalGuidance
+                mode="qualify"
+                harness={qualifyTarget}
+                defaultOpen
+              />
+            )}
           </>
         )}
       </section>
-      <ErrorState error={error} again={onRefresh} />
+      <ErrorState
+        error={regenerateError ?? error}
+        {...(status.phase === "access_lost" ? {} : { again: onRefresh })}
+      />
+      {status.connected && nextSteps}
       {warn ? (
         <CodeCloseWarning cancel={cancelWarn} close={confirmClose} />
       ) : (
         <div className="form-actions">
-          <Button
-            variant={status.connected ? "primary" : "secondary"}
-            onClick={close}
-          >
-            {t("common.done")}
+          <Button variant="secondary" onClick={close}>
+            {t(status.connected ? "common.done" : "runtime.closeSetup")}
           </Button>
         </div>
       )}
@@ -769,11 +920,20 @@ function ConnectCodeDialog({
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
-  const harnesses = availableHarnesses(observed?.harnesses);
+  const detected = observed?.harnesses ?? [];
+  const harnesses = availableHarnesses(detected);
   const [issuing, setIssuing] = useState(false);
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [warn, setWarn] = useState(false);
-  const connection = useAgentConnectionStatus(reveal, refresh);
+  const regenerate = useAction();
+  const connection = useAgentConnectionStatus(
+    reveal,
+    () =>
+      setReveal((current) =>
+        current ? { ...current, code: undefined } : undefined,
+      ),
+    refresh,
+  );
   useNavigationDraft(
     connection.state.shouldWarnOnClose,
     "machine",
@@ -784,6 +944,22 @@ function ConnectCodeDialog({
     if (!connection.state.shouldWarnOnClose && warn) setWarn(false);
   }, [connection.state.shouldWarnOnClose, warn]);
 
+  const issueForExisting = async (selectedHarness: string) => {
+    const { code, agent_id, expires_at } = authorizedData(
+      await api.POST(
+        "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
+        { params: { path } },
+      ),
+    );
+    setReveal({
+      path: { ...path, agent: agent_id },
+      code,
+      expiresAt: expires_at,
+      harness: selectedHarness,
+    });
+    void refresh();
+  };
+
   const exit = () =>
     connection.state.shouldWarnOnClose ? setWarn(true) : close();
   return (
@@ -791,7 +967,7 @@ function ConnectCodeDialog({
       title={t("runtime.connectAgent")}
       open
       close={exit}
-      dismissible={!issuing}
+      dismissible={!issuing && !regenerate.pending}
       kind="agent-setup"
     >
       {reveal ? (
@@ -801,7 +977,12 @@ function ConnectCodeDialog({
           agent={connection.agent}
           error={connection.error}
           refreshing={connection.refreshing}
+          regenerating={regenerate.pending}
+          regenerateError={regenerate.error}
           onRefresh={connection.refreshNow}
+          onRegenerate={() =>
+            void regenerate.run(() => issueForExisting(reveal.harness))
+          }
           warn={warn}
           cancelWarn={() => setWarn(false)}
           confirmClose={close}
@@ -817,25 +998,16 @@ function ConnectCodeDialog({
             </Button>
           )}
           onSubmit={async (form) => {
-            const { code, agent_id } = authorizedData(
-              await api.POST(
-                "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
-                { params: { path } },
-              ),
+            await issueForExisting(
+              field(form, "harness") || initialHarness(harnesses),
             );
             setIssuing(false);
-            setReveal({
-              path: { ...path, agent: agent_id },
-              code,
-              harness: field(form, "harness") || initialHarness(harnesses),
-            });
-            void refresh();
           }}
         >
           {(locked) => (
             <>
               <p className="muted">{t("fleet.runOnTargetMachine")}</p>
-              <HarnessPicker harnesses={harnesses} disabled={locked} />
+              <HarnessPicker detected={detected} disabled={locked} />
             </>
           )}
         </OperationForm>
@@ -875,6 +1047,7 @@ const permissions = [
 export function RegisterAgent({
   path,
   machine,
+  workspaceName,
   observed,
 
   close,
@@ -885,6 +1058,7 @@ export function RegisterAgent({
 }: {
   path: BindingPath;
   machine: string;
+  workspaceName?: string | undefined;
   observed?: Schema<"MachineRegistration">["observed_runtime_capabilities"];
 
   close: () => void;
@@ -893,16 +1067,28 @@ export function RegisterAgent({
     _content: ReactNode,
     _state: { close: () => void; locked: boolean },
   ) => ReactNode;
-  nextSteps?: (_agentId: string) => ReactNode;
+  nextSteps?: (
+    _agentId: string,
+    _agent?: Schema<"AgentRegistration">,
+  ) => ReactNode;
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
 }) {
   const { t } = useLocale();
   const [agentId] = useState(() => crypto.randomUUID());
-  const harnesses = availableHarnesses(observed?.harnesses);
+  const detected = observed?.harnesses ?? [];
+  const harnesses = availableHarnesses(detected);
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [issuing, setIssuing] = useState(false);
   const [warn, setWarn] = useState(false);
-  const connection = useAgentConnectionStatus(reveal, refresh);
+  const regenerate = useAction();
+  const connection = useAgentConnectionStatus(
+    reveal,
+    () =>
+      setReveal((current) =>
+        current ? { ...current, code: undefined } : undefined,
+      ),
+    refresh,
+  );
   useNavigationDraft(
     connection.state.shouldWarnOnClose,
     "machine",
@@ -917,30 +1103,55 @@ export function RegisterAgent({
     if (connection.state.shouldWarnOnClose) setWarn(true);
     else close();
   }
-  const state = { close: exit, locked: issuing };
+  const state = { close: exit, locked: issuing || regenerate.pending };
   useLayoutEffect(() => {
     onDialogState?.(state);
   });
+
+  const regenerateForRegisteredAgent = async (current: IssuedConnection) => {
+    const { code, agent_id, expires_at } = authorizedData(
+      await api.POST(
+        "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
+        { params: { path: current.path } },
+      ),
+    );
+    setReveal({
+      path: { ...current.path, agent: agent_id },
+      code,
+      expiresAt: expires_at,
+      harness: current.harness,
+    });
+    refresh();
+  };
+
   const content = reveal ? (
-    <>
-      <ConnectionInstructions
-        connection={reveal}
-        status={connection.state}
-        agent={connection.agent}
-        error={connection.error}
-        refreshing={connection.refreshing}
-        onRefresh={connection.refreshNow}
-        warn={warn}
-        cancelWarn={() => setWarn(false)}
-        confirmClose={close}
-        close={exit}
-      />
-      {connection.state.connected && nextSteps?.(reveal.path.agent)}
-    </>
+    <ConnectionInstructions
+      connection={reveal}
+      status={connection.state}
+      agent={connection.agent}
+      error={connection.error}
+      refreshing={connection.refreshing}
+      regenerating={regenerate.pending}
+      regenerateError={regenerate.error}
+      onRefresh={connection.refreshNow}
+      onRegenerate={() =>
+        void regenerate.run(() => regenerateForRegisteredAgent(reveal))
+      }
+      warn={warn}
+      cancelWarn={() => setWarn(false)}
+      confirmClose={close}
+      close={exit}
+      nextSteps={nextSteps?.(reveal.path.agent, connection.agent)}
+    />
   ) : (
     <>
       <p className="muted">
-        {t("fleet.registerForMachine", { name: machine })}
+        {workspaceName
+          ? t("runtime.registerForMachineInWorkspace", {
+              machine,
+              workspace: workspaceName,
+            })
+          : t("fleet.registerForMachine", { name: machine })}
       </p>
       {observed ? (
         <ObservedHarnesses observed={observed} />
@@ -953,7 +1164,7 @@ export function RegisterAgent({
         onSubmit={async (form) => {
           const name = field(form, "name").trim();
           if (!name) throw new ValidationError("validation.agentName");
-          const { agent_id, code } = authorizedData(
+          const { agent_id, code, expires_at } = authorizedData(
             await api.POST(
               "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code",
               {
@@ -973,6 +1184,7 @@ export function RegisterAgent({
           setReveal({
             path: { ...path, agent: agent_id },
             code,
+            expiresAt: expires_at,
             harness: field(form, "harness") || initialHarness(harnesses),
           });
           refresh();
@@ -989,7 +1201,7 @@ export function RegisterAgent({
                 required
               />
             </Field>
-            <HarnessPicker harnesses={harnesses} disabled={pending} />
+            <HarnessPicker detected={detected} disabled={pending} />
             <fieldset className="scope-choices">
               <legend>{t("agents.agentPermissions")}</legend>
               <p className="muted scope-hint">
@@ -1012,13 +1224,16 @@ export function RegisterAgent({
     </>
   );
   return embed ? (
-    embed(content, { ...state, locked: issuing || !!reveal })
+    embed(content, {
+      ...state,
+      locked: issuing || regenerate.pending || !!reveal,
+    })
   ) : (
     <Dialog
       title={t("agents.registerAgent")}
       open
       close={exit}
-      dismissible={!issuing}
+      dismissible={!issuing && !regenerate.pending}
       kind="agent-setup"
     >
       {content}

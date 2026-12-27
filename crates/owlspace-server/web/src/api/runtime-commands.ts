@@ -163,12 +163,48 @@ export function personalExchangeCommand(code: string) {
   return `owlspace auth exchange --code ${shellArgument(code)}`;
 }
 
+export function discoverRuntimesCommand() {
+  return "owlspace integrate discover";
+}
+
+export function qualifyRuntimeCommand(
+  harness?: string,
+  { exerciseTurn = false }: { exerciseTurn?: boolean } = {},
+) {
+  const target = harness && harnessId.test(harness) ? harness : "<harness-id>";
+  return `owlspace integrate qualify --harness ${target}${exerciseTurn ? " --exercise-turn" : ""}`;
+}
+
+export function daemonStatusCommand() {
+  return "owlspace daemon status";
+}
+
+export function daemonStartCommand() {
+  return "owlspace daemon start";
+}
+
 export function availableHarnesses(
   harnesses: readonly { harness: string }[] = [],
 ) {
   return [
     ...new Set(
       harnesses
+        .map(({ harness }) => harness.trim())
+        .filter((harness) => harnessId.test(harness)),
+    ),
+  ];
+}
+
+export function verifiedHarnesses(
+  harnesses: readonly {
+    harness: string;
+    available_channels: readonly string[];
+  }[] = [],
+) {
+  return [
+    ...new Set(
+      harnesses
+        .filter((entry) => entry.available_channels.length > 0)
         .map(({ harness }) => harness.trim())
         .filter((harness) => harnessId.test(harness)),
     ),

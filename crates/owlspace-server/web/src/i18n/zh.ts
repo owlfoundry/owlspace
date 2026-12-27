@@ -195,8 +195,6 @@ export const zh = {
   "display.delivery_deadline_expired": "投递超时",
   "display.executor_failed": "执行失败",
   "display.executor_refused": "执行被拒绝",
-  "runtime.newlyDetected": "新发现",
-  "runtime.noEnrolledMachines": "尚无已注册机器。请运行",
   "runtime.connectionSavedUnverified": "{name} 已保存 · 待验证",
   "scheduleDialog.cardOnly": "仅此卡片",
   "scheduleDialog.clearCardWarning": "保存后将取消此卡片关联。",
@@ -522,7 +520,6 @@ export const zh = {
   "settings.agents": "Agent",
   "settings.runtime": "运行时",
   "runtime.otherMachines": "其他机器",
-  "runtime.chooseMachineLabel": "选择机器",
   "runtime.machineProvider": "云服务商",
   "cloud.groupConnections": "提供商资源",
   "runtime.allWorkspacesAuto": "所有工作区（自动纳入新工作区）",
@@ -563,21 +560,55 @@ export const zh = {
     "粘贴给已注册机器上的编码 Agent，由它完成运行时连接。",
   "runtime.waitingForMachine": "正在等待设备完成注册…",
   "runtime.closeSetup": "关闭",
-  "runtime.multipleMachinesDetected":
-    "检测到 {count} 台新设备，请选择你刚注册的那一台。",
+  "runtime.deviceEnrolledLoading": "设备已登记，正在加载设备信息…",
   "runtime.machineEnrolledWaitingReport": "设备已注册，正在等待运行时上报…",
   "runtime.machineDaemonFallbackHint":
-    "若长时间未收到上报，请在目标机器运行 owlspace daemon 或 owlspace doctor 排查。",
+    "若长时间未收到上报，请在目标设备运行 owlspace daemon status 或 owlspace doctor 排查。",
   "runtime.runtimeReportPending": "等待上报",
   "runtime.runtimeReported": "已上报运行时",
   "runtime.machineReadyDetail": "已收到运行时报告，可以继续添加 Agent。",
   "runtime.machineReadyAttachDetail":
-    "已收到运行时报告。你可以先挂载到当前工作区，或直接继续添加 Agent。",
+    "已收到运行时报告。请先将此设备关联到当前工作区，再添加 Agent。",
+  "runtime.machineReadyEmptyRuntimes":
+    "最近一次上报未包含任何运行时。你可以先在本机排查，也可以继续手动添加 Agent。",
+  "runtime.machineReadyUnverifiedRuntimes":
+    "已检测到运行时，但尚无已验证的无人值守通道。你可以在本机完成验证，或继续添加 Agent。",
+  "runtime.discoverGuidanceTitle": "在本机检查运行时",
+  "runtime.discoverGuidanceStep1": "检查已安装的运行时（不会启动会话）：",
+  "runtime.discoverGuidanceStep2": "确认本地守护进程正在运行，然后刷新状态：",
+  "runtime.qualifyGuidanceTitle": "验证本地通道",
+  "runtime.qualifyGuidanceCheck": "查看本地通道验证缓存（只读）：",
+  "runtime.qualifyGuidanceExercise":
+    "若尚未验证且你同意运行一次合成测试轮次（将调用你的模型提供方并可能产生费用），请手动运行：",
+  "runtime.harnessSelectionHint":
+    "仅用于预填本地命令中的 --harness 参数；实际运行时选择仍由本机 CLI 决定。",
+  "runtime.registerForMachineInWorkspace":
+    "在工作区「{workspace}」的设备「{machine}」上注册 Agent。",
+  "runtime.attachedWorkspaceBadge": "已关联到 {workspace}",
+  "runtime.notAttachedWorkspaceBadge": "尚未关联到 {workspace}",
+  "runtime.registrationUnavailable":
+    "此注册命令已失效，可能已过期、设备已移除或权限已变更。",
+  "runtime.deviceRevokedDetail":
+    "此设备的凭据已停用。请重新注册设备，或在「组织设置 → 机器」中管理凭据。",
   "runtime.waitingForAgentConnection": "正在等待运行时连接…",
-  "runtime.agentConnectedWaitingOnline": "凭据已激活，正在等待运行时上线…",
-  "runtime.agentConnectedReady": "运行时已连接并就绪。",
+  "runtime.agentConnectedWaitingOnline": "凭据已激活，正在等待设备上线…",
+  "runtime.agentConnectedCanReply":
+    "已连接且具备回复条件。点击下方发起私信并手动发送第一条消息，以验证真实首答。",
+  "runtime.agentConnectedNoRuntime":
+    "凭据已激活且设备在线，但尚未上报有效的运行时通道。",
+  "runtime.agentConnectedNoWrite":
+    "凭据已激活，但此 Agent 没有写入权限，无法发送回复。你仍可打开对话，或重新注册并授予写入权限。",
+  "runtime.agentConnectedOffline":
+    "凭据已激活，但设备当前离线。请在本机检查守护进程以恢复连接，或先打开私信（消息会在重连后排队处理）。",
+  "runtime.agentConnectExpired":
+    "此一次性连接命令已过期。请为此 Agent 重新生成连接命令。",
+  "runtime.agentConnectAccessLost":
+    "对此 Agent 或工作区的访问权限已变更。请刷新或确认权限后重试。",
+  "runtime.generateNewCommand": "重新生成命令",
+  "runtime.replyWriteMissing": "只读 · 未授予写入权限",
+  "runtime.verifyChannelBadge": "待验证通道",
   "runtime.agentPermissionsHint":
-    "如需让此 Agent 处理卡片或在频道中回复，请同时勾选“写入工作区数据”。",
+    "权限不会自动授予。如需让此 Agent 在私信或频道中阅读消息并回复，请显式勾选「读取工作区数据」与「写入工作区数据」。",
   "runtime.cloudMachine": "云端",
   "runtime.connectAgent": "连接 Agent",
   "runtime.message": "发消息",
@@ -632,9 +663,6 @@ export const zh = {
   "runtime.generateToken": "生成令牌",
   "fleet.runOnTargetMachine": "在目标机器上以系统用户身份运行此命令。",
   "runtime.refreshStatus": "刷新状态",
-  "runtime.chooseEnrolledMachine":
-    "在目标主机注册后，刷新列表并按名称选择该机器。",
-  "runtime.pickMachine": "机器",
   "runtime.tokenCloseWarning": "此一次性令牌关闭后无法再次查看。",
   "runtime.connectionAttached": "已挂载到 {names}。",
   "runtime.workspaceAttached": "已挂载",

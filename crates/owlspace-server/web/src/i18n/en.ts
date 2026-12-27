@@ -203,8 +203,6 @@ export const en = {
   "display.delivery_deadline_expired": "Delivery timed out",
   "display.executor_failed": "Execution failed",
   "display.executor_refused": "Execution declined",
-  "runtime.newlyDetected": "Newly detected",
-  "runtime.noEnrolledMachines": "No enrolled machines yet. Run",
   "runtime.connectionSavedUnverified": "{name} saved · Unverified",
   "scheduleDialog.cardOnly": "Card only",
   "scheduleDialog.clearCardWarning":
@@ -554,7 +552,6 @@ export const en = {
   "settings.agents": "Agents",
   "settings.runtime": "Runtime",
   "runtime.otherMachines": "Other machines",
-  "runtime.chooseMachineLabel": "Choose machine",
   "runtime.machineProvider": "Cloud provider",
   "cloud.groupConnections": "Provider resources",
   "runtime.allWorkspacesAuto": "All workspaces (auto-include new)",
@@ -599,24 +596,62 @@ export const en = {
     "Paste into your coding agent on the enrolled Machine to connect this runtime.",
   "runtime.waitingForMachine": "Waiting for device to register…",
   "runtime.closeSetup": "Close",
-  "runtime.multipleMachinesDetected":
-    "{count} new devices detected — select the device you just registered.",
+  "runtime.deviceEnrolledLoading":
+    "Device registered — loading device summary…",
   "runtime.machineEnrolledWaitingReport":
     "Device registered — waiting for runtime report…",
   "runtime.machineDaemonFallbackHint":
-    "If no report arrives, run owlspace daemon or owlspace doctor on the Machine.",
+    "If no report arrives, run owlspace daemon status or owlspace doctor on the device.",
   "runtime.runtimeReportPending": "Awaiting report",
   "runtime.runtimeReported": "Runtime reported",
   "runtime.machineReadyDetail":
     "Runtime report received — ready to add an Agent.",
   "runtime.machineReadyAttachDetail":
-    "Runtime report received. Attach this Machine to the Workspace or continue to add an Agent.",
+    "Runtime report received. Attach this device to the Workspace before adding an Agent.",
+  "runtime.machineReadyEmptyRuntimes":
+    "No runtimes were reported in the last scan. Check your device locally or continue to add an Agent manually.",
+  "runtime.machineReadyUnverifiedRuntimes":
+    "Detected runtimes have no verified unattended channels yet. Verify locally when ready, or continue to add an Agent.",
+  "runtime.discoverGuidanceTitle": "Check runtimes on your device",
+  "runtime.discoverGuidanceStep1":
+    "Inspect detected installations without starting a session:",
+  "runtime.discoverGuidanceStep2":
+    "Verify the local daemon is running, then refresh status:",
+  "runtime.qualifyGuidanceTitle": "Verify a local channel",
+  "runtime.qualifyGuidanceCheck":
+    "Inspect cached channel qualification (read-only):",
+  "runtime.qualifyGuidanceExercise":
+    "If unverified and you approve running a synthetic test turn (calls your model provider and may incur usage), run:",
+  "runtime.harnessSelectionHint":
+    "Pre-fills --harness in the local command. Your local CLI still owns the actual runtime selection.",
+  "runtime.registerForMachineInWorkspace":
+    "Register an Agent on {machine} in workspace {workspace}.",
+  "runtime.attachedWorkspaceBadge": "Attached to {workspace}",
+  "runtime.notAttachedWorkspaceBadge": "Not attached to {workspace}",
+  "runtime.registrationUnavailable":
+    "This registration command is no longer active. It may have expired, been retired, or your access changed.",
+  "runtime.deviceRevokedDetail":
+    "This device’s credential is inactive. Register it again or manage credentials in Organization → Machines.",
   "runtime.waitingForAgentConnection": "Waiting for runtime to connect…",
   "runtime.agentConnectedWaitingOnline":
-    "Credential activated — waiting for runtime to come online…",
-  "runtime.agentConnectedReady": "Runtime connected and ready.",
+    "Credential activated — waiting for device to come online…",
+  "runtime.agentConnectedCanReply":
+    "Connected and eligible to reply. Open a direct message and send the first message yourself to verify its reply.",
+  "runtime.agentConnectedNoRuntime":
+    "Credential is active and the device is online, but no active runtime channel has been reported yet.",
+  "runtime.agentConnectedNoWrite":
+    "Credential is active, but this Agent does not have Write permission to post replies. You can still open the conversation, or register an Agent with Write permission to enable replies.",
+  "runtime.agentConnectedOffline":
+    "Credential is active, but the device is currently offline. Check the daemon on your device to reconnect, or open a conversation now — messages will queue until it reconnects.",
+  "runtime.agentConnectExpired":
+    "This one-time connection command has expired. Generate a new command for this Agent to continue.",
+  "runtime.agentConnectAccessLost":
+    "Access to this Agent or Workspace changed. Refresh or check permissions before trying again.",
+  "runtime.generateNewCommand": "Generate new command",
+  "runtime.replyWriteMissing": "Read-only · No write grant",
+  "runtime.verifyChannelBadge": "Verify channel",
   "runtime.agentPermissionsHint":
-    "Select Write Workspace data as well if this Agent should update Cards or reply in Channels.",
+    "Grants are never added automatically. Select Read and Write Workspace data if this Agent should read messages and reply in DMs or Channels.",
   "runtime.cloudMachine": "Cloud",
   "runtime.connectAgent": "Connect Agent",
   "runtime.message": "Message",
@@ -677,9 +712,6 @@ export const en = {
   "fleet.runOnTargetMachine":
     "Run this command as the system user on the target machine.",
   "runtime.refreshStatus": "Refresh status",
-  "runtime.chooseEnrolledMachine":
-    "After enrolling on the target host, refresh and select it by name.",
-  "runtime.pickMachine": "Machine",
   "runtime.tokenCloseWarning": "This one-time token will not be shown again.",
   "runtime.connectionAttached": "Attached to {names}.",
   "runtime.workspaceAttached": "Attached",

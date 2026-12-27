@@ -9,7 +9,6 @@ import {
 } from "react-router";
 import { workspaceCapabilities } from "../api/capabilities";
 import { attachMachine, cloudOrg } from "../api/cloud";
-import { availableHarnesses } from "../api/runtime-commands";
 import { api, ensureOk, required, type Schema } from "../api/session";
 import { readable } from "../api/workspace";
 import { workspaceMachineOptions } from "../api/projects";
@@ -573,9 +572,9 @@ export function MachinesPage(props: OrganizationFleetProps) {
         ? "local"
         : undefined;
   const { registrations, cloud, refresh } = useOrganizationFleet(props, true);
-  const enrollment = useLocalEnrollment(org.organization_id);
+  const enrollment = useLocalEnrollment(props.account, org.organization_id);
   // The URL seeds the picker; the issued scope controls enrollment follow-up.
-  const issuedWorkspace = enrollment.issue?.receipt
+  const issuedWorkspace = enrollment.issue?.setupId
     ? enrollment.issue.workspace
     : undefined;
   const enrollmentWorkspace = issuedWorkspace
@@ -660,7 +659,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
     );
   }
   const enrollmentMachines = locals.flatMap((row) =>
-    row.kind === "local" && row.own && row.registration.credential_active
+    row.kind === "local" && row.own
       ? [
           {
             id: row.id,
@@ -668,10 +667,15 @@ export function MachinesPage(props: OrganizationFleetProps) {
             attached:
               !!enrollmentWorkspace &&
               isAttached(row, enrollmentWorkspace) === true,
+            credentialActive: row.registration.credential_active,
             reported: !!row.registration.observed_runtime_capabilities,
-            harnesses: availableHarnesses(
-              row.registration.observed_runtime_capabilities?.harnesses,
-            ),
+            runtimes: (
+              row.registration.observed_runtime_capabilities?.harnesses ?? []
+            ).map((entry) => ({
+              harness: entry.harness,
+              version: entry.version ?? null,
+              availableChannels: entry.available_channels,
+            })),
           },
         ]
       : [],
@@ -727,10 +731,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
   );
   const startLocalEnrollment = () => {
     setOpening("local");
-    enrollment.start(
-      targetWrite?.workspace_id ?? "",
-      registrations.isSuccess ? enrollmentMachines : undefined,
-    );
+    enrollment.start(targetWrite?.workspace_id ?? "");
   };
   const allMachines = [...locals, ...connections];
   const visibleMachines =

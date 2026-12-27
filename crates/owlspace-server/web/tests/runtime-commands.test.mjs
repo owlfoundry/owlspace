@@ -5,11 +5,16 @@ import {
   agentConnectCommand,
   agentConnectionPrompt,
   availableHarnesses,
+  daemonStartCommand,
+  daemonStatusCommand,
   defaultInstallPlatform,
+  discoverRuntimesCommand,
   enrollMachineCommand,
   initialHarness,
   machineEnrollmentInstructions,
   personalExchangeCommand,
+  qualifyRuntimeCommand,
+  verifiedHarnesses,
 } from "../src/api/runtime-commands.ts";
 
 test("all-workspace creation cannot send selected IDs", () => {
@@ -327,5 +332,31 @@ test("Agent qualification requires approval and never redeems the connection tok
   assert.match(
     qualification,
     /Never print the token or repeat connect with the same one-time token/,
+  );
+});
+
+test("local discovery, qualification, and daemon guidance commands default to read-only checks and require explicit opt-in for exercise-turn", () => {
+  assert.equal(discoverRuntimesCommand(), "owlspace integrate discover");
+  assert.equal(daemonStatusCommand(), "owlspace daemon status");
+  assert.equal(daemonStartCommand(), "owlspace daemon start");
+  assert.equal(
+    qualifyRuntimeCommand("codex"),
+    "owlspace integrate qualify --harness codex",
+  );
+  assert.equal(
+    qualifyRuntimeCommand("codex", { exerciseTurn: true }),
+    "owlspace integrate qualify --harness codex --exercise-turn",
+  );
+  assert.equal(
+    qualifyRuntimeCommand("bad;rm -rf"),
+    "owlspace integrate qualify --harness <harness-id>",
+  );
+  assert.deepEqual(
+    verifiedHarnesses([
+      { harness: "claude", available_channels: ["headless-stream"] },
+      { harness: "codex", available_channels: [] },
+      { harness: "bad;id", available_channels: ["pty"] },
+    ]),
+    ["claude"],
   );
 });

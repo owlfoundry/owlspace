@@ -10,170 +10,196 @@ import {
   applyPromptCopyResult,
   deriveAgentOnboardingState,
   deriveMachineOnboardingState,
+  hasVerifiedFirstReply,
   initialPromptCopyState,
   resetCopiedFeedback,
   startVisibilityPolling,
   togglePromptPreview,
 } from "../src/pages/fleet/onboarding-state.ts";
 
-test("AddMachine auto-preselects a unique new machine", () => {
+test("AddMachine binds strictly to the setup_id receipt and ignores unrelated concurrent machines", () => {
   const existing = {
     id: "m-old-1",
     name: "Old Desktop",
     attached: true,
+    credentialActive: true,
     reported: true,
   };
-  const known = new Set([existing.id]);
+  const concurrentOther = {
+    id: "m-other-b",
+    name: "Other Device B",
+    attached: true,
+    credentialActive: true,
+    reported: true,
+    runtimes: [{ harness: "claude", availableChannels: ["headless-stream"] }],
+  };
 
+  // Even when a brand new machine appears in the org list, setup A stays waiting
+  // until setup A's own receipt returns redeemed_machine_id.
   const waiting = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines: [existing],
-    machinesReady: true,
-    known,
-    selection: "",
-    refreshed: false,
+    setupId: "setup-a",
+    receiptStatus: "pending",
+    redeemedMachineId: undefined,
+    machines: [existing, concurrentOther],
   });
   assert.equal(waiting.phase, "waiting");
-  assert.equal(waiting.selected, undefined);
-  assert.equal(waiting.showPicker, false);
-  assert.equal(waiting.shouldPoll, true);
+  assert.equal(waiting.machine, undefined);
+  assert.equal(waiting.shouldPollReceipt, true);
+  assert.equal(waiting.shouldPollMachines, false);
 
-  const enrolled = {
-    id: "m-new-1",
+  // Once setup A's receipt returns machA before the org list refreshes,
+  // receipt polling stops and machine polling starts.
+  const loadingSummary = deriveMachineOnboardingState({
+    setupId: "setup-a",
+    receiptStatus: "redeemed",
+    redeemedMachineId: "m-new-a",
+    machines: [existing, concurrentOther],
+  });
+  assert.equal(loadingSummary.phase, "enrolled");
+  assert.equal(loadingSummary.machine, undefined);
+  assert.equal(loadingSummary.shouldPollReceipt, false);
+  assert.equal(loadingSummary.shouldPollMachines, true);
+
+  const enrolledA = {
+    id: "m-new-a",
     name: "Studio MacBook",
     attached: true,
+    credentialActive: true,
     reported: false,
   };
-  const enrolledState = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines: [existing, enrolled],
-    machinesReady: true,
-    known,
-    selection: "",
-    refreshed: false,
+  const awaitingReport = deriveMachineOnboardingState({
+    setupId: "setup-a",
+    receiptStatus: "redeemed",
+    redeemedMachineId: "m-new-a",
+    machines: [existing, concurrentOther, enrolledA],
   });
-  assert.equal(enrolledState.phase, "enrolled");
-  assert.equal(enrolledState.selected?.id, "m-new-1");
-  assert.equal(enrolledState.showPicker, false);
-  assert.equal(enrolledState.shouldPoll, true);
+  assert.equal(awaitingReport.phase, "enrolled");
+  assert.equal(awaitingReport.machine?.id, "m-new-a");
+  assert.equal(awaitingReport.shouldPollReceipt, false);
+  assert.equal(awaitingReport.shouldPollMachines, true);
 
-  const reportedState = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines: [existing, { ...enrolled, reported: true, harnesses: ["codex"] }],
-    machinesReady: true,
-    known,
-    selection: "",
-    refreshed: false,
+  const reportedVerified = deriveMachineOnboardingState({
+    setupId: "setup-a",
+    receiptStatus: "redeemed",
+    redeemedMachineId: "m-new-a",
+    machines: [
+      existing,
+      concurrentOther,
+      {
+        ...enrolledA,
+        reported: true,
+        runtimes: [
+          {
+            harness: "claude",
+            version: "1.0.2",
+            availableChannels: ["headless-stream"],
+          },
+        ],
+      },
+    ],
   });
-  assert.equal(reportedState.phase, "reported");
-  assert.equal(reportedState.selected?.id, "m-new-1");
-  assert.equal(reportedState.showPicker, false);
-  assert.equal(reportedState.shouldPoll, false);
+  assert.equal(reportedVerified.phase, "reported");
+  assert.equal(reportedVerified.machine?.id, "m-new-a");
+  assert.equal(reportedVerified.runtimeDiagnosis, "verified");
+  assert.deepEqual(reportedVerified.unverifiedHarnesses, []);
+  assert.equal(reportedVerified.shouldPollReceipt, false);
+  assert.equal(reportedVerified.shouldPollMachines, false);
 });
 
-test("AddMachine leaves multiple new machines unselected and keeps polling until the user chooses one", () => {
-  const known = new Set(["m-old-1"]);
-  const machines = [
-    { id: "m-old-1", name: "Old", attached: true, reported: true },
-    { id: "m-new-1", name: "Host A", attached: true, reported: true },
-    { id: "m-new-2", name: "Host B", attached: false, reported: false },
-  ];
-
-  const ambiguous = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines,
-    machinesReady: true,
-    known,
-    selection: "",
-    refreshed: false,
+test("AddMachine distinguishes empty reports, unverified installations, revoked credentials, expiry, and 404 unavailable receipts", () => {
+  const emptyReport = deriveMachineOnboardingState({
+    setupId: "setup-1",
+    receiptStatus: "redeemed",
+    redeemedMachineId: "m-1",
+    machines: [
+      {
+        id: "m-1",
+        name: "Bare Host",
+        attached: true,
+        credentialActive: true,
+        reported: true,
+        runtimes: [],
+      },
+    ],
   });
-  assert.equal(ambiguous.phase, "ambiguous");
-  assert.equal(ambiguous.selected, undefined);
-  assert.equal(ambiguous.showPicker, true);
-  assert.equal(ambiguous.shouldPoll, true);
+  assert.equal(emptyReport.phase, "reported");
+  assert.equal(emptyReport.runtimeDiagnosis, "empty");
+  assert.equal(emptyReport.shouldPollMachines, false);
 
-  const chosenUnreported = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines,
-    machinesReady: true,
-    known,
-    selection: "m-new-2",
-    refreshed: false,
+  const unverifiedOnly = deriveMachineOnboardingState({
+    setupId: "setup-1",
+    receiptStatus: "redeemed",
+    redeemedMachineId: "m-1",
+    machines: [
+      {
+        id: "m-1",
+        name: "Dev Laptop",
+        attached: true,
+        credentialActive: true,
+        reported: true,
+        runtimes: [{ harness: "codex", availableChannels: [] }],
+      },
+    ],
   });
-  assert.equal(chosenUnreported.selected?.id, "m-new-2");
-  assert.equal(chosenUnreported.phase, "enrolled");
-  assert.equal(chosenUnreported.showPicker, true);
-  assert.equal(chosenUnreported.shouldPoll, true);
+  assert.equal(unverifiedOnly.phase, "reported");
+  assert.equal(unverifiedOnly.runtimeDiagnosis, "unverified_only");
+  assert.deepEqual(unverifiedOnly.unverifiedHarnesses, ["codex"]);
 
-  const chosenReported = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines,
-    machinesReady: true,
-    known,
-    selection: "m-new-1",
-    refreshed: false,
+  const partial = deriveMachineOnboardingState({
+    setupId: "setup-1",
+    receiptStatus: "redeemed",
+    redeemedMachineId: "m-1",
+    machines: [
+      {
+        id: "m-1",
+        name: "Dev Laptop",
+        attached: true,
+        credentialActive: true,
+        reported: true,
+        runtimes: [
+          { harness: "claude", availableChannels: ["headless-stream"] },
+          { harness: "codex", availableChannels: [] },
+        ],
+      },
+    ],
   });
-  assert.equal(chosenReported.selected?.id, "m-new-1");
-  assert.equal(chosenReported.phase, "reported");
-  assert.equal(chosenReported.shouldPoll, false);
+  assert.equal(partial.runtimeDiagnosis, "partial_verified");
+  assert.deepEqual(partial.unverifiedHarnesses, ["codex"]);
+
+  const revoked = deriveMachineOnboardingState({
+    setupId: "setup-1",
+    receiptStatus: "redeemed",
+    redeemedMachineId: "m-1",
+    machines: [
+      {
+        id: "m-1",
+        name: "Revoked Host",
+        attached: false,
+        credentialActive: false,
+        reported: false,
+      },
+    ],
+  });
+  assert.equal(revoked.phase, "revoked");
+  assert.equal(revoked.shouldPollReceipt, false);
+  assert.equal(revoked.shouldPollMachines, false);
+  assert.equal(revoked.canRetryIssue, true);
+
+  for (const status of ["expired", "unavailable"]) {
+    const terminal = deriveMachineOnboardingState({
+      setupId: "setup-1",
+      receiptStatus: status,
+      redeemedMachineId: undefined,
+      machines: [],
+    });
+    assert.equal(terminal.phase, status);
+    assert.equal(terminal.shouldPollReceipt, false);
+    assert.equal(terminal.shouldPollMachines, false);
+    assert.equal(terminal.canRetryIssue, true);
+  }
 });
 
-test("AddMachine opens the conservative picker once polling refreshes after an unready issuance baseline", () => {
-  const machines = [
-    { id: "m-1", name: "Workstation", attached: true, reported: true },
-  ];
-
-  const beforePoll = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines: [],
-    machinesReady: false,
-    known: undefined,
-    selection: "",
-    refreshed: false,
-  });
-  assert.equal(beforePoll.phase, "waiting");
-  assert.equal(beforePoll.showPicker, false);
-  assert.equal(beforePoll.shouldPoll, true);
-
-  const stillNotRefreshed = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines,
-    machinesReady: true,
-    known: undefined,
-    selection: "",
-    refreshed: false,
-  });
-  assert.equal(stillNotRefreshed.showPicker, false);
-  assert.equal(stillNotRefreshed.shouldPoll, true);
-
-  const afterPollRefresh = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines,
-    machinesReady: true,
-    known: undefined,
-    selection: "",
-    refreshed: true,
-  });
-  assert.equal(afterPollRefresh.phase, "waiting");
-  assert.equal(afterPollRefresh.selected, undefined);
-  assert.equal(afterPollRefresh.showPicker, true);
-  assert.equal(afterPollRefresh.shouldPoll, true);
-
-  const afterManualSelection = deriveMachineOnboardingState({
-    tokenIssued: true,
-    machines,
-    machinesReady: true,
-    known: undefined,
-    selection: "m-1",
-    refreshed: true,
-  });
-  assert.equal(afterManualSelection.phase, "reported");
-  assert.equal(afterManualSelection.selected?.id, "m-1");
-  assert.equal(afterManualSelection.showPicker, true);
-  assert.equal(afterManualSelection.shouldPoll, false);
-});
-
-test("Agent onboarding suppresses close warning once credential activates and stops polling once online", () => {
+test("Agent onboarding separates credential activation, online presence, observed runtime, write grant, expiry, and access loss", () => {
   const waiting = deriveAgentOnboardingState({
     codeIssued: true,
     agent: {
@@ -185,6 +211,30 @@ test("Agent onboarding suppresses close warning once credential activates and st
   assert.equal(waiting.phase, "waiting");
   assert.equal(waiting.connected, false);
   assert.equal(waiting.shouldPoll, true);
+  assert.equal(waiting.shouldWarnOnClose, true);
+
+  const expired = deriveAgentOnboardingState({
+    codeIssued: true,
+    expired: true,
+    agent: {
+      name: "Release helper",
+      credential_active: false,
+      presence: "offline",
+    },
+  });
+  assert.equal(expired.phase, "expired");
+  assert.equal(expired.shouldPoll, false);
+  assert.equal(expired.shouldWarnOnClose, false);
+  assert.equal(expired.canRegenerate, true);
+
+  const accessLostState = deriveAgentOnboardingState({
+    codeIssued: true,
+    accessLost: true,
+    agent: undefined,
+  });
+  assert.equal(accessLostState.phase, "access_lost");
+  assert.equal(accessLostState.shouldPoll, false);
+  assert.equal(accessLostState.shouldWarnOnClose, false);
 
   const activatedOffline = deriveAgentOnboardingState({
     codeIssued: true,
@@ -192,27 +242,178 @@ test("Agent onboarding suppresses close warning once credential activates and st
       name: "Release helper",
       credential_active: true,
       presence: "offline",
+      response_eligible: true,
+      observed_runtime_state: null,
     },
   });
   assert.equal(activatedOffline.phase, "connected");
   assert.equal(activatedOffline.connected, true);
   assert.equal(activatedOffline.presence, "offline");
+  assert.equal(activatedOffline.canReply, false);
   assert.equal(activatedOffline.shouldPoll, true);
   assert.equal(activatedOffline.shouldWarnOnClose, false);
 
-  const online = deriveAgentOnboardingState({
+  // Online presence without an observed runtime must NOT report canReply.
+  const onlineWithoutRuntime = deriveAgentOnboardingState({
     codeIssued: true,
     agent: {
       name: "Release helper",
       credential_active: true,
       presence: "online",
+      response_eligible: true,
+      observed_runtime_state: {
+        config_source: "auto_detected",
+        effective: { harness: null, channel: null },
+        reported_at: "2026-12-27T00:00:00Z",
+      },
     },
   });
-  assert.equal(online.phase, "online");
-  assert.equal(online.connected, true);
-  assert.equal(online.presence, "online");
-  assert.equal(online.shouldPoll, false);
-  assert.equal(online.shouldWarnOnClose, false);
+  assert.equal(onlineWithoutRuntime.phase, "online");
+  assert.equal(onlineWithoutRuntime.runtimeReported, false);
+  assert.equal(onlineWithoutRuntime.needsRuntimeQualification, true);
+  assert.equal(onlineWithoutRuntime.canReply, false);
+  assert.equal(onlineWithoutRuntime.shouldPoll, false);
+
+  // Online with observed runtime but missing write grant cannot reply.
+  const onlineNoWrite = deriveAgentOnboardingState({
+    codeIssued: true,
+    agent: {
+      name: "Release helper",
+      credential_active: true,
+      presence: "online",
+      response_eligible: false,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:00:00Z",
+      },
+    },
+  });
+  assert.equal(onlineNoWrite.phase, "online");
+  assert.equal(onlineNoWrite.runtimeReported, true);
+  assert.equal(onlineNoWrite.observedHarness, "claude");
+  assert.equal(onlineNoWrite.observedChannel, "headless-stream");
+  assert.equal(onlineNoWrite.runtimeSource, "local_override");
+  assert.equal(onlineNoWrite.missingReplyWrite, true);
+  assert.equal(onlineNoWrite.canReply, false);
+
+  // Active credential + online + observed runtime + response_eligible proves reply eligibility.
+  const ready = deriveAgentOnboardingState({
+    codeIssued: true,
+    agent: {
+      name: "Release helper",
+      credential_active: true,
+      presence: "online",
+      response_eligible: true,
+      owner_can_write: true,
+      delivery_purposes: ["attention"],
+      observed_runtime_state: {
+        config_source: "local_override",
+        effective: { harness: "claude", channel: "headless-stream" },
+        reported_at: "2026-12-27T00:00:00Z",
+      },
+    },
+  });
+  assert.equal(ready.phase, "online");
+  assert.equal(ready.canReply, true);
+  assert.equal(ready.needsRuntimeQualification, false);
+  assert.equal(ready.missingReplyWrite, false);
+  assert.equal(ready.shouldPoll, false);
+  assert.equal(ready.shouldWarnOnClose, false);
+});
+
+test("hasVerifiedFirstReply requires a durable subsequent target-Agent message in the same DM and thread epoch", () => {
+  const query = {
+    channelId: "dm-1",
+    threadEpoch: 2,
+    agentId: "agent-target",
+    afterSeq: 5,
+  };
+
+  assert.equal(hasVerifiedFirstReply([], query), false);
+  assert.equal(
+    hasVerifiedFirstReply(
+      [
+        // Human message after seq 5
+        {
+          channel_id: "dm-1",
+          thread_epoch: 2,
+          entry_kind: "message",
+          seq: 6,
+          author_principal_id: null,
+        },
+        // Wrong Agent
+        {
+          channel_id: "dm-1",
+          thread_epoch: 2,
+          entry_kind: "message",
+          seq: 7,
+          author_principal_id: "agent-other",
+        },
+        // Wrong epoch
+        {
+          channel_id: "dm-1",
+          thread_epoch: 1,
+          entry_kind: "message",
+          seq: 8,
+          author_principal_id: "agent-target",
+        },
+        // Wrong channel
+        {
+          channel_id: "dm-2",
+          thread_epoch: 2,
+          entry_kind: "message",
+          seq: 9,
+          author_principal_id: "agent-target",
+        },
+        // Context divider
+        {
+          channel_id: "dm-1",
+          thread_epoch: 2,
+          entry_kind: "context_divider",
+          seq: 10,
+          author_principal_id: "agent-target",
+        },
+        // Deleted reply
+        {
+          channel_id: "dm-1",
+          thread_epoch: 2,
+          entry_kind: "message",
+          seq: 11,
+          deleted_at: "2026-12-27T00:00:01Z",
+          author_principal_id: "agent-target",
+        },
+        // Earlier seq <= 5
+        {
+          channel_id: "dm-1",
+          thread_epoch: 2,
+          entry_kind: "message",
+          seq: 5,
+          author_principal_id: "agent-target",
+        },
+      ],
+      query,
+    ),
+    false,
+  );
+
+  assert.equal(
+    hasVerifiedFirstReply(
+      [
+        {
+          channel_id: "dm-1",
+          thread_epoch: 2,
+          entry_kind: "message",
+          seq: 6,
+          author_principal_id: "agent-target",
+        },
+      ],
+      query,
+    ),
+    true,
+  );
 });
 
 test("CopyAgentInstructions supports manual preview toggle, transient copied feedback, and clipboard failure fallback", () => {

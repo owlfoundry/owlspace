@@ -782,7 +782,7 @@ test("AddCloudMachine prefills provider names, preserves manual edits, collapses
   );
 
   function Host() {
-    const enrollment = useLocalEnrollment(oid);
+    const enrollment = useLocalEnrollment("alex", oid);
     return h(AddMachine, {
       org,
       workspace,
@@ -972,7 +972,7 @@ test("AddCloudMachine clears credentials, external scope, provider fields, and s
   );
 
   function Host() {
-    const enrollment = useLocalEnrollment(oid);
+    const enrollment = useLocalEnrollment("alex", oid);
     return h(AddMachine, {
       org: multiOrg,
       workspace,
@@ -1152,6 +1152,8 @@ test("AddCloudMachine clears credentials, external scope, provider fields, and s
 test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on both submit click and Enter submit, and AddLocalMachine uses Close while waiting and Done once enrolled", async (t) => {
   const dom = createTestDom();
   let failPost = true;
+  let failReceipt = true;
+  let redeemedId = null;
   class TestFormData extends globalThis.FormData {
     constructor(form) {
       super();
@@ -1191,8 +1193,21 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
         }
         if (path.endsWith("/machine-enrollments")) {
           return globalThis.Response.json({
+            setup_id: "0194f320-0099-7000-8000-000000000001",
             code: "owl_enr_test_close_done",
             expires_at: new Date(Date.now() + 60_000).toISOString(),
+          });
+        }
+        if (path.includes("/machine-enrollments/")) {
+          if (failReceipt) {
+            return new globalThis.Response("Service Unavailable", {
+              status: 503,
+            });
+          }
+          return globalThis.Response.json({
+            setup_id: "0194f320-0099-7000-8000-000000000001",
+            expires_at: new Date(Date.now() + 60_000).toISOString(),
+            redeemed_machine_id: redeemedId,
           });
         }
         if (path.endsWith("/cloud/connections") && failPost) {
@@ -1214,7 +1229,7 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
   );
 
   function CloudHost() {
-    const enrollment = useLocalEnrollment(oid);
+    const enrollment = useLocalEnrollment("alex", oid);
     return h(AddMachine, {
       org,
       workspace,
@@ -1290,7 +1305,7 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
     // Local device dialog: shows Close while waiting and Done after a device is enrolled.
     let setMachinesExternal;
     function LocalHost() {
-      const enrollment = useLocalEnrollment(oid);
+      const enrollment = useLocalEnrollment("alex", oid);
       const [machines, setMachines] = useState([]);
       setMachinesExternal = setMachines;
       return h(AddMachine, {
@@ -1300,9 +1315,7 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
         enrollment,
         machines,
         machinesReady: true,
-        refresh: async () => {
-          throw new Error("Refresh 503");
-        },
+        refresh: async () => {},
         close: () => {},
       });
     }
@@ -1363,12 +1376,25 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
       1,
     );
 
-    // Once a device is enrolled, footer button switches to Done.
-    await act(() =>
+    // Once a device is redeemed via the setup_id receipt, footer button switches to Done.
+    failReceipt = false;
+    redeemedId = mid;
+    await act(async () => {
       setMachinesExternal([
-        { id: mid, name: "Studio MacBook", attached: true, reported: true },
-      ]),
-    );
+        {
+          id: mid,
+          name: "Studio MacBook",
+          attached: true,
+          credentialActive: true,
+          reported: true,
+          runtimes: [
+            { harness: "claude", availableChannels: ["headless-stream"] },
+          ],
+        },
+      ]);
+      dom.reactProps(refreshBtn).onClick();
+      await setImmediate();
+    });
     assert.ok(footerButtons().some((el) => el.textContent === "Done"));
     assert.equal(
       footerButtons().some((el) => el.textContent === "Close"),

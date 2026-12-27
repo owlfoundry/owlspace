@@ -275,12 +275,13 @@ function AddAgent({
   const { scope, authority } = runtime;
   const entry = useSettingsEntry(props.account);
   const guard = useLocalNavigation();
-  const next = (agentId: string) => (
+  const next = (agentId: string, liveAgent?: Agent) => (
     <AgentNextSteps
       props={props}
       runtime={runtime}
       machine={choice?.id}
       agentId={agentId}
+      liveAgent={liveAgent}
     />
   );
   const change = () => {
@@ -327,6 +328,7 @@ function AddAgent({
             key={id}
             path={{ ...scope, machine: choice.id }}
             machine={choice.name}
+            workspaceName={props.workspace.name}
             observed={choice.machine.observed_runtime_capabilities}
             close={close}
             refresh={() => void runtime.refresh()}
@@ -428,18 +430,21 @@ function AgentNextSteps({
   runtime,
   machine,
   agentId,
+  liveAgent,
 }: {
   props: FleetProps;
   runtime: Runtime;
   machine: string | undefined;
   agentId: string;
+  liveAgent?: Agent | undefined;
 }) {
   const { t } = useLocale();
   const entry = useSettingsEntry(props.account);
   const { org, tenancy, workspace } = props;
-  const agent = runtime.people.agents.find(
-    (row) => row.agent_id === agentId && row.machine_id === machine,
-  );
+  const agent =
+    runtime.people.agents.find(
+      (row) => row.agent_id === agentId && row.machine_id === machine,
+    ) ?? liveAgent;
   return (
     <div className="row operation-wrap runtime-next-steps">
       {agent?.credential_active && (
@@ -450,6 +455,8 @@ function AgentNextSteps({
           destination={workspacePath(tenancy, org, workspace, "dms")}
           readOnly={!runtime.authority.workspaceWrite}
           refresh={runtime.refresh}
+          buttonVariant="primary"
+          offlineQueueLabel
           nextStep
         />
       )}
