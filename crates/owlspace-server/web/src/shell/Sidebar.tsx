@@ -13,6 +13,7 @@ import type { Schema } from "../api/session";
 import { isDm } from "../api/discussions";
 import { AgentBadge, Avatar, Button, Icon } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
+import { agentRuntimeIcon } from "../pages/fleet/Runtime";
 import { workspacePath, type Section } from "../routes";
 import { SettingsCrossLinks, useSettingsEntry } from "./SettingsNav";
 import { ThemePicker } from "../theme";
@@ -75,7 +76,6 @@ export function Sidebar({
   switcher,
   allowed,
   canCreateChannel,
-  canOpenDm,
   close,
   onSearch,
   onSignOut,
@@ -95,7 +95,6 @@ export function Sidebar({
   switcher: ReactNode;
   allowed: ReadonlySet<Section>;
   canCreateChannel: boolean;
-  canOpenDm: boolean;
   close: () => void;
   onSearch: () => void;
   onSignOut: () => void;
@@ -114,8 +113,16 @@ export function Sidebar({
     !reference &&
     new URLSearchParams(location.search).get("scope") === "workspace";
   const activeBoard = reference;
+  const showingConversationDirectory = Boolean(
+    location.state &&
+    typeof location.state === "object" &&
+    "conversationDirectory" in location.state,
+  );
   const activeChannel =
-    reference ?? discussions.find((channel) => channel.is_default)?.id;
+    reference ??
+    (showingConversationDirectory
+      ? undefined
+      : discussions.find((channel) => channel.is_default)?.id);
   const resource = (next: Section, label?: string, after?: ReactNode) => {
     const item = navItem(next);
     return (
@@ -139,24 +146,29 @@ export function Sidebar({
   function discussionGroup(direct: boolean) {
     const view = direct ? "dms" : "channels";
     const name = direct ? t("nav.dms") : t("nav.channels");
-    const canCreate = direct ? canOpenDm : canCreateChannel;
     const icon = navItem(view)?.icon ?? "";
     return (
       <NavigationGroup
         active={section === view}
         title={
-          <NavLink to={to(view)} onClick={close} className="nav-label">
+          <NavLink
+            to={to(view)}
+            state={{ conversationDirectory: true }}
+            onClick={close}
+            className="nav-label"
+          >
             {name}
           </NavLink>
         }
         action={
-          canCreate && (
-            <Tooltip text={t(direct ? "chat.openDm" : "chat.createChannel")}>
+          !direct &&
+          canCreateChannel && (
+            <Tooltip text={t("chat.createChannel")}>
               <NavLink
                 className="nav-add"
                 to={`${to(view)}?new=1`}
                 onClick={close}
-                aria-label={t(direct ? "chat.openDm" : "chat.createChannel")}
+                aria-label={t("chat.createChannel")}
               >
                 <Icon name="plus" />
               </NavLink>
@@ -173,6 +185,10 @@ export function Sidebar({
               people,
               t,
             );
+            const agentIcon =
+              channel.kind === "dm"
+                ? agentRuntimeIcon(identity.harness)
+                : undefined;
             return (
               <Tooltip
                 text={
@@ -198,19 +214,18 @@ export function Sidebar({
                         <AgentBadge
                           name={identity.name}
                           status={identity.presence}
+                          {...agentIcon}
                         />
                       ) : (
-                        <Avatar name={identity.name} />
+                        <Avatar name={identity.name} src={identity.avatarUrl} />
                       )}
-                      {channel.kind === "human_dm" &&
-                        (identity.presence === "online" ||
-                          identity.presence === "busy") && (
-                          <i
-                            className="presence-dot presence-dot--online"
-                            role="img"
-                            aria-label={codeLabel(t, identity.presence)}
-                          />
-                        )}
+                      {channel.kind === "human_dm" && (
+                        <i
+                          className={`presence-dot presence-dot--${identity.presence}`}
+                          role="img"
+                          aria-label={codeLabel(t, identity.presence)}
+                        />
+                      )}
                     </span>
                   ) : channel.kind === "private" ? (
                     <Icon name="lock" />
@@ -374,7 +389,7 @@ export function SidebarAccount({
             onClick={close}
             aria-label={t("settings.personal")}
           >
-            <Avatar name={session.display_name} />
+            <Avatar name={session.display_name} src={session.avatar_url} />
             <span>
               <strong dir="auto">{session.display_name}</strong>
               <small>{t("settings.personal")}</small>
@@ -382,7 +397,7 @@ export function SidebarAccount({
           </NavLink>
         ) : (
           <div className="profile-link">
-            <Avatar name={session.display_name} />
+            <Avatar name={session.display_name} src={session.avatar_url} />
             <span>
               <strong>{session.display_name}</strong>
               <small>{session.email}</small>

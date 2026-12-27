@@ -190,9 +190,13 @@ export function usePeople(scope: Scope) {
         : [],
     ),
     roster: readable(roster) ?? [],
+    rosterPending: roster.isPending,
+    rosterError: roster.error,
+    refetchRoster: () => roster.refetch(),
     fleet,
     fleetPending: fleetQuery.isPending,
     fleetError: fleetQuery.error,
+    refetchFleet: () => fleetQuery.refetch(),
     agents: fleet.flatMap(({ machine, agents }) =>
       agents.map((agent) => ({ ...agent, machine_id: machine.machine_id })),
     ),

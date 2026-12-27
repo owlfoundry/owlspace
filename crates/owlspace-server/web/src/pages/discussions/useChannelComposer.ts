@@ -12,6 +12,8 @@ export type Mention = {
   label: string;
   kind: "agent" | "human";
   presence?: Schema<"AgentPresence">;
+  avatarUrl?: string | null | undefined;
+  harness?: string | null | undefined;
 };
 
 // The selected conversation owns the draft even while its posting controls are absent.

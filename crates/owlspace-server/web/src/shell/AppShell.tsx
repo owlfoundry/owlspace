@@ -274,7 +274,6 @@ export function AppShell({
   const channels = useQuery(channelsOptions(scope));
   const discussions = readable(channels) ?? [];
   const people = usePeople(scope);
-  const readOnly = isReadOnly(org, workspace);
   const workspaceWrite = authority.workspaceWrite;
   const policy = readable(
     useQuery({ ...channelPolicyOptions(scope), enabled: workspaceWrite }),
@@ -401,10 +400,18 @@ export function AppShell({
         : boards.find((item) => item.id === reference)?.name
       : section === "channels" || section === "dms"
         ? (() => {
+            const showDirectory = Boolean(
+              where.state &&
+              typeof where.state === "object" &&
+              "conversationDirectory" in where.state,
+            );
             const channel = discussions.find(
               (item) =>
                 item.id === reference ||
-                (!reference && section === "channels" && item.is_default),
+                (!reference &&
+                  !showDirectory &&
+                  section === "channels" &&
+                  item.is_default),
             );
             if (!channel) return;
             const { name } = discussionIdentity(
@@ -453,7 +460,6 @@ export function AppShell({
       people={people}
       unread={unread ?? 0}
       canCreateChannel={canCreateChannel}
-      canOpenDm={!readOnly}
       allowed={new Set(availableNavigation.map((item) => item.section))}
       close={() => setDrawer(false)}
       onSearch={search}

@@ -10,7 +10,14 @@ import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { SurfaceSkeleton } from "../../components/ui/Loading";
 import { useInfiniteQuery } from "@tanstack/react-query";
-import { Fragment, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { useSearchParams } from "react-router";
 import type { People } from "../../api/boards";
 import {
@@ -59,6 +66,7 @@ import {
 import { MessageGuide } from "./DiscussionGuides";
 import { MessageRow, ReplyPreview } from "./Message";
 import { AgentLabel } from "../../components/AgentLabel";
+import { agentRuntimeIcon } from "../fleet/Runtime";
 import { useChannelComposer, type Mention } from "./useChannelComposer";
 import { ChannelSettings } from "./Settings";
 import { isMessageEndVisible, useReadCursor } from "./useReadCursor";
@@ -122,6 +130,7 @@ function Compose({
             id: person.account_id,
             label: person.display_name,
             kind: "human",
+            avatarUrl: person.avatar_url,
           })),
         ...(!canWrite
           ? []
@@ -141,6 +150,7 @@ function Compose({
                 label: agent.name,
                 kind: "agent",
                 presence: agent.presence,
+                harness: agent.observed_runtime_state?.effective.harness,
               }))),
       ]
     : [];
@@ -300,9 +310,10 @@ function Compose({
                     <AgentBadge
                       name={option.label}
                       status={option.presence ?? "unknown"}
+                      {...agentRuntimeIcon(option.harness)}
                     />
                   ) : (
-                    <Avatar name={option.label} />
+                    <Avatar name={option.label} src={option.avatarUrl} />
                   ),
               }))}
             choose={(value) => {
@@ -457,6 +468,8 @@ export function Timeline({
   readOnly,
   unread,
   cardLink,
+  leadingTitle,
+  directoryAction,
   onError,
 }: {
   path: DiscussionPath;
@@ -471,6 +484,8 @@ export function Timeline({
   readOnly: boolean;
   unread: boolean;
   cardLink: (_id: string) => string;
+  leadingTitle?: ReactNode;
+  directoryAction?: ReactNode;
   onError: (_error: unknown) => void;
 }) {
   const { locale, t } = useLocale();
@@ -693,16 +708,22 @@ export function Timeline({
       <WorkBar
         title={
           <span className="thread-title">
+            {leadingTitle}
             {channel.kind === "dm" ? (
-              <AgentBadge name={identity.name} status={identity.presence} />
+              <AgentBadge
+                name={identity.name}
+                status={identity.presence}
+                {...agentRuntimeIcon(identity.harness)}
+              />
             ) : (
               channel.kind === "human_dm" && (
                 <span className="thread-avatar">
-                  <Avatar name={identity.name} />
-                  {(identity.presence === "online" ||
-                    identity.presence === "busy") && (
-                    <i className="presence-dot presence-dot--online" />
-                  )}
+                  <Avatar name={identity.name} src={identity.avatarUrl} />
+                  <i
+                    className={`presence-dot presence-dot--${identity.presence}`}
+                    role="img"
+                    aria-label={codeLabel(t, identity.presence)}
+                  />
                 </span>
               )
             )}
@@ -731,6 +752,7 @@ export function Timeline({
             onClick={readCursor.markRead}
           />
         )}
+        {directoryAction}
         {(manager || (channel.kind === "dm" && canSend)) && (
           <ActionMenu label={t("common.moreActions")}>
             {manager && (
