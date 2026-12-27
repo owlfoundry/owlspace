@@ -109,23 +109,31 @@ function hasObservedRuntime(
 function activeAgentStatus(
   agent: Pick<
     Schema<"AgentRegistration">,
-    "presence" | "response_eligible" | "observed_runtime_state"
+    | "credential_active"
+    | "presence"
+    | "response_eligible"
+    | "observed_runtime_state"
   >,
   machineKind?: Schema<"MachineKind"> | undefined,
 ): {
   status: "can_reply" | "queued_offline" | "can_message" | "no_runtime";
   statusKey: AgentDmStatusKey;
 } {
-  const isOffline = agent.presence !== "online" && agent.presence !== "busy";
-  if (isOffline) {
-    return agent.response_eligible
+  const canRespond =
+    agent.credential_active && agent.response_eligible === true;
+  if (agent.presence === "offline") {
+    return canRespond
       ? {
           status: "queued_offline",
           statusKey: "discussions.agentQueuedOffline",
         }
       : { status: "can_message", statusKey: "discussions.agentCanMessage" };
   }
-  if (!agent.response_eligible) {
+  if (agent.presence !== "online" && agent.presence !== "busy") {
+    // Unknown presence must never promise offline queuing or live replies.
+    return { status: "can_message", statusKey: "discussions.agentCanMessage" };
+  }
+  if (!canRespond) {
     return { status: "can_message", statusKey: "discussions.agentCanMessage" };
   }
   if (hasObservedRuntime(agent) || machineKind === "managed_service") {
@@ -140,12 +148,15 @@ function activeAgentStatus(
  * Server admission rules (`bindings.rs`, `channels/access.rs`, `channels/mod.rs`, `channels/posting.rs`):
  * - Viewers cannot read or open Agent DMs, even if a stale client cache holds an older summary.
  * - Non-viewer callers in suspended/archived scopes keep read access to existing Agent DMs (`viewOnly: true`).
- * - `dispatch_eligible` is automation-only; attention-only Agents can have `dispatch_eligible=false` and still allow DM.
+ * - New Agent DM creation is gated by the server-computed `AgentRegistration.dm_eligible === true`
+ *   (caller write, dispatch grant, active credential, target `read` grant, active organization); missing
+ *   `dm_eligible` fails closed.
+ * - `dispatch_eligible` is automation-only; attention-only or non-attention Agents can still have `dm_eligible=true`.
  * - `response_eligible` requires Agent `write` permission as well as dispatch/read/attention; `response_eligible=false`
  *   must not be treated as "the caller cannot open a DM", nor should `presence=online` promise replies when credentials
  *   are inactive or no local runtime has been observed.
  * - Existing Agent DMs returned by the server for non-viewers are readable; writability follows `readOnly`, `archived_at`,
- *   and server `can_send`.
+ *   and server `can_send`, and is never shadowed by new-DM `dm_eligible`.
  */
 export function agentDmState({
   agent,

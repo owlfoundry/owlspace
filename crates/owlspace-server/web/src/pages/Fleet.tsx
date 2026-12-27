@@ -223,7 +223,16 @@ function CloudAgentDetails({
                     ...entry,
                     agents: entry.agents.map((row) =>
                       row.agent_id === agent.agent_id
-                        ? { ...row, credential_active: active }
+                        ? {
+                            ...row,
+                            credential_active: active,
+                            ...(active
+                              ? {}
+                              : {
+                                  dm_eligible: false,
+                                  response_eligible: false,
+                                }),
+                          }
                         : row,
                     ),
                   }
@@ -235,7 +244,13 @@ function CloudAgentDetails({
           (rows) =>
             rows?.map((row) =>
               row.agent_id === agent.agent_id
-                ? { ...row, credential_active: active }
+                ? {
+                    ...row,
+                    credential_active: active,
+                    ...(active
+                      ? {}
+                      : { dm_eligible: false, response_eligible: false }),
+                  }
                 : row,
             ),
         );
@@ -279,18 +294,13 @@ function AddAgent({
   const { scope, authority } = runtime;
   const entry = useSettingsEntry(props.account);
   const guard = useLocalNavigation();
-  const next = (
-    agentId: string,
-    liveAgent?: Agent,
-    grantedPermissions?: readonly Schema<"AgentPermission">[],
-  ) => (
+  const next = (agentId: string, liveAgent?: Agent) => (
     <AgentNextSteps
       props={props}
       runtime={runtime}
       machine={choice?.id}
       agentId={agentId}
       liveAgent={liveAgent}
-      grantedPermissions={grantedPermissions}
     />
   );
   const change = () => {
@@ -456,14 +466,12 @@ function AgentNextSteps({
   machine,
   agentId,
   liveAgent,
-  grantedPermissions,
 }: {
   props: FleetProps;
   runtime: Runtime;
   machine: string | undefined;
   agentId: string;
   liveAgent?: Agent | undefined;
-  grantedPermissions?: readonly Schema<"AgentPermission">[] | undefined;
 }) {
   const { t } = useLocale();
   const entry = useSettingsEntry(props.account);
@@ -473,21 +481,21 @@ function AgentNextSteps({
     runtime.people.agents.find(
       (row) => row.agent_id === agentId && row.machine_id === machine,
     );
-  const knownMissingRead =
-    grantedPermissions !== undefined && !grantedPermissions.includes("read");
   return (
     <div className="row operation-wrap runtime-next-steps">
-      {agent?.credential_active && !knownMissingRead && (
+      {agent?.credential_active && (
         <AgentMessage
           scope={runtime.scope}
           account={props.account}
           agent={agent}
           destination={workspacePath(tenancy, org, workspace, "dms")}
           readOnly={!runtime.authority.workspaceWrite}
+          isViewer={workspace.effective_role === "viewer"}
           refresh={runtime.refresh}
           buttonVariant="primary"
           offlineQueueLabel
           nextStep
+          hideWhenUnavailable
         />
       )}
       {workspace.effective_role === "admin" && (
@@ -838,6 +846,7 @@ export function AgentsPage(props: FleetProps) {
                     credentialHintId={credentialHintId}
                     offlineQueueLabel
                     buttonVariant="secondary"
+                    isViewer={props.workspace.effective_role === "viewer"}
                     {...capabilities}
                   />
                   <Button
@@ -990,6 +999,7 @@ function AgentInspectorDrawer({
               refresh={refresh}
               nextStep
               buttonVariant="secondary"
+              isViewer={props.workspace.effective_role === "viewer"}
               {...capabilities}
             />
           </div>

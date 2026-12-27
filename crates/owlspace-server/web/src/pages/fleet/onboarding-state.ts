@@ -180,6 +180,7 @@ export type AgentConnectionSnapshot = {
   name: string;
   credential_active: boolean;
   presence: AgentPresence;
+  dm_eligible?: boolean;
   response_eligible?: boolean;
   delivery_purposes?: readonly string[];
   owner_can_write?: boolean;
@@ -207,6 +208,7 @@ export type AgentOnboardingState = {
   observedChannel: string | undefined;
   runtimeSource: Schema<"RuntimeConfigSource"> | undefined;
   runtimeReported: boolean;
+  dmEligible: boolean;
   replyEligibility: AgentReplyEligibility;
   canReply: boolean;
   shouldPoll: boolean;
@@ -236,6 +238,7 @@ function inactiveAgentState(
     observedChannel: undefined,
     runtimeSource: undefined,
     runtimeReported: false,
+    dmEligible: false,
     replyEligibility: "unknown",
     canReply: false,
     shouldPoll,
@@ -315,13 +318,16 @@ export function deriveAgentOnboardingState({
     agent.observed_runtime_state?.effective.channel?.trim() || undefined;
   const runtimeSource = agent.observed_runtime_state?.config_source;
   const runtimeReported = Boolean(observedHarness);
+  const dmEligible = agent.dm_eligible === true;
   const replyEligibility = classifyReplyEligibility(agent);
   // Positive reply readiness requires live presence, an active credential,
-  // explicit server response_eligible=true, and an observed runtime. Offline,
-  // unknown presence, or historical reports never imply live readiness.
+  // explicit server dm_eligible=true and response_eligible=true, and an
+  // observed runtime. Offline, unknown presence, or historical reports never
+  // imply live readiness.
   const canReply =
     live &&
     agent.credential_active &&
+    dmEligible &&
     replyEligibility === "eligible" &&
     runtimeReported;
 
@@ -333,6 +339,7 @@ export function deriveAgentOnboardingState({
     observedChannel,
     runtimeSource,
     runtimeReported,
+    dmEligible,
     replyEligibility,
     canReply,
     shouldPoll: !live && !accessLost,
