@@ -1998,12 +1998,34 @@ async fn local_stage_has_one_writer_and_cancel_removes_payload_after_refunding_q
         .cancel_upload_intent(f.caller(), f.scope, intent.intent_id)
         .await
         .unwrap();
+    let read_state = || {
+        sqlx::query_as::<_, (i64, bool, bool)>(
+            "SELECT u.space_files_reserved_bytes, i.local_stage_reserved,
+                EXISTS (SELECT 1 FROM blob_gc_jobs b WHERE b.storage_key = i.stage_key)
+             FROM upload_intents i JOIN workspace_usage u USING (organization_id, workspace_id)
+             WHERE i.intent_id = $1",
+        )
+        .bind(intent.intent_id)
+        .fetch_one(&pool)
+    };
+    let after_cancel = read_state().await.unwrap();
+    assert_eq!(
+        after_cancel.0, 1,
+        "cancel must refund quota before returning"
+    );
+
+    // The request can return before the cleanup transaction releases the staging reservation.
+    let settled = tokio::time::timeout(std::time::Duration::from_secs(5), async {
+        let mut snapshot = after_cancel;
+        while snapshot.1 {
+            snapshot = read_state().await.unwrap();
+        }
+        snapshot
+    })
+    .await
+    .expect("cancelled local stage cleanup did not release its reservation");
+    assert_eq!(settled, (1, false, false));
     assert!(!root.path().join(&intent.stage_key).exists());
-    let (reserved, stage_held, gc): (i64,bool,bool) = sqlx::query_as("SELECT u.space_files_reserved_bytes,i.local_stage_reserved,
-        EXISTS (SELECT 1 FROM blob_gc_jobs b WHERE b.storage_key=i.stage_key)
-        FROM upload_intents i JOIN workspace_usage u USING (organization_id,workspace_id) WHERE i.intent_id=$1")
-        .bind(intent.intent_id).fetch_one(&pool).await.unwrap();
-    assert_eq!((reserved, stage_held, gc), (1, false, false));
 }
 
 async fn cancel_with_obstructed_local_stage(
