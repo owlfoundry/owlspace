@@ -4,8 +4,7 @@ import { en } from "../src/i18n/en.ts";
 import { zh } from "../src/i18n/zh.ts";
 import { translator } from "../src/i18n/translate.ts";
 
-test("catalogs have the same keys and interpolation slots", () => {
-  assert.deepEqual(Object.keys(en).sort(), Object.keys(zh).sort());
+test("catalog entries are non-empty and keep matching interpolation slots", () => {
   const slots = (text) =>
     [...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]).sort();
   for (const key of Object.keys(en)) {

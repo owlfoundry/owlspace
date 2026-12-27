@@ -59,8 +59,10 @@ import { ThemePicker } from "../theme";
 import { ChangePasswordDialog } from "./Auth";
 import type { SettingsSignOut } from "../shell/SettingsShell";
 import {
+  OrganizationResourceUsage,
   OrganizationStorageQuotas,
   PersonalStoragePreference,
+  WorkspaceUsageSummary,
 } from "./files/OrganizationStorageQuotas";
 
 export type WorkspaceProps = {
@@ -433,6 +435,7 @@ export function WorkspaceSettings({
       )}
       {page === "limits" && workspace.effective_role === "admin" && (
         <>
+          <WorkspaceUsageSummary scope={path} />
           <GuardPolicy
             scope={path}
             canReadOrg={isOrgAdmin(org)}
@@ -569,6 +572,7 @@ export function OrganizationLimits({ org }: { org: Org }) {
   return (
     <div className="settings-stack">
       <WorkspaceHeading title={t("settings.orgLimits")} />
+      <OrganizationResourceUsage org={org} />
       <OrganizationStorageQuotas org={org} editable={!org.suspended} />
       <GuardPolicy
         scope={{ org: org.organization_id }}

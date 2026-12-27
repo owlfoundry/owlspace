@@ -1,5 +1,5 @@
 import { useLocale } from "../i18n/provider";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { guardMode, guardOverride } from "../api/loop-guard";
 import { skipToken, useQuery } from "@tanstack/react-query";
 import { api, required, type Schema } from "../api/session";
@@ -21,6 +21,7 @@ import {
   Skeleton,
 } from "./ui";
 import { field, useAction } from "./ui/action";
+import { useNavigationDraft, useNavigationLock } from "./ui/navigation-lock";
 
 type Threshold = Schema<"LoopGuardThreshold">;
 export type Policy = Schema<"LoopGuardPolicy">;
@@ -200,6 +201,16 @@ export function GuardPolicy({
     (guardDraftValue(policy.warning) !== guardDraftValue(draft.base.warning) ||
       guardDraftValue(policy.hard_stop) !==
         guardDraftValue(draft.base.hard_stop));
+  const hasUnsaved =
+    editable && Boolean(draft && (dirty || conflicted || baseChanged));
+  useNavigationDraft(hasUnsaved);
+  useNavigationLock(action.pending);
+  useEffect(() => {
+    if (!editable || !policy) {
+      setDraft(undefined);
+      setConflicted(false);
+    }
+  }, [editable, policy]);
   function effective(name: keyof Policy): Threshold | undefined {
     const value = policy?.[name];
     if (value != null)
@@ -335,6 +346,18 @@ export function GuardPolicy({
             )}
             {editable && (
               <FormActions>
+                {dirty && !baseChanged && !conflicted && (
+                  <Button
+                    variant="quiet"
+                    disabled={action.pending}
+                    onClick={() => {
+                      setDraft(undefined);
+                      setConflicted(false);
+                    }}
+                  >
+                    {t("common.cancel")}
+                  </Button>
+                )}
                 <Button
                   type="submit"
                   variant={

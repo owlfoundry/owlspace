@@ -41,12 +41,17 @@ import { SettingsCrossLinks, SettingsNav } from "./SettingsNav";
 import { Notices, settingsCommands } from "./AppShell";
 import {
   accountSurfaces,
+  organizationBadges,
   organizationNavSurfaces,
   paletteSurfaces,
   surfaceLinks,
   surfaceOptions,
 } from "./extension-surfaces";
-import { SurfaceActions } from "./SurfaceActions";
+import {
+  OrganizationBadgeStrip,
+  OrganizationOptionLabel,
+  SurfaceActions,
+} from "./SurfaceActions";
 import { SidebarAccount } from "./Sidebar";
 import {
   ConnectionStatus,
@@ -207,11 +212,18 @@ export function SettingsShell({
   const links = surfaceLinks(capabilities.surfaces);
   const orgNavLinks = organizationNavSurfaces(links, org);
   const extensions = surfaceOptions(orgNavLinks);
+  const badges = organizationBadges(
+    capabilities.organization_badges,
+    session.organizations,
+  );
   const scopeLabel = t(scopeLabels[target.scope]);
   const identityOrg =
     target.scope === "personal" && tenancy === "single_organization"
       ? undefined
       : org;
+  const activeBadge = identityOrg
+    ? badges.get(identityOrg.organization_id)
+    : undefined;
   const switchers = (
     <div className="settings-identity">
       <span className="settings-scope">{scopeLabel}</span>
@@ -243,36 +255,61 @@ export function SettingsShell({
             />
           )}
           {tenancy === "multi_organization" ? (
-            <Combobox
-              aria-label={t("nav.switchOrganization")}
-              className={
-                target.scope === "workspace"
-                  ? "organization-switcher"
-                  : "workspace-switcher"
-              }
-              value={identityOrg.organization_id}
-              options={[
-                ...session.organizations.map((entry) => ({
-                  value: entry.organization_id,
-                  label: entry.name,
-                })),
-                ...extensions,
-              ]}
-              onValueChange={(value) => {
-                const extension = extensions.find(
-                  (entry) => entry.value === value,
-                );
-                if (extension) openExternal(extension.href);
-                else switchOrganization(value);
-              }}
-            />
+            <>
+              <Combobox
+                aria-label={t("nav.switchOrganization")}
+                className={
+                  target.scope === "workspace"
+                    ? "organization-switcher"
+                    : "workspace-switcher"
+                }
+                value={identityOrg.organization_id}
+                options={[
+                  ...session.organizations.map((entry) => {
+                    const badge = badges.get(entry.organization_id);
+                    return {
+                      value: entry.organization_id,
+                      label: entry.name,
+                      ...(badge
+                        ? {
+                            presentation: (
+                              <OrganizationOptionLabel
+                                name={entry.name}
+                                badge={badge}
+                              />
+                            ),
+                          }
+                        : {}),
+                    };
+                  }),
+                  ...extensions,
+                ]}
+                onValueChange={(value) => {
+                  const extension = extensions.find(
+                    (entry) => entry.value === value,
+                  );
+                  if (extension) openExternal(extension.href);
+                  else switchOrganization(value);
+                }}
+              />
+              <OrganizationBadgeStrip
+                badge={activeBadge}
+                open={openExternal}
+                showLabel={false}
+              />
+            </>
           ) : target.scope !== "workspace" ? (
-            <Tooltip text={identityOrg.name}>
-              <bdi className="settings-static-name" tabIndex={0}>
-                {identityOrg.name}
-              </bdi>
-            </Tooltip>
-          ) : null}
+            <>
+              <Tooltip text={identityOrg.name}>
+                <bdi className="settings-static-name" tabIndex={0}>
+                  {identityOrg.name}
+                </bdi>
+              </Tooltip>
+              <OrganizationBadgeStrip badge={activeBadge} open={openExternal} />
+            </>
+          ) : (
+            <OrganizationBadgeStrip badge={activeBadge} open={openExternal} />
+          )}
         </div>
       )}
     </div>

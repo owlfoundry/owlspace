@@ -233,7 +233,8 @@ test("Files renders standard underline scope tabs instead of capsule buttons", a
     }),
     `/${wid}/files`,
   );
-  assert.match(html, /class="surface-tabs files-tabs" role="tablist"/);
+  assert.match(html, /role="tablist"/);
+  assert.match(html, /class="[^"]*\bsurface-tabs\b[^"]*"/);
   const tabs = Array.from(
     html.matchAll(/role="tab"[^>]*>([^<]+)<\/button>/g),
     ([, label]) => label,

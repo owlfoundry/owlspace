@@ -138,6 +138,42 @@
   background: var(--owl-surface-hover);
   color: var(--owl-ink);
 }
+.org-badge-option {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-inline-size: 0;
+  max-inline-size: 100%;
+}
+.org-badge-option-name {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.org-badge-option > .pill {
+  flex: none;
+}
+.org-badge-strip {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  padding-inline: 4px;
+  min-inline-size: 0;
+}
+.org-badge-action {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--owl-accent);
+  font: 550 12px/1.3 var(--font-sans);
+  cursor: pointer;
+  text-align: start;
+}
+.org-badge-action:hover {
+  text-decoration: underline;
+}
 .sidebar-toggle {
   flex: none;
 }

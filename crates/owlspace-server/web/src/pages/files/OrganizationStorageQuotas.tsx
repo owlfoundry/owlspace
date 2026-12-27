@@ -1,5 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
+import { attachmentUsageOptions } from "../../api/attachments";
 import {
   fetchOrganizationUsage,
   organizationUsageKey,
@@ -19,7 +20,7 @@ import {
   quotaUnits,
   type QuotaUnit,
 } from "../../api/space-files-model";
-import { readable } from "../../api/workspace";
+import { readable, type Scope } from "../../api/workspace";
 import {
   Avatar,
   Button,
@@ -38,10 +39,16 @@ import {
   Toast,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
+import {
+  useNavigationDraft,
+  useNavigationLock,
+} from "../../components/ui/navigation-lock";
 import { roleLabels } from "../../i18n/labels";
 import { useLocale, type Translate } from "../../i18n/provider";
 import { ValidationError } from "../../i18n/validation-error";
 import type { Org } from "../../routes";
+import { sameOriginPath } from "../../shell/extension-surfaces";
+import { useLocalNavigation } from "../../shell/NavigationGuard";
 
 function formatQuotaSummary(
   limit: number | null | undefined,
@@ -65,6 +72,357 @@ function formatUsedWithReserved(
         reserved: formatBytes(reserved, locale),
       })}`
     : base;
+}
+
+function formatResourceUsage(
+  usage: Schema<"ResourceUsage">,
+  t: Translate,
+): string {
+  return usage.limit != null
+    ? `${usage.used} / ${usage.limit}`
+    : `${usage.used} · ${t("storage.unlimited")}`;
+}
+
+function formatDurationCompact(seconds: number, t: Translate): string {
+  if (seconds >= 86400 && seconds % 86400 === 0) {
+    return t("limits.daysValue", { count: seconds / 86400 });
+  }
+  if (seconds >= 3600 && seconds % 3600 === 0) {
+    return t("limits.hoursValue", { count: seconds / 3600 });
+  }
+  if (seconds >= 60 && seconds % 60 === 0) {
+    return t("limits.minutesValue", { count: seconds / 60 });
+  }
+  return t("limits.secondsValue", { count: seconds });
+}
+
+function formatChatPolicyHint(
+  chat: Schema<"ChatFileUsage">,
+  locale: "en" | "zh",
+  t: Translate,
+  includeOrgPoolLimit: boolean,
+): string {
+  const parts: string[] = [];
+  if (includeOrgPoolLimit) {
+    parts.push(
+      t("limits.chatOrgPoolHint", { limit: formatBytes(chat.limit, locale) }),
+    );
+  }
+  parts.push(
+    t("limits.maxFileSizeHint", {
+      size: formatBytes(chat.max_file_size_bytes, locale),
+    }),
+  );
+  parts.push(t("limits.attachmentCapHint", { count: chat.attachment_cap }));
+  if (chat.retention_seconds != null) {
+    parts.push(
+      t("limits.retentionHint", {
+        duration: formatDurationCompact(chat.retention_seconds, t),
+      }),
+    );
+  }
+  return parts.join(" · ");
+}
+
+function ManageUsageButton({
+  manageUrl,
+}: {
+  manageUrl?: string | null | undefined;
+}) {
+  const { t } = useLocale();
+  const nav = useLocalNavigation();
+  const href = sameOriginPath(manageUrl);
+  if (!href) return null;
+  return (
+    <Button
+      size="sm"
+      disabled={nav?.locked}
+      onClick={() => {
+        if (nav) nav.run(() => location.assign(href));
+        else location.assign(href);
+      }}
+    >
+      {t("limits.managePlan")}
+    </Button>
+  );
+}
+
+export function OrganizationResourceUsage({ org }: { org: Org }) {
+  const { locale, t } = useLocale();
+  const usageQuery = useQuery(organizationUsageOptions(org.organization_id));
+  const usage = readable(usageQuery);
+  if (!usage && !usageQuery.isPending) return null;
+
+  const retentionParts = usage
+    ? [
+        t("limits.replayRetention", { days: usage.replay_retention_days }),
+        ...(usage.audit_retention_days != null
+          ? [t("limits.auditRetention", { days: usage.audit_retention_days })]
+          : []),
+      ]
+    : [];
+
+  return (
+    <SettingsCard
+      title={t("limits.organizationUsageTitle")}
+      detail={t("limits.organizationUsageDetail")}
+      actions={<ManageUsageButton manageUrl={usage?.manage_url} />}
+    >
+      {usageQuery.isPending && !usage ? (
+        <div aria-busy="true">
+          <span className="sr-only" role="status">
+            {t("limits.loadingUsage")}
+          </span>
+          {(
+            [
+              "limits.seats",
+              "limits.workspaces",
+              "limits.machines",
+              "limits.agents",
+              "limits.automation",
+              "limits.chatFiles",
+              "limits.retentionAndMaxFile",
+            ] as const
+          ).map((labelKey) => (
+            <SettingRow key={labelKey} label={t(labelKey)}>
+              <span className="mono storage-metric-value" aria-hidden="true">
+                <span className="storage-skeleton-line storage-skeleton-line--value" />
+              </span>
+            </SettingRow>
+          ))}
+        </div>
+      ) : usage ? (
+        <>
+          <SettingRow label={t("limits.seats")}>
+            <span className="mono storage-metric-value">
+              {formatResourceUsage(usage.seats, t)}
+            </span>
+          </SettingRow>
+          <SettingRow label={t("limits.workspaces")}>
+            <span className="mono storage-metric-value">
+              {formatResourceUsage(usage.workspaces, t)}
+            </span>
+          </SettingRow>
+          <SettingRow label={t("limits.machines")}>
+            <span className="mono storage-metric-value">
+              {formatResourceUsage(usage.machines, t)}
+            </span>
+          </SettingRow>
+          <SettingRow label={t("limits.agents")}>
+            <span className="mono storage-metric-value">
+              {formatResourceUsage(usage.agents, t)}
+            </span>
+          </SettingRow>
+          <SettingRow label={t("limits.automation")}>
+            <span className="mono storage-metric-value">
+              {t("limits.automationSummary", {
+                schedules: usage.schedules,
+                triggers: usage.event_triggers,
+              })}
+            </span>
+          </SettingRow>
+          <SettingRow
+            label={t("limits.chatFiles")}
+            hint={formatChatPolicyHint(usage.chat_files, locale, t, false)}
+          >
+            <div className="storage-metric-cell">
+              <span className="mono storage-metric-value">
+                {`${formatBytes(usage.chat_files.used, locale)} / ${formatBytes(usage.chat_files.limit, locale)}`}
+              </span>
+              {usage.chat_files.reserved > 0 && (
+                <small className="muted mono">
+                  {t("storage.reservedCount", {
+                    reserved: formatBytes(usage.chat_files.reserved, locale),
+                  })}
+                </small>
+              )}
+              {usage.chat_files.limit > 0 && (
+                <progress
+                  className="storage-meter"
+                  value={Math.min(
+                    usage.chat_files.used + usage.chat_files.reserved,
+                    usage.chat_files.limit,
+                  )}
+                  max={usage.chat_files.limit}
+                />
+              )}
+            </div>
+          </SettingRow>
+          <SettingRow
+            label={t("limits.retentionAndMaxFile")}
+            hint={t("limits.maxSpaceFileSizeHint", {
+              size: formatBytes(usage.space_files.max_file_size_bytes, locale),
+            })}
+          >
+            <span className="mono storage-metric-value">
+              {retentionParts.join(" · ")}
+            </span>
+          </SettingRow>
+        </>
+      ) : null}
+    </SettingsCard>
+  );
+}
+
+export function WorkspaceUsageSummary({ scope }: { scope: Scope }) {
+  const { locale, t } = useLocale();
+  const usageQuery = useQuery(attachmentUsageOptions(scope));
+  const usage = readable(usageQuery);
+
+  const retentionParts = usage
+    ? [
+        t("limits.automationRunRetention", {
+          days: usage.automation_run_retention_days,
+        }),
+        t("limits.replayRetention", { days: usage.replay_retention_days }),
+        ...(usage.audit_retention_days != null
+          ? [t("limits.auditRetention", { days: usage.audit_retention_days })]
+          : []),
+      ]
+    : [];
+
+  return (
+    <div
+      className="settings-stack"
+      aria-busy={usageQuery.isPending || undefined}
+    >
+      <ErrorState
+        error={usageQuery.error}
+        again={() => void usageQuery.refetch()}
+      />
+      {(usage || usageQuery.isPending) && (
+        <SettingsCard
+          title={t("limits.workspaceUsageTitle")}
+          detail={t("limits.workspaceUsageDetail")}
+          actions={
+            <div className="row">
+              <ManageUsageButton manageUrl={usage?.manage_url} />
+              <Button
+                size="sm"
+                pending={Boolean(usage) && usageQuery.isFetching}
+                disabled={usageQuery.isPending}
+                onClick={() => void usageQuery.refetch()}
+              >
+                {t("storage.refreshUsage")}
+              </Button>
+            </div>
+          }
+        >
+          {usageQuery.isPending && !usage ? (
+            <>
+              <span className="sr-only" role="status">
+                {t("limits.loadingUsage")}
+              </span>
+              {(
+                [
+                  "limits.spaceFiles",
+                  "limits.chatFiles",
+                  "limits.machinesAndAgents",
+                  "limits.schedules",
+                  "limits.eventTriggers",
+                  "limits.retention",
+                ] as const
+              ).map((labelKey) => (
+                <SettingRow key={labelKey} label={t(labelKey)}>
+                  <span
+                    className="mono storage-metric-value"
+                    aria-hidden="true"
+                  >
+                    <span className="storage-skeleton-line storage-skeleton-line--value" />
+                  </span>
+                </SettingRow>
+              ))}
+            </>
+          ) : usage ? (
+            <>
+              <SettingRow
+                label={t("limits.spaceFiles")}
+                hint={t("limits.maxFileSizeHint", {
+                  size: formatBytes(
+                    usage.space_files.max_file_size_bytes,
+                    locale,
+                  ),
+                })}
+              >
+                <div className="storage-metric-cell">
+                  <span className="mono storage-metric-value">
+                    {usage.space_files.limit != null
+                      ? `${formatBytes(usage.space_files.used, locale)} / ${formatBytes(usage.space_files.limit, locale)}`
+                      : formatBytes(usage.space_files.used, locale)}
+                  </span>
+                  {usage.space_files.reserved > 0 && (
+                    <small className="muted mono">
+                      {t("storage.reservedCount", {
+                        reserved: formatBytes(
+                          usage.space_files.reserved,
+                          locale,
+                        ),
+                      })}
+                    </small>
+                  )}
+                  {usage.space_files.limit != null &&
+                    usage.space_files.limit > 0 && (
+                      <progress
+                        className="storage-meter"
+                        value={Math.min(
+                          usage.space_files.used + usage.space_files.reserved,
+                          usage.space_files.limit,
+                        )}
+                        max={usage.space_files.limit}
+                      />
+                    )}
+                </div>
+              </SettingRow>
+              <SettingRow
+                label={t("limits.chatFiles")}
+                hint={formatChatPolicyHint(usage.chat_files, locale, t, true)}
+              >
+                <span className="mono storage-metric-value">
+                  {formatUsedWithReserved(
+                    usage.chat_files.used,
+                    usage.chat_files.reserved,
+                    locale,
+                    t,
+                  )}
+                </span>
+              </SettingRow>
+              <SettingRow label={t("limits.machinesAndAgents")}>
+                <span className="mono storage-metric-value">
+                  {t("limits.machinesAgentsSummary", {
+                    machines: usage.machines,
+                    agents: usage.agents,
+                  })}
+                </span>
+              </SettingRow>
+              <SettingRow
+                label={t("limits.schedules")}
+                hint={t("limits.minScheduleInterval", {
+                  interval: formatDurationCompact(
+                    usage.min_schedule_interval_seconds,
+                    t,
+                  ),
+                })}
+              >
+                <span className="mono storage-metric-value">
+                  {formatResourceUsage(usage.schedules, t)}
+                </span>
+              </SettingRow>
+              <SettingRow label={t("limits.eventTriggers")}>
+                <span className="mono storage-metric-value">
+                  {formatResourceUsage(usage.event_triggers, t)}
+                </span>
+              </SettingRow>
+              <SettingRow label={t("limits.retention")}>
+                <span className="mono storage-metric-value">
+                  {retentionParts.join(" · ")}
+                </span>
+              </SettingRow>
+            </>
+          ) : null}
+        </SettingsCard>
+      )}
+    </div>
+  );
 }
 
 export function PersonalStoragePreference({ org }: { org: Org }) {
@@ -169,9 +527,23 @@ export function OrganizationStorageQuotas({
   }>();
   const loadMoreWorkspaces = useAction();
   const loadMoreMembers = useAction();
-  const [editingMember, setEditingMember] =
-    useState<Schema<"PersonalFileUsage">>();
+  const [editingMember, setEditingMember] = useState<{
+    orgId: string;
+    member: Schema<"PersonalFileUsage">;
+  }>();
   const [toast, setToast] = useState("");
+  const prevOrgIdRef = useRef(org.organization_id);
+  useEffect(() => {
+    if (prevOrgIdRef.current === org.organization_id) return;
+    prevOrgIdRef.current = org.organization_id;
+    setEditingMember(undefined);
+    setToast("");
+    loadMoreWorkspaces.clear();
+    loadMoreMembers.clear();
+  }, [org.organization_id, loadMoreWorkspaces, loadMoreMembers]);
+  useEffect(() => {
+    if (!editable) setEditingMember(undefined);
+  }, [editable]);
 
   const drives = usage?.space_file_drives;
   const workspacePage1Signature = drives
@@ -250,8 +622,10 @@ export function OrganizationStorageQuotas({
 
   const pool = usage?.space_files;
   const poolLimit = pool?.limit;
-  const poolTotal =
-    (pool?.used ?? 0) + (pool?.reserved ?? 0) + (drives?.external_bytes ?? 0);
+  const poolUsed =
+    pool && drives ? pool.used + drives.external_bytes : undefined;
+  const poolCommitted =
+    poolUsed !== undefined && pool ? poolUsed + pool.reserved : undefined;
   const knownWorkspaces = org.workspaces.filter(
     (entry) => entry.lifecycle !== "deleted",
   );
@@ -313,12 +687,15 @@ export function OrganizationStorageQuotas({
                 )
               }
             >
-              {usage && pool ? (
+              {usage &&
+              pool &&
+              poolUsed !== undefined &&
+              poolCommitted !== undefined ? (
                 <div className="storage-metric-cell">
                   <span className="mono storage-metric-value">
                     {poolLimit != null
-                      ? `${formatBytes(poolTotal, locale)} / ${formatBytes(poolLimit, locale)}`
-                      : formatBytes(poolTotal, locale)}
+                      ? `${formatBytes(poolUsed, locale)} / ${formatBytes(poolLimit, locale)}`
+                      : formatBytes(poolUsed, locale)}
                   </span>
                   {pool.reserved > 0 && (
                     <small className="muted mono">
@@ -330,7 +707,7 @@ export function OrganizationStorageQuotas({
                   {poolLimit != null && poolLimit > 0 && (
                     <progress
                       className="storage-meter"
-                      value={Math.min(poolTotal, poolLimit)}
+                      value={Math.min(poolCommitted, poolLimit)}
                       max={poolLimit}
                     />
                   )}
@@ -418,7 +795,7 @@ export function OrganizationStorageQuotas({
 
       {usage && drives ? (
         <DefaultPersonalQuotaCard
-          key={`${org.organization_id}:${drives.default_personal_file_quota_bytes ?? "unlimited"}`}
+          key={org.organization_id}
           orgId={org.organization_id}
           currentBytes={drives.default_personal_file_quota_bytes ?? null}
           editable={editable}
@@ -700,7 +1077,12 @@ export function OrganizationStorageQuotas({
                           {editable && (
                             <Button
                               size="sm"
-                              onClick={() => setEditingMember(entry)}
+                              onClick={() =>
+                                setEditingMember({
+                                  orgId: org.organization_id,
+                                  member: entry,
+                                })
+                              }
                             >
                               {t("storage.setQuota")}
                             </Button>
@@ -751,24 +1133,29 @@ export function OrganizationStorageQuotas({
             )}
           </SettingsCard>
 
-          {editable && editingMember && drives && (
-            <MemberQuotaDialog
-              key={editingMember.account_id}
-              orgId={org.organization_id}
-              member={editingMember}
-              memberName={
-                memberDirectory.get(editingMember.account_id)?.display_name ??
-                editingMember.account_id
-              }
-              orgDefaultBytes={drives.default_personal_file_quota_bytes ?? null}
-              close={() => setEditingMember(undefined)}
-              onSaved={async () => {
-                setEditingMember(undefined);
-                await refreshUsage();
-                setToast(t("storage.memberQuotaSaved"));
-              }}
-            />
-          )}
+          {editable &&
+            editingMember &&
+            editingMember.orgId === org.organization_id &&
+            drives && (
+              <MemberQuotaDialog
+                key={`${org.organization_id}:${editingMember.member.account_id}`}
+                orgId={org.organization_id}
+                member={editingMember.member}
+                memberName={
+                  memberDirectory.get(editingMember.member.account_id)
+                    ?.display_name ?? editingMember.member.account_id
+                }
+                orgDefaultBytes={
+                  drives.default_personal_file_quota_bytes ?? null
+                }
+                close={() => setEditingMember(undefined)}
+                onSaved={async () => {
+                  setEditingMember(undefined);
+                  await refreshUsage();
+                  setToast(t("storage.memberQuotaSaved"));
+                }}
+              />
+            )}
         </>
       ) : null}
       <Toast message={toast} />
@@ -788,13 +1175,43 @@ function DefaultPersonalQuotaCard({
   onSaved: () => Promise<void>;
 }) {
   const { locale, t } = useLocale();
+  const [syncedBytes, setSyncedBytes] = useState(currentBytes);
   const initial = quotaBytesToDraft(currentBytes);
   const [amount, setAmount] = useState(initial.amount);
   const [unit, setUnit] = useState<QuotaUnit>(initial.unit);
   const action = useAction();
 
   const parsed = parseQuotaDraft(amount, unit);
-  const dirty = !parsed.ok || parsed.bytes !== currentBytes;
+  const dirty = !parsed.ok || parsed.bytes !== syncedBytes;
+
+  useEffect(() => {
+    if (currentBytes !== syncedBytes && !dirty) {
+      const next = quotaBytesToDraft(currentBytes);
+      setSyncedBytes(currentBytes);
+      setAmount(next.amount);
+      setUnit(next.unit);
+    }
+  }, [currentBytes, syncedBytes, dirty]);
+
+  useEffect(() => {
+    if (!editable) {
+      const next = quotaBytesToDraft(currentBytes);
+      setSyncedBytes(currentBytes);
+      setAmount(next.amount);
+      setUnit(next.unit);
+    }
+  }, [editable, currentBytes]);
+
+  useNavigationDraft(editable && dirty);
+  useNavigationLock(action.pending);
+
+  const resetDraft = (bytes: number | null) => {
+    const next = quotaBytesToDraft(bytes);
+    setSyncedBytes(bytes);
+    setAmount(next.amount);
+    setUnit(next.unit);
+    action.clear();
+  };
 
   return (
     <SettingsCard
@@ -810,6 +1227,7 @@ function DefaultPersonalQuotaCard({
             if (!parsed.ok)
               throw new ValidationError("validation.defaultQuotaValue");
             await setDefaultPersonalFileQuota(orgId, parsed.bytes);
+            resetDraft(parsed.bytes);
             await onSaved();
           });
         }}
@@ -851,12 +1269,22 @@ function DefaultPersonalQuotaCard({
         <ErrorState error={action.error} />
         {editable && (
           <FormActions>
+            {dirty && (
+              <Button
+                variant="quiet"
+                disabled={action.pending}
+                onClick={() => resetDraft(currentBytes)}
+              >
+                {t("common.cancel")}
+              </Button>
+            )}
             <Button
               variant="quiet"
               disabled={action.pending || currentBytes === 0}
               onClick={() => {
                 void action.run(async () => {
                   await setDefaultPersonalFileQuota(orgId, 0);
+                  resetDraft(0);
                   await onSaved();
                 });
               }}
@@ -869,6 +1297,7 @@ function DefaultPersonalQuotaCard({
               onClick={() => {
                 void action.run(async () => {
                   await setDefaultPersonalFileQuota(orgId, null);
+                  resetDraft(null);
                   await onSaved();
                 });
               }}
@@ -909,6 +1338,7 @@ function MemberQuotaDialog({
   const initial = quotaBytesToDraft(initialBytes);
   const [amount, setAmount] = useState(initial.amount);
   const [unit, setUnit] = useState<QuotaUnit>(initial.unit);
+  const [confirmDiscard, setConfirmDiscard] = useState(false);
   const action = useAction();
 
   const trimmed = amount.trim();
@@ -916,13 +1346,42 @@ function MemberQuotaDialog({
   const unchanged =
     (trimmed === "" && initialBytes === null) ||
     (parsed.ok && parsed.bytes === initialBytes);
+  const dirty = !unchanged;
+
+  useNavigationDraft(dirty);
+  useNavigationLock(action.pending);
+
+  const requestClose = () => {
+    if (action.pending) return;
+    if (dirty) setConfirmDiscard(true);
+    else close();
+  };
+
+  const alert = confirmDiscard ? (
+    <p className="callout" role="alert">
+      {t("context.leaveDetail")}
+    </p>
+  ) : undefined;
+
+  const footer = confirmDiscard ? (
+    <>
+      <Button onClick={() => setConfirmDiscard(false)}>
+        {t("common.cancel")}
+      </Button>
+      <Button variant="danger" onClick={close}>
+        {t("context.discard")}
+      </Button>
+    </>
+  ) : undefined;
 
   return (
     <Dialog
       open
-      close={close}
+      close={requestClose}
       title={t("storage.memberQuotaDialogTitle")}
       dismissible={!action.pending}
+      alert={alert}
+      footer={footer}
     >
       <form
         className="stack"
@@ -967,14 +1426,20 @@ function MemberQuotaDialog({
               placeholder={t("storage.unlimited")}
               value={amount}
               disabled={action.pending}
-              onChange={(event) => setAmount(event.currentTarget.value)}
+              onChange={(event) => {
+                setConfirmDiscard(false);
+                setAmount(event.currentTarget.value);
+              }}
             />
             <Select
               aria-label={t("storage.unit")}
               value={unit}
               disabled={action.pending}
               onValueChange={(value) => {
-                if (isQuotaUnit(value)) setUnit(value);
+                if (isQuotaUnit(value)) {
+                  setConfirmDiscard(false);
+                  setUnit(value);
+                }
               }}
             >
               {quotaUnits.map((item) => (
@@ -986,34 +1451,40 @@ function MemberQuotaDialog({
           </div>
         </Field>
         <ErrorState error={action.error} />
-        <div className="row collab-wrap">
-          <Button
-            type="submit"
-            variant="primary"
-            disabled={action.pending || unchanged}
-          >
-            {t("common.save")}
-          </Button>
-          <Button
-            variant="secondary"
-            disabled={action.pending}
-            onClick={() =>
-              void action.run(async () => {
-                await setMemberPersonalFileQuota(
-                  orgId,
-                  member.account_id,
-                  null,
-                );
-                await onSaved();
-              })
-            }
-          >
-            {t("storage.useOrgDefault")}
-          </Button>
-          <Button variant="quiet" disabled={action.pending} onClick={close}>
-            {t("common.cancel")}
-          </Button>
-        </div>
+        {!confirmDiscard && (
+          <div className="row collab-wrap">
+            <Button
+              type="submit"
+              variant="primary"
+              disabled={action.pending || unchanged}
+            >
+              {t("common.save")}
+            </Button>
+            <Button
+              variant="secondary"
+              disabled={action.pending}
+              onClick={() =>
+                void action.run(async () => {
+                  await setMemberPersonalFileQuota(
+                    orgId,
+                    member.account_id,
+                    null,
+                  );
+                  await onSaved();
+                })
+              }
+            >
+              {t("storage.useOrgDefault")}
+            </Button>
+            <Button
+              variant="quiet"
+              disabled={action.pending}
+              onClick={requestClose}
+            >
+              {t("common.cancel")}
+            </Button>
+          </div>
+        )}
       </form>
     </Dialog>
   );

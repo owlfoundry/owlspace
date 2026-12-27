@@ -204,6 +204,10 @@ function ConnectorDirectory({
   const where = useLocation();
   const [editor, setEditor] = useState<Connector | "add" | null>(null);
   const [inspectId, setInspectId] = useState<string>();
+  const [composioDialog, setComposioDialog] = useState<{
+    kind: "edit" | "remove";
+    status: Config;
+  }>();
   const [busy, setBusy] = useState(false);
   const [owner] = useState(() => createConnectorActionOwner(setBusy));
   useLayoutEffect(
@@ -220,7 +224,8 @@ function ConnectorDirectory({
   useLayoutEffect(() => {
     if (!editorAvailable) setEditor(null);
     if (!inspect) setInspectId(undefined);
-  }, [editorAvailable, inspect]);
+    if (!writable) setComposioDialog(undefined);
+  }, [editorAvailable, inspect, writable]);
   const showConfig = location.scope === "organization";
   const showWorkspaceReadiness = location.scope === "workspace";
   const hasComposio = rows.some(
@@ -240,12 +245,58 @@ function ConnectorDirectory({
   const revision = status?.configured
     ? (status.configuration_revision ?? undefined)
     : undefined;
-  const projectFeedback = (
+  const canConfigureOrgComposio = isOrgAdmin(orgModel) && !orgModel.suspended;
+  const pageProjectFeedback = (
     <>
       {config.isPending && <Skeleton label={t("connectors.loadingConfig")} />}
       <ErrorState error={config.error} again={() => void config.refetch()} />
       {projectConfigured === false && !showWorkspaceReadiness && (
         <p className="muted">{t("connectors.missingKeyHint")}</p>
+      )}
+    </>
+  );
+  const editorProjectFeedback = (
+    <>
+      {config.isPending && <Skeleton label={t("connectors.loadingConfig")} />}
+      <ErrorState error={config.error} again={() => void config.refetch()} />
+      {projectConfigured === false && (
+        <EmptyState
+          variant="section"
+          title={t("connectors.composioMissingTitle")}
+          detail={t(
+            canConfigureOrgComposio
+              ? showConfig
+                ? "connectors.composioMissingOrgAdminHere"
+                : "connectors.composioMissingOrgAdminElsewhere"
+              : "connectors.missingKeyHint",
+          )}
+        >
+          {canConfigureOrgComposio &&
+            (showConfig && status ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={busy}
+                onClick={() =>
+                  open(() => {
+                    setEditor(null);
+                    setComposioDialog({ kind: "edit", status });
+                  })
+                }
+              >
+                {t("connectors.configureKey")}
+              </Button>
+            ) : !showConfig ? (
+              <Link
+                className="button button--primary button--sm"
+                to={organizationSettingsPath(tenancy, orgModel, "connectors")}
+                state={where.state}
+                onClick={() => setEditor(null)}
+              >
+                {t("connectors.configureInOrg")}
+              </Link>
+            ) : null)}
+        </EmptyState>
       )}
     </>
   );
@@ -339,6 +390,8 @@ function ConnectorDirectory({
           status={status}
           writable={writable}
           busy={busy}
+          dialog={composioDialog}
+          setDialog={setComposioDialog}
           open={open}
           reload={async () =>
             (await config.refetch({ throwOnError: true })).data
@@ -373,7 +426,7 @@ function ConnectorDirectory({
               state={where.state}
             >
               {t(
-                status.configured
+                status.configured || orgModel.suspended
                   ? "connectors.manageInOrg"
                   : "connectors.configureInOrg",
               )}
@@ -381,7 +434,8 @@ function ConnectorDirectory({
           )}
         </section>
       )}
-      {(showConfig || showWorkspaceReadiness || hasComposio) && projectFeedback}
+      {(showConfig || showWorkspaceReadiness || hasComposio) &&
+        pageProjectFeedback}
       <ErrorState
         error={items.error}
         {...(!busy && { again: () => void items.refetch() })}
@@ -433,7 +487,7 @@ function ConnectorDirectory({
           current={editor === "add" ? undefined : editor}
           projectRevision={revision}
           projectReady={projectConfigured === true}
-          projectFeedback={projectFeedback}
+          projectFeedback={editorProjectFeedback}
           reload={(id) => reload(id)}
           changed={() => changed(editor === "add" ? undefined : editor.id)}
           close={() => setEditor(null)}
@@ -798,6 +852,8 @@ function ComposioConfig({
   status,
   writable,
   busy,
+  dialog,
+  setDialog,
   open,
   reload,
 }: {
@@ -806,17 +862,14 @@ function ComposioConfig({
   status: Config;
   writable: boolean;
   busy: boolean;
+  dialog: { kind: "edit" | "remove"; status: Config } | undefined;
+  setDialog: (
+    _next: { kind: "edit" | "remove"; status: Config } | undefined,
+  ) => void;
   open: (_operation: () => void) => void;
   reload: () => Promise<Config | undefined>;
 }) {
   const { t } = useLocale();
-  const [dialog, setDialog] = useState<{
-    kind: "edit" | "remove";
-    status: Config;
-  }>();
-  useLayoutEffect(() => {
-    if (!writable) setDialog(undefined);
-  }, [writable]);
   const close = () => setDialog(undefined);
   return (
     <section className="connector-config" aria-label="Composio Cloud">

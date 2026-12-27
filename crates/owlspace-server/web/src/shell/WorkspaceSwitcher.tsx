@@ -3,7 +3,15 @@ import type { Schema } from "../api/session";
 import { Combobox, Icon, WorkspaceMark } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
 import { defaultWorkspace, inboxWorkspace, workspacePath } from "../routes";
-import { surfaceOptions, type SurfaceLink } from "./extension-surfaces";
+import {
+  surfaceOptions,
+  type ResolvedOrganizationBadge,
+  type SurfaceLink,
+} from "./extension-surfaces";
+import {
+  OrganizationBadgeStrip,
+  OrganizationOptionLabel,
+} from "./SurfaceActions";
 
 const createWorkspace = "create-workspace";
 const createOrganization = "create-organization";
@@ -14,6 +22,7 @@ export function WorkspaceSwitcher({
   tenancy,
   organizations,
   orgLinks,
+  badges,
   openSurface,
   allowCreate,
   inbox,
@@ -23,6 +32,7 @@ export function WorkspaceSwitcher({
 }: WorkspaceProps & {
   organizations: Schema<"SessionContext">["organizations"];
   orgLinks: readonly SurfaceLink[];
+  badges?: ReadonlyMap<string, ResolvedOrganizationBadge>;
   openSurface: (_href: string) => void;
   allowCreate: boolean;
   inbox: boolean;
@@ -32,6 +42,7 @@ export function WorkspaceSwitcher({
 }) {
   const { t } = useLocale();
   const extensions = surfaceOptions(orgLinks);
+  const activeBadge = badges?.get(org.organization_id);
   return (
     <div className="workspace-switchers">
       <Combobox
@@ -70,48 +81,70 @@ export function WorkspaceSwitcher({
             : []),
         ]}
       />
-      {tenancy === "multi_organization" && (
-        <Combobox
-          aria-label={t("nav.switchOrganization")}
-          className="organization-switcher"
-          value={org.organization_id}
-          onValueChange={(id) => {
-            const extension = extensions.find(({ value }) => value === id);
-            if (extension) return openSurface(extension.href);
-            if (id === createOrganization) {
-              createOrg();
-              return;
-            }
-            const candidates = organizations.filter(
-              (candidate) => candidate.organization_id === id,
-            );
-            const next = inbox
-              ? inboxWorkspace(candidates)
-              : defaultWorkspace(candidates);
-            open(
-              next
-                ? workspacePath(
-                    tenancy,
-                    next.org,
-                    next.workspace,
-                    inbox ? "inbox" : undefined,
-                  )
-                : `/organization/${id}`,
-            );
-          }}
-          options={[
-            ...organizations.map((candidate) => ({
-              value: candidate.organization_id,
-              label: candidate.name,
-            })),
-            ...extensions,
-            {
-              value: createOrganization,
-              label: t("workspace.createOrganization"),
-              icon: <Icon name="plus" />,
-            },
-          ]}
-        />
+      {tenancy === "multi_organization" ? (
+        <>
+          <Combobox
+            aria-label={t("nav.switchOrganization")}
+            className="organization-switcher"
+            value={org.organization_id}
+            onValueChange={(id) => {
+              const extension = extensions.find(({ value }) => value === id);
+              if (extension) return openSurface(extension.href);
+              if (id === createOrganization) {
+                createOrg();
+                return;
+              }
+              const candidates = organizations.filter(
+                (candidate) => candidate.organization_id === id,
+              );
+              const next = inbox
+                ? inboxWorkspace(candidates)
+                : defaultWorkspace(candidates);
+              open(
+                next
+                  ? workspacePath(
+                      tenancy,
+                      next.org,
+                      next.workspace,
+                      inbox ? "inbox" : undefined,
+                    )
+                  : `/organization/${id}`,
+              );
+            }}
+            options={[
+              ...organizations.map((candidate) => {
+                const badge = badges?.get(candidate.organization_id);
+                return {
+                  value: candidate.organization_id,
+                  label: candidate.name,
+                  ...(badge
+                    ? {
+                        presentation: (
+                          <OrganizationOptionLabel
+                            name={candidate.name}
+                            badge={badge}
+                          />
+                        ),
+                      }
+                    : {}),
+                };
+              }),
+              ...extensions,
+              {
+                value: createOrganization,
+                label: t("workspace.createOrganization"),
+                icon: <Icon name="plus" />,
+              },
+            ]}
+          />
+          <OrganizationBadgeStrip
+            badge={activeBadge}
+            open={openSurface}
+            showLabel={false}
+          />
+        </>
+      ) : (
+        <OrganizationBadgeStrip badge={activeBadge} open={openSurface} />
       )}
     </div>
   );

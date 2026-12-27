@@ -1,0 +1,916 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { URL } from "node:url";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, createElement as h, useState } from "react";
+import { createMemoryRouter, RouterProvider } from "react-router";
+import { lifecycleHarness } from "./lifecycle-harness.mjs";
+import { createTestDom } from "./test-dom.mjs";
+
+const { Response } = globalThis;
+
+const orgAId = "0194f320-1001-7000-8000-000000000000";
+const orgBId = "0194f320-1002-7000-8000-000000000000";
+const hiddenOrgId = "0194f320-1999-7000-8000-000000000000";
+const ws1Id = "0194f320-2001-7000-8000-000000000000";
+const accountId = "0194f320-9001-7000-8000-000000000000";
+const member2Id = "0194f320-9002-7000-8000-000000000000";
+
+const makeWs = (id, name, effectiveRole = "admin", lifecycle = "active") => ({
+  workspace_id: id,
+  name,
+  is_default: id === ws1Id,
+  lifecycle,
+  effective_role: effectiveRole,
+  default_access: "all_members",
+});
+
+const makeOrg = (id, name, role, workspaces, suspended = false) => ({
+  organization_id: id,
+  name,
+  kind: "team",
+  role,
+  suspended,
+  workspaces,
+});
+
+const makeSession = (organizations) => ({
+  account_id: accountId,
+  display_name: "Alex Chen",
+  email: "alex@example.test",
+  avatar_url: null,
+  csrf_token: "csrf-fixture",
+  must_change_password: false,
+  organizations,
+});
+
+const makeOrgUsage = (overrides = {}) => ({
+  space_files: {
+    used: 100 * 1024 * 1024,
+    reserved: 20 * 1024 * 1024,
+    limit: 1024 * 1024 * 1024,
+    max_file_size_bytes: 256 * 1024 * 1024,
+  },
+  chat_files: {
+    used: 12 * 1024 * 1024,
+    reserved: 0,
+    limit: 512 * 1024 * 1024,
+    max_file_size_bytes: 64 * 1024 * 1024,
+    attachment_cap: 16,
+    retention_seconds: 30 * 86400,
+  },
+  replay_retention_days: 30,
+  audit_retention_days: 90,
+  manage_url: `/billing/orgs/${orgAId}`,
+  seats: { used: 4, limit: 10 },
+  workspaces: { used: 2, limit: 5 },
+  machines: { used: 3, limit: null },
+  agents: { used: 6, limit: 20 },
+  schedules: 3,
+  event_triggers: 5,
+  space_file_drives: {
+    organization: {
+      used: 40 * 1024 * 1024,
+      reserved: 0,
+      limit: 1024 * 1024 * 1024,
+      max_file_size_bytes: 256 * 1024 * 1024,
+    },
+    workspace: { used: 50 * 1024 * 1024, reserved: 20 * 1024 * 1024 },
+    personal: { used: 10 * 1024 * 1024, reserved: 0 },
+    external_bytes: 50 * 1024 * 1024,
+    default_personal_file_quota_bytes: 512 * 1024 * 1024,
+    workspaces: [
+      {
+        workspace_id: ws1Id,
+        used: 50 * 1024 * 1024,
+        reserved: 20 * 1024 * 1024,
+        limit: 512 * 1024 * 1024,
+        max_file_size_bytes: 256 * 1024 * 1024,
+      },
+    ],
+    members: [
+      {
+        account_id: member2Id,
+        used: 10 * 1024 * 1024,
+        reserved: 0,
+        limit: 512 * 1024 * 1024,
+        max_file_size_bytes: 256 * 1024 * 1024,
+      },
+    ],
+    next_workspace_after: null,
+    next_member_after: null,
+  },
+  ...overrides,
+});
+
+const makeWorkspaceUsage = (overrides = {}) => ({
+  space_files: {
+    used: 50 * 1024 * 1024,
+    reserved: 10 * 1024 * 1024,
+    limit: 512 * 1024 * 1024,
+    max_file_size_bytes: 256 * 1024 * 1024,
+  },
+  chat_files: {
+    used: 8 * 1024 * 1024,
+    reserved: 0,
+    limit: 512 * 1024 * 1024,
+    max_file_size_bytes: 64 * 1024 * 1024,
+    attachment_cap: 16,
+    retention_seconds: 30 * 86400,
+  },
+  replay_retention_days: 30,
+  audit_retention_days: null,
+  manage_url: null,
+  machines: 2,
+  agents: 4,
+  schedules: { used: 2, limit: 10 },
+  event_triggers: { used: 3, limit: 15 },
+  min_schedule_interval_seconds: 300,
+  automation_run_retention_days: 14,
+  ...overrides,
+});
+
+class DomFormData extends globalThis.FormData {
+  constructor(dom, form) {
+    super();
+    if (!form) return;
+    for (const el of dom.findAll(
+      form,
+      (n) =>
+        n.tagName === "INPUT" ||
+        n.tagName === "SELECT" ||
+        n.tagName === "TEXTAREA",
+    )) {
+      const name = el.name || el.getAttribute("name");
+      if (!name) continue;
+      const props = dom.reactProps(el);
+      this.append(name, String(el.value ?? props?.value ?? ""));
+    }
+  }
+}
+
+async function flush(turns = 2) {
+  await act(async () => {
+    for (let i = 0; i < turns; i += 1) await setImmediate();
+  });
+}
+
+async function waitFor(check, label, timeoutMs = 1500) {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await flush(1);
+  }
+  assert.ok(check(), `Timed out waiting for: ${label}`);
+}
+
+const dialogs = (dom) =>
+  dom.findAll(dom.container, (el) => el.tagName === "DIALOG");
+
+const button = (dom, label, scope = dom.container) =>
+  dom.findAll(
+    scope,
+    (el) => el.tagName === "BUTTON" && el.textContent === label,
+  )[0];
+
+function installBrowserShims(dom) {
+  dom.window.navigator = { userAgent: "Mozilla/5.0" };
+  dom.window.matchMedia = () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  });
+}
+
+test("organizationBadges filters to visible orgs, validates same-origin actions, and SettingsShell guards badge actions", async (t) => {
+  const dom = createTestDom();
+  installBrowserShims(dom);
+  const orgA = makeOrg(orgAId, "Alpha Team", "owner", [
+    makeWs(ws1Id, "Studio", "admin"),
+  ]);
+  const orgB = makeOrg(orgBId, "Bravo Labs", "member", []);
+  const session = makeSession([orgA, orgB]);
+  const assigned = [];
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      CSS: { supports: () => false },
+      navigator: dom.window.navigator,
+      location: {
+        origin: "https://owlspace.test",
+        assign: (href) => assigned.push(href),
+        replace: (href) => assigned.push(href),
+      },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) return Response.json(session);
+        return Response.json({});
+      },
+    },
+    { dom },
+  );
+
+  const { organizationBadges } = await vite.ssrLoadModule(
+    "/src/shell/extension-surfaces.ts",
+  );
+  const { SettingsShell } = await vite.ssrLoadModule(
+    "/src/shell/SettingsShell.tsx",
+  );
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+
+  const resolved = organizationBadges(
+    [
+      {
+        organization_id: orgAId,
+        label: "Growth",
+        tone: "accent",
+        action_label: "Manage",
+        action_href: `/billing/orgs/${orgAId}`,
+      },
+      {
+        organization_id: orgBId,
+        label: "Eval",
+        tone: "unknown_tone",
+        action_label: "Phish",
+        action_href: "https://evil.example/steal",
+      },
+      {
+        organization_id: hiddenOrgId,
+        label: "Secret",
+        tone: "warning",
+      },
+    ],
+    [orgA, orgB],
+    "https://owlspace.test",
+  );
+  assert.equal(resolved.size, 2);
+  assert.equal(resolved.has(hiddenOrgId), false);
+  assert.deepEqual(resolved.get(orgAId), {
+    organizationId: orgAId,
+    label: "Growth",
+    tone: "accent",
+    action: {
+      label: "Manage",
+      href: `https://owlspace.test/billing/orgs/${orgAId}`,
+    },
+  });
+  assert.deepEqual(resolved.get(orgBId), {
+    organizationId: orgBId,
+    label: "Eval",
+    tone: "neutral",
+  });
+  assert.equal(organizationBadges(undefined, [orgA]).size, 0);
+
+  let setDirty;
+  let setCaps;
+  const capsWithBadges = {
+    auth_owlauth: false,
+    auth_local_password: false,
+    auth_local_signup: false,
+    tenancy_mode: "multi_organization",
+    space_files_enabled: false,
+    surfaces: [],
+    organization_badges: [
+      {
+        organization_id: orgAId,
+        label: "Growth",
+        tone: "accent",
+        action_label: "Manage",
+        action_href: `/billing/orgs/${orgAId}`,
+      },
+    ],
+    notices: [],
+    web_push_vapid_public_key: null,
+  };
+
+  function Host() {
+    const [dirty, updateDirty] = useState(false);
+    const [caps, updateCaps] = useState(capsWithBadges);
+    setDirty = updateDirty;
+    setCaps = updateCaps;
+    return h(
+      SettingsShell,
+      {
+        target: { scope: "organization", page: "general", org: orgA },
+        tenancy: "multi_organization",
+        session,
+        capabilities: caps,
+        recent: ws1Id,
+        dirty,
+        locked: false,
+      },
+      () => h("div", null, "Body"),
+    );
+  }
+
+  const router = createMemoryRouter([{ path: "*", element: h(Host) }], {
+    initialEntries: [`/organization/${orgAId}/settings/general`],
+  });
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+    assert.match(dom.container.textContent, /Growth/);
+    const manageBtn = button(dom, "Manage");
+    assert.ok(manageBtn, "same-origin badge action button renders");
+
+    // Clicking badge action while dirty opens NavigationGuard confirmation instead of navigating immediately.
+    await act(async () => {
+      setDirty(true);
+    });
+    await act(async () => {
+      dom.reactProps(manageBtn).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "badge action confirm");
+    assert.deepEqual(assigned, []);
+    await act(async () => {
+      dom.reactProps(button(dom, "Discard changes", dialogs(dom)[0])).onClick();
+    });
+    assert.deepEqual(assigned, [
+      `https://owlspace.test/billing/orgs/${orgAId}`,
+    ]);
+
+    // When organization_badges is omitted, zero badge strip placeholders render.
+    await act(async () => {
+      setCaps({ ...capsWithBadges, organization_badges: undefined });
+    });
+    assert.equal(
+      dom.findAll(dom.container, (el) =>
+        el.className?.includes("org-badge-strip"),
+      ).length,
+      0,
+    );
+  } finally {
+    await queryClient.cancelQueries();
+    await act(() => root.unmount());
+    router.dispose();
+    queryClient.clear();
+  }
+});
+
+test("Organization & Workspace usage render real metrics without fake zeros, avoid double-counting reserved bytes, and guard quota & LoopGuard edits", async (t) => {
+  const dom = createTestDom();
+  installBrowserShims(dom);
+  const orgA = makeOrg(orgAId, "Alpha Team", "owner", [
+    makeWs(ws1Id, "Studio", "admin"),
+  ]);
+  const orgB = makeOrg(orgBId, "Bravo Labs", "owner", []);
+  const session = makeSession([orgA, orgB]);
+
+  let orgUsageGate = Promise.withResolvers();
+  let wsUsageGate = Promise.withResolvers();
+  let defaultQuotaMode = "fail"; // "fail" -> 500, "hold" -> pending promise
+  let defaultQuotaHold = null;
+  let guardPutMode = "conflict"; // "conflict" -> 409, "hold" -> pending promise
+  let guardHold = null;
+  let serverGuard = { warning: 15, hard_stop: 30 };
+
+  class BoundFormData extends DomFormData {
+    constructor(form) {
+      super(dom, form);
+    }
+  }
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: BoundFormData,
+      HTMLElement: dom.HTMLElement,
+      CSS: { supports: () => false },
+      navigator: dom.window.navigator,
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) return Response.json(session);
+        if (path.endsWith(`/organizations/${orgAId}/usage`)) {
+          if (orgUsageGate) await orgUsageGate.promise;
+          return Response.json(makeOrgUsage());
+        }
+        if (path.endsWith(`/organizations/${orgBId}/usage`)) {
+          return Response.json(
+            makeOrgUsage({
+              seats: { used: 1, limit: 3 },
+              manage_url: "https://evil.example/phish",
+            }),
+          );
+        }
+        if (path.endsWith(`/workspaces/${ws1Id}/usage`)) {
+          if (wsUsageGate) await wsUsageGate.promise;
+          return Response.json(makeWorkspaceUsage());
+        }
+        if (path.endsWith("/members")) {
+          return Response.json([
+            {
+              account_id: member2Id,
+              display_name: "Sam Rivera",
+              avatar_url: null,
+              role: "member",
+            },
+          ]);
+        }
+        if (
+          path.endsWith("/file-quotas/default-personal") &&
+          request.method === "PUT"
+        ) {
+          if (defaultQuotaMode === "hold" && defaultQuotaHold)
+            await defaultQuotaHold.promise;
+          if (defaultQuotaMode === "fail") {
+            return Response.json(
+              { message: "Quota service unavailable" },
+              { status: 500 },
+            );
+          }
+          return new Response(null, { status: 204 });
+        }
+        if (path.endsWith("/loop-guard-policy")) {
+          if (request.method === "GET") return Response.json(serverGuard);
+          if (request.method === "PUT") {
+            if (guardPutMode === "hold" && guardHold) await guardHold.promise;
+            if (guardPutMode === "conflict") {
+              serverGuard = { warning: 20, hard_stop: 40 };
+              return Response.json({ code: "conflict" }, { status: 409 });
+            }
+            return new Response(null, { status: 204 });
+          }
+        }
+        return Response.json({});
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  const {
+    OrganizationResourceUsage,
+    OrganizationStorageQuotas,
+    WorkspaceUsageSummary,
+  } = await vite.ssrLoadModule(
+    "/src/pages/files/OrganizationStorageQuotas.tsx",
+  );
+  const { GuardPolicy } = await vite.ssrLoadModule(
+    "/src/components/LoopGuard.tsx",
+  );
+  const { NavigationGuard, useShellGuard } = await vite.ssrLoadModule(
+    "/src/shell/NavigationGuard.tsx",
+  );
+
+  let setView;
+  function Host() {
+    const [view, updateView] = useState({
+      org: orgA,
+      editable: true,
+      mode: "org",
+    });
+    setView = updateView;
+    const guard = useShellGuard(false);
+    return h(
+      NavigationGuard,
+      { guard },
+      view.mode === "org"
+        ? h(
+            "div",
+            null,
+            h(OrganizationResourceUsage, { org: view.org }),
+            h(OrganizationStorageQuotas, {
+              org: view.org,
+              editable: view.editable,
+            }),
+            h(GuardPolicy, {
+              scope: { org: view.org.organization_id },
+              editable: view.editable,
+            }),
+          )
+        : h(WorkspaceUsageSummary, {
+            scope: { org: orgAId, workspace: ws1Id },
+          }),
+    );
+  }
+
+  const router = createMemoryRouter(
+    [
+      { path: "/limits", element: h(Host) },
+      { path: "/other", element: h("div", null, "Other") },
+    ],
+    { initialEntries: ["/limits"] },
+  );
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+    // While usage is loading, NEVER show fake 0 / 0 B metrics in any metric value cell!
+    for (const cell of dom.findAll(dom.container, (el) =>
+      el.className?.includes("storage-metric-value"),
+    )) {
+      assert.equal(
+        cell.textContent.trim(),
+        "",
+        "loading metric cell must be skeleton only",
+      );
+    }
+
+    // Resolve Org A usage -> check complete metrics & exact non-double-counted pool headline:
+    // pool.used (100 MiB) + external (50 MiB) = 150 MiB / 1 GiB, with 20 MiB reserved separately (NOT 170 MiB).
+    orgUsageGate.resolve();
+    orgUsageGate = null;
+    await waitFor(
+      () => dom.container.textContent.includes("4 / 10"),
+      "org resource usage populated",
+    );
+    assert.match(dom.container.textContent, /4 \/ 10/); // seats
+    assert.match(dom.container.textContent, /2 \/ 5/); // workspaces
+    assert.match(dom.container.textContent, /3 · Unlimited/); // machines
+    assert.match(dom.container.textContent, /6 \/ 20/); // agents
+    assert.match(dom.container.textContent, /3 schedules · 5 event triggers/);
+    assert.match(dom.container.textContent, /12 MiB \/ 512 MiB/); // chat files
+    assert.match(dom.container.textContent, /Replay 30d · Audit 90d/);
+    assert.match(dom.container.textContent, /150 MiB \/ 1 GiB/);
+    assert.doesNotMatch(dom.container.textContent, /170 MiB/);
+    assert.match(dom.container.textContent, /20 MiB reserved/);
+    assert.ok(
+      button(dom, "Manage limits"),
+      "same-origin manage_url button shown",
+    );
+
+    // 1. Default personal quota edit: guards leave (Cancel preserves), preserves draft on 500 error, locks while pending.
+    const quotaInput = () =>
+      dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.name === "default_personal_quota" ||
+            el.getAttribute("name") === "default_personal_quota"),
+      )[0];
+    await act(async () => {
+      dom
+        .reactProps(quotaInput())
+        .onChange({ currentTarget: { value: "256" } });
+    });
+    await act(async () => {
+      void router.navigate("/other");
+    });
+    await waitFor(() => dialogs(dom).length === 1, "quota nav guard");
+    await act(async () => {
+      dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
+    });
+    assert.equal(quotaInput().value, "256", "Cancel preserves quota draft");
+
+    // Submit failure (500) preserves draft!
+    const quotaForm = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FORM" &&
+        dom.findAll(el, (c) => c === quotaInput()).length > 0,
+    )[0];
+    await act(async () => {
+      dom.reactProps(quotaForm).onSubmit({ preventDefault() {} });
+    });
+    await waitFor(
+      () =>
+        dom.findAll(dom.container, (el) => el.getAttribute("role") === "alert")
+          .length > 0,
+      "quota 500 error",
+    );
+    assert.equal(
+      quotaInput().value,
+      "256",
+      "failed quota save preserves draft",
+    );
+
+    // Pending submit locks navigation without opening discard dialog.
+    defaultQuotaMode = "hold";
+    defaultQuotaHold = Promise.withResolvers();
+    await act(async () => {
+      dom.reactProps(quotaForm).onSubmit({ preventDefault() {} });
+    });
+    await act(async () => {
+      void router.navigate("/other");
+    });
+    assert.equal(router.state.location.pathname, "/limits");
+    assert.equal(
+      dialogs(dom).length,
+      0,
+      "pending save locks without discard prompt",
+    );
+    defaultQuotaMode = "ok";
+    defaultQuotaHold.resolve();
+    await waitFor(() => !button(dom, "Cancel"), "quota saved & clean");
+
+    // 2. MemberQuotaDialog: guards dirty close/Esc, clears on Org A -> Org B switch (zero cross-org leak).
+    await act(async () => {
+      dom.reactProps(button(dom, "Set quota")).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "member quota dialog");
+    const memberInput = () =>
+      dom.findAll(
+        dialogs(dom)[0],
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.name === "member_personal_quota" ||
+            el.getAttribute("name") === "member_personal_quota"),
+      )[0];
+    await act(async () => {
+      dom
+        .reactProps(memberInput())
+        .onChange({ currentTarget: { value: "64" } });
+    });
+    await act(async () => {
+      dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
+    });
+    assert.match(
+      dialogs(dom)[0].textContent,
+      /This will discard your unsaved changes/,
+    );
+    // Switching to Org B immediately clears Org A's open dialog & foreign manage_url is hidden!
+    await act(async () => {
+      setView({ org: orgB, editable: true, mode: "org" });
+    });
+    await waitFor(
+      () =>
+        dialogs(dom).length === 0 &&
+        dom.container.textContent.includes("1 / 3"),
+      "switched to Org B with zero residual dialog",
+    );
+    assert.equal(
+      button(dom, "Manage limits"),
+      undefined,
+      "foreign manage_url must not render button",
+    );
+
+    // 3. LoopGuard: dirty edit guards navigation, 409 conflict preserves draft, access loss clears without blocking.
+    await act(async () => {
+      setView({ org: orgA, editable: true, mode: "org" });
+    });
+    await waitFor(
+      () => dom.container.textContent.includes("Save Automatic run limits"),
+      "LoopGuard loaded",
+    );
+    const warningInput = () =>
+      dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" &&
+          (el.name === "warning" || el.getAttribute("name") === "warning"),
+      )[0];
+    await act(async () => {
+      dom
+        .reactProps(warningInput())
+        .onChange({ target: { value: "25" }, currentTarget: { value: "25" } });
+    });
+    await act(async () => {
+      void router.navigate("/other");
+    });
+    await waitFor(() => dialogs(dom).length === 1, "LoopGuard nav guard");
+    await act(async () => {
+      dom.reactProps(button(dom, "Cancel", dialogs(dom)[0])).onClick();
+    });
+    assert.equal(
+      warningInput().value,
+      "25",
+      "Cancel preserves LoopGuard draft",
+    );
+
+    // 409 conflict preserves draft and shows server values.
+    const guardForm = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FORM" &&
+        dom.findAll(el, (c) => c === warningInput()).length > 0,
+    )[0];
+    await act(async () => {
+      dom.reactProps(guardForm).onSubmit({
+        preventDefault() {},
+        currentTarget: guardForm,
+      });
+    });
+    await waitFor(
+      () => dom.container.textContent.includes("Retry changes"),
+      "LoopGuard 409 conflict",
+    );
+    assert.equal(warningInput().value, "25", "409 conflict preserves draft");
+
+    // Access loss (editable -> false) clears draft & releases guard without blocking.
+    await act(async () => {
+      setView({ org: orgA, editable: false, mode: "org" });
+    });
+    await act(async () => {
+      await router.navigate("/other");
+    });
+    assert.equal(router.state.location.pathname, "/other");
+    await act(async () => {
+      await router.navigate("/limits");
+    });
+    await waitFor(
+      () => dom.container.textContent.includes("Organization usage & limits"),
+      "returned to /limits",
+    );
+
+    // 4. WorkspaceUsageSummary: no fake 0 while pending, renders complete workspace metrics when loaded.
+    await act(async () => {
+      setView({ org: orgA, editable: true, mode: "workspace" });
+    });
+    await waitFor(
+      () => dom.container.textContent.includes("Workspace usage & limits"),
+      "WorkspaceUsageSummary mounted",
+    );
+    for (const cell of dom.findAll(dom.container, (el) =>
+      el.className?.includes("storage-metric-value"),
+    )) {
+      assert.equal(
+        cell.textContent.trim(),
+        "",
+        "workspace loading metric cell must be skeleton only",
+      );
+    }
+    wsUsageGate.resolve();
+    wsUsageGate = null;
+    await waitFor(
+      () => dom.container.textContent.includes("2 / 10"),
+      "workspace usage populated",
+    );
+    assert.match(dom.container.textContent, /50 MiB \/ 512 MiB/);
+    assert.match(dom.container.textContent, /10 MiB reserved/);
+    assert.match(dom.container.textContent, /8 MiB/);
+    assert.match(dom.container.textContent, /Org pool limit 512 MiB/);
+    assert.match(dom.container.textContent, /2 machines · 4 agents/);
+    assert.match(dom.container.textContent, /2 \/ 10/);
+    assert.match(dom.container.textContent, /Minimum interval: 5m/);
+    assert.match(dom.container.textContent, /3 \/ 15/);
+    assert.match(dom.container.textContent, /Automation runs 14d · Replay 30d/);
+  } finally {
+    await queryClient.cancelQueries();
+    await act(() => root.unmount());
+    router.dispose();
+    queryClient.clear();
+  }
+});
+
+test("ConnectorEditor Composio missing-key tab eliminates dead ends: Org Admin gets direct org setup, non-admin points to admin", async (t) => {
+  const dom = createTestDom();
+  installBrowserShims(dom);
+  const ws = makeWs(ws1Id, "Studio", "admin");
+  const adminOrg = makeOrg(orgAId, "Alpha Team", "owner", [ws]);
+  const memberOrg = makeOrg(orgAId, "Alpha Team", "member", [ws]);
+
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      CSS: { supports: () => false },
+      navigator: dom.window.navigator,
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session"))
+          return Response.json(makeSession([adminOrg]));
+        if (path.endsWith("/connectors"))
+          return Response.json({ connectors: [] });
+        if (path.endsWith("/composio/config"))
+          return Response.json({
+            configured: false,
+            configuration_revision: null,
+          });
+        if (path.endsWith("/presets")) return Response.json([]);
+        return Response.json({});
+      },
+    },
+    { dom },
+  );
+
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  const { Connectors } = await vite.ssrLoadModule("/src/pages/Connectors.tsx");
+
+  let setProps;
+  function Host() {
+    const [props, updateProps] = useState({
+      scope: "workspace",
+      org: adminOrg,
+      workspace: ws,
+    });
+    setProps = updateProps;
+    return h(Connectors, {
+      account: accountId,
+      tenancy: "multi_organization",
+      ...props,
+    });
+  }
+
+  const router = createMemoryRouter([{ path: "*", element: h(Host) }], {
+    initialEntries: [`/${orgAId}/${ws1Id}/settings/connectors`],
+  });
+
+  const openComposioTab = async () => {
+    await waitFor(() => !!button(dom, "Add connector"), "Add connector");
+    await act(async () => {
+      dom.reactProps(button(dom, "Add connector")).onClick();
+    });
+    await waitFor(() => dialogs(dom).length === 1, "ConnectorEditor dialog");
+    const composioTab = dom.findAll(
+      dialogs(dom)[0],
+      (el) =>
+        el.tagName === "BUTTON" && el.textContent.trim() === "Composio Cloud",
+    )[0];
+    assert.ok(composioTab, "Composio Cloud tab exists");
+    await act(async () => {
+      dom.reactProps(composioTab).onClick();
+    });
+  };
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+
+    // 1. Workspace scope + Org Admin: Composio tab shows clear guidance + link to Org Connectors (NO blank dead end).
+    await openComposioTab();
+    assert.match(
+      dialogs(dom)[0].textContent,
+      /Composio Cloud is not configured/,
+    );
+    const orgLink = dom
+      .findAll(dialogs(dom)[0], (el) => el.tagName === "A")
+      .find((a) => a.textContent === "Configure key");
+    assert.equal(
+      orgLink?.getAttribute("href"),
+      `/organization/${orgAId}/settings/connectors`,
+    );
+    await act(async () => {
+      dom.reactProps(button(dom, "×", dialogs(dom)[0])).onClick();
+    });
+
+    // 2. Workspace scope + non-Org-Admin member: points to Organization admin, NO org-settings link!
+    await act(async () => {
+      setProps({ scope: "workspace", org: memberOrg, workspace: ws });
+    });
+    await openComposioTab();
+    assert.match(
+      dialogs(dom)[0].textContent,
+      /Composio Cloud is not configured/,
+    );
+    assert.match(dialogs(dom)[0].textContent, /Organization admin/i);
+    assert.equal(
+      dom.findAll(dialogs(dom)[0], (el) => el.tagName === "A").length,
+      0,
+      "non-admin must not receive an unauthorized org settings link",
+    );
+    await act(async () => {
+      dom.reactProps(button(dom, "×", dialogs(dom)[0])).onClick();
+    });
+
+    // 3. Organization scope + Org Admin: clicking Configure Composio key reuses existing ComposioKeyDialog (no duplicate UI).
+    await act(async () => {
+      setProps({ scope: "organization", org: adminOrg });
+    });
+    await openComposioTab();
+    const configureBtn = button(dom, "Configure Composio key", dialogs(dom)[0]);
+    assert.ok(
+      configureBtn,
+      "Org Admin gets direct Configure Composio key action",
+    );
+    await act(async () => {
+      dom.reactProps(configureBtn).onClick();
+    });
+    await waitFor(
+      () =>
+        dialogs(dom).length === 1 &&
+        dialogs(dom)[0].textContent.includes("Configure Composio key") &&
+        dom.findAll(dialogs(dom)[0], (el) => el.tagName === "INPUT").length ===
+          1,
+      "reused ComposioKeyDialog opens",
+    );
+  } finally {
+    await queryClient.cancelQueries();
+    await act(() => root.unmount());
+    router.dispose();
+    queryClient.clear();
+  }
+});
