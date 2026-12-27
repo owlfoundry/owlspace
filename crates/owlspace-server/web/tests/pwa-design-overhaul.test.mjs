@@ -891,3 +891,253 @@ test("AddCloudMachine prefills provider names, preserves manual edits, collapses
     client.clear();
   }
 });
+
+test("AddCloudMachine clears credentials, external scope, provider fields, and stale errors across provider switches while keeping manual name and workspace selection", async (t) => {
+  const dom = createTestDom();
+  const submitted = [];
+  const secondWorkspace = {
+    workspace_id: "0194f320-0002-7000-8000-000000000002",
+    name: "Platform Core",
+    lifecycle: "active",
+    effective_role: "admin",
+    default_access: "write",
+    is_default: false,
+  };
+  const multiOrg = {
+    ...org,
+    workspaces: [workspace, secondWorkspace],
+  };
+  class TestFormData extends globalThis.FormData {
+    constructor(form) {
+      super();
+      if (form) {
+        for (const el of dom.findAll(
+          form,
+          (node) => node.tagName === "INPUT",
+        )) {
+          const fieldName = el.name || el.getAttribute("name");
+          if (!fieldName) continue;
+          const props = dom.reactProps(el);
+          if (props?.value !== undefined)
+            this.append(fieldName, String(props.value));
+        }
+      }
+    }
+  }
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      FormData: TestFormData,
+      HTMLElement: dom.HTMLElement,
+      fetch: async (request) => {
+        const path = new globalThis.URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) {
+          return globalThis.Response.json({
+            account_id: "alex",
+            csrf_token: "fixture-csrf",
+            organizations: [multiOrg],
+          });
+        }
+        assert.match(path, /\/cloud\/connections$/);
+        const body = await request.json();
+        submitted.push(body);
+        return globalThis.Response.json({
+          machine_id: cloudId,
+          name: body.name,
+          provider_kind: body.provider_kind,
+          base_url: body.base_url ?? "",
+          external_scope_id: body.external_scope_id ?? null,
+          owner_account_id: "alex",
+          api_key_configured: true,
+          workspace_scope: body.workspace_scope,
+          workspace_ids: body.workspace_ids ?? [],
+        });
+      },
+    },
+    { dom },
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AddMachine } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AddMachine.tsx",
+  );
+  const { useLocalEnrollment } = await vite.ssrLoadModule(
+    "/src/pages/fleet/local-enrollment.ts",
+  );
+
+  function Host() {
+    const enrollment = useLocalEnrollment(oid);
+    return h(AddMachine, {
+      org: multiOrg,
+      workspace,
+      initial: "cloud",
+      enrollment,
+      machines: [],
+      machinesReady: true,
+      refresh: async () => {},
+      close: () => {},
+    });
+  }
+
+  const inputByName = (name) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === name || el.getAttribute("name") === name),
+    )[0];
+  const providerRadio = (index) =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.name === "connection-provider" ||
+          el.getAttribute("name") === "connection-provider"),
+    )[index];
+  const workspaceCheckboxes = () =>
+    dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        (el.type === "checkbox" || el.getAttribute("type") === "checkbox"),
+    );
+  const findButton = (predicate) =>
+    dom.findAll(
+      dom.container,
+      (el) => el.tagName === "BUTTON" && predicate(el),
+    )[0];
+  const errorBox = () =>
+    dom.findAll(dom.container, (el) => el.getAttribute("role") === "alert")[0];
+  const submitForm = () =>
+    act(async () => {
+      const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
+      dom.reactProps(form).onSubmit({
+        preventDefault() {},
+        currentTarget: form,
+      });
+      await setImmediate();
+    });
+
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(MemoryRouter, null, h(Host)),
+        ),
+      ),
+    );
+
+    // 1. In A13N: customize name, pick second workspace, enter fake base_url (invalid query to trigger error), fake api_key, and fake external_scope_id.
+    await act(() =>
+      dom.reactProps(inputByName("name")).onChange({
+        currentTarget: { value: "Custom Cross-Provider Name" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(workspaceCheckboxes()[1]).onChange({
+        currentTarget: { checked: true },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("base_url")).onChange({
+        currentTarget: { value: "https://fake-a13n.test/service?bad=1" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-a13n-key-001" },
+      }),
+    );
+    await act(() =>
+      dom
+        .reactProps(
+          findButton((el) => el.textContent.includes("Advanced (optional)")),
+        )
+        .onClick(),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("external_scope_id")).onChange({
+        currentTarget: { value: "fake-a13n-scope-001" },
+      }),
+    );
+
+    await submitForm();
+    assert.ok(errorBox(), "invalid A13N URL should surface a validation error");
+    assert.equal(submitted.length, 0);
+
+    // 2. Switch to Anthropic: manual name and workspace selection stay; credentials, external scope, advanced disclosure, and stale error reset.
+    await act(() => dom.reactProps(providerRadio(1)).onChange());
+    assert.equal(
+      dom.reactProps(inputByName("name")).value,
+      "Custom Cross-Provider Name",
+    );
+    assert.equal(dom.reactProps(inputByName("api_key")).value, "");
+    assert.equal(dom.reactProps(inputByName("external_scope_id")).value, "");
+    assert.equal(
+      findButton((el) =>
+        el.textContent.includes("Advanced (optional)"),
+      ).getAttribute("aria-expanded"),
+      "false",
+    );
+    assert.equal(errorBox(), undefined);
+    assert.deepEqual(
+      workspaceCheckboxes().map((el) => dom.reactProps(el).checked),
+      [true, true],
+    );
+
+    // 3. Enter fake Anthropic key, switch to OpenAI and back to A13N: provider-specific fields and keys stay clean.
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-anthropic-key-002" },
+      }),
+    );
+    await act(() => dom.reactProps(providerRadio(2)).onChange());
+    assert.equal(dom.reactProps(inputByName("api_key")).value, "");
+    assert.equal(inputByName("external_scope_id"), undefined);
+
+    await act(() => dom.reactProps(providerRadio(0)).onChange());
+    assert.equal(dom.reactProps(inputByName("base_url")).value, "");
+    assert.equal(dom.reactProps(inputByName("api_key")).value, "");
+    assert.equal(dom.reactProps(inputByName("external_scope_id")).value, "");
+
+    // 4. Populate A13N again, switch to Anthropic, fill ONLY fresh Anthropic fake key, and submit: payload must contain zero A13N fields.
+    await act(() =>
+      dom.reactProps(inputByName("base_url")).onChange({
+        currentTarget: { value: "https://fake-a13n.test/service" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-a13n-key-stale" },
+      }),
+    );
+    await act(() =>
+      dom.reactProps(inputByName("external_scope_id")).onChange({
+        currentTarget: { value: "fake-a13n-scope-stale" },
+      }),
+    );
+
+    await act(() => dom.reactProps(providerRadio(1)).onChange());
+    await act(() =>
+      dom.reactProps(inputByName("api_key")).onChange({
+        currentTarget: { value: "fake-anthropic-key-final" },
+      }),
+    );
+    await submitForm();
+
+    assert.equal(submitted.length, 1);
+    assert.deepEqual(submitted[0], {
+      name: "Custom Cross-Provider Name",
+      provider_kind: "anthropic_managed",
+      api_key: "fake-anthropic-key-final",
+      workspace_scope: "selected_workspaces",
+      workspace_ids: [wid, secondWorkspace.workspace_id],
+    });
+    assert.equal("base_url" in submitted[0], false);
+    assert.equal("external_scope_id" in submitted[0], false);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});

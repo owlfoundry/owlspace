@@ -1,7 +1,13 @@
 import { Tooltip } from "./Tooltip";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
-import { useLayoutEffect, useRef, type FormEvent, type ReactNode } from "react";
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type ReactNode,
+} from "react";
 import { ensureOk, required, type Schema } from "../../api/session";
 import {
   Button,
@@ -43,6 +49,7 @@ export function OperationForm({
   actionNote,
   formId,
   hideActions = false,
+  resetKey,
 }: {
   label: string;
   onSubmit: (_data: FormData) => Promise<void>;
@@ -53,9 +60,15 @@ export function OperationForm({
   alternative?: (_pending: boolean) => ReactNode;
   formId?: string | undefined;
   hideActions?: boolean;
+  resetKey?: string | number | undefined;
 }) {
   const { t } = useLocale();
   const action = useAction();
+  const [lastResetKey, setLastResetKey] = useState(resetKey);
+  if (lastResetKey !== resetKey) {
+    setLastResetKey(resetKey);
+    action.clear();
+  }
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
