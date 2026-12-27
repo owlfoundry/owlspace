@@ -139,8 +139,8 @@ def partition(inventory, cost):
     return groups, load
 
 
-def pwa_tests(inventory):
-    targets = {"owlspace_server", "integration"}
+def pwa_tests(inventory, integration_target):
+    targets = {"owlspace_server", integration_target}
     tests = sorted(test for test in inventory if test[0] == SERVER and test[1] in targets and test[3].startswith("pwa::"))
     if {test[1] for test in tests} != targets:
         raise ValueError("PWA validation requires both server unit and integration tests")
@@ -158,10 +158,10 @@ def matrix(mode="server"):
 def plan(mode):
     inventory = artifact_tests()
     if mode == PWA:
-        suites, estimates = {PWA: pwa_tests(inventory)}, {}
+        suites, estimates = {PWA: pwa_tests(inventory, PWA)}, {}
     else:
         cost = cost_table()
-        focused = pwa_tests(inventory) if mode == "cli-pwa" else []
+        focused = pwa_tests(inventory, "integration") if mode == "cli-pwa" else []
         suites, estimates = partition(inventory.difference(focused), cost)
         if focused:
             suites[PWA] = focused
@@ -194,7 +194,7 @@ def run(suite):
     planned = [tuple(test) for group in suites.values() for test in group]
     inventory = artifact_tests()
     if suites.keys() == {PWA}:
-        inventory = pwa_tests(inventory)
+        inventory = pwa_tests(inventory, PWA)
     if Counter(planned) != Counter(inventory):
         raise ValueError("CI plan does not exactly match the restored test artifact")
     selected = suites[suite]
