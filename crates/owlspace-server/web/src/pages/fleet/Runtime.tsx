@@ -1,4 +1,9 @@
 import {
+  daemonStatusCommand,
+  discoverRuntimesCommand,
+  qualifyRuntimeCommand,
+} from "../../api/runtime-commands";
+import {
   useNavigationDraft,
   useNavigationLock,
 } from "../../components/ui/navigation-lock";
@@ -152,14 +157,93 @@ export function AgentIdentity({
   );
 }
 
+export function RuntimeLocalGuidance({
+  mode,
+  harness,
+  channel,
+  defaultOpen = false,
+}: {
+  mode: "discover" | "qualify" | "offline";
+  harness?: string | undefined;
+  channel?: string | undefined;
+  defaultOpen?: boolean;
+}) {
+  const { t } = useLocale();
+  if (mode === "offline") {
+    return (
+      <details className="runtime-guidance" open={defaultOpen}>
+        <summary>{t("runtime.discoverGuidanceStep2")}</summary>
+        <ol className="runtime-guidance-steps">
+          <li>
+            <code dir="ltr">{daemonStatusCommand()}</code>
+          </li>
+          <li>
+            <code dir="ltr">owlspace daemon start</code>
+          </li>
+        </ol>
+      </details>
+    );
+  }
+  const checkCommand =
+    mode === "qualify"
+      ? qualifyRuntimeCommand(harness, { channel })
+      : undefined;
+  const exerciseCommand =
+    mode === "qualify"
+      ? qualifyRuntimeCommand(harness, { channel, exerciseTurn: true })
+      : undefined;
+  if (mode === "discover" || !checkCommand || !exerciseCommand) {
+    return (
+      <details className="runtime-guidance" open={defaultOpen}>
+        <summary>{t("runtime.discoverGuidanceTitle")}</summary>
+        <ol className="runtime-guidance-steps">
+          <li>
+            <span>{t("runtime.discoverGuidanceStep1")}</span>
+            <code dir="ltr">{discoverRuntimesCommand()}</code>
+          </li>
+          <li>
+            <span>{t("runtime.discoverGuidanceStep2")}</span>
+            <code dir="ltr">{daemonStatusCommand()}</code>
+          </li>
+          {mode === "qualify" && (
+            <li>
+              <span>{t("runtime.qualifyGuidanceUnknownHarness")}</span>
+            </li>
+          )}
+        </ol>
+      </details>
+    );
+  }
+  return (
+    <details className="runtime-guidance" open={defaultOpen}>
+      <summary>{t("runtime.qualifyGuidanceTitle")}</summary>
+      <ol className="runtime-guidance-steps">
+        <li>
+          <span>{t("runtime.qualifyGuidanceCheck")}</span>
+          <code dir="ltr">{checkCommand}</code>
+        </li>
+        <li>
+          <span>{t("runtime.qualifyGuidanceExercise")}</span>
+          <code dir="ltr">{exerciseCommand}</code>
+        </li>
+      </ol>
+    </details>
+  );
+}
+
 export function ObservedHarnesses({
   observed,
   embedded = false,
+  showGuidance = true,
 }: {
   embedded?: boolean;
   observed?: Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
+  showGuidance?: boolean;
 }) {
   const { t } = useLocale();
+  const unverified = observed?.harnesses.find(
+    (runtime) => runtime.available_channels.length === 0,
+  );
   return (
     <div className={embedded ? "runtime-inventory" : "machine-observation"}>
       <div className="row spread operation-wrap">
@@ -171,33 +255,43 @@ export function ObservedHarnesses({
         )}
       </div>
       {observed?.harnesses.length ? (
-        <ul className="runtime-list">
-          {observed.harnesses.map((runtime) => {
-            const icon = iconUrl(runtime.harness);
-            return (
-              <li className="row operation-wrap" key={runtime.harness}>
-                {icon && <img src={icon} width="18" height="18" alt="" />}
-                <strong>{runtimeName(runtime.harness)}</strong>
-                {runtime.version && <code>{runtime.version}</code>}
-                {runtime.available_channels.length ? (
-                  runtime.available_channels.map((channel) => (
-                    <Pill key={channel}>{channel}</Pill>
-                  ))
-                ) : (
-                  <span className="muted">
-                    {t("runtime.noVerifiedChannels")}
-                  </span>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+        <>
+          <ul className="runtime-list">
+            {observed.harnesses.map((runtime) => {
+              const icon = iconUrl(runtime.harness);
+              return (
+                <li className="row operation-wrap" key={runtime.harness}>
+                  {icon && <img src={icon} width="18" height="18" alt="" />}
+                  <strong>{runtimeName(runtime.harness)}</strong>
+                  {runtime.version && <code>{runtime.version}</code>}
+                  {runtime.available_channels.length ? (
+                    runtime.available_channels.map((channel) => (
+                      <Pill key={channel} tone="success">
+                        {channel}
+                      </Pill>
+                    ))
+                  ) : (
+                    <Pill tone="warning">
+                      {t("runtime.noVerifiedChannels")}
+                    </Pill>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+          {showGuidance && unverified && (
+            <RuntimeLocalGuidance mode="qualify" harness={unverified.harness} />
+          )}
+        </>
       ) : (
-        <p className="muted">
-          {observed
-            ? t("runtime.noRuntimesDetectedInTheLastReport")
-            : t("runtime.thisMachineHasnTReportedRuntimeCapabilities")}
-        </p>
+        <>
+          <p className="muted">
+            {observed
+              ? t("runtime.noRuntimesDetectedInTheLastReport")
+              : t("runtime.thisMachineHasnTReportedRuntimeCapabilities")}
+          </p>
+          {showGuidance && observed && <RuntimeLocalGuidance mode="discover" />}
+        </>
       )}
     </div>
   );

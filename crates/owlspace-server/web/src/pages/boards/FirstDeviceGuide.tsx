@@ -1,7 +1,8 @@
 import { useState } from "react";
-import { availableHarnesses } from "../../api/runtime-commands";
+import { useNavigate } from "react-router";
 import { Button } from "../../components/ui";
 import { useLocale } from "../../i18n/provider";
+import { buildPath, refreshRuntime } from "../Fleet";
 import type { WorkspaceProps } from "../Workspace";
 import { AddMachine } from "../fleet/AddMachine";
 import {
@@ -18,6 +19,7 @@ export function FirstDeviceGuide({
 }) {
   const { org, workspace } = props;
   const { t } = useLocale();
+  const navigate = useNavigate();
   const key = `owlspace.first-device.dismissed:${account}:${org.organization_id}`;
   const [dismissed, setDismissed] = useState(() => {
     try {
@@ -31,21 +33,28 @@ export function FirstDeviceGuide({
     { org, account },
     !dismissed || open,
   );
-  const enrollment = useLocalEnrollment(org.organization_id);
+  const enrollment = useLocalEnrollment(account, org.organization_id);
   const local = (registrations.data ?? []).filter(
     (machine) => machine.owned_by_me && machine.kind === "local_daemon",
   );
-  const machines = local
-    .filter((machine) => machine.credential_active)
-    .map((machine) => ({
-      id: machine.machine_id,
-      name: machine.name,
-      attached: machine.workspace_ids.includes(workspace.workspace_id),
-      reported: !!machine.observed_runtime_capabilities,
-      harnesses: availableHarnesses(
-        machine.observed_runtime_capabilities?.harnesses,
-      ),
-    }));
+  const machines = local.map((machine) => ({
+    id: machine.machine_id,
+    name: machine.name,
+    attached: machine.workspace_ids.includes(workspace.workspace_id),
+    credentialActive: machine.credential_active,
+    reported: !!machine.observed_runtime_capabilities,
+    runtimes: (machine.observed_runtime_capabilities?.harnesses ?? []).map(
+      (entry) => ({
+        harness: entry.harness,
+        version: entry.version ?? null,
+        availableChannels: entry.available_channels,
+      }),
+    ),
+  }));
+  const close = () => {
+    enrollment.reset();
+    setOpen(false);
+  };
   return (
     <>
       {!dismissed && registrations.isSuccess && local.length === 0 && (
@@ -74,7 +83,7 @@ export function FirstDeviceGuide({
               size="sm"
               onClick={() => {
                 setOpen(true);
-                enrollment.start(workspace.workspace_id, machines);
+                enrollment.start(workspace.workspace_id);
               }}
             >
               {t("runtime.registerDevice")}
@@ -89,9 +98,19 @@ export function FirstDeviceGuide({
           machinesReady={registrations.isSuccess}
           refreshError={registrations.error}
           refresh={() => registrations.refetch({ throwOnError: true })}
-          close={() => {
-            enrollment.reset();
-            setOpen(false);
+          close={close}
+          addAgent={(id) => {
+            close();
+            void refreshRuntime(org.organization_id, workspace.workspace_id);
+            void navigate(
+              buildPath(props, "agents", { machine: id, add: "1" }),
+            );
+          }}
+          reviewAttachment={(id) => {
+            close();
+            void navigate(
+              buildPath(props, "machines", { machine: id, return: "agents" }),
+            );
           }}
         />
       )}

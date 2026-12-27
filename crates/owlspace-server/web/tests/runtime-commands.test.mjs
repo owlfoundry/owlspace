@@ -5,11 +5,17 @@ import {
   agentConnectCommand,
   agentConnectionPrompt,
   availableHarnesses,
+  daemonStartCommand,
+  daemonStatusCommand,
   defaultInstallPlatform,
+  discoverRuntimesCommand,
   enrollMachineCommand,
   initialHarness,
   machineEnrollmentInstructions,
   personalExchangeCommand,
+  qualifyRuntimeCommand,
+  uniqueVerifiedChannel,
+  verifiedChannelsForHarness,
 } from "../src/api/runtime-commands.ts";
 
 test("all-workspace creation cannot send selected IDs", () => {
@@ -46,6 +52,39 @@ test("enrollment, agent connection and personal token exchange use one command",
       "codex",
     ),
     "owlspace integrate connect --machine machine --workspace space --agent agent --harness codex --token owls_connect_code",
+  );
+  assert.equal(
+    agentConnectCommand(
+      "machine",
+      "space",
+      "agent",
+      "owls_connect_code",
+      "claude",
+      "interactive-pty",
+    ),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --harness claude --channel interactive-pty --token owls_connect_code",
+  );
+  assert.equal(
+    agentConnectCommand(
+      "machine",
+      "space",
+      "agent",
+      "code",
+      "",
+      "interactive-pty",
+    ),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --token code",
+  );
+  assert.equal(
+    agentConnectCommand(
+      "machine",
+      "space",
+      "agent",
+      "code",
+      "claude",
+      "bad;channel",
+    ),
+    "owlspace integrate connect --machine machine --workspace space --agent agent --harness claude --token code",
   );
   assert.equal(
     agentConnectCommand("machine", "space", "agent", "code", "runtime's name"),
@@ -262,7 +301,15 @@ test("Agent binding resolves the exact Machine profile and selects a harness bef
     workspace,
     agent,
     code,
-    "codex",
+    "claude",
+    "interactive-pty",
+  );
+  const harnessOnly = agentConnectionPrompt(
+    machine,
+    workspace,
+    agent,
+    code,
+    "claude",
   );
   assert.ok(auto.includes(`enrolled Machine (${machine})`));
   assert.match(
@@ -270,7 +317,15 @@ test("Agent binding resolves the exact Machine profile and selects a harness bef
     /Verify scope\.machine_id matches machine-id and retain scope\.profile/,
   );
   assert.doesNotMatch(auto, /profile list|--profile PROFILE/);
-  assert.match(auto, /owlspace integrate discover --json.*--harness/);
+  assert.doesNotMatch(auto, /available_channels/);
+  assert.match(
+    auto,
+    /owlspace integrate discover --json.*data\.harnesses\[\].*installed.*candidate_channels.*qualifications\[\]\.channel.*evidence\.status.*--harness.*--channel.*"qualified"/,
+  );
+  assert.match(
+    auto,
+    /ask the user before connecting.*do not run --exercise-turn without explicit approval/,
+  );
   assert.ok(
     auto.includes(
       `${agentConnectCommand(machine, workspace, agent, code)} --non-interactive --json`,
@@ -278,10 +333,19 @@ test("Agent binding resolves the exact Machine profile and selects a harness bef
   );
   assert.ok(
     explicit.includes(
-      `${agentConnectCommand(machine, workspace, agent, code, "codex")} --non-interactive --json`,
+      `${agentConnectCommand(machine, workspace, agent, code, "claude", "interactive-pty")} --non-interactive --json`,
     ),
   );
   assert.doesNotMatch(explicit, /owlspace integrate discover/);
+  assert.doesNotMatch(harnessOnly, /available_channels/);
+  assert.match(
+    harnessOnly,
+    /owlspace integrate discover --json.*data\.harnesses\[\] for claude.*installed.*candidate_channels.*qualifications\[\]\.channel.*evidence\.status.*--channel.*"qualified"/,
+  );
+  assert.match(
+    harnessOnly,
+    /ask the user before connecting.*do not run --exercise-turn without explicit approval/,
+  );
   const untrusted = agentConnectionPrompt(
     machine,
     workspace,
@@ -327,5 +391,77 @@ test("Agent qualification requires approval and never redeems the connection tok
   assert.match(
     qualification,
     /Never print the token or repeat connect with the same one-time token/,
+  );
+});
+
+test("local discovery, qualification, and daemon guidance commands default to read-only checks and require explicit opt-in for exercise-turn", () => {
+  assert.equal(discoverRuntimesCommand(), "owlspace integrate discover");
+  assert.equal(daemonStatusCommand(), "owlspace daemon status");
+  assert.equal(daemonStartCommand(), "owlspace daemon start");
+  assert.equal(
+    qualifyRuntimeCommand("codex"),
+    "owlspace integrate qualify --harness codex",
+  );
+  assert.equal(
+    qualifyRuntimeCommand("codex", { exerciseTurn: true }),
+    "owlspace integrate qualify --harness codex --exercise-turn",
+  );
+  assert.equal(
+    qualifyRuntimeCommand("claude", { channel: "interactive-pty" }),
+    "owlspace integrate qualify --harness claude --channel interactive-pty",
+  );
+  assert.equal(
+    qualifyRuntimeCommand("claude", {
+      channel: "interactive-pty",
+      exerciseTurn: true,
+    }),
+    "owlspace integrate qualify --harness claude --channel interactive-pty --exercise-turn",
+  );
+  assert.equal(
+    qualifyRuntimeCommand("claude", { channel: "bad;rm -rf" }),
+    "owlspace integrate qualify --harness claude",
+  );
+  assert.equal(qualifyRuntimeCommand(undefined), undefined);
+  assert.equal(qualifyRuntimeCommand(""), undefined);
+  assert.equal(qualifyRuntimeCommand("bad;rm -rf"), undefined);
+
+  // Only a unique verified channel is auto-selected; multiple channels never pick an unverified default.
+  assert.deepEqual(
+    verifiedChannelsForHarness(
+      [
+        {
+          harness: "claude",
+          available_channels: ["interactive-pty", "bad;cmd", "interactive-pty"],
+        },
+      ],
+      "claude",
+    ),
+    ["interactive-pty"],
+  );
+  assert.equal(
+    uniqueVerifiedChannel(
+      [{ harness: "claude", available_channels: ["interactive-pty"] }],
+      "claude",
+    ),
+    "interactive-pty",
+  );
+  assert.equal(
+    uniqueVerifiedChannel(
+      [
+        {
+          harness: "claude",
+          available_channels: ["headless-stream", "interactive-pty"],
+        },
+      ],
+      "claude",
+    ),
+    "",
+  );
+  assert.equal(
+    uniqueVerifiedChannel(
+      [{ harness: "claude", available_channels: [] }],
+      "claude",
+    ),
+    "",
   );
 });
