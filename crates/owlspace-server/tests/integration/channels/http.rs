@@ -1173,6 +1173,184 @@ async fn assert_dm_posting(
     }
 }
 
+async fn agent_registration(f: &Fixture, caller: &Browser, machine: Uuid, agent: Uuid) -> Value {
+    let binding = format!("/machines/{machine}");
+    let detail = f.get(caller, &format!("{binding}/agents/{agent}")).await;
+    let list = f.get(caller, &format!("{binding}/agents")).await;
+    let bound = f.get(caller, &binding).await;
+    let directory = f.get(caller, "/agents").await;
+    let grouped = directory
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| uid(&row["machine"]["machine_id"]) == machine)
+        .unwrap();
+    assert_eq!(list, json!([detail]));
+    assert_eq!(bound["agents"], list);
+    assert_eq!(grouped["agents"], list);
+    assert!(detail.get("permissions").is_none());
+    detail
+}
+
+#[tokio::test]
+async fn agent_dm_eligibility_matches_new_browser_dms() {
+    use AgentPermission::{Read, Write};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let (viewer, viewer_browser) = f.person("dm-viewer@example.test", "viewer").await;
+    f.local_role(
+        viewer,
+        Some(owlspace_server::authority::WorkspaceRole::Viewer),
+    )
+    .await;
+    let browser = Credential::Browser(&owner);
+    let root = f.root(BROWSER);
+    for (grants, attention, can_open, can_reply) in [
+        (vec![], true, false, false),
+        (vec![Write], true, false, false),
+        (vec![Read], true, true, false),
+        (vec![Read, Write], false, true, true),
+        (vec![Read, Write], true, true, true),
+    ] {
+        let (machine, agent) = f.agent(grants).await;
+        if !attention {
+            sqlx::query("UPDATE agents SET delivery_purposes = ARRAY['work'] WHERE id = $1")
+                .bind(agent.agent_id)
+                .execute(&f.pool)
+                .await
+                .unwrap();
+        }
+        let target = format!("{root}/agent-dms/{}", agent.agent_id);
+        let row = agent_registration(&f, &owner, machine, agent.agent_id).await;
+        assert_eq!(row["dm_eligible"], can_open);
+        assert_eq!(row["response_eligible"], can_reply && attention);
+        assert_eq!(row["dispatch_eligible"], false);
+        assert!(matches!(
+            row["presence"].as_str(),
+            Some("offline" | "unknown")
+        ));
+        if can_open {
+            let viewer_row = agent_registration(&f, &viewer_browser, machine, agent.agent_id).await;
+            assert_eq!(viewer_row["dm_eligible"], false);
+            f.send(
+                Credential::Browser(&viewer_browser),
+                Method::PUT,
+                &target,
+                Value::Null,
+                S::FORBIDDEN,
+            )
+            .await;
+            let channel = uid(&f.dm(&owner, agent.agent_id).await["id"]);
+            let dm = f.get(&owner, &format!("/channels/{channel}")).await;
+            assert_eq!(dm["can_send"], true);
+            f.send(
+                Credential::Bearer(&agent.credential),
+                Method::POST,
+                &format!("{}/channels/{channel}/messages", f.root(MACHINE)),
+                json!({"body":"Agent reply","expected_thread_epoch":1}),
+                if can_reply { S::CREATED } else { S::FORBIDDEN },
+            )
+            .await;
+        } else {
+            f.send(browser, Method::PUT, &target, Value::Null, S::FORBIDDEN)
+                .await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn agent_dm_eligibility_tracks_revocation_without_hiding_history() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let browser = Credential::Browser(&owner);
+    let root = f.root(BROWSER);
+    let (machine, known) = f.agent(vec![AgentPermission::Read]).await;
+    let dm = f.dm(&owner, known.agent_id).await;
+    let channel = uid(&dm["id"]);
+    let detail = format!("{root}/channels/{channel}");
+    f.send(
+        browser,
+        Method::POST,
+        &format!("{detail}/messages"),
+        json!({"body":"Keep this message","expected_thread_epoch":1}),
+        S::CREATED,
+    )
+    .await;
+
+    let (ungranted_machine, ungranted) = f.agent(vec![AgentPermission::Read]).await;
+    for target in [machine, ungranted_machine] {
+        sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)")
+            .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(target).execute(&f.pool).await.unwrap();
+    }
+    let known_row = agent_registration(&f, &owner, machine, known.agent_id).await;
+    assert_eq!(known_row["dm_eligible"], false);
+    let existing = f.dm(&owner, known.agent_id).await;
+    assert_eq!(existing["id"], dm["id"]);
+    let snapshot = f.get(&owner, &format!("/channels/{channel}")).await;
+    assert_eq!(snapshot["can_send"], false);
+    let history = f
+        .send(
+            browser,
+            Method::GET,
+            &format!("{detail}/messages"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    assert_eq!(history["messages"][0]["body"], "Keep this message");
+
+    let (revoked_machine, revoked) = f.agent(vec![AgentPermission::Read]).await;
+    sqlx::query("UPDATE agent_credentials SET revoked_at = clock_timestamp() WHERE agent_id = $1")
+        .bind(revoked.agent_id)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    for (machine, agent, active) in [
+        (ungranted_machine, ungranted, true),
+        (revoked_machine, revoked, false),
+    ] {
+        let row = agent_registration(&f, &owner, machine, agent.agent_id).await;
+        assert_eq!(row["credential_active"], active);
+        assert_eq!(row["dm_eligible"], false);
+        f.send(
+            browser,
+            Method::PUT,
+            &format!("{root}/agent-dms/{}", agent.agent_id),
+            Value::Null,
+            S::FORBIDDEN,
+        )
+        .await;
+    }
+
+    let (machine, target) = f.agent(vec![AgentPermission::Read]).await;
+    assert_eq!(
+        agent_registration(&f, &owner, machine, target.agent_id).await["dm_eligible"],
+        true
+    );
+    f.suspend().await;
+    assert_eq!(
+        agent_registration(&f, &owner, machine, target.agent_id).await["dm_eligible"],
+        false
+    );
+    let denied = f
+        .send(
+            browser,
+            Method::PUT,
+            &format!("{root}/agent-dms/{}", target.agent_id),
+            Value::Null,
+            S::FORBIDDEN,
+        )
+        .await;
+    assert_eq!(denied["code"], "organization_suspended");
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn dm_posting_matches_detail_with_constant_list_queries() {
