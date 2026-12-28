@@ -1855,6 +1855,7 @@ export function LocalAgentDetails({
   agent,
   observedMachine,
   edit,
+  editLane,
   cleanup,
   reconnect,
   floatingSaveBar = false,
@@ -1868,12 +1869,15 @@ export function LocalAgentDetails({
   observedMachine?:
     Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
   edit: boolean;
+  editLane: boolean;
   floatingSaveBar?: boolean;
   includeInstructions?: boolean;
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
   const [connecting, setConnecting] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const copy = useAction();
   const [confirm, setConfirm] = useState<"revoke" | "remove" | null>(null);
   return (
     <>
@@ -1898,19 +1902,32 @@ export function LocalAgentDetails({
           />
         )}
         <AgentRuntime
-          key={JSON.stringify(agent.desired_runtime_config ?? null)}
+          key={agent.agent_id}
           path={path}
           agent={agent}
           observedMachine={observedMachine}
           edit={edit}
+          editLane={editLane}
           floatingSaveBar={floatingSaveBar}
           refresh={refresh}
         />
-        <section className="stack agent-access-actions">
-          <h2>{t("agents.agentAccess")}</h2>
-          <p className="muted">
-            {t("agents.agentId")} <code dir="ltr">{agent.agent_id}</code>
-          </p>
+        <section className="stack agent-access-actions agent-danger-zone">
+          <div className="row spread operation-wrap">
+            <h2>{t(cleanup ? "agents.dangerZone" : "agents.agentAccess")}</h2>
+            <Button
+              variant="quiet"
+              size="sm"
+              onClick={() =>
+                void copy.run(async () => {
+                  await navigator.clipboard.writeText(agent.agent_id);
+                  setCopied(true);
+                })
+              }
+            >
+              {t(copied ? "common.copied" : "agents.copyAgentId")}
+            </Button>
+          </div>
+          <ErrorState error={copy.error} />
           {cleanup && (
             <div className="row operation-wrap">
               {agent.credential_active && (

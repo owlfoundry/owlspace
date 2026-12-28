@@ -51,7 +51,7 @@ test("empty discussions offer only actions available for this kind and Workspace
   queryClient.setQueryData(list.queryKey, [
     { id: "team", kind: "public", name: "team" },
   ]);
-  assert.match(render(), /Workspace channels/);
+  assert.match(render(), /All channels/);
   const dm = render({ direct: true });
   assert.match(dm, /No direct messages yet/);
   assert.match(dm, /Select a teammate or available Agent from the directory/);

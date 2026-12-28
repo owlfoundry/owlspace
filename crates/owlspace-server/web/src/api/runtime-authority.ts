@@ -225,7 +225,7 @@ export function clearDiscussionChildren(
         queryKey[5] === "attachments" ||
         isDiscussionBodyQuery(queryKey) ||
         isLocalChannelState(queryKey) ||
-        (ownerDenied && queryKey[5] === list)
+        (queryKey[5] === list && (ownerDenied || queryKey !== denied))
       );
     },
   })) {

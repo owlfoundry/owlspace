@@ -3,7 +3,7 @@ import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
 import { act, createElement as h, useState } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { MemoryRouter, useLocation } from "react-router";
+import { MemoryRouter, useLocation, useNavigate } from "react-router";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import { createTestDom } from "./test-dom.mjs";
 
@@ -915,11 +915,13 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
   };
 
   let latestLocation;
+  let goToDirectory;
   let switchWorkspace;
 
   function Harness() {
     const location = useLocation();
     latestLocation = location;
+    goToDirectory = useNavigate();
     const [wsIndex, setWsIndex] = useState(0);
     switchWorkspace = setWsIndex;
     const [titleSlot, setTitleSlot] = useState(null);
@@ -1026,7 +1028,7 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
     assert.match(noRuntimeRow.textContent, /No runtime reported/);
     assert.doesNotMatch(noRuntimeRow.textContent, /Ready|Can reply/);
 
-    // 2. Clicking mobile Back from default channel #general navigates to /channels with conversationDirectory state and shows channel list (does NOT bounce back to #general).
+    // 2. Clicking mobile Back from default channel #general navigates directly to the bare channel directory (does NOT bounce back to #general).
     const mobileBack = await waitFor(
       () =>
         dom.findAll(
@@ -1042,10 +1044,10 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
       await setImmediate();
     });
     assert.equal(latestLocation.pathname, `/${oid}/${wid}/channels`);
-    assert.equal(latestLocation.state?.conversationDirectory, true);
-    assert.match(dom.container.textContent, /Workspace channels/);
+    assert.match(dom.container.textContent, /All channels/);
 
-    // 3. Clicking existing Human DM (Mei Lin) navigates directly with 0 PUT calls.
+    // 3. The DM directory remains a distinct entry. An existing DM opens without a PUT.
+    await act(async () => goToDirectory(`/${oid}/${wid}/dms`));
     const meiRow = findRowButton("Mei Lin");
     assert.ok(meiRow);
     const putCountBeforeMei = requests.filter(
@@ -1157,15 +1159,10 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
   client.setQueryData(
     ["workspace", oid, wid, "channels", chExistingDm, "history", 0],
     {
-      pages: [
-        {
-          messages: [],
-          has_earlier: false,
-          has_more: false,
-          requestedAt: Date.now(),
-        },
-      ],
-      pageParams: [null],
+      messages: [],
+      has_earlier: false,
+      has_more: false,
+      requestedAt: globalThis.performance.now(),
     },
   );
   client.setQueryData(["capabilities", true], { space_files_enabled: true });
@@ -1420,7 +1417,6 @@ test("Same-workspace route switch invalidates in-flight DM PUT on both delayed s
   const { WorkspaceProjection } = await vite.ssrLoadModule(
     "/src/shell/WorkspaceProjection.ts",
   );
-  const { useNavigate } = await import("react-router");
 
   const orgA = {
     organization_id: oid,

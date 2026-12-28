@@ -4262,6 +4262,9 @@ export interface components {
             project_id?: string | null;
             /** Format: int64 */
             revision: number;
+            /** @description Locale-independent grouping keys in the same order as the displayed tags. */
+            tag_keys?: string[];
+            tags?: string[];
             /** Format: int64 */
             thread_epoch: number;
             topic: string;
@@ -4308,6 +4311,11 @@ export interface components {
         };
         ChannelHistory: {
             channel: components["schemas"]["Channel"];
+            /**
+             * Format: int64
+             * @description The caller’s first live unread message, projected on Latest or After even if outside the returned window.
+             */
+            first_unread_seq?: number | null;
             /** @description Older entries exist before this window. Use its first sequence as `before_seq`. */
             has_earlier: boolean;
             /** @description Another forward page follows this `after_seq` window. */
@@ -4346,6 +4354,7 @@ export interface components {
             members: components["schemas"]["ChannelMember"][];
         };
         ChannelSummary: components["schemas"]["Channel"] & {
+            can_manage?: boolean | null;
             can_send?: boolean | null;
             has_unread: boolean;
             has_unread_mention: boolean;
@@ -4739,6 +4748,7 @@ export interface components {
         };
         CreateChannel: components["schemas"]["ChannelFields"] & {
             kind: components["schemas"]["ChannelVisibility"];
+            tags?: string[] | null;
         };
         CreateColumn: components["schemas"]["ColumnFields"] & {
             category: components["schemas"]["ColumnCategory"];
@@ -6689,10 +6699,19 @@ export interface components {
         UpdateChannel: (components["schemas"]["ChannelFields"] & {
             /** Format: int64 */
             expected_revision: number;
+            tags?: string[] | null;
         } & {
             /** @enum {string} */
             action: "update";
         }) | {
+            /** @enum {string} */
+            action: "set_metadata";
+            /** Format: int64 */
+            expected_revision: number;
+            name?: string | null;
+            /** @description Omit to keep the tags, or pass an empty array to clear them. */
+            tags?: string[] | null;
+        } | {
             /** @enum {string} */
             action: "set_project";
             /** Format: int64 */
@@ -13797,6 +13816,8 @@ export interface operations {
         parameters: {
             query?: {
                 after_seq?: number;
+                /** @description Start at this message; mutually exclusive with sequence cursors */
+                around_message_id?: string;
                 before_seq?: number;
                 limit?: number;
             };

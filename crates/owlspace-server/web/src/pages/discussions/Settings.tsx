@@ -1,9 +1,12 @@
+import { tagGroups } from "../../api/channel-tags";
+import { TagField } from "./ChannelTags";
 import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { checkRevision, type People } from "../../api/boards";
 import {
   channelApi,
+  channelsOptions,
   channelPolicyOptions,
   creationApi,
   refreshDiscussions,
@@ -383,6 +386,10 @@ export function ChannelSettings({
   const { t } = useLocale();
   const action = useAction();
   const [confirm, setConfirm] = useState<"private" | "archive" | null>(null);
+  const authorizedList = useQuery(channelsOptions(path));
+  const suggestions = tagGroups(readable(authorizedList) ?? []).map(
+    ({ tag }) => tag,
+  );
   async function request(body: Schema<"UpdateChannel">) {
     try {
       checkRevision(await api.PATCH(channelApi, { params: { path }, body }));
@@ -448,6 +455,7 @@ export function ChannelSettings({
           <SettingsForm
             fields={{
               name: channel.name ?? "",
+              tags: JSON.stringify(channel.tags ?? []),
               topic: channel.topic ?? "",
               instructions: channel.instructions ?? "",
               responder: channel.default_response_agent_id ?? "",
@@ -465,6 +473,7 @@ export function ChannelSettings({
                 action: "update",
                 expected_revision: channel.revision,
                 name: values.name,
+                tags: JSON.parse(values.tags) as string[],
                 topic: values.topic,
                 instructions: values.instructions,
                 default_response_agent_id: values.responder || null,
@@ -501,6 +510,12 @@ export function ChannelSettings({
                       }
                     />
                   </SettingRow>
+                  <TagField
+                    tags={JSON.parse(values.tags) as string[]}
+                    setTags={(tags) => set("tags", JSON.stringify(tags))}
+                    suggestions={suggestions}
+                    disabled={locked}
+                  />
                   <SettingRow label={t("settings.agentInstructions")}>
                     <Textarea
                       value={values.instructions}

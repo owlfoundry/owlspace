@@ -11,6 +11,8 @@ import { NavLink, useLocation } from "react-router";
 import type { Board, People } from "../api/boards";
 import type { Schema } from "../api/session";
 import { isDm } from "../api/discussions";
+import { tagGroups } from "../api/channel-tags";
+import { ChannelMetadata } from "../pages/discussions/ChannelMetadata";
 import { AgentBadge, Avatar, Button, Icon } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
 import { agentRuntimeIcon } from "../pages/fleet/Runtime";
@@ -76,6 +78,7 @@ export function Sidebar({
   switcher,
   allowed,
   canCreateChannel,
+  workspaceAdmin,
   close,
   onSearch,
   onSignOut,
@@ -95,6 +98,7 @@ export function Sidebar({
   switcher: ReactNode;
   allowed: ReadonlySet<Section>;
   canCreateChannel: boolean;
+  workspaceAdmin: boolean;
   close: () => void;
   onSearch: () => void;
   onSignOut: () => void;
@@ -113,16 +117,13 @@ export function Sidebar({
     !reference &&
     new URLSearchParams(location.search).get("scope") === "workspace";
   const activeBoard = reference;
-  const showingConversationDirectory = Boolean(
-    location.state &&
-    typeof location.state === "object" &&
-    "conversationDirectory" in location.state,
+  const [metadata, setMetadata] = useState<{
+    id: string;
+    mode: "rename" | "tags" | "settings";
+  }>();
+  const editable = discussions.find(
+    (channel) => channel.id === metadata?.id && channel.can_manage,
   );
-  const activeChannel =
-    reference ??
-    (showingConversationDirectory
-      ? undefined
-      : discussions.find((channel) => channel.is_default)?.id);
   const resource = (next: Section, label?: string, after?: ReactNode) => {
     const item = navItem(next);
     return (
@@ -151,12 +152,7 @@ export function Sidebar({
       <NavigationGroup
         active={section === view}
         title={
-          <NavLink
-            to={to(view)}
-            state={{ conversationDirectory: true }}
-            onClick={close}
-            className="nav-label"
-          >
+          <NavLink to={to(view)} end onClick={close} className="nav-label">
             {name}
           </NavLink>
         }
@@ -190,70 +186,113 @@ export function Sidebar({
                 ? agentRuntimeIcon(identity.harness)
                 : undefined;
             return (
-              <Tooltip
-                text={
-                  channel.kind === "dm"
-                    ? t("identity.agentName", { name: identity.name })
-                    : identity.name
-                }
+              <div
                 key={channel.id}
+                className={
+                  channel.can_manage && !direct ? "nav-channel-row" : undefined
+                }
               >
-                <NavLink
-                  end
-                  className={direct ? "nav-link nav-dm-link" : "nav-link"}
-                  data-current-section={
-                    (section === view && activeChannel === channel.id) ||
-                    undefined
+                <Tooltip
+                  text={
+                    channel.kind === "dm"
+                      ? t("identity.agentName", { name: identity.name })
+                      : identity.name
                   }
-                  to={`${to(view)}/${channel.id}`}
-                  onClick={close}
                 >
-                  {direct ? (
-                    <span className="nav-avatar">
-                      {channel.kind === "dm" ? (
-                        <AgentBadge
-                          name={identity.name}
-                          status={identity.presence}
-                          {...agentIcon}
-                        />
-                      ) : (
-                        <Avatar name={identity.name} src={identity.avatarUrl} />
-                      )}
-                      {channel.kind === "human_dm" && (
-                        <i
-                          className={`presence-dot presence-dot--${identity.presence}`}
-                          role="img"
-                          aria-label={codeLabel(t, identity.presence)}
-                        />
-                      )}
+                  <NavLink
+                    end
+                    className={direct ? "nav-link nav-dm-link" : "nav-link"}
+                    data-current-section={
+                      (section === view && reference === channel.id) ||
+                      undefined
+                    }
+                    to={`${to(view)}/${channel.id}`}
+                    onClick={close}
+                  >
+                    {direct ? (
+                      <span className="nav-avatar">
+                        {channel.kind === "dm" ? (
+                          <AgentBadge
+                            name={identity.name}
+                            status={identity.presence}
+                            {...agentIcon}
+                          />
+                        ) : (
+                          <Avatar
+                            name={identity.name}
+                            src={identity.avatarUrl}
+                          />
+                        )}
+                        {channel.kind === "human_dm" && (
+                          <i
+                            className={`presence-dot presence-dot--${identity.presence}`}
+                            role="img"
+                            aria-label={codeLabel(t, identity.presence)}
+                          />
+                        )}
+                      </span>
+                    ) : channel.kind === "private" ? (
+                      <Icon name="lock" />
+                    ) : (
+                      <NavIcon path={icon} />
+                    )}
+                    <span>
+                      <bdi>{identity.name}</bdi>
                     </span>
-                  ) : channel.kind === "private" ? (
-                    <Icon name="lock" />
-                  ) : (
-                    <NavIcon path={icon} />
-                  )}
-                  <span>
-                    <bdi>{identity.name}</bdi>
-                  </span>
-                  {channel.kind === "dm" && <AgentLabel />}
-                  {channel.has_unread_mention ? (
-                    <bdi
-                      className="nav-cue"
-                      aria-label={t("common.unreadMention")}
+                    {channel.kind === "dm" && <AgentLabel />}
+                    {channel.has_unread_mention ? (
+                      <bdi
+                        className="nav-cue"
+                        aria-label={t("common.unreadMention")}
+                      >
+                        @
+                      </bdi>
+                    ) : (
+                      channel.has_unread && (
+                        <span
+                          className="nav-cue-dot"
+                          role="img"
+                          aria-label={t("common.unread")}
+                        />
+                      )
+                    )}
+                  </NavLink>
+                </Tooltip>
+                {!direct && channel.can_manage && (
+                  <div className="nav-channel-action">
+                    <ActionMenu
+                      label={t("chat.channelActions", { name: identity.name })}
                     >
-                      @
-                    </bdi>
-                  ) : (
-                    channel.has_unread && (
-                      <span
-                        className="nav-cue-dot"
-                        role="img"
-                        aria-label={t("common.unread")}
-                      />
-                    )
-                  )}
-                </NavLink>
-              </Tooltip>
+                      {!channel.is_default && (
+                        <Button
+                          variant="quiet"
+                          onClick={() =>
+                            setMetadata({ id: channel.id, mode: "rename" })
+                          }
+                        >
+                          {t("chat.renameChannel")}
+                        </Button>
+                      )}
+                      <Button
+                        variant="quiet"
+                        onClick={() =>
+                          setMetadata({ id: channel.id, mode: "tags" })
+                        }
+                      >
+                        {t("chat.manageTags")}
+                      </Button>
+                      <Button
+                        variant="quiet"
+                        onClick={() =>
+                          setMetadata({ id: channel.id, mode: "settings" })
+                        }
+                      >
+                        {t("chat.settings")}
+                      </Button>
+                    </ActionMenu>
+                  </div>
+                )}
+              </div>
             );
           })}
       </NavigationGroup>
@@ -351,6 +390,22 @@ export function Sidebar({
           {bottomActions}
         </div>
       </SidebarAccount>
+      {metadata && editable && (
+        <ChannelMetadata
+          key={`${metadata.id}:${metadata.mode}`}
+          path={{
+            org: org.organization_id,
+            workspace: workspace.workspace_id,
+            channel: editable.id,
+          }}
+          account={session.account_id}
+          admin={workspaceAdmin}
+          mode={metadata.mode}
+          people={people}
+          suggestions={tagGroups(discussions).map(({ tag }) => tag)}
+          close={() => setMetadata(undefined)}
+        />
+      )}
     </>
   );
 }

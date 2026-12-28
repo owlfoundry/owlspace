@@ -453,8 +453,11 @@ dialog[data-dialog-kind="conversation-directory"] > .dialog-content {
 
   display: grid;
   min-inline-size: 0;
-  grid-template-rows: minmax(0, 1fr) auto;
+  grid-template-rows: auto minmax(0, 1fr) auto;
   min-block-size: 0;
+}
+.discussion-thread > .discussion-history {
+  grid-row: 2;
 }
 .channel-settings-fields > .button {
   justify-self: end;
@@ -556,6 +559,7 @@ dialog[data-dialog-kind="conversation-directory"] > .dialog-content {
   align-self: center;
 }
 .discussion-compose-area {
+  grid-row: 3;
   position: relative;
   background: var(--owl-surface);
 }
@@ -916,4 +920,151 @@ a.message-reply:is(:hover, :focus-visible) {
   margin: 0;
   overflow-wrap: anywhere;
   white-space: pre-wrap;
+}
+
+.timeline-first-unread {
+  display: flex;
+  justify-content: center;
+  background: var(--owl-surface-subtle);
+  border-block-end: 1px solid var(--owl-border);
+}
+
+.timeline-new-divider {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-block: 12px 4px;
+  color: var(--owl-accent);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+
+.timeline-new-divider::before,
+.timeline-new-divider::after {
+  content: "";
+  flex: 1;
+  border-block-start: 1px solid currentColor;
+  opacity: 0.45;
+}
+
+.timeline-earlier {
+  margin-block: 0 12px;
+}
+
+.channel-directory-page {
+  min-block-size: 0;
+  overflow: auto;
+}
+
+.channel-directory {
+  display: grid;
+  gap: 24px;
+  padding: 24px var(--workspace-gutter, 24px);
+}
+
+.channel-directory :is(h2, summary) {
+  margin: 0 0 12px;
+  font-size: 0.95rem;
+}
+
+.channel-directory :is(h2, summary) .meta {
+  margin-inline-start: 4px;
+}
+.channel-directory-group {
+  border-block-start: 1px solid var(--owl-border);
+  padding-block-start: 16px;
+}
+.channel-directory-group summary {
+  cursor: pointer;
+}
+
+.channel-directory-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 248px), 1fr));
+  align-items: stretch;
+  gap: 10px;
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.channel-directory-card {
+  display: grid;
+  grid-template-columns: 20px minmax(0, 1fr);
+  align-items: start;
+  gap: 8px;
+  block-size: 100%;
+  min-block-size: 78px;
+  padding: 12px;
+  text-decoration: none;
+  color: var(--owl-ink);
+  border: 1px solid var(--owl-border);
+  border-radius: 8px;
+}
+
+.channel-directory-card:is(:hover, :focus-visible) {
+  background: var(--owl-surface-hover);
+}
+.channel-card-cue {
+  display: grid;
+  min-block-size: 20px;
+  place-items: center;
+}
+.channel-card-content {
+  display: grid;
+  gap: 4px;
+}
+.channel-card-name {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.channel-card-name > :first-child {
+  color: var(--owl-muted);
+  flex: none;
+}
+.channel-card-name strong {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+.channel-card-topic {
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  color: var(--owl-muted);
+  font-size: 0.8rem;
+}
+.channel-card-tags,
+.channel-tag-chips,
+.channel-tag-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  overflow-wrap: anywhere;
+}
+.channel-tag-editor {
+  display: grid;
+  gap: 8px;
+  text-align: start;
+}
+.channel-tag-input {
+  display: flex;
+  gap: 8px;
+}
+.channel-tag-input .control {
+  min-inline-size: 0;
+  flex: 1;
+}
+.channel-tag-chips {
+  background: var(--owl-surface-subtle);
+  border-radius: 6px;
+}
+
+@media (max-width: 640px) {
+  .channel-directory {
+    padding: 16px;
+    gap: 16px;
+  }
 }

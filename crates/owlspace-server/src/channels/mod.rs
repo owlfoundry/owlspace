@@ -33,6 +33,7 @@ mod visibility;
 pub use attachments::{MessageEdit, MessageTarget, MessageUpload};
 pub use links::{LinkLocation, LinkSource, LinkedCard, LinkedDiscussion};
 
+pub(crate) use management::tag_key;
 pub(crate) use visibility::{Reader, read_sql, visible_humans};
 
 #[derive(Debug, thiserror::Error)]
@@ -105,6 +106,7 @@ pub struct Channel {
     pub kind: Kind,
     pub name: Option<String>,
     pub topic: String,
+    pub tags: Vec<String>,
     pub instructions: String,
     pub project_id: Option<Uuid>,
     pub is_default: bool,
@@ -130,6 +132,7 @@ pub struct ChannelSummary {
     pub channel: Channel,
     pub has_unread: bool,
     pub has_unread_mention: bool,
+    pub has_management_role: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::Encode, sqlx::Decode)]
@@ -186,6 +189,7 @@ pub enum HistoryWindow {
     Latest,
     Before(i64),
     After(i64),
+    FromMessage(Uuid),
 }
 
 impl HistoryWindow {
@@ -200,6 +204,7 @@ pub(crate) struct HistorySlice {
     pub window: HistoryWindow,
     pub continuation: bool,
     pub earlier: bool,
+    pub first_unread_seq: Option<i64>,
     pub mentions: Option<crate::dispatch::MentionOutcomes>,
 }
 
@@ -244,6 +249,16 @@ pub enum Command {
         expected_revision: i64,
         fields: ChannelFields,
     },
+    SettingsWithTags {
+        expected_revision: i64,
+        fields: ChannelFields,
+        tags: Vec<String>,
+    },
+    SetMetadata {
+        expected_revision: i64,
+        name: Option<String>,
+        tags: Option<Vec<String>>,
+    },
     SetProject {
         expected_revision: i64,
         project_id: Option<Uuid>,
@@ -287,6 +302,8 @@ impl Command {
         matches!(
             self,
             Command::Settings { .. }
+                | Command::SettingsWithTags { .. }
+                | Command::SetMetadata { .. }
                 | Command::SetProject { .. }
                 | Command::MakePrivate { .. }
                 | Command::Archive { .. }
@@ -458,6 +475,18 @@ impl<'a> Channels<'a> {
         kind: Kind,
         fields: ChannelFields,
     ) -> Result<Committed> {
+        self.create_with_tags(scope, caller, kind, fields, Vec::new())
+            .await
+    }
+
+    pub(crate) async fn create_with_tags(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        kind: Kind,
+        fields: ChannelFields,
+        tags: Vec<String>,
+    ) -> Result<Committed> {
         let mut tx = self.auth.begin().await?;
         let actor = self
             .lock_actor(
@@ -474,7 +503,7 @@ impl<'a> Channels<'a> {
             self.check_target(&mut tx, scope, caller, actor, agent)
                 .await?;
         }
-        let channel = management::create(&mut tx, scope, actor, kind, fields).await?;
+        let channel = management::create(&mut tx, scope, actor, kind, fields, tags).await?;
         if let Some(agent) = responder {
             Operation {
                 scope,
@@ -1084,7 +1113,7 @@ impl<'a> Channels<'a> {
         limit: i64,
     ) -> Result<HistorySlice> {
         let valid = match window {
-            HistoryWindow::Latest => true,
+            HistoryWindow::Latest | HistoryWindow::FromMessage(_) => true,
             HistoryWindow::Before(seq) => seq > 0,
             HistoryWindow::After(seq) => seq >= 0,
         };
@@ -1095,7 +1124,24 @@ impl<'a> Channels<'a> {
             .resolve(tx, scope, caller, WorkspaceAction::Read)
             .await?;
         let channel = visibility::load(tx, scope, channel_id, actor).await?;
-        Self::history_rows(tx, scope, channel, window, limit, actor.managed).await
+        let epoch = (actor.managed && channel.kind == Kind::Dm).then_some(channel.thread_epoch);
+        let window = match window {
+            HistoryWindow::FromMessage(message) => HistoryWindow::After(
+                timeline::locate(tx, scope, channel_id, message, epoch).await? - 1,
+            ),
+            window => window,
+        };
+        let first_unread_seq = if let Some(account) = actor.account()
+            && matches!(window, HistoryWindow::Latest | HistoryWindow::After(_))
+        {
+            timeline::first_unread(tx, scope, channel_id, account).await?
+        } else {
+            None
+        };
+        let mut slice =
+            Self::history_rows(tx, scope, channel, window, limit, actor.managed).await?;
+        slice.first_unread_seq = first_unread_seq;
+        Ok(slice)
     }
 
     async fn history_rows(
@@ -1151,6 +1197,7 @@ impl<'a> Channels<'a> {
             window,
             continuation: has_more,
             earlier,
+            first_unread_seq: None,
             mentions: None,
         })
     }

@@ -4,17 +4,10 @@ import {
   agentDmUnavailable,
   existingAgentDm,
 } from "../src/pages/fleet/agent-dm.ts";
+import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import {
-  InfiniteQueryObserver,
-  QueryClient,
-  QueryObserver,
-} from "@tanstack/react-query";
-import {
-  earlierHistoryCursor,
-  laterHistoryCursor,
   historyEntries,
-  initialHistoryCursor,
-  shareHistoryWindow,
+  refreshChannelTail,
 } from "../src/api/channel-history.ts";
 import {
   discussionAuthor,
@@ -98,55 +91,55 @@ test("editing keeps both sets of mention IDs unless explicitly removed", () => {
   );
 });
 
-test("history starts at the latest tail, prepends by first sequence, then catches up after the last sequence", async () => {
-  const client = new QueryClient();
+test("tail starts latest and follows only server cursors across multi-page catch-up", async () => {
   let end = 200;
   const requests = [];
-  const query = new InfiniteQueryObserver(client, {
-    queryKey: ["channel"],
-    initialPageParam: initialHistoryCursor,
-    structuralSharing: shareHistoryWindow,
-    getPreviousPageParam: earlierHistoryCursor,
-    getNextPageParam: laterHistoryCursor,
-    queryFn: async ({ pageParam }) => {
-      requests.push(pageParam);
-      const max = pageParam?.before_seq ? pageParam.before_seq - 1 : end;
-      const first =
-        pageParam?.after_seq === undefined
-          ? Math.max(1, max - 49)
-          : pageParam.after_seq + 1;
-      const last = Math.min(max, first + 49);
-      return {
-        messages: Array.from(
-          { length: Math.max(0, last - first + 1) },
-          (_, i) => ({ seq: first + i }),
-        ),
-        has_earlier: first > 1,
-        has_more: pageParam?.after_seq !== undefined && last < end,
-      };
-    },
-  });
-  const range = (result) => {
-    const entries = historyEntries(result.data.pages);
-    return [
-      entries[0].seq,
-      entries.at(-1).seq,
-      new Set(entries.map(({ seq }) => seq)).size,
-    ];
+  const fetchPage = async (cursor) => {
+    requests.push(cursor);
+    const first = (cursor?.after_seq ?? Math.max(0, end - 50)) + 1;
+    const last = Math.min(end, first + 49);
+    return {
+      messages: Array.from(
+        { length: Math.max(0, last - first + 1) },
+        (_, i) => ({ seq: first + i, revision: 1 }),
+      ),
+      has_earlier: first > 1,
+      has_more: last < end,
+      next_after_seq: last < end ? last : null,
+      requestedAt: requests.length,
+    };
   };
-  assert.deepEqual(range(await query.refetch()), [151, 200, 50]);
-  assert.deepEqual(range(await query.fetchPreviousPage()), [101, 200, 100]);
-  end++;
-  assert.deepEqual(range(await query.fetchNextPage()), [101, 201, 101]);
-  assert.deepEqual(requests, [null, { before_seq: 151 }, { after_seq: 200 }]);
-  end++;
-  assert.deepEqual(range(await query.refetch()), [101, 202, 102]);
-  assert.deepEqual(requests.slice(3), [
-    { before_seq: 151 },
-    { after_seq: 150 },
+  const tail = await refreshChannelTail(undefined, fetchPage);
+  const earlier = {
+    messages: Array.from({ length: 50 }, (_, i) => ({
+      seq: i + 101,
+      revision: 1,
+    })),
+  };
+  assert.equal(historyEntries([earlier, tail]).length, 100);
+  assert.deepEqual(
+    tail.messages.map(({ seq }) => seq),
+    Array.from({ length: 50 }, (_, i) => i + 151),
+  );
+  end = 301;
+  const recovered = await refreshChannelTail(tail, fetchPage);
+  assert.equal(recovered.has_earlier, true);
+  assert.equal(recovered.has_more, false);
+  assert.equal(
+    recovered.requestedAt,
+    2,
+    "retain the first request’s freshness witness",
+  );
+  assert.deepEqual(
+    historyEntries([earlier, recovered]).map(({ seq }) => seq),
+    Array.from({ length: 201 }, (_, i) => i + 101),
+  );
+  assert.deepEqual(requests, [
+    undefined,
     { after_seq: 200 },
+    { after_seq: 250 },
+    { after_seq: 300 },
   ]);
-  client.clear();
 });
 
 test("comment refresh skips superseded detail and attachments of deleted comments", async () => {

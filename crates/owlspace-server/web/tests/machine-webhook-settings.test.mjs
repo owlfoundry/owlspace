@@ -290,7 +290,7 @@ test("Local Daemon retirement enforces authority, separates revoke/cloud/managed
     // 1. Revoke credential is distinct from permanent retirement (only revokes credential).
     await openActionMenu(dom);
     assert.ok(button(dom, "Revoke credential"));
-    assert.ok(button(dom, "Retire permanently"));
+    assert.ok(button(dom, "Delete machine"));
     await act(async () => {
       dom.reactProps(button(dom, "Revoke credential")).onClick();
     });
@@ -311,14 +311,14 @@ test("Local Daemon retirement enforces authority, separates revoke/cloud/managed
     await openActionMenu(dom);
     assert.equal(button(dom, "Revoke credential"), undefined);
     await act(async () => {
-      dom.reactProps(button(dom, "Retire permanently")).onClick();
+      dom.reactProps(button(dom, "Delete machine")).onClick();
     });
     await waitFor(() => dialogs(dom).length === 1, "retire dialog");
     assert.match(dialogs(dom)[0].textContent, /Workstation-A/);
-    assert.match(dialogs(dom)[0].textContent, /cannot be recovered/);
+    assert.match(dialogs(dom)[0].textContent, /can’t be recovered/);
     assert.match(dialogs(dom)[0].textContent, /Studio/);
     const retireSubmitBtn = () =>
-      button(dom, "Retire permanently", dialogs(dom)[0]);
+      button(dom, "Delete machine", dialogs(dom)[0]);
     assert.equal(retireSubmitBtn().disabled, true);
     const retireForm = dom.findAll(
       dialogs(dom)[0],
@@ -373,10 +373,7 @@ test("Local Daemon retirement enforces authority, separates revoke/cloud/managed
       "navigated back and retired machine removed from list",
     );
     assert.equal(retireCalls.length, 2);
-    assert.match(
-      dom.container.textContent,
-      /Workstation-A.*permanently retired/,
-    );
+    assert.match(dom.container.textContent, /Deleted “Workstation-A”/);
     assert.equal(
       queryClient.getQueryState(["organization-usage", orgAId])?.isInvalidated,
       true,
@@ -401,8 +398,8 @@ test("Local Daemon retirement enforces authority, separates revoke/cloud/managed
     );
     await openActionMenu(dom);
     assert.ok(button(dom, "Disconnect"));
-    assert.equal(button(dom, "Retire permanently"), undefined);
-    assert.equal(button(dom, "Issue recovery code"), undefined);
+    assert.equal(button(dom, "Delete machine"), undefined);
+    assert.equal(button(dom, "Generate recovery code"), undefined);
 
     // 4. Org Admin can still permanently retire another member's Local Daemon even when org is suspended,
     // while viewer loses retire access immediately.
@@ -419,13 +416,13 @@ test("Local Daemon retirement enforces authority, separates revoke/cloud/managed
     );
     assert.match(
       dom.container.textContent,
-      /Only its owner can issue a recovery code/,
+      /Only the owner can generate a recovery code/,
     );
-    assert.equal(button(dom, "Issue recovery code"), undefined);
+    assert.equal(button(dom, "Generate recovery code"), undefined);
     await openActionMenu(dom);
-    assert.ok(button(dom, "Retire permanently"));
+    assert.ok(button(dom, "Delete machine"));
     await act(async () => {
-      dom.reactProps(button(dom, "Retire permanently")).onClick();
+      dom.reactProps(button(dom, "Delete machine")).onClick();
     });
     await waitFor(() => dialogs(dom).length === 1, "admin retire dialog open");
     // Access loss (demoted to viewer) immediately closes retire dialog.
@@ -560,14 +557,14 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
       ),
     );
     await waitFor(
-      () => !!button(dom, "Issue recovery code"),
+      () => !!button(dom, "Generate recovery code"),
       "owner recovery CTA visible",
     );
 
     // Pending recovery issuance locks same-path Back navigation so the one-time result is not lost.
     recoveryHold = Promise.withResolvers();
     await act(async () => {
-      dom.reactProps(button(dom, "Issue recovery code")).onClick();
+      dom.reactProps(button(dom, "Generate recovery code")).onClick();
     });
     await act(async () => {
       await router.navigate(-1);
@@ -637,11 +634,11 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
       );
     });
     await waitFor(
-      () => !!button(dom, "Issue recovery code"),
+      () => !!button(dom, "Generate recovery code"),
       "detail reopened",
     );
     await act(async () => {
-      dom.reactProps(button(dom, "Issue recovery code")).onClick();
+      dom.reactProps(button(dom, "Generate recovery code")).onClick();
     });
     await waitFor(() => dialogs(dom).length === 1, "recovery dialog reopened");
 
@@ -667,7 +664,7 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
       "recovery dialog closed once credential became active",
     );
 
-    // Suspended org hides Issue recovery code even when revoked.
+    // Suspended org hides Generate recovery code even when revoked.
     registrations = [{ ...registrations[0], credential_active: false }];
     await act(async () => {
       currentOrg = makeOrg(orgAId, "Alpha Team", "member", [ws1], true);
@@ -677,23 +674,23 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
       });
     });
     await waitFor(
-      () =>
-        dom.container.textContent.includes(
-          "Recovery codes cannot be issued while this Organization is suspended",
-        ),
+      () => dom.container.textContent.includes("The organization is suspended"),
       "suspended recovery hint shown",
     );
-    assert.equal(button(dom, "Issue recovery code"), undefined);
+    assert.equal(button(dom, "Generate recovery code"), undefined);
 
     // Access loss while recovery POST is in flight unlocks navigation and discards late code.
     await act(async () => {
       currentOrg = makeOrg(orgAId, "Alpha Team", "member", [ws1], false);
       setOrg(currentOrg);
     });
-    await waitFor(() => !!button(dom, "Issue recovery code"), "CTA restored");
+    await waitFor(
+      () => !!button(dom, "Generate recovery code"),
+      "CTA restored",
+    );
     recoveryHold = Promise.withResolvers();
     await act(async () => {
-      dom.reactProps(button(dom, "Issue recovery code")).onClick();
+      dom.reactProps(button(dom, "Generate recovery code")).onClick();
     });
     await act(async () => {
       currentOrg = makeOrg(orgAId, "Alpha Team", "viewer", [ws1], false);
@@ -861,7 +858,7 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
     await waitFor(() => dialogs(dom).length === 1, "edit webhook dialog");
     assert.match(
       dialogs(dom)[0].textContent,
-      /Some targeted Workspaces are not in the current list/,
+      /Some selected workspaces aren’t listed/,
     );
     const editForm = () =>
       dom.findAll(dialogs(dom)[0], (el) => el.tagName === "FORM")[0];
@@ -881,7 +878,7 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
     );
     assert.deepEqual(webhooks[0].target_workspace_ids, [ws1Id, wsUnlistedId]);
 
-    // 2. Untouched scope + 409 where server changed scope to null -> Use latest revision syncs selector to All and retry still omits target_workspace_ids.
+    // 2. Untouched scope + 409 where server changed scope to null -> Use latest version syncs selector to All and retry still omits target_workspace_ids.
     await openActionMenu(dom);
     await act(async () => {
       dom.reactProps(button(dom, "Edit webhook")).onClick();
@@ -894,12 +891,12 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
         .onSubmit({ preventDefault() {}, currentTarget: editForm() });
     });
     await waitFor(
-      () => dialogs(dom)[0].textContent.includes("Use latest revision"),
+      () => dialogs(dom)[0].textContent.includes("Use latest version"),
       "untouched 409 conflict banner shown",
     );
     await act(async () => {
       dom
-        .reactProps(button(dom, "Use latest revision", dialogs(dom)[0]))
+        .reactProps(button(dom, "Use latest version", dialogs(dom)[0]))
         .onClick();
     });
     await waitFor(
@@ -907,9 +904,11 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
       "accepting latest revision synced untouched selector away from stale unlisted ID",
     );
     assert.equal(
-      button(dom, "All inheriting Workspaces", dialogs(dom)[0])?.getAttribute(
-        "aria-checked",
-      ),
+      button(
+        dom,
+        "All workspaces that inherit settings",
+        dialogs(dom)[0],
+      )?.getAttribute("aria-checked"),
       "true",
     );
     await act(async () => {
@@ -924,11 +923,11 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
     assert.equal(
       Object.hasOwn(patches[2], "target_workspace_ids"),
       false,
-      "untouched scope after Use latest revision still omits target_workspace_ids",
+      "untouched scope after Use latest version still omits target_workspace_ids",
     );
     assert.equal(webhooks[0].target_workspace_ids, null);
 
-    // 3. Actively edited scope + 409 preserves user draft after Use latest revision and sends selected array!
+    // 3. Actively edited scope + 409 preserves user draft after Use latest version and sends selected array!
     await openActionMenu(dom);
     await act(async () => {
       dom.reactProps(button(dom, "Edit webhook")).onClick();
@@ -958,7 +957,7 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
         .onSubmit({ preventDefault() {}, currentTarget: editForm() });
     });
     await waitFor(
-      () => dialogs(dom)[0].textContent.includes("Use latest revision"),
+      () => dialogs(dom)[0].textContent.includes("Use latest version"),
       "edited 409 conflict banner shown",
     );
     assert.match(
@@ -968,7 +967,7 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
     );
     await act(async () => {
       dom
-        .reactProps(button(dom, "Use latest revision", dialogs(dom)[0]))
+        .reactProps(button(dom, "Use latest version", dialogs(dom)[0]))
         .onClick();
     });
     assert.equal(
@@ -976,7 +975,7 @@ test("Organization Webhooks manage all vs non-empty selected Workspaces, preserv
         "aria-checked",
       ),
       "true",
-      "edited scope draft preserved on Use latest revision",
+      "edited scope draft preserved on Use latest version",
     );
     await act(async () => {
       dom
@@ -1187,7 +1186,10 @@ test("Workspace Webhooks omit target_workspace_ids, never disclose Organization 
       dom.container.textContent,
       /This Workspace is archived\. Outbound webhook deliveries are paused/,
     );
-    assert.doesNotMatch(dom.container.textContent, /All inheriting Workspaces/);
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /All workspaces that inherit settings/,
+    );
     assert.doesNotMatch(
       dom.container.textContent,
       /hooks\.example\.test\/scoped/,

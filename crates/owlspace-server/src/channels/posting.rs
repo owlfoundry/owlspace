@@ -14,7 +14,7 @@ use crate::{auth::AuthError, authority::AuthorityError};
 pub(crate) struct PostingReader {
     pub reader: Reader,
     human_admission: Option<WorkspaceAdmission>,
-    can_write: bool,
+    pub can_write: bool,
     browser_viewer: bool,
 }
 

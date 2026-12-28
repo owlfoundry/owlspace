@@ -117,7 +117,16 @@ test("the cursor waits for a fresh, visible tail and replaces a pre-write sideba
     });
     return null;
   }
+  const freshRequests = [];
+  let preFocus = true;
+  const refreshTail = async (options) => {
+    freshRequests.push(options);
+    const requestedAt = preFocus ? 0 : globalThis.performance.now();
+    preFocus = false;
+    return { data: { requestedAt }, error: null };
+  };
   let props = {
+    refreshTail,
     followLatest: true,
     refreshTime: 1,
     requestedAt: globalThis.performance.now(),
@@ -146,6 +155,11 @@ test("the cursor waits for a fresh, visible tail and replaces a pre-write sideba
     // The first response arrives after focus, but started in the background.
     await update({ refreshTime: 2 });
     assert.equal(requests.length, 0);
+    assert.deepEqual(
+      freshRequests,
+      [{ cancelRefetch: false }, { cancelRefetch: false }],
+      "focus joins a pending tail request, then reads again if it started before focus",
+    );
     const fresh = globalThis.performance.now();
     await update({ requestedAt: fresh, refreshTime: 3, followLatest: false });
     assert.equal(requests.length, 0, "historical anchor is not a read");

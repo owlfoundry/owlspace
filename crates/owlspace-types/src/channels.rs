@@ -78,6 +78,11 @@ pub struct Channel {
     pub kind: ChannelKind,
     pub name: Option<String>,
     pub topic: String,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    /// Locale-independent grouping keys in the same order as the displayed tags.
+    #[serde(default)]
+    pub tag_keys: Vec<String>,
     pub instructions: String,
     pub project_id: Option<Uuid>,
     pub is_default: bool,
@@ -107,6 +112,8 @@ pub struct ChannelSummary {
     pub channel: Channel,
     pub has_unread: bool,
     pub has_unread_mention: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub can_manage: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_send: Option<bool>,
 }
@@ -180,6 +187,9 @@ pub struct ChannelFields {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateChannel {
     pub kind: ChannelVisibility,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(max_items = 5)]
+    pub tags: Option<Vec<String>>,
     #[serde(flatten)]
     pub fields: ChannelFields,
 }
@@ -191,6 +201,18 @@ pub enum UpdateChannel {
         expected_revision: i64,
         #[serde(flatten)]
         fields: ChannelFields,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(max_items = 5)]
+        tags: Option<Vec<String>>,
+    },
+    SetMetadata {
+        expected_revision: i64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// Omit to keep the tags, or pass an empty array to clear them.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schema(max_items = 5)]
+        tags: Option<Vec<String>>,
     },
     SetProject {
         expected_revision: i64,
@@ -319,6 +341,9 @@ pub struct ChannelHistory {
     #[schema(required = true)]
     pub has_more: bool,
     pub next_after_seq: Option<i64>,
+    /// The caller’s first live unread message, projected on Latest or After even if outside the returned window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub first_unread_seq: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

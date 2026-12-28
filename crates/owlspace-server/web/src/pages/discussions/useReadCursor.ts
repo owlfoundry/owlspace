@@ -27,6 +27,7 @@ export function useReadCursor({
   refreshTime,
   requestedAt,
   interruptedAt,
+  refreshTail,
   onError,
 }: {
   path: DiscussionPath;
@@ -37,13 +38,18 @@ export function useReadCursor({
   refreshTime: number;
   requestedAt: number;
   interruptedAt: number;
+  refreshTail: (_options: { cancelRefetch: boolean }) => Promise<{
+    data: { requestedAt: number } | undefined;
+    error: unknown;
+  }>;
   onError: (_error: unknown) => void;
 }) {
   const confirmed = useRef(0);
   const readAfter = useRef(0);
+  const refreshOnResume = useEffectEvent(refreshTail);
   useEffect(() => {
-    // The workspace socket already reauthorizes and refreshes on resume. A
-    // response to a GET started before that point cannot establish the tail.
+    let pending = false;
+    let disposed = false;
     const requireFreshTail = (event: Event) => {
       if (
         event.type === "pageshow" &&
@@ -51,6 +57,31 @@ export function useReadCursor({
       )
         return;
       readAfter.current = performance.now();
+      if (
+        pending ||
+        !navigator.onLine ||
+        document.visibilityState !== "visible" ||
+        !document.hasFocus()
+      )
+        return;
+      pending = true;
+      // The workspace’s full sync is throttled; the active discussion tail is not.
+      void Promise.resolve()
+        .then(async () => {
+          while (!disposed) {
+            const cutoff = readAfter.current;
+            const result = await refreshOnResume({ cancelRefetch: false });
+            if (
+              result.error ||
+              !result.data ||
+              result.data.requestedAt >= Math.max(cutoff, readAfter.current)
+            )
+              break;
+          }
+        })
+        .finally(() => {
+          pending = false;
+        });
     };
     const docEvents = ["visibilitychange", "freeze", "resume"];
     const windowEvents = ["focus", "online", "pageshow"];
@@ -59,6 +90,7 @@ export function useReadCursor({
     for (const type of windowEvents)
       window.addEventListener(type, requireFreshTail);
     return () => {
+      disposed = true;
       for (const type of docEvents)
         document.removeEventListener(type, requireFreshTail);
       for (const type of windowEvents)

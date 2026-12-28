@@ -4,7 +4,7 @@ export const en = {
   "projectPicker.folderCount": "{count} folders",
   "projectPicker.oneFolder": "1 folder",
   "projectPicker.workspaceProjects": "Workspace projects",
-  "projectPicker.reportedFolders": "Reported folders",
+  "projectPicker.reportedFolders": "Folders on machine",
   "projectPicker.sourceMachine": "Machine",
   "projectPicker.chooseMachine": "Choose a Machine",
   "projectPicker.connectMachineHelp":
@@ -39,7 +39,7 @@ export const en = {
   "projectPicker.projectChanged":
     "This project changed while you were editing. Close and reopen the editor to see the latest version.",
   "projectPicker.machineMappings": "Machine mappings",
-  "projectPicker.statusStale": "Stale mapping",
+  "projectPicker.statusStale": "Folder no longer available",
   "projectPicker.statusAmbiguous": "Multiple matches",
   "projectPicker.statusMissing": "Missing",
   "projectPicker.statusDuplicate": "Shared folder",
@@ -158,7 +158,7 @@ export const en = {
   "pages.kind": "Mode",
   "pages.markdown": "Markdown",
   "pages.website": "Website",
-  "pages.slug": "Slug prefix",
+  "pages.slug": "URL path",
   "pages.optional": "Optional",
   "pages.visibility": "Visibility",
   "pages.public": "Public",
@@ -176,7 +176,7 @@ export const en = {
   "pages.passwordAuto": "Leave blank to generate a passphrase.",
   "pages.passwordKeep": "Leave blank to keep the current passphrase.",
   "pages.rotate": "Rotate passphrase",
-  "pages.spa": "Use single-page app fallback",
+  "pages.spa": "Single-page app routing",
   "pages.manageLimits": "Manage limits",
   "pages.freeCapacity":
     "Page limit reached. Unpublish an older page to free space.",
@@ -210,7 +210,7 @@ export const en = {
   "error.quotaLimit": "Quota exceeded · {limit} limit",
   "cardNotes.openedBy": "Opened by: {name}",
   "cardNotes.gateAssignee": "Assignee: {name}",
-  "members.removeExplicitRole": "Remove explicit role",
+  "members.removeExplicitRole": "Remove separate role",
   "members.fallbackAccess": "Access after removal: {access}",
   "members.fallback.admin": "Admin",
   "members.fallback.none": "No access",
@@ -257,7 +257,7 @@ export const en = {
   "display.delivery_failed": "Delivery failed",
   "display.approval_required": "Approval required",
   "display.intervention_required": "Intervention required",
-  "display.execution_lease_expired": "Execution lease expired",
+  "display.execution_lease_expired": "Run timed out",
   "display.channel_mention": "Channel reply or mention",
   "display.human_dm_message": "Direct message",
   "display.dm_reply": "Agent message",
@@ -265,16 +265,16 @@ export const en = {
   "display.agent_notify": "Agent update",
   "display.schedule_paused": "Schedule paused",
   "display.authority_denied": "Access denied",
-  "display.loop_guard_warning": "Approaching automatic run limit",
-  "display.loop_guard_hard_stop": "Automatic runs paused",
-  "display.workspace_wakeup_rate": "Workspace wakeup rate limit reached",
-  "display.agent_wakeup_rate": "Agent wakeup rate limit reached",
+  "display.loop_guard_warning": "Approaching run limit",
+  "display.loop_guard_hard_stop": "Runs paused at limit",
+  "display.workspace_wakeup_rate": "Workspace triggered too often",
+  "display.agent_wakeup_rate": "Agent triggered too often",
   "display.business_skip_disabled": "Agent disabled",
-  "display.business_skip_insufficient_capacity": "Insufficient capacity",
-  "display.business_skip_capacity_contended": "Capacity in use",
+  "display.business_skip_insufficient_capacity": "At capacity",
+  "display.business_skip_capacity_contended": "Busy",
   "display.business_skip": "Skipped",
-  "display.claim_deadline_expired": "Claim timed out",
-  "display.delivery_deadline_expired": "Delivery timed out",
+  "display.claim_deadline_expired": "Queue timed out",
+  "display.delivery_deadline_expired": "Send timed out",
   "display.executor_failed": "Execution failed",
   "display.executor_refused": "Execution declined",
   "runtime.connectionSavedUnverified": "{name} saved · Unverified",
@@ -282,7 +282,7 @@ export const en = {
   "scheduleDialog.clearCardWarning":
     "Saving this board change removes the card anchor.",
   "historyDialog.noMatchesOnPage": "No matches on this page.",
-  "targetOrder.notEligible": "Dispatch unavailable",
+  "targetOrder.notEligible": "Unavailable",
   "targetOrder.noEligibleAgents": "No agents eligible for dispatch.",
   "targetOrder.unavailableTargets": "Some targets are ineligible for dispatch.",
   "discussionBody.refreshList": "Refresh list",
@@ -292,7 +292,7 @@ export const en = {
   "discussionBody.copy": "Copy full text",
   "discussionBody.loading": "Loading full content…",
   "discussionBody.load": "Load full content ({size})",
-  "nav.forAgents": "For Agents",
+  "nav.forAgents": "Agent guidelines",
   "settings.connectors": "Connectors",
   "connectors.disconnectChanged":
     "Connector settings changed. Review the refreshed connector and confirm disconnect again.",
@@ -343,13 +343,13 @@ export const en = {
   "connectors.missingKeyHint":
     "Ask an Organization Admin to configure a Composio key in Organization Connectors.",
   "connectors.slugRule":
-    "Use 1–64 lowercase ASCII letters or digits, with single hyphens between segments (for example, my-connector).",
+    "Use 1–64 characters: lowercase letters a–z or digits, separated by single hyphens, as in my-connector.",
   "connectors.slugTaken":
     "This slug is already used in this scope. Choose another.",
   "connectors.revisionConflict":
     "Someone changed this configuration. Load the latest version before submitting again.",
   "connectors.reloadRevision": "Load latest configuration",
-  "connectors.acceptRevision": "Use this revision",
+  "connectors.acceptRevision": "Use this version",
   "connectors.reloadDraft":
     "Using this version replaces your draft and clears any credentials you entered. Reapply the changes you still want to make.",
   "connectors.latestConnector": "Latest: {name} ({slug}).",
@@ -364,7 +364,7 @@ export const en = {
   "connectors.creationPath": "Connector type",
   "connectors.presets": "Presets",
   "connectors.custom": "Custom Remote MCP",
-  "connectors.customDetail": "Use a Streamable HTTP MCP endpoint.",
+  "connectors.customDetail": "Enter the MCP service URL (Streamable HTTP).",
   "connectors.continue": "Continue",
   "connectors.back": "Back",
   "connectors.searchPresets": "Search presets",
@@ -374,7 +374,7 @@ export const en = {
   "connectors.unavailable": "Unsupported",
   "connectors.more": "Load more",
   "connectors.name": "Name",
-  "connectors.slug": "Slug",
+  "connectors.slug": "Identifier",
   "connectors.description": "Description",
   "connectors.endpoint": "Endpoint URL",
   "connectors.auth": "Authentication",
@@ -392,7 +392,7 @@ export const en = {
   "connectors.enabled": "Enabled",
   "connectors.advanced": "Advanced OAuth client",
   "connectors.staticClient": "Use a static OAuth client",
-  "connectors.issuer": "Issuer URL",
+  "connectors.issuer": "OAuth issuer URL",
   "connectors.clientId": "Client ID",
   "connectors.clientSecret": "Client secret",
   "connectors.tokenMethod": "Token endpoint authentication",
@@ -407,7 +407,7 @@ export const en = {
   "connectors.headersRequired":
     "Enter a name and value for each header. Header names must be unique.",
   "connectors.clientRequired":
-    "Enter the issuer, client ID, and any required client secret.",
+    "Enter the issuer URL, client ID, and client secret if required.",
   "connectors.oauthConnected": "Connector authorized.",
   "connectors.oauthError": "Connector authorization did not complete.",
   "connectors.open": "Open Connectors",
@@ -599,7 +599,7 @@ export const en = {
   "runtime.connectFirstService":
     "Connect a hosted agent service so attached workspaces can use it.",
   "runtime.connectService": "Connect service",
-  "runtime.enrollMachineTitle": "Register device",
+  "runtime.enrollMachineTitle": "Add machine",
   "runtime.connectionConfigured": "Configured",
   "runtime.targetWorkspace": "Selected workspace",
   "runtime.inspectGroups": "Inspect dispatch groups",
@@ -612,12 +612,12 @@ export const en = {
   "groups.noGroups": "No dispatch groups",
   "groups.whoCanDispatch": "Who can dispatch",
   "groups.grantedMachines": "Granted machines",
-  "groups.inactiveAutomatic": "Inactive automatic grant",
-  "groups.explicitGrant": "Grant explicitly",
+  "groups.inactiveAutomatic": "Automatic access off",
+  "groups.explicitGrant": "Grant manually",
   "groups.grantCountOne": "{count} machine grant",
   "groups.grantCount": "{count} machine grants",
-  "groups.memberCountOne": "{count} explicit member",
-  "groups.memberCount": "{count} explicit members",
+  "groups.memberCountOne": "{count} member",
+  "groups.memberCount": "{count} members",
   "groups.overlapHint":
     "For an exclusive group, remove any overlapping grants in the default group.",
   "groups.noExplicitMembers": "No members added.",
@@ -641,7 +641,7 @@ export const en = {
   "runtime.optionalAdvanced": "Advanced (optional)",
   "runtime.machineType": "Machine type",
   "runtime.terminal": "Terminal",
-  "runtime.targetPlatform": "Target device shell",
+  "runtime.targetPlatform": "Target machine shell",
   "runtime.platformUnix": "macOS / Linux",
   "runtime.platformPowerShell": "PowerShell",
   "runtime.platformCmd": "CMD",
@@ -650,10 +650,10 @@ export const en = {
   "runtime.installSourceUnavailable":
     "The configured CLI source is unavailable. Ask your deployment administrator for the installer.",
   "runtime.installAutoDaemon":
-    "Installs the CLI and attempts to start the background service. Complete step 2 below to register the device.",
-  "runtime.enrollMachine": "Register this device",
+    "Installs the CLI and attempts to start the background service. Complete step 2 below to register the machine.",
+  "runtime.enrollMachine": "Connect this machine",
   "runtime.enrollAsAgentUser":
-    "Use the system account that will run your Agent on the target device.",
+    "Use the system account that will run your Agent on the target machine.",
   "runtime.enrollDaemonHint":
     "No user service manager? Start the daemon in the foreground:",
   "runtime.copyToAgent": "Copy to your agent",
@@ -664,41 +664,41 @@ export const en = {
     "Clipboard access was blocked. Copy the instructions below manually.",
   "runtime.agentInstructions": "Instructions for your Agent",
   "runtime.machineAgentInstructions":
-    "Paste into Claude Code, Codex, OpenClaw, or another coding agent on the target device to install and register OwlSpace.",
+    "Paste into Claude Code, Codex, OpenClaw, or another coding agent on the target machine to install and register OwlSpace.",
   "runtime.agentPromptAfterRegister":
     "You can preview and copy the prompt once the registration command is ready.",
   "runtime.connectAgentInstructions":
     "Paste into your coding agent on the enrolled Machine to connect this runtime.",
-  "runtime.waitingForMachine": "Waiting for device to register…",
+  "runtime.waitingForMachine": "Waiting for machine to register…",
   "runtime.closeSetup": "Close",
   "runtime.deviceEnrolledLoading":
-    "Device registered — loading device summary…",
+    "Machine registered — loading machine summary…",
   "runtime.machineEnrolledWaitingReport":
-    "Device registered — waiting for runtime report…",
+    "Machine registered — waiting for runtime report…",
   "runtime.machineDaemonFallbackHint":
-    "If no report arrives, run owlspace daemon status or owlspace doctor on the device.",
-  "runtime.runtimeReportPending": "Awaiting report",
-  "runtime.runtimeReported": "Runtime reported",
-  "runtime.reportReceivedNoRuntimes": "Report received · No runtimes",
-  "runtime.reportReceivedUnverified": "Report received · Unverified",
+    "If the machine doesn’t connect, run owlspace daemon status or owlspace doctor on it.",
+  "runtime.runtimeReportPending": "Waiting for runtime info",
+  "runtime.runtimeReported": "Runtimes detected",
+  "runtime.reportReceivedNoRuntimes": "No runtimes detected",
+  "runtime.reportReceivedUnverified": "Not verified",
   "runtime.runtimeReportedPartial": "Runtime reported · Some unverified",
   "runtime.machineReadyDetail": "Runtime report received.",
   "runtime.machineOrgOnlyNoWriteDetail":
-    "Device registered in the organization only — not attached to any Workspace. Workspace write access is required to attach this device and add an Agent.",
+    "Machine registered in the organization only — not attached to any Workspace. Workspace write access is required to attach this machine and add an Agent.",
   "runtime.machineReadyEmptyRuntimes":
-    "No runtimes were reported in the last scan. Check your device locally or continue to add an Agent manually.",
+    "No runtimes were reported in the last scan. Check your machine locally or continue to add an Agent manually.",
   "runtime.machineReadyUnverifiedRuntimes":
-    "Detected runtimes have no verified unattended channels yet. Verify locally when ready, or continue to add an Agent.",
-  "runtime.discoverGuidanceTitle": "Check runtimes on your device",
+    "The detected runtimes aren’t verified for background runs yet. Verify locally or continue adding an Agent.",
+  "runtime.discoverGuidanceTitle": "Check runtimes on your machine",
   "runtime.discoverGuidanceStep1":
     "Inspect detected installations without starting a session:",
   "runtime.discoverGuidanceStep2":
-    "Verify the local daemon is running, then refresh status:",
-  "runtime.qualifyGuidanceTitle": "Verify a local channel",
+    "Verify the background service is running, then refresh status:",
+  "runtime.qualifyGuidanceTitle": "Verify local setup",
   "runtime.qualifyGuidanceCheck":
-    "Inspect cached channel qualification (read-only):",
+    "Check saved verification results (read-only):",
   "runtime.qualifyGuidanceExercise":
-    "If unverified and you approve running a synthetic test turn (calls your model provider and may incur usage), run:",
+    "To run a test (which calls your model provider and may incur charges), use:",
   "runtime.qualifyGuidanceUnknownHarness":
     "Pick a detected runtime ID from the discover output, then run owlspace integrate qualify for that ID.",
   "runtime.connectionMethod": "Connection method",
@@ -720,69 +720,69 @@ export const en = {
     "Register an Agent on {machine} in workspace {workspace}.",
   "runtime.attachWorkspacesStep": "Attach to workspaces",
   "runtime.attachWorkspacesDetail":
-    "Choose where you want to use this device. You can also attach it later in Organization Settings → Machines.",
+    "Choose where you want to use this machine. You can also attach it later in Organization Settings → Machines.",
   "runtime.saveWorkspaceAttachments": "Attach selected workspaces",
   "runtime.workspaceAttachmentAdded": "Attached",
   "runtime.workspaceAttachmentsSaved": "Workspace attachments saved.",
   "runtime.registrationUnavailable":
     "This registration command is no longer active. It may have expired, been retired, or your access changed.",
   "runtime.deviceRevokedDetail":
-    "This device’s credential is inactive. Register it again or manage credentials in Organization → Machines.",
+    "This machine’s credential is inactive. Register it again or manage credentials in Organization → Machines.",
   "runtime.waitingForAgentConnection": "Waiting for runtime to connect…",
   "runtime.agentConnectedWaitingOnline":
-    "Credential activated — waiting for device to come online…",
+    "Waiting for the machine to come online…",
   "runtime.agentConnectedCanReply":
-    "Connected and eligible to reply. Open a direct message and send the first message yourself to verify its reply.",
+    "Ready to reply. Send a direct message to test it.",
   "runtime.agentConnectedNoRuntime":
-    "Credential is active and the device is online, but no active runtime has been reported yet. Refresh status or inspect detected runtimes and daemon health on your device.",
+    "The machine is online, but no runtime is available. Refresh or check the OwlSpace service on the machine.",
   "runtime.agentConnectedOwnerReadOnly":
-    "Credential is active, but the Agent owner currently lacks Workspace write access. Check Workspace membership or organization status before expecting replies.",
+    "The Agent’s owner needs workspace write access before it can reply.",
   "runtime.agentConnectedNoAttention":
-    "Credential is active. You can open a direct message, but this Agent is not configured for automatic replies.",
+    "You can open a direct message, but automatic replies are off.",
   "runtime.agentConnectedNotEligible":
-    "Credential is active, but this Agent is not currently eligible to reply. Check its Read and Write permissions, your Workspace write access, and Machine dispatch group grants.",
+    "This Agent can’t reply. Check its Read and Write permissions, your workspace access, and machine grants.",
   "runtime.agentConnectedStatusUnconfirmed":
-    "Credential is active, but reply eligibility could not be confirmed yet. Refresh status to recheck.",
+    "Reply status is unknown. Refresh to check again.",
   "runtime.agentConnectedOffline":
-    "Credential is active, but the device is currently offline. Check the daemon on your device to reconnect, or open a conversation now — messages will queue until it reconnects.",
+    "The machine is offline. Messages will queue until it reconnects. Check the background service on the machine.",
   "runtime.agentConnectedOfflineNoReply":
-    "Credential is active, but the device is currently offline and this Agent is not currently eligible to reply. Check the local daemon to reconnect, or open a conversation now; check its Read and Write permissions, Workspace access, and Machine dispatch grants before expecting replies.",
+    "The machine is offline. For replies after reconnecting, check Agent permissions, workspace access, and machine grants.",
   "runtime.agentConnectedUnknownPresence":
-    "Credential is active, but device presence is currently unknown. Refresh status or check the local daemon; prior runtime reports do not confirm live availability.",
+    "Machine status is unknown. Refresh or check the background service on the machine.",
   "runtime.agentConnectedOnlineDmUnavailable":
-    "Credential is active and the device is online, but new direct messages are unavailable for this Agent. Check its Read permission, Machine dispatch grants, and Workspace access.",
+    "The machine is online, but direct messages are unavailable. Check Agent permissions, workspace access, and machine grants.",
   "runtime.agentConnectedOfflineDmUnavailable":
-    "Credential is active, but the device is currently offline and new direct messages are unavailable for this Agent. Check the local daemon, Agent permissions, Machine dispatch grants, and Workspace access.",
+    "The machine is offline and direct messages are unavailable. Check the background service and access permissions.",
   "runtime.agentConnectedUnknownDmUnavailable":
-    "Credential is active, but device presence is currently unknown and new direct messages are unavailable for this Agent. Refresh status or check its permissions, Machine dispatch grants, and Workspace access.",
+    "Machine status is unknown and direct messages are unavailable. Refresh or check access permissions.",
   "runtime.agentConnectedOnlineNoRead":
-    "Credential is active and the device is online, but this Agent was registered without Read permission and cannot open direct messages or reply. Register an Agent with Read and Write permissions if you want to chat with it.",
+    "The machine is online, but the Agent needs Read permission to open direct messages and Write permission to reply.",
   "runtime.agentConnectedOfflineNoRead":
-    "Credential is active, but the device is currently offline. Check the daemon on your device to reconnect. This Agent was registered without Read permission, so direct messages are unavailable; register an Agent with Read and Write permissions if you want to chat with it.",
+    "The machine is offline. The Agent also needs Read permission to open direct messages.",
   "runtime.agentConnectedUnknownNoRead":
-    "Credential is active, but device presence is currently unknown. Refresh status or check the local daemon. This Agent was registered without Read permission, so direct messages are unavailable; register an Agent with Read and Write permissions if you want to chat with it.",
+    "Machine status is unknown. The Agent also needs Read permission to open direct messages.",
   "runtime.agentConnectedReadOnly":
-    "Credential is active. This Agent has Read permission so you can open a direct message, but it was registered without Write permission and cannot post replies. Register an Agent with Read and Write permissions if you want replies.",
+    "You can open a direct message. The Agent needs Write permission to reply.",
   "runtime.agentConnectedOfflineReadOnly":
-    "Credential is active, but the device is currently offline. This Agent has Read permission so you can open a direct message, but it was registered without Write permission and cannot post replies. Check the local daemon to reconnect, and register an Agent with Read and Write permissions if you want replies.",
+    "The machine is offline. You can open a direct message, but the Agent needs Write permission to reply.",
   "runtime.agentConnectedUnknownReadOnly":
-    "Credential is active, but device presence is currently unknown. This Agent has Read permission so you can open a direct message, but it was registered without Write permission and cannot post replies. Refresh status or check the local daemon; register an Agent with Read and Write permissions if you want replies.",
+    "Machine status is unknown. You can open a direct message, but the Agent needs Write permission to reply.",
   "runtime.agentConnectExpired":
     "This one-time connection command has expired. Generate a new command for this Agent to continue.",
   "runtime.agentConnectRevoked":
     "This Agent’s credential was deactivated. Generate a new connection command to reconnect.",
   "runtime.agentConnectRemoved":
-    "This Agent is no longer present on the device or workspace.",
+    "This Agent is no longer present on the machine or workspace.",
   "runtime.agentConnectAccessLost":
     "Access to this Agent or Workspace changed. Refresh or check permissions before trying again.",
   "runtime.generateNewCommand": "Generate new command",
   "runtime.lastReportedRuntime": "Last reported: {runtime}",
-  "runtime.replyEligibilityBlocked": "Not eligible to reply",
+  "runtime.replyEligibilityBlocked": "Can’t reply right now",
   "runtime.messageDmUnavailable": "Direct messages unavailable",
   "runtime.dmUnavailableNoReadBadge": "No Read permission · Cannot DM",
   "runtime.readOnlyNoReplyBadge": "Read-only · Cannot reply",
   "runtime.agentPermissionsHint":
-    "Uncheck any permission this Agent does not need. Reading and replying in conversations requires Read and Write.",
+    "No permissions are granted by default. To reply in channels and direct messages, an Agent needs Read and Write.",
   "runtime.cloudMachine": "Cloud",
   "runtime.connectAgent": "Connect Agent",
   "runtime.message": "Message",
@@ -793,8 +793,8 @@ export const en = {
   "runtime.messageNoAttention": "Auto-replies off",
   "runtime.messageChecking": "Checking conversations",
   "runtime.openingConversation": "Opening conversation…",
-  "runtime.attentionReady": "Attention ready",
-  "runtime.attentionUnavailable": "Attention unavailable",
+  "runtime.attentionReady": "Can receive messages",
+  "runtime.attentionUnavailable": "Can’t receive messages",
   "runtime.desiredHarness": "Configured: {harness}",
   "runtime.detailsForAgent": "Details for {name}",
   "runtime.messageUnverified": "Agent binding is not verified",
@@ -828,14 +828,14 @@ export const en = {
     "Cloud machines shared across the organization.",
   "runtime.otherLocalMachines": "Your other local machines",
   "runtime.addMachine": "Add machine",
-  "runtime.registerDevice": "Register device",
+  "runtime.registerDevice": "Add machine",
   "runtime.preparingRegistration": "Preparing your registration command…",
   "runtime.registrationExpired":
     "This registration command has expired. Try again for a new command.",
-  "runtime.firstDeviceTitle": "Connect your first device",
+  "runtime.firstDeviceTitle": "Connect your first machine",
   "runtime.firstDeviceDetail":
     "Run agents from your own machine when you’re ready. You can create boards first or connect a cloud service instead.",
-  "runtime.dismissFirstDevice": "Dismiss device setup tip",
+  "runtime.dismissFirstDevice": "Dismiss machine setup tip",
   "runtime.generateToken": "Generate token",
   "fleet.runOnTargetMachine":
     "Run this command as the system user on the target machine.",
@@ -875,7 +875,7 @@ export const en = {
   "runtime.noAgentsReadOnly":
     "Registered Agents attached to this workspace appear here.",
   "settings.automation": "Automation",
-  "settings.webhooks": "Outbound webhooks",
+  "settings.webhooks": "Webhooks",
   "settings.limits": "Run limits",
   "settings.orgLimits": "Usage & limits",
   "settings.organization": "Organization settings",
@@ -901,7 +901,7 @@ export const en = {
   "auth.email": "Email",
   "auth.password": "Password",
   "auth.name": "Display name",
-  "common.save": "Save changes",
+  "common.save": "Save",
   "common.cancel": "Cancel",
   "common.close": "Close dialog",
   "common.refreshing": "Refreshing…",
@@ -981,18 +981,17 @@ export const en = {
   "oauth.clientRequests": "{name} requests access",
   "common.moreActions": "More actions",
   "card.titleLimit": "Use no more than 512 characters for the card title.",
-  "card.resolveDecision": "Resolve decision",
+  "card.resolveDecision": "Record decision",
   "card.unblockTo": "Unblock and move to {column}",
-  "card.reviewDecision":
-    "The card changed. Review the current decision before continuing.",
-  "card.reviewedDecision": "Use current revision",
+  "card.reviewDecision": "This card changed. Review the current request first.",
+  "card.reviewedDecision": "Use current version",
   "inbox.markShown": "Mark {count} shown read",
   "inbox.doneCount": "Done with {count} shown",
   "inbox.reopenCount": "Reopen {count} shown",
   "workspace.basics": "Workspace details",
   "members.tabMembers": "Members",
   "members.tabInvites": "Invites",
-  "members.explicitGrant": "Explicit grant",
+  "members.explicitGrant": "Direct grant",
   "members.inheritedAccess": "Inherited access",
   "automation.enabledNamed": "Enable {name}",
   "automation.advanced": "Advanced",
@@ -1254,7 +1253,7 @@ export const en = {
   "card.loading": "Loading Card details",
   "card.inspector": "Card inspector",
   "card.details": "Card details",
-  "card.decision": "Decision needed",
+  "card.decision": "Decision requested",
   "card.waiting": "Waiting on another card",
   "card.decisionQuestion": "Decision question",
   "card.whatDecision": "What needs a decision?",
@@ -1278,7 +1277,7 @@ export const en = {
   "card.choose": "Choose a Card",
   "card.archived": "Archived Card",
   "card.description": "Description",
-  "cardInspector.openDecisionGate": "Open a decision gate",
+  "cardInspector.openDecisionGate": "Request decision",
   "cardInspector.setParent": "Set parent…",
   "cardInspector.addDescription": "Add description…",
   "cardInspector.projectOverride": "Card override",
@@ -1300,12 +1299,12 @@ export const en = {
   "cloud.bind": "Bind & verify",
   "cloud.autoApprove": "Auto-approve tools",
   "cloud.autoApproveNote":
-    "Allow unattended approval of provider tool requests.",
+    "Approve provider tool requests automatically while unattended.",
   "cloud.manageBinding": "Manage binding",
   "cloud.viewBinding": "View binding",
   "cloud.noResource": "Choose a resource",
   "cloud.noCatalogId": "Not in catalog:",
-  "cloud.revision": "Agent revision",
+  "cloud.revision": "Agent version",
   "cloud.environmentMode": "Environment mode",
   "cloud.environment": "Environment",
   "cloud.template": "Environment template",
@@ -1348,7 +1347,7 @@ export const en = {
   "cloud.configureSecret": "Configure signing secret",
   "cloud.signingSecretReplace":
     "Replace the current secret and update it at the provider",
-  "cloud.connectionName": "Device name",
+  "cloud.connectionName": "Machine name",
   "cloud.serviceUrl": "Service URL",
   "cloud.rotateKey": "Rotate API key",
   "cloud.rotateKeyWarning":
@@ -1357,13 +1356,22 @@ export const en = {
   "cloud.noWorkspaces": "No workspaces selected",
   "chat.message": "Message",
   "chat.mentions": "Selected mentions",
-  "chat.markRead": "Mark through the last loaded message as read",
+  "chat.markRead": "Mark as read",
   "chat.olderMessages": "Earlier messages",
   "chat.messageNotFound": "Message not found in recent history.",
-  "chat.jumpLatest": "Jump to latest loaded",
+  "chat.allChannels": "All channels",
+  "chat.tags": "Tags",
+  "chat.tagPlaceholder": "Add a tag",
+  "chat.suggestedTags": "Suggested tags",
+  "chat.renameChannel": "Rename channel",
+  "chat.manageTags": "Manage tags",
+  "chat.channelActions": "Actions for {name}",
+  "chat.jumpLatest": "Jump to latest",
+  "chat.newMessages": "New messages",
+  "chat.firstUnread": "Go to first unread",
   "chat.settings": "Channel settings",
   "chat.resetContext": "Reset context",
-  "chat.resetWarning": "Keeps earlier messages visible.",
+  "chat.resetWarning": "Previous messages are kept.",
   "chat.noMessages": "No messages yet",
   "chat.firstMessage": "Start the conversation",
   "chat.moreMessages": "Load next messages",
@@ -1376,7 +1384,7 @@ export const en = {
   "files.chat": "Chat Files",
   "files.noSpace": "No Space Files",
   "files.noChat": "No Chat Files",
-  "files.promote": "Promote to Space Files",
+  "files.promote": "Copy to Space Files",
   "files.viewSource": "View source",
   "files.removeChat": "Remove Chat File",
   "files.remove": "Remove file",
@@ -1386,12 +1394,12 @@ export const en = {
   "org.saveName": "Save Organization name",
   "org.plan": "Plan",
   "org.name": "Organization name",
-  "org.lifecycle": "Lifecycle",
-  "limits.automatic": "Automatic run limits",
-  "limits.warning": "Warning threshold",
-  "limits.hardStop": "Hard stop threshold",
+  "org.lifecycle": "Status",
+  "limits.automatic": "Run limits",
+  "limits.warning": "Warning count",
+  "limits.hardStop": "Pause count",
   "limits.thresholds": "Thresholds",
-  "limits.save": "Save Automatic run limits",
+  "limits.save": "Save run limits",
   "limits.resume": "Resume",
   "limits.loadingUsage": "Loading usage and limits",
   "limits.manageOrganizationPlan": "Manage plan",
@@ -1434,9 +1442,8 @@ export const en = {
   "limits.secondsValue": "{count}s",
   "error.invalid": "Check your entries and try again.",
   "error.auth": "The credentials are incorrect or your session has expired.",
-  "error.forbidden":
-    "This action is not allowed for the current account or session.",
-  "error.unavailable": "This item is no longer available to your account.",
+  "error.forbidden": "You don’t have permission to do this.",
+  "error.unavailable": "You can’t access this content.",
   "error.conflict":
     "This action conflicts with the current state. Reload and try again.",
   "error.rateLimit": "Too many attempts. Wait a little and try again.",
@@ -1465,11 +1472,11 @@ export const en = {
     "Loading Automatic run limits policy",
   "loopGuard.automaticRunLimitsPaused": "Automatic run limits paused",
   "loopGuard.warningNotifiesPeopleHardStopPausesSubsequent":
-    "Warning notifies people. Hard stop pauses subsequent automatic Agent wakeups.",
+    "Warning notifies people. Hard stop pauses subsequent automatic Agent runs.",
   "loopGuard.chooseHowManyWakesAThreadCan":
     "Choose how many wakes a thread can issue before Automatic run limits intervenes.",
   "loopGuard.resumeResetsTheWakeupCounterItDoes":
-    "Resume resets the wakeup counter. It does not dispatch an Agent or resolve a decision.",
+    "Resuming only resets the count. It doesn’t start a run or record a decision.",
   "projectPicker.loadingReportedDirectories": "Loading reported directories",
   "projectPicker.runsUseTheDefaultWorkingDirectory":
     "Runs use the default working directory.",
@@ -1505,7 +1512,7 @@ export const en = {
   "credentials.credentialType": "Credential type",
   "credentials.label": "Label",
   "credentials.eGDesktopMcpClient": "e.g. Desktop MCP client",
-  "credentials.tokenSurface": "Token surface",
+  "credentials.tokenSurface": "Access scope",
   "credentials.organizationCredentials": "Organization credentials",
   "credentials.issuedCredentials": "Issued credentials",
   "credentials.loadingCredentials": "Loading credentials",
@@ -1523,8 +1530,8 @@ export const en = {
   "credentials.patRevealHint":
     "Use this token in Authorization: Bearer <token> for supported CLI, HTTP API, or Remote MCP requests.",
   "credentials.setupIdSeparateHint":
-    "Non-secret reference only — keep it separate from the CLI command. It matches the pending code and redeemed token in your list.",
-  "credentials.surface": "Surface",
+    "Use this reference to match the sign-in code with its token. It isn’t a secret.",
+  "credentials.surface": "Access",
   "credentials.created": "Created",
   "credentials.redeemedTokenExpires": "Redeemed token expires",
   "credentials.manageTheClientsTokensAndOneTime":
@@ -1537,7 +1544,7 @@ export const en = {
     "Choose where work starts on each Machine.",
   "members.workspaceMembers": "Workspace members",
   "members.editRole": "Edit role",
-  "members.noExplicitWorkspaceMemberships": "No explicit Workspace memberships",
+  "members.noExplicitWorkspaceMemberships": "No directly added members",
   "members.workspaceAccessCanAlsoBeInheritedFrom":
     "Workspace access can also be inherited from the Organization.",
   "members.organizationMember": "Organization member",
@@ -1547,7 +1554,7 @@ export const en = {
   "members.editWorkspaceAccess": "Edit Workspace access",
   "members.saveRole": "Save role",
   "members.removeWorkspaceAccess": "Remove Workspace access",
-  "members.issuePasswordReset": "Issue password reset",
+  "members.issuePasswordReset": "Generate password reset link",
   "members.copyThisOneTimeLinkNowIt":
     "Copy this one-time link now. It expires in 10 minutes.",
   "members.createPasswordResetLink": "Create password reset link",
@@ -1567,12 +1574,12 @@ export const en = {
   "members.theLinkCanBeUsedOnceAnd":
     "The link can be used once and expires in seven days.",
   "members.createInvitationLink": "Create invitation link",
-  "webhooks.outboundWebhooks": "Outbound webhooks",
+  "webhooks.outboundWebhooks": "Webhooks",
   "webhooks.createWebhook": "Create webhook",
   "webhooks.adminAccessRequired": "Admin access required",
   "webhooks.workspaceAndOrganizationAdministratorsManageWebhookSubscriptions":
     "Workspace and Organization administrators manage webhook subscriptions.",
-  "webhooks.webhookScope": "Webhook scope",
+  "webhooks.webhookScope": "Scope",
   "webhooks.loadingWebhookRegistrations": "Loading webhook registrations",
   "webhooks.noWebhooksRegistered": "No webhooks registered",
   "webhooks.chooseADestinationAndTheEventsIt":
@@ -1587,7 +1594,7 @@ export const en = {
     "Your Organization was created. Try opening its Workspace again.",
   "workspace.creatingOrganization": "Creating Organization…",
   "workspace.organizationName": "Organization name",
-  "workspace.lifecycle": "Lifecycle",
+  "workspace.lifecycle": "Status",
   "workspace.saveOrganizationName": "Save Organization name",
   "commandPalette.searchNavigation": "Search navigation",
   "commandPalette.searchPagesAndWorkspaces": "Search pages, Boards and Cards…",
@@ -1613,20 +1620,20 @@ export const en = {
   "filePicker.orDragItHere": "or drag it here",
   "filePicker.chooseAFileToUpload": "Choose a file to upload.",
   "filePicker.addAttachments": "Add attachments",
-  "revisionDialogs.reviewSavedRevision": "Review saved revision",
+  "revisionDialogs.reviewSavedRevision": "Review saved version",
   "revisionDialogs.usingTheLatestRevisionKeepsYourDraft":
-    "Using the latest revision keeps your draft. Review it before saving over the current settings.",
-  "revisionDialogs.useLatestRevision": "Use latest revision",
+    "Using the latest version keeps your draft. Review it before saving over the current settings.",
+  "revisionDialogs.useLatestRevision": "Use latest version",
   "revisionDialogs.refreshSavedVersion": "Refresh saved version",
   "revisionDialogs.thisItemChangedCloseThisDialogAnd":
-    "This item changed. Close this dialog and reopen it to review the current revision before deleting.",
+    "This item changed. Reopen this dialog before deleting it.",
   "select.chooseAnOption": "Choose an option.",
   "select.searchOptions": "Search options…",
   "settingsForm.settingsChangedOnTheServerYourEdits":
-    "Settings changed on the server. Your edits are still here.",
+    "Settings changed. Your edits are still here.",
   "settingsForm.reloadToConfirmTheLatestServerValues":
     "Reload to confirm the latest server values before retrying.",
-  "settingsForm.currentServerValues": "Current server values:",
+  "settingsForm.currentServerValues": "Current settings:",
   "settingsForm.reloadCompare": "Reload / Compare",
   "settingsForm.retryChanges": "Retry changes",
   "settingsForm.discardEdits": "Discard edits",
@@ -1642,7 +1649,7 @@ export const en = {
   "historyDialog.runHistory": "Run history",
   "historyDialog.changeHistory": "Change history",
   "historyDialog.loadingHistory": "Loading history",
-  "historyDialog.revision": "· Revision",
+  "historyDialog.revision": "· version",
   "historyDialog.noChangesInTheseRetainedEvents":
     "No changes in these retained events.",
   "historyDialog.noRunsRecorded": "No runs recorded.",
@@ -1658,11 +1665,11 @@ export const en = {
   "scheduleDialog.destinationColumn": "Destination column",
   "targetOrder.agentPriority": "Agent priority",
   "targetOrder.owlspaceSelectsTheFirstEligibleAgentAt":
-    "OwlSpace selects the first eligible Agent at firing time.",
+    "When triggered, OwlSpace selects the first eligible Agent.",
   "targetOrder.addTargetAgent": "Add target Agent",
   "targetOrder.selectAnAgent": "Select an Agent",
   "targetOrder.noAgentsWithTheAutomationDeliveryPurpose":
-    "No Agents with the automation delivery purpose are visible.",
+    "No Agents can run automations.",
   "timingPicker.chooseATimingModeOrStartFrom":
     "Choose a timing mode or start from a preset.",
   "timingPicker.timingPresets": "Timing presets",
@@ -1690,24 +1697,25 @@ export const en = {
     "Cards will appear in their workflow Columns.",
   "boardList.allWorkspaceCards": "All workspace cards",
   "boardSettings.defaultForCategory": "Default for category",
-  "boardSettings.retire": "Retire",
+  "boardSettings.retire": "Delete",
   "boardSettings.thisColumnIsEmpty": "This column is empty.",
   "boardSettings.moveCardsTo": "Move Cards to",
-  "boardSettings.confirmRetirement": "Confirm retirement",
+  "boardSettings.confirmRetirement": "Confirm delete",
   "boardSettings.controlAutomaticAgentWakeupsOnThisBoard":
-    "Control automatic Agent wakeups on this Board.",
+    "Control automatic Agent runs on this Board.",
   "boardSettings.saveBoardAutomaticRunLimits":
     "Save Board Automatic run limits",
   "boardSettings.workAndAttention": "Work and attention",
-  "boardSettings.assignedAgentAttention": "Assigned Agent attention",
+  "boardSettings.assignedAgentAttention": "Notify assigned Agent",
   "boardSettings.mentionsOnly": "Mentions only",
   "boardSettings.allEligibleUpdates": "All eligible updates",
-  "boardSettings.agentWakeupLimits": "Agent wakeup limits",
-  "boardSettings.saveWakeupLimits": "Save wakeup limits",
-  "boardSettings.warning0OffBlankInherits": "Warning (0 off; blank inherits)",
+  "boardSettings.agentWakeupLimits": "Automatic run limits",
+  "boardSettings.saveWakeupLimits": "Save run limits",
+  "boardSettings.warning0OffBlankInherits":
+    "Warning count (0 = off, blank = inherit)",
   "boardSettings.hardStop0OffBlankInherits":
-    "Hard stop (0 off; blank inherits)",
-  "boardSettings.terminalAutoArchive": "Terminal auto-archive",
+    "Pause count (0 = off, blank = inherit)",
+  "boardSettings.terminalAutoArchive": "Auto-archive finished cards",
   "boardSettings.appliesToDoneAndCancelled": "Applies to Done and Cancelled.",
   "boardSettings.effectiveInterval": "Effective interval",
   "boardSettings.saveWorkspaceInterval": "Save Workspace interval",
@@ -1724,11 +1732,11 @@ export const en = {
   "boardToolbar.milestones": "Milestones",
   "boardToolbar.anyMilestone": "Any milestone",
   "boardToolbar.anyAssignee": "Any assignee",
-  "cardInspector.openGate": "Open gate",
-  "cardInspector.resolveInto": "Resolve into",
+  "cardInspector.openGate": "Request decision",
+  "cardInspector.resolveInto": "Move after decision",
   "cardInspector.readyBecomesAvailableWhenPrerequisitesAreComplete":
-    "Ready becomes available when prerequisites are complete.",
-  "cardInspector.resolutionNote": "Resolution note",
+    "Complete the required cards before moving this card to Ready.",
+  "cardInspector.resolutionNote": "Decision note",
   "cardInspector.currentAgentUnknown": "Current Agent · Unknown",
   "cardInspector.noPrerequisites": "No prerequisites.",
   "cardInspector.title": "title",
@@ -1844,7 +1852,7 @@ export const en = {
   "settings.agentInstructions": "Agent instructions",
   "settings.postingPolicy": "Posting policy",
   "settings.allMembers": "All members",
-  "settings.writersOnly": "Writers only",
+  "settings.writersOnly": "Members who can post",
   "settings.managersOnly": "Managers only",
   "settings.controlHowManyAutomaticAgentWakesThis":
     "Control how many automatic Agent wakes this Channel allows.",
@@ -1856,7 +1864,7 @@ export const en = {
   "timeline.editSubmission": "Restore to draft",
   "timeline.dismissSubmission": "Dismiss",
   "timeline.deliveryUnconfirmed":
-    "Delivery is unconfirmed. Retry this message to check or complete delivery.",
+    "Delivery unconfirmed. Retry to send without duplicates.",
   "timeline.theCurrentAccountNoLongerHasAccess":
     "The current account no longer has access to this discussion.",
   "timeline.agentDmProject": "Agent DM project",
@@ -1875,10 +1883,10 @@ export const en = {
   "spaceFilesTab.loadingFile": "Loading file",
   "spaceFilesTab.downloadCurrentVersion": "Download current version",
   "spaceFilesTab.uploadNewVersion": "Upload new version",
-  "spaceFilesTab.deletePath": "Delete path",
+  "spaceFilesTab.deletePath": "Delete file",
   "spaceFilesTab.deleteSpaceFile": "Delete Space File",
   "uploadDialog.thisFileChangedCloseThisDialogAnd":
-    "This file changed. Close this dialog and reopen it to review the current revision before uploading.",
+    "This file changed. Close this dialog and reopen it to review the current version before uploading.",
   "uploadDialog.workspaceRelativePath": "Workspace-relative path",
   "agents.schedulingInstructions": "Scheduling instructions",
   "agents.agentAccess": "Agent access",
@@ -1896,6 +1904,10 @@ export const en = {
   "agents.agents": "Agents",
   "agents.noAgentsRegisteredOnThisMachineIn":
     "No Agents registered on this Machine in this Workspace.",
+  "groups.copyId": "Copy ID",
+  "groups.actionsFor": "Actions for {name}",
+  "groups.unavailableMember": "Unavailable member",
+  "groups.unavailableMachine": "Unavailable machine",
   "groups.groupName": "Group name",
   "groups.renameGroup": "Rename Group",
   "groups.deleteGroup": "Delete Group",
@@ -1906,9 +1918,9 @@ export const en = {
   "groups.machineToGrant": "Machine to grant",
   "groups.chooseAMachine": "Choose a Machine",
   "groups.grantDispatch": "Grant dispatch",
-  "groups.explicitGroupMembers": "Explicit Group members",
+  "groups.explicitGroupMembers": "Members",
   "groups.noExplicitMembersWorkspaceDefaultAccessApplies":
-    "No explicit members. Workspace default access applies separately.",
+    "No direct members. Workspace default access applies separately.",
   "groups.removeMember": "Remove member",
   "groups.memberToAdd": "Member to add",
   "groups.addMember": "Add member",
@@ -1917,7 +1929,7 @@ export const en = {
   "groups.createGroup": "Create Group",
   "groups.loadingGroups": "Loading Groups",
   "groups.machine": "Machine",
-  "groups.explicit": "explicit",
+  "groups.explicit": "manual",
   "runtimeAccounts.machineOffline": "Machine is offline.",
   "runtimeAccounts.enableOnMachine": "Enable on this machine",
   "runtimeAccounts.thisMachine": "This machine",
@@ -1949,15 +1961,15 @@ export const en = {
     "Sign in with OpenCode OAuth. New work uses an OpenCode Go model.",
   "runtimeAccounts.selectionRemoved":
     "The selected account was unregistered. Remove it and choose another account before running new work.",
-  "runtimeAccounts.removed": "Unregistered",
+  "runtimeAccounts.removed": "Account removed",
   "runtimeAccounts.removeRetired":
-    "Remove unregistered accounts from the allowed list before saving.",
+    "Remove accounts that are no longer registered before saving.",
   "runtimeAccounts.leaveLogin":
     "Leaving closes this sign-in view. A pending login can stay active briefly on the Machine.",
   "runtimeAccounts.agentTitle": "Account",
   "runtimeAccounts.machineTitle": "Runtime accounts",
   "runtimeAccounts.loading": "Loading runtime accounts",
-  "runtimeAccounts.unobserved": "Awaiting local verification",
+  "runtimeAccounts.unobserved": "Waiting for verification",
   "runtimeAccounts.reporting.unreported": "Account reporting is not set up.",
   "runtimeAccounts.reporting.disabled": "Account reporting is off.",
   "runtimeAccounts.reporting.enabled": "Account reporting is on.",
@@ -1965,7 +1977,7 @@ export const en = {
   "runtimeAccounts.login.publishing":
     "Sign-in verified. Waiting for the Machine to publish the account…",
   "runtimeAccounts.login.verifying": "Checking the existing sign-in request…",
-  "runtimeAccounts.noSlots": "No accounts detected yet",
+  "runtimeAccounts.noSlots": "No accounts yet",
   "runtimeAccounts.expired": "Usage is out of date.",
   "runtimeAccounts.bucketWindow": "{bucket} · {window}",
   "runtimeAccounts.bucket.codex": "Codex",
@@ -2029,13 +2041,13 @@ export const en = {
   "runtimeAccounts.localAddHint":
     "Run these on this machine. Use the ID from the first command in the next two.",
   "runtimeAccounts.localAddMiniMax":
-    "Select your MiniMax Cloud region. If a refresh invalidates the slot, unregister it and sign in to a new slot.",
+    "Choose your MiniMax Cloud sign-in region. If the account stops working, remove it and sign in again.",
   "runtimeAccounts.localAddKimi":
     "For Kimi Code, run /login inside the native console, then exit.",
   "runtimeAccounts.writeRequired":
-    "Device sign-in requires write access to an attached Workspace.",
+    "Device-code sign-in requires write access to an attached workspace.",
   "runtimeAccounts.deviceInstructions":
-    "Open the official provider device page and confirm this one-time code. You can return here after you finish signing in.",
+    "Open the provider’s device-code page and enter this one-time code. Return here after signing in.",
   "runtimeAccounts.openDevice": "Open official device page",
   "runtimeAccounts.cancel": "Cancel sign-in",
   "runtimeAccounts.login.pending": "Waiting for the Machine daemon…",
@@ -2050,14 +2062,20 @@ export const en = {
   "runtime.reported": "Reported",
   "runtime.noAvailableChannels": "No available connection method",
   "runtime.noVerifiedChannels": "No verified connection method",
-  "runtime.concurrentTurns": "Profile turn limit",
+  "runtime.concurrentTurns": "Concurrent run limit",
   "runtime.configuredRuntime": "Server settings",
   "runtime.selectionHint":
-    "Local settings take priority. Leave a field blank to let the machine choose. The turn limit counts active turns across this daemon profile.",
+    "Local settings take priority. Leave a field blank to let the machine choose. The turn limit counts active turns across this profile.",
+  "runtime.effectiveRuntime": "Current runtime",
+  "runtime.advancedSettings": "Advanced",
+  "runtime.optionalModel": "Model override",
+  "runtime.savedConfigPending": "Settings not active yet",
+  "agents.dangerZone": "Danger zone",
+  "agents.copyAgentId": "Copy Agent ID",
   "runtime.settingsTitle": "Runtime settings",
   "runtime.setting": "Setting",
   "runtime.clearRuntimeConfiguration": "Clear server settings",
-  "runtime.observedRuntime": "Machine report",
+  "runtime.observedRuntime": "Machine status",
   "runtime.automatic": "Auto",
   "runtime.unavailableNoRuntimeStateHasBeenReported":
     "No report from this machine yet.",
@@ -2108,7 +2126,7 @@ export const en = {
   "loopGuard.custom": "Custom",
   "loopGuard.organizationAutomaticRunLimits":
     "Organization Automatic run limits",
-  "projectPicker.explicitMapping": "Explicit mapping",
+  "projectPicker.explicitMapping": "Direct mapping",
   "projectPicker.automaticMatch": "Automatic match",
   "projectPicker.defaultWorkingDirectory": "Default working directory",
   "projectPicker.theMappedPathIsNoLongerReported":
@@ -2182,8 +2200,8 @@ export const en = {
   "discussions.agentQueuedOffline": "Messages queue",
   "discussions.agentCanMessage": "Can message",
   "discussions.agentNoRuntime": "No runtime reported",
-  "discussions.agentDmViewerRestricted": "Viewer role cannot message Agents",
-  "discussions.dmRosterRequired": "Workspace membership required",
+  "discussions.agentDmViewerRestricted": "Viewers can’t message Agents",
+  "discussions.dmRosterRequired": "Join the workspace first",
   "discussions.readOnlyHistory": "Read-only",
   "discussions.openDmWith": "Open direct message with {name}",
   "discussions.messagePerson": "Message {name}",
@@ -2223,7 +2241,7 @@ export const en = {
   "members.yourWorkspaceAccessIsReadOnly":
     "Your Workspace access is read-only.",
   "members.manageExplicitWorkspaceMembershipGrantsOtherCollaborators":
-    "Manage explicit Workspace membership grants. Other collaborators may enter through Organization access.",
+    "Manage roles assigned here. Others may have access through the organization default.",
   "members.peopleWithAccessToThisWorkspace":
     "People with access to this Workspace.",
   "webhooks.organizationDefaults": "Organization defaults",
@@ -2267,9 +2285,9 @@ export const en = {
     "Boards appear here when a colleague creates them.",
   "boardSettings.default": "· Default",
   "boardSettings.cards": "Cards",
-  "cardInspector.cancelGate": "Cancel gate",
+  "cardInspector.cancelGate": "Cancel decision request",
   "cardInspector.decisionForAWorkspaceColleague":
-    "Decision for a Workspace colleague",
+    "Ask a workspace member to decide",
   "cardInspector.none": "None",
   "cardInspector.prerequisite": "Prerequisite",
   "cardInspector.unfollowCard": "Unfollow Card",
@@ -2282,7 +2300,7 @@ export const en = {
   "savedViews.thisBoard": "this Board",
   "savedViews.allWorkspaceCards": "all Workspace Cards",
   "savedViews.savedViewsStoreTheWorkflowCategoryNot":
-    "Saved Views store the workflow category, not an individual custom column.",
+    "Views filter by status, not by individual column.",
   "bindingEditor.cloud": "Cloud",
   "bindingEditor.packageManagersAllowed": "Package managers allowed",
   "bindingEditor.packageManagersBlocked": "Package managers blocked",
@@ -2308,9 +2326,9 @@ export const en = {
   "connections.disconnectingAffectsTheEntireOrganizationAndRevokes":
     "Disconnecting this machine removes it from all workspaces and revokes their Agent credentials.",
   "settings.inviteEachAgentExplicitlyBeforeItCan":
-    "Invite each Agent explicitly before it can participate in this private Channel.",
+    "Invite each Agent before it can join this private channel.",
   "settings.assignExplicitManagersAndCollaborators":
-    "Assign explicit managers and collaborators.",
+    "Choose channel managers and members.",
   "timeline.messageTo": "Message {recipient}",
   "timeline.queued": "Queued",
   "timeline.starting": "Starting",
@@ -2366,12 +2384,12 @@ export const en = {
   "webhookDialog.httpsDestination": "HTTPS destination",
   "webhookDialog.deliverySettings": "Delivery settings",
   "webhookDialog.owlspaceSignsEachOutboundPayloadWithYour":
-    "OwlSpace signs each outbound payload with your HMAC key.",
+    "OwlSpace signs each request with this HMAC secret.",
   "webhookDialog.replaceSigningSecret": "Replace signing secret",
   "webhookDialog.leaveBlankToKeepTheExistingKey":
     "Leave blank to keep the existing key.",
   "webhookDialog.enter43Base64UrlCharactersWithoutPaddingKeep":
-    "Enter 43 base64url characters without padding. Keep a copy in your receiver.",
+    "Enter a 43-character Base64URL key. Keep a copy on the receiving service.",
   "webhookDialog.hideSigningSecret": "Hide signing secret",
   "webhookDialog.showSigningSecret": "Show signing secret",
   "webhookDialog.hide": "Hide",
@@ -2422,7 +2440,7 @@ export const en = {
   "credential.issuePat": "Scoped access token",
   "credential.oauthGrant": "OAuth grant",
   "credential.personalToken": "Personal access token",
-  "credential.pendingCode": "Pending setup code",
+  "credential.pendingCode": "Pending sign-in code",
   "credential.noExpiry": "No expiry",
   "credential.cancelNamed": "Cancel {name}",
   "credential.revokeNamed": "Revoke {name}",
@@ -2434,31 +2452,31 @@ export const en = {
   "members.confirmReset":
     "Issue a one-time password reset link for {name}. Only accounts with a local password can use it.",
   "revision.draftPreserved":
-    "This item changed since revision {revision}. Your draft is still here.",
+    "This item changed since version {revision}. Your draft is still here.",
   "decision.for": "Decision for {name}",
-  "fleet.countVisible": "{count} visible",
+  "fleet.countVisible": "Total: {count}",
   "board.childProgress": "Sub-cards {done}/{total}",
   "board.moveRemaining":
     "Move {count} active cards to another column in {category}.",
   "card.fieldConflict": "{field} changed on the server",
   "card.fieldConflictDetail":
-    "Your draft is still above. Server revision {current}; your edit started at revision {base}.",
+    "Your draft is still above. Server version {current}; your edit started at version {base}.",
   "card.commentConflict":
-    "The Card changed since revision {revision}. Your comment draft is preserved.",
-  "card.retryComment": "Retry comment at revision {revision}",
-  "card.retryEdit": "Retry against revision {revision}",
+    "The Card changed since version {revision}. Your comment draft is preserved.",
+  "card.retryComment": "Retry comment at version {revision}",
+  "card.retryEdit": "Retry against version {revision}",
   "savedViews.scopeHelp":
     "Save the current filters for {scope}. Search is not saved.",
   "savedViews.replaceDefault":
     "A different default view is already saved. Confirm replacing it.",
   "chat.makePrivateNamed": "Make #{name} private?",
   "files.removeBytes":
-    "Remove the contents of {name}? The file details remain in the discussion.",
+    "Delete the contents of “{name}”? The discussion will keep the file record.",
   "files.promoteVisibility":
     "Anyone with file access in {workspace} can see this Space File.",
   "files.confirmDeletePath":
-    "Delete {path} at revision {revision}? Authorized readers can still access pinned versions.",
-  "files.versionRevision": "· revision {revision}",
+    "Delete {path} at version {revision}? Authorized readers can still access pinned versions.",
+  "files.versionRevision": "· version {revision}",
   "fleet.agentInstructionScope": "Added to tasks for this agent only.",
   "fleet.registerForMachine":
     "The owner of {name} can register an Agent. Local harnesses use the OwlSpace OS user.",
@@ -2486,8 +2504,8 @@ export const en = {
   "display.comment_updated": "Comment edited",
   "display.comment_deleted": "Comment deleted",
   "display.gate_opened": "Decision requested",
-  "display.gate_cancelled": "Decision cancelled",
-  "display.gate_resolved": "Decision resolved",
+  "display.gate_cancelled": "Decision request cancelled",
+  "display.gate_resolved": "Decision recorded",
   "display.prerequisite_reopened": "Prerequisite reopened",
   "display.prerequisite_added": "Dependency added",
   "display.prerequisite_removed": "Dependency removed",
@@ -2553,7 +2571,7 @@ export const en = {
   "automation.describeCommentEdit": "An existing Card comment changes.",
   "automation.describeCommentDelete": "A Card comment is removed.",
   "automation.describeUnassigned":
-    "A Card becomes ready without an execution Agent.",
+    "The card is ready but has no assigned Agent.",
   "automation.describeReopened": "A completed dependency is reopened.",
   "automation.currentColumnLoading": "Loading current column…",
   "automation.currentColumn": "Current column",
@@ -2562,7 +2580,7 @@ export const en = {
   "chat.privateCreation": "Private Channel creation",
   "card.executionAgent": "Execution Agent",
   "card.observedAt": "Observed {time}",
-  "common.retryRevision": "Retry at revision {revision}",
+  "common.retryRevision": "Retry at version {revision}",
   "members.unlimited": "unlimited",
   "workspace.noEmailAvailable": "No email available",
   "select.options": "Options",
@@ -2711,7 +2729,7 @@ export const en = {
   "files.scopePersonal": "Personal",
   "files.noOrganization": "No Organization files",
   "files.noPersonal": "No Personal files",
-  "files.promoteSpaceFile": "Promote / Copy",
+  "files.promoteSpaceFile": "Copy to…",
   "files.promoteOrganizationVisibility":
     "All active members of {org}, including viewers, will be able to read this file.",
   "files.promotePersonalVisibility":
@@ -2743,9 +2761,9 @@ export const en = {
   "promoteDialog.destinationWorkspaceLabel": "Destination Workspace",
   "promoteDialog.confirmCopy": "Confirm copy",
   "members.removeOrganizationMemberPersonalDetail":
-    "{name} will lose access to this organization and its workspaces. Their personal drive files will be retired and reclaimed.",
+    "{name} will lose access to this organization and its workspaces. Their personal files will be permanently deleted.",
   "members.demoteViewerPersonalWarning":
-    "Changing this member to Viewer will retire and reclaim their personal drive files.",
+    "Changing this member to a viewer permanently deletes their personal files.",
   "validation.defaultQuotaValue":
     "Enter a whole number (0 disables uploads), or leave blank for unlimited.",
   "validation.memberQuotaValue":
@@ -2785,7 +2803,7 @@ export const en = {
   "storage.setQuota": "Set quota",
   "storage.memberQuotaDialogTitle": "Personal drive quota",
   "storage.memberOrgDefaultHint": "Organization default: {value}",
-  "storage.memberQuotaLabel": "Personal drive limit override",
+  "storage.memberQuotaLabel": "Personal file limit",
   "storage.memberQuotaHint":
     "Enter a whole number to set an override (0 disables uploads). Click Use org default to clear any override and inherit.",
   "storage.useOrgDefault": "Use org default",
@@ -2816,7 +2834,7 @@ export const en = {
     "No baseline instructions set for this machine in this workspace.",
   "agents.unsavedChanges": "Unsaved changes",
   "agents.discardChanges": "Discard",
-  "agents.deviceAndRuntime": "Device & runtime",
+  "agents.deviceAndRuntime": "Machine & runtime",
   "agents.configureBinding": "Configure runtime & binding",
   "storage.refreshUsage": "Refresh usage",
   "storage.disableUploadsPreset": "Disable uploads (0 B)",
@@ -2832,48 +2850,47 @@ export const en = {
   "connectors.composioSuspendedHint":
     "This Organization is suspended, so Composio configuration is read-only.",
   "runtime.filterAllDevices": "All ({count})",
-  "runtime.filterLocalDevices": "Local devices ({count})",
+  "runtime.filterLocalDevices": "Local machines ({count})",
   "runtime.filterCloudRuntimes": "Cloud runtimes ({count})",
   "runtime.activeWorkspacesGroup": "Active workspaces",
   "runtime.archivedWorkspacesGroup": "Archived workspaces",
   "runtime.allWorkspacesCheckboxHint":
     "Automatically enable in all current and future workspaces.",
-  "runtime.emptyDevicesTitle": "No devices or cloud runtimes connected",
+  "runtime.emptyDevicesTitle": "No machines or cloud runtimes connected",
   "runtime.emptyDevicesDetail":
     "Enroll a local machine running the OwlSpace daemon or connect a managed cloud agent runtime.",
-  "fleet.retireMachine": "Retire permanently",
-  "fleet.retireMachineTitle": "Retire device permanently",
+  "fleet.retireMachine": "Delete machine",
+  "fleet.retireMachineTitle": "Delete machine",
   "fleet.retireMachineSummary":
-    "Permanently retire “{name}” from {organization}? This cannot be undone and the device cannot be recovered later.",
+    "Delete “{name}” from {organization}? This can’t be undone.",
   "fleet.retireMachineEffects":
-    "Retirement revokes its credential, cancels pending recovery and Agent connect codes, detaches all Workspaces, and removes its Agents. Existing conversations and activity history remain.",
+    "This invalidates the machine’s credentials and pending recovery and connection codes. It removes the machine and its Agents from all workspaces. Conversations and history are kept.",
   "fleet.retireMachineWorkspaces":
     "Currently attached Workspaces: {workspaces}",
   "fleet.retireMachineHiddenWorkspaces":
     "Attachments in Workspaces you cannot view are also removed.",
-  "fleet.retireMachineConfirm":
-    "I understand “{name}” will be permanently retired and cannot be recovered.",
-  "fleet.machineRetiredToast": "“{name}” was permanently retired.",
+  "fleet.retireMachineConfirm": "I understand “{name}” can’t be recovered.",
+  "fleet.machineRetiredToast": "Deleted “{name}”.",
   "fleet.revokedRecoverOwnerHint":
-    "This device’s credential is revoked, but its registration is preserved. Issue a one-time recovery code to reconnect it, or permanently retire it if you no longer use it.",
+    "Credentials revoked. Generate a recovery code to reconnect this machine, or delete it.",
   "fleet.revokedRecoverSuspendedHint":
-    "This device’s credential is revoked. Recovery codes cannot be issued while this Organization is suspended, but you can still permanently retire the device.",
+    "Credentials revoked. The organization is suspended, so you can’t reconnect this machine yet. You can still delete it.",
   "fleet.revokedRecoverAdminHint":
-    "This device’s credential is revoked. Only its owner can issue a recovery code, or an Organization admin can permanently retire it.",
-  "fleet.issueRecoveryCode": "Issue recovery code",
+    "Credentials revoked. Only the owner can generate a recovery code. Organization admins can delete the machine.",
+  "fleet.issueRecoveryCode": "Generate recovery code",
   "fleet.recoveryCodeTitle": "Recover “{name}”",
   "fleet.recoveryCodeDetail":
     "Run this command once on “{name}” to replace its revoked credential. The code stays in memory only and expires at {expires}.",
   "fleet.recoveryProfileHint":
-    "Automatically matches this device’s local profile (including non-default aliases). If multiple profiles exist, run owlspace profile list and add --profile.",
+    "The command matches this machine’s local profile. If you have multiple profiles, run owlspace profile list and add --profile.",
   "fleet.recoveryRetireNote":
-    "If this device is permanently retired before redemption, this recovery code stops working.",
+    "This code stops working if the machine is deleted before use.",
   "validation.webhookWorkspaces":
     "Select at least one Workspace, or switch to all inheriting Workspaces.",
   "webhooks.targetWorkspaces": "Target Workspaces",
   "webhooks.targetWorkspacesHint":
     "Only active Workspaces that inherit Organization webhooks receive deliveries. Archived Workspaces remain selectable and pause delivery while archived.",
-  "webhooks.allInheritingWorkspaces": "All inheriting Workspaces",
+  "webhooks.allInheritingWorkspaces": "All workspaces that inherit settings",
   "webhooks.selectedWorkspaces": "Selected Workspaces",
   "webhooks.chooseWorkspaces": "Choose Workspaces",
   "webhooks.archivedPaused": "Archived · delivery paused",
@@ -2881,7 +2898,7 @@ export const en = {
   "webhooks.moreWorkspaces": "+{count} more",
   "webhooks.unlistedWorkspace": "Not in loaded Workspace list",
   "webhooks.unlistedWorkspacesNotice":
-    "Some targeted Workspaces are not in the current list. Leaving the selection unchanged preserves them on save.",
+    "Some selected workspaces aren’t listed. Saving without changing scope keeps them.",
   "webhooks.noSelectableWorkspaces":
     "No active or archived Workspaces are available in the current list.",
   "webhooks.archivedWorkspaceDeliveryPaused":

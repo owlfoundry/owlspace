@@ -1,4 +1,12 @@
 import {
+  runtimeDraft,
+  runtimeEdits,
+  runtimeValues,
+  changeRuntimeHarness,
+  replaceRuntime,
+  type RuntimeDraft,
+} from "../../api/runtime-config-draft";
+import {
   daemonStatusCommand,
   discoverRuntimesCommand,
   qualifyRuntimeCommand,
@@ -15,10 +23,13 @@ import {
   AgentBadge,
   Button,
   ErrorState,
+  Field,
+  Select,
+  Option,
   Input,
   Pill,
 } from "../../components/ui";
-import { field, useAction } from "../../components/ui/action";
+import { useAction } from "../../components/ui/action";
 import type { Scope as ProjectScope } from "../../api/workspace-cache";
 
 const runtimes: Record<string, { label: string; icon?: string }> = {
@@ -302,19 +313,12 @@ const sourceName = {
   remote_desired: "runtime.sourceRemote",
   auto_detected: "runtime.sourceAuto",
 } satisfies Record<Schema<"RuntimeConfigSource">, Key>;
-const runtimeFields = [
-  { key: "harness", label: "runtime.fieldHarness", max: 64 },
-  { key: "channel", label: "runtime.fieldChannel", max: 64 },
-  { key: "model", label: "runtime.fieldModel", max: 128 },
-  { key: "reasoning_effort", label: "runtime.fieldEffort", max: 32 },
-  { key: "max_concurrent_turns", label: "runtime.concurrentTurns", max: 256 },
-] as const;
-
 export function AgentRuntime({
   path,
   agent,
   observedMachine,
   edit,
+  editLane,
   floatingSaveBar = false,
   refresh,
 }: {
@@ -323,28 +327,55 @@ export function AgentRuntime({
   observedMachine?:
     Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
   edit: boolean;
+  editLane: boolean;
   floatingSaveBar?: boolean;
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
   const action = useAction();
-  const [dirty, setDirty] = useState(false);
-  const [formEpoch, setFormEpoch] = useState(0);
-  useNavigationDraft(edit && dirty, "machine");
-  useNavigationLock(action.pending);
+  const [draft, setDraft] = useState<Partial<RuntimeDraft>>({});
   const heading = useId();
-  const lists = {
-    harness: `${heading}-runtimes`,
-    channel: `${heading}-methods`,
-  };
   const config = agent.desired_runtime_config;
   const observed = agent.observed_runtime_state;
-  const [harness, setHarness] = useState(config?.harness ?? "");
-  const verifiedChannels =
-    observedMachine?.harnesses.find(
-      (detected) =>
-        detected.harness === (harness.trim() || observed?.effective.harness),
+  const effective = observed?.effective;
+  const saved = runtimeDraft(config);
+  const values = runtimeValues(saved, draft, editLane);
+  const detected = observedMachine?.harnesses ?? [];
+  const channels = (harness: string) =>
+    detected.find(
+      (runtime) => runtime.harness === (harness || effective?.harness),
     )?.available_channels ?? [];
+  // The PUT replaces the entire object. Apply only edited fields to the latest
+  // saved projection, including an explicit clear when switching runtimes.
+  if (
+    editLane &&
+    draft.harness !== undefined &&
+    values.harness !== saved.harness
+  )
+    values.channel = changeRuntimeHarness(
+      values,
+      values.harness,
+      channels(values.harness),
+    ).channel;
+  const dirty = Object.keys(runtimeEdits(saved, values)).length > 0;
+  useNavigationDraft(edit && dirty, "machine");
+  useNavigationLock(action.pending);
+  const harnesses = [
+    ...new Set(
+      [
+        ...detected.map(({ harness }) => harness),
+        saved.harness,
+        values.harness,
+      ].filter(Boolean),
+    ),
+  ];
+  const difference =
+    effective &&
+    (Object.keys(saved) as (keyof RuntimeDraft)[]).some(
+      (key) => saved[key] && saved[key] !== String(effective[key] ?? ""),
+    );
+  const set = (key: keyof RuntimeDraft, value: string) =>
+    setDraft(runtimeEdits(saved, { ...values, [key]: value }));
   const save = (body: Schema<"SetAgentRuntimeConfig">) =>
     action.run(async () => {
       ensureOk(
@@ -355,168 +386,177 @@ export function AgentRuntime({
           )
         ).response,
       );
-      setDirty(false);
       await refresh();
+      setDraft({});
     });
-  const discard = () => {
-    setHarness(config?.harness ?? "");
-    setDirty(false);
-    setFormEpoch((value) => value + 1);
-  };
+  const channelChoices = [
+    ...new Set([...channels(values.harness), values.channel].filter(Boolean)),
+  ];
+  const badge = effective?.harness ? agentRuntimeIcon(effective.harness) : {};
   return (
     <section className="runtime-comparison" aria-labelledby={heading}>
-      <div className="row spread operation-wrap">
-        <h2 id={heading}>{t("runtime.settingsTitle")}</h2>
-        {edit && config && !dirty && (
-          <Button
-            variant="quiet"
-            size="sm"
-            disabled={action.pending}
-            onClick={() => void save({})}
-          >
-            {t("runtime.clearRuntimeConfiguration")}
-          </Button>
+      <h2 id={heading}>{t("runtime.settingsTitle")}</h2>
+      <div className="runtime-effective">
+        {effective?.harness ? (
+          <>
+            <AgentBadge
+              name={runtimeName(effective.harness)}
+              status={agent.presence}
+              {...badge}
+            />
+            <div>
+              <strong>{runtimeName(effective.harness)}</strong>
+              <div className="meta">
+                {[effective.model, effective.channel]
+                  .filter(Boolean)
+                  .join(" · ") || t("runtime.effectiveRuntime")}
+              </div>
+            </div>
+          </>
+        ) : (
+          <span>{t("runtime.unavailableNoRuntimeStateHasBeenReported")}</span>
+        )}
+        {difference && observed && (
+          <Pill tone="warning">
+            {t(
+              observed.config_source === "local_override"
+                ? sourceName.local_override
+                : "runtime.savedConfigPending",
+            )}
+          </Pill>
         )}
       </div>
-      <p className="muted">{t("runtime.selectionHint")}</p>
-      <form
-        key={formEpoch}
-        className="runtime-config-form"
-        onChange={(event) => {
-          const data = new FormData(event.currentTarget);
-          setHarness(field(data, "harness"));
-          setDirty(
-            runtimeFields.some(
-              ({ key }) =>
-                field(data, key).trim() !== String(config?.[key] ?? ""),
-            ),
-          );
-        }}
-        onSubmit={(event) => {
-          event.preventDefault();
-          if (!edit || !dirty || action.pending) return;
-          const data = new FormData(event.currentTarget);
-          const turns = field(data, "max_concurrent_turns");
-          void save({
-            harness: field(data, "harness").trim() || null,
-            channel: field(data, "channel").trim() || null,
-            model: field(data, "model").trim() || null,
-            reasoning_effort: field(data, "reasoning_effort").trim() || null,
-            max_concurrent_turns: turns ? Number(turns) : null,
-          });
-        }}
-      >
-        <div className="runtime-field-list">
-          {runtimeFields.map(({ key, label, max }) => (
-            <div className="runtime-field-item" key={key}>
-              <div className="row spread runtime-field-head">
-                <label
-                  className="runtime-field-label"
-                  id={`${heading}-${key}`}
-                  htmlFor={`${heading}-input-${key}`}
+      {!effective?.harness && (
+        <RuntimeLocalGuidance
+          mode={agent.presence === "offline" ? "offline" : "discover"}
+        />
+      )}
+      {edit && (
+        <form
+          className="runtime-config-form"
+          onSubmit={(event) => {
+            event.preventDefault();
+            if (dirty && !action.pending) void save(replaceRuntime(values));
+          }}
+        >
+          <Field label={t("runtime.detectedRuntimes")}>
+            <Select
+              value={values.harness}
+              disabled={!editLane || action.pending}
+              onValueChange={(harness) =>
+                setDraft(
+                  runtimeEdits(
+                    saved,
+                    changeRuntimeHarness(values, harness, channels(harness)),
+                  ),
+                )
+              }
+            >
+              <Option value="">{t("runtime.automatic")}</Option>
+              {harnesses.map((harness) => (
+                <Option
+                  value={harness}
+                  key={harness}
+                  icon={
+                    <AgentBadge
+                      name={runtimeName(harness)}
+                      status="unknown"
+                      {...agentRuntimeIcon(harness)}
+                    />
+                  }
                 >
-                  {t(label)}
-                </label>
-                <small className="muted">
-                  {t("runtime.observedRuntime")}:{" "}
-                  <code>{observed?.effective[key] ?? "—"}</code>
-                </small>
-              </div>
-              {edit ? (
+                  {runtimeName(harness)}
+                </Option>
+              ))}
+            </Select>
+          </Field>
+          <Field label={t("runtime.optionalModel")}>
+            <Input
+              value={values.model}
+              maxLength={128}
+              disabled={action.pending}
+              placeholder={t("runtime.automatic")}
+              onChange={(event) => set("model", event.currentTarget.value)}
+            />
+          </Field>
+          <details className="runtime-advanced">
+            <summary>{t("runtime.advancedSettings")}</summary>
+            <div className="stack">
+              <Field label={t("runtime.fieldChannel")}>
+                <Select
+                  value={values.channel}
+                  disabled={!editLane || action.pending}
+                  onValueChange={(channel) => set("channel", channel)}
+                >
+                  <Option value="">{t("runtime.automatic")}</Option>
+                  {channelChoices.map((channel) => (
+                    <Option key={channel} value={channel}>
+                      {channel}
+                    </Option>
+                  ))}
+                </Select>
+              </Field>
+              <Field label={t("runtime.fieldEffort")}>
                 <Input
-                  id={`${heading}-input-${key}`}
-                  aria-labelledby={`${heading}-${key}`}
-                  name={key}
-                  disabled={action.pending}
+                  value={values.reasoning_effort}
+                  maxLength={32}
                   placeholder={t("runtime.automatic")}
-                  {...(key === "max_concurrent_turns"
-                    ? { type: "number", min: 1, max }
-                    : { maxLength: max })}
-                  defaultValue={config?.[key] ?? ""}
-                  list={
-                    key === "harness" || key === "channel"
-                      ? lists[key]
-                      : undefined
+                  disabled={action.pending}
+                  onChange={(event) =>
+                    set("reasoning_effort", event.currentTarget.value)
                   }
                 />
-              ) : (
-                <code className="runtime-readonly-value">
-                  {config?.[key] ?? t("runtime.automatic")}
-                </code>
+              </Field>
+              <Field label={t("runtime.concurrentTurns")}>
+                <Input
+                  type="number"
+                  min={1}
+                  max={256}
+                  value={values.max_concurrent_turns}
+                  placeholder={t("runtime.automatic")}
+                  disabled={action.pending}
+                  onChange={(event) =>
+                    set("max_concurrent_turns", event.currentTarget.value)
+                  }
+                />
+              </Field>
+              {editLane && config && !dirty && (
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={action.pending}
+                  onClick={() => void save({})}
+                >
+                  {t("runtime.clearRuntimeConfiguration")}
+                </Button>
               )}
             </div>
-          ))}
-        </div>
-        {edit && (
-          <>
-            <datalist id={lists.harness}>
-              {observedMachine?.harnesses.map((runtime) => (
-                <option key={runtime.harness} value={runtime.harness}>
-                  {runtimeName(runtime.harness)}
-                </option>
-              ))}
-            </datalist>
-            <datalist id={lists.channel}>
-              {verifiedChannels.map((channel) => (
-                <option key={channel} value={channel} />
-              ))}
-            </datalist>
-          </>
-        )}
-        <ErrorState error={action.error} />
-        <div className="row spread operation-wrap runtime-summary">
-          <div className="row operation-wrap muted">
-            {observed ? (
-              <>
-                <Pill>
-                  {observed.effective.harness
-                    ? t(sourceName[observed.config_source])
-                    : t("runtime.noneSelected")}
-                </Pill>
-                <span>
-                  {t("runtime.reported")} <Time value={observed.reported_at} />
-                </span>
-              </>
-            ) : (
-              t("runtime.unavailableNoRuntimeStateHasBeenReported")
-            )}
-          </div>
-          {edit && !floatingSaveBar && (
-            <div className="row operation-wrap">
-              <Button type="submit" disabled={!dirty || action.pending}>
-                {action.pending
-                  ? t("auth.saving")
-                  : t("runtime.saveRuntimeConfiguration")}
-              </Button>
-            </div>
-          )}
-        </div>
-        {edit && floatingSaveBar && (dirty || action.pending) && (
-          <div className="drawer-save-bar" role="region">
-            <span className="muted">{t("agents.unsavedChanges")}</span>
-            <div className="row">
-              <Button
-                variant="quiet"
-                size="sm"
-                disabled={action.pending}
-                onClick={discard}
-              >
-                {t("agents.discardChanges")}
-              </Button>
+          </details>
+          <ErrorState error={action.error} />
+          {(!floatingSaveBar || dirty || action.pending) && (
+            <div className={floatingSaveBar ? "drawer-save-bar" : "row"}>
+              {dirty && (
+                <Button
+                  variant="quiet"
+                  size="sm"
+                  disabled={action.pending}
+                  onClick={() => setDraft({})}
+                >
+                  {t("agents.discardChanges")}
+                </Button>
+              )}
               <Button
                 type="submit"
                 variant="primary"
                 size="sm"
                 disabled={!dirty || action.pending}
               >
-                {action.pending
-                  ? t("auth.saving")
-                  : t("runtime.saveRuntimeConfiguration")}
+                {action.pending ? t("auth.saving") : t("common.save")}
               </Button>
             </div>
-          </div>
-        )}
-      </form>
+          )}
+        </form>
+      )}
     </section>
   );
 }

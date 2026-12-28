@@ -3,7 +3,7 @@ import { test } from "node:test";
 import { setTimeout as nextTask } from "node:timers/promises";
 import { fileURLToPath, URL } from "node:url";
 import {
-  InfiniteQueryObserver,
+  QueryObserver,
   QueryClient,
   QueryClientProvider,
 } from "@tanstack/react-query";
@@ -358,7 +358,7 @@ test("a projected message offers full content but cannot rewrite or copy the pro
         response: new globalThis.Response(null, { status: 503 }),
       }));
       const options = channelHistoryOptions(path, 0);
-      const history = { pages: [page], pageParams: [null] };
+      const history = page;
       client.setQueryData(options.queryKey, history);
       const other = channelHistoryOptions(
         { ...path, workspace: "other" },
@@ -367,7 +367,7 @@ test("a projected message offers full content but cannot rewrite or copy the pro
       const nextGeneration = channelHistoryOptions(path, 1).queryKey;
       client.setQueryData(other, history);
       client.setQueryData(nextGeneration, history);
-      const observer = new InfiniteQueryObserver(client, {
+      const observer = new QueryObserver(client, {
         ...options,
         refetchOnMount: false,
       });
@@ -385,18 +385,17 @@ test("a projected message offers full content but cannot rewrite or copy the pro
         exact: true,
       });
       assert.equal(observer.getCurrentResult().error?.status, 503);
-      const [row, untouched] =
-        observer.getCurrentResult().data.pages[0].messages;
+      const [row, untouched] = observer.getCurrentResult().data.messages;
       assert.equal(row.revision, updated.revision);
       assert.equal(row.body, "Revised body.");
       assert.equal(row.body_bytes, 13);
       assert.equal(untouched.revision, message.revision);
       assert.equal(
-        client.getQueryData(other).pages[0].messages[0].revision,
+        client.getQueryData(other).messages[0].revision,
         message.revision,
       );
       assert.equal(
-        client.getQueryData(nextGeneration).pages[0].messages[0].revision,
+        client.getQueryData(nextGeneration).messages[0].revision,
         message.revision,
       );
       await applyChannelMessageEdit(
@@ -407,7 +406,7 @@ test("a projected message offers full content but cannot rewrite or copy the pro
         () => {},
       );
       assert.equal(
-        client.getQueryData(options.queryKey).pages[0].messages[0].revision,
+        client.getQueryData(options.queryKey).messages[0].revision,
         updated.revision,
       );
     },
@@ -428,7 +427,7 @@ test("a projected message offers full content but cannot rewrite or copy the pro
         return finish.promise;
       });
       const options = channelHistoryOptions(path, 0);
-      const pending = client.fetchInfiniteQuery(options);
+      const pending = client.fetchQuery(options);
       const signal = await started.promise;
       const invalid = new Error("Identity changed");
       try {
@@ -503,84 +502,214 @@ test("a projected message offers full content but cannot rewrite or copy the pro
   );
 
   await t.test(
-    "live refresh before any earlier-page request keeps the first visible message in the window",
+    "a channels hint reads just the server tail and visible blocks after browsing 20 pages",
     async (t) => {
-      const { channelHistoryOptions } = await vite.ssrLoadModule(
-        "/src/api/discussion-queries.ts",
-      );
+      const {
+        channelBrowseOptions,
+        channelHistoryOptions,
+        channelHistoryBlockOptions,
+      } = await vite.ssrLoadModule("/src/api/discussion-queries.ts");
       const client = new QueryClient({
         defaultOptions: { queries: { staleTime: Infinity, retry: false } },
       });
       const path = { ...scope, channel: "thread" };
       const requests = [];
-      const messages = Array.from({ length: 202 }, (_, i) => ({
+      const messages = Array.from({ length: 1051 }, (_, i) => ({
         id: `message-${i + 1}`,
         seq: i + 1,
         revision: 1,
-        mentioned_account_ids: [],
+        attachment_count: 0,
       }));
-      let end = 200;
+      let end = 1050;
       t.mock.method(api, "GET", async (route, { params }) => {
         assert.match(route, /\/channels\/\{channel\}\/messages$/);
         assert.deepEqual(params.path, path);
         requests.push(params.query);
-        const { after_seq: after, limit } = params.query;
-        const first = after ?? Math.max(0, end - limit);
+        const { before_seq: before, after_seq: after, limit } = params.query;
+        const right = before === undefined ? end : before - 1;
+        const first = after ?? Math.max(0, right - limit);
+        const last = Math.min(right, first + limit);
         return {
           response: new globalThis.Response(),
           data: {
-            messages: messages.slice(first, Math.min(end, first + limit)),
+            messages: messages.slice(first, last),
             has_earlier: first > 0,
-            has_more: after !== undefined && first + limit < end,
+            has_more: after !== undefined && last < end,
+            next_after_seq: after !== undefined && last < end ? last : null,
           },
         };
       });
-      const options = channelHistoryOptions(path, 0);
-      await client.fetchInfiniteQuery(options);
-      const query = new InfiniteQueryObserver(client, options);
-      const stop = query.subscribe(() => {});
+      const tail = channelHistoryOptions(path, 0);
+      assert.equal((await client.fetchQuery(tail)).messages[0].seq, 1001);
+      const browse = Array.from({ length: 20 }, (_, i) =>
+        channelBrowseOptions(path, 0, { before_seq: 1001 - i * 50 }),
+      );
+      for (const option of browse) await client.fetchQuery(option);
+      const visible = [0, 50].map((start) =>
+        channelHistoryBlockOptions(path, 0, start, true),
+      );
+      const offscreen = channelHistoryBlockOptions(path, 0, 700, false);
+      await Promise.all(
+        [...visible, offscreen].map((option) => client.fetchQuery(option)),
+      );
+      const observers = [
+        tail,
+        ...visible,
+        offscreen,
+        ...browse.map((option) => ({ ...option, enabled: false })),
+      ].map((option) => new QueryObserver(client, option));
+      const stops = observers.map((observer) => observer.subscribe(() => {}));
       t.after(() => {
-        stop();
+        stops.forEach((stop) => stop());
         client.clear();
       });
-      const entries = () => historyEntries(query.getCurrentResult().data.pages);
-      const firstVisible = entries()[0];
-      assert.equal(firstVisible.id, "message-151");
-      assert.deepEqual(query.getCurrentResult().data.pageParams, [
-        { after_seq: 150 },
-      ]);
+      requests.length = 0;
       end++;
-      await refreshWorkspaceQueries(client, scope, "channels");
-      assert.equal(entries()[0], firstVisible);
-      assert.equal(query.getCurrentResult().data.pages.at(-1).has_more, true);
-      await query.fetchNextPage({ cancelRefetch: false });
-      assert.equal(entries()[0], firstVisible);
-      assert.equal(entries().at(-1).id, "message-201");
-      end++;
-      messages[150] = {
-        ...firstVisible,
+      messages[0] = {
+        ...messages[0],
         revision: 2,
-        mentioned_account_ids: ["alex"],
+        deleted_at: "2026-01-01T00:00:00Z",
+      };
+      messages[50] = { ...messages[50], attachment_count: 1 };
+      messages[700] = {
+        ...messages[700],
+        revision: 2,
+        body: "edited offscreen",
       };
       await refreshWorkspaceQueries(client, scope, "channels");
-      assert.equal(entries()[0].id, firstVisible.id);
-      assert.equal(entries()[0].revision, 2);
-      assert.deepEqual(entries()[0].mentioned_account_ids, ["alex"]);
-      assert.equal(entries().at(-1).id, "message-202");
-      messages[150] = {
-        ...firstVisible,
-        revision: 3,
-        deleted_at: "2026-01-01T12:00:00Z",
-      };
-      await refreshWorkspaceQueries(client, scope, "channels");
-      assert.equal(entries()[0].id, firstVisible.id);
-      assert.equal(entries()[0].deleted_at, messages[150].deleted_at);
-      assert.equal(entries().length, 52);
-      assert.deepEqual(requests.slice(0, 3), [
-        { limit: 50 },
-        { after_seq: 150, limit: 50 },
-        { after_seq: 200, limit: 50 },
-      ]);
+      assert.deepEqual(
+        requests.map(({ after_seq }) => after_seq).sort((a, b) => a - b),
+        [0, 50, 1050],
+      );
+      assert.ok(
+        requests.every(
+          ({ before_seq, limit }) => before_seq === undefined && limit === 50,
+        ),
+      );
+      const merged = historyEntries(
+        [...browse, tail, ...visible, offscreen].map(({ queryKey }) =>
+          client.getQueryData(queryKey),
+        ),
+      );
+      assert.equal(merged.length, 1051);
+      assert.equal(merged[0].deleted_at, messages[0].deleted_at);
+      assert.equal(
+        merged[50].attachment_count,
+        1,
+        "enrichment updates even at equal revision",
+      );
+      assert.equal(
+        merged[700].revision,
+        1,
+        "offscreen history is not replayed",
+      );
+      assert.equal(
+        client.getQueryState(offscreen.queryKey).isInvalidated,
+        true,
+      );
+      observers[3].setOptions({ ...offscreen, enabled: true });
+      await observers[3].refetch({ cancelRefetch: false });
+      assert.equal(
+        client.getQueryData(offscreen.queryKey).messages[0].body,
+        "edited offscreen",
+      );
+      assert.equal(requests.at(-1).after_seq, 700);
+    },
+  );
+
+  await t.test(
+    "a missing deep link preserves the draft until channel access is denied",
+    async (t) => {
+      const { channelBrowseOptions, channelHistoryOptions } =
+        await vite.ssrLoadModule("/src/api/discussion-queries.ts");
+      const { channelOutbox } = await vite.ssrLoadModule(
+        "/src/api/channel-outbox.ts",
+      );
+      const path = { ...scope, channel: "around-access" };
+      const outbox = channelOutbox(path, 0).queryKey;
+      const latest = channelHistoryOptions(path, 0).queryKey;
+      const seek = channelBrowseOptions(path, 0, {
+        around_message_id: "missing",
+      });
+      queryClient.setQueryData(outbox, { entries: [{ draft: "keep this" }] });
+      queryClient.setQueryData(latest, { messages: [summary] });
+      const requests = [];
+      let allowed = true;
+      t.mock.method(api, "GET", async (route, { params }) => {
+        const isHistory = route.endsWith("/messages");
+        requests.push(
+          isHistory ? params.query.around_message_id : "authorize channel",
+        );
+        return isHistory || !allowed
+          ? { response: new globalThis.Response(null, { status: 404 }) }
+          : { response: new globalThis.Response(), data: { id: path.channel } };
+      });
+      await assert.rejects(queryClient.fetchQuery(seek), { status: 404 });
+      assert.deepEqual(requests, ["missing", "authorize channel"]);
+      assert.ok(queryClient.getQueryData(outbox));
+      assert.ok(queryClient.getQueryData(latest));
+      allowed = false;
+      await assert.rejects(queryClient.fetchQuery(seek));
+      assert.equal(queryClient.getQueryData(outbox), undefined);
+      assert.equal(queryClient.getQueryData(latest), undefined);
+    },
+  );
+
+  await t.test(
+    "a hint replaces an in-flight revision read without cancelling a prepend",
+    async (t) => {
+      const { channelBrowseOptions, channelHistoryBlockOptions } =
+        await vite.ssrLoadModule("/src/api/discussion-queries.ts");
+      const client = new QueryClient({
+        defaultOptions: { queries: { retry: false } },
+      });
+      const path = { ...scope, channel: "concurrency" };
+      const browse = channelBrowseOptions(path, 0, { before_seq: 51 });
+      const block = channelHistoryBlockOptions(path, 0, 50, true);
+      const older = Promise.withResolvers();
+      const pendingBlock = Promise.withResolvers();
+      const startedBrowse = Promise.withResolvers();
+      const startedBlock = Promise.withResolvers();
+      let blockReads = 0;
+      const ok = (revision, seq) => ({
+        response: new globalThis.Response(),
+        data: { messages: [{ id: `m${seq}`, seq, revision }], has_more: false },
+      });
+      t.mock.method(api, "GET", async (_route, { params, signal }) => {
+        if (params.query.before_seq) {
+          startedBrowse.resolve(signal);
+          return older.promise;
+        }
+        if (++blockReads === 1) {
+          startedBlock.resolve(signal);
+          return pendingBlock.promise;
+        }
+        return ok(2, 51);
+      });
+      const prepend = client.fetchQuery(browse);
+      const stop = new QueryObserver(client, block).subscribe(() => {});
+      try {
+        const [browseSignal, blockSignal] = await Promise.all([
+          startedBrowse.promise,
+          startedBlock.promise,
+        ]);
+        await refreshWorkspaceQueries(client, scope, "channels");
+        assert.equal(browseSignal.aborted, false);
+        assert.equal(blockSignal.aborted, true);
+        older.resolve(ok(1, 50));
+        pendingBlock.resolve(ok(1, 51));
+        assert.equal((await prepend).messages[0].seq, 50);
+        assert.equal(
+          client.getQueryData(block.queryKey).messages[0].revision,
+          2,
+        );
+        assert.equal(blockReads, 2);
+      } finally {
+        stop();
+        older.resolve(ok(1, 50));
+        pendingBlock.resolve(ok(1, 51));
+        client.clear();
+      }
     },
   );
 
@@ -1202,6 +1331,24 @@ test(
   },
 );
 
+async function settleFailure(queryClient, queryKey, status, submit) {
+  const settled = Promise.withResolvers();
+  const stop = queryClient.getQueryCache().subscribe(({ type }) => {
+    if (type !== "updated") return;
+    const entry = queryClient.getQueryData(queryKey)?.entries[0];
+    if (entry?.failure?.error?.status === status) settled.resolve(entry);
+  });
+  try {
+    await act(async () => {
+      submit();
+      await settled.promise;
+    });
+    return settled.promise;
+  } finally {
+    stop();
+  }
+}
+
 test("the outbox unlocks drafts immediately, retries the same request, and publishes receipts before background refresh", async (t) => {
   const { vite, root } = await lifecycleHarness(t, {
     fetch: async () =>
@@ -1226,6 +1373,10 @@ test("the outbox unlocks drafts immediately, retries the same request, and publi
   const refresh = Promise.withResolvers();
   const path = { ...scope, channel: "thread" };
   const cacheKey = channelAcknowledgments(path, 0).queryKey;
+  const { channelOutbox } = await vite.ssrLoadModule(
+    "/src/api/channel-outbox.ts",
+  );
+  const outboxKey = channelOutbox(path, 0).queryKey;
   t.mock.method(queryClient, "invalidateQueries", () => refresh.promise);
   t.mock.method(api, "POST", async (_route, options) => {
     requests.push(options);
@@ -1345,10 +1496,12 @@ test("the outbox unlocks drafts immediately, retries the same request, and publi
       editor.setReplyId(undefined);
       editor.setDraft("stale thread");
     });
-    await act(() => editor.send());
+    const conflict = await settleFailure(queryClient, outboxKey, 409, () =>
+      editor.send(),
+    );
     assert.equal(requests.length, 4);
-    assert.equal(editor.entries[0].failure.error.status, 409);
-    assert.equal(editor.entries[0].failure.uncertain, false);
+    assert.equal(conflict.failure.error.status, 409);
+    assert.equal(conflict.failure.uncertain, false);
     await act(() => editor.retry(editor.entries[0]));
     assert.equal(requests.length, 4, "a definitive conflict is not replayed");
     await act(() => editor.restore(editor.entries[0]));
@@ -1397,23 +1550,6 @@ async function replayConflictRestoresDraft(t) {
   });
   const posts = [];
 
-  async function settleFailure(status, submit) {
-    const settled = Promise.withResolvers();
-    const stop = queryClient.getQueryCache().subscribe(({ type }) => {
-      if (type !== "updated") return;
-      const entry = queryClient.getQueryData(queryKey)?.entries[0];
-      if (entry?.failure?.error?.status === status) settled.resolve(entry);
-    });
-    try {
-      await act(async () => {
-        submit();
-        await settled.promise;
-      });
-      return settled.promise;
-    } finally {
-      stop();
-    }
-  }
   const reserve = t.mock.fn();
   const refresh = t.mock.method(
     queryClient,
@@ -1466,14 +1602,18 @@ async function replayConflictRestoresDraft(t) {
       editor.setDraft("Draft with attachment");
       editor.setFile(file);
     });
-    const unconfirmed = await settleFailure(503, () => editor.send());
+    const unconfirmed = await settleFailure(queryClient, queryKey, 503, () =>
+      editor.send(),
+    );
     assert.equal(unconfirmed.failure.uncertain, true);
     assert.equal(unconfirmed.intent, intent);
     assert.equal(remove.mock.callCount(), 0);
 
     await mount(4);
     // The outbox settles the conflict after cancelling the upload intent.
-    const conflict = await settleFailure(409, () => editor.retry(unconfirmed));
+    const conflict = await settleFailure(queryClient, queryKey, 409, () =>
+      editor.retry(unconfirmed),
+    );
     assert.deepEqual(
       posts,
       [posts[0], posts[0]],

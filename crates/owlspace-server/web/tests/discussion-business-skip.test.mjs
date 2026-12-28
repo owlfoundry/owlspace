@@ -26,8 +26,8 @@ test("business skip codes in the Browser JSON render as skipped in mentions and 
     };
     for (const [reason, label] of [
       ["business_skip_disabled", "Agent disabled"],
-      ["business_skip_insufficient_capacity", "Insufficient capacity"],
-      ["business_skip_capacity_contended", "Capacity in use"],
+      ["business_skip_insufficient_capacity", "At capacity"],
+      ["business_skip_capacity_contended", "Busy"],
     ]) {
       const deliveries = JSON.parse(
         `[{"agent_id":"test-agent","status":"failed","reason":"${reason}"}]`,

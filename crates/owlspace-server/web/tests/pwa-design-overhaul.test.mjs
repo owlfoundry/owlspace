@@ -395,7 +395,7 @@ test("MachinesPage renders flat unified directory filter and All workspaces clou
     }),
     `/organization/settings/machines`,
   );
-  assert.match(listHtml, /Local devices/);
+  assert.match(listHtml, /Local machines/);
   assert.match(listHtml, /Cloud runtimes/);
   assert.match(listHtml, /Workstation/);
   assert.match(listHtml, /Hosted Runtime/);
@@ -845,14 +845,14 @@ test("AddCloudMachine prefills provider names, preserves manual edits, collapses
     assert.equal(footers.length, 1);
     assert.match(footers[0].textContent, /Cancel.*Connect service/);
 
-    // Default device name field uses Device name label and updates across provider switches.
+    // Default device name field uses Machine name label and updates across provider switches.
     const nameLabelId = nameInput().getAttribute("aria-labelledby");
     const nameLabel = dom.findAll(
       dom.container,
       (el) => el.getAttribute("id") === nameLabelId,
     );
     assert.equal(nameLabel.length, 1);
-    assert.equal(nameLabel[0].textContent, "Device name");
+    assert.equal(nameLabel[0].textContent, "Machine name");
     assert.equal(dom.reactProps(nameInput()).value, "A13N Service");
 
     const advancedBtn = findButton((el) =>
