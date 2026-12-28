@@ -9,18 +9,16 @@ import { Link, useLocation, useNavigate } from "react-router";
 import { useWorkspaceSocket } from "../api/ws";
 import type { Schema } from "../api/session";
 import { SettingsPage } from "../components/layout/PageLayout";
-import {
-  Button,
-  Combobox,
-  Dialog,
-  ErrorState,
-  Icon,
-  WorkspaceMark,
-} from "../components/ui";
+import { Button, Dialog, ErrorState, Icon } from "../components/ui";
 import { CommandPalette } from "../components/ui/CommandPalette";
 import { useAction } from "../components/ui/action";
 import { useLocale } from "../i18n/provider";
 import { signOut } from "../pages/Auth";
+import {
+  CreateOrganization,
+  CreateWorkspace,
+  isOrgAdmin,
+} from "../pages/Workspace";
 import {
   firstSettings,
   inboxWorkspace,
@@ -46,11 +44,8 @@ import {
   paletteSurfaces,
   surfaceLinks,
 } from "./extension-surfaces";
-import {
-  OrganizationBadgeStrip,
-  OrganizationOptionLabel,
-  SurfaceActions,
-} from "./SurfaceActions";
+import { OrganizationBadgeStrip, SurfaceActions } from "./SurfaceActions";
+import { OrganizationPicker, WorkspacePicker } from "./WorkspaceSwitcher";
 import { SidebarAccount } from "./Sidebar";
 import {
   ConnectionStatus,
@@ -64,6 +59,10 @@ export type SettingsSignOut = {
   pending: boolean;
   error: unknown;
 };
+
+type CreationIntent = { account: string; routeKey: string } & (
+  { scope: "organization" } | { scope: "workspace"; organizationId: string }
+);
 
 export function SettingsShell({
   target,
@@ -88,7 +87,6 @@ export function SettingsShell({
   const where = useLocation();
   const navigate = useNavigate();
   const [drawer, setDrawer] = useState(false);
-  useEffect(() => setDrawer(false), [where.key]);
   const titlebar = useWindowControlsOverlay();
   const [railCollapsed, setRailCollapsed] = useState(false);
   const collapsed = railCollapsed && titlebar === "standalone";
@@ -102,6 +100,12 @@ export function SettingsShell({
     titlebar === "standalone" ? railToggle : desktopBack,
   );
   const [palette, setPalette] = useState(false);
+  const [creation, setCreation] = useState<CreationIntent>();
+  useEffect(() => {
+    setDrawer(false);
+    setCreation(undefined);
+  }, [where.key]);
+  const [draftVersion, setDraftVersion] = useState(0);
   const logout = useAction();
   const guard = useShellGuard(draftLocked || logout.pending, pageDirty, {
     tenancy,
@@ -134,6 +138,32 @@ export function SettingsShell({
 
   const { org } = target;
   const account = session.account_id;
+  const multiOrg = tenancy === "multi_organization";
+  const allowCreateWorkspace = org && isOrgAdmin(org) && !org.suspended;
+  function startCreation(scope: "organization" | "workspace") {
+    const owner = { account, routeKey: where.key };
+    let intent: CreationIntent;
+    if (scope === "organization") intent = { ...owner, scope };
+    else if (allowCreateWorkspace)
+      intent = { ...owner, scope, organizationId: org.organization_id };
+    else return;
+    guard.run((discarded) => {
+      // Clear discarded page drafts before the creation flow navigates to its result.
+      if (discarded) setDraftVersion((version) => version + 1);
+      close();
+      setCreation(intent);
+    });
+  }
+  const createOrg = () => startCreation("organization");
+  const createWorkspace = () => startCreation("workspace");
+  const activeCreation =
+    creation?.account === account &&
+    creation.routeKey === where.key &&
+    (creation.scope === "organization" ||
+      (allowCreateWorkspace && creation.organizationId === org.organization_id))
+      ? creation.scope
+      : undefined;
+  const closeCreation = () => setCreation(undefined);
   const { workspace, returnTo, state } = settingsWorkspace(
     target,
     tenancy,
@@ -228,58 +258,14 @@ export function SettingsShell({
       <span className="settings-scope">{scopeLabel}</span>
       {identityOrg && (
         <div className="workspace-switchers">
-          {target.scope === "workspace" && (
-            <Combobox
-              aria-label={t("nav.switchWorkspace")}
-              className="workspace-switcher"
-              value={target.workspace.workspace_id}
-              options={target.org.workspaces
-                .filter((item) => item.lifecycle !== "deleted")
-                .map((item) => ({
-                  value: item.workspace_id,
-                  label: item.name,
-                  icon: <WorkspaceMark name={item.name} />,
-                  description:
-                    item.lifecycle !== "active"
-                      ? t("workspace.archivedReadOnly")
-                      : undefined,
-                }))}
-              onValueChange={(id) => {
-                const next = target.org.workspaces.find(
-                  ({ workspace_id }) => workspace_id === id,
-                );
-                if (next && next !== target.workspace)
-                  switchWorkspace(target.org, next);
-              }}
-            />
-          )}
-          {tenancy === "multi_organization" ? (
-            <Combobox
-              aria-label={t("nav.switchOrganization")}
-              className={
-                target.scope === "workspace"
-                  ? "organization-switcher"
-                  : "workspace-switcher"
-              }
-              value={identityOrg.organization_id}
-              options={session.organizations.map((entry) => {
-                const badge = badges.get(entry.organization_id);
-                return {
-                  value: entry.organization_id,
-                  label: entry.name,
-                  ...(badge
-                    ? {
-                        presentation: (
-                          <OrganizationOptionLabel
-                            name={entry.name}
-                            badge={badge}
-                          />
-                        ),
-                      }
-                    : {}),
-                };
-              })}
-              onValueChange={switchOrganization}
+          {multiOrg ? (
+            <OrganizationPicker
+              org={identityOrg}
+              organizations={session.organizations}
+              badges={badges}
+              prominent={target.scope !== "workspace"}
+              onSwitch={switchOrganization}
+              onCreate={createOrg}
             />
           ) : (
             target.scope !== "workspace" && (
@@ -289,6 +275,14 @@ export function SettingsShell({
                 </bdi>
               </Tooltip>
             )
+          )}
+          {target.scope === "workspace" && (
+            <WorkspacePicker
+              org={target.org}
+              workspace={target.workspace}
+              onSwitch={(next) => switchWorkspace(target.org, next)}
+              onCreate={allowCreateWorkspace ? createWorkspace : undefined}
+            />
           )}
           <OrganizationBadgeStrip
             badge={activeBadge}
@@ -471,7 +465,10 @@ export function SettingsShell({
             id="workspace-content"
             tabIndex={-1}
           >
-            <SettingsPage width={settingsPageWidth(target.scope, target.page)}>
+            <SettingsPage
+              key={draftVersion}
+              width={settingsPageWidth(target.scope, target.page)}
+            >
               <WorkBarSlots value={{ title: barTitle, actions: barActions }}>
                 {children({
                   run: requestSignOut,
@@ -515,15 +512,49 @@ export function SettingsShell({
           close={() => setPalette(false)}
           commands={[
             ...settingsCommands(t, tenancy, org, workspace, open),
+            ...(multiOrg
+              ? [
+                  {
+                    label: t("workspace.createOrganization"),
+                    scope: t("settings.organization"),
+                    icon: "plus" as const,
+                    run: createOrg,
+                  },
+                ]
+              : []),
+            ...(allowCreateWorkspace
+              ? [
+                  {
+                    label: t("workspace.createWorkspace"),
+                    scope: org.name,
+                    icon: "plus" as const,
+                    run: createWorkspace,
+                  },
+                ]
+              : []),
             ...paletteSurfaces(links, org, workspace).map(
               ({ label, href, scope }) => ({
                 label,
-                scope,
+                scope: t(scopeLabels[scope === "account" ? "personal" : scope]),
                 run: () => openExternal(href),
               }),
             ),
           ]}
         />
+        {multiOrg && (
+          <CreateOrganization
+            open={activeCreation === "organization"}
+            close={closeCreation}
+          />
+        )}
+        {org && allowCreateWorkspace && (
+          <CreateWorkspace
+            open={activeCreation === "workspace"}
+            close={closeCreation}
+            org={org}
+            tenancy={tenancy}
+          />
+        )}
       </div>
     </NavigationGuard>
   );

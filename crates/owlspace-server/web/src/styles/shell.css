@@ -120,6 +120,7 @@
   border-color: transparent;
   background: transparent;
   padding: 4px;
+  font-size: 14px;
   font-weight: 620;
   min-block-size: 36px;
 }
@@ -148,8 +149,11 @@
   gap: 2px 6px;
   max-inline-size: 100%;
 }
+.picker-trigger .org-badge-option {
+  flex-wrap: nowrap;
+}
 .picker-trigger .org-badge-option-name {
-  flex: 1 1 4em;
+  flex: 0 1 auto;
   min-inline-size: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -159,6 +163,12 @@
   max-inline-size: 100%;
   white-space: normal;
   overflow-wrap: anywhere;
+}
+.picker-trigger .org-badge-option > .pill {
+  max-inline-size: 50%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .org-badge-strip {
   display: flex;

@@ -1,9 +1,36 @@
-import { Icon, Pill } from "../components/ui";
+import { Button, Icon, Pill } from "../components/ui";
 import {
   badgeTone,
   type ResolvedOrganizationBadge,
   type SurfaceLink,
 } from "./extension-surfaces";
+
+import { useLocalNavigation } from "./NavigationGuard";
+
+export function SurfaceActionButton({
+  href,
+  label,
+  emphasized,
+}: {
+  href: string;
+  label: string;
+  emphasized: boolean;
+}) {
+  const nav = useLocalNavigation();
+  return (
+    <Button
+      size="sm"
+      variant={emphasized ? "primary" : "secondary"}
+      disabled={nav?.locked}
+      onClick={() => {
+        if (nav) nav.openExternal(href);
+        else location.assign(href);
+      }}
+    >
+      <bdi>{label}</bdi>
+    </Button>
+  );
+}
 
 export function SurfaceActions({
   links,

@@ -1299,6 +1299,7 @@ export const en = {
   "files.expired": "Expired",
   "org.settingsSummary": "{name} · Your role: {role}",
   "org.saveName": "Save Organization name",
+  "org.plan": "Plan",
   "org.name": "Organization name",
   "org.lifecycle": "Lifecycle",
   "limits.automatic": "Automatic run limits",
@@ -1308,6 +1309,7 @@ export const en = {
   "limits.save": "Save Automatic run limits",
   "limits.resume": "Resume",
   "limits.loadingUsage": "Loading usage and limits",
+  "limits.manageOrganizationPlan": "Manage plan",
   "limits.managePlan": "Manage limits",
   "limits.organizationUsageTitle": "Organization usage & limits",
   "limits.organizationUsageDetail":

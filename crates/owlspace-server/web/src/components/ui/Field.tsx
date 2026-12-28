@@ -65,7 +65,7 @@ export function SettingsCard({
   actions,
   kind = "form",
 }: {
-  title: string;
+  title: ReactNode;
   detail?: ReactNode;
   children: ReactNode;
   actions?: ReactNode;

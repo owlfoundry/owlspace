@@ -108,13 +108,13 @@ export function Select(props: Single) {
   return <SinglePicker {...props} />;
 }
 export function Combobox(props: Single) {
-  return <SinglePicker {...props} searchable />;
+  return <SinglePicker {...props} searchLargeLists />;
 }
 
 function SinglePicker({
-  searchable = false,
+  searchLargeLists = false,
   ...props
-}: Single & { searchable?: boolean }) {
+}: Single & { searchLargeLists?: boolean }) {
   const { value, defaultValue, name, required, onValueChange, disabled } =
     props;
   const options = props.options ?? choices(props.children);
@@ -145,7 +145,9 @@ function SinglePicker({
       {...props}
       options={options}
       values={values}
-      searchable={searchable}
+      searchable={
+        searchLargeLists && (options.length > 5 || !!props.loadOptions)
+      }
       required={Boolean(required)}
       invalid={invalid && !selected}
       triggerLabel={item?.label}
@@ -273,7 +275,9 @@ function Picker({
     menuOpen &&
     CSS.supports("position-area: block-end span-inline-end") &&
     typeof HTMLElement.prototype.showPopover === "function";
-  const tokens = query.trim().toLocaleLowerCase().split(/\s+/);
+  const tokens = searchable
+    ? query.trim().toLocaleLowerCase().split(/\s+/)
+    : [];
   const shown = (menuOpen ? (loadOptions?.() ?? options) : []).filter(
     (option) => {
       const content =
@@ -304,7 +308,7 @@ function Picker({
       document.removeEventListener("pointerdown", dismiss);
       document.removeEventListener("focusin", dismiss);
     };
-  }, [anchored, menuOpen]);
+  }, [anchored, menuOpen, searchable]);
 
   useEffect(() => {
     if (activeId)

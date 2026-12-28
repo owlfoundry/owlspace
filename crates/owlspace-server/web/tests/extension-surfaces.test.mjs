@@ -3,6 +3,7 @@ import { test } from "node:test";
 import { safeReturn, surfaceOpenId } from "../src/routes.ts";
 import {
   accountSurfaces,
+  organizationManagementSurface,
   organizationNavSurfaces,
   organizationSidebarSurfaces,
   organizationSurfaces,
@@ -121,7 +122,6 @@ test("surface placement preserves distinct account actions, scopes and slots", (
       `${origin}/first`,
       `${origin}/second`,
       `${origin}/org-a`,
-      `${origin}/org-a`,
       `${origin}/legacy`,
     ],
   );
@@ -158,4 +158,58 @@ test("open uses only a unique authorized destination and never picks another org
   ]) {
     assert.equal(resolve([surface("example", "account", href)]), null, href);
   }
+});
+
+test("management surfaces match the authorized Organization and exact destination", () => {
+  const target = "/example/org-a";
+  const href = `${origin}${target}`;
+  const links = surfaceLinks(
+    [
+      { ...surface("account", "account", target), badge_tone: "accent" },
+      {
+        ...surface("other", "organization", target, "org-b"),
+        badge_tone: "accent",
+      },
+      {
+        ...surface("unrelated", "organization", `${target}?view=more`, "org-a"),
+        badge_tone: "accent",
+      },
+      surface(
+        "foreign",
+        "organization",
+        "//foreign.test/example/org-a",
+        "org-a",
+      ),
+    ],
+    origin,
+  );
+  assert.equal(organizationManagementSurface(links, orgA, href), undefined);
+  const plain = surface(
+    "management",
+    "organization",
+    target,
+    "org-a",
+    "sidebar",
+  );
+  const match = {
+    ...surface("management", "organization", target, "org-a"),
+    badge: "Explore options",
+    badge_tone: "accent",
+  };
+  assert.equal(
+    organizationManagementSurface(
+      [...links, ...surfaceLinks([plain, match], origin)],
+      orgA,
+      href,
+    )?.badge,
+    "Explore options",
+  );
+  assert.equal(
+    paletteSurfaces(
+      [...links, ...surfaceLinks([plain, match], origin)],
+      orgA,
+      undefined,
+    ).filter((link) => link.href === href).length,
+    1,
+  );
 });

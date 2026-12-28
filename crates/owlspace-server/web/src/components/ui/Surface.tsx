@@ -12,6 +12,7 @@ import {
   useRef,
   useState,
   type ReactNode,
+  type RefObject,
 } from "react";
 import { Button } from "./Button";
 import { Icon, type IconName } from "./Icon";
@@ -128,6 +129,7 @@ export function Dialog({
   footer,
   dismissible = true,
   dismissOnBackdrop = false,
+  initialFocus,
   kind,
 }: {
   open: boolean;
@@ -138,6 +140,7 @@ export function Dialog({
   footer?: ReactNode;
   dismissible?: boolean;
   dismissOnBackdrop?: boolean;
+  initialFocus?: RefObject<HTMLElement | null>;
   kind?:
     | "command-palette"
     | "navigation"
@@ -167,7 +170,9 @@ export function Dialog({
     const element = dialog.current;
     const focus = document.activeElement;
     element?.showModal();
-    if (
+    if (initialFocus?.current)
+      initialFocus.current.focus({ preventScroll: true });
+    else if (
       element?.contains(document.activeElement) &&
       document.activeElement?.matches(".dialog-header button")
     )
@@ -176,7 +181,7 @@ export function Dialog({
       element?.close();
       if (focus instanceof HTMLElement && focus.isConnected) focus.focus();
     };
-  }, [open]);
+  }, [open, initialFocus]);
   if (!open) return null;
   return (
     <dialog

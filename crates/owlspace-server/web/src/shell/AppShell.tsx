@@ -1,7 +1,11 @@
 import { useWindowControlsOverlay } from "../platform/window-mode";
 import { DesktopNavigation, WindowTitlebar } from "./WindowChrome";
 import { WorkspaceProjection } from "./WorkspaceProjection";
-import { WorkNavigationGuard, useShellGuard } from "./NavigationGuard";
+import {
+  NavigationGuard,
+  WorkNavigationGuard,
+  useShellGuard,
+} from "./NavigationGuard";
 import { WorkBarSlots } from "./WorkBar";
 import { workspaceCapabilities } from "../api/capabilities";
 import { useLocale, type Translate } from "../i18n/provider";
@@ -257,8 +261,12 @@ export function AppShell({
       setPalette(false);
     }
   }, [restore, where.key, session.account_id]);
-  const [create, setCreate] = useState(false);
-  const [createOrg, setCreateOrg] = useState(false);
+  const [creation, setCreation] = useState<{
+    scope: "organization" | "workspace";
+    routeKey: string;
+    organizationId: string;
+  }>();
+  useEffect(() => setCreation(undefined), [where.key]);
   const scope = { org: org.organization_id, workspace: workspace.workspace_id };
   const { reconnecting, interruptedAt } = useWorkspaceSocket(
     scope.org,
@@ -302,6 +310,22 @@ export function AppShell({
   const logout = useAction();
   const guard = useShellGuard(logout.pending);
   const allowCreate = authority.organizationWrite;
+  const activeCreation =
+    creation?.routeKey === where.key &&
+    creation.organizationId === org.organization_id
+      ? creation.scope
+      : undefined;
+  function startCreation(scope: "organization" | "workspace") {
+    setDrawer(false);
+    setCreation({
+      scope,
+      routeKey: where.key,
+      organizationId: org.organization_id,
+    });
+  }
+  const startCreateOrg = () => startCreation("organization");
+  const startCreateWorkspace = () => startCreation("workspace");
+  const closeCreation = () => setCreation(undefined);
   const links = surfaceLinks(capabilities.surfaces);
   const sidebarLinks = organizationSidebarSurfaces(links, org);
   const badges = organizationBadges(
@@ -390,9 +414,29 @@ export function AppShell({
         icon: "building" as const,
         run: () => open(workspacePath(tenancy, org, ws)),
       })),
+    ...(tenancy === "multi_organization"
+      ? [
+          {
+            label: t("workspace.createOrganization"),
+            scope: t("settings.organization"),
+            icon: "plus" as const,
+            run: startCreateOrg,
+          },
+        ]
+      : []),
+    ...(allowCreate
+      ? [
+          {
+            label: t("workspace.createWorkspace"),
+            scope: org.name,
+            icon: "plus" as const,
+            run: startCreateWorkspace,
+          },
+        ]
+      : []),
     ...paletteSurfaces(links, org, workspace).map(({ label, href, scope }) => ({
       label,
-      scope,
+      scope: t(scopeLabels[scope === "account" ? "personal" : scope]),
       run: () => guard.openExternal(href),
     })),
   ];
@@ -479,14 +523,8 @@ export function AppShell({
           allowCreate={allowCreate}
           inbox={section === "inbox"}
           open={open}
-          createOrg={() => {
-            setDrawer(false);
-            setCreateOrg(true);
-          }}
-          create={() => {
-            setDrawer(false);
-            setCreate(true);
-          }}
+          createOrg={startCreateOrg}
+          create={startCreateWorkspace}
         />
       }
       collapse={
@@ -631,18 +669,20 @@ export function AppShell({
           ) : undefined
         }
       />
-      {tenancy === "multi_organization" && (
-        <CreateOrganization
-          open={createOrg}
-          close={() => setCreateOrg(false)}
+      <NavigationGuard guard={guard}>
+        {tenancy === "multi_organization" && (
+          <CreateOrganization
+            open={activeCreation === "organization"}
+            close={closeCreation}
+          />
+        )}
+        <CreateWorkspace
+          open={allowCreate && activeCreation === "workspace"}
+          close={closeCreation}
+          org={org}
+          tenancy={tenancy}
         />
-      )}
-      <CreateWorkspace
-        open={create}
-        close={() => setCreate(false)}
-        org={org}
-        tenancy={tenancy}
-      />
+      </NavigationGuard>
     </div>
   );
 }

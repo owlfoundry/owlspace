@@ -10,7 +10,13 @@ import {
   setMemberPersonalFileQuota,
 } from "../../api/files";
 import { formatBytes } from "../../api/format";
-import { api, queryClient, required, type Schema } from "../../api/session";
+import {
+  api,
+  queryClient,
+  required,
+  useCapabilities,
+  type Schema,
+} from "../../api/session";
 import {
   isQuotaUnit,
   memberDiffersFromOrgDefault,
@@ -47,8 +53,13 @@ import { roleLabels } from "../../i18n/labels";
 import { useLocale, type Translate } from "../../i18n/provider";
 import { ValidationError } from "../../i18n/validation-error";
 import type { Org } from "../../routes";
-import { sameOriginPath } from "../../shell/extension-surfaces";
-import { useLocalNavigation } from "../../shell/NavigationGuard";
+import {
+  organizationBadges,
+  organizationManagementSurface,
+  sameOriginPath,
+  surfaceLinks,
+} from "../../shell/extension-surfaces";
+import { SurfaceActionButton } from "../../shell/SurfaceActions";
 
 function formatQuotaSummary(
   limit: number | null | undefined,
@@ -141,24 +152,21 @@ function ChatFilesUsageRow({ chat }: { chat: Schema<"ChatFileUsage"> }) {
 
 function ManageUsageButton({
   manageUrl,
+  emphasisLabel,
 }: {
   manageUrl?: string | null | undefined;
+  emphasisLabel?: string | undefined;
 }) {
   const { t } = useLocale();
-  const nav = useLocalNavigation();
   const href = sameOriginPath(manageUrl);
-  if (!href) return null;
   return (
-    <Button
-      size="sm"
-      disabled={nav?.locked}
-      onClick={() => {
-        if (nav) nav.openExternal(href);
-        else location.assign(href);
-      }}
-    >
-      {t("limits.managePlan")}
-    </Button>
+    href && (
+      <SurfaceActionButton
+        href={href}
+        label={emphasisLabel ?? t("limits.managePlan")}
+        emphasized={emphasisLabel !== undefined}
+      />
+    )
   );
 }
 
@@ -166,6 +174,20 @@ export function OrganizationResourceUsage({ org }: { org: Org }) {
   const { locale, t } = useLocale();
   const usageQuery = useQuery(organizationUsageOptions(org.organization_id));
   const usage = readable(usageQuery);
+  const capabilities = useCapabilities(true).data;
+  const badge = organizationBadges(capabilities?.organization_badges, [
+    org,
+  ]).get(org.organization_id);
+  const surface = organizationManagementSurface(
+    surfaceLinks(capabilities?.surfaces ?? []).filter(
+      ({ badge_tone }) => badge_tone === "accent",
+    ),
+    org,
+    sameOriginPath(usage?.manage_url),
+  );
+  const emphasisLabel = surface
+    ? surface.badge?.trim() || t("limits.manageOrganizationPlan")
+    : undefined;
   if (!usage && !usageQuery.isPending) return null;
 
   const retentionParts = usage
@@ -179,9 +201,23 @@ export function OrganizationResourceUsage({ org }: { org: Org }) {
 
   return (
     <SettingsCard
-      title={t("limits.organizationUsageTitle")}
+      title={
+        <span className="row">
+          {t("limits.organizationUsageTitle")}
+          {badge && (
+            <Pill tone={badge.tone}>
+              <bdi>{badge.label}</bdi>
+            </Pill>
+          )}
+        </span>
+      }
       detail={t("limits.organizationUsageDetail")}
-      actions={<ManageUsageButton manageUrl={usage?.manage_url} />}
+      actions={
+        <ManageUsageButton
+          manageUrl={usage?.manage_url}
+          emphasisLabel={emphasisLabel}
+        />
+      }
     >
       {usageQuery.isPending && !usage ? (
         <div aria-busy="true">

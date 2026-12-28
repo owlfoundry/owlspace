@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { URL } from "node:url";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement as h, useState } from "react";
-import { createMemoryRouter, RouterProvider } from "react-router";
+import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import { createTestDom } from "./test-dom.mjs";
 
@@ -404,8 +404,23 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
     const optionNames = dom
       .findAll(dom.container, (el) => el.getAttribute?.("role") === "option")
       .map((el) => el.getAttribute("aria-label"));
-    assert.deepEqual(optionNames, ["Alpha Team", "Bravo Labs"]);
-    await act(() => dom.reactProps(switcher).onClick());
+    assert.deepEqual(optionNames, [
+      "Alpha Team",
+      "Bravo Labs",
+      "Create Organization",
+    ]);
+    const create = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute?.("aria-label") === "Create Organization",
+    )[0];
+    await act(() => dom.reactProps(create).onClick());
+    assert.equal(dialogs(dom).length, 1);
+    assert.ok(button(dom, "Discard changes", dialogs(dom)[0]));
+    await act(() =>
+      dom.reactProps(button(dom, "Discard changes", dialogs(dom)[0])).onClick(),
+    );
+    assert.equal(dialogs(dom).length, 1);
+    assert.ok(button(dom, "Create Organization", dialogs(dom)[0]));
 
     // When organization_badges is omitted, zero badge strip placeholders render.
     await act(async () => {
@@ -428,6 +443,9 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
 
 test("work switcher lists only Organizations and creation; extension badges appear on separate navigation", async (t) => {
   const dom = createTestDom();
+  dom.HTMLElement.prototype.focus = function () {
+    dom.document.activeElement = this;
+  };
   installBrowserShims(dom);
   const workspace = makeWs(ws1Id, "Studio");
   const org = makeOrg(orgAId, "Alpha Team", "owner", [workspace]);
@@ -446,6 +464,7 @@ test("work switcher lists only Organizations and creation; extension badges appe
   const { vite, root } = await lifecycleHarness(
     t,
     {
+      Element: dom.HTMLElement,
       HTMLElement: dom.HTMLElement,
       CSS: { supports: () => false },
       navigator: dom.window.navigator,
@@ -502,7 +521,24 @@ test("work switcher lists only Organizations and creation; extension badges appe
         el.tagName === "BUTTON" &&
         el.getAttribute("aria-label")?.startsWith("Switch Organization:"),
     )[0];
+    const triggers = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label")?.startsWith("Switch "),
+    );
+    assert.deepEqual(
+      triggers.map((el) => el.getAttribute("aria-label")),
+      ["Switch Organization: Alpha Team", "Switch Workspace: Studio"],
+    );
     await act(() => dom.reactProps(switcher).onClick());
+    assert.equal(
+      dom.findAll(
+        dom.container,
+        (el) => el.getAttribute?.("role") === "combobox",
+      ).length,
+      0,
+    );
     const options = dom.findAll(
       dom.container,
       (el) => el.getAttribute?.("role") === "option",
@@ -511,7 +547,39 @@ test("work switcher lists only Organizations and creation; extension badges appe
       options.map((el) => el.getAttribute("aria-label")),
       ["Alpha Team", "Bravo Labs", "Create Organization"],
     );
-    await act(() => dom.reactProps(options[2]).onClick());
+    const listbox = dom.document.activeElement;
+    assert.equal(listbox.getAttribute("role"), "listbox");
+    const panel = listbox.parentNode;
+    const active = () => listbox.getAttribute("aria-activedescendant");
+    const key = (name) =>
+      act(() =>
+        dom.reactProps(panel).onKeyDown({
+          key: name,
+          nativeEvent: { isComposing: false },
+          target: listbox,
+          preventDefault() {},
+          stopPropagation() {},
+        }),
+      );
+    assert.equal(active(), options[0].getAttribute("id"));
+    await key("ArrowDown");
+    assert.equal(active(), options[1].getAttribute("id"));
+    await key("ArrowUp");
+    assert.equal(active(), options[0].getAttribute("id"));
+    await key("Escape");
+    assert.equal(dom.document.activeElement, switcher);
+    assert.equal(switcher.getAttribute("aria-expanded"), "false");
+    await act(() => dom.reactProps(switcher).onClick());
+    await act(() =>
+      dom
+        .reactProps(
+          dom.findAll(
+            dom.container,
+            (el) => el.getAttribute?.("aria-label") === "Create Organization",
+          )[0],
+        )
+        .onClick(),
+    );
     const action = button(dom, "Extension DetailsNew");
     assert.ok(action);
     const pills = dom.findAll(dom.container, (el) =>
@@ -525,6 +593,439 @@ test("work switcher lists only Organizations and creation; extension badges appe
     assert.deepEqual(opened, ["create", "/example"]);
   } finally {
     await act(() => root.unmount());
+  }
+});
+
+for (const shell of ["Settings", "Work"]) {
+  test(`Workspace creation in ${shell} stays in its opening scope and navigates only after the pending lock releases`, (t) =>
+    workspaceCreationIn(t, shell));
+}
+
+async function workspaceCreationIn(t, shell) {
+  const dom = createTestDom();
+  installBrowserShims(dom);
+  const orgA = makeOrg(orgAId, "Atlas", "owner", [makeWs(ws1Id, "Studio")]);
+  const ws2Id = "0194f320-2002-7000-8000-000000000000";
+  const orgB = makeOrg(orgBId, "Beacon", "owner", [makeWs(ws2Id, "Office")]);
+  const createdId = "0194f320-2003-7000-8000-000000000000";
+  const page = shell === "Settings" ? "settings/general" : "channels";
+  const pathA = `/${orgAId}/${ws1Id}/${page}`;
+  const pathB = `/${orgBId}/${ws2Id}/${page}`;
+  const session = makeSession([orgA, orgB]);
+  const capabilities = { surfaces: [], notices: [] };
+  const posted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      CSS: { supports: () => false },
+      navigator: dom.window.navigator,
+      FormData: class extends DomFormData {
+        constructor(form) {
+          super(dom, form);
+        }
+      },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) return Response.json(session);
+        if (request.method === "POST") {
+          posted.resolve({ path, body: await request.json() });
+          await release.promise;
+          return Response.json(
+            { organization_id: orgAId, workspace_id: createdId },
+            { status: 201 },
+          );
+        }
+        if (path.endsWith("/members")) return Response.json({ members: [] });
+        return Response.json([]);
+      },
+    },
+    { dom },
+  );
+  const { SettingsShell } = await vite.ssrLoadModule(
+    "/src/shell/SettingsShell.tsx",
+  );
+  const { AppShell } = await vite.ssrLoadModule("/src/shell/AppShell.tsx");
+  const { useLocalNavigation } = await vite.ssrLoadModule(
+    "/src/shell/NavigationGuard.tsx",
+  );
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  function UnlockedWorkPage() {
+    assert.equal(
+      useLocalNavigation(),
+      null,
+      "discussion pages keep their existing navigation behavior",
+    );
+    return "Body";
+  }
+  function Host() {
+    const { pathname } = useLocation();
+    if (pathname !== pathA && pathname !== pathB) return "Created Workspace";
+    const org = pathname === pathA ? orgA : orgB;
+    const workspace = org.workspaces[0];
+    if (shell === "Work") {
+      return h(
+        AppShell,
+        {
+          org,
+          workspace,
+          session,
+          capabilities,
+          section: "channels",
+          tenancy: "multi_organization",
+        },
+        h(UnlockedWorkPage),
+      );
+    }
+    return h(
+      SettingsShell,
+      {
+        target: {
+          scope: "workspace",
+          page: "general",
+          org,
+          workspace,
+        },
+        tenancy: "multi_organization",
+        session,
+        capabilities,
+        recent: ws1Id,
+        dirty: false,
+        locked: false,
+      },
+      () => "Body",
+    );
+  }
+  const router = createMemoryRouter([{ path: "*", element: h(Host) }], {
+    initialEntries: [pathB, pathA],
+  });
+  async function openCreate() {
+    const picker = dom.findAll(dom.container, (el) =>
+      el.getAttribute?.("aria-label")?.startsWith("Switch Workspace:"),
+    )[0];
+    await act(() => dom.reactProps(picker).onClick());
+    const create = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute?.("aria-label") === "Create Workspace",
+    )[0];
+    await act(() => dom.reactProps(create).onClick());
+    return dialogs(dom)[0];
+  }
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+    await openCreate();
+    await act(() => router.navigate(-1));
+    assert.equal(router.state.location.pathname, pathB);
+    assert.equal(
+      dialogs(dom).length,
+      0,
+      "an open modal does not carry a draft to another Organization",
+    );
+    await act(() => router.navigate(1));
+    const modal = await openCreate();
+    const form = dom.findAll(modal, (el) => el.tagName === "FORM")[0];
+    const name = dom.findAll(
+      form,
+      (el) => el.tagName === "INPUT" && el.name === "name",
+    )[0];
+    name.value = "Design Lab";
+    await act(() =>
+      dom
+        .reactProps(form)
+        .onSubmit({ currentTarget: form, preventDefault() {} }),
+    );
+    assert.deepEqual(await posted.promise, {
+      path: `/api/browser/organizations/${orgAId}/workspaces`,
+      body: { name: "Design Lab" },
+    });
+    assert.equal(
+      dom.reactProps(button(dom, "Create Workspace", modal)).disabled,
+      true,
+    );
+    await act(() => router.navigate(-1));
+    assert.equal(
+      router.state.location.pathname,
+      pathA,
+      "Back cannot leave a pending creation",
+    );
+    assert.equal(dialogs(dom).length, 1);
+    await act(() => release.resolve());
+    await waitFor(
+      () => router.state.location.pathname === `/${orgAId}/${createdId}`,
+      "created Workspace opens after unlock",
+    );
+    assert.equal(dialogs(dom).length, 0);
+  } finally {
+    release.resolve();
+    await act(() => root.unmount());
+    router.dispose();
+    queryClient.clear();
+  }
+}
+
+test("Organization General keeps the management action secondary and displays only nonempty accent prompts", async (t) => {
+  const dom = createTestDom();
+  const org = makeOrg(orgAId, "Atlas", "owner", []);
+  const href = `/example/orgs/${orgAId}`;
+  const navigation = {
+    surface_id: "manage",
+    scope: "organization",
+    scope_id: orgAId,
+    slot: "navigation",
+    label: "Billing",
+    href,
+    badge: "New",
+    badge_tone: "warning",
+  };
+  const caps = {
+    surfaces: [navigation],
+    organization_badges: [
+      {
+        organization_id: orgAId,
+        label: "Free",
+        action_label: "Billing",
+        action_href: href,
+      },
+    ],
+  };
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      fetch: async () => Response.json(caps),
+    },
+    { dom },
+  );
+  const { OrganizationPlanRow } = await vite.ssrLoadModule(
+    "/src/pages/OrganizationPlan.tsx",
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const pills = () =>
+    dom
+      .findAll(dom.container, (el) =>
+        el.getAttribute?.("class")?.startsWith("pill "),
+      )
+      .map((el) => [el.textContent, el.getAttribute("class")]);
+  const assertAction = () => {
+    const action = button(dom, "Billing");
+    assert.ok(action?.getAttribute("class")?.includes("button--secondary"));
+  };
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(OrganizationPlanRow, { org }),
+        ),
+      ),
+    );
+    await waitFor(
+      () => button(dom, "Billing"),
+      "the plan management action is loaded",
+    );
+    assert.deepEqual(pills(), [["Free", "pill pill--neutral"]]);
+    assertAction();
+    await act(() =>
+      queryClient.setQueriesData(
+        { queryKey: ["capabilities"] },
+        {
+          ...caps,
+          surfaces: [
+            navigation,
+            {
+              ...navigation,
+              slot: "sidebar",
+              badge_tone: "accent",
+              badge: "  ",
+            },
+            {
+              ...navigation,
+              slot: "palette",
+              badge_tone: "accent",
+              badge: "  Explore options  ",
+            },
+          ],
+        },
+      ),
+    );
+    await waitFor(
+      () => pills().length === 2,
+      "the matching accent prompt is displayed",
+    );
+    assert.deepEqual(pills(), [
+      ["Free", "pill pill--neutral"],
+      ["Explore options", "pill pill--accent"],
+    ]);
+    assertAction();
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("Personal Settings retries the first Organization's default Workspace without creating it again", async (t) => {
+  const dom = createTestDom();
+  dom.HTMLElement.prototype.focus = function () {
+    dom.document.activeElement = this;
+  };
+  installBrowserShims(dom);
+  const org = makeOrg(orgAId, "Atlas", "owner", []);
+  const workspace = makeWs(ws1Id, "Studio");
+  const posts = [];
+  let workspaceReadable = false;
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      CSS: { supports: () => false },
+      navigator: dom.window.navigator,
+      FormData: class extends DomFormData {
+        constructor(form) {
+          super(dom, form);
+        }
+      },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (
+          path === "/api/browser/organizations" &&
+          request.method === "POST"
+        ) {
+          posts.push(await request.json());
+          return Response.json(
+            { organization_id: orgAId, default_workspace_id: ws1Id },
+            { status: 201 },
+          );
+        }
+        if (path.endsWith("/auth/session")) {
+          return Response.json(
+            makeSession(
+              posts.length
+                ? [{ ...org, workspaces: workspaceReadable ? [workspace] : [] }]
+                : [],
+            ),
+          );
+        }
+        return Response.json({});
+      },
+    },
+    { dom },
+  );
+  const { SettingsShell } = await vite.ssrLoadModule(
+    "/src/shell/SettingsShell.tsx",
+  );
+  const { queryClient, useSession, revalidateSession } =
+    await vite.ssrLoadModule("/src/api/session.ts");
+  const { resolveSettings } = await vite.ssrLoadModule("/src/routes.ts");
+  const tenancy = "multi_organization";
+  await revalidateSession();
+  function Host() {
+    const { pathname, search } = useLocation();
+    const { data: session } = useSession();
+    if (!session) return null;
+    const settings = resolveSettings(
+      pathname,
+      search,
+      tenancy,
+      session.organizations,
+    );
+    if (!settings) return "Created Workspace";
+    return h(
+      SettingsShell,
+      {
+        target: settings.target,
+        tenancy,
+        session,
+        capabilities: { surfaces: [] },
+        recent: null,
+        dirty: false,
+        locked: false,
+      },
+      () => "Body",
+    );
+  }
+  const router = createMemoryRouter([{ path: "*", element: h(Host) }], {
+    initialEntries: ["/account"],
+  });
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+    const search = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute?.("aria-label") === "Search",
+    )[0];
+    assert.ok(search);
+    await act(() => dom.reactProps(search).onClick());
+    assert.equal(
+      dom.document.activeElement.getAttribute("aria-label"),
+      "Search navigation",
+    );
+    const create = dom.findAll(
+      dialogs(dom)[0],
+      (el) =>
+        el.getAttribute?.("role") === "option" &&
+        el.textContent === "Create Organization",
+    )[0];
+    assert.ok(create);
+    await act(() => dom.reactProps(create).onClick());
+    const modal = dialogs(dom)[0];
+    const form = dom.findAll(modal, (el) => el.tagName === "FORM")[0];
+    const name = dom.findAll(
+      form,
+      (el) => el.tagName === "INPUT" && el.name === "organization_name",
+    )[0];
+    name.value = "Atlas";
+    const submit = () =>
+      act(() =>
+        dom
+          .reactProps(form)
+          .onSubmit({ currentTarget: form, preventDefault() {} }),
+      );
+    await submit();
+    await waitFor(
+      () =>
+        dom.container.textContent.includes("Your Organization was created.") &&
+        dom.findAll(
+          dom.container,
+          (el) =>
+            el.getAttribute?.("aria-label") === "Switch Organization: Atlas",
+        ).length > 0,
+      "the created Organization becomes the default and the dialog retains its receipt",
+    );
+    assert.equal(router.state.location.pathname, "/account");
+    assert.equal(dialogs(dom)[0], modal);
+    assert.equal(button(dom, "Open Workspace", modal).disabled, false);
+    workspaceReadable = true;
+    await submit();
+    await waitFor(
+      () => router.state.location.pathname === `/${orgAId}/${ws1Id}/boards`,
+      "the retry opens the committed Workspace",
+    );
+    assert.deepEqual(posts, [{ name: "Atlas" }]);
+    assert.equal(dialogs(dom).length, 0);
+  } finally {
+    await act(() => root.unmount());
+    router.dispose();
+    queryClient.clear();
   }
 });
 
