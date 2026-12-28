@@ -33,6 +33,7 @@ jobs:
       worker: ${{ steps.paths.outputs.worker }}
       web: ${{ steps.paths.outputs.web }}
       site: ${{ steps.paths.outputs.site }}
+      docs: ${{ steps.paths.outputs.docs }}
       package: ${{ steps.paths.outputs.package }}
       deny: ${{ steps.paths.outputs.deny }}
       native_platforms: ${{ steps.paths.outputs.native_platforms }}
@@ -150,6 +151,12 @@ jobs:
     if: needs.changes.outputs.site == 'true'
     uses: ./.github/workflows/site-check.yml
 
+  docs:
+    name: Documentation
+    needs: changes
+    if: needs.changes.outputs.docs == 'true'
+    uses: ./.github/workflows/docs-check.yml
+
   image:
     name: Server image from source
     needs: changes
@@ -159,7 +166,7 @@ jobs:
   gate:
     # A green draft run must not satisfy the required check for the same SHA on readiness.
     name: ${{ github.event_name == 'pull_request' && github.event.pull_request.draft && 'Draft CI Gate' || 'CI Gate' }}
-    needs: [changes, hygiene, workflows, rust, web, site, image]
+    needs: [changes, hygiene, workflows, rust, web, site, docs, image]
     if: always()
     runs-on: ubuntu-latest
     timeout-minutes: 5

@@ -18,7 +18,7 @@ from unittest.mock import patch
 SCRIPT = Path(__file__).resolve().with_name("ci-gate.py")
 ci = runpy.run_path(str(SCRIPT))
 RUST_FLAGS = ("checks", "pwa", "server", "cli", "worker", "package", "native_platforms", "deny")
-OUTER_JOBS = ("changes", "hygiene", "workflows", "rust", "web", "site", "image")
+OUTER_JOBS = ("changes", "hygiene", "workflows", "rust", "web", "site", "docs", "image")
 RUST_JOBS = ("checks", "package", "build-linux", "pg", "cli-linux", "worker", "cli-platforms", "deny", "image")
 SERVER_SUITES = ("server-pg-s3", "server-pg-interop", "server-pg", "cli-e2e")
 PLATFORM_CODE = re.compile(
@@ -28,15 +28,17 @@ PLATFORM_CODE = re.compile(
 
 
 def dispatch(*jobs, image="none"):
-    return {job: job in jobs for job in (*RUST_FLAGS, "web", "site")} | {"image": image}
+    return {job: job in jobs for job in (*RUST_FLAGS, "web", "site", "docs")} | {"image": image}
 
 
 def full_dispatch(*, image="none"):
-    return dispatch(*(job for job in RUST_FLAGS if job != "pwa"), "web", "site", image=image)
+    return dispatch(*(job for job in RUST_FLAGS if job != "pwa"), "web", "site", "docs", image=image)
 
 
 def test_path_dispatch():
     for paths, jobs, image in (
+        (("docs/zh/guide/cli.md", "docs/.vitepress/config.mts",
+          ".github/workflows/docs.yml", ".github/workflows/docs-check.yml"), ("docs",), "none"),
         (("spec/guide.md", "deploy/self-host/README.md"), (), "none"),
         (("site/scripts/test-workspace-demo.mjs", ".github/workflows/site-check.yml"), ("site",), "none"),
         (("crates/owlspace-server/web/tests/source.test.mjs", "crates/owlspace-server/web/tests/nested/build.mjs"),
@@ -98,6 +100,7 @@ def test_known_surfaces_select_the_union_of_applicable_checks():
     portable = "crates/owlspace-client/src/auth.rs"
     platform = "crates/owlspace-cli/src/daemon/ipc.rs"
     for paths, jobs in (
+        ({web, "docs/index.md"}, ("web", "pwa", "docs")),
         ({server, web}, ("server", "web", "worker", "checks", "package")),
         ({server, worker}, ("server", "worker", "checks", "package")),
         ({server, portable}, ("server", "cli", "worker", "checks", "package")),
@@ -309,7 +312,7 @@ def test_draft_pull_request_keeps_required_light_checks():
     assert outputs == dispatch()
     needs = outer_needs(outputs)
     assert_wrong_results_rejected(lambda results: ci["verify_checks"](results, draft=True), needs)
-    selected = outer_needs(full_dispatch(image="source"), "rust", "image", "web", "site")
+    selected = outer_needs(full_dispatch(image="source"), "rust", "image", "web", "site", "docs")
     assert_invalid(lambda: ci["verify_checks"](selected, draft=True), "selected a heavy check")
     for event in ("push", "schedule", "workflow_dispatch"):
         assert ci["select_checks"]({"Makefile"}, event, draft=True) == full_dispatch()
@@ -317,7 +320,9 @@ def test_draft_pull_request_keeps_required_light_checks():
 
 def test_outer_verifier_rejects_bad_dispatch_and_missing_results():
     verify = ci["verify_checks"]
-    for outputs, passing in ((dispatch(), ()), (dispatch("web"), ("web",)), (dispatch(image="source"), ("image",))):
+    for outputs, passing in (
+        (dispatch(), ()), (dispatch("web"), ("web",)), (dispatch("docs"), ("docs",)), (dispatch(image="source"), ("image",)),
+    ):
         assert_wrong_results_rejected(verify, outer_needs(outputs, *passing))
 
     needs = outer_needs(dispatch())
@@ -354,7 +359,7 @@ def test_inner_and_outer_compare_nested_outcomes_and_matrix():
             matrix = {"include": [{"suite": s, "versity": s == "server-pg-s3", "interop": s == "server-pg-interop"}
                                   for s in suites]}
             inner["build-linux"]["outputs"] = {"matrix": json.dumps(matrix)}
-        outer = outer_needs(outputs, "rust", *(job for job in ("web", "site") if outputs[job]))
+        outer = outer_needs(outputs, "rust", *(job for job in ("web", "site", "docs") if outputs[job]))
 
         def verify_inner(results):
             return ci["verify_rust_checks"](results, decisions)

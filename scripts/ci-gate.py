@@ -17,6 +17,7 @@ COMPONENT_INPUTS = {
     "server": ("crates/owlspace-server/*",),
     "types": ("crates/owlspace-types/*",),
     "worker": ("deploy/cloudflare/worker/*", ".github/workflows/worker.yml"),
+    "docs": ("docs/*", ".github/workflows/docs.yml", ".github/workflows/docs-check.yml"),
     "site": ("site/*", ".github/workflows/site*.yml"),
 }
 PACKAGE_ONLY_INPUTS = ("README.md", "LICENSE*", ".gitignore", "scripts/release/*", ".github/workflows/release.yml")
@@ -108,7 +109,7 @@ def large_package_source_changed(paths, head="HEAD"):
 
 
 def select_checks(paths, event, run_all=False, *, draft=False, large_source_changed=False):
-    checks = dict.fromkeys((*RUST_INPUTS, "web", "site"), False) | {"image": "none"}
+    checks = dict.fromkeys((*RUST_INPUTS, "web", "site", "docs"), False) | {"image": "none"}
     if draft and event == "pull_request":
         return checks
 
@@ -129,7 +130,8 @@ def select_checks(paths, event, run_all=False, *, draft=False, large_source_chan
     # Server test binaries also include this fixture from the CLI crate.
     checks["server"] |= "crates/owlspace-cli/tests/fixtures/process.rs" in paths
     checks["worker"] = checks["server"] or bool(by_component["worker"])
-    checks["site"] = run_all or bool(by_component["site"])
+    for job in ("site", "docs"):
+        checks[job] = run_all or bool(by_component[job])
     checks["checks"] = checks["server"] or checks["cli"] or any(matches(path, CONTRACT_INPUTS) for path in paths)
     # The Server shards already include the embedded PWA tests.
     checks["pwa"] = not checks["server"] and any(
@@ -207,7 +209,7 @@ def verify_results(needs, required):
 def verify_checks(needs, *, draft=False):
     outputs = needs.get("changes", {}).get("outputs", {})
     required = dict.fromkeys(("changes", "hygiene", "workflows"), True)
-    required.update({job: dispatch_flag(outputs, job) for job in ("web", "site")})
+    required.update({job: dispatch_flag(outputs, job) for job in ("web", "site", "docs")})
     rust = {name: dispatch_flag(outputs, name) for name in RUST_INPUTS}
     image_mode = outputs.get("image")
     if image_mode not in ("none", "prebuilt", "source"):
@@ -217,7 +219,7 @@ def verify_checks(needs, *, draft=False):
     required["rust"] = any(rust.values())
     if draft:
         print("Draft pull request: heavy checks are skipped until ready for review")
-        if any(required[job] for job in ("rust", "web", "site", "image")):
+        if any(required[job] for job in ("rust", "web", "site", "docs", "image")):
             raise ValueError("Draft pull request selected a heavy check")
 
     result = verify_results(needs, required)

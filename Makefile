@@ -16,6 +16,7 @@ DEV_COMPOSE := docker compose --file dev/compose.yml
 	web-install web-check web-build \
 	worker-install worker-check gateway-contract-test \
 	site-install site-dev site-check site-build \
+	docs-install docs-dev docs-check docs-build \
 	dev-up dev-down dev-reset dev-status dev-psql \
 	check
 
@@ -28,6 +29,7 @@ install: ## Install pre-commit hooks and fetch locked Rust and Node dependencies
 	$(MAKE) web-install
 	$(MAKE) worker-install
 	$(MAKE) site-install
+	$(MAKE) docs-install
 	$(MAKE) mcp-interop-install
 
 format: ## Apply pre-commit and Rust formatting fixes
@@ -172,6 +174,23 @@ site-build: ## Build the public site and validate the Cloudflare Worker bundle
 	cd site && $(PNPM) build
 	cd site && $(PNPM) check:worker
 
+docs-install: ## Install locked documentation dependencies
+	$(PNPM) --dir docs install --frozen-lockfile
+
+docs-dev: ## Serve the documentation at /docs/
+	$(PNPM) --dir docs dev
+
+docs-build: ## Build the bilingual documentation and static Worker assets
+	$(PNPM) --dir docs build
+
+docs-check: docs-build ## Verify the mounted documentation and dry-run the Worker deployment
+	test -f docs/.vitepress/dist/docs/index.html
+	test -f docs/.vitepress/dist/docs/zh/index.html
+	grep -Fq '<loc>https://owlspace.app/docs/</loc>' docs/.vitepress/dist/docs/sitemap.xml
+	cmp docs/.vitepress/dist/docs/404.html docs/.vitepress/dist/404.html
+	cmp docs/_headers docs/.vitepress/dist/_headers
+	$(PNPM) --dir docs exec wrangler deploy --dry-run
+
 dev-up: ## Start local PostgreSQL 17 (override OWLSPACE_DEV_POSTGRES_PORT per worktree)
 	$(DEV_COMPOSE) up --detach --wait
 
@@ -188,4 +207,4 @@ dev-status: ## Show local PostgreSQL 17 status
 dev-psql: ## Open psql in local PostgreSQL 17
 	$(DEV_COMPOSE) exec postgres psql --username "$${OWLSPACE_DEV_POSTGRES_USER:-owlspace}" --dbname "$${OWLSPACE_DEV_POSTGRES_DB:-owlspace}"
 
-check: lint lint-workflows test-scripts migrations-check compose-check rust-check contracts-check web-check worker-check site-check site-build ## Run all local checks (run make test-pg for Docker PG tests)
+check: lint lint-workflows test-scripts migrations-check compose-check rust-check contracts-check web-check worker-check site-check site-build docs-check ## Run all local checks (run make test-pg for Docker PG tests)

@@ -1,0 +1,36 @@
+name: Documentation Check
+
+on:
+  workflow_call:
+    inputs:
+      upload:
+        description: Save the checked site for the deployment job
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build docs
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+      - run: npm install --global pnpm@11.20.0
+      - run: pnpm --dir docs install --frozen-lockfile
+      - name: Build, verify mounted assets and dry-run Wrangler
+        run: make docs-check
+      - uses: actions/upload-artifact@v7
+        if: inputs.upload
+        with:
+          name: owlspace-docs
+          path: docs/.vitepress/dist
+          if-no-files-found: error
+          retention-days: 1
