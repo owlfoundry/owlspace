@@ -7,8 +7,9 @@ use axum::{
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use owlspace_server::config::S3Storage;
 use owlspace_types::files::{
-    OrganizationUsageResponse, SpaceFileDetails, SpaceFileDownload, SpaceFileUploadIntent,
-    SpaceFileUploadTarget, SpaceFileVersion, SpaceFilesResponse, WorkspaceUsageResponse,
+    OrganizationUsageResponse, SpaceFileDetails, SpaceFileDownload, SpaceFileDownloadBatch,
+    SpaceFileManifest, SpaceFileUploadIntent, SpaceFileUploadTarget, SpaceFileVersion,
+    SpaceFilesResponse, WorkspaceUsageResponse,
 };
 use ring::hmac;
 use serde::de::DeserializeOwned;
@@ -273,6 +274,176 @@ fn expired_download(url: &str) -> String {
     let mut expired = serde_json::to_vec(&claims).unwrap();
     expired.extend_from_slice(hmac::sign(&key, &expired).as_ref());
     format!("/downloads/{}", URL_SAFE_NO_PAD.encode(expired))
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn manifests_and_batches_are_exact_scoped_and_validated() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let files = tempfile::tempdir().unwrap();
+    let f = HttpFixture::new(url, &pool, PayloadStorage::Local(files.path().into())).await;
+    let owner = f.browser();
+    let root = f.ws(BROWSER);
+    let manifest = format!("{root}/space-files/manifest");
+    let download = format!("{root}/space-files/download-batch");
+    let stage = format!("pages/{}/site.html", Uuid::new_v4());
+    let payload = b"<p>file</p>";
+    let paths = ["notes/100% done.html", &stage];
+    let mut refs = Vec::new();
+    for (index, path) in paths.into_iter().enumerate() {
+        let pending = f
+            .create(
+                owner,
+                &root,
+                upload(path, 0, &format!("batch-{index}"), payload),
+            )
+            .await;
+        expect(
+            put(
+                &f.app,
+                owner,
+                local_url(&pending),
+                vec![Bytes::from_static(payload)],
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+        refs.push(f.publish(owner, &root, pending.intent_id).await);
+    }
+    let response = call(
+        &f.app,
+        owner,
+        Method::POST,
+        &manifest,
+        json!({"paths": [paths[1], paths[0], "missing"]}),
+    )
+    .await;
+    let long_manifest = json!({"paths": (0..1000).map(|index| format!("{}/{index}.html", "nested".repeat(15))).collect::<Vec<_>>()});
+    assert!(long_manifest.to_string().len() > 64 * 1024);
+    let empty = read::<SpaceFileManifest>(
+        call(&f.app, owner, Method::POST, &manifest, long_manifest).await,
+        S::OK,
+    )
+    .await;
+    assert!(empty.items.is_empty());
+    let items = read::<SpaceFileManifest>(response, S::OK).await.items;
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[0].path.canonical_path, paths[0]);
+    assert_eq!(items[0].current_version.as_ref().unwrap(), &refs[0]);
+    for invalid in [
+        json!(["../bad"]),
+        json!(["a", "A"]),
+        json!(["a/b", "A/c"]),
+        json!(["Σ.txt", "ς.txt"]),
+        json!(["S/f.txt", "ſ/f.txt"]),
+        json!(["a", "a/b"]),
+        json!(["a", "a"]),
+        json!(["COM1.txt"]),
+    ] {
+        expect(
+            call(
+                &f.app,
+                owner,
+                Method::POST,
+                &manifest,
+                json!({"paths": invalid}),
+            )
+            .await,
+            S::BAD_REQUEST,
+        )
+        .await;
+    }
+    let ordered: Vec<_> = refs
+        .iter()
+        .rev()
+        .map(|version| json!({"path_id": version.path_id, "version_id": version.version_id}))
+        .collect();
+    let request = json!({"files": ordered});
+    assert!(
+        !call(
+            &f.app,
+            Who::Anonymous,
+            Method::POST,
+            &download,
+            request.clone()
+        )
+        .await
+        .status()
+        .is_success()
+    );
+    let other_drive = format!("{download}?scope=organization");
+    expect(
+        call(&f.app, owner, Method::POST, &other_drive, request.clone()).await,
+        S::NOT_FOUND,
+    )
+    .await;
+    let response = call(&f.app, owner, Method::POST, &download, request).await;
+    let tickets = read::<SpaceFileDownloadBatch>(response, S::OK)
+        .await
+        .downloads;
+    assert_eq!(tickets.len(), 2);
+    let first = call(
+        &f.app,
+        Who::Anonymous,
+        Method::GET,
+        &tickets[0].url,
+        Value::Null,
+    )
+    .await;
+    assert_eq!(first.status(), S::OK);
+    assert!(
+        first.headers()[header::CONTENT_DISPOSITION]
+            .to_str()
+            .unwrap()
+            .contains("site.html")
+    );
+    assert_eq!(
+        to_bytes(first.into_body(), 1024).await.unwrap().as_ref(),
+        payload
+    );
+
+    let cleanup = format!(
+        "{root}/space-files/{}/staging?expected_revision=1",
+        refs[1].path_id
+    );
+    sqlx::query("UPDATE space_file_versions SET read_pinned_until = now() + interval '10 minutes' WHERE version_id = $1")
+        .bind(refs[1].version_id).execute(&pool).await.unwrap();
+    assert_eq!(
+        f.status(owner, Method::DELETE, &cleanup, S::CONFLICT).await["code"],
+        "file_referenced"
+    );
+    sqlx::query("UPDATE space_file_versions SET read_pinned_until = NULL WHERE version_id = $1")
+        .bind(refs[1].version_id)
+        .execute(&pool)
+        .await
+        .unwrap();
+    f.status(owner, Method::DELETE, &cleanup, S::OK).await;
+    let ordinary = format!(
+        "{root}/space-files/{}/staging?expected_revision=1",
+        refs[0].path_id
+    );
+    f.status(owner, Method::DELETE, &ordinary, S::BAD_REQUEST)
+        .await;
+    let tombstone = read::<SpaceFileManifest>(
+        call(
+            &f.app,
+            owner,
+            Method::POST,
+            &manifest,
+            json!({"paths": [stage]}),
+        )
+        .await,
+        S::OK,
+    )
+    .await
+    .items
+    .pop()
+    .unwrap();
+    assert_eq!(tombstone.path.revision, 2);
+    assert!(tombstone.current_version.is_none());
 }
 
 #[tokio::test]

@@ -411,6 +411,9 @@ test("mounted Files page blocks viewer Personal requests, disables zero-quota Pe
           : new globalThis.Request(input);
       const url = new URL(request.url);
       requests.push(`${request.method} ${url.pathname}${url.search}`);
+      if (url.pathname.endsWith("/space-files/manifest")) {
+        return globalThis.Response.json({ items: [] });
+      }
       if (url.pathname.endsWith("/personal-usage")) {
         return globalThis.Response.json({
           used: 0,
@@ -568,11 +571,13 @@ test("mounted Files page blocks viewer Personal requests, disables zero-quota Pe
     assert.match(dom.container.textContent, /personal-sentinel\.md/);
     assert.match(dom.container.textContent, /Uploads disabled/);
     const uploadButtons = dom.findAll(
-      actionsSlot,
-      (node) => node.tagName === "BUTTON" && node.textContent === "Upload file",
+      dom.container,
+      (node) =>
+        node.tagName === "BUTTON" &&
+        ["Upload files", "Upload folder"].includes(node.textContent),
     );
-    assert.equal(uploadButtons.length, 1);
-    assert.equal(uploadButtons[0].disabled, true);
+    assert.equal(uploadButtons.length, 2);
+    assert.ok(uploadButtons.every((button) => button.disabled));
   } finally {
     await act(async () => root2.unmount());
     router.dispose();
@@ -596,24 +601,32 @@ test("mounted Files page blocks viewer Personal requests, disables zero-quota Pe
     });
     await flush();
     const uploadButton = dom.findAll(
-      actionsSlot,
-      (node) => node.tagName === "BUTTON" && node.textContent === "Upload file",
+      dom.container,
+      (node) =>
+        node.tagName === "BUTTON" &&
+        ["Upload files", "Upload folder"].includes(node.textContent),
     )[0];
     assert.ok(uploadButton);
     assert.equal(uploadButton.disabled, false);
 
     await act(async () => {
-      dom.reactProps(uploadButton).onClick();
+      const [input] = dom.findAll(
+        dom.container,
+        (node) => node.tagName === "INPUT",
+      );
+      dom.reactProps(input).onChange({
+        currentTarget: {
+          files: [new globalThis.File(["content"], "queue-test.txt")],
+          value: "queue-test.txt",
+        },
+      });
     });
     const openDialogsBeforeBack = dom.findAll(
       dom.container,
       (node) => node.tagName === "DIALOG" && node.open,
     );
     assert.equal(openDialogsBeforeBack.length, 1);
-    assert.match(
-      openDialogsBeforeBack[0].textContent,
-      /Personal-relative path/,
-    );
+    assert.match(openDialogsBeforeBack[0].textContent, /queue-test\.txt/);
 
     // Browser Back to Workspace immediately unmounts SpaceDriveSurface and drops the Personal Upload dialog.
     await act(async () => {
@@ -1213,9 +1226,10 @@ test("Personal uploads and Promote-to-Personal gate conservatively while persona
 
     const uploadBtn = () =>
       dom.findAll(
-        actionsSlot,
+        dom.container,
         (node) =>
-          node.tagName === "BUTTON" && node.textContent === "Upload file",
+          node.tagName === "BUTTON" &&
+          ["Upload files", "Upload folder"].includes(node.textContent),
       )[0];
     assert.ok(uploadBtn());
     assert.equal(

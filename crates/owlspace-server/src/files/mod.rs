@@ -49,12 +49,16 @@ pub type FileFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T>> + Send + 'a>
 pub enum FileError {
     #[error("invalid file request: {0}")]
     Invalid(&'static str),
+    #[error("Space Files download budget exhausted")]
+    DownloadBatchRateLimited { retry_after: u64 },
     #[error("file or intent not found")]
     NotFound,
     #[error("file revision conflict (current revision: {current})")]
     Revision { current: i64 },
     #[error("stale thread epoch (current: {current})")]
     ChatThreadEpoch { current: i64 },
+    #[error("file version remains referenced")]
+    Referenced,
     #[error("upload intent cannot be used")]
     IntentUnavailable,
     #[error("upload operation already used with different inputs")]
@@ -1586,6 +1590,17 @@ impl SpaceFiles {
         Ok((identity.namespace, account, generation))
     }
 
+    pub(crate) async fn authorize_download_batch(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: FileCaller<'_>,
+        request: FileRequestScope,
+    ) -> Result<(FileNamespace, FileActor)> {
+        let identity = caller.identify(&self.authority, tx, request, false).await?;
+        caller.file_claim(tx, request, identity).await?;
+        Ok((identity.namespace, identity.actor))
+    }
+
     pub async fn get_path(
         &self,
         caller: FileCaller<'_>,
@@ -1687,6 +1702,7 @@ impl SpaceFiles {
             scope,
             PathLookup::Canonical(&canonical),
             expected_revision,
+            false,
         )
         .await
     }
@@ -1697,6 +1713,7 @@ impl SpaceFiles {
         scope: impl Into<FileRequestScope> + Send,
         lookup: PathLookup<'_>,
         expected_revision: i64,
+        unreferenced_only: bool,
     ) -> Result<SpacePath> {
         let ScopedTransaction {
             mut tx,
@@ -1713,12 +1730,35 @@ impl SpaceFiles {
         if path.current_version_id.is_none() {
             return Ok(path);
         }
-        let path = set_path(&mut tx, scope, path.path_id, None).await?;
         let now = intents::now(&mut tx).await?;
+        if unreferenced_only
+            && (scope.workspace().is_none()
+                || path.revision != 1
+                || path
+                    .canonical_path
+                    .strip_prefix("pages/")
+                    .and_then(|path| path.split_once('/'))
+                    .is_none_or(|(key, _)| Uuid::parse_str(key).is_err()))
+        {
+            return Err(FileError::Invalid("not a new Workspace staging path"));
+        }
+        let path = set_path(&mut tx, scope, path.path_id, None).await?;
         if let Some(workspace) = scope.workspace() {
             let versions: Vec<SpaceVersion> = sqlx::query_as("SELECT * FROM space_file_versions
                 WHERE (organization_id, scope, ns_id, path_id) = ($1, $2, $3, $4) AND deleted_at IS NULL ORDER BY version_id FOR UPDATE")
                 .bind(scope.organization_id).bind(scope.scope().as_str()).bind(scope.id()).bind(path.path_id).fetch_all(&mut *tx).await?;
+            if unreferenced_only {
+                for version in &versions {
+                    if version.read_pinned_until.is_some_and(|until| until > now)
+                        || self
+                            .references
+                            .card_pinned(&mut tx, workspace, version.reference())
+                            .await?
+                    {
+                        return Err(FileError::Referenced);
+                    }
+                }
+            }
             sqlx::query(
                 "UPDATE space_file_versions SET retirement_requested_at = $5
                 WHERE (organization_id, scope, ns_id, path_id) = ($1, $2, $3, $4) AND deleted_at IS NULL",
@@ -2140,6 +2180,131 @@ pub(crate) async fn list_active_paths(
         .bind(i64::from(limit))
         .fetch_all(db)
         .await?)
+}
+
+/// Resolve exact paths and immutable metadata in one authorized snapshot.
+pub(crate) async fn resolve_manifest(
+    db: &mut PgConnection,
+    scope: FileNamespace,
+    paths: &[String],
+) -> Result<Vec<owlspace_types::files::SpaceFileDetails>> {
+    use owlspace_types::files::{SpaceFileDetails, SpaceFilePath, SpaceFileVersion};
+
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        path_id: Uuid,
+        canonical_path: String,
+        revision: i64,
+        version_id: Option<Uuid>,
+        size_bytes: Option<i64>,
+        sha256: Option<String>,
+        content_type: Option<String>,
+    }
+    validate_materialization_paths(paths.iter().map(String::as_str))?;
+    let sql = format!(
+        "SELECT p.path_id, p.canonical_path, p.revision, v.version_id,
+        v.size_bytes, v.sha256, v.content_type
+        FROM (SELECT * FROM space_paths WHERE {} AND canonical_path = ANY($3)) p
+        LEFT JOIN space_file_versions v
+          ON (v.organization_id, v.scope, v.ns_id, v.path_id, v.version_id) =
+             (p.organization_id, p.scope, p.ns_id, p.path_id, p.current_version_id)
+          AND v.deleted_at IS NULL
+          AND NOT EXISTS (SELECT 1 FROM blob_gc_jobs g WHERE g.storage_key = v.storage_key)
+        ORDER BY p.canonical_path",
+        scope.partition()
+    );
+    let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(sql))
+        .bind(scope.organization_id)
+        .bind(scope.id())
+        .bind(paths)
+        .fetch_all(db)
+        .await?;
+    rows.into_iter()
+        .map(|row| {
+            let current_version =
+                match (row.version_id, row.size_bytes, row.sha256, row.content_type) {
+                    (Some(version_id), Some(size_bytes), Some(sha256), Some(content_type)) => {
+                        Some(SpaceFileVersion {
+                            path_id: row.path_id,
+                            version_id,
+                            size_bytes,
+                            sha256,
+                            content_type,
+                        })
+                    }
+                    (None, None, None, None) => None,
+                    _ => return Err(AuthError::Internal.into()),
+                };
+            Ok(SpaceFileDetails {
+                path: SpaceFilePath {
+                    path_id: row.path_id,
+                    canonical_path: row.canonical_path,
+                    revision: row.revision,
+                    current_version_id: row.version_id,
+                },
+                current_version,
+            })
+        })
+        .collect()
+}
+
+/// Return only fully scoped, live versions, in input order.
+pub(crate) async fn download_batch_versions(
+    db: &mut PgConnection,
+    scope: FileNamespace,
+    refs: &[owlspace_types::files::SpaceFileVersionRef],
+) -> Result<Vec<DownloadVersion>> {
+    let (paths, versions): (Vec<_>, Vec<_>) = refs
+        .iter()
+        .map(|item| (item.path_id, item.version_id))
+        .unzip();
+    let rows: Vec<DownloadVersion> = sqlx::query_as("SELECT p.canonical_path, v.version_id, v.storage_key, v.size_bytes
+        FROM unnest($4::uuid[], $5::uuid[]) WITH ORDINALITY AS r(path_id, version_id, position)
+        JOIN space_file_versions v ON (v.organization_id, v.scope, v.ns_id, v.path_id, v.version_id) =
+            ($1, $2, $3, r.path_id, r.version_id)
+        JOIN space_paths p ON (p.organization_id, p.scope, p.ns_id, p.path_id) =
+            (v.organization_id, v.scope, v.ns_id, v.path_id)
+        WHERE v.deleted_at IS NULL AND NOT EXISTS (SELECT 1 FROM blob_gc_jobs g WHERE g.storage_key = v.storage_key)
+        ORDER BY r.position")
+        .bind(scope.organization_id).bind(scope.scope().as_str()).bind(scope.id())
+        .bind(paths).bind(versions).fetch_all(db).await?;
+    if rows.len() != refs.len() {
+        return Err(FileError::NotFound);
+    }
+    validate_materialization_paths(rows.iter().map(|row| row.canonical_path.as_str()))?;
+    Ok(rows)
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct DownloadVersion {
+    pub canonical_path: String,
+    pub version_id: Uuid,
+    pub storage_key: String,
+    pub size_bytes: i64,
+}
+
+fn validate_materialization_paths<'a>(paths: impl IntoIterator<Item = &'a str>) -> Result<()> {
+    let mut entries = BTreeMap::new();
+    for path in paths {
+        for (part, file) in path
+            .match_indices('/')
+            .map(|(index, _)| (&path[..index], false))
+            .chain(std::iter::once((path, true)))
+        {
+            match entries.entry(part.to_lowercase().to_uppercase().nfc().collect::<String>()) {
+                std::collections::btree_map::Entry::Occupied(entry)
+                    if file || entry.get() != &(part, false) =>
+                {
+                    return Err(FileError::Invalid("conflicting Space File paths"));
+                }
+                std::collections::btree_map::Entry::Occupied(_) => {}
+                std::collections::btree_map::Entry::Vacant(entry) => {
+                    entry.insert((part, file));
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) async fn workspace_usage(

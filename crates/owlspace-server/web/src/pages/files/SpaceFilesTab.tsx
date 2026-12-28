@@ -1,5 +1,5 @@
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import {
   deleteSpaceFile,
   downloadVersion,
@@ -7,7 +7,7 @@ import {
   listSpaceFiles,
 } from "../../api/files";
 import { formatBytes } from "../../api/format";
-import { publishableFolders } from "../../api/page-paths";
+import { fileFolders, publishableFolders } from "../../api/page-paths";
 import { type Schema } from "../../api/session";
 import {
   spaceDriveQueryKey,
@@ -36,6 +36,7 @@ import { PublishPageDialog, type PublishSource } from "./PublishPageDialog";
 import { VersionsIllustration } from "./FileGuides";
 import { Promotion, type PromoteSource } from "./PromoteDialog";
 import { Upload } from "./UploadDialog";
+import { ZipDownloadDialog, type ZipSelection } from "./ZipDownloadDialog";
 
 export function SpaceVersionFacts({
   version,
@@ -68,6 +69,7 @@ export function SpaceFilesTab({
   workspace,
   account,
   writable,
+  uploadTools,
   canDelete,
   pagesPath,
   personalUsage,
@@ -80,6 +82,7 @@ export function SpaceFilesTab({
   workspace: Workspace;
   account: string;
   writable: boolean;
+  uploadTools: ReactNode;
   canDelete: boolean;
   pagesPath: string | undefined;
   personalUsage?: Schema<"StorageUsage"> | undefined;
@@ -89,6 +92,8 @@ export function SpaceFilesTab({
   const { locale, t } = useLocale();
   const [showPages, setShowPages] = useState(false);
   const [publish, setPublish] = useState<PublishSource>();
+  const [selected, setSelected] = useState<Set<string>>(() => new Set());
+  const [zip, setZip] = useState<ZipSelection>();
   const pageScope =
     writable && drive.scope === "workspace" && pagesPath
       ? {
@@ -107,6 +112,10 @@ export function SpaceFilesTab({
     getNextPageParam: (page) => page.next_after ?? undefined,
   });
   const files = readable(query)?.pages.flatMap((page) => page.paths);
+  const paths = files?.map((file) => file.canonical_path) ?? [];
+  const canPublishFolders = new Set(publishableFolders(paths));
+  const selectedFiles =
+    files?.filter((file) => selected.has(file.path_id)) ?? [];
   const canPromote =
     writablePromoteTargets(org, workspace.workspace_id).scopes.length > 0;
   const waitingForUsage =
@@ -169,7 +178,23 @@ export function SpaceFilesTab({
 
   return (
     <>
-      {view}
+      <div className="files-action-bar">
+        {view}
+        {uploadTools}
+        {selectedFiles.length > 0 && (
+          <Button onClick={() => setZip({ files: selectedFiles })}>
+            {t("fileZip.selected", { count: selectedFiles.length })}
+          </Button>
+        )}
+      </div>
+      {zip && (
+        <ZipDownloadDialog
+          drive={drive}
+          account={account}
+          selection={zip}
+          close={() => setZip(undefined)}
+        />
+      )}
       {drive.scope === "organization" && !writable && (
         <p className="meta">{t("spaceFilesTab.organizationReadOnly")}</p>
       )}
@@ -216,28 +241,38 @@ export function SpaceFilesTab({
       {files &&
         (files.length ? (
           <ul className="collab-list space-file-list collection-list">
-            {pageScope &&
-              publishableFolders(
-                files.map((entry) => entry.canonical_path),
-              ).map((path) => (
-                <li key={`folder:${path}`} className="pages-folder-row">
-                  <span className="file-mark">
-                    <Icon name="folder" />
-                  </span>
-                  <span className="file-name">
-                    <strong>
-                      <bdi dir="ltr">{path}/</bdi>
-                    </strong>
-                  </span>
+            {fileFolders(paths).map((path) => (
+              <li key={`folder:${path}`} className="pages-folder-row">
+                <span className="file-mark">
+                  <Icon name="folder" />
+                </span>
+                <span className="file-name">
+                  <strong>
+                    <bdi dir="ltr">{path}/</bdi>
+                  </strong>
+                </span>
+                <div className="row collab-wrap files-folder-actions">
                   <Button
                     variant="quiet"
                     aria-haspopup="dialog"
-                    onClick={() => setPublish({ path, kind: "website" })}
+                    onClick={() => setZip({ folder: path })}
                   >
-                    {t("pages.publish")}
+                    {t("fileZip.title")}
                   </Button>
-                </li>
-              ))}
+                  {pageScope && canPublishFolders.has(path) && (
+                    <Button
+                      variant="quiet"
+                      aria-haspopup="dialog"
+                      onClick={() =>
+                        setPublish({ path, kind: "website", directory: true })
+                      }
+                    >
+                      {t("pages.publish")}
+                    </Button>
+                  )}
+                </div>
+              </li>
+            ))}
             {files.map((entry) => (
               <SpaceItem
                 key={entry.path_id}
@@ -250,12 +285,23 @@ export function SpaceFilesTab({
                 writable={writable}
                 canDelete={canDelete}
                 canPromote={canPromote}
+                selected={selected.has(entry.path_id)}
+                select={(checked) =>
+                  setSelected((previous) => {
+                    const next = new Set(previous);
+                    if (checked) next.add(entry.path_id);
+                    else next.delete(entry.path_id);
+                    return next;
+                  })
+                }
                 publish={
-                  pageScope && /\.md$/i.test(entry.canonical_path)
+                  pageScope && /\.(?:md|html?)$/i.test(entry.canonical_path)
                     ? () =>
                         setPublish({
                           path: entry.canonical_path,
-                          kind: "markdown",
+                          kind: /\.md$/i.test(entry.canonical_path)
+                            ? "markdown"
+                            : "website",
                         })
                     : undefined
                 }
@@ -307,6 +353,8 @@ function SpaceItem({
   canPromote,
   account,
   publish,
+  selected,
+  select,
 }: {
   drive: SpaceDriveTarget;
   driveName: string;
@@ -318,6 +366,8 @@ function SpaceItem({
   canPromote: boolean;
   account: string;
   publish: (() => void) | undefined;
+  selected: boolean;
+  select: (_value: boolean) => void;
 }) {
   const { t } = useLocale();
   const [expanded, setExpanded] = useState(false);
@@ -347,6 +397,13 @@ function SpaceItem({
   return (
     <li className="space-file-item">
       <div className="space-publishable-row">
+        <input
+          className="file-select"
+          type="checkbox"
+          aria-label={t("fileZip.select", { path: entry.canonical_path })}
+          checked={selected}
+          onChange={(event) => select(event.currentTarget.checked)}
+        />
         <button
           type="button"
           className="space-file-row"

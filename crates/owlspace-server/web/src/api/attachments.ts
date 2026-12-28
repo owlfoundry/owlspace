@@ -23,6 +23,44 @@ export async function checksum(file: File) {
   ).join("");
 }
 
+export function streamingChecksum(
+  file: File,
+  signal?: AbortSignal,
+  progress?: (_bytes: number) => void,
+) {
+  signal?.throwIfAborted();
+  return new Promise<string>((resolve, reject) => {
+    const worker = new Worker(
+      new URL("./file-hash.worker.ts", import.meta.url),
+      { type: "module" },
+    );
+    const finish = () => {
+      worker.terminate();
+      signal?.removeEventListener("abort", abort);
+    };
+    const abort = () => {
+      finish();
+      reject(signal?.reason);
+    };
+    const fail = () => {
+      finish();
+      reject(new ValidationError("validation.uploadUnavailable"));
+    };
+    signal?.addEventListener("abort", abort, { once: true });
+    worker.onerror = fail;
+    worker.onmessage = ({
+      data,
+    }: MessageEvent<{ sha256?: string; bytes?: number; error?: boolean }>) => {
+      if (data.sha256) {
+        finish();
+        resolve(data.sha256);
+      } else if (data.error) fail();
+      else if (data.bytes != null) progress?.(data.bytes);
+    };
+    worker.postMessage(file);
+  });
+}
+
 export async function uploadAttachmentBytes(
   file: File,
   upload: Schema<"SpaceFileUploadTarget">,
@@ -71,15 +109,19 @@ function trustedTransport(url: URL) {
   );
 }
 
-export function downloadTicket(value: string) {
+export function downloadTicketUrl(value: string) {
   const url = new URL(value, location.origin);
   if (
     url.origin !== location.origin &&
     (!trustedTransport(url) || url.username || url.password)
   )
     throw new ValidationError("validation.downloadUnavailable");
+  return url.href;
+}
+
+export function downloadTicket(value: string) {
   const link = document.createElement("a");
-  link.href = url.href;
+  link.href = downloadTicketUrl(value);
   link.rel = "noreferrer";
   link.click();
 }

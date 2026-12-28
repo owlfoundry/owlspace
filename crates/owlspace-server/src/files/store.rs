@@ -104,6 +104,36 @@ pub struct VerifiedBlob {
     pub sha256: String,
 }
 
+/// Session cookies are host-only; a port or path on the app hostname is not isolation.
+pub(crate) fn validate_download_origin(endpoint: &Url, app_origin: &str) -> Result<(), StoreError> {
+    use url::Host;
+
+    let app = Url::parse(app_origin).map_err(|_| StoreError::Configuration)?;
+    let loopback = |host: Host<&str>| match host {
+        Host::Domain(domain) => domain
+            .trim_end_matches('.')
+            .eq_ignore_ascii_case("localhost"),
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => ip.is_loopback(),
+    };
+    let download_loopback = loopback(endpoint.host().ok_or(StoreError::Configuration)?);
+    let app_loopback = loopback(app.host().ok_or(StoreError::Configuration)?);
+    if download_loopback && app_loopback {
+        return Ok(());
+    }
+    let same_host = endpoint
+        .host_str()
+        .zip(app.host_str())
+        .is_some_and(|(a, b)| {
+            a.trim_end_matches('.')
+                .eq_ignore_ascii_case(b.trim_end_matches('.'))
+        });
+    if endpoint.scheme() != "https" || download_loopback || same_host {
+        return Err(StoreError::Configuration);
+    }
+    Ok(())
+}
+
 impl ObjectStore {
     pub(super) const fn is_local(&self) -> bool {
         matches!(self, Self::Local(_))

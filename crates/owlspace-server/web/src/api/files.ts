@@ -1,5 +1,9 @@
 import { queryOptions } from "@tanstack/react-query";
-import { checksum, downloadTicket, uploadAttachmentBytes } from "./attachments";
+import {
+  downloadTicket,
+  streamingChecksum,
+  uploadAttachmentBytes,
+} from "./attachments";
 import {
   ApiError,
   api,
@@ -30,6 +34,7 @@ export async function listSpaceFiles(
   target: SpaceDriveTarget | Scope,
   after?: string,
   signal?: AbortSignal,
+  prefix?: string,
 ) {
   const drive = asDrive(target);
   if (drive.scope === "workspace") {
@@ -37,7 +42,7 @@ export async function listSpaceFiles(
       await api.GET(spaceFilesApi, {
         params: {
           path: { org: drive.org, workspace: drive.workspace },
-          query: after ? { after } : {},
+          query: { ...(after && { after }), ...(prefix && { prefix }) },
         },
         ...(signal ? { signal } : {}),
       }),
@@ -47,11 +52,102 @@ export async function listSpaceFiles(
     await api.GET(orgSpaceFilesApi, {
       params: {
         path: { org: drive.org },
-        query: after ? { scope: drive.scope, after } : { scope: drive.scope },
+        query: {
+          scope: drive.scope,
+          ...(after && { after }),
+          ...(prefix && { prefix }),
+        },
       },
       ...(signal ? { signal } : {}),
     }),
   );
+}
+
+export async function listFolderFiles(
+  target: SpaceDriveTarget | Scope,
+  folder: string,
+  maximum: number,
+  signal?: AbortSignal,
+) {
+  const files: Schema<"SpaceFilePath">[] = [];
+  let after: string | undefined;
+  do {
+    const page = await listSpaceFiles(target, after, signal, `${folder}/`);
+    files.push(...page.paths);
+    if (files.length > maximum) return undefined;
+    after = page.next_after ?? undefined;
+  } while (after);
+  return files;
+}
+
+export async function spaceFileManifest(
+  target: SpaceDriveTarget | Scope,
+  paths: string[],
+  signal?: AbortSignal,
+) {
+  const drive = asDrive(target);
+  const body = { paths };
+  const request = { body, ...(signal && { signal }) };
+  return required(
+    drive.scope === "workspace"
+      ? await api.POST(`${spaceFilesApi}/manifest`, {
+          ...request,
+          params: { path: { org: drive.org, workspace: drive.workspace } },
+        })
+      : await api.POST(`${orgSpaceFilesApi}/manifest`, {
+          ...request,
+          params: { path: { org: drive.org }, query: { scope: drive.scope } },
+        }),
+  );
+}
+
+export async function issueDownloadBatch(
+  target: SpaceDriveTarget | Scope,
+  files: Schema<"SpaceFileVersionRef">[],
+  signal: AbortSignal,
+) {
+  const drive = asDrive(target);
+  const request = { body: { files }, signal };
+  const response =
+    drive.scope === "workspace"
+      ? await api.POST(`${spaceFilesApi}/download-batch`, {
+          ...request,
+          params: { path: { org: drive.org, workspace: drive.workspace } },
+        })
+      : await api.POST(`${orgSpaceFilesApi}/download-batch`, {
+          ...request,
+          params: { path: { org: drive.org }, query: { scope: drive.scope } },
+        });
+  if (response.response.status === 429) {
+    const wait = Number(response.response.headers.get("Retry-After")) || 60;
+    await new Promise<void>((resolve, reject) => {
+      const abort = () => {
+        clearTimeout(timer);
+        reject(signal.reason);
+      };
+      const timer = setTimeout(
+        () => {
+          signal.removeEventListener("abort", abort);
+          resolve();
+        },
+        Math.min(60, Math.max(1, wait)) * 1000,
+      );
+      signal.addEventListener("abort", abort, { once: true });
+      if (signal.aborted) abort();
+    });
+    return required(
+      drive.scope === "workspace"
+        ? await api.POST(`${spaceFilesApi}/download-batch`, {
+            ...request,
+            params: { path: { org: drive.org, workspace: drive.workspace } },
+          })
+        : await api.POST(`${orgSpaceFilesApi}/download-batch`, {
+            ...request,
+            params: { path: { org: drive.org }, query: { scope: drive.scope } },
+          }),
+    );
+  }
+  return required(response);
 }
 
 export async function getSpaceFile(
@@ -110,22 +206,92 @@ export async function fileRevision(
   return (await spaceFileAtPath(target, path))?.revision ?? 0;
 }
 
+export type FileUploadAttempt = { operationId: string; intentId?: string };
+
 export async function publishFile(
   target: SpaceDriveTarget | Scope,
   account: string,
   path: string,
   expected_revision: number,
   file: File,
-  operation_id: string,
+  attempt: FileUploadAttempt,
+  options?: {
+    signal: AbortSignal;
+    hashProgress?: (_bytes: number) => void;
+    uploading?: () => void;
+  },
 ) {
   const drive = asDrive(target);
   const proof = sessionProof(account, spaceDriveAuthorityScope(drive));
-  const sha256 = await checksum(file);
+  const signal = options?.signal;
+  const transport = signal ? { signal } : {};
+  const publish = async (intentId: string) => {
+    proof();
+    try {
+      return required(
+        drive.scope === "workspace"
+          ? await api.POST(`${workspaceIntentApi}/{intent_id}/publish`, {
+              params: {
+                path: {
+                  org: drive.org,
+                  workspace: drive.workspace,
+                  intent_id: intentId,
+                },
+              },
+            })
+          : await api.POST(`${orgIntentApi}/{intent_id}/publish`, {
+              params: {
+                path: { org: drive.org, intent_id: intentId },
+                query: { scope: drive.scope },
+              },
+            }),
+      );
+    } catch (error) {
+      if (error instanceof ApiError && error.status < 500) {
+        await cancelIntent(intentId);
+        resetAttempt();
+      }
+      throw error;
+    }
+  };
+  const resetAttempt = () => {
+    delete attempt.intentId;
+    attempt.operationId = crypto.randomUUID();
+  };
+  const cancelIntent = async (intentId: string) => {
+    try {
+      proof();
+      if (drive.scope === "workspace") {
+        await api.DELETE(`${workspaceIntentApi}/{intent_id}`, {
+          params: {
+            path: {
+              org: drive.org,
+              workspace: drive.workspace,
+              intent_id: intentId,
+            },
+          },
+        });
+      } else {
+        await api.DELETE(`${orgIntentApi}/{intent_id}`, {
+          params: {
+            path: { org: drive.org, intent_id: intentId },
+            query: { scope: drive.scope },
+          },
+        });
+      }
+    } catch {
+      /* Abandoned reservations expire on the server. */
+    }
+  };
+  signal?.throwIfAborted();
+  if (attempt.intentId) return publish(attempt.intentId);
+  const sha256 = await streamingChecksum(file, signal, options?.hashProgress);
   proof();
+  signal?.throwIfAborted();
   const body = {
     path,
     expected_revision,
-    operation_id,
+    operation_id: attempt.operationId,
     sha256,
     content_type: file.type || "application/octet-stream",
     declared_size_bytes: file.size,
@@ -141,91 +307,64 @@ export async function publishFile(
           body,
         }),
   );
-  proof();
-  const cancelIntent = async () => {
-    proof();
-    if (drive.scope === "workspace") {
-      await api
-        .DELETE(`${workspaceIntentApi}/{intent_id}`, {
-          params: {
-            path: {
-              org: drive.org,
-              workspace: drive.workspace,
-              intent_id: intent.intent_id,
-            },
-          },
-        })
-        .catch(() => {});
-    } else {
-      await api
-        .DELETE(`${orgIntentApi}/{intent_id}`, {
-          params: {
-            path: { org: drive.org, intent_id: intent.intent_id },
-            query: { scope: drive.scope },
-          },
-        })
-        .catch(() => {});
-    }
-  };
   try {
-    await uploadAttachmentBytes(file, intent.upload, async () =>
-      drive.scope === "workspace"
-        ? (
-            await api.PUT(`${workspaceIntentApi}/{intent_id}/content`, {
-              params: {
-                path: {
-                  org: drive.org,
-                  workspace: drive.workspace,
-                  intent_id: intent.intent_id,
+    options?.uploading?.();
+    await uploadAttachmentBytes(
+      file,
+      intent.upload,
+      async () =>
+        drive.scope === "workspace"
+          ? (
+              await api.PUT(`${workspaceIntentApi}/{intent_id}/content`, {
+                params: {
+                  path: {
+                    org: drive.org,
+                    workspace: drive.workspace,
+                    intent_id: intent.intent_id,
+                  },
                 },
-              },
-              headers: { "Content-Type": "application/octet-stream" },
-              body: "",
-              bodySerializer: () => file,
-            })
-          ).response
-        : (
-            await api.PUT(`${orgIntentApi}/{intent_id}/content`, {
-              params: {
-                path: { org: drive.org, intent_id: intent.intent_id },
-                query: { scope: drive.scope },
-              },
-              headers: { "Content-Type": "application/octet-stream" },
-              body: "",
-              bodySerializer: () => file,
-            })
-          ).response,
+                headers: { "Content-Type": "application/octet-stream" },
+                body: "",
+                bodySerializer: () => file,
+                ...transport,
+              })
+            ).response
+          : (
+              await api.PUT(`${orgIntentApi}/{intent_id}/content`, {
+                params: {
+                  path: { org: drive.org, intent_id: intent.intent_id },
+                  query: { scope: drive.scope },
+                },
+                headers: { "Content-Type": "application/octet-stream" },
+                body: "",
+                bodySerializer: () => file,
+                ...transport,
+              })
+            ).response,
+      signal,
     );
+    proof();
+    signal?.throwIfAborted();
   } catch (error) {
-    await cancelIntent();
+    await cancelIntent(intent.intent_id);
+    resetAttempt();
     throw error;
   }
-  proof();
-  try {
-    return required(
-      drive.scope === "workspace"
-        ? await api.POST(`${workspaceIntentApi}/{intent_id}/publish`, {
-            params: {
-              path: {
-                org: drive.org,
-                workspace: drive.workspace,
-                intent_id: intent.intent_id,
-              },
-            },
-          })
-        : await api.POST(`${orgIntentApi}/{intent_id}/publish`, {
-            params: {
-              path: { org: drive.org, intent_id: intent.intent_id },
-              query: { scope: drive.scope },
-            },
-          }),
-    );
-  } catch (error) {
-    if (error instanceof ApiError && error.status < 500) {
-      await cancelIntent();
-    }
-    throw error;
-  }
+  attempt.intentId = intent.intent_id;
+  // A lost publish response is retried against the immutable intent, not by uploading again.
+  return publish(attempt.intentId);
+}
+
+export async function deleteStagingFile(
+  scope: Scope,
+  path_id: string,
+  expected_revision: number,
+) {
+  return required(
+    await api.DELETE(`${spaceFilesApi}/{path_id}/staging`, {
+      params: { path: { ...scope, path_id }, query: { expected_revision } },
+    }),
+  );
 }
 
 export async function deleteSpaceFile(

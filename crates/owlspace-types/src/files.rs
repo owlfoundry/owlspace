@@ -55,6 +55,43 @@ pub struct SpaceFilesResponse {
     pub next_after: Option<String>,
 }
 
+pub const MAX_SPACE_FILE_MANIFEST: usize = 1000;
+pub const MAX_SPACE_FILE_DOWNLOAD_BATCH: usize = 16;
+pub const SPACE_FILE_MULTI_DOWNLOAD_MAX_BYTES: i64 = 16 * 1024 * 1024;
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceFileManifestRequest {
+    /// Exact namespace-relative paths. Missing paths are omitted; tombstones retain their revision.
+    #[schema(min_items = 1, max_items = 1000)]
+    pub paths: Vec<String>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SpaceFileManifest {
+    pub items: Vec<SpaceFileDetails>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceFileDownloadBatchRequest {
+    #[schema(min_items = 1, max_items = 16)]
+    pub files: Vec<SpaceFileVersionRef>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SpaceFileVersionRef {
+    pub path_id: Uuid,
+    pub version_id: Uuid,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SpaceFileDownloadBatch {
+    /// In request order. The entire batch is authorized before any URL is issued.
+    pub downloads: Vec<SpaceFileDownload>,
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CreateSpaceFileUpload {
     /// Canonical namespace-relative path, without URI or percent escaping.
@@ -221,6 +258,7 @@ pub enum SpaceFileConflict {
     QuotaExceeded(crate::auth::QuotaExceeded),
     RevisionConflict { current_revision: i64 },
     IntentUnavailable,
+    FileReferenced,
     OperationConflict,
     PayloadUnavailable,
 }

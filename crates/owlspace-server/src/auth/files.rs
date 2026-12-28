@@ -14,10 +14,13 @@ use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use futures_util::TryStreamExt as _;
 use owlspace_types::files::{
     ChatFileUsage, CreateSpaceFileUpload, FileBytes, FileUsageResponse,
-    OrganizationSpaceFileDrives, OrganizationUsageResponse, PersonalFileUsage, PromoteSpaceFile,
-    ResourceUsage, SetPersonalFileQuota, SpaceFileConflict, SpaceFileDetails, SpaceFileDownload,
-    SpaceFilePath, SpaceFileScope, SpaceFileUploadIntent, SpaceFileUploadTarget, SpaceFileVersion,
-    SpaceFilesResponse, StorageUsage, WorkspaceFileUsage, WorkspaceUsageResponse,
+    MAX_SPACE_FILE_DOWNLOAD_BATCH, MAX_SPACE_FILE_MANIFEST, OrganizationSpaceFileDrives,
+    OrganizationUsageResponse, PersonalFileUsage, PromoteSpaceFile, ResourceUsage,
+    SPACE_FILE_MULTI_DOWNLOAD_MAX_BYTES, SetPersonalFileQuota, SpaceFileConflict, SpaceFileDetails,
+    SpaceFileDownload, SpaceFileDownloadBatch, SpaceFileDownloadBatchRequest, SpaceFileManifest,
+    SpaceFileManifestRequest, SpaceFilePath, SpaceFileScope, SpaceFileUploadIntent,
+    SpaceFileUploadTarget, SpaceFileVersion, SpaceFilesResponse, StorageUsage, WorkspaceFileUsage,
+    WorkspaceUsageResponse,
 };
 use percent_encoding::{NON_ALPHANUMERIC, utf8_percent_encode};
 use ring::hmac;
@@ -91,7 +94,13 @@ pub(super) fn routes(
         let mut paths = Router::new()
             .route("/space-files", get(list))
             .route("/space-files/by-path", get(by_path))
+            .route(
+                "/space-files/manifest",
+                post(resolve_manifest).layer(super::http::CONTENT_JSON_LIMIT),
+            )
+            .route("/space-files/download-batch", post(download_batch))
             .route("/space-files/{path_id}", get(details).delete(remove))
+            .route("/space-files/{path_id}/staging", delete(remove_staging))
             .route("/space-files/{path_id}/versions/{version_id}", get(version))
             .route(
                 "/space-files/{path_id}/versions/{version_id}/download",
@@ -464,9 +473,54 @@ async fn remove(
             path.request(query.scoped)?,
             PathLookup::Id(path.path_id()?),
             query.expected_revision,
+            false,
         )
         .await?;
     Ok(Json(path_dto(path)))
+}
+
+async fn remove_staging(
+    State(auth): State<AuthService>,
+    Extension(files): Extension<SpaceFiles>,
+    cred: Credential,
+    Path(path): Path<ScopePath>,
+    Query(query): Query<DeleteQuery>,
+) -> Result<Json<SpaceFilePath>> {
+    let path = files
+        .delete_at(
+            cred.caller(&auth),
+            path.request(query.scoped)?,
+            PathLookup::Id(path.path_id()?),
+            query.expected_revision,
+            true,
+        )
+        .await?;
+    Ok(Json(path_dto(path)))
+}
+
+async fn resolve_manifest(
+    State(auth): State<AuthService>,
+    Extension(files): Extension<SpaceFiles>,
+    cred: Credential,
+    Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
+    Json(input): Json<SpaceFileManifestRequest>,
+) -> Result<Json<SpaceFileManifest>> {
+    if !(1..=MAX_SPACE_FILE_MANIFEST).contains(&input.paths.len()) {
+        return Err(FileError::Invalid("Space File manifest length"));
+    }
+    let paths = input
+        .paths
+        .iter()
+        .map(|path| canonical_relative_path(path))
+        .collect::<Result<Vec<_>>>()?;
+    let mut tx = auth.begin_read().await?;
+    let (scope, _, _) = files
+        .authorize_read(&mut tx, cred.caller(&auth), path.request(query)?)
+        .await?;
+    let items = files::resolve_manifest(&mut tx, scope, &paths).await?;
+    tx.commit().await?;
+    Ok(Json(SpaceFileManifest { items }))
 }
 
 async fn version(
@@ -956,6 +1010,65 @@ async fn download(
     ))
 }
 
+async fn download_batch(
+    State(auth): State<AuthService>,
+    Extension(files): Extension<SpaceFiles>,
+    Extension(signer): Extension<DownloadSigner>,
+    cred: Credential,
+    Path(path): Path<ScopePath>,
+    Query(query): Query<ScopedQuery>,
+    Json(input): Json<SpaceFileDownloadBatchRequest>,
+) -> Result<Json<SpaceFileDownloadBatch>> {
+    let count = input.files.len();
+    if !(1..=MAX_SPACE_FILE_DOWNLOAD_BATCH).contains(&count) {
+        return Err(FileError::Invalid("Space File download batch length"));
+    }
+    let mut tx = auth.begin_read().await?;
+    let (scope, actor) = files
+        .authorize_download_batch(&mut tx, cred.caller(&auth), path.request(query)?)
+        .await?;
+    let versions = files::download_batch_versions(&mut tx, scope, &input.files).await?;
+    tx.commit().await?;
+    if count != 1
+        && versions
+            .iter()
+            .any(|version| version.size_bytes > SPACE_FILE_MULTI_DOWNLOAD_MAX_BYTES)
+    {
+        return Err(FileError::Invalid(
+            "Large Space Files require an individual ticket",
+        ));
+    }
+    let bytes = versions
+        .iter()
+        .map(|version| version.size_bytes)
+        .fold(0i64, i64::saturating_add);
+    auth.limiter.space_download_batch(
+        actor,
+        u32::try_from(count).expect("bounded batch"),
+        bytes,
+    )?;
+    let downloads = versions
+        .into_iter()
+        .map(|version| {
+            sign_space_download(
+                &files,
+                &signer,
+                scope,
+                &version.canonical_path,
+                version.version_id,
+                &version.storage_key,
+            )
+        })
+        .collect::<Result<_>>()?;
+    auth.publish_usage(crate::UsageEvent::Egress {
+        scope,
+        pool: crate::StoragePool::SpaceFiles,
+        bytes,
+    })
+    .await;
+    Ok(Json(SpaceFileDownloadBatch { downloads }))
+}
+
 pub(crate) async fn space_download(
     auth: &AuthService,
     files: &SpaceFiles,
@@ -1001,23 +1114,13 @@ async fn finish_space_download(
     tx.commit().await?;
     auth.limiter.check("file_download", reader, 120)?;
 
-    let disposition = attachment(&path.canonical_path);
-    let now = OffsetDateTime::now_utc();
-    let target = files.object_store().issue_download(
-        &version.storage_key,
-        DownloadOptions {
-            ttl: DOWNLOAD_TTL,
-            content_disposition: &disposition,
-            preview: None,
-        },
-    )?;
-    let download = signer.response(
-        target,
+    let download = sign_space_download(
+        files,
+        signer,
         scope,
+        &path.canonical_path,
         version.version_id,
-        disposition,
-        now,
-        DOWNLOAD_TTL,
+        &version.storage_key,
     )?;
     auth.publish_usage(crate::UsageEvent::Egress {
         scope,
@@ -1026,6 +1129,27 @@ async fn finish_space_download(
     })
     .await;
     Ok(download)
+}
+
+fn sign_space_download(
+    files: &SpaceFiles,
+    signer: &DownloadSigner,
+    scope: FileNamespace,
+    path: &str,
+    version_id: Uuid,
+    storage_key: &str,
+) -> Result<SpaceFileDownload> {
+    let disposition = attachment(path);
+    let now = OffsetDateTime::now_utc();
+    let target = files.object_store().issue_download(
+        storage_key,
+        DownloadOptions {
+            ttl: DOWNLOAD_TTL,
+            content_disposition: &disposition,
+            preview: None,
+        },
+    )?;
+    signer.response(target, scope, version_id, disposition, now, DOWNLOAD_TTL)
 }
 
 pub(crate) fn attachment(path: &str) -> String {
@@ -1231,6 +1355,13 @@ impl IntoResponse for FileError {
                 return AuthError::Invalid.into_response();
             }
             Self::NotFound => return AuthError::NotFound.into_response(),
+            Self::DownloadBatchRateLimited { retry_after } => {
+                let mut response = AuthError::RateLimited.into_response();
+                response
+                    .headers_mut()
+                    .insert(header::RETRY_AFTER, HeaderValue::from(retry_after));
+                return response;
+            }
             Self::Revision { current } => SpaceFileConflict::RevisionConflict {
                 current_revision: current,
             },
@@ -1238,6 +1369,7 @@ impl IntoResponse for FileError {
             quota @ Self::Quota { .. } => {
                 return super::quota_response(quota.quota_details().expect("quota details"));
             }
+            Self::Referenced => SpaceFileConflict::FileReferenced,
             Self::IntentUnavailable => SpaceFileConflict::IntentUnavailable,
             Self::OperationConflict => SpaceFileConflict::OperationConflict,
             Self::Store(StoreError::Verification) => {

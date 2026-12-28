@@ -15,7 +15,10 @@ use owlspace_types::{CliInstall, CliInstallSource, TenancyMode};
 use serde::Deserialize;
 use thiserror::Error;
 
-use crate::{MigrationMode, SchedulerMode, ServerMode, files::store::ObjectStore};
+use crate::{
+    MigrationMode, SchedulerMode, ServerMode,
+    files::store::{ObjectStore, validate_download_origin},
+};
 
 pub(crate) const AUDIT_RETENTION_DAYS: std::ops::RangeInclusive<u32> = 1..=36_500;
 
@@ -85,7 +88,16 @@ impl PayloadStorage {
         })))
     }
 
-    pub(crate) async fn open(self) -> Result<ObjectStore, ConfigError> {
+    fn validate(&self, public_origin: &str) -> Result<(), ConfigError> {
+        if let Self::S3(s3) = self {
+            validate_download_origin(&s3.endpoint, public_origin)
+                .map_err(|_| ConfigError::UnsafeStorageDownloadOrigin)?;
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn open(self, public_origin: &str) -> Result<ObjectStore, ConfigError> {
+        self.validate(public_origin)?;
         match self {
             Self::Local(root) => {
                 tokio::fs::create_dir_all(&root)
@@ -762,6 +774,10 @@ pub enum ConfigError {
     /// Configured storage could not be initialized.
     #[error("could not initialize the configured payload store")]
     PayloadStorage,
+    #[error(
+        "S3 downloads require HTTPS and a hostname distinct from OWLSPACE_PUBLIC_ORIGIN (except local loopback development)"
+    )]
+    UnsafeStorageDownloadOrigin,
 }
 
 impl ServerConfig {
@@ -881,6 +897,9 @@ impl ServerConfig {
         config.cli_install = cli_install(&env)?;
         if config.mode != ServerMode::Gateway {
             config.storage = PayloadStorage::load(&env)?;
+            if let Some(storage) = &config.storage {
+                storage.validate(&config.public_origin)?;
+            }
             config.load_outbound(&env)?;
         }
         if config.mode != ServerMode::Gateway && config.auth_local_password_enabled {
@@ -1146,6 +1165,39 @@ mod tests {
                 .find(|(key, _)| *key == name)
                 .map(|(_, value)| (*value).into())
         })
+    }
+
+    #[test]
+    fn s3_download_host_is_isolated_from_application_session_cookies() {
+        let config = |app, endpoint| {
+            load(
+                &[],
+                &[
+                    ("OWLSPACE_PUBLIC_ORIGIN", app),
+                    ("OWLSPACE_STORAGE_S3_ENDPOINT", endpoint),
+                    ("OWLSPACE_STORAGE_S3_BUCKET", "files"),
+                    (STORAGE_KEY, "test-key"),
+                    (STORAGE_SECRET, "test-secret"),
+                ],
+            )
+        };
+        let app = "https://app.example.test";
+        for endpoint in [
+            "http://downloads.example.test",
+            "https://app.example.test:9999/files",
+            "https://APP.example.test./files",
+            "https://127.0.0.1:9000",
+        ] {
+            assert!(
+                matches!(
+                    config(app, endpoint),
+                    Err(ConfigError::UnsafeStorageDownloadOrigin)
+                ),
+                "{endpoint}"
+            );
+        }
+        assert!(config(app, "https://downloads.example.test").is_ok());
+        assert!(config("http://localhost:8080", "http://127.0.0.1:9000").is_ok());
     }
 
     #[test]
