@@ -116,10 +116,12 @@ export async function drainChannelOutbox(
     }
     finish({
       error,
+      // A replay may still hit an authority check before learning the outcome.
       uncertain:
-        head.posted === true ||
-        (attempt.posted === true &&
-          (!(error instanceof ApiError) || error.status >= 500)),
+        (head.posted === true || attempt.posted === true) &&
+        (!(error instanceof ApiError) ||
+          error.status >= 500 ||
+          accessLost(error)),
     });
     if (
       accessLost(error) ||

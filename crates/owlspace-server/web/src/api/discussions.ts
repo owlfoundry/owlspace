@@ -8,7 +8,12 @@ import {
   sessionProof,
   type Schema,
 } from "./session";
-import { workspaceApi, workspaceKey, type Scope } from "./workspace";
+import {
+  accessLost,
+  workspaceApi,
+  workspaceKey,
+  type Scope,
+} from "./workspace";
 import { refreshWorkspace } from "./ws";
 
 export const channelsApi = `${workspaceApi}/channels` as const;
@@ -92,7 +97,7 @@ export async function sendMessage(
   attempt: Submission,
   proof: () => void,
 ) {
-  const { key, file, body, posted } = attempt;
+  const { key, file, body } = attempt;
   const header = { "Idempotency-Key": key };
   try {
     if (file && !attempt.intent) {
@@ -156,10 +161,10 @@ export async function sendMessage(
     return result;
   } catch (error) {
     if (
-      !posted &&
       attempt.intent &&
       error instanceof ApiError &&
-      error.status < 500
+      error.status < 500 &&
+      !accessLost(error)
     ) {
       proof();
       await api
@@ -167,6 +172,7 @@ export async function sendMessage(
           params: { path: { ...path, intent: attempt.intent } },
         })
         .catch(() => {});
+      delete attempt.intent;
     }
     throw error;
   }

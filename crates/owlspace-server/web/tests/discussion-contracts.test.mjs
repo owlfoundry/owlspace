@@ -1364,6 +1364,121 @@ test("the outbox unlocks drafts immediately, retries the same request, and publi
   }
 });
 
+test("a replay conflict releases the attachment and restores the draft after an uncertain send", async (t) => {
+  const { vite, root } = await lifecycleHarness(t, {
+    fetch: async () =>
+      globalThis.Response.json({
+        account_id: "alex",
+        csrf_token: "test",
+        organizations: [],
+      }),
+  });
+  const { useChannelComposer } = await vite.ssrLoadModule(
+    "/src/pages/discussions/useChannelComposer.ts",
+  );
+  const { api, queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  const path = { ...scope, channel: "thread" };
+  const intent = "attachment-intent";
+  const file = new globalThis.File(["the report"], "report.txt", {
+    type: "text/plain",
+  });
+  t.mock.method(
+    globalThis.crypto.subtle,
+    "digest",
+    async () => new Uint8Array(32).buffer,
+  );
+  const posts = [];
+  const reserve = t.mock.fn();
+  const refresh = t.mock.method(
+    queryClient,
+    "invalidateQueries",
+    async () => {},
+  );
+  t.mock.method(api, "POST", async (route, options) => {
+    if (route.endsWith("/upload-intents")) {
+      reserve(options);
+      return {
+        response: globalThis.Response.json({}),
+        data: { intent_id: intent, upload: { kind: "local" } },
+      };
+    }
+    assert.ok(route.endsWith("/messages"));
+    posts.push(options);
+    return posts.length === 1
+      ? { response: new globalThis.Response(null, { status: 503 }) }
+      : {
+          response: new globalThis.Response(null, { status: 409 }),
+          error: { error: "stale_thread_epoch" },
+        };
+  });
+  const put = t.mock.method(api, "PUT", async () => ({
+    response: new globalThis.Response(null, { status: 204 }),
+  }));
+  const remove = t.mock.method(api, "DELETE", async () => ({
+    response: new globalThis.Response(null, { status: 204 }),
+  }));
+
+  let editor;
+  const messages = new Map();
+  function Probe({ epoch }) {
+    editor = useChannelComposer(path, "alex", true, epoch, messages, 0);
+    return null;
+  }
+  const mount = (epoch) =>
+    act(() =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Probe, { epoch }),
+        ),
+      ),
+    );
+  try {
+    await mount(3);
+    await act(() => {
+      editor.setDraft("Draft with attachment");
+      editor.setFile(file);
+    });
+    await act(() => editor.send());
+    assert.equal(editor.entries[0].failure.error.status, 503);
+    assert.equal(editor.entries[0].failure.uncertain, true);
+    assert.equal(editor.entries[0].intent, intent);
+    assert.equal(remove.mock.callCount(), 0);
+
+    await mount(4);
+    await act(() => editor.retry(editor.entries[0]));
+    assert.deepEqual(
+      posts,
+      [posts[0], posts[0]],
+      "replay resends the exact epoch, key, and attachment reference",
+    );
+    assert.equal(posts[1].body.expected_thread_epoch, 3);
+    assert.deepEqual(posts[1].body.upload_intent_ids, [intent]);
+    assert.equal(reserve.mock.callCount(), 1);
+    assert.equal(put.mock.callCount(), 1);
+    assert.equal(remove.mock.callCount(), 1);
+    assert.deepEqual(remove.mock.calls[0].arguments, [
+      "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}",
+      { params: { path: { ...path, intent } } },
+    ]);
+    assert.equal(editor.entries[0].failure.error.status, 409);
+    assert.equal(editor.entries[0].failure.uncertain, false);
+    assert.equal(editor.entries[0].intent, undefined);
+    assert.ok(refresh.mock.callCount() > 0);
+    await act(() => editor.restore(editor.entries[0]));
+    assert.deepEqual(editor.entries, []);
+    assert.equal(editor.draft, "Draft with attachment");
+    assert.equal(editor.file, file);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
 test("acknowledgments merge by ID and sequence without replacing a newer edit or deletion", () => {
   const ack = { id: "ours", seq: 52, revision: 1, body: "original" };
   const changed = { ...ack, revision: 2, body: "edited" };
