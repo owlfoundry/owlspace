@@ -52,6 +52,7 @@ const SCOPED_FILES_VERSION: i64 = 20_261_218_000_002;
 const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
 const VIEWER_POSTING_VERSION: i64 = 20_261_218_000_001;
+const CHANNEL_TAGS_VERSION: i64 = 20_261_229_000_001;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -706,6 +707,7 @@ async fn assert_full_history(pool: &PgPool) {
             20_261_228_000_003,
             20_261_228_000_004,
             20_261_228_000_005,
+            CHANNEL_TAGS_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -1239,6 +1241,7 @@ async fn agent_conversations_upgrade_preserves_old_channels_and_messages() {
     let count:i64 = sqlx::query_scalar("SELECT count(*) FROM channels c JOIN channel_messages m
         ON (c.organization_id,c.workspace_id,c.id,c.thread_epoch)=(m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)
         WHERE c.thread_epoch=3 AND c.revision=7 AND m.seq=11 AND m.body='Prior post'
+        AND c.tags = ARRAY[]::text[]
         AND c.default_response_agent_id IS NULL AND c.default_response_revision IS NULL
         AND m.default_response_revision IS NULL AND m.reply_to_message_id IS NULL").fetch_one(&pool).await.unwrap();
     assert_eq!(count, 1);
