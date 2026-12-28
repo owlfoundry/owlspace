@@ -36,3 +36,15 @@
   max-width: 170px;
   max-height: 170px;
 }
+
+/* Keep the icon-only search button until the full navigation fits. */
+@media (min-width: 768px) and (max-width: 959px) {
+  .VPNavBarSearch .DocSearch-Button-Placeholder,
+  .VPNavBarSearch .DocSearch-Button-Keys {
+    display: none;
+  }
+
+  .VPNavBarSearch .DocSearch-Search-Icon {
+    margin-right: 0;
+  }
+}

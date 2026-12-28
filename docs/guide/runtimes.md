@@ -10,12 +10,12 @@ OwlSpace sends work to the runtime you already use. For example, one Agent can s
 
 Install and sign in to the runtime under the OS account that runs the daemon. Run `owlspace integrate discover` on that Machine to see which entry points are available.
 
-| Runtime     | Harness ID | Default channel   |
-| ----------- | ---------- | ----------------- |
-| Claude Code | `claude`   | `headless-stream` |
-| Codex       | `codex`    | `app-server`      |
-| Gemini CLI  | `gemini`   | `acp`             |
-| OpenCode    | `opencode` | `acp`             |
+| Runtime                                                 | Harness ID | Default channel   |
+| ------------------------------------------------------- | ---------- | ----------------- |
+| [Claude Code](https://owlspace.app/agents/claude-code/) | `claude`   | `headless-stream` |
+| [Codex](https://owlspace.app/agents/codex/)             | `codex`    | `app-server`      |
+| [Gemini CLI](https://owlspace.app/agents/gemini-cli/)   | `gemini`   | `acp`             |
+| [OpenCode](https://owlspace.app/agents/opencode/)       | `opencode` | `acp`             |
 
 For other Agent Client Protocol (ACP) runtimes, check the local discovery results for a supported adapter and channel. The daemon needs a launch configuration for the specific runtime. See [runtime adapters](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/runtime-adapters.md) for the integration contract.
 
@@ -43,4 +43,4 @@ Check `owlspace daemon status` on the target Machine. To check server health, ca
 owlspace doctor --profile <name> --probe
 ```
 
-On the Board, verify the selected Execution Agent, the project mapping and [dispatch permissions](./security.md). For an example involving multiple runtimes, see [Claude Code, Codex and Gemini CLI](https://owlspace.app/claude-code-codex-gemini/).
+On the Board, verify the selected Execution Agent, the project mapping and [dispatch permissions](./security.md).

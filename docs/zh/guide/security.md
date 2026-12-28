@@ -1,4 +1,5 @@
 ---
+next: false
 description: 了解 OwlSpace 的执行边界、机器分派权限、Agent 数据权限、个人访问令牌、遥测政策和各组件许可证。
 ---
 

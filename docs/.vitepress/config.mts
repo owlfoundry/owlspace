@@ -7,12 +7,19 @@ const hostname = "https://owlspace.app";
 
 function navigation(zh = false) {
   const guide = zh ? "/zh/guide/" : "/guide/";
+  const site = zh ? `${hostname}/zh` : hostname;
+  const home = zh ? "OwlSpace 首页" : "OwlSpace Home";
   return {
     nav: [
       { text: zh ? "指南" : "Guide", link: `${guide}getting-started` },
+      { text: zh ? "对比" : "Compare", link: `${site}/compare/` },
       { text: zh ? "工具" : "Tools", link: `${hostname}/tools/` },
-      { text: "OwlSpace", link: `${hostname}/` },
+      { text: zh ? "定价" : "Pricing", link: `${site}/pricing/` },
+      { text: zh ? "打开应用" : "Open App", link: `${hostname}/app/` },
     ],
+    footer: {
+      message: `<a href="${hostname}/" target="_blank" rel="noreferrer">${home}</a>`,
+    },
     notFound: {
       title: zh ? "页面未找到" : "Page not found",
       quote: zh ? "请检查网址，或返回文档首页查找指南。" : "Check the address or find a guide on the documentation home page.",
@@ -41,6 +48,15 @@ function navigation(zh = false) {
           { text: zh ? "自托管" : "Self-hosting", link: `${guide}self-hosting` },
           { text: zh ? "系统架构" : "Architecture", link: `${guide}architecture` },
           { text: zh ? "安全与许可" : "Security and licensing", link: `${guide}security` },
+        ],
+      },
+      {
+        text: zh ? "相关资源" : "Resources",
+        items: [
+          { text: home, link: `${hostname}/` },
+          { text: zh ? "Remote MCP 概览" : "Remote MCP overview", link: `${site}/remote-mcp/` },
+          { text: zh ? "工作区对比" : "Workspace comparison", link: `${site}/compare/` },
+          { text: zh ? "免费浏览器工具" : "Free browser tools", link: `${hostname}/tools/` },
         ],
       },
     ],
