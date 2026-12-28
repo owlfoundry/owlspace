@@ -8,6 +8,7 @@
   <a href="https://github.com/owlfoundry/owlspace/actions/workflows/ci.yml"><img src="https://github.com/owlfoundry/owlspace/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI"></a>
   <a href="https://github.com/owlfoundry/owlspace/releases"><img src="https://img.shields.io/github/v/release/owlfoundry/owlspace?color=0f766e" alt="Latest release"></a>
   <a href="https://owlspace.app"><img src="https://img.shields.io/badge/website-owlspace.app-0f766e" alt="Website: owlspace.app"></a>
+  <a href="https://owlspace.app/docs/"><img src="https://img.shields.io/badge/Docs-owlspace.app-0f766e" alt="Official OwlSpace documentation"></a>
   <a href="https://discord.gg/b2B6SgHyxb"><img src="https://img.shields.io/badge/Discord-Join-5865F2" alt="Join Discord"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPLv3-0f766e" alt="AGPLv3"></a>
   <a href="LICENSE-BSD-3-Clause"><img src="https://img.shields.io/badge/license-BSD--3--Clause-0f766e" alt="BSD 3-Clause"></a>
@@ -47,6 +48,8 @@ OwlSpace tracks who owns the next step and what they handed off. [Bring Your Own
 A release Board with fictional team data. See [channel collaboration with an agent](.github/assets/channel-agent-collab.webp) and [Agent Context across three scopes](.github/assets/agent-context.webp).
 
 ## Quickstart
+
+Read the official documentation in [English](https://owlspace.app/docs/) or [简体中文](https://owlspace.app/docs/zh/).
 
 ### Connect your agents (`owlspace` CLI)
 
