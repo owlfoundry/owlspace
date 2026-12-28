@@ -465,20 +465,16 @@ fn credential_lookup_cannot_cross_deployments_after_alias_reuse() {
 
 #[cfg(not(any(target_os = "macos", target_os = "windows")))]
 #[test]
-fn native_unavailability_requires_consent_and_never_falls_back_on_read() {
+fn auto_selects_private_files_without_falling_back_on_os_reads() {
     let (_temp, home) = home();
     let state = write_profile(&home, CredentialBackend::Os);
     assert!(matches!(
-        CredentialStore::select(&state, CredentialStoreMode::Os, true),
+        CredentialStore::select(&state, CredentialStoreMode::Os),
         Err(StateError::CredentialStoreUnavailable)
-    ));
-    assert!(matches!(
-        CredentialStore::select(&state, CredentialStoreMode::Auto, false),
-        Err(StateError::FileConsentRequired)
     ));
     assert!(!state.dir.join("credentials").exists());
     assert_eq!(
-        CredentialStore::select(&state, CredentialStoreMode::Auto, true).unwrap(),
+        CredentialStore::select(&state, CredentialStoreMode::Auto).unwrap(),
         CredentialBackend::File
     );
     CredentialStore::with_profile(&state, &profile_value(CredentialBackend::File))
@@ -740,7 +736,6 @@ async fn enrollment_unknown_commit_preserves_identity_and_recovers_existing_secr
         organization_id: Some(ORG),
         name: "Test",
         backend: CredentialStoreMode::File,
-        file_consent: false,
         recovery_machine_id: None,
     };
     let secret = Secret::new("enrollment-code".into());
@@ -838,7 +833,6 @@ async fn enrollment_replacement_checks_pinned_organization_and_machine() {
         organization_id: Some(pending.organization_id),
         name: &pending.name,
         backend: CredentialStoreMode::Auto,
-        file_consent: false,
         recovery_machine_id: Some(pending.machine_id),
     };
     assert!(
@@ -1423,7 +1417,6 @@ async fn enrollment_checks_pending_journals_before_inspect_and_again_before_rede
         organization_id: None,
         name: "Local test",
         backend: CredentialStoreMode::File,
-        file_consent: false,
         recovery_machine_id: None,
     };
     let server = thread::spawn(move || {
@@ -1521,7 +1514,6 @@ async fn purge_serializes_with_enrollment_reservation_and_in_flight_redemption()
         organization_id: None,
         name: "Purge race",
         backend: CredentialStoreMode::File,
-        file_consent: true,
         recovery_machine_id: None,
     };
     let (redeeming, entered) = tokio::sync::oneshot::channel();
@@ -1847,7 +1839,6 @@ async fn active_profile_recovery_replaces_only_machine_credential_and_matches_al
         organization_id: None,
         name: "Overwrite",
         backend: CredentialStoreMode::File,
-        file_consent: true,
         recovery_machine_id: None,
     };
     assert!(matches!(

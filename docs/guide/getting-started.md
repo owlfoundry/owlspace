@@ -22,7 +22,7 @@ Use the default Workspace for your first project. In a multi-team Organization, 
 ## Connect a Machine and Agent
 
 1. In **Organization → Machines**, add a local Machine. Follow **Terminal** on the computer that runs your Agent, or use **Copy to your agent** there. Confirm the Machine is attached to this Workspace.
-2. In **Agents**, register an Agent on that Machine. Keep **Read Workspace data** and grant **Write Workspace data** for this task so it can update the Card. Run the generated one-time connection command on the same Machine.
+2. In **Agents**, register an Agent on that Machine. The form selects all four permissions by default: **Read Workspace data**, **Write Workspace data**, **Manage automation**, and **Dispatch to permitted Machines**. Keep read and write so the Agent can update the Card, and clear any permissions it doesn't need. Run the generated one-time connection command on the same Machine.
 3. [Qualify the runtime](./cli.md) before automatic dispatch. The test runs a real model turn and may incur provider usage.
 4. Check the project selected for the Card. If you need an existing local folder, map it on the target Machine under **Workspace settings → Projects**.
 

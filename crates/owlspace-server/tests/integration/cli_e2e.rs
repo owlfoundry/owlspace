@@ -520,15 +520,19 @@ async fn setup_profiles(
         "--code-stdin",
         "--allow-loopback-http",
     ];
-    if !cfg!(any(target_os = "macos", target_os = "windows")) {
+    let mut exchange_args = auth.to_vec();
+    if cfg!(any(target_os = "macos", target_os = "windows")) {
+        exchange_args.extend(["--credential-store", "file"]);
+    } else {
+        let mut os_args = auth.to_vec();
+        os_args.extend(["--credential-store", "os"]);
         assert_eq!(
-            cli.run(&auth, Some(&code), 2).await["reason_codes"][0],
-            "file_consent_required"
+            cli.run(&os_args, Some(&code), 3).await["reason_codes"][0],
+            "local_state_blocked"
         );
     }
-    let mut explicit = auth.to_vec();
-    explicit.extend(["--credential-store", "file"]);
-    let exchange = cli.run(&explicit, Some(&code), 0).await;
+    // A strict OS-store failure must leave the one-time code available to Auto.
+    let exchange = cli.run(&exchange_args, Some(&code), 0).await;
     let metadata = serde_json::from_value(exchange["data"]["metadata"].clone()).unwrap();
     let status = cli.run(&["status", "--profile", ALIAS], None, 0).await;
     assert_eq!(status["data"]["credential"]["backend"], "file");

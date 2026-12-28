@@ -270,6 +270,8 @@ export function agentsQuery(
   const clean = new URLSearchParams();
   const machine = source.get("machine") ?? source.get("connection");
   if (machine && uuid.test(machine)) clean.set("machine", machine);
+  const agent = source.get("agent");
+  if (agent && uuid.test(agent)) clean.set("agent", agent);
   if (includeAdd && source.get("add") === "1") clean.set("add", "1");
   return queryString(clean);
 }

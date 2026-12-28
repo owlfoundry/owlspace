@@ -1,3 +1,9 @@
+import {
+  useComposerMentions,
+  type MentionChoice,
+} from "../../components/ui/ComposerMentions";
+import type { MentionAnchor } from "../../components/ui/mention-text";
+import { agentRuntimeIcon } from "../fleet/Runtime";
 import type { ReturnContext } from "./cardNavigation";
 import {
   discussionAuthor,
@@ -527,7 +533,7 @@ export function CommentComposer({
   const [body, setBody] = useState("");
   const [files, setFiles] = useState<File[]>([]);
   const [tooManyFiles, setTooManyFiles] = useState(false);
-  const [mentions, setMentions] = useState<MentionRef[]>([]);
+  const [mentions, setMentions] = useState<MentionAnchor[]>([]);
   const { cap, enabled } = useCommentAttachmentCap(path);
   const bodyTooLong = utf8Size(body) > commentBodyLimit;
   const canPost =
@@ -583,6 +589,37 @@ export function CommentComposer({
     if (!body && !files.length) setBase(card.revision);
     setBody(next);
   }
+  const choices: MentionChoice[] = [
+    ...people.roster
+      .filter(({ account_id }) => account_id !== account)
+      .map((person): MentionChoice => ({
+        kind: "human",
+        id: person.account_id,
+        label: person.display_name,
+        icon: <Avatar name={person.display_name} src={person.avatar_url} />,
+      })),
+    ...people.agents.map((agent): MentionChoice => ({
+      kind: "agent",
+      id: agent.agent_id,
+      label: agent.name,
+      icon: (
+        <AgentBadge
+          name={agent.name}
+          status={agent.presence}
+          {...agentRuntimeIcon(agent.observed_runtime_state?.effective.harness)}
+        />
+      ),
+    })),
+  ];
+  const mention = useComposerMentions({
+    field,
+    value: body,
+    change: edit,
+    selected: mentions,
+    select: setMentions,
+    choices,
+    disabled: pending,
+  });
   function stage(next: File[]) {
     if (pending || !next.length) return;
     const staged = appendCommentFiles(files, next, cap);
@@ -611,14 +648,16 @@ export function CommentComposer({
       )}
       <Composer
         label={t("cardNotes.writeAComment")}
+        mentionPopup={mention.popup}
         textarea={{
           ref: field,
           value: body,
           disabled: pending,
           "aria-invalid": bodyTooLong,
           placeholder: t("cardNotes.shareAnUpdateOrHandoff"),
-          onChange: ({ currentTarget }) => edit(currentTarget.value),
+          ...mention.textarea,
           onKeyDown: (event) => {
+            if (mention.onKeyDown(event)) return;
             if (
               event.key !== "Enter" ||
               !(event.metaKey || event.ctrlKey) ||
@@ -631,6 +670,7 @@ export function CommentComposer({
           },
         }}
         onSubmit={() => {
+          mention.close();
           if (!conflict) post(base);
         }}
         submit={action.pending ? t("card.posting") : t("card.postComment")}
@@ -656,19 +696,8 @@ export function CommentComposer({
             ) : (
               <small className="muted">{t("files.notConfigured")}</small>
             )}
-            <CommentMentions
-              people={people}
-              account={account}
-              selected={mentions}
-              disabled={pending}
-              change={(next, added) => {
-                setMentions(next);
-                if (added) {
-                  edit(appendMention(body, added));
-                  field.current?.focus();
-                }
-              }}
-            />
+            {mention.button}
+            {mention.chips}
           </>
         }
       >

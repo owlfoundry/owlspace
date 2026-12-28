@@ -9,7 +9,14 @@ import {
 } from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { historyEntries } from "../src/api/channel-history.ts";
+import {
+  acknowledgedHistory,
+  historyEntries,
+} from "../src/api/channel-history.ts";
+import {
+  mentionQuery,
+  rebaseMentions,
+} from "../src/components/ui/mention-text.ts";
 import { refreshWorkspaceQueries } from "../src/api/realtime-policy.ts";
 import { MemoryRouter } from "react-router";
 import { createServer } from "vite";
@@ -1195,7 +1202,175 @@ test(
   },
 );
 
-test("an uncertain reply survives a posting restriction and retries the exact original request", async (t) => {
+test("the outbox unlocks drafts immediately, retries the same request, and publishes receipts before background refresh", async (t) => {
+  const { vite, root } = await lifecycleHarness(t, {
+    fetch: async () =>
+      globalThis.Response.json({
+        account_id: "alex",
+        csrf_token: "test",
+        organizations: [],
+      }),
+  });
+  const { useChannelComposer } = await vite.ssrLoadModule(
+    "/src/pages/discussions/useChannelComposer.ts",
+  );
+  const { api, queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  const { channelAcknowledgments } = await vite.ssrLoadModule(
+    "/src/api/discussion-queries.ts",
+  );
+  await revalidateSession();
+  const requests = [];
+  const first = Promise.withResolvers();
+  const refresh = Promise.withResolvers();
+  const path = { ...scope, channel: "thread" };
+  const cacheKey = channelAcknowledgments(path, 0).queryKey;
+  t.mock.method(queryClient, "invalidateQueries", () => refresh.promise);
+  t.mock.method(api, "POST", async (_route, options) => {
+    requests.push(options);
+    if (requests.length === 1) return first.promise;
+    if (requests.length === 2)
+      return {
+        response: globalThis.Response.json({}),
+        data: {
+          id: "posted",
+          channel_id: path.channel,
+          message: {
+            id: "posted",
+            channel_id: path.channel,
+            seq: 52,
+            revision: 1,
+            body: "@Robin hello",
+          },
+        },
+      };
+    if (requests.length === 3) {
+      assert.equal(queryClient.getQueryData(cacheKey)[0].id, "posted");
+      return { response: globalThis.Response.json({}), data: { id: "second" } };
+    }
+    return {
+      response: new globalThis.Response(null, { status: 409 }),
+      error: { error: "stale_thread_epoch" },
+    };
+  });
+  let editor;
+  const messages = new Map([["parent", { id: "parent", thread_epoch: 3 }]]);
+  function Probe({ canSend, epoch, channel }) {
+    editor = useChannelComposer(
+      { ...scope, channel },
+      "alex",
+      canSend,
+      epoch,
+      messages,
+      0,
+    );
+    return null;
+  }
+  const mount = (canSend, epoch = 3, channel = "thread") =>
+    act(() =>
+      root.render(
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Probe, { key: channel, canSend, epoch, channel }),
+        ),
+      ),
+    );
+  try {
+    await mount(true);
+    await act(() => {
+      editor.setDraft("@Robin hello");
+      editor.setReplyId("parent");
+      editor.setMentions([
+        { kind: "agent", id: "robin", label: "Robin", start: 0 },
+      ]);
+    });
+    await act(() => editor.send());
+    assert.equal(requests.length, 1);
+    assert.equal(editor.draft, "");
+    assert.equal(editor.entries[0].body.body, "@Robin hello");
+    assert.equal(editor.entries[0].sending, true);
+    await act(() => editor.setDraft("second draft"));
+    await act(() => editor.send());
+    assert.equal(
+      requests.length,
+      1,
+      "the second message waits for the first response",
+    );
+    await mount(true, 3, "other");
+    assert.deepEqual(editor.entries, []);
+    await act(async () => {
+      first.reject(new TypeError("response lost"));
+    });
+    await mount(false);
+    assert.equal(editor.entries[0].failure.uncertain, true);
+    assert.equal(editor.entries[1].body.body, "second draft");
+    await act(() => editor.retry(editor.entries[0]));
+    assert.equal(
+      requests.length,
+      1,
+      "lost write permission disallows a replay",
+    );
+    await mount(true);
+    await act(() => editor.setDraft("untouched draft"));
+    await act(() => editor.retry(editor.entries[0]));
+    assert.equal(requests.length, 3, "refresh cannot hold up the next message");
+    assert.deepEqual(requests[0], requests[1]);
+    assert.notEqual(
+      requests[0].params.header["Idempotency-Key"],
+      requests[2].params.header["Idempotency-Key"],
+    );
+    assert.deepEqual(requests[1].body, {
+      expected_thread_epoch: 3,
+      reply_to_message_id: "parent",
+      body: "@Robin hello",
+      mentioned_account_ids: [],
+      mentioned_agent_ids: ["robin"],
+    });
+    assert.deepEqual(
+      editor.entries.map(({ failure, key }) => ({
+        error: failure?.error,
+        key,
+      })),
+      [],
+    );
+    assert.equal(editor.draft, "untouched draft");
+    messages.clear();
+    await mount(true, 4);
+    await act(() => editor.setReplyId("parent"));
+    await act(() => editor.send());
+    assert.equal(requests.length, 3, "a new post cannot target an old reply");
+    await act(() => {
+      editor.setReplyId(undefined);
+      editor.setDraft("stale thread");
+    });
+    await act(() => editor.send());
+    assert.equal(requests.length, 4);
+    assert.equal(editor.entries[0].failure.error.status, 409);
+    assert.equal(editor.entries[0].failure.uncertain, false);
+    await act(() => editor.retry(editor.entries[0]));
+    assert.equal(requests.length, 4, "a definitive conflict is not replayed");
+    await act(() => editor.restore(editor.entries[0]));
+    assert.equal(editor.draft, "stale thread");
+    assert.deepEqual(editor.entries, []);
+    await mount(true, 4, "other");
+    assert.equal(editor.draft, "");
+    assert.equal(editor.replyId, undefined);
+  } finally {
+    refresh.resolve();
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test(
+  "a replay conflict releases the attachment and restores the draft after an uncertain send",
+  { timeout: 30_000 },
+  replayConflictRestoresDraft,
+);
+
+async function replayConflictRestoresDraft(t) {
   const { vite, root } = await lifecycleHarness(t, {
     fetch: async () =>
       globalThis.Response.json({
@@ -1211,84 +1386,182 @@ test("an uncertain reply survives a posting restriction and retries the exact or
     "/src/api/session.ts",
   );
   await revalidateSession();
-  const requests = [];
-  t.mock.method(api, "POST", async (_route, options) => {
-    requests.push(options);
-    if (requests.length === 1) throw new TypeError("response lost");
-    return {
-      response: globalThis.Response.json({ id: "posted" }),
-      data: { id: "posted" },
-    };
+  const path = { ...scope, channel: "thread" };
+  const { channelOutbox } = await vite.ssrLoadModule(
+    "/src/api/channel-outbox.ts",
+  );
+  const { queryKey } = channelOutbox(path, 0);
+  const intent = "attachment-intent";
+  const file = new globalThis.File(["the report"], "report.txt", {
+    type: "text/plain",
   });
+  const posts = [];
+
+  async function settleFailure(status, submit) {
+    const settled = Promise.withResolvers();
+    const stop = queryClient.getQueryCache().subscribe(({ type }) => {
+      if (type !== "updated") return;
+      const entry = queryClient.getQueryData(queryKey)?.entries[0];
+      if (entry?.failure?.error?.status === status) settled.resolve(entry);
+    });
+    try {
+      await act(async () => {
+        submit();
+        await settled.promise;
+      });
+      return settled.promise;
+    } finally {
+      stop();
+    }
+  }
+  const reserve = t.mock.fn();
+  const refresh = t.mock.method(
+    queryClient,
+    "invalidateQueries",
+    async () => {},
+  );
+  t.mock.method(api, "POST", async (route, options) => {
+    if (route.endsWith("/upload-intents")) {
+      reserve(options);
+      return {
+        response: globalThis.Response.json({}),
+        data: { intent_id: intent, upload: { kind: "local" } },
+      };
+    }
+    assert.ok(route.endsWith("/messages"));
+    posts.push(options);
+    return posts.length === 1
+      ? { response: new globalThis.Response(null, { status: 503 }) }
+      : {
+          response: new globalThis.Response(null, { status: 409 }),
+          error: { error: "stale_thread_epoch" },
+        };
+  });
+  const put = t.mock.method(api, "PUT", async () => ({
+    response: new globalThis.Response(null, { status: 204 }),
+  }));
+  const remove = t.mock.method(api, "DELETE", async () => ({
+    response: new globalThis.Response(null, { status: 204 }),
+  }));
+
   let editor;
-  const messages = new Map([["parent", { id: "parent", thread_epoch: 3 }]]);
-  function Probe({ canSend, epoch, channel }) {
-    editor = useChannelComposer(
-      { ...scope, channel },
-      "alex",
-      canSend,
-      epoch,
-      messages,
-      () => {},
-    );
+  const messages = new Map();
+  function Probe({ epoch }) {
+    editor = useChannelComposer(path, "alex", true, epoch, messages, 0);
     return null;
   }
-  const mount = (canSend, epoch = 3, channel = "thread") =>
-    act(async () =>
+  const mount = (epoch) =>
+    act(() =>
       root.render(
-        createElement(Probe, { key: channel, canSend, epoch, channel }),
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Probe, { epoch }),
+        ),
       ),
     );
-  const send = () =>
-    act(async () => {
-      await editor.send(async () => {});
-    });
   try {
-    await mount(true);
-    await act(async () => {
-      editor.setDraft("Check this");
-      editor.setReplyId("parent");
-      editor.setMentions([{ kind: "agent", id: "robin", label: "Robin" }]);
+    await mount(3);
+    await act(() => {
+      editor.setDraft("Draft with attachment");
+      editor.setFile(file);
     });
-    await send();
-    assert.equal(editor.uncertain, true);
-    await mount(false);
-    await send();
-    assert.equal(requests.length, 1);
-    messages.clear();
-    await mount(true, 4);
-    assert.equal(editor.locked, true);
-    assert.equal(editor.invalidReply, true);
-    assert.equal(editor.blocked, false);
-    assert.equal(editor.draft, "Check this");
-    assert.equal(editor.replyId, "parent");
-    await send();
-    assert.equal(requests.length, 2);
-    assert.deepEqual(requests[0], requests[1]);
-    assert.ok(requests[1].params.header["Idempotency-Key"]);
-    assert.deepEqual(requests[1].body, {
-      expected_thread_epoch: 3,
-      reply_to_message_id: "parent",
-      body: "Check this",
-      mentioned_account_ids: [],
-      mentioned_agent_ids: ["robin"],
-    });
-    assert.equal(editor.uncertain, false);
-    assert.equal(editor.draft, "");
-    assert.equal(editor.replyId, undefined);
-    await act(async () => {
-      editor.setDraft("Not a new post");
-      editor.setReplyId("parent");
-    });
-    await send();
-    assert.equal(requests.length, 2);
-    await mount(true, 4, "other");
-    assert.equal(editor.draft, "");
-    assert.equal(editor.replyId, undefined);
+    const unconfirmed = await settleFailure(503, () => editor.send());
+    assert.equal(unconfirmed.failure.uncertain, true);
+    assert.equal(unconfirmed.intent, intent);
+    assert.equal(remove.mock.callCount(), 0);
+
+    await mount(4);
+    // The outbox settles the conflict after cancelling the upload intent.
+    const conflict = await settleFailure(409, () => editor.retry(unconfirmed));
+    assert.deepEqual(
+      posts,
+      [posts[0], posts[0]],
+      "replay resends the exact epoch, key, and attachment reference",
+    );
+    assert.equal(posts[1].body.expected_thread_epoch, 3);
+    assert.deepEqual(posts[1].body.upload_intent_ids, [intent]);
+    assert.equal(reserve.mock.callCount(), 1);
+    assert.equal(put.mock.callCount(), 1);
+    assert.equal(remove.mock.callCount(), 1);
+    assert.deepEqual(remove.mock.calls[0].arguments, [
+      "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}",
+      { params: { path: { ...path, intent } } },
+    ]);
+    assert.equal(conflict.failure.uncertain, false);
+    assert.equal(conflict.intent, undefined);
+    assert.ok(refresh.mock.callCount() > 0);
+    await act(() => editor.restore(conflict));
+    assert.deepEqual(queryClient.getQueryData(queryKey).entries, []);
+    assert.equal(editor.draft, "Draft with attachment");
+    assert.equal(editor.file, file);
   } finally {
-    await act(async () => root.unmount());
+    await act(() => root.unmount());
     queryClient.clear();
   }
+}
+
+test("acknowledgments merge by ID and sequence without replacing a newer edit or deletion", () => {
+  const ack = { id: "ours", seq: 52, revision: 1, body: "original" };
+  const changed = { ...ack, revision: 2, body: "edited" };
+  const concurrent = { id: "other", seq: 51, revision: 1, body: ack.body };
+  assert.deepEqual(acknowledgedHistory([concurrent], [ack]), [concurrent, ack]);
+  assert.deepEqual(acknowledgedHistory([concurrent, ack], [ack]), [
+    concurrent,
+    ack,
+  ]);
+  assert.deepEqual(acknowledgedHistory([concurrent, changed], [ack]), [
+    concurrent,
+    changed,
+  ]);
+  const deleted = { ...changed, deleted_at: "2026-12-28" };
+  assert.deepEqual(acknowledgedHistory([concurrent, deleted], [ack]), [
+    concurrent,
+    deleted,
+  ]);
+});
+
+test("mention queries follow the caret and editing a chosen token drops only its structured reference", () => {
+  const human = { id: "human", kind: "human", label: "Alex Chen", start: 0 };
+  const agent = { id: "agent", kind: "agent", label: "Atlas", start: 11 };
+  assert.deepEqual(mentionQuery("Hello @Alx there", 9, 9, []), {
+    start: 6,
+    end: 10,
+    prefix: "Al",
+  });
+  assert.deepEqual(mentionQuery("你好 @", 4, 4, []), {
+    start: 3,
+    end: 4,
+    prefix: "",
+  });
+  assert.equal(mentionQuery("a@example.com", 9, 9, []), null);
+  assert.equal(mentionQuery("@Alex Chen @Atlas", 6, 6, [human, agent]), null);
+  assert.equal(
+    mentionQuery("@Alex C", 7, 7, [{ ...human, label: "Alex" }]),
+    null,
+    "typing after a chosen mention cannot replace its already-anchored @",
+  );
+  assert.deepEqual(
+    rebaseMentions("@Alex Chen @Atlas", "@Alex @Atlas", [human, agent], 5),
+    [{ ...agent, start: 6 }],
+  );
+  assert.deepEqual(
+    rebaseMentions(
+      "@Alex Chen @Atlas",
+      "Hi @Alex Chen @Atlas",
+      [human, agent],
+      3,
+    ),
+    [
+      { ...human, start: 3 },
+      { ...agent, start: 14 },
+    ],
+  );
+  const one = { ...agent, start: 0 };
+  const two = { ...agent, start: 7, id: "different-id-same-name" };
+  assert.deepEqual(rebaseMentions("@Atlas @Atlas", "@Atlas", [one, two], 0), [
+    { ...two, start: 0 },
+  ]);
 });
 
 test("a private responder is identified as a new member until it joins, and managers-only checks its role", async (t) => {

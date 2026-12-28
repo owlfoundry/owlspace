@@ -40,6 +40,19 @@ export function shareHistoryWindow(previous: unknown, incoming: unknown) {
   return replaceEqualDeep(previous, next);
 }
 
+export function acknowledgedHistory(
+  history: readonly Schema<"MessageSummary">[],
+  acknowledged: readonly Schema<"MessageSummary">[],
+) {
+  if (!acknowledged.length) return history;
+  const entries = new Map(history.map((entry) => [entry.id, entry]));
+  for (const entry of acknowledged) {
+    if ((entries.get(entry.id)?.revision ?? -1) < entry.revision)
+      entries.set(entry.id, entry);
+  }
+  return [...entries.values()].sort((first, second) => first.seq - second.seq);
+}
+
 export function historyEntries(pages: History[]) {
   const entries = new Map<number, History["messages"][number]>();
   for (const { messages } of pages) {

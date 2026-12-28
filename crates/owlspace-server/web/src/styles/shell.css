@@ -262,7 +262,7 @@ a.nav-label:hover {
   color: var(--owl-muted);
   border-radius: var(--radius-sm);
   font-size: 13.5px;
-  font-weight: 510;
+  font-weight: 400;
   text-decoration: none;
 }
 button.nav-link {
@@ -302,7 +302,7 @@ button.nav-link {
 .nav-link:is([aria-current="page"], [data-current-section="true"]) {
   color: var(--owl-ink);
   background: var(--owl-surface-selected);
-  font-weight: 625;
+  font-weight: var(--nav-active-weight);
 }
 .inbox-count,
 .nav-cue {
@@ -584,6 +584,9 @@ body:has(.shell--work, .shell--settings) {
   }
   .shell {
     --page-gutter: 16px;
+    --mobile-topbar-start: 4px;
+    --mobile-topbar-gap: 6px;
+    --mobile-topbar-menu-size: 36px;
 
     background: var(--owl-surface);
   }
@@ -591,16 +594,24 @@ body:has(.shell--work, .shell--settings) {
     padding-inline: var(--safe-start) var(--safe-end);
   }
   .ui-topbar {
-    gap: 6px;
+    gap: var(--mobile-topbar-gap);
     block-size: calc(48px + var(--safe-top));
     padding-block-start: var(--safe-top);
-    padding-inline-start: 4px;
+  }
+  .ui-topbar:has(.mobile-menu) {
+    padding-inline-start: var(--mobile-topbar-start);
   }
   .ui-topbar .mobile-menu {
     display: inline-flex;
     flex: none;
-    min-inline-size: 32px;
+    inline-size: var(--mobile-topbar-menu-size);
     justify-content: center;
+  }
+  .ui-topbar:has(.mobile-menu) + .shell-notices > .deployment-notice {
+    --notice-start: calc(
+      var(--mobile-topbar-start) + var(--mobile-topbar-menu-size) +
+        var(--mobile-topbar-gap)
+    );
   }
   .topbar-page-actions > :is(.button, .button--menu-trigger),
   .topbar-page-actions .button {
@@ -684,18 +695,19 @@ body:has(.shell--work, .shell--settings) {
 .board-work > .board-tools {
   padding: 8px var(--page-gutter);
 }
-.shell-notices:not(:empty) {
-  padding: 4px var(--page-gutter);
+.shell-notices > :not(.deployment-notice) {
+  margin-inline: var(--page-gutter);
 }
-/* Operator notices share the shell rail without borrowing workflow warning styles. */
 .deployment-notice {
   display: flex;
   justify-content: space-between;
-  align-items: baseline;
+  align-items: center;
   gap: 8px;
-  margin-block-end: 6px;
+  padding-block: 8px;
+  padding-inline: var(--notice-start, var(--page-gutter)) var(--page-gutter);
+  margin: 0;
+  border-block-end: 1px solid var(--owl-border);
   color: var(--owl-ink);
-  border-color: var(--notice-accent);
   background: var(--notice-surface);
   --notice-accent: var(--owl-info);
   --notice-surface: color-mix(in srgb, var(--owl-info) 8%, var(--owl-surface));

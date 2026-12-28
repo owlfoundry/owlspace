@@ -925,17 +925,12 @@ dialog::backdrop {
   display: inline-flex;
   align-items: center;
   flex: none;
-  min-block-size: 20px;
-  padding-inline: 5px;
-  border: 1px solid var(--owl-border-strong);
-  border-radius: var(--radius-sm);
-  background: var(--owl-surface-hover);
-  color: var(--owl-ink);
-  font-size: 11px;
-  font-weight: 600;
-  line-height: 1.2;
-  vertical-align: middle;
-  white-space: nowrap;
+  color: var(--owl-subtle);
+  vertical-align: -0.12em;
+}
+.agent-label .ui-icon {
+  inline-size: 13px;
+  block-size: 13px;
 }
 .picker-chips {
   display: flex;
@@ -1365,10 +1360,59 @@ dialog::backdrop {
   min-inline-size: 0;
 }
 .composer {
+  position: relative;
   border: 1px solid var(--owl-control-border);
   border-radius: 10px;
   background: var(--owl-surface);
   min-inline-size: 0;
+}
+.composer-mention-list {
+  position: absolute;
+  z-index: 2;
+  inset-inline-start: 0;
+  inset-block-end: calc(100% + 4px);
+  inline-size: min(100%, 320px);
+  max-block-size: min(216px, 30dvh);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  margin: 0;
+  padding: 4px;
+  list-style: none;
+  border: 1px solid var(--owl-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--owl-surface);
+  box-shadow: var(--owl-elevation);
+}
+.composer-mention-list > li {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  min-block-size: 36px;
+  padding: 4px 8px;
+  border-radius: var(--radius-sm);
+  cursor: pointer;
+}
+.composer-mention-list > li > bdi {
+  flex: 1;
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.composer-mention-list > li[aria-selected="true"] {
+  background: var(--owl-surface-selected);
+  outline: 1px solid var(--owl-accent);
+  outline-offset: -1px;
+}
+.composer-mention-list :is(.avatar, .agent-badge) {
+  inline-size: 24px;
+  block-size: 24px;
+  flex-basis: 24px;
+  font-size: 11px;
+}
+.composer-mention-kind {
+  display: inline-flex;
+  color: var(--owl-subtle);
 }
 .composer:focus-within {
   border-color: var(--owl-accent);

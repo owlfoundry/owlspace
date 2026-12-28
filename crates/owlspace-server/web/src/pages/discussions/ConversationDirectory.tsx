@@ -1,5 +1,5 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
-import { useLocation, useNavigate } from "react-router";
+import { Link, useLocation, useNavigate } from "react-router";
 import type { People } from "../../api/boards";
 import { openDm, refreshDiscussions } from "../../api/discussions";
 import type { Schema } from "../../api/session";
@@ -8,13 +8,16 @@ import { AgentLabel } from "../../components/AgentLabel";
 import {
   AgentBadge,
   Avatar,
+  Button,
+  Dialog,
   ErrorState,
   Icon,
   Input,
 } from "../../components/ui";
+import { Tooltip } from "../../components/ui/Tooltip";
 import { codeLabel } from "../../i18n/labels";
 import { useLocale } from "../../i18n/provider";
-import { agentRuntimeIcon } from "../fleet/Runtime";
+import { agentRuntimeIcon, runtimeName } from "../fleet/Runtime";
 import {
   agentDmState,
   humanDmState,
@@ -26,6 +29,7 @@ export function ConversationDirectory({
   scope,
   account,
   dmsBase,
+  agentsBase,
   selectedChannelId,
   channels,
   people,
@@ -37,6 +41,7 @@ export function ConversationDirectory({
   scope: Scope;
   account: string;
   dmsBase: string;
+  agentsBase?: string | undefined;
   selectedChannelId: string | undefined;
   channels: readonly Schema<"ChannelSummary">[];
   people: People;
@@ -50,12 +55,15 @@ export function ConversationDirectory({
   const location = useLocation();
   const idPrefix = useId();
   const [filter, setFilter] = useState("");
+  const [detailsId, setDetailsId] = useState<string>();
+  const details = people.agents.find(({ agent_id }) => agent_id === detailsId);
   const [openingKey, setOpeningKey] = useState<string | null>(null);
   const [openError, setOpenError] = useState<unknown>(null);
   const openEpoch = useRef<symbol | null>(null);
 
   useLayoutEffect(() => {
     setFilter("");
+    setDetailsId(undefined);
   }, [account, scope.org, scope.workspace]);
 
   // Any account, scope, or route navigation invalidates in-flight DM opens so
@@ -392,7 +400,7 @@ export function ConversationDirectory({
                 const unread =
                   state.kind === "existing" && state.channel.has_unread;
                 return (
-                  <li key={agent.agent_id}>
+                  <li key={agent.agent_id} className="directory-agent-row">
                     <button
                       type="button"
                       className="directory-row"
@@ -479,12 +487,55 @@ export function ConversationDirectory({
                         </span>
                       ) : null}
                     </button>
+                    <Tooltip
+                      text={t("runtime.detailsForAgent", { name: agent.name })}
+                    >
+                      {agentsBase ? (
+                        <Link
+                          className="button button--quiet directory-agent-details"
+                          to={`${agentsBase}?${new URLSearchParams({ agent: agent.agent_id })}`}
+                          aria-label={t("runtime.detailsForAgent", {
+                            name: agent.name,
+                          })}
+                          onClick={onNavigate}
+                        >
+                          <Icon name="settings" />
+                        </Link>
+                      ) : (
+                        <Button
+                          className="directory-agent-details"
+                          variant="quiet"
+                          icon={<Icon name="settings" />}
+                          aria-label={t("runtime.detailsForAgent", {
+                            name: agent.name,
+                          })}
+                          onClick={() => setDetailsId(agent.agent_id)}
+                        />
+                      )}
+                    </Tooltip>
                   </li>
                 );
               })}
             </ul>
           )}
         </section>
+        {details && (
+          <Dialog
+            open
+            title={details.name}
+            close={() => setDetailsId(undefined)}
+          >
+            <p className="row">
+              <AgentLabel />
+              {codeLabel(t, details.presence)}
+            </p>
+            {details.observed_runtime_state?.effective.harness && (
+              <p>
+                {runtimeName(details.observed_runtime_state.effective.harness)}
+              </p>
+            )}
+          </Dialog>
+        )}
       </div>
     </div>
   );

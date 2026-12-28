@@ -36,6 +36,11 @@ export const discussionDetailKey = (
     generation,
   );
 
+export const isLocalChannelState = (key: readonly unknown[]) =>
+  key[0] === "workspace" &&
+  key[3] === "channels" &&
+  (key[5] === "acknowledgments" || key[5] === "outbox");
+
 export const isDiscussionBodyQuery = (key: readonly unknown[]) =>
   key[0] === "workspace" &&
   (key[3] === "channels" || key[3] === "cards") &&

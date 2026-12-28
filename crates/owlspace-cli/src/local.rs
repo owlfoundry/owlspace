@@ -151,21 +151,6 @@ pub(super) async fn health(context: &mut Context<'_>, url: &str) -> Result {
     Ok(json!({"health": health, "capabilities": capabilities}))
 }
 
-fn consent_to_file(context: &Context<'_>, mode: StoreMode) -> Result<bool> {
-    // Only macOS and Windows build a native credential backend. On Linux the operator
-    // may explicitly choose a file or consent to Auto's fallback at the terminal.
-    if matches!(mode, StoreMode::Auto)
-        && !cfg!(any(target_os = "macos", target_os = "windows"))
-        && context.options.interactive()
-        && !context.options.yes
-    {
-        context
-            .confirm("No OS credential backend is configured. Use a private credential file?")?;
-        return Ok(true);
-    }
-    Ok(false)
-}
-
 pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
     let mut alias = context
         .options
@@ -200,7 +185,6 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
     if args.recover_enrollment {
         return recover_enrollment_command(context, &args, origin.as_str()).await;
     }
-    let file_consent = consent_to_file(context, args.credential_store)?;
     let code = one_time_code(
         args.token.as_deref(),
         args.token_stdin,
@@ -232,7 +216,6 @@ pub(super) async fn enroll(context: &mut Context<'_>, args: Enroll) -> Result {
             .or(default_name.as_deref())
             .unwrap_or(alias.as_str()),
         backend: args.credential_store.into(),
-        file_consent,
         recovery_machine_id: None,
     };
     let state = home
@@ -349,7 +332,6 @@ pub(super) async fn auth(context: &mut Context<'_>, command: Auth) -> Result {
             "PAT exchange requires HTTPS (use --allow-loopback-http for local development).",
         ));
     }
-    let file_consent = consent_to_file(context, credential_store)?;
     let code = one_time_code(
         code.as_deref(),
         code_stdin,
@@ -358,9 +340,7 @@ pub(super) async fn auth(context: &mut Context<'_>, command: Auth) -> Result {
         "owls_setup_",
     )?;
     context.announce("Exchange PAT code");
-    let backend = profile
-        .state
-        .pat_backend(credential_store.into(), file_consent)?;
+    let backend = profile.state.pat_backend(credential_store.into())?;
     let issued = deployment
         .exchange_pat_code(&PatExchange {
             code: code.expose().into(),

@@ -1,80 +1,158 @@
-import { useState } from "react";
-import { useAction } from "../../components/ui/action";
-import { ApiError, type Schema } from "../../api/session";
+import { useEffect, useLayoutEffect, useState } from "react";
+import { useQuery } from "@tanstack/react-query";
 import {
-  refreshDiscussions,
-  sendMessage,
-  type DiscussionPath,
-} from "../../api/discussions";
+  canReplay,
+  channelOutbox,
+  drainChannelOutbox,
+  releaseEmptyOutbox,
+  type OutboxEntry,
+} from "../../api/channel-outbox";
+import { mentionFields } from "../../api/discussion-identity";
+import { channelAcknowledgments } from "../../api/discussion-queries";
+import { queryClient, sessionProof, type Schema } from "../../api/session";
+import type { DiscussionPath } from "../../api/discussions";
+import type { MentionAnchor } from "../../components/ui/mention-text";
 
-export type Mention = {
-  id: string;
-  label: string;
-  kind: "agent" | "human";
-  presence?: Schema<"AgentPresence">;
-  avatarUrl?: string | null | undefined;
-  harness?: string | null | undefined;
-};
-
-// The selected conversation owns the draft even while its posting controls are absent.
 export function useChannelComposer(
   path: DiscussionPath,
   account: string,
   canSend: boolean,
   epoch: number,
   messages: ReadonlyMap<string, Schema<"MessageSummary">>,
-  onError: (_error: unknown) => void,
+  generation: number,
 ) {
-  const action = useAction();
   const [draft, setDraft] = useState("");
-  const [mentions, setMentions] = useState<Mention[]>([]);
+  const [mentions, setMentions] = useState<MentionAnchor[]>([]);
   const [replyId, setReplyId] = useState<string>();
   const [file, setFile] = useState<File | null>(null);
-  const [retry, setRetry] = useState<Parameters<typeof sendMessage>[2]>();
-  const reply = replyId ? messages.get(replyId) : undefined;
+  const [draftGeneration, setDraftGeneration] = useState(generation);
+  if (draftGeneration !== generation) {
+    setDraftGeneration(generation);
+    setDraft("");
+    setMentions([]);
+    setReplyId(undefined);
+    setFile(null);
+  }
+
+  const { org, workspace, channel } = path;
+  const options = channelOutbox(path, generation);
+  const { data: outbox } = useQuery(options);
+  // Only a mounted, authorized composer can change whether it may send. The
+  // authorized queue keeps draining if the user switches conversations.
+  useLayoutEffect(() => {
+    const scope = { org, workspace, channel };
+    const { queryKey } = channelOutbox(scope, generation);
+    queryClient.setQueryData(
+      queryKey,
+      (value) => value && { ...value, canSend, epoch },
+    );
+    if (canSend) void drainChannelOutbox(scope, generation);
+  }, [org, workspace, channel, generation, canSend, epoch]);
+  useEffect(
+    () => () => {
+      // Let the query observer unsubscribe before collecting an empty queue.
+      queueMicrotask(() =>
+        releaseEmptyOutbox({ org, workspace, channel }, generation),
+      );
+    },
+    [org, workspace, channel, generation],
+  );
+
+  const acknowledgments = channelAcknowledgments(path, generation);
+  const { data: acknowledged } = useQuery(acknowledgments);
+  useEffect(() => {
+    if (!acknowledged) return;
+    const remaining = acknowledged.filter((message) => {
+      const observed = messages.get(message.id);
+      return !observed || observed.revision < message.revision;
+    });
+    if (remaining.length !== acknowledged.length)
+      queryClient.setQueryData(acknowledgments.queryKey, remaining);
+  }, [acknowledged, acknowledgments.queryKey, messages]);
+
+  const reply = replyId
+    ? (messages.get(replyId) ?? acknowledged?.find(({ id }) => id === replyId))
+    : undefined;
   const invalidReply =
     !!replyId && (!reply || !!reply.deleted_at || reply.thread_epoch !== epoch);
-  const blocked = !retry && ((!draft.trim() && !file) || invalidReply);
-  function send(onSent: () => Promise<unknown>) {
+  const blocked = (!draft.trim() && !file) || invalidReply;
+  const process = () => void drainChannelOutbox(path, generation);
+
+  function send() {
     if (!canSend || blocked) return;
-    const entry = retry ?? {
+    const proof = sessionProof(account, path);
+    try {
+      proof();
+    } catch {
+      return;
+    }
+    const entry: OutboxEntry = {
       key: crypto.randomUUID(),
       file,
+      mentions,
+      proof,
       body: {
         expected_thread_epoch: epoch,
         reply_to_message_id: replyId ?? null,
         body: draft,
-        mentioned_account_ids: mentions
-          .filter(({ kind }) => kind === "human")
-          .map(({ id }) => id),
-        mentioned_agent_ids: mentions
-          .filter(({ kind }) => kind === "agent")
-          .map(({ id }) => id),
+        ...mentionFields(mentions),
       },
     };
-    return action.run(async () => {
-      try {
-        await sendMessage(path, account, entry);
-      } catch (error) {
-        setRetry(
-          error instanceof ApiError && error.status < 500 ? undefined : entry,
-        );
-        onError(error);
-        if (error instanceof ApiError && error.status === 409)
-          await refreshDiscussions(path);
-        throw error;
-      }
-      setRetry(undefined);
-      setReplyId(undefined);
-      setDraft("");
-      setMentions([]);
-      setFile(null);
-      await onSent();
-      await refreshDiscussions(path);
-    });
+    queryClient.setQueryData(options.queryKey, (value) => ({
+      canSend,
+      epoch,
+      entries: [...(value?.entries ?? []), entry],
+    }));
+    setDraft("");
+    setMentions([]);
+    setReplyId(undefined);
+    setFile(null);
+    process();
   }
+
+  function retry(entry: OutboxEntry) {
+    if (!canSend || !canReplay(entry)) return;
+    queryClient.setQueryData(
+      options.queryKey,
+      (value) =>
+        value && {
+          ...value,
+          entries: value.entries.map((item) =>
+            item.key === entry.key && item.failure
+              ? { ...item, failure: undefined }
+              : item,
+          ),
+        },
+    );
+    process();
+  }
+
+  function dismiss(entry: OutboxEntry) {
+    if (!entry.failure) return;
+    queryClient.setQueryData(
+      options.queryKey,
+      (value) =>
+        value && {
+          ...value,
+          entries: value.entries.filter(
+            (item) => item.key !== entry.key || !item.failure,
+          ),
+        },
+    );
+    process();
+  }
+
+  const emptyDraft = !draft && !file && !replyId;
+  function restore(entry: OutboxEntry) {
+    if (!emptyDraft || !entry.failure || entry.failure.uncertain) return;
+    setDraft(entry.body.body ?? "");
+    setMentions(entry.mentions);
+    setFile(entry.file);
+    setReplyId(entry.body.reply_to_message_id ?? undefined);
+    dismiss(entry);
+  }
+
   return {
-    action,
     draft,
     setDraft,
     mentions,
@@ -87,7 +165,11 @@ export function useChannelComposer(
     invalidReply,
     blocked,
     send,
-    uncertain: !!retry,
-    locked: action.pending || !!retry,
+    entries: outbox?.entries ?? [],
+    retry,
+    dismiss,
+    restore,
+    emptyDraft,
+    acknowledged,
   };
 }

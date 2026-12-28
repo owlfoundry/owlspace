@@ -117,13 +117,9 @@ impl ProfileState {
 
     /// Verify the selected PAT store before sending a one-time code.
     /// # Errors
-    /// Rejects missing consent and unusable stores.
-    pub fn pat_backend(
-        &self,
-        mode: CredentialStoreMode,
-        file_consent: bool,
-    ) -> StateResult<CredentialBackend> {
-        CredentialStore::select(self, mode, file_consent)
+    /// Rejects unusable stores.
+    pub fn pat_backend(&self, mode: CredentialStoreMode) -> StateResult<CredentialBackend> {
+        CredentialStore::select(self, mode)
     }
 
     /// Persist an issued PAT and its nonsecret selection metadata for this profile.
@@ -243,7 +239,6 @@ impl CredentialStore {
     pub(super) fn select(
         state: &ProfileState,
         mode: CredentialStoreMode,
-        file_consent: bool,
     ) -> StateResult<CredentialBackend> {
         let backend = match mode {
             CredentialStoreMode::File => CredentialBackend::File,
@@ -253,12 +248,7 @@ impl CredentialStore {
             }
             CredentialStoreMode::Auto => match native::probe() {
                 Ok(()) => return Ok(CredentialBackend::Os),
-                Err(StateError::CredentialStoreUnavailable) if file_consent => {
-                    CredentialBackend::File
-                }
-                Err(StateError::CredentialStoreUnavailable) => {
-                    return Err(StateError::FileConsentRequired);
-                }
+                Err(StateError::CredentialStoreUnavailable) => CredentialBackend::File,
                 Err(error) => return Err(error),
             },
         };

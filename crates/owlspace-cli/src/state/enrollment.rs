@@ -25,7 +25,6 @@ pub struct EnrollmentOptions<'a> {
     pub organization_id: Option<Uuid>,
     pub name: &'a str,
     pub backend: CredentialStoreMode,
-    pub file_consent: bool,
     /// A fresh recovery code for this pending, remotely reconciled Machine.
     pub recovery_machine_id: Option<Uuid>,
 }
@@ -193,11 +192,7 @@ impl StateHome {
                     installation_id: Uuid::new_v4(),
                     kind: approval.kind,
                     name: options.name.into(),
-                    credential_backend: CredentialStore::select(
-                        &state,
-                        options.backend,
-                        options.file_consent,
-                    )?,
+                    credential_backend: CredentialStore::select(&state, options.backend)?,
                 },
                 attempted_codes: BTreeSet::new(),
             }
@@ -314,7 +309,6 @@ impl StateHome {
                 organization_id: Some(approval.organization_id),
                 name: &journal.intended.name.clone(),
                 backend: CredentialStoreMode::Auto,
-                file_consent: false,
                 recovery_machine_id: Some(recovery_machine_id),
             };
             check_recovery(Some(&journal), &options, origin.as_str(), &fp)?;

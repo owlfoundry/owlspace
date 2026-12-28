@@ -8,7 +8,12 @@ import {
   sessionProof,
   type Schema,
 } from "./session";
-import { workspaceApi, workspaceKey, type Scope } from "./workspace";
+import {
+  accessLost,
+  workspaceApi,
+  workspaceKey,
+  type Scope,
+} from "./workspace";
 import { refreshWorkspace } from "./ws";
 
 export const channelsApi = `${workspaceApi}/channels` as const;
@@ -85,14 +90,14 @@ type Submission = {
   file: File | null;
   body: Schema<"CreateMessage">;
   intent?: string;
+  posted?: boolean;
 };
 export async function sendMessage(
   path: DiscussionPath,
-  account: string,
   attempt: Submission,
+  proof: () => void,
 ) {
   const { key, file, body } = attempt;
-  const proof = sessionProof(account, path);
   const header = { "Idempotency-Key": key };
   try {
     if (file && !attempt.intent) {
@@ -137,7 +142,8 @@ export async function sendMessage(
       attempt.intent = intent.intent_id;
     }
     proof();
-    return required(
+    attempt.posted = true;
+    const result = required(
       await api.POST(`${channelApi}/messages`, {
         params: { path, header },
         body: {
@@ -151,14 +157,22 @@ export async function sendMessage(
         },
       }),
     );
+    proof();
+    return result;
   } catch (error) {
-    if (attempt.intent && error instanceof ApiError && error.status < 500) {
+    if (
+      attempt.intent &&
+      error instanceof ApiError &&
+      error.status < 500 &&
+      !accessLost(error)
+    ) {
       proof();
       await api
         .DELETE(`${intentApi}/{intent}`, {
           params: { path: { ...path, intent: attempt.intent } },
         })
         .catch(() => {});
+      delete attempt.intent;
     }
     throw error;
   }

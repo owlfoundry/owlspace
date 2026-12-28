@@ -1,6 +1,7 @@
 import {
   infiniteQueryOptions,
   queryOptions,
+  skipToken,
   type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
@@ -12,7 +13,7 @@ import {
   shareHistoryWindow,
 } from "./channel-history";
 import { channelApi, type DiscussionPath } from "./discussions";
-import { api, required, type Schema } from "./session";
+import { api, queryClient, required, type Schema } from "./session";
 import { utf8Size } from "./text-limits";
 import { cardApi, workspaceKey, type Scope } from "./workspace";
 
@@ -54,6 +55,45 @@ export const channelHistoryOptions = (
     getPreviousPageParam: earlierHistoryCursor,
     getNextPageParam: laterHistoryCursor,
   });
+
+// An acknowledgment can be displayed before history catches up, but it cannot
+// move the history window or its pagination cursors.
+export const channelAcknowledgments = (
+  path: DiscussionPath,
+  generation: number,
+) =>
+  queryOptions<Schema<"MessageSummary">[]>({
+    queryKey: workspaceKey(
+      path,
+      "channels",
+      path.channel,
+      "acknowledgments",
+      generation,
+    ),
+    queryFn: skipToken,
+  });
+
+export function keepChannelAcknowledgment(
+  path: DiscussionPath,
+  generation: number,
+  result: Schema<"MessageMutation">,
+) {
+  const message = result.message;
+  if (
+    !message ||
+    message.id !== result.id ||
+    message.channel_id !== path.channel
+  )
+    return;
+  const key = channelAcknowledgments(path, generation).queryKey;
+  queryClient.setQueryData(
+    key,
+    (entries: Schema<"MessageSummary">[] | undefined) => [
+      ...(entries ?? []).filter(({ id }) => id !== message.id),
+      { ...message, body_bytes: utf8Size(message.body), body_truncated: false },
+    ],
+  );
+}
 
 export async function applyChannelMessageEdit(
   client: QueryClient,

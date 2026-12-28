@@ -300,8 +300,6 @@ impl From<StateError> for Failure {
             E::AliasCollision => Self::new(1, "profile_alias_collision", message)
                 .with_next("Use --profile to choose a different profile name."),
             E::ProfileMissing => Self::input("profile_missing", message),
-            E::FileConsentRequired => Self::input("file_consent_required", message)
-                .with_next("Use --credential-store file to explicitly allow a user-only credential file."),
             E::CredentialStoreUnavailable | E::CredentialMissing | E::Locked => Self::new(3, "local_state_blocked", message),
             E::ProjectReportCommitted => Self::new(1, "local_save_failed", message)
                 .with_next("Inspect the Machine's reported project directories in the PWA and reconcile local state."),

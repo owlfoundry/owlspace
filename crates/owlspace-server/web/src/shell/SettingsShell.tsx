@@ -444,11 +444,11 @@ export function SettingsShell({
             inert={locked}
           />
           <div className="shell-notices">
-            <ConnectionStatus reconnecting={reconnecting} />
             <Notices
               notices={capabilities.notices ?? []}
               openExternal={openExternal}
             />
+            <ConnectionStatus reconnecting={reconnecting} />
             {target.scope === "workspace" &&
               (target.workspace.lifecycle === "archived" || org?.suspended) && (
                 <aside className="notice">
