@@ -17,7 +17,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { useSearchParams } from "react-router";
+import { useLocation, useSearchParams } from "react-router";
 import type { People } from "../../api/boards";
 import {
   channelApi,
@@ -67,6 +67,7 @@ import {
   useComposerMentions,
   type MentionChoice,
 } from "../../components/ui/ComposerMentions";
+import { FirstDmProject } from "./FirstDmProject";
 import { ChannelSettings } from "./Settings";
 import { useReadCursor } from "./useReadCursor";
 import { useChannelHistory } from "./useChannelHistory";
@@ -168,6 +169,7 @@ function Compose({
     false,
   );
   const input = formatting.textarea.ref;
+  const { state } = useLocation();
   const mention = useComposerMentions({
     field: input,
     value: draft,
@@ -178,8 +180,8 @@ function Compose({
     disabled: false,
   });
   useEffect(() => {
-    if (replyId) input.current?.focus();
-  }, [replyId, input]);
+    if (replyId || state?.focusComposer === true) input.current?.focus();
+  }, [replyId, input, state]);
   return (
     <Composer
       variant="chat"
@@ -753,6 +755,23 @@ export function Timeline({
               {t("chat.firstUnread")}
             </Button>
           </div>
+        )}
+      {channel.kind === "dm" &&
+        canWrite &&
+        canSend &&
+        !channel.project_id &&
+        channel.thread_epoch === 1 &&
+        !selected &&
+        history.tailFresh &&
+        entries.length === 0 &&
+        submission.entries.length === 0 && (
+          <FirstDmProject
+            key={path.channel}
+            path={path}
+            agent={channel.dm_agent_id}
+            people={people}
+            generation={generation}
+          />
         )}
       <div
         className="discussion-history"

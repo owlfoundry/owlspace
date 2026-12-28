@@ -36,6 +36,7 @@ import "./styles/surfaces/auth.css";
 import "./styles/surfaces/navigation.css";
 import "./styles/surfaces/settings.css";
 import "./styles/surfaces/fleet.css";
+import "./styles/surfaces/onboarding.css";
 import "./styles/surfaces/boards.css";
 import "./styles/surfaces/cards.css";
 import "./styles/surfaces/inbox.css";

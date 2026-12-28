@@ -48,9 +48,17 @@ export function machineDirectoriesOptions(scope: Scope, machine: string) {
   };
 }
 
-function createProject(scope: Scope, body: Schema<"CreateWorkspaceProject">) {
+export function createProject(
+  scope: Scope,
+  body: Schema<"CreateWorkspaceProject">,
+  headers?: Record<string, string>,
+) {
   return api
-    .POST(projectsRoute, { params: { path: scope }, body })
+    .POST(projectsRoute, {
+      params: { path: scope },
+      body,
+      ...(headers && { headers }),
+    })
     .then(required);
 }
 

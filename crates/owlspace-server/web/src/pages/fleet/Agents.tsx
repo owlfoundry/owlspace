@@ -53,6 +53,13 @@ import {
   type AgentPath,
   type BindingPath,
 } from "./Runtime";
+import { AutoConnectPicker, requestAutoConnect } from "./AutoConnectPicker";
+import {
+  agentPermissions as permissions,
+  autoHarnesses,
+  isAutoHarness,
+  type AutoHarness,
+} from "./auto-connect";
 import { CopyAgentInstructions } from "./CopyAgentInstructions";
 import {
   deriveAgentOnboardingState,
@@ -652,34 +659,6 @@ function createConnectAttemptId() {
   return nextConnectAttemptId++;
 }
 
-type AutoHarness = Schema<"AutoConnectHarness">;
-
-const autoHarnesses = [
-  "claude",
-  "codex",
-  "a13n-harness-ui",
-  "antigravity",
-  "opencode",
-  "gemini",
-  "cursor",
-  "pi",
-  "qwen-code",
-  "kimi-code",
-  "codebuddy",
-  "qwenpaw",
-  "trae",
-  "qoder",
-  "minimax-code",
-  "deepseek-harness",
-  "grok-build",
-  "copilot",
-  "kiro",
-] as const satisfies readonly AutoHarness[];
-
-function isAutoHarness(value: string): value is AutoHarness {
-  return autoHarnesses.some((harness) => harness === value);
-}
-
 function selectedAutoHarness(form: FormData): AutoHarness {
   const value = field(form, "autoHarness");
   if (!isAutoHarness(value))
@@ -753,16 +732,13 @@ async function authorizeAutoConnect(
   harness: AutoHarness,
   permissions: Schema<"AgentPermission">[] = [],
 ): Promise<IssuedConnection> {
-  const { org, workspace, machine, agent } = path;
-  const { agent_id, expires_at } = authorizedData(
-    await api.POST(
-      "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/auto-connect",
-      {
-        params: { path: { org, workspace, machine } },
-        body: { agent: { agent_id: agent, name, permissions }, harness },
-      },
-    ),
-  );
+  const { agent, ...binding } = path;
+  const { agent_id, expires_at } = await requestAutoConnect(binding, {
+    id: agent,
+    name,
+    harness,
+    permissions,
+  });
   return {
     attemptId: createConnectAttemptId(),
     path: { ...path, agent: agent_id },
@@ -1526,26 +1502,7 @@ function CodeCloseWarning({
   );
 }
 
-const permissions = [
-  { value: "read", label: "fleet.permissionRead" },
-  { value: "write", label: "fleet.permissionWrite" },
-  { value: "automation_write", label: "fleet.permissionAutomation" },
-  { value: "dispatch", label: "fleet.permissionDispatch" },
-] as const;
-
-export function RegisterAgent({
-  path,
-  machine,
-  workspaceName,
-  observed,
-
-  close,
-  refresh,
-  embed,
-  render,
-  onDialogState,
-  nextSteps,
-}: {
+type RegisterAgentProps = {
   path: BindingPath;
   machine: string;
   workspaceName?: string | undefined;
@@ -1568,13 +1525,91 @@ export function RegisterAgent({
     _agent?: Schema<"AgentRegistration">,
   ) => ReactNode;
   onDialogState?: (_state: { close: () => void; locked: boolean }) => void;
+  autoConnect?: {
+    owned: boolean;
+    onConversation: (_channel: string) => void;
+    agentManagementHref?: (_agent: string) => string;
+  };
+};
+
+export function RegisterAgent(props: RegisterAgentProps) {
+  if (!props.autoConnect) return <ManualRegisterAgent {...props} />;
+  return <RegisterAgentWithPicker {...props} autoConnect={props.autoConnect} />;
+}
+
+function RegisterAgentWithPicker({
+  autoConnect,
+  ...props
+}: RegisterAgentProps & {
+  autoConnect: NonNullable<RegisterAgentProps["autoConnect"]>;
 }) {
+  const { t } = useLocale();
+  const [manual, setManual] = useState(false);
+  const [locked, setLocked] = useState(false);
+  useLayoutEffect(() => {
+    if (!manual) props.onDialogState?.({ close: props.close, locked });
+  });
+  if (manual) return <ManualRegisterAgent {...props} />;
+  const content = (
+    <AutoConnectPicker
+      path={props.path}
+      detected={props.observed?.harnesses ?? []}
+      owned={autoConnect.owned}
+      attached
+      ensureAttached={async () => {}}
+      refresh={props.refresh}
+      onConversation={autoConnect.onConversation}
+      agentManagementHref={autoConnect.agentManagementHref}
+      onLock={setLocked}
+      secondary={
+        <details className="onboarding-manual">
+          <summary>{t("onboarding.manualTerminal")}</summary>
+          <Button size="sm" disabled={locked} onClick={() => setManual(true)}>
+            {t("onboarding.openTerminalSetup")}
+          </Button>
+        </details>
+      }
+    />
+  );
+  const footer = (
+    <Button disabled={locked} onClick={props.close}>
+      {t("common.done")}
+    </Button>
+  );
+  if (props.render)
+    return props.render(content, footer, null, { close: props.close, locked });
+  return (
+    <Dialog
+      open
+      title={t("agents.registerAgent")}
+      close={props.close}
+      dismissible={!locked}
+      kind="agent-setup"
+      footer={footer}
+    >
+      {content}
+    </Dialog>
+  );
+}
+
+function ManualRegisterAgent({
+  path,
+  machine,
+  workspaceName,
+  observed,
+
+  close,
+  refresh,
+  embed,
+  render,
+  onDialogState,
+  nextSteps,
+}: RegisterAgentProps) {
   const { t } = useLocale();
   const formId = useId();
   const [agentId] = useState(() => crypto.randomUUID());
   const detected = observed?.harnesses ?? [];
   const harnesses = availableHarnesses(detected);
-  const [auto, setAuto] = useState(false);
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [issuing, setIssuing] = useState(false);
   const [formError, setFormError] = useState<unknown>(null);
@@ -1610,17 +1645,6 @@ export function RegisterAgent({
   });
 
   const regenerateForRegisteredAgent = async (current: IssuedConnection) => {
-    if (current.autoHarness) {
-      setReveal(
-        await authorizeAutoConnect(
-          current.path,
-          current.autoAgentName ?? "Agent",
-          current.autoHarness,
-        ),
-      );
-      refresh();
-      return;
-    }
     const { code, agent_id, expires_at } = authorizedData(
       await api.POST(
         "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
@@ -1748,21 +1772,6 @@ export function RegisterAgent({
           const grantedPermissions = permissions
             .filter(({ value }) => form.getAll("permissions").includes(value))
             .map(({ value }) => value);
-          if (auto) {
-            const authorization = await authorizeAutoConnect(
-              { ...path, agent: agentId },
-              name,
-              selectedAutoHarness(form),
-              grantedPermissions,
-            );
-            setFormError(null);
-            setReveal({
-              ...authorization,
-              submittedPermissions: grantedPermissions,
-            });
-            refresh();
-            return;
-          }
           const { agent_id, code, expires_at } = authorizedData(
             await api.POST(
               "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code",
@@ -1801,12 +1810,7 @@ export function RegisterAgent({
                 required
               />
             </Field>
-            <ConnectionMethod
-              auto={auto}
-              setAuto={setAuto}
-              detected={detected}
-              disabled={pending}
-            />
+            <HarnessPicker detected={detected} disabled={pending} />
             <fieldset className="scope-choices agent-permission-choices">
               <legend>{t("agents.agentPermissions")}</legend>
               <p className="muted scope-hint">

@@ -1,0 +1,791 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { URL } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { act, createElement as h } from "react";
+import { MemoryRouter } from "react-router";
+import { lifecycleHarness } from "./lifecycle-harness.mjs";
+import { createTestDom } from "./test-dom.mjs";
+import {
+  autoConnectStage,
+  canAutoConnect,
+} from "../src/pages/fleet/auto-connect.ts";
+import { inheritedProject } from "../src/components/onboarding-project.ts";
+
+const { Response } = globalThis;
+const scope = { org: "test-org", workspace: "test-workspace" };
+const path = { ...scope, machine: "owned-machine" };
+const expires_at = "2035-01-01T00:00:00Z";
+const runtime = (harness) => ({
+  harness,
+  version: "1.0",
+  available_channels: [],
+});
+const active = (agent_id, harness = "claude") => ({
+  agent_id,
+  name: harness,
+  credential_active: true,
+  presence: "online",
+  observed_runtime_state: {
+    effective: { harness },
+    reported_at: "2026-12-28T10:00:00Z",
+  },
+  dm_eligible: true,
+  response_eligible: true,
+});
+
+function byText(dom, tag, text) {
+  return dom.findAll(
+    dom.container,
+    (el) => el.tagName === tag && el.textContent === text,
+  )[0];
+}
+async function waitFor(check) {
+  for (let i = 0; i < 80; i++) {
+    if (check()) return;
+    await act(() => delay(15));
+  }
+  assert.ok(check(), "expected state did not render");
+}
+async function click(dom, name) {
+  const button = byText(dom, "BUTTON", name);
+  assert.ok(button, name);
+  assert.equal(!!button.disabled, false, name);
+  await act(async () => {
+    dom.reactProps(button).onClick();
+  });
+}
+
+function mockApi(handler) {
+  return async (request) => {
+    const url = new URL(request.url);
+    if (url.pathname.endsWith("/auth/session"))
+      return Response.json({
+        account_id: "me",
+        csrf_token: "fake",
+        organizations: [],
+      });
+    if (url.pathname.endsWith("/capabilities")) return Response.json({});
+    return handler(url.pathname, request);
+  };
+}
+
+test("Auto-connect requires owner and supported detection; every readiness fact is fail-closed", () => {
+  assert.equal(canAutoConnect(true, "claude"), true);
+  assert.equal(canAutoConnect(false, "claude"), false);
+  assert.equal(canAutoConnect(true, "exec"), false);
+  const agent = active("id");
+  const stage = (change, deadline = expires_at) =>
+    autoConnectStage(
+      "claude",
+      { ...agent, ...change },
+      deadline,
+      false,
+      Date.parse("2027-01-01"),
+    );
+  assert.equal(stage({}), "ready");
+  for (const change of [
+    { credential_active: false },
+    { presence: "offline" },
+    { presence: "busy" },
+    { observed_runtime_state: undefined },
+    { observed_runtime_state: active("id", "codex").observed_runtime_state },
+    { dm_eligible: false },
+    { response_eligible: false },
+    { response_eligible: undefined },
+  ])
+    assert.notEqual(stage(change), "ready");
+  assert.equal(stage({ credential_active: false }, "2026-01-01"), "failed");
+});
+
+test("RegisterAgent reuses the detected-runtime picker, preserves partial receipts, and fences the optional DM project", async (t) => {
+  const dom = createTestDom();
+  const issued = [];
+  const agents = [];
+  const patches = [];
+  const opened = [];
+  const dm = { id: "dm", revision: 4, project_id: null };
+  let conflict = true;
+  const project = {
+    project_id: "studio",
+    name: "Studio",
+    roots: [{ root_id: "root", match_name: "studio" }],
+    primary_root_id: "root",
+  };
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      fetch: mockApi(async (url, request) => {
+        if (url.endsWith("/agents/auto-connect")) {
+          const input = await request.json();
+          issued.push(input);
+          const {
+            agent: { agent_id },
+            harness,
+          } = input;
+          if (
+            harness === "codex" &&
+            issued.filter((entry) => entry.harness === "codex").length === 1
+          )
+            return new Response(null, { status: 503 });
+          agents.push(active(agent_id, harness));
+          return Response.json({ agent_id, expires_at });
+        }
+        if (url.endsWith("/owned-machine")) return Response.json({ agents });
+        if (url.endsWith("/projects"))
+          return Response.json({ projects: [project] });
+        if (url.endsWith("/project-directories"))
+          return Response.json({
+            directories: [],
+            mappings: [],
+            projects: [
+              {
+                project_id: "studio",
+                roots: [
+                  {
+                    root_id: "root",
+                    resolution: { status: "mapped", path: "/synthetic/studio" },
+                  },
+                ],
+              },
+            ],
+          });
+        if (url.includes("/agent-dms/")) return Response.json(dm);
+        if (url.endsWith("/channels/dm")) {
+          if (request.method === "PATCH") {
+            patches.push(await request.json());
+            if (conflict) {
+              dm.project_id = "existing";
+              dm.revision++;
+              return new Response(null, { status: 409 });
+            }
+          }
+          return Response.json(dm);
+        }
+        return Response.json([]);
+      }),
+    },
+    { dom },
+  );
+  const { RegisterAgent } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Agents.tsx",
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RegisterAgent, {
+            path,
+            machine: "Studio laptop",
+            observed: {
+              harnesses: [runtime("claude"), runtime("codex"), runtime("exec")],
+            },
+            close: () => {},
+            refresh: () => {},
+            autoConnect: {
+              owned: true,
+              onConversation: (id) => opened.push(id),
+              agentManagementHref: (id) => `/agents?agent=${id}`,
+            },
+          }),
+        ),
+      ),
+    );
+    const grants = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "INPUT" && el.name === "permissions",
+    );
+    assert.equal(grants.length, 4);
+    assert.ok(grants.every((el) => dom.reactProps(el).checked));
+    const boxes = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "INPUT" && el.type === "checkbox" && !el.name,
+    );
+    assert.equal(boxes.length, 3);
+    assert.equal(dom.reactProps(boxes[2]).disabled, true);
+    assert.equal(dom.reactProps(boxes[2]).checked, false);
+    await act(() =>
+      dom.reactProps(grants[2]).onChange({ currentTarget: { checked: false } }),
+    );
+    await click(dom, "Add 2 Agents");
+    await waitFor(
+      () =>
+        byText(dom, "BUTTON", "Start conversation") &&
+        byText(dom, "BUTTON", "Retry"),
+    );
+    assert.deepEqual(issued.map(({ harness }) => harness).sort(), [
+      "claude",
+      "codex",
+    ]);
+    assert.ok(
+      issued.every(
+        ({ agent }) => agent.permissions.join() === "read,write,dispatch",
+      ),
+    );
+    await click(dom, "Retry");
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
+    );
+    await waitFor(
+      () =>
+        dom.findAll(
+          dom.container,
+          (el) =>
+            el.tagName === "BUTTON" && el.textContent === "Start conversation",
+        ).length === 2,
+    );
+    const codex = agents.find(({ name }) => name === "codex");
+    const firstCodex = issued.find(({ harness }) => harness === "codex");
+    assert.deepEqual(
+      issued.filter(({ harness }) => harness === "codex"),
+      [firstCodex, firstCodex],
+    );
+    codex.presence = "offline";
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
+    );
+    await waitFor(() => byText(dom, "A", "Agent details"));
+    assert.equal(
+      byText(dom, "A", "Agent details").getAttribute("href"),
+      `/agents?agent=${firstCodex.agent.agent_id}`,
+    );
+    assert.equal(byText(dom, "BUTTON", "Retry"), undefined);
+    agents.splice(agents.indexOf(codex), 1);
+    await act(() =>
+      queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
+    );
+    await waitFor(() => byText(dom, "BUTTON", "Retry"));
+    await click(dom, "Retry");
+    await waitFor(() => issued.length === 4);
+    assert.deepEqual(issued.at(-1), firstCodex);
+    assert.equal(opened.length, 0);
+    await click(dom, "Use Studio");
+    await click(dom, "Start conversation with Studio");
+    await waitFor(() => patches.length === 1);
+    assert.deepEqual(patches[0], {
+      action: "set_project",
+      expected_revision: 4,
+      project_id: "studio",
+    });
+    assert.deepEqual(opened, []);
+    conflict = false;
+    await waitFor(
+      () => !byText(dom, "BUTTON", "Start conversation with Studio").disabled,
+    );
+    await click(dom, "Start conversation with Studio");
+    await waitFor(() => opened.length === 1);
+    assert.deepEqual(opened, ["dm"]);
+    assert.equal(
+      patches.length,
+      1,
+      "preserve the explicit project set by the other editor",
+    );
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("Directory discovery stays machine-scoped, then creates one root per folder, preserves failures, and requires opt-in mapping and default", async (t) => {
+  const dom = createTestDom();
+  const reads = [];
+  const creates = [];
+  const maps = [];
+  const defaults = [];
+  const used = [];
+  const empty = () => ({ directories: [], mappings: [], projects: [] });
+  const alpha = { name: "alpha", path: "/synthetic/private/alpha" };
+  const beta = { name: "beta", path: "/synthetic/private/beta" };
+  const taken = { name: "alpha", path: "/synthetic/alternate/alpha" };
+  let inventory = empty();
+  let definitions = [];
+  let default_project_id = null;
+  let rejectBeta = true;
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      fetch: mockApi(async (url, request) => {
+        if (url.endsWith("/project-directories")) {
+          reads.push(url);
+          return Response.json(inventory);
+        }
+        if (url.endsWith("/default-project")) {
+          defaults.push(await request.json());
+          default_project_id = defaults.at(-1).default_project_id;
+          return new Response(null, { status: 204 });
+        }
+        if (url.endsWith("/projects")) {
+          if (request.method === "GET")
+            return Response.json({ projects: definitions, default_project_id });
+          const body = await request.json();
+          creates.push(body);
+          if (body.name === "beta" && rejectBeta)
+            return new Response(null, { status: 503 });
+          const id = body.name;
+          const project = {
+            name: id,
+            project_id: id,
+            roots: [{ root_id: id, match_name: id, logical_name: id }],
+            primary_root_id: id,
+          };
+          definitions = [...definitions, project];
+          inventory = {
+            ...inventory,
+            projects: [
+              ...inventory.projects,
+              {
+                project_id: id,
+                roots: [
+                  {
+                    root_id: id,
+                    resolution: { status: "mapped", path: body.roots[0].path },
+                  },
+                ],
+              },
+            ],
+          };
+          return Response.json(project);
+        }
+        if (url.endsWith("/projects/alpha/machines/owned-machine")) {
+          maps.push(await request.json());
+          return new Response(null, { status: 204 });
+        }
+        return Response.json([]);
+      }),
+    },
+    { dom },
+  );
+  const { OnboardingProjectRow } = await vite.ssrLoadModule(
+    "/src/components/OnboardingProjectRow.tsx",
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const render = (attached) =>
+    act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(OnboardingProjectRow, {
+            scope,
+            machine: path.machine,
+            attached,
+            canWrite: true,
+            onUse: (choice) => used.push(choice.project_id),
+          }),
+        ),
+      ),
+    );
+  const button = (name) => byText(dom, "BUTTON", name);
+  const checkAll = () =>
+    act(() => {
+      for (const el of dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "INPUT" && el.type === "checkbox" && !el.disabled,
+      )) {
+        assert.equal(
+          dom.reactProps(el).checked,
+          false,
+          "folders start unchecked",
+        );
+        dom.reactProps(el).onChange({ currentTarget: { checked: true } });
+      }
+    });
+  try {
+    await render(false);
+    assert.equal(reads.length, 0);
+    await render(true);
+    await waitFor(() => /No folders found yet/.test(dom.container.textContent));
+    assert.equal(reads.length, 1);
+    // Refresh re-reads the reported inventory. An empty state never creates anything.
+    inventory = { ...empty(), directories: [alpha] };
+    await click(dom, "Refresh folders");
+    await waitFor(() => button("Add and use"));
+    assert.deepEqual(creates, []);
+    inventory = { ...empty(), directories: [alpha, beta] };
+    await click(dom, "Refresh folders");
+    await waitFor(() =>
+      button("2 local folders found · Choose projects (optional)"),
+    );
+    await click(dom, "2 local folders found · Choose projects (optional)");
+    await checkAll();
+    await click(dom, "Add 2 projects");
+    await waitFor(
+      () =>
+        /Could not save this folder/.test(dom.container.textContent) &&
+        button("Set as Workspace default"),
+    );
+    assert.deepEqual(
+      creates,
+      [alpha, beta].map(({ name, path: folder }) => ({
+        name,
+        machine_id: path.machine,
+        roots: [{ path: folder, primary: true }],
+      })),
+    );
+    assert.deepEqual(
+      defaults,
+      [],
+      "creating a project does not set the default",
+    );
+    await click(dom, "Set as Workspace default");
+    await waitFor(() =>
+      /Inherit Workspace · alpha/.test(dom.container.textContent),
+    );
+    assert.deepEqual(defaults, [{ default_project_id: "alpha" }]);
+    rejectBeta = false;
+    await click(dom, "Add 1 project");
+    await waitFor(() => used.includes("beta"));
+    assert.equal(creates.filter(({ name }) => name === "alpha").length, 1);
+    inventory = { ...inventory, directories: [taken, beta] };
+    await act(() =>
+      queryClient.invalidateQueries({
+        queryKey: [
+          "workspace",
+          scope.org,
+          scope.workspace,
+          "project",
+          "machine",
+          path.machine,
+        ],
+      }),
+    );
+    await waitFor(() => button("Map to existing project · alpha"));
+    assert.deepEqual(maps, []);
+    await click(dom, "Map to existing project · alpha");
+    await waitFor(() => maps.length === 1);
+    assert.deepEqual(maps, [
+      { roots: [{ root_id: "alpha", path: taken.path }] },
+    ]);
+    assert.doesNotMatch(dom.container.textContent, /\/synthetic\//);
+    assert.ok(
+      reads.every((url) =>
+        url.endsWith(
+          `/workspaces/${scope.workspace}/machines/${path.machine}/project-directories`,
+        ),
+      ),
+    );
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("Changing the browser session stops an in-flight folder batch before its next write", async (t) => {
+  const dom = createTestDom();
+  const writes = [];
+  let account = "first-account";
+  const firstWrite = Promise.withResolvers();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      fetch: async (request) => {
+        const { pathname } = new URL(request.url);
+        if (pathname.endsWith("/auth/session"))
+          return Response.json({
+            account_id: account,
+            csrf_token: account,
+            organizations: [],
+          });
+        if (pathname.endsWith("/project-directories"))
+          return Response.json({
+            directories: ["alpha", "beta"].map((name) => ({
+              name,
+              path: `/synthetic/private/${name}`,
+            })),
+            projects: [],
+            mappings: [],
+          });
+        if (pathname.endsWith("/projects") && request.method === "POST") {
+          const body = await request.json();
+          writes.push([body.name, request.headers.get("x-owlspace-csrf")]);
+          if (writes.length === 1) await firstWrite.promise;
+          return new Response(null, { status: 503 });
+        }
+        return Response.json({ projects: [] });
+      },
+    },
+    { dom },
+  );
+  const { clearIdentity, queryClient } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  const { OnboardingProjectRow } = await vite.ssrLoadModule(
+    "/src/components/OnboardingProjectRow.tsx",
+  );
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(OnboardingProjectRow, {
+            scope,
+            machine: path.machine,
+            attached: true,
+            canWrite: true,
+            onUse: () => assert.fail("stale project write became usable"),
+          }),
+        ),
+      ),
+    );
+    const discovery = "2 local folders found · Choose projects (optional)";
+    await waitFor(() => byText(dom, "BUTTON", discovery));
+    await click(dom, discovery);
+    await act(() => {
+      const boxes = dom.findAll(dom.container, (el) => el.type === "checkbox");
+      for (const box of boxes)
+        dom.reactProps(box).onChange({ currentTarget: { checked: true } });
+    });
+    await click(dom, "Add 2 projects");
+    await waitFor(() => writes.length === 1);
+    await act(async () => {
+      account = "second-account";
+      clearIdentity(false);
+      firstWrite.resolve();
+      await delay(30);
+    });
+    assert.deepEqual(writes, [["alpha", "first-account"]]);
+  } finally {
+    firstWrite.resolve();
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("Timeline offers folder discovery only in the first empty Agent DM and displays its inherited project", async (t) => {
+  const dom = createTestDom();
+  const matchMedia = () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  dom.window.matchMedia = matchMedia;
+  const agent = active("agent-id");
+  const channel = {
+    id: "dm",
+    kind: "dm",
+    dm_agent_id: agent.agent_id,
+    project_id: null,
+    can_send: true,
+    revision: 7,
+    thread_epoch: 1,
+    members: [],
+    agent_activities: [],
+  };
+  const people = {
+    roster: [],
+    members: [],
+    agents: [agent],
+    fleet: [
+      {
+        machine: {
+          machine_id: path.machine,
+          kind: "local_daemon",
+          owned_by_me: true,
+          credential_active: true,
+        },
+        agents: [agent],
+      },
+    ],
+  };
+  const saves = [];
+  let created = false;
+  const project = {
+    project_id: "repository",
+    name: "repository",
+    roots: [{ root_id: "root", match_name: "repository" }],
+    primary_root_id: "root",
+  };
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      matchMedia,
+      HTMLElement: dom.HTMLElement,
+      fetch: mockApi(async (url, request) => {
+        if (url.endsWith("/projects")) {
+          if (request.method === "POST") {
+            created = true;
+            return Response.json(project);
+          }
+          return Response.json({
+            projects: [
+              { project_id: "studio", name: "Studio", roots: [] },
+              ...(created ? [project] : []),
+            ],
+            default_project_id: "studio",
+          });
+        }
+        if (url.endsWith("/project-directories"))
+          return Response.json({
+            directories: [
+              { name: "repository", path: "/synthetic/private/repository" },
+            ],
+            projects: [],
+            mappings: [],
+          });
+        if (url.endsWith("/channels/dm")) {
+          if (request.method === "PATCH") {
+            saves.push(await request.json());
+            return new Response(null, { status: 409 });
+          }
+          return Response.json(channel);
+        }
+        return Response.json({
+          messages: [],
+          has_earlier: false,
+          has_more: false,
+        });
+      }),
+    },
+    { dom },
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { Timeline } = await vite.ssrLoadModule(
+    "/src/pages/discussions/Timeline.tsx",
+  );
+  const { WorkspaceProjection } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceProjection.ts",
+  );
+  const { WorkBarSlots } = await vite.ssrLoadModule("/src/shell/WorkBar.tsx");
+  const actions = dom.document.createElement("div");
+  dom.container.appendChild(actions);
+  const render = (thread_epoch) =>
+    act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(
+            MemoryRouter,
+            null,
+            h(
+              WorkspaceProjection,
+              { value: { people, channels: { data: [] }, interruptedAt: 0 } },
+              h(
+                WorkBarSlots.Provider,
+                { value: { actions } },
+                h(Timeline, {
+                  path: { ...scope, channel: channel.id },
+                  org: {
+                    organization_id: scope.org,
+                    role: "owner",
+                    workspaces: [],
+                  },
+                  channel: { ...channel, thread_epoch },
+                  title: "Studio Agent",
+                  people,
+                  account: "me",
+                  workspace: "Studio",
+                  workspaceWrite: true,
+                  workspaceAdmin: true,
+                  readOnly: false,
+                  unread: false,
+                  cardLink: (id) => `/cards/${id}`,
+                  onError: assert.ifError,
+                }),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  try {
+    await render(1);
+    await waitFor(() => byText(dom, "BUTTON", "Add and use"));
+    assert.match(dom.container.textContent, /repository/);
+    assert.match(dom.container.textContent, /Inherit Workspace · Studio/);
+    await click(dom, "Add and use");
+    await waitFor(
+      () =>
+        !!dom.findAll(
+          dom.container,
+          (el) =>
+            el.getAttribute("role") === "alert" &&
+            el.textContent.includes("project"),
+        ).length,
+    );
+    assert.ok(byText(dom, "BUTTON", "Use repository"));
+    await render(2);
+    assert.equal(byText(dom, "BUTTON", "Add and use"), undefined);
+    const editProject = dom.findAll(
+      actions,
+      (el) => el.tagName === "BUTTON" && el.textContent === "Agent DM project",
+    )[0];
+    assert.ok(editProject);
+    await act(() => dom.reactProps(editProject).onClick());
+    await waitFor(() => byText(dom, "BUTTON", "Inherit Workspace · Studio"));
+    assert.deepEqual(saves, [
+      {
+        action: "set_project",
+        expected_revision: 7,
+        project_id: "repository",
+      },
+    ]);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("Project Picker summarizes null overrides without changing the stored selection", async (t) => {
+  const dom = createTestDom();
+  const projects = [
+    { project_id: "workspace", name: "Studio", roots: [] },
+    { project_id: "board", name: "Repository", roots: [] },
+    { project_id: "explicit", name: "Explicit", roots: [] },
+  ];
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      fetch: mockApi(() =>
+        Response.json({ projects, default_project_id: "workspace" }),
+      ),
+    },
+    { dom },
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { ProjectPicker } = await vite.ssrLoadModule(
+    "/src/components/ProjectPicker.tsx",
+  );
+  const render = (selection, boardProject) =>
+    act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(ProjectPicker, {
+            scope,
+            selection,
+            boardProject,
+            canSelect: true,
+            canManageProjects: false,
+            label: "Project",
+          }),
+        ),
+      ),
+    );
+  try {
+    await render(null);
+    await waitFor(() =>
+      /Inherit Workspace · Studio/.test(dom.container.textContent),
+    );
+    await render(null, "board");
+    assert.match(dom.container.textContent, /Inherit Board · Repository/);
+    await render("explicit", "board");
+    assert.match(dom.container.textContent, /Explicit/);
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Inherit Board · Repository/,
+    );
+    assert.equal(inheritedProject(null, null, null), null);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});

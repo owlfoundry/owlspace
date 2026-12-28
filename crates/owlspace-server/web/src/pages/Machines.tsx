@@ -46,11 +46,14 @@ import {
 import { ConfirmAction } from "../components/ui/Operations";
 import { formatDate } from "../i18n/locale";
 import { useLocale } from "../i18n/provider";
-import { organizationSettingsPath, type Workspace } from "../routes";
+import {
+  organizationSettingsPath,
+  workspacePath,
+  type Workspace,
+} from "../routes";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import {
   buildPath,
-  refreshRuntime,
   useOrganizationFleet,
   type OrganizationFleetProps,
 } from "./Fleet";
@@ -1043,6 +1046,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
             workspaceIds: row.workspaceIds,
             credentialActive: row.registration.credential_active,
             reported: !!row.registration.observed_runtime_capabilities,
+            observed: row.registration.observed_runtime_capabilities,
             runtimes: (
               row.registration.observed_runtime_capabilities?.harnesses ?? []
             ).map((entry) => ({
@@ -1282,15 +1286,14 @@ export function MachinesPage(props: OrganizationFleetProps) {
           refreshError={registrations.error}
           machines={enrollmentMachines}
           account={props.account}
-          addAgent={(id, workspace) => {
+          agentManagementHref={(agent, workspace) =>
+            `${workspacePath(props.tenancy, org, workspace, "agents")}?agent=${agent}`
+          }
+          openConversation={(channel, workspace) => {
             close();
-            void refreshRuntime(org.organization_id, workspace.workspace_id);
             void navigate(
-              buildPath({ ...props, workspace }, "agents", {
-                machine: id,
-                add: "1",
-              }),
-              { state: where.state },
+              `${workspacePath(props.tenancy, org, workspace, "dms")}/${channel}`,
+              { state: { focusComposer: true } },
             );
           }}
         />
