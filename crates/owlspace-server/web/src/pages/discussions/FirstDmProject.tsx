@@ -14,11 +14,13 @@ export function FirstDmProject({
   agent,
   people,
   generation,
+  visible,
 }: {
   path: DiscussionPath;
   agent?: string | null | undefined;
   people: People;
   generation: number;
+  visible: boolean;
 }) {
   const machine = people.fleet.find(
     ({ machine, agents }) =>
@@ -36,6 +38,7 @@ export function FirstDmProject({
       attached
       canWrite
       hideWhenEmpty
+      visible={visible}
       onUse={async ({ project_id }, proof) => {
         try {
           const current = required(

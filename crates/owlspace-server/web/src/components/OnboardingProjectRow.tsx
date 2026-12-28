@@ -35,6 +35,7 @@ export function OnboardingProjectRow({
   selected,
   onUse,
   hideWhenEmpty = false,
+  visible = true,
 }: {
   scope: Scope;
   machine: string;
@@ -46,6 +47,7 @@ export function OnboardingProjectRow({
     _proof: SessionProof,
   ) => void | Promise<void>;
   hideWhenEmpty?: boolean;
+  visible?: boolean;
 }) {
   const { t } = useLocale();
   const projects = useQuery(projectsOptions(scope));
@@ -67,7 +69,7 @@ export function OnboardingProjectRow({
   const [expanded, setExpanded] = useState(false);
   const [search, setSearch] = useState("");
   const [checked, setChecked] = useState(new Set<string>());
-  const [saved, setSaved] = useState(new Map<string, ProjectChoice>());
+  const [created, setCreated] = useState(new Map<string, string>());
   const [failed, setFailed] = useState(new Set<string>());
   const save = useAction();
   const use = useAction();
@@ -80,12 +82,13 @@ export function OnboardingProjectRow({
       disabled={inventory.isFetching || save.pending}
       onClick={() => void refresh()}
     >
-      {t("onboarding.refreshDirectories")}
+      {t(inventory.isError ? "common.retry" : "onboarding.refreshDirectories")}
     </Button>
   );
 
   useEffect(() => {
     if (
+      !visible ||
       !attached ||
       !report ||
       report.directories.length ||
@@ -109,6 +112,7 @@ export function OnboardingProjectRow({
       document.removeEventListener("visibilitychange", schedule);
     };
   }, [
+    visible,
     attached,
     report,
     inventory.isFetching,
@@ -116,7 +120,8 @@ export function OnboardingProjectRow({
     refresh,
   ]);
 
-  if (hideWhenEmpty && !directories.length) return null;
+  if (!visible || (hideWhenEmpty && !directories.length && !inventory.isError))
+    return null;
 
   const useProject = (project: ProjectChoice, existingProof?: SessionProof) =>
     use.run(async () => {
@@ -124,11 +129,7 @@ export function OnboardingProjectRow({
       proof();
       await onUse(project, proof);
     });
-  const remember = (directory: Directory, project: ProjectChoice) => {
-    const { project_id, name } = project;
-    setSaved((prior) =>
-      new Map(prior).set(directory.path, { project_id, name }),
-    );
+  const clearFolder = (directory: Directory) => {
     setChecked(
       (prior) => new Set([...prior].filter((path) => path !== directory.path)),
     );
@@ -161,7 +162,10 @@ export function OnboardingProjectRow({
           );
           proof();
           known.push(project);
-          remember(directory, project);
+          setCreated((prior) =>
+            new Map(prior).set(directory.path, project.name),
+          );
+          clearFolder(directory);
           if (items.length === 1) void useProject(project, proof);
         } catch {
           // A failed response can follow a committed create. Refresh the two
@@ -178,14 +182,12 @@ export function OnboardingProjectRow({
       { project_id: project.project_id, name: project.name },
     ]),
   );
-  for (const project of saved.values())
-    available.set(project.project_id, project);
   if (defaults) available.delete(defaults.project_id);
   const names = new Map<string, number>();
   for (const { name } of directories)
     names.set(name, (names.get(name) ?? 0) + 1);
   const term = search.trim().toLowerCase();
-  const visible = directories.filter(
+  const filtered = directories.filter(
     ({ name, path }) =>
       !term || `${name} ${directoryParent(path)}`.toLowerCase().includes(term),
   );
@@ -195,19 +197,21 @@ export function OnboardingProjectRow({
       : { options: [] };
   const eligible = (directory: Directory) => {
     const { matched, options } = info(directory);
-    return (
-      !!workspace && !saved.has(directory.path) && !matched && !options.length
-    );
+    return !!workspace && !matched && !options.length;
   };
   const selectedFolders = directories.filter(
     (directory) => checked.has(directory.path) && eligible(directory),
   );
+  const duplicateSelection =
+    new Set(selectedFolders.map(({ name }) => name.trim())).size <
+    selectedFolders.length;
   const disabled = save.pending || use.pending;
   const only = soleDefaultCandidate(workspace);
 
   function folder(directory: Directory, single: boolean) {
     const { matched, options } = info(directory);
-    const existing = saved.get(directory.path) ?? matched;
+    const existing = matched;
+    const receipt = created.get(directory.path);
     const parent =
       (names.get(directory.name) ?? 0) > 1
         ? directoryParent(directory.path)
@@ -289,13 +293,12 @@ export function OnboardingProjectRow({
                         ).response,
                       );
                       proof();
-                      if (project.roots.length === 1)
-                        remember(directory, project);
+                      clearFolder(directory);
                     } catch {
                       proof();
                       markFailed(directory);
                     } finally {
-                      void refreshProjects(scope);
+                      await refreshProjects(scope);
                     }
                   })
                 }
@@ -319,6 +322,11 @@ export function OnboardingProjectRow({
               {t("onboarding.addAndUse")}
             </Button>
           )
+        )}
+        {receipt && !existing && (
+          <small className="muted">
+            {t("onboarding.projectCreated", { name: receipt })}
+          </small>
         )}
         {failed.has(directory.path) && !existing && (
           <small role="status" className="muted">
@@ -346,7 +354,7 @@ export function OnboardingProjectRow({
           </span>
         </div>
       )}
-      {available.size > 0 && (
+      {(available.size > 0 || (canWrite && only)) && (
         <div className="row operation-wrap">
           {[...available.values()].map((project) => (
             <Button
@@ -364,43 +372,41 @@ export function OnboardingProjectRow({
               {t("onboarding.useProject", { name: project.name })}
             </Button>
           ))}
-        </div>
-      )}
-      {canWrite && only && (
-        <div>
-          <Button
-            size="sm"
-            variant="quiet"
-            pending={setDefault.pending}
-            disabled={setDefault.pending}
-            onClick={() =>
-              void setDefault.run(async () => {
-                const proof = await scopedSessionProof(scope);
-                const latest = await projects.refetch();
-                if (
-                  latest.isError ||
-                  soleDefaultCandidate(latest.data)?.project_id !==
-                    only.project_id
-                )
-                  throw new Error();
-                ensureOk(
-                  (
-                    await api.PUT(
-                      "/api/browser/organizations/{org}/workspaces/{workspace}/default-project",
-                      {
-                        params: { path: scope },
-                        headers: proof(),
-                        body: { default_project_id: only.project_id },
-                      },
-                    )
-                  ).response,
-                );
-                await refreshProjects(scope);
-              })
-            }
-          >
-            {t("onboarding.setWorkspaceDefault")}
-          </Button>
+          {canWrite && only && (
+            <Button
+              size="sm"
+              variant="secondary"
+              pending={setDefault.pending}
+              disabled={setDefault.pending}
+              onClick={() =>
+                void setDefault.run(async () => {
+                  const proof = await scopedSessionProof(scope);
+                  const latest = await projects.refetch();
+                  if (
+                    latest.isError ||
+                    soleDefaultCandidate(latest.data)?.project_id !==
+                      only.project_id
+                  )
+                    throw new Error();
+                  ensureOk(
+                    (
+                      await api.PUT(
+                        "/api/browser/organizations/{org}/workspaces/{workspace}/default-project",
+                        {
+                          params: { path: scope },
+                          headers: proof(),
+                          body: { default_project_id: only.project_id },
+                        },
+                      )
+                    ).response,
+                  );
+                  await refreshProjects(scope);
+                })
+              }
+            >
+              {t("onboarding.setWorkspaceDefault", { name: only.name })}
+            </Button>
+          )}
         </div>
       )}
       {!attached ? (
@@ -438,8 +444,8 @@ export function OnboardingProjectRow({
                 />
               </Field>
               <div className="onboarding-directory-list stack">
-                {visible.length ? (
-                  visible.map((directory) => folder(directory, false))
+                {filtered.length ? (
+                  filtered.map((directory) => folder(directory, false))
                 ) : (
                   <small className="muted">
                     {t("projectPicker.noMatchingFolders")}
@@ -452,7 +458,12 @@ export function OnboardingProjectRow({
                 </small>
                 <Button
                   size="sm"
-                  disabled={!canWrite || disabled || !selectedFolders.length}
+                  disabled={
+                    !canWrite ||
+                    disabled ||
+                    !selectedFolders.length ||
+                    duplicateSelection
+                  }
                   onClick={() => void add(selectedFolders)}
                 >
                   {t(
@@ -467,6 +478,11 @@ export function OnboardingProjectRow({
                   )}
                 </Button>
               </div>
+              {duplicateSelection && (
+                <small role="status" className="muted">
+                  {t("onboarding.duplicateProjectSelection")}
+                </small>
+              )}
             </>
           )}
         </>
@@ -476,7 +492,9 @@ export function OnboardingProjectRow({
             {t(
               inventory.isFetching
                 ? "projectPicker.loadingReportedDirectories"
-                : "onboarding.noFolders",
+                : inventory.isError
+                  ? "onboarding.directoryReadFailed"
+                  : "onboarding.noFolders",
             )}
           </small>
           {refreshDirectories}

@@ -2787,6 +2787,9 @@ export const zh = {
   "onboarding.projectPrivacy": "项目名和根目录名对工作区成员可见。",
   "onboarding.useProjectFailed": "未能使用此项目。请重新选择以重试。",
   "onboarding.retryProjects": "重新加载工作区项目",
-  "onboarding.setWorkspaceDefault": "设为工作区默认",
+  "onboarding.directoryReadFailed": "无法读取已上报的目录。",
+  "onboarding.duplicateProjectSelection": "每个项目名称只能选择一个目录。",
+  "onboarding.projectCreated": "已创建项目 · {name}",
+  "onboarding.setWorkspaceDefault": "将 {name} 设为工作区默认",
   "onboarding.defaultFailed": "未修改工作区默认项目。请查看最新项目列表。",
 } satisfies Record<keyof typeof en, string>;

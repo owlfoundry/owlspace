@@ -291,6 +291,70 @@ test("RegisterAgent reuses the detected-runtime picker, preserves partial receip
   }
 });
 
+test("An unchanged Machine snapshot does not delay retry after an auto-connect receipt expires", async (t) => {
+  const dom = createTestDom();
+  const issued = [];
+  let reads = 0;
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      fetch: mockApi(async (url, request) => {
+        if (url.endsWith("/agents/auto-connect")) {
+          const input = await request.json();
+          issued.push(input);
+          return Response.json({
+            agent_id: input.agent.agent_id,
+            expires_at:
+              issued.length === 1
+                ? new Date(Date.now() + 450).toISOString()
+                : expires_at,
+          });
+        }
+        if (url.endsWith("/owned-machine")) {
+          reads++;
+          return Response.json({ agents: [] });
+        }
+        if (url.endsWith("/projects")) return Response.json({ projects: [] });
+        return Response.json({ directories: [], mappings: [], projects: [] });
+      }),
+    },
+    { dom },
+  );
+  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { AutoConnectPicker } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AutoConnectPicker.tsx",
+  );
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(AutoConnectPicker, {
+            path,
+            detected: [runtime("claude")],
+            owned: true,
+            attached: true,
+            ensureAttached: async () => {},
+            refresh: () => {},
+          }),
+        ),
+      ),
+    );
+    await click(dom, "Add 1 Agent");
+    await waitFor(() => reads === 1);
+    assert.match(dom.container.textContent, /Waiting for Machine/);
+    await waitFor(() => byText(dom, "BUTTON", "Retry"));
+    assert.equal(reads, 1, "retry appears before the next binding poll");
+    await click(dom, "Retry");
+    await waitFor(() => issued.length === 2);
+    assert.deepEqual(issued[1], issued[0]);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
 test("Directory discovery stays machine-scoped, then creates one root per folder, preserves failures, and requires opt-in mapping and default", async (t) => {
   const dom = createTestDom();
   const reads = [];
@@ -353,6 +417,9 @@ test("Directory discovery stays machine-scoped, then creates one root per folder
         }
         if (url.endsWith("/projects/alpha/machines/owned-machine")) {
           maps.push(await request.json());
+          inventory.projects.find(
+            ({ project_id }) => project_id === "alpha",
+          ).roots[0].resolution.path = maps.at(-1).roots[0].path;
           return new Response(null, { status: 204 });
         }
         return Response.json([]);
@@ -407,18 +474,39 @@ test("Directory discovery stays machine-scoped, then creates one root per folder
     await click(dom, "Refresh folders");
     await waitFor(() => button("Add and use"));
     assert.deepEqual(creates, []);
-    inventory = { ...empty(), directories: [alpha, beta] };
+    inventory = { ...empty(), directories: [alpha, taken] };
     await click(dom, "Refresh folders");
     await waitFor(() =>
       button("2 local folders found · Choose projects (optional)"),
     );
     await click(dom, "2 local folders found · Choose projects (optional)");
     await checkAll();
+    assert.equal(button("Add 2 projects").disabled, true);
+    assert.match(
+      dom.container.textContent,
+      /Choose only one folder per project name/,
+    );
+    assert.deepEqual(creates, []);
+    inventory = { ...empty(), directories: [alpha, beta] };
+    await click(dom, "Refresh folders");
+    await waitFor(
+      () =>
+        !dom.container.textContent.includes(
+          "Choose only one folder per project name",
+        ),
+    );
+    const betaBox = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "INPUT" && el.type === "checkbox",
+    )[1];
+    await act(() =>
+      dom.reactProps(betaBox).onChange({ currentTarget: { checked: true } }),
+    );
     await click(dom, "Add 2 projects");
     await waitFor(
       () =>
         /Could not save this folder/.test(dom.container.textContent) &&
-        button("Set as Workspace default"),
+        button("Set alpha as Workspace default"),
     );
     assert.deepEqual(
       creates,
@@ -433,7 +521,7 @@ test("Directory discovery stays machine-scoped, then creates one root per folder
       [],
       "creating a project does not set the default",
     );
-    await click(dom, "Set as Workspace default");
+    await click(dom, "Set alpha as Workspace default");
     await waitFor(() =>
       /Inherit Workspace · alpha/.test(dom.container.textContent),
     );
@@ -442,7 +530,7 @@ test("Directory discovery stays machine-scoped, then creates one root per folder
     await click(dom, "Add 1 project");
     await waitFor(() => used.includes("beta"));
     assert.equal(creates.filter(({ name }) => name === "alpha").length, 1);
-    inventory = { ...inventory, directories: [taken, beta] };
+    inventory = { ...inventory, directories: [alpha, taken, beta] };
     await act(() =>
       queryClient.invalidateQueries({
         queryKey: [
@@ -462,6 +550,19 @@ test("Directory discovery stays machine-scoped, then creates one root per folder
     assert.deepEqual(maps, [
       { roots: [{ root_id: "alpha", path: taken.path }] },
     ]);
+    await waitFor(() => {
+      const row = dom.findAll(
+        dom.container,
+        (el) =>
+          el.getAttribute("class") === "onboarding-directory" &&
+          el.textContent.includes("private") &&
+          el.textContent.includes("alpha"),
+      )[0];
+      return (
+        row?.textContent.includes("Map to existing project · alpha") &&
+        !row.textContent.includes("Use alpha")
+      );
+    });
     assert.doesNotMatch(dom.container.textContent, /\/synthetic\//);
     assert.ok(
       reads.every((url) =>
@@ -596,6 +697,8 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
   };
   const saves = [];
   let created = false;
+  let failDirectoryRead = true;
+  let holdHistory;
   const project = {
     project_id: "repository",
     name: "repository",
@@ -621,14 +724,31 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
             default_project_id: "studio",
           });
         }
-        if (url.endsWith("/project-directories"))
+        if (url.endsWith("/project-directories")) {
+          if (failDirectoryRead) return new Response(null, { status: 503 });
           return Response.json({
             directories: [
               { name: "repository", path: "/synthetic/private/repository" },
             ],
-            projects: [],
+            projects: created
+              ? [
+                  {
+                    project_id: "repository",
+                    roots: [
+                      {
+                        root_id: "root",
+                        resolution: {
+                          status: "mapped",
+                          path: "/synthetic/private/repository",
+                        },
+                      },
+                    ],
+                  },
+                ]
+              : [],
             mappings: [],
           });
+        }
         if (url.endsWith("/channels/dm")) {
           if (request.method === "PATCH") {
             saves.push(await request.json());
@@ -636,6 +756,8 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
           }
           return Response.json(channel);
         }
+        if (url.endsWith("/channels/dm/messages") && holdHistory)
+          await holdHistory.promise;
         return Response.json({
           messages: [],
           has_earlier: false,
@@ -697,6 +819,12 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
     );
   try {
     await render(1);
+    await waitFor(() =>
+      /Could not read reported folders/.test(dom.container.textContent),
+    );
+    assert.doesNotMatch(dom.container.textContent, /No folders found yet/);
+    failDirectoryRead = false;
+    await click(dom, "Retry");
     await waitFor(() => byText(dom, "BUTTON", "Add and use"));
     assert.match(dom.container.textContent, /repository/);
     assert.match(dom.container.textContent, /Inherit Workspace · Studio/);
@@ -710,7 +838,29 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
             el.textContent.includes("project"),
         ).length,
     );
-    assert.ok(byText(dom, "BUTTON", "Use repository"));
+    await waitFor(() => byText(dom, "BUTTON", "Use repository"));
+    holdHistory = Promise.withResolvers();
+    let refreshHistory;
+    await act(async () => {
+      refreshHistory = queryClient.invalidateQueries({
+        queryKey: [
+          "workspace",
+          scope.org,
+          scope.workspace,
+          "channels",
+          channel.id,
+          "history",
+        ],
+      });
+      await delay(20);
+    });
+    assert.equal(byText(dom, "BUTTON", "Use repository"), undefined);
+    await act(async () => {
+      holdHistory.resolve();
+      await refreshHistory;
+    });
+    await waitFor(() => byText(dom, "BUTTON", "Use repository"));
+    assert.match(dom.container.textContent, /Could not use/);
     await render(2);
     assert.equal(byText(dom, "BUTTON", "Add and use"), undefined);
     const editProject = dom.findAll(
@@ -728,6 +878,7 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
       },
     ]);
   } finally {
+    holdHistory?.resolve();
     await act(() => root.unmount());
     queryClient.clear();
   }

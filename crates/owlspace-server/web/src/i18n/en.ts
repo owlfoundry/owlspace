@@ -2950,7 +2950,11 @@ export const en = {
   "onboarding.useProjectFailed":
     "Could not use this project. Select it again to retry.",
   "onboarding.retryProjects": "Reload Workspace projects",
-  "onboarding.setWorkspaceDefault": "Set as Workspace default",
+  "onboarding.directoryReadFailed": "Could not read reported folders.",
+  "onboarding.duplicateProjectSelection":
+    "Choose only one folder per project name.",
+  "onboarding.projectCreated": "Created project · {name}",
+  "onboarding.setWorkspaceDefault": "Set {name} as Workspace default",
   "onboarding.defaultFailed":
     "Workspace default not changed. Review the latest projects.",
 } as const;

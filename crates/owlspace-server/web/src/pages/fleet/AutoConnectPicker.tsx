@@ -173,6 +173,29 @@ export function AutoConnectPicker({
       if (agent.credential_active) observedActive.current.add(agent.agent_id);
     }
   }, [snapshot]);
+  const [expiryTick, wakeAtExpiry] = useState(0);
+  const now = Date.now();
+  const nextExpiry = Math.min(
+    ...attempts.flatMap(({ expiresAt, posting, submission }) => {
+      const expires = expiresAt ? Date.parse(expiresAt) : NaN;
+      return !posting &&
+        expires > now &&
+        !snapshot?.agents.some(
+          (agent) =>
+            agent.agent_id === submission.id && agent.credential_active,
+        )
+        ? [expires]
+        : [];
+    }),
+  );
+  useEffect(() => {
+    if (!Number.isFinite(nextExpiry)) return;
+    const timer = setTimeout(
+      () => wakeAtExpiry((prior) => prior + 1),
+      Math.min(2_147_483_647, Math.max(1, nextExpiry - Date.now() + 1)),
+    );
+    return () => clearTimeout(timer);
+  }, [nextExpiry, expiryTick]);
   const scope = { org: path.org, workspace: path.workspace };
   const drafts = detected.filter(({ harness }) => !rows[harness]);
   const supported = drafts.filter(({ harness }) =>
@@ -385,7 +408,7 @@ export function AutoConnectPicker({
                       (!!snapshot &&
                         observedActive.current.has(id) &&
                         !live?.credential_active),
-                    Date.now(),
+                    now,
                   );
             const management =
               live?.credential_active &&

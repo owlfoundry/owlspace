@@ -761,8 +761,7 @@ export function Timeline({
         canSend &&
         !channel.project_id &&
         channel.thread_epoch === 1 &&
-        !selected &&
-        history.tailFresh &&
+        !!history.tail.data &&
         entries.length === 0 &&
         submission.entries.length === 0 && (
           <FirstDmProject
@@ -771,6 +770,7 @@ export function Timeline({
             agent={channel.dm_agent_id}
             people={people}
             generation={generation}
+            visible={!selected && history.tailFresh}
           />
         )}
       <div
