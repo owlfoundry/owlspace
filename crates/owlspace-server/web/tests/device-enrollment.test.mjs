@@ -76,7 +76,7 @@ test("terminal copy feedback belongs to the displayed command", async (t) => {
   }
 });
 
-test("the local wizard renders first, issues once per click, and discards a late receipt on close", async (t) => {
+test("the local wizard auto-issues once per opening in StrictMode and discards a late token on close", async (t) => {
   const dom = createTestDom();
   const requests = [];
   const org = {
@@ -134,25 +134,19 @@ test("the local wizard renders first, issues once per click, and discards a late
   const { AddMachine } = await vite.ssrLoadModule(
     "/src/pages/fleet/AddMachine.tsx",
   );
-  const { useLocalEnrollment } = await vite.ssrLoadModule(
-    "/src/pages/fleet/local-enrollment.ts",
-  );
   queryClient.setQueryData(["capabilities", 0, true], capabilities);
   const refresh = t.mock.fn(async () => {});
   function Fixture() {
     const [open, setOpen] = useState(true);
-    const enrollment = useLocalEnrollment("operator", org.organization_id);
     return open
       ? h(AddMachine, {
           org,
           workspace,
           initial: "local",
-          enrollment,
+          account: "operator",
           machines: [],
-          machinesReady: true,
           refresh,
           close: () => {
-            enrollment.reset();
             setOpen(false);
           },
         })
@@ -172,13 +166,6 @@ test("the local wizard renders first, issues once per click, and discards a late
       dom.container.textContent,
       /Install OwlSpace CLI.*-AutoUpgrade/s,
     );
-    assert.equal(requests.length, 0);
-    await act(async () => {
-      const click = dom.reactProps(named(dom, "Register device")).onClick;
-      click();
-      click();
-      await turn();
-    });
     assert.match(
       dom.container.textContent,
       /Preparing your registration command/,
@@ -186,7 +173,7 @@ test("the local wizard renders first, issues once per click, and discards a late
     assert.equal(requests.length, 1);
     assert.deepEqual(requests[0].body, {
       kind: "local_daemon",
-      workspace_ids: [workspace.workspace_id],
+      workspace_ids: [],
     });
     await act(() =>
       dom
@@ -209,13 +196,20 @@ test("the local wizard renders first, issues once per click, and discards a late
     assert.equal(refresh.mock.callCount(), 0);
     await act(() => dom.reactProps(named(dom, "Reopen")).onClick());
     assert.doesNotMatch(dom.container.textContent, /stale-fixture-code/);
-    await act(async () => {
-      dom.reactProps(named(dom, "Register device")).onClick();
-      await turn();
-    });
     assert.equal(requests.length, 2);
     await act(async () => {
-      requests[1].resolve(
+      requests[1].resolve(new Response(null, { status: 503 }));
+      await turn();
+    });
+    await act(async () => {
+      const retry = dom.reactProps(named(dom, "Retry")).onClick;
+      retry();
+      retry();
+      await turn();
+    });
+    assert.equal(requests.length, 3);
+    await act(async () => {
+      requests[2].resolve(
         Response.json({
           setup_id: "20000000-0000-4000-8000-000000000002",
           code: "new-fixture-code",
@@ -234,53 +228,68 @@ test("the local wizard renders first, issues once per click, and discards a late
   }
 });
 
-for (const result of ["attached", "unattached", "organization-only"]) {
-  test(`the organization wizard follows the reissued scope via exact setup_id receipt: ${result}`, async (t) => {
+for (const contextual of [true, false]) {
+  test(`local enrollment confirms workspace attachments after redemption (${contextual ? "workspace" : "organization"} entry)`, async (t) => {
     const dom = createTestDom();
     const orgId = "10000000-0000-4000-8000-000000000011";
     const a = "10000000-0000-4000-8000-000000000021";
     const b = "10000000-0000-4000-8000-000000000022";
-    const machB = "10000000-0000-4000-8000-000000000032";
-    const setupA = "20000000-0000-4000-8000-000000000011";
-    const setupB = "20000000-0000-4000-8000-000000000012";
-    const workspace = (workspace_id, name) => ({
+    const machineId = "10000000-0000-4000-8000-000000000032";
+    const setupId = "20000000-0000-4000-8000-000000000011";
+    const workspace = (workspace_id, name, extra = {}) => ({
       workspace_id,
       name,
       lifecycle: "active",
       effective_role: "member",
+      default_access: "none",
+      ...extra,
     });
     const org = {
       organization_id: orgId,
       role: "member",
-      workspaces: [workspace(a, "Workspace A"), workspace(b, "Workspace B")],
+      workspaces: [
+        workspace(a, "Workspace A"),
+        workspace(b, "Workspace B", { default_access: "write" }),
+        workspace(`${b}-readonly`, "Read-only workspace", {
+          effective_role: "viewer",
+        }),
+        workspace(`${b}-archived`, "Archived workspace", {
+          lifecycle: "archived",
+        }),
+        workspace(`${b}-deleted`, "Deleted workspace", {
+          lifecycle: "deleted",
+        }),
+      ],
     };
-    const machine = (machine_id, name, workspace_ids) => ({
-      machine_id,
-      name,
-      workspace_ids,
+    let redeemed = false;
+    let report = false;
+    let rejectB = contextual;
+    const attached = new Set();
+    const issued = [];
+    const puts = [];
+    const machine = () => ({
+      machine_id: machineId,
+      name: "Fixture Device",
+      // Default-write B is not an explicit membership in this fixture.
+      workspace_ids: attached.has(a) ? [a] : [],
       kind: "local_daemon",
       owned_by_me: true,
       credential_active: true,
-      observed_runtime_capabilities: {
-        reported_at: "2026-12-27T00:00:00Z",
-        harnesses: [
-          {
-            harness: "claude",
-            version: "1.0.2",
-            available_channels: ["headless-stream"],
-          },
-        ],
-      },
+      observed_runtime_capabilities: report
+        ? {
+            reported_at: "2026-12-27T00:00:00Z",
+            harnesses: [
+              { harness: "claude", available_channels: ["headless-stream"] },
+            ],
+          }
+        : null,
     });
-    let machines = [];
-    const redeemedBySetup = new Map();
-    const issued = [];
     const { vite, root } = await lifecycleHarness(
       t,
       {
         CSS: { supports: () => false },
         HTMLElement: dom.HTMLElement,
-        navigator: { platform: "Linux" },
+        navigator: { userAgent: "Document fixture", platform: "Linux" },
         fetch: async (request) => {
           const path = new URL(request.url).pathname;
           if (path.endsWith("/auth/session"))
@@ -291,24 +300,37 @@ for (const result of ["attached", "unattached", "organization-only"]) {
             });
           if (path.endsWith("/capabilities"))
             return Response.json({ auth_owlauth: false });
+          if (path.endsWith(`/workspaces/${b}/machines`))
+            return Response.json(attached.has(b) ? [machine()] : []);
           if (path.endsWith("/machines"))
-            return Response.json(path.includes("/workspaces/") ? [] : machines);
-          if (path.includes("/machine-enrollments/")) {
-            const setupId = path.split("/").pop();
+            return Response.json(
+              path.includes("/workspaces/") || !redeemed ? [] : [machine()],
+            );
+          if (path.endsWith(`/machine-enrollments/${setupId}`))
             return Response.json({
               setup_id: setupId,
               expires_at: new Date(Date.now() + 60_000).toISOString(),
-              redeemed_machine_id: redeemedBySetup.get(setupId) ?? null,
+              redeemed_machine_id: redeemed ? machineId : null,
             });
+          if (request.method === "PUT") {
+            const workspaceId = path.match(
+              new RegExp(
+                `/organizations/${orgId}/workspaces/([^/]+)/machines/${machineId}$`,
+              ),
+            )?.[1];
+            assert.ok(redeemed && workspaceId);
+            puts.push(workspaceId);
+            if (rejectB && workspaceId === b)
+              return new Response(null, { status: 503 });
+            attached.add(workspaceId);
+            return new Response(null, { status: 204 });
           }
           assert.match(path, /\/machine-enrollments$/);
           assert.equal(request.method, "POST");
-          const { workspace_ids } = await request.json();
-          issued.push(workspace_ids);
-          const setup_id = issued.length === 1 ? setupA : setupB;
+          issued.push(await request.json());
           return Response.json({
-            setup_id,
-            code: `fixture-code-${issued.length}`,
+            setup_id: setupId,
+            code: "fixture-org-code",
             expires_at: new Date(Date.now() + 60_000).toISOString(),
           });
         },
@@ -334,7 +356,7 @@ for (const result of ["attached", "unattached", "organization-only"]) {
       ],
       {
         initialEntries: [
-          `${machinePath}?setup=local&workspace=${a}&return=agents`,
+          `${machinePath}?setup=local${contextual ? `&workspace=${a}&return=agents` : ""}`,
         ],
       },
     );
@@ -345,20 +367,26 @@ for (const result of ["attached", "unattached", "organization-only"]) {
         dialog(),
         (el) => el.tagName === "BUTTON" && el.textContent === text,
       )[0];
-    const click = (el) => {
-      assert.ok(el, "expected a clickable control");
-      return act(async () => {
+    const click = (text) =>
+      act(async () => {
+        const el = inDialog(text);
+        assert.ok(el, `expected button: ${text}`);
         dom.reactProps(el).onClick();
-        await delay(0);
+        await turn();
       });
-    };
+    const boxes = () =>
+      dom.findAll(
+        dialog(),
+        (el) => el.tagName === "INPUT" && el.type === "checkbox",
+      );
+    const check = (index, checked) =>
+      act(() =>
+        dom.reactProps(boxes()[index]).onChange({ currentTarget: { checked } }),
+      );
+    const checked = () => boxes().map((el) => dom.reactProps(el).checked);
+    const disabled = () => boxes().map((el) => dom.reactProps(el).disabled);
     const registrationKey = ["organization-machines", orgId, false, "operator"];
-    queryClient.setQueryData(registrationKey, machines);
-    const redeemAndRefresh = async (setupId, row) => {
-      machines = [...machines, row];
-      redeemedBySetup.set(setupId, row.machine_id);
-      await click(inDialog("Refresh status"));
-    };
+    queryClient.setQueryData(registrationKey, []);
     try {
       await act(() =>
         root.render(
@@ -369,89 +397,66 @@ for (const result of ["attached", "unattached", "organization-only"]) {
           ),
         ),
       );
-      assert.deepEqual(issued, [], "opening a deep link does not issue a code");
-      await click(inDialog("Register device"));
-      assert.deepEqual(issued, [[a]]);
-      assert.match(dialog().textContent, /fixture-code-1/);
-
-      // While still unredeemed, changing workspace scope scrubs the prior code without auto-issuing.
-      const orgOnly = result === "organization-only";
-      await click(inDialog("Workspace A"));
-      const [option] = dom.findAll(
-        dialog(),
-        (el) =>
-          el.getAttribute("role") === "option" &&
-          el.getAttribute("aria-label") ===
-            (orgOnly ? "Organization only" : "Workspace B"),
-      );
-      await click(option);
-      assert.deepEqual(
-        issued,
-        [[a]],
-        "selecting a scope does not issue a code",
-      );
+      assert.deepEqual(issued, [{ kind: "local_daemon", workspace_ids: [] }]);
+      assert.match(dialog().textContent, /owlspace enroll .*fixture-org-code/);
+      assert.match(dialog().textContent, /Copy to your agent/);
       assert.doesNotMatch(
         dialog().textContent,
-        /fixture-code-1|Runtime reported/,
+        /Workspace A|Attach to workspaces|Register with this workspace scope/,
       );
+      assert.equal(inDialog("Attach selected workspaces"), undefined);
+      assert.deepEqual(puts, []);
+
+      redeemed = true;
+      await click("Refresh status");
+      assert.match(dialog().textContent, /Fixture Device.*Awaiting report/);
+      assert.match(dialog().textContent, /Attach to workspaces/);
+      assert.doesNotMatch(
+        dialog().textContent,
+        /fixture-org-code|Read-only workspace|Archived workspace|Deleted workspace/,
+      );
+      assert.deepEqual(checked(), [contextual, false]);
       assert.equal(inDialog("Add Agent"), undefined);
-      assert.equal(inDialog("Attach to Workspace"), undefined);
-
-      await click(inDialog("Register with this workspace scope"));
-      assert.deepEqual(issued, [[a], orgOnly ? [] : [b]]);
-      assert.match(dialog().textContent, /fixture-code-2/);
-      await redeemAndRefresh(
-        setupB,
-        machine(machB, "Device B", result === "attached" ? [b] : []),
-      );
-      assert.match(dialog().textContent, /Device B.*Runtime reported/);
-      assert.doesNotMatch(
-        dialog().textContent,
-        /fixture-code-2|Associate workspace/,
-        "once redeemed, the issuance scope picker and one-time code must be removed",
-      );
-      if (orgOnly) {
-        assert.equal(inDialog("Add Agent"), undefined);
-        assert.match(dialog().textContent, /Organization only · Not attached/);
-        assert.match(
-          dialog().textContent,
-          /Device registered in the organization only — not attached to any Workspace yet/,
+      assert.ok(inDialog("Done"));
+      if (contextual) {
+        await check(0, false);
+        assert.ok(inDialog("Attach selected workspaces").disabled);
+        await check(0, true);
+      } else {
+        assert.ok(inDialog("Attach selected workspaces").disabled);
+      }
+      await check(1, true);
+      report = true;
+      await click("Attach selected workspaces");
+      assert.match(dialog().textContent, /Runtime reported/);
+      if (contextual) {
+        assert.deepEqual(puts, [a, b]);
+        assert.deepEqual(checked(), [true, true]);
+        assert.deepEqual(disabled(), [true, false]);
+        assert.ok(
+          inDialog("Attach selected workspaces"),
+          "failed selection stays retryable",
         );
         assert.doesNotMatch(
           dialog().textContent,
-          /ready to add an Agent|continue to add an Agent/i,
+          /Workspace attachments saved/,
         );
-        // Clicking Attach to Workspace routes to the SAME enrolled device's attachment review without reissuing.
-        await click(inDialog("Attach to Workspace"));
-        assert.deepEqual(
-          issued,
-          [[a], []],
-          "routing to workspace attachment must never reissue a new enrollment code",
-        );
-        assert.equal(router.state.location.pathname, machinePath);
-        assert.deepEqual(
-          Object.fromEntries(new URLSearchParams(router.state.location.search)),
-          { machine: machB, workspace: a, return: "agents" },
-        );
-        return;
+        rejectB = false;
+        await click("Attach selected workspaces");
       }
-      if (result === "attached") {
-        assert.equal(inDialog("Attach to Workspace"), undefined);
-        await click(inDialog("Add Agent"));
-        assert.equal(router.state.location.pathname, `/${b}/agents`);
-        assert.deepEqual(
-          Object.fromEntries(new URLSearchParams(router.state.location.search)),
-          { machine: machB, add: "1" },
-        );
-      } else {
-        assert.equal(inDialog("Add Agent"), undefined);
-        await click(inDialog("Attach to Workspace"));
-        assert.equal(router.state.location.pathname, machinePath);
-        assert.deepEqual(
-          Object.fromEntries(new URLSearchParams(router.state.location.search)),
-          { machine: machB, workspace: b, return: "agents" },
-        );
-      }
+      assert.deepEqual(puts, contextual ? [a, b, b] : [b]);
+      assert.deepEqual(disabled(), [contextual, true]);
+      assert.match(dialog().textContent, /Workspace attachments saved/);
+      await click("Add Agent");
+      assert.equal(
+        router.state.location.pathname,
+        `/${contextual ? a : b}/agents`,
+      );
+      assert.deepEqual(
+        Object.fromEntries(new URLSearchParams(router.state.location.search)),
+        { machine: machineId, add: "1" },
+      );
+      assert.equal(issued.length, 1);
     } finally {
       await act(() => root.unmount());
       router.dispose();
@@ -460,7 +465,7 @@ for (const result of ["attached", "unattached", "organization-only"]) {
   });
 }
 
-test("concurrent A/B out-of-order receipts, account switch, and 404 revocation never cross-bind or leak one-time codes", async (t) => {
+test("late receipts across account switches and 404 revocation never cross-bind or leak one-time codes", async (t) => {
   const dom = createTestDom();
   const orgId = "10000000-0000-4000-8000-000000000011";
   const wsA = "10000000-0000-4000-8000-000000000021";
@@ -538,28 +543,23 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
   const { AddMachine } = await vite.ssrLoadModule(
     "/src/pages/fleet/AddMachine.tsx",
   );
-  const { useLocalEnrollment } = await vite.ssrLoadModule(
-    "/src/pages/fleet/local-enrollment.ts",
-  );
   queryClient.setQueryData(["capabilities", 0, true], { auth_owlauth: false });
 
   let setAccountExternal;
   function Fixture() {
     const [account, setAccount] = useState("acct-1");
     setAccountExternal = setAccount;
-    const enrollment = useLocalEnrollment(account, orgId);
     // Device B is ALREADY in the machines list before Setup A is redeemed!
     return h(AddMachine, {
       org,
       workspace: org.workspaces[0],
       initial: "local",
-      chooseWorkspace: true,
-      enrollment,
+      account,
       machines: [
         {
           id: machB,
           name: "Concurrent Device B",
-          attached: true,
+          workspaceIds: [org.workspaces[0].workspace_id],
           credentialActive: true,
           reported: true,
           runtimes: [
@@ -569,14 +569,14 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
         {
           id: machA,
           name: "Target Device A",
-          attached: true,
+          workspaceIds: [org.workspaces[0].workspace_id],
           credentialActive: true,
           reported: true,
           runtimes: [],
         },
       ],
       refresh: async () => {},
-      close: () => enrollment.reset(),
+      close: () => {},
     });
   }
 
@@ -584,11 +584,6 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
     await act(() =>
       root.render(h(QueryClientProvider, { client: queryClient }, h(Fixture))),
     );
-    // Issue Setup A; Device B is already in machines list, yet Setup A MUST stay waiting!
-    await act(async () => {
-      dom.reactProps(named(dom, "Register device")).onClick();
-      await turn();
-    });
     assert.match(dom.container.textContent, /owls_enr_secret_1/);
     assert.match(dom.container.textContent, /Waiting for device to register/);
     assert.doesNotMatch(dom.container.textContent, /Concurrent Device B/);
@@ -601,39 +596,12 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
     const inflightA = pendingReceipts.get(setupA);
     assert.ok(inflightA, "setup A receipt check should be in flight");
 
-    // Switch workspace to Beta WITHOUT issuing Setup B yet:
-    // Setup A's in-flight receipt check must abort immediately and scrub code A.
+    // Switching accounts aborts A and automatically issues B for the new account.
     await act(async () => {
-      dom.reactProps(named(dom, "Alpha")).onClick();
+      setAccountExternal("acct-2");
       await turn();
     });
-    const [betaOption] = dom.findAll(
-      dom.container,
-      (el) =>
-        el.getAttribute("role") === "option" &&
-        el.getAttribute("aria-label") === "Beta",
-    );
-    await act(async () => {
-      dom.reactProps(betaOption).onClick();
-      await turn();
-    });
-    assert.equal(
-      inflightA.signal.aborted,
-      true,
-      "switching workspace must immediately abort Setup A's in-flight receipt check",
-    );
-    assert.equal(
-      issueCount,
-      1,
-      "switching workspace must not auto-issue a new enrollment code",
-    );
-    assert.doesNotMatch(
-      dom.container.textContent,
-      /owls_enr_secret_1/,
-      "switching workspace must immediately scrub Setup A's one-time code",
-    );
-
-    // Resolve stale Setup A late with machA while Beta has NOT issued: MUST NOT bind!
+    assert.equal(inflightA.signal.aborted, true);
     await act(async () => {
       inflightA.resolve(
         Response.json({
@@ -644,52 +612,11 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
       );
       await turn();
     });
-    assert.doesNotMatch(dom.container.textContent, /Target Device A/);
-
-    // Switch back A -> B -> A without issuing: old code A and late machA MUST NOT reappear.
-    await act(async () => {
-      dom.reactProps(named(dom, "Beta")).onClick();
-      await turn();
-    });
-    const [alphaOption] = dom.findAll(
-      dom.container,
-      (el) =>
-        el.getAttribute("role") === "option" &&
-        el.getAttribute("aria-label") === "Alpha",
-    );
-    await act(async () => {
-      dom.reactProps(alphaOption).onClick();
-      await turn();
-    });
+    assert.match(dom.container.textContent, /owls_enr_secret_2/);
     assert.doesNotMatch(
       dom.container.textContent,
-      /owls_enr_secret_1|Target Device A/,
-      "A -> B -> A must never revive a cleared one-time code or stale receipt",
+      /owls_enr_secret_1|Target Device A|Attach to workspaces/,
     );
-
-    // Switch to Beta and explicitly issue Setup B.
-    await act(async () => {
-      dom.reactProps(named(dom, "Alpha")).onClick();
-      await turn();
-    });
-    const [betaAgain] = dom.findAll(
-      dom.container,
-      (el) =>
-        el.getAttribute("role") === "option" &&
-        el.getAttribute("aria-label") === "Beta",
-    );
-    await act(async () => {
-      dom.reactProps(betaAgain).onClick();
-      await turn();
-    });
-    await act(async () => {
-      dom
-        .reactProps(named(dom, "Register with this workspace scope"))
-        .onClick();
-      await turn();
-    });
-    assert.match(dom.container.textContent, /owls_enr_secret_2/);
-    assert.doesNotMatch(dom.container.textContent, /Target Device A/);
 
     // Receipt 404 (expired/revoked/retired) on Setup B stops tracking and scrubs the one-time code.
     return404ForSetupB = true;
@@ -704,7 +631,7 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
     );
     assert.ok(named(dom, "Retry"), "404 recovery must offer Retry");
 
-    // Account switch resets all in-memory issuance state cleanly.
+    // Retry issues a fresh command; switching accounts scrubs it again.
     return404ForSetupB = false;
     await act(async () => {
       dom.reactProps(named(dom, "Retry")).onClick();
@@ -712,7 +639,7 @@ test("concurrent A/B out-of-order receipts, account switch, and 404 revocation n
     });
     assert.match(dom.container.textContent, /owls_enr_secret_3/);
     await act(async () => {
-      setAccountExternal("acct-2");
+      setAccountExternal("acct-3");
       await turn();
     });
     assert.doesNotMatch(dom.container.textContent, /owls_enr_secret_3/);
@@ -1536,26 +1463,22 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
   const { AddMachine } = await vite.ssrLoadModule(
     "/src/pages/fleet/AddMachine.tsx",
   );
-  const { useLocalEnrollment } = await vite.ssrLoadModule(
-    "/src/pages/fleet/local-enrollment.ts",
-  );
   const { RegisterAgent } = await vite.ssrLoadModule(
     "/src/pages/fleet/Agents.tsx",
   );
   queryClient.setQueryData(["capabilities", 0, true], { auth_owlauth: false });
 
   function EmptyReportHost() {
-    const enrollment = useLocalEnrollment("operator", orgId);
     return h(AddMachine, {
       org,
       workspace: org.workspaces[0],
       initial: "local",
-      enrollment,
+      account: "operator",
       machines: [
         {
           id: machId,
           name: "Bare Linux Box",
-          attached: true,
+          workspaceIds: [org.workspaces[0].workspace_id],
           credentialActive: true,
           reported: true,
           runtimes: [],
@@ -1563,7 +1486,7 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
       ],
       refresh: async () => {},
       addAgent: () => {},
-      close: () => enrollment.reset(),
+      close: () => {},
     });
   }
 
@@ -1574,10 +1497,6 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
         h(QueryClientProvider, { client: queryClient }, h(EmptyReportHost)),
       ),
     );
-    await act(async () => {
-      dom.reactProps(named(dom, "Register device")).onClick();
-      await turn();
-    });
     await act(async () => {
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await turn();
@@ -2486,6 +2405,8 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
   let workspaceFleetFetches = 0;
   let orgMachines = [];
   let redeemed = false;
+  const issued = [];
+  const attachments = [];
 
   const { vite, root } = await lifecycleHarness(
     t,
@@ -2511,9 +2432,18 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
           return Response.json(orgMachines);
         }
         if (
+          request.method === "PUT" &&
+          path.endsWith(`/workspaces/${wsId}/machines/${newMachId}`)
+        ) {
+          attachments.push(path);
+          orgMachines = [makeMachine(newMachId, "Fresh Studio Mac")];
+          return new Response(null, { status: 204 });
+        }
+        if (
           path.endsWith("/machine-enrollments") &&
           request.method === "POST"
         ) {
+          issued.push(await request.json());
           return Response.json({
             setup_id: setupId,
             code: "owls_enr_first_device",
@@ -2583,12 +2513,22 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
       dom.reactProps(named(dom, "Register device")).onClick();
       await turn();
     });
-    orgMachines = [makeMachine(newMachId, "Fresh Studio Mac")];
+    assert.deepEqual(issued, [{ kind: "local_daemon", workspace_ids: [] }]);
+    orgMachines = [
+      makeMachine(newMachId, "Fresh Studio Mac", { workspace_ids: [] }),
+    ];
     redeemed = true;
     await act(async () => {
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await delay(20);
     });
+    assert.equal(named(dom, "Add Agent"), undefined);
+    assert.equal(named(dom, "Attach selected workspaces").disabled, false);
+    await act(async () => {
+      dom.reactProps(named(dom, "Attach selected workspaces")).onClick();
+      await turn();
+    });
+    assert.equal(attachments.length, 1);
     const beforeCalls = invalidateSpy.mock.callCount();
     await act(async () => {
       dom.reactProps(named(dom, "Add Agent")).onClick();
@@ -2867,10 +2807,6 @@ test("organization-only enrollment without workspace write access states the req
         ),
       ),
     );
-    await act(async () => {
-      dom.reactProps(named(dom, "Register device")).onClick();
-      await turn();
-    });
     machines = [
       {
         machine_id: machId,
@@ -2890,12 +2826,12 @@ test("organization-only enrollment without workspace write access states the req
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await delay(10);
     });
-    assert.match(dom.container.textContent, /Organization only · Not attached/);
+    assert.doesNotMatch(dom.container.textContent, /Attach to workspaces/);
     assert.match(
       dom.container.textContent,
       /Workspace write access is required to attach this device and add an Agent/,
     );
-    assert.equal(named(dom, "Attach to Workspace"), undefined);
+    assert.equal(named(dom, "Attach selected workspaces"), undefined);
     assert.equal(named(dom, "Add Agent"), undefined);
     assert.ok(named(dom, "Done"));
   } finally {

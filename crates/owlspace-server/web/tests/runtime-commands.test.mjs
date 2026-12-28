@@ -12,6 +12,7 @@ import {
   enrollMachineCommand,
   initialHarness,
   machineEnrollmentInstructions,
+  machineInstallCommand,
   personalExchangeCommand,
   qualifyRuntimeCommand,
   recoverMachineCommand,
@@ -139,6 +140,21 @@ test("Add Machine defaults to the browser OS; switching changes only the install
     unix.install,
     "curl -fsSL https://github.com/owlfoundry/owlspace/releases/latest/download/install.sh | sh",
   );
+  const cmd = machineEnrollmentInstructions(origin, code, "cmd");
+  assert.equal(
+    cmd.install,
+    'powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 | iex"',
+  );
+  for (const [platform, instructions] of [
+    ["unix", unix],
+    ["windows", windows],
+    ["cmd", cmd],
+  ]) {
+    assert.equal(machineInstallCommand(platform), instructions.install);
+  }
+  assert.equal(cmd.enroll, unix.enroll);
+  assert.equal(cmd.agentPrompt, unix.agentPrompt);
+  assert.ok(unix.agentPrompt.includes(`Windows (CMD): ${cmd.install}`));
   assert.equal(windows.enroll, `owlspace enroll ${origin} --token ${code}`);
   assert.equal(windows.enroll, unix.enroll);
   assert.equal(windows.agentPrompt, unix.agentPrompt);
@@ -183,6 +199,24 @@ test("Explicit installation presets are identical in the terminal and Agent prom
         "windows",
         preset,
       );
+      const cmd = machineEnrollmentInstructions(
+        "https://owlspace.example",
+        "token",
+        "cmd",
+        preset,
+      );
+      const cmdCommand = `powershell -NoProfile -ExecutionPolicy Bypass -Command "${windowsCommand}"`;
+      for (const [platform, expected] of [
+        ["unix", unixCommand],
+        ["windows", windowsCommand],
+        ["cmd", cmdCommand],
+      ]) {
+        assert.equal(machineInstallCommand(platform, preset), expected);
+      }
+      assert.equal(cmd.install, cmdCommand);
+      assert.equal(cmd.enroll, unix.enroll);
+      assert.equal(cmd.agentPrompt, unix.agentPrompt);
+      assert.ok(unix.agentPrompt.includes(`Windows (CMD): ${cmdCommand}`));
       assert.equal(unix.install, unixCommand);
       assert.equal(windows.install, windowsCommand);
       assert.equal(unix.agentPrompt, windows.agentPrompt);
@@ -251,8 +285,31 @@ test("mirrors quote the same URL for each shell and reject non-HTTPS, credential
       { ...preset, base_url },
     );
     assert.equal(instructions.install, undefined);
+    assert.equal(
+      machineInstallCommand("cmd", { ...preset, base_url }),
+      undefined,
+    );
     assert.ok(!instructions.agentPrompt.includes("github.com"));
   }
+});
+
+test("CMD keeps mirror path characters out of CMD expansion and inside PowerShell literals", () => {
+  const preset = {
+    source: "mirror",
+    base_url: `https://updates.example/%TEMP%/!path!/owner's"&tools`,
+    auto_upgrade: true,
+  };
+  const windows = machineInstallCommand("windows", preset);
+  const cmd = machineInstallCommand("cmd", preset);
+  assert.match(windows, /%TEMP%\/!path!\/owner''s%22&tools/);
+  const prefix =
+    "('https://updates.example/' + [char]37 + 'TEMP' + [char]37 + '/' + [char]33 + 'path' + [char]33 + '/owner''s' + [char]37 + '22&tools";
+  assert.equal(
+    cmd,
+    `powershell -NoProfile -ExecutionPolicy Bypass -Command "& ([scriptblock]::Create((irm ${prefix}/install.ps1')))) -BaseUrl ${prefix}') -AutoUpgrade"`,
+  );
+  assert.equal(cmd.match(/"/g).length, 2);
+  assert.doesNotMatch(cmd, /[%!]/);
 });
 
 test("Agent enrollment uses a token without prompting and requires file storage only on Linux", () => {

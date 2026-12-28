@@ -9,7 +9,7 @@ export type DetectedRuntimeSummary = {
 export type LocalMachineCandidate = {
   id: string;
   name: string;
-  attached: boolean;
+  workspaceIds: readonly string[];
   credentialActive: boolean;
   reported: boolean;
   runtimes?: readonly DetectedRuntimeSummary[];

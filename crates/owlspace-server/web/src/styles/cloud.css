@@ -742,8 +742,45 @@
   background: color-mix(in srgb, var(--owl-accent) 10%, transparent);
 }
 
-.machine-registration-controls {
-  min-inline-size: 0;
+.machine-terminal .onboarding-panel-head {
+  gap: 4px 8px;
+}
+.machine-step-number {
+  margin-inline-end: 8px;
+  color: var(--owl-subtle);
+  font-variant-numeric: tabular-nums;
+}
+.machine-workspace-attachments .onboarding-panel-head {
+  min-block-size: 0;
+}
+.machine-workspace-options {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-sm);
+  background: var(--owl-surface);
+}
+.machine-workspace-options li + li {
+  border-block-start: 1px solid var(--owl-border);
+}
+.machine-workspace-option {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 36px;
+  padding: 6px 12px;
+  font-size: 13px;
+}
+.machine-workspace-option:has(:enabled) {
+  cursor: pointer;
+}
+.machine-workspace-option:has(:enabled):is(:hover, :focus-within) {
+  background: var(--owl-surface-subtle);
+}
+.machine-workspace-option bdi {
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .first-device-guide {

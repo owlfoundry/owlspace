@@ -794,19 +794,14 @@ test("AddCloudMachine prefills provider names, preserves manual edits, collapses
   const { AddMachine } = await vite.ssrLoadModule(
     "/src/pages/fleet/AddMachine.tsx",
   );
-  const { useLocalEnrollment } = await vite.ssrLoadModule(
-    "/src/pages/fleet/local-enrollment.ts",
-  );
 
   function Host() {
-    const enrollment = useLocalEnrollment("alex", oid);
     return h(AddMachine, {
       org,
       workspace,
       initial: "cloud",
-      enrollment,
+      account: "alex",
       machines: [],
-      machinesReady: true,
       refresh: async () => {},
       close: () => {},
     });
@@ -984,19 +979,14 @@ test("AddCloudMachine clears credentials, external scope, provider fields, and s
   const { AddMachine } = await vite.ssrLoadModule(
     "/src/pages/fleet/AddMachine.tsx",
   );
-  const { useLocalEnrollment } = await vite.ssrLoadModule(
-    "/src/pages/fleet/local-enrollment.ts",
-  );
 
   function Host() {
-    const enrollment = useLocalEnrollment("alex", oid);
     return h(AddMachine, {
       org: multiOrg,
       workspace,
       initial: "cloud",
-      enrollment,
+      account: "alex",
       machines: [],
-      machinesReady: true,
       refresh: async () => {},
       close: () => {},
     });
@@ -1241,19 +1231,14 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
   const { AddMachine } = await vite.ssrLoadModule(
     "/src/pages/fleet/AddMachine.tsx",
   );
-  const { useLocalEnrollment } = await vite.ssrLoadModule(
-    "/src/pages/fleet/local-enrollment.ts",
-  );
 
   function CloudHost() {
-    const enrollment = useLocalEnrollment("alex", oid);
     return h(AddMachine, {
       org,
       workspace,
       initial: "cloud",
-      enrollment,
+      account: "alex",
       machines: [],
-      machinesReady: true,
       refresh: async () => {},
       close: () => {},
     });
@@ -1322,16 +1307,14 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
     // Local device dialog: shows Close while waiting and Done after a device is enrolled.
     let setMachinesExternal;
     function LocalHost() {
-      const enrollment = useLocalEnrollment("alex", oid);
       const [machines, setMachines] = useState([]);
       setMachinesExternal = setMachines;
       return h(AddMachine, {
         org,
         workspace,
         initial: "local",
-        enrollment,
+        account: "alex",
         machines,
-        machinesReady: true,
         refresh: async () => {},
         close: () => {},
       });
@@ -1364,15 +1347,7 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
       false,
     );
 
-    // Register -> waiting state still says Close, manual Refresh failure surfaces role="alert" in fixed dialog-alert.
-    const regBtn = dom.findAll(
-      dom.container,
-      (el) => el.tagName === "BUTTON" && el.textContent === "Register device",
-    )[0];
-    await act(async () => {
-      dom.reactProps(regBtn).onClick();
-      await setImmediate();
-    });
+    // The automatically issued command keeps Close while waiting; manual refresh errors go in the alert slot.
     assert.ok(footerButtons().some((el) => el.textContent === "Close"));
     const refreshBtn = footerButtons().find(
       (el) => el.textContent === "Refresh status",
@@ -1401,7 +1376,7 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
         {
           id: mid,
           name: "Studio MacBook",
-          attached: true,
+          workspaceIds: [wid],
           credentialActive: true,
           reported: true,
           runtimes: [

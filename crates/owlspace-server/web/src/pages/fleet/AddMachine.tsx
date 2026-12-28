@@ -4,17 +4,19 @@ import {
   machineInstallCommand,
   type InstallPlatform,
 } from "../../api/runtime-commands";
-import { useEffect, useRef, useState, type ReactNode } from "react";
-import { useCapabilities } from "../../api/session";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useQueries } from "@tanstack/react-query";
+import { api, ensureOk, useCapabilities } from "../../api/session";
+import { attachMachine } from "../../api/cloud";
+import { workspaceMachineOptions } from "../../api/projects";
+import { readable } from "../../api/workspace";
 import {
   Button,
+  Checkbox,
   CodeBlock,
-  Combobox,
   Dialog,
   ErrorState,
-  Field,
   Icon,
-  Option,
   Pill,
   SegmentedControl,
 } from "../../components/ui";
@@ -28,26 +30,23 @@ import {
   startVisibilityPolling,
   type LocalMachineCandidate,
 } from "./onboarding-state";
-import type { useLocalEnrollment } from "./local-enrollment";
+import { useLocalEnrollment } from "./local-enrollment";
 import { workspaceCapabilities } from "../../api/capabilities";
 import { RuntimeLocalGuidance, runtimeName } from "./Runtime";
 
 type AddMachineProps = Pick<WorkspaceProps, "org"> & {
+  account: string;
   workspace?: WorkspaceProps["workspace"] | undefined;
   close: () => void;
   refresh: () => Promise<unknown>;
   refreshError?: unknown;
-  machinesReady?: boolean;
   machines: readonly LocalMachineCandidate[];
-  addAgent?: (_id: string) => void;
-  reviewAttachment?: (_id: string) => void;
+  addAgent?: (_id: string, _workspace: WorkspaceProps["workspace"]) => void;
 };
 
 export function AddMachine(
   props: AddMachineProps & {
     initial: "local" | "cloud";
-    enrollment: ReturnType<typeof useLocalEnrollment>;
-    chooseWorkspace?: boolean;
   },
 ) {
   const { t } = useLocale();
@@ -76,13 +75,19 @@ export function AddMachine(
   );
   return kind === "cloud" ? (
     <AddCloudMachine
-      {...props}
+      org={props.org}
+      workspace={props.workspace}
+      close={props.close}
       render={render}
       changed={() => void props.refresh()}
       onLock={setCloudLocked}
     />
   ) : (
-    <AddLocalMachine {...props} render={render} />
+    <AddLocalMachine
+      key={`${props.account}:${props.org.organization_id}`}
+      {...props}
+      render={render}
+    />
   );
 }
 
@@ -91,7 +96,8 @@ const platformPreference = "owlspace.enrollment.platform";
 function preferredPlatform(): InstallPlatform {
   try {
     const prior = localStorage.getItem(platformPreference);
-    if (prior === "unix" || prior === "windows") return prior;
+    if (prior === "unix" || prior === "windows" || prior === "cmd")
+      return prior;
   } catch {
     /* Storage may be unavailable. */
   }
@@ -118,7 +124,12 @@ function LocalMachineInstructions({
   const instructions =
     token &&
     machineEnrollmentInstructions(location.origin, token, platform, preset);
-  const language = platform === "windows" ? "PowerShell" : "Shell";
+  const language =
+    platform === "cmd"
+      ? "CMD"
+      : platform === "windows"
+        ? "PowerShell"
+        : "Shell";
   return (
     <>
       <p className="muted onboarding-lead">{t("runtime.enrollAsAgentUser")}</p>
@@ -139,7 +150,8 @@ function LocalMachineInstructions({
               }}
               options={[
                 { value: "unix", label: t("runtime.platformUnix") },
-                { value: "windows", label: t("runtime.platformWindows") },
+                { value: "windows", label: t("runtime.platformPowerShell") },
+                { value: "cmd", label: t("runtime.platformCmd") },
               ]}
             />
           </div>
@@ -219,6 +231,7 @@ function LocalMachineInstructions({
 }
 
 function AddLocalMachine({
+  account,
   org,
   workspace,
   close,
@@ -226,28 +239,39 @@ function AddLocalMachine({
   refreshError,
   machines,
   addAgent,
-  reviewAttachment,
   render,
-  enrollment,
-  chooseWorkspace,
 }: AddMachineProps & {
   render: (
     _content: ReactNode,
     _footer?: ReactNode,
     _alert?: ReactNode,
   ) => ReactNode;
-  enrollment: ReturnType<typeof useLocalEnrollment>;
-  chooseWorkspace?: boolean;
 }) {
   const { t } = useLocale();
-  const { issue, start, reset, checkReceipt, markExpired } = enrollment;
-  const [scope, setScope] = useState(workspace?.workspace_id ?? "");
-  const [scopeChangedAfterIssue, setScopeChangedAfterIssue] = useState(false);
-  const selectedIssue = issue?.workspace === scope ? issue : undefined;
-  const setupId = selectedIssue?.setupId;
-  const expiresAt = selectedIssue?.expiresAt;
-  const receiptStatus = selectedIssue?.receiptStatus;
-  const redeemedMachineId = selectedIssue?.redeemedMachineId;
+  const { issue, start, checkReceipt, markExpired } = useLocalEnrollment(
+    account,
+    org.organization_id,
+  );
+  const { setupId, expiresAt, receiptStatus, redeemedMachineId } = issue ?? {};
+  const preferredWorkspaceId = workspace?.workspace_id;
+  const [selectedWorkspaceIds, setSelectedWorkspaceIds] = useState(() =>
+    preferredWorkspaceId ? [preferredWorkspaceId] : [],
+  );
+  const workspacesHeading = useId();
+  const attachment = useAction();
+  const [savedAttachments, setSavedAttachments] = useState(false);
+
+  useEffect(() => {
+    if (issue) return;
+    // Skip StrictMode's first effect setup, which is immediately cleaned up.
+    let cancelled = false;
+    queueMicrotask(() => {
+      if (!cancelled) start();
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [issue, start]);
 
   const [pollError, setPollError] = useState<unknown>();
   const update = useAction();
@@ -283,10 +307,80 @@ function AddLocalMachine({
     machines,
   });
   const machine = onboarding.machine;
-  const targetWorkspaceName = scope
-    ? (org.workspaces.find((space) => space.workspace_id === scope)?.name ??
-      workspace?.name)
-    : undefined;
+  const activeMachine = machine?.credentialActive ? machine : undefined;
+  const writable = org.workspaces.filter(
+    (space) => workspaceCapabilities(org, space).workspaceWrite,
+  );
+  // Org machine summaries only show explicit memberships to regular members.
+  // Default-write workspaces can also admit attachment without membership.
+  const implicit =
+    activeMachine && org.role === "member"
+      ? writable.filter(
+          (space) =>
+            space.default_access === "write" &&
+            !activeMachine.workspaceIds.includes(space.workspace_id),
+        )
+      : [];
+  const projections = useQueries({
+    queries: implicit.map((space) =>
+      workspaceMachineOptions({
+        org: org.organization_id,
+        workspace: space.workspace_id,
+      }),
+    ),
+  });
+  const isAttached = (id: string) => {
+    if (!activeMachine) return false;
+    if (activeMachine.workspaceIds.includes(id)) return true;
+    const query =
+      projections[implicit.findIndex((space) => space.workspace_id === id)];
+    return (
+      !!query &&
+      !!readable(query)?.some((row) => row.machine_id === activeMachine.id)
+    );
+  };
+  const attached = writable.filter((space) => isAttached(space.workspace_id));
+  const toAttach = activeMachine
+    ? writable.filter(
+        (space) =>
+          !isAttached(space.workspace_id) &&
+          selectedWorkspaceIds.includes(space.workspace_id),
+      )
+    : [];
+  const agentWorkspace =
+    attached.find((space) => space.workspace_id === preferredWorkspaceId) ??
+    attached[0];
+
+  const attachSelected = () => {
+    if (!activeMachine || toAttach.length === 0) return;
+    void attachment.run(async () => {
+      setSavedAttachments(false);
+      const saved = new Set<string>();
+      try {
+        for (const space of toAttach) {
+          const { response } = await api.PUT(attachMachine, {
+            params: {
+              path: {
+                org: org.organization_id,
+                workspace: space.workspace_id,
+                machine: activeMachine.id,
+              },
+            },
+          });
+          ensureOk(response);
+          saved.add(space.workspace_id);
+        }
+      } finally {
+        // A multi-workspace save can succeed in part. Keep those attachments
+        // visible and preserve the selections that still need saving.
+        await refresh();
+        setSelectedWorkspaceIds((current) =>
+          current.filter((id) => !saved.has(id)),
+        );
+      }
+      setSavedAttachments(true);
+    });
+  };
 
   useEffect(() => {
     if (!onboarding.shouldPollReceipt || !setupId) return;
@@ -313,8 +407,10 @@ function AddLocalMachine({
 
   const register = () => {
     setPollError(undefined);
-    setScopeChangedAfterIssue(false);
-    start(scope);
+    attachment.clear();
+    setSavedAttachments(false);
+    setSelectedWorkspaceIds(preferredWorkspaceId ? [preferredWorkspaceId] : []);
+    start();
   };
 
   const manualRefresh = () => {
@@ -331,14 +427,10 @@ function AddLocalMachine({
     });
   };
 
-  const activeToken =
-    onboarding.phase === "waiting" ? selectedIssue?.code : undefined;
+  const activeToken = onboarding.phase === "waiting" ? issue?.code : undefined;
   const isRedeemed = Boolean(redeemedMachineId);
-  const hasNextAction = Boolean(
-    machine &&
-    machine.credentialActive &&
-    ((machine.attached && addAgent) || (!machine.attached && reviewAttachment)),
-  );
+  const showAttachment = !!activeMachine && writable.length > 0;
+  const canAddAgent = !!(activeMachine && agentWorkspace && addAgent);
   const showDetailBanner =
     onboarding.phase === "enrolled" ||
     onboarding.phase === "reported" ||
@@ -396,15 +488,8 @@ function AddLocalMachine({
               {t("runtime.refreshStatus")}
             </Button>
           </>
-        ) : onboarding.phase === "reported" && machine ? (
+        ) : onboarding.phase === "reported" ? (
           <>
-            <Icon name="check" className="onboarding-status-icon" />
-            <strong className="onboarding-footer-machine">
-              <bdi>{machine.name}</bdi>
-            </strong>
-            <code className="onboarding-short-id">
-              {machine.id.slice(0, 8)}
-            </code>
             <Pill
               tone={
                 onboarding.runtimeDiagnosis === "verified"
@@ -439,68 +524,41 @@ function AddLocalMachine({
             </strong>
             <Pill tone="warning">{t("cloud.revoked")}</Pill>
           </>
-        ) : selectedIssue?.pending ? (
-          <>
-            <span className="onboarding-dot" aria-hidden="true" />
-            <span className="onboarding-footer-label">
-              {t("runtime.preparingRegistration")}
-            </span>
-          </>
         ) : null}
       </div>
       <div className="onboarding-footer-actions">
         <Button
-          variant={isRedeemed && !hasNextAction ? "primary" : "secondary"}
+          variant={
+            isRedeemed && toAttach.length === 0 && !canAddAgent
+              ? "primary"
+              : "secondary"
+          }
+          disabled={attachment.pending}
           onClick={close}
         >
           {t(isRedeemed ? "common.done" : "runtime.closeSetup")}
         </Button>
-        {machine &&
-          machine.credentialActive &&
-          !machine.attached &&
-          reviewAttachment && (
-            <Button
-              variant="primary"
-              onClick={() => reviewAttachment(machine.id)}
-            >
-              {t("fleet.attachToWorkspace")}
-            </Button>
-          )}
-        {machine &&
-          machine.credentialActive &&
-          machine.attached &&
-          addAgent && (
-            <Button variant="primary" onClick={() => addAgent(machine.id)}>
-              {t("runtime.addAgent")}
-            </Button>
-          )}
+        {toAttach.length > 0 || (showAttachment && attached.length === 0) ? (
+          <Button
+            variant="primary"
+            disabled={toAttach.length === 0 || attachment.pending}
+            pending={attachment.pending}
+            onClick={attachSelected}
+          >
+            {t("runtime.saveWorkspaceAttachments")}
+          </Button>
+        ) : activeMachine && agentWorkspace && addAgent ? (
+          <Button
+            variant="primary"
+            disabled={attachment.pending}
+            onClick={() => addAgent(activeMachine.id, agentWorkspace)}
+          >
+            {t("runtime.addAgent")}
+          </Button>
+        ) : null}
       </div>
     </div>
   );
-
-  const workspaceScopePicker = chooseWorkspace ? (
-    <Field label={t("runtime.deviceWorkspace")}>
-      <Combobox
-        value={scope}
-        onValueChange={(next) => {
-          if (next === scope) return;
-          if (issue) setScopeChangedAfterIssue(true);
-          reset();
-          setScope(next);
-          setPollError(undefined);
-        }}
-      >
-        <Option value="">{t("runtime.deviceOrganizationOnly")}</Option>
-        {org.workspaces
-          .filter((space) => workspaceCapabilities(org, space).workspaceWrite)
-          .map((space) => (
-            <Option key={space.workspace_id} value={space.workspace_id}>
-              {space.name}
-            </Option>
-          ))}
-      </Combobox>
-    </Field>
-  ) : null;
 
   return render(
     <>
@@ -510,8 +568,7 @@ function AddLocalMachine({
           primaryCopy
           register={
             <div className="stack machine-registration-controls">
-              {workspaceScopePicker}
-              {selectedIssue?.pending ? (
+              {!issue || issue.pending ? (
                 <p className="muted onboarding-hint" role="status">
                   {t("runtime.preparingRegistration")}
                 </p>
@@ -530,16 +587,7 @@ function AddLocalMachine({
                   {onboarding.canRetryIssue && (
                     <div>
                       <Button size="sm" variant="primary" onClick={register}>
-                        {t(
-                          scopeChangedAfterIssue && !selectedIssue
-                            ? "runtime.applyDeviceWorkspace"
-                            : selectedIssue?.error ||
-                                onboarding.phase === "expired" ||
-                                onboarding.phase === "unavailable" ||
-                                onboarding.phase === "revoked"
-                              ? "common.retry"
-                              : "runtime.registerDevice",
-                        )}
+                        {t("common.retry")}
                       </Button>
                     </div>
                   )}
@@ -596,30 +644,10 @@ function AddLocalMachine({
                       {machine.id.slice(0, 8)}
                     </code>
                   </div>
-                  {targetWorkspaceName ? (
-                    <Pill tone={machine.attached ? "success" : "warning"}>
-                      {t(
-                        machine.attached
-                          ? "runtime.attachedWorkspaceBadge"
-                          : "runtime.notAttachedWorkspaceBadge",
-                        { workspace: targetWorkspaceName },
-                      )}
-                    </Pill>
-                  ) : (
-                    <Pill tone="warning">
-                      {t("runtime.orgOnlyUnattachedBadge")}
-                    </Pill>
-                  )}
                 </div>
                 <p className="onboarding-status-copy">
-                  {!machine.attached
-                    ? reviewAttachment
-                      ? t(
-                          targetWorkspaceName
-                            ? "runtime.machineReadyAttachDetail"
-                            : "runtime.machineOrgOnlyAttachDetail",
-                        )
-                      : t("runtime.machineOrgOnlyNoWriteDetail")
+                  {!showAttachment && machine.workspaceIds.length === 0
+                    ? t("runtime.machineOrgOnlyNoWriteDetail")
                     : onboarding.runtimeDiagnosis === "empty"
                       ? t("runtime.machineReadyEmptyRuntimes")
                       : onboarding.runtimeDiagnosis === "unverified_only"
@@ -665,12 +693,64 @@ function AddLocalMachine({
           )}
         </section>
       )}
+      {showAttachment && (
+        <section
+          className="onboarding-panel machine-workspace-attachments"
+          aria-labelledby={workspacesHeading}
+        >
+          <div className="onboarding-panel-head">
+            <h3 id={workspacesHeading}>
+              <span className="machine-step-number" aria-hidden="true">
+                3
+              </span>
+              {t("runtime.attachWorkspacesStep")}
+            </h3>
+          </div>
+          <p className="muted onboarding-note">
+            {t("runtime.attachWorkspacesDetail")}
+          </p>
+          <ul className="machine-workspace-options">
+            {writable.map((space) => {
+              const id = space.workspace_id;
+              const attached = isAttached(id);
+              return (
+                <li key={id}>
+                  <label className="machine-workspace-option">
+                    <Checkbox
+                      checked={attached || selectedWorkspaceIds.includes(id)}
+                      disabled={attached || attachment.pending}
+                      onChange={(event) => {
+                        const checked = event.currentTarget.checked;
+                        setSelectedWorkspaceIds((current) =>
+                          checked
+                            ? [...current, id]
+                            : current.filter((value) => value !== id),
+                        );
+                      }}
+                    />
+                    <bdi>{space.name}</bdi>
+                    {attached && (
+                      <Pill tone="success">
+                        {t("runtime.workspaceAttachmentAdded")}
+                      </Pill>
+                    )}
+                  </label>
+                </li>
+              );
+            })}
+          </ul>
+          {savedAttachments && (
+            <p className="onboarding-note" role="status">
+              {t("runtime.workspaceAttachmentsSaved")}
+            </p>
+          )}
+          <ErrorState error={attachment.error} />
+        </section>
+      )}
     </>,
     footer,
-    selectedIssue?.error || update.error || refreshError ? (
-      <ErrorState
-        error={selectedIssue?.error ?? update.error ?? refreshError}
-      />
+    issue?.error || update.error || refreshError ? (
+      <ErrorState error={issue?.error ?? update.error ?? refreshError} />
     ) : pollError ? (
       <ErrorState error={pollError} polite />
     ) : undefined,
