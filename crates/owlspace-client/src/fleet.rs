@@ -6,11 +6,12 @@ use owlspace_types::runtime_accounts::{
 use owlspace_types::{
     HealthResponse, MachineCapabilitiesResponse,
     fleet::{
-        AgentConnectExchange, AgentCredentialIssued, BoundProject, EnrollmentApproval,
-        EnrollmentInspection, EnrollmentRedemption, Instructions, MAX_PROJECT_REPORT_BYTES,
-        MachineBinding, MachineBindingEntry, MachineBindingManifest, MachineBindingPage,
-        MachineBindingPageQuery, MachineBindingSnapshot, MachineCredentialIssued,
-        ProjectDirectories, ProjectRoot, ReportRuntimeState,
+        AgentConnectClaim, AgentConnectExchange, AgentCredentialIssued, BoundProject,
+        EnrollmentApproval, EnrollmentInspection, EnrollmentRedemption, Instructions,
+        MAX_PROJECT_REPORT_BYTES, MachineBinding, MachineBindingEntry, MachineBindingManifest,
+        MachineBindingPage, MachineBindingPageQuery, MachineBindingSnapshot,
+        MachineCredentialIssued, ProjectDirectories, ProjectRoot, RUNTIME_STATE_BINDING_VERSION,
+        ReportRuntimeState,
     },
 };
 use uuid::Uuid;
@@ -51,6 +52,21 @@ impl MachineClient {
         POST,
         format!(
             "/api/machine/organizations/{organization}/workspaces/{workspace}/agents/{agent}/connect-exchange"
+        ),
+        json(request)
+    );
+    endpoint!(
+        claim_auto_connect(
+            organization: Uuid,
+            workspace: Uuid,
+            agent: Uuid,
+            request: &AgentConnectClaim,
+        ) -> AgentCredentialIssued,
+        General,
+        json,
+        POST,
+        format!(
+            "/api/machine/organizations/{organization}/workspaces/{workspace}/agents/{agent}/connect-claim"
         ),
         json(request)
     );
@@ -136,6 +152,21 @@ impl MachineClient {
         "/api/machine/runtime-state",
         json(request)
     );
+    /// Report against the exact binding snapshot used to compute effective settings.
+    ///
+    /// # Errors
+    /// Returns conflict if the binding version changed before the report committed.
+    pub async fn put_runtime_state_for_binding(
+        &self,
+        version: i64,
+        report: &ReportRuntimeState,
+    ) -> Result<(), ClientError> {
+        let request = self
+            .request(reqwest::Method::PUT, "/api/machine/runtime-state")
+            .header(RUNTIME_STATE_BINDING_VERSION, version.to_string())
+            .json(report);
+        crate::transport::empty(request, crate::error::Surface::General).await
+    }
     endpoint!(
         put_runtime_accounts(request: &ReportRuntimeAccounts) -> RuntimeAccountReportReceipt,
         General,

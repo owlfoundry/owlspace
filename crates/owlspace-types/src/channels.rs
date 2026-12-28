@@ -127,6 +127,8 @@ pub struct ChannelSnapshot {
 pub struct ChannelAgentActivity {
     pub agent_id: Uuid,
     pub status: ChannelAgentActivityStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub phase: Option<ChannelAgentActivityPhase>,
     pub delivery_id: Uuid,
     pub reason: Option<String>,
     pub retryable: bool,
@@ -139,6 +141,15 @@ pub struct ChannelAgentActivity {
 #[serde(rename_all = "snake_case")]
 pub enum ChannelAgentActivityStatus {
     Thinking,
+    Failed,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelAgentActivityPhase {
+    Queued,
+    Starting,
+    Running,
     Failed,
 }
 

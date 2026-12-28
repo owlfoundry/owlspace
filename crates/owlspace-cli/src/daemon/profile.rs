@@ -22,6 +22,7 @@ use crate::state::{
 
 use super::{
     CarrierStatus, ProfileCondition, ProfileStatus,
+    auto_connect::Reconciler,
     carrier::{Carrier, unauthorized},
     orchestrator, projects,
     report::{self, Report, Settings},
@@ -29,11 +30,17 @@ use super::{
 };
 
 const MAX_BACKOFF: Duration = Duration::from_secs(60);
+const EMPTY_BACKOFF_LIMIT: u64 = 900;
+
+fn no_bindings_delay(consecutive_empty: u32) -> Duration {
+    Duration::from_secs((1u64 << consecutive_empty.min(10)).min(EMPTY_BACKOFF_LIMIT))
+}
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Refresh {
     ticket: u64,
     max_pending_version: i64,
+    pub(super) connection_generation: u64,
 }
 
 impl Refresh {
@@ -47,6 +54,14 @@ impl Refresh {
             }
             state.ticket += 1;
             true
+        });
+        sender.borrow().ticket
+    }
+
+    pub(super) fn on_connect(sender: &watch::Sender<Self>) -> u64 {
+        sender.send_modify(|state| {
+            state.ticket += 1;
+            state.connection_generation += 1;
         });
         sender.borrow().ticket
     }
@@ -175,6 +190,18 @@ impl Running {
         let (applied, applied_rx) = watch::channel(Applied::default());
         let (revoked, revoke) = watch::channel(false);
         let (reports, report_rx) = watch::channel(None);
+        let (claim_snapshots, claim_rx) = watch::channel(None);
+        let (stop_claims, claims_stop) = watch::channel(false);
+        let claims = Task(tokio::spawn(
+            Reconciler {
+                machine: prepared.machine.clone(),
+                state: state.clone(),
+                profile: prepared.identity.clone(),
+                alias: alias.clone(),
+                refresh: refresh.clone(),
+            }
+            .run(claim_rx, claims_stop),
+        ));
         let draining = Arc::new(Mutex::new(false));
         let (offers, incoming) = mpsc::channel(32);
         let carrier = Carrier {
@@ -226,6 +253,9 @@ impl Running {
             revoked,
             reports,
             report_rx,
+            claim_snapshots,
+            stop_claims,
+            claims,
             snapshot: None,
             status: status_tx,
             epochs: epoch_tx,
@@ -308,7 +338,10 @@ struct ProfileLoop {
     revoked: watch::Sender<bool>,
     reports: watch::Sender<Option<Arc<Report>>>,
     report_rx: watch::Receiver<Option<Arc<Report>>>,
-    snapshot: Option<MachineBindingSnapshot>,
+    claim_snapshots: watch::Sender<Option<Arc<MachineBindingSnapshot>>>,
+    stop_claims: watch::Sender<bool>,
+    claims: Task,
+    snapshot: Option<Arc<MachineBindingSnapshot>>,
     status: watch::Sender<ProfileStatus>,
     workers: Workers,
     epochs: watch::Sender<Epochs>,
@@ -325,6 +358,7 @@ impl ProfileLoop {
             machine.clone(),
             self.prepared.state.clone(),
             self.report_rx.clone(),
+            self.triggers.clone(),
             self.observed_usage.clone(),
         )));
         let mut reporter = Task(tokio::spawn(report::publish(
@@ -334,7 +368,9 @@ impl ProfileLoop {
         )));
         let result = self.coordinate().await;
         self.stop_deliveries.send_replace(true);
+        self.stop_claims.send_replace(true);
         let _ = (&mut self.deliveries.0).await;
+        let _ = (&mut self.claims.0).await;
         // The control command may remove credentials and state as soon as this task returns.
         account_reporter.0.abort();
         let _ = (&mut account_reporter.0).await;
@@ -356,7 +392,7 @@ impl ProfileLoop {
                 biased;
                 _ = self.stop.changed() => return ProfileCondition::Draining,
                 _ = self.revoke.changed() => return ProfileCondition::Revoked,
-                _ = self.triggers.changed() => { next.get_or_insert(Instant::now()); }
+                _ = self.triggers.changed() => { next = Some(Instant::now()); }
                 _ = self.updates.changed() => self.report_runtime(),
                 () = deadline(next) => {
                     let wanted = *self.triggers.borrow_and_update();
@@ -400,7 +436,7 @@ impl ProfileLoop {
 
     fn empty_delay(&mut self) -> Duration {
         let count = self.status.borrow().empty_reads;
-        let delay = Duration::from_secs((1u64 << count.min(6)).min(MAX_BACKOFF.as_secs()));
+        let delay = no_bindings_delay(count);
         self.status
             .send_modify(|status| status.empty_reads = count.saturating_add(1));
         delay
@@ -449,7 +485,9 @@ impl ProfileLoop {
                 return None;
             }
         }
-        let changed = self.applied.borrow().version != Some(version)
+        let binding_changed = self.applied.borrow().version != Some(version);
+        let changed = binding_changed
+            || self.applied.borrow().ticket != ticket
             || self.updates.has_changed().unwrap_or(false);
         self.replace_workers(&attached).await;
         // No await between publishing the locally applied version and scheduling reports.
@@ -466,6 +504,10 @@ impl ProfileLoop {
                 ProfileCondition::Attached
             };
         });
+        let snapshot = Arc::new(snapshot);
+        if binding_changed {
+            self.claim_snapshots.send_replace(Some(snapshot.clone()));
+        }
         self.snapshot = Some(snapshot);
         if changed {
             self.report_runtime();
@@ -491,7 +533,7 @@ impl ProfileLoop {
                         key.workspace_id,
                         key.agent_id,
                     )
-                    .selection()
+                    .local_selection()
                     .ok()
                     .flatten()
             },
@@ -506,6 +548,18 @@ impl ProfileLoop {
                             agent_id: key.agent_id,
                         })
                         .is_ok()
+            },
+            |key| {
+                self.prepared
+                    .state
+                    .integration(
+                        &self.alias,
+                        self.prepared.identity.installation_id,
+                        key.workspace_id,
+                        key.agent_id,
+                    )
+                    .has_pending_auto_connect()
+                    .unwrap_or(true)
             },
         );
         self.status
@@ -558,4 +612,18 @@ pub(super) fn load_failure(error: &StateError) -> ProfileCondition {
         | StateError::CredentialStoreFailed => ProfileCondition::CredentialUnavailable,
         _ => ProfileCondition::Invalid,
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn empty_profile_after_warmup_waits_fifteen_minutes() {
+    assert_eq!(
+        (0..5)
+            .map(|n| no_bindings_delay(n).as_secs())
+            .collect::<Vec<_>>(),
+        [1, 2, 4, 8, 16]
+    );
+    assert_eq!(no_bindings_delay(9), Duration::from_secs(512));
+    let started = Instant::now();
+    deadline(Some(started + no_bindings_delay(u32::MAX))).await;
+    assert_eq!(started.elapsed(), Duration::from_mins(15));
 }

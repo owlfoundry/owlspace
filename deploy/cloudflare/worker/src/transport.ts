@@ -217,7 +217,9 @@ export async function armFrom(
 ): Promise<void> {
   const hint = deadline(response.headers.get(NEXT_WAKE));
   const fallback =
-    mutating && response.status >= 500 ? Date.now() + FALLBACK_MS : null;
+    hint === null && mutating && response.status >= 500
+      ? Date.now() + FALLBACK_MS
+      : null;
   if (hint !== null || fallback !== null) {
     await schedulerFor(env).scheduleTick(hint, fallback);
   }
@@ -269,6 +271,7 @@ type Retry = {
 type Schedule = Record<Operation, Retry> & {
   tickHint: number | null;
   tickRequestedAt: number | null;
+  tickFallbackAt?: number | null;
   maintenanceRequestedAt?: number | null;
 };
 const SCHEDULE_KEY = "schedule";
@@ -292,10 +295,17 @@ function maintenanceDueAt(state: Schedule): number | null {
   return state.maintenance.retryAt ?? state.maintenanceRequestedAt ?? null;
 }
 
+function tickDueAt(state: Schedule): number | null {
+  // An unknown mutation outcome is covered by a scheduled retry. Committed
+  // deadlines and cron requests are independent of that failed operation.
+  return earlier(
+    earlier(state.tickHint, state.tickRequestedAt),
+    state.tick.retryAt ?? state.tickFallbackAt ?? null,
+  );
+}
+
 function nextAlarm(state: Schedule): number | null {
-  const tick =
-    state.tick.activeUntil ??
-    earlier(earlier(state.tickHint, state.tickRequestedAt), state.tick.retryAt);
+  const tick = state.tick.activeUntil ?? tickDueAt(state);
   const maintenance = state.maintenance.activeUntil ?? maintenanceDueAt(state);
   return earlier(tick, maintenance);
 }
@@ -317,15 +327,29 @@ export class CoreSchedulerDO extends DurableObject<GatewayEnv> {
 
   async scheduleTick(
     hint: number | null,
-    requestedAt: number | null,
+    fallback: number | null,
   ): Promise<void> {
     await this.ctx.storage.transaction(async (storage) => {
       const existing = await storage.getAlarm();
-      const state =
-        (await storage.get<Schedule>(SCHEDULE_KEY)) ?? emptySchedule(existing);
-      state.tickHint = earlier(state.tickHint, hint);
-      state.tickRequestedAt = earlier(state.tickRequestedAt, requestedAt);
-      await storage.put(SCHEDULE_KEY, state);
+      const saved = await storage.get<Schedule>(SCHEDULE_KEY);
+      const state = saved ?? emptySchedule(existing);
+      const nextHint = earlier(state.tickHint, hint);
+      const previousFallback = state.tickFallbackAt ?? null;
+      // A queued retry covers earlier unknown writes, but a running retry may
+      // already have read the queue. Keep new uncertainty until it settles.
+      const nextFallback =
+        state.tick.retryAt === null || state.tick.activeUntil !== null
+          ? earlier(previousFallback, fallback)
+          : null;
+      if (
+        saved === undefined ||
+        nextHint !== state.tickHint ||
+        nextFallback !== previousFallback
+      ) {
+        state.tickHint = nextHint;
+        state.tickFallbackAt = nextFallback;
+        await storage.put(SCHEDULE_KEY, state);
+      }
       await armStorage(storage, existing, nextAlarm(state));
     });
   }
@@ -358,17 +382,18 @@ export class CoreSchedulerDO extends DurableObject<GatewayEnv> {
       const tickRequestDue =
         state.tickRequestedAt !== null && state.tickRequestedAt <= now;
       const operations = OPERATIONS.filter((operation) => {
-        const { activeUntil, retryAt } = state[operation];
-        if (activeUntil !== null) return activeUntil <= now;
-        if (operation === "tick" && (tickHintDue || tickRequestDue))
-          return true;
         const at =
-          operation === "maintenance" ? maintenanceDueAt(state) : retryAt;
+          state[operation].activeUntil ??
+          (operation === "maintenance"
+            ? maintenanceDueAt(state)
+            : tickDueAt(state));
         return at !== null && at <= now;
       });
       if (operations.includes("tick")) {
         if (tickHintDue) state.tickHint = null;
         if (tickRequestDue) state.tickRequestedAt = null;
+        const fallback = state.tickFallbackAt ?? null;
+        if (fallback !== null && fallback <= now) state.tickFallbackAt = null;
       }
       const maintenanceRequest = state.maintenanceRequestedAt ?? null;
       if (
@@ -430,7 +455,15 @@ export class CoreSchedulerDO extends DurableObject<GatewayEnv> {
           retryAt: completedAt + delay,
           activeUntil: null,
         };
-        state.tickHint = earlier(state.tickHint, result.hint ?? null);
+        if (operation === "tick") state.tickFallbackAt = null;
+        // A failing tick cannot requeue its own overdue snapshot. Maintenance
+        // has an independent retry and can expose due work from its own commits.
+        if (
+          result.hint !== undefined &&
+          (operation === "maintenance" || result.hint > completedAt)
+        ) {
+          state.tickHint = earlier(state.tickHint, result.hint);
+        }
       }
       const next = nextAlarm(state);
       await storage.put(SCHEDULE_KEY, state);

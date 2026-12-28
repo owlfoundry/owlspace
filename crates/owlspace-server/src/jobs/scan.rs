@@ -1,6 +1,9 @@
 //! Index-ordered due queue scans. The cursor is a fairness hint, never a claim.
 
-use std::collections::VecDeque;
+use std::{
+    collections::{HashMap, VecDeque},
+    sync::Mutex,
+};
 
 use futures_util::{StreamExt as _, stream};
 use sqlx::{AssertSqlSafe, FromRow, PgPool, Row, postgres::PgRow};
@@ -108,18 +111,20 @@ impl Queue {
     pub(crate) async fn wake(
         self,
         pool: &PgPool,
-        retry_busy: bool,
+        sweep: &Sweep,
+        backoffs: &QueueBackoffs,
     ) -> sqlx::Result<Option<OffsetDateTime>> {
+        let retry_ms = backoffs.next(self, sweep);
         let (table, due, pending) = self.table();
         let query = format!(
             "WITH head AS (SELECT min({due}) AS due FROM {table} WHERE {pending})
-            SELECT CASE WHEN $1 AND due <= statement_timestamp() THEN least(
-               statement_timestamp() + interval '500 milliseconds',
+            SELECT CASE WHEN $1::bigint > 0 AND due <= statement_timestamp() THEN least(
+               statement_timestamp() + $1 * interval '1 millisecond',
                (SELECT min({due}) FROM {table} WHERE {pending} AND {due} > statement_timestamp())
             ) ELSE due END FROM head"
         );
         sqlx::query_scalar(AssertSqlSafe(query))
-            .bind(retry_busy)
+            .bind(retry_ms)
             .fetch_one(pool)
             .await
     }
@@ -209,6 +214,29 @@ pub(crate) struct Sweep {
 impl Sweep {
     pub(crate) const fn back_off(&self) -> bool {
         self.busy && self.processed == 0
+    }
+}
+
+/// Consecutive zero-progress sweeps for each queue on this Core.
+#[derive(Default)]
+pub(crate) struct QueueBackoffs(Mutex<HashMap<&'static str, usize>>);
+
+impl QueueBackoffs {
+    fn next(&self, queue: Queue, sweep: &Sweep) -> i64 {
+        self.next_for(queue.name(), sweep)
+    }
+
+    pub(crate) fn next_for(&self, queue: &'static str, sweep: &Sweep) -> i64 {
+        const DELAYS_MS: [i64; 6] = [500, 1_000, 2_000, 4_000, 8_000, 15_000];
+        let mut counters = self.0.lock().expect("queue backoff counters");
+        if !sweep.back_off() {
+            counters.remove(queue);
+            return 0;
+        }
+        let index = counters.entry(queue).or_default();
+        let delay = DELAYS_MS[*index];
+        *index = (*index + 1).min(DELAYS_MS.len() - 1);
+        delay
     }
 }
 
@@ -356,4 +384,30 @@ impl Scan {
         .await?;
         Ok(())
     }
+}
+
+#[test]
+fn busy_queue_backoff_is_local_to_one_queue_and_resets_with_progress() {
+    let backoffs = QueueBackoffs::default();
+    let locked = Sweep {
+        processed: 0,
+        busy: true,
+    };
+    for delay in [500, 1000, 2000, 4000, 8000, 15000, 15000] {
+        assert_eq!(backoffs.next(Queue::Dispatch, &locked), delay);
+    }
+    assert_eq!(backoffs.next(Queue::Status, &locked), 500);
+    assert_eq!(
+        backoffs.next(
+            Queue::Dispatch,
+            &Sweep {
+                processed: 1,
+                busy: true
+            }
+        ),
+        0
+    );
+    assert_eq!(backoffs.next(Queue::Dispatch, &locked), 500);
+    assert_eq!(backoffs.next(Queue::Status, &Sweep::default()), 0);
+    assert_eq!(backoffs.next(Queue::Status, &locked), 500);
 }

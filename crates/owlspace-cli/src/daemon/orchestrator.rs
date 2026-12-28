@@ -80,6 +80,7 @@ struct ExecutionBinding {
     project: Option<BoundProject>,
     limit: usize,
     account: AccountSelection,
+    connecting: bool,
 }
 
 impl Context {
@@ -147,7 +148,7 @@ impl Context {
                 offer.workspace_id,
                 offer.target_agent_id,
             )
-            .selection()
+            .local_selection()
             .ok()?;
         let snapshot = self.state.synced_agents().ok()??;
         if self.applied.borrow().version != Some(snapshot.binding_version) {
@@ -160,6 +161,18 @@ impl Context {
         let settings = self.settings.borrow();
         let remote = snapshot.configs.get(key)?;
         settings.select(key, Some(remote), manifest).1
+    }
+
+    fn auto_connect_preparing(&self, workspace_id: Uuid, agent_id: Uuid) -> bool {
+        self.state
+            .integration(
+                &self.alias,
+                self.profile.installation_id,
+                workspace_id,
+                agent_id,
+            )
+            .auto_connect_preparing()
+            .unwrap_or(false)
     }
 
     // Verify the same snapshot that the Profile loop has published as applied.
@@ -198,6 +211,7 @@ impl Context {
             project,
             limit,
             account: snapshot.account(key),
+            connecting: snapshot.connecting(key),
         })
     }
 
@@ -528,15 +542,15 @@ impl Engine {
             return;
         }
         let Some(binding) = self.context.binding(&envelope) else {
-            return refusal(
-                if expected.is_some() {
-                    WakeupRefusalReason::Capacity
-                } else {
-                    WakeupRefusalReason::Incompatible
-                },
-                None,
-            );
+            return refusal(WakeupRefusalReason::Capacity, None);
         };
+        if binding.connecting
+            || self
+                .context
+                .auto_connect_preparing(key.workspace_id, envelope.target_agent_id)
+        {
+            return refusal(WakeupRefusalReason::Capacity, None);
+        }
         let ExecutionBinding {
             version,
             project,
@@ -545,7 +559,16 @@ impl Engine {
             ..
         } = binding;
         let Some((selection, adapter)) = self.context.integration(&envelope) else {
-            return refusal(WakeupRefusalReason::Incompatible, None);
+            let reason = if self
+                .context
+                .binding(&envelope)
+                .is_some_and(|binding| binding.version == version)
+            {
+                WakeupRefusalReason::Incompatible
+            } else {
+                WakeupRefusalReason::Capacity
+            };
+            return refusal(reason, None);
         };
         if !self.context.account_ready(account, &selection.harness) {
             return refusal(WakeupRefusalReason::Incompatible, None);
@@ -999,6 +1022,7 @@ fn refuse(
         delivery_id: key.delivery_id,
         attempt_generation: key.attempt_generation,
         reason,
+        confirmed_incompatible: (reason == WakeupRefusalReason::Incompatible).then_some(true),
         blocker_delivery_id: blocker.map(|(delivery, _)| delivery),
         blocker_claim_generation: blocker.map(|(_, claim)| claim),
     }

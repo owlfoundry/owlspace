@@ -25,6 +25,32 @@ use crate::{
     idempotency::{self, Idempotency},
 };
 
+/// Mark frozen automation due as part of the transaction that restores Organization writes.
+/// The caller holds the exclusive Organization policy fence and records a committed wake
+/// after committing if this returns `true`.
+///
+/// # Errors
+/// Returns a persistence error; roll back the Organization change on failure.
+pub async fn resume_write_suspended(
+    tx: &mut Transaction<'_, Postgres>,
+    organization_id: Uuid,
+    now: OffsetDateTime,
+) -> std::result::Result<bool, sqlx::Error> {
+    let schedules = sqlx::query(
+        "UPDATE schedules SET retry_at=$2, write_suspension_retry_at=NULL
+        WHERE organization_id=$1 AND state='active' AND retry_at=write_suspension_retry_at",
+    )
+    .bind(organization_id)
+    .bind(now)
+    .execute(&mut **tx)
+    .await?
+    .rows_affected();
+    let triggers = sqlx::query("UPDATE trigger_runs SET retry_at=$2, write_suspension_retry_at=NULL
+        WHERE organization_id=$1 AND state='pending_selection' AND retry_at=write_suspension_retry_at")
+        .bind(organization_id).bind(now).execute(&mut **tx).await?.rows_affected();
+    Ok(schedules != 0 || triggers != 0)
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum AutomationError {
     #[error(transparent)]

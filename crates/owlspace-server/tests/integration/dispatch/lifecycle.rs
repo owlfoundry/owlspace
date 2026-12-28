@@ -30,7 +30,16 @@ pub(super) async fn core(
     url: String,
     builder: impl FnOnce(ServerBuilder) -> ServerBuilder,
 ) -> BuiltServer {
+    core_with_gateway(url, None, builder).await
+}
+
+async fn core_with_gateway(
+    url: String,
+    gateway_url: Option<String>,
+    builder: impl FnOnce(ServerBuilder) -> ServerBuilder,
+) -> BuiltServer {
     builder(ServerBuilder::single_organization(ServerConfig {
+        gateway_url,
         database_url: Some(secret(url)),
         mode: ServerMode::Core,
         internal_shared_secret: Some(secret("dispatch-integration-private")),
@@ -57,7 +66,7 @@ impl Drop for Gateway {
 impl Gateway {
     pub(super) async fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
+        let url = format!("http://{}/", listener.local_addr().unwrap());
         let status = Arc::new(AtomicU16::new(200));
         let pushes = Arc::new(Mutex::new(Vec::new()));
         let (s, p) = (status.clone(), pushes.clone());
@@ -453,6 +462,192 @@ async fn multi_root_offers_keep_the_project_and_stop_retrying_on_refusal() {
                 .await
                 .unwrap();
         assert_eq!(settled, ("failed".into(), reason.into(), None));
+    }
+}
+
+async fn machine_event(
+    app: &Router,
+    offer: CarrierFence,
+    frame: Value,
+) -> axum::response::Response {
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt as _;
+    let machine = offer.machine_id;
+    let event = json!({
+        "carrier":{"kind":"machine","workspace_id":offer.attempt.workspace.workspace_id,"principal_id":machine,"machine_id":machine,"epoch":offer.carrier_epoch},
+        "event":{"type":"machine_frame","frame":frame}
+    });
+    app.clone()
+        .oneshot(
+            Request::post("/internal/ws/event")
+                .header("authorization", "Bearer dispatch-integration-private")
+                .header("content-type", "application/json")
+                .body(Body::from(event.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap()
+}
+
+fn refusal_frame(offer: CarrierFence, reason: &str, confirmed: bool) -> Value {
+    let mut frame = json!({"type":"not_accepted","delivery_id":offer.attempt.delivery_id,
+        "attempt_generation":offer.attempt.attempt_generation,"reason":reason});
+    if confirmed {
+        frame["confirmed_incompatible"] = json!(true);
+    }
+    frame
+}
+
+fn event_wake(response: &axum::response::Response) -> OffsetDateTime {
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    OffsetDateTime::parse(
+        response.headers()[owlspace_server::NEXT_WAKE_AT_HEADER]
+            .to_str()
+            .unwrap(),
+        &time::format_description::well_known::Rfc3339,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn websocket_admission_backoff_preserves_dirty_generation_and_duplicate_receipt_deadline() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    let built = core_with_gateway(url, Some(gateway.url.clone()), std::convert::identity).await;
+    let jobs = built.jobs.unwrap();
+    let (_, id) = reserved(&f, target.agent_id).await;
+    let dirty = || {
+        sqlx::query_as::<_, (i64, Option<OffsetDateTime>)>(
+            "SELECT status_dirty_generation,status_dirty_at FROM deliveries WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&f.pool)
+    };
+    let now =
+        || sqlx::query_scalar::<_, OffsetDateTime>("SELECT clock_timestamp()").fetch_one(&f.pool);
+    jobs.run_due_jobs(None).await.unwrap();
+    let episode = dirty().await.unwrap();
+    for (delay, reason) in [
+        (5, "capacity"),
+        (15, "draining"),
+        (30, "capacity"),
+        (60, "draining"),
+        (120, "capacity"),
+        (120, "capacity"),
+    ] {
+        let offer = from_offer(&f, id).await;
+        let before = now().await.unwrap();
+        let response =
+            machine_event(&built.router, offer, refusal_frame(offer, reason, false)).await;
+        let after = now().await.unwrap();
+        let retry: OffsetDateTime =
+            sqlx::query_scalar("SELECT retry_at FROM deliveries WHERE id=$1")
+                .bind(id)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        let base = time::Duration::seconds(delay);
+        assert!(
+            (before + base..=after + base + time::Duration::milliseconds(500)).contains(&retry)
+        );
+        assert_eq!(event_wake(&response), retry);
+        assert_eq!(dirty().await.unwrap(), episode);
+        due(&f, id).await;
+        jobs.run_due_jobs(None).await.unwrap();
+    }
+    let offer = from_offer(&f, id).await;
+    let receipt = json!({"type":"receipt","delivery_id":id,"attempt_generation":offer.attempt.attempt_generation});
+    let deadline = row(&f, id).await.2.unwrap();
+    for _ in 0..2 {
+        assert_eq!(
+            event_wake(&machine_event(&built.router, offer, receipt.clone()).await),
+            deadline
+        );
+        assert_eq!(dirty().await.unwrap(), episode);
+    }
+    let rejected = machine_event(
+        &built.router,
+        offer,
+        refusal_frame(offer, "incompatible", true),
+    )
+    .await;
+    assert_eq!(rejected.status(), StatusCode::NO_CONTENT);
+    assert_eq!(row(&f, id).await.0, "receipted");
+    assert_eq!(dirty().await.unwrap(), episode);
+}
+
+#[tokio::test]
+async fn websocket_incompatible_ends_confirmed_offers_and_two_legacy_refusals() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
+    let built = core_with_gateway(url, Some(gateway.url.clone()), std::convert::identity).await;
+    let jobs = built.jobs.unwrap();
+    for confirmed in [true, false] {
+        let (card, id) = reserved(&f, target.agent_id).await;
+        jobs.run_due_jobs(None).await.unwrap();
+        if !confirmed {
+            let offer = from_offer(&f, id).await;
+            let wake = event_wake(
+                &machine_event(
+                    &built.router,
+                    offer,
+                    refusal_frame(offer, "incompatible", false),
+                )
+                .await,
+            );
+            assert!(wake > OffsetDateTime::now_utc());
+            assert_eq!(row(&f, id).await.0, "pending");
+            due(&f, id).await;
+            jobs.run_due_jobs(None).await.unwrap();
+        }
+        let offer = from_offer(&f, id).await;
+        let wake = event_wake(
+            &machine_event(
+                &built.router,
+                offer,
+                refusal_frame(offer, "incompatible", confirmed),
+            )
+            .await,
+        );
+        assert!(wake <= OffsetDateTime::now_utc());
+        let settled: (String, String) =
+            sqlx::query_as("SELECT state,reason FROM deliveries WHERE id=$1")
+                .bind(id)
+                .fetch_one(&f.pool)
+                .await
+                .unwrap();
+        assert_eq!(settled, ("failed".into(), "executor_refused".into()));
+        assert_eq!(f.state(card.id).await.0, Category::Blocked);
+    }
+
+    let (_, racing) = reserved(&f, target.agent_id).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let offer = from_offer(&f, racing).await;
+    let receipt = json!({"type":"receipt","delivery_id":racing,"attempt_generation":offer.attempt.attempt_generation});
+    let (accepted, refused) = tokio::join!(
+        machine_event(&built.router, offer, receipt),
+        machine_event(
+            &built.router,
+            offer,
+            refusal_frame(offer, "incompatible", true)
+        ),
+    );
+    assert_eq!(refused.status(), StatusCode::NO_CONTENT);
+    if accepted.status() == StatusCode::NO_CONTENT {
+        assert_eq!(row(&f, racing).await.0, "receipted");
+    } else {
+        assert_eq!(accepted.status(), StatusCode::FORBIDDEN);
+        assert_eq!(row(&f, racing).await.0, "failed");
     }
 }
 
@@ -1531,6 +1726,120 @@ async fn coalesced_status_hints_only_reach_current_browser_sessions() {
         assert_eq!(tick["hint"]["scope"], "workspace");
         assert!(tick["hint"]["seq"].is_null());
         assert!(!tick.to_string().contains(&id.to_string()));
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "Exercise the same settled phase and invalidation on actual Channel and DM claims"
+)]
+async fn channel_and_dm_only_show_running_after_a_fresh_report_and_republish_status() {
+    use super::{
+        http::{owner, root},
+        retry::activities,
+    };
+    use crate::{channels::http::Credential, common::auth::BROWSER};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let allowed = browser(&f, &gateway, false).await;
+    let revoked = browser(&f, &gateway, true).await;
+    let owner = owner(&f).await;
+    let auth = Credential::Browser(&owner);
+    let channels = Channels::new(&f.auth);
+    let caller = channels::Caller::Human(account(&f));
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let dispatch = jobs.dispatch();
+    for dm in [false, true] {
+        let target = agent(&f, DeliveryPurpose::Attention).await;
+        open_carrier(&f, target.agent_id, &gateway, true).await;
+        let room = if dm {
+            channels
+                .send_dm(
+                    f.scope,
+                    caller,
+                    target.agent_id,
+                    1,
+                    message("Run this", None),
+                )
+                .await
+                .unwrap()
+                .channel
+                .unwrap()
+        } else {
+            let room = channel(&f, Kind::Public, "Run stage test").await;
+            send(
+                &f,
+                &channels,
+                caller,
+                &room,
+                "Run this",
+                Some(target.agent_id),
+            )
+            .await;
+            room
+        };
+        let path = format!("{}/channels/{}", root(&f, BROWSER), room.id);
+        let queued = activities(&f.app, auth, &path).await;
+        assert_eq!(queued[0]["phase"], "queued");
+        let id = Uuid::parse_str(queued[0]["delivery_id"].as_str().unwrap()).unwrap();
+        jobs.run_due_jobs(None).await.unwrap();
+        let offer = from_offer(&f, id).await;
+        let Claim::Held { lease, .. } = dispatch
+            .claim(
+                &target.credential,
+                offer.attempt,
+                Some(FIXTURE_BINDING_VERSION),
+            )
+            .await
+            .unwrap()
+        else {
+            panic!("attention claim")
+        };
+        assert_eq!(
+            activities(&f.app, auth, &path).await[0]["phase"],
+            "starting"
+        );
+        jobs.run_due_jobs(None).await.unwrap();
+        gateway.pushes.lock().unwrap().clear();
+        let fence = ClaimFence {
+            attempt: offer.attempt,
+            claim_generation: lease.claim_generation,
+            carrier_epoch: Some(offer.carrier_epoch),
+        };
+        dispatch
+            .report(&target.credential, fence, None)
+            .await
+            .unwrap();
+        dispatch
+            .report(&target.credential, fence, None)
+            .await
+            .unwrap();
+        assert_eq!(activities(&f.app, auth, &path).await[0]["phase"], "running");
+        jobs.run_due_jobs(None).await.unwrap();
+        jobs.run_due_jobs(None).await.unwrap();
+        {
+            let pushes = gateway.pushes.lock().unwrap();
+            let ticks: Vec<_> = pushes.iter().filter(|e| e["kind"] == "browser").collect();
+            assert_eq!(ticks.len(), 1, "one durable Running invalidation");
+            assert_eq!(ticks[0]["epochs"], json!([allowed]));
+            assert!(
+                !ticks[0]["epochs"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(revoked))
+            );
+        }
+        sqlx::query("UPDATE deliveries SET task_observed_at=clock_timestamp()-interval '6 minutes' WHERE id=$1")
+            .bind(id).execute(&f.pool).await.unwrap();
+        assert_eq!(
+            activities(&f.app, auth, &path).await[0]["phase"],
+            "starting"
+        );
     }
 }
 

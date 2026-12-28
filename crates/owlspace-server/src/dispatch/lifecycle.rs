@@ -106,6 +106,7 @@ pub enum Refusal {
     Capacity,
     Draining,
     Incompatible,
+    ConfirmedIncompatible,
     ProjectRootsUnavailable,
     MultiRootUnsupported,
     Deferred(AttentionBlocker),
@@ -303,10 +304,19 @@ impl Dispatch {
                 return Ok(TransportDisposition::AlreadyAccepted);
             }
         }
-        self.set_transport(tx, key, d, refusal, false, admission.replay_ttl)
-            .await
+        let result = self
+            .set_transport(tx, key, d, refusal, false, admission.replay_ttl)
+            .await?;
+        if cloud_offer.is_some() {
+            self.committed(Some(OffsetDateTime::now_utc()));
+        }
+        Ok(result)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "transport admission and workflow effects share one fence and transaction"
+    )]
     async fn set_transport(
         &self,
         mut tx: Transaction<'_, Postgres>,
@@ -317,27 +327,45 @@ impl Dispatch {
         replay_ttl: std::result::Result<Duration, AuthorityError>,
     ) -> Result<TransportDisposition> {
         if d.state == "claimed" || (d.state == "receipted" && !deferred_after_receipt) {
+            if refusal.is_none() {
+                ObserverEffects::committed(d.claim_by);
+            }
             return Ok(TransportDisposition::AlreadyAccepted);
         }
         let now = store::now(&mut tx).await?;
-        if !d.claimable(now) {
-            return Err(DeliveryError::Stale);
-        }
+        let claim_by = d
+            .claim_by
+            .filter(|_| d.claimable(now))
+            .ok_or(DeliveryError::Stale)?;
         let s = key.scope;
-        if let Some(reason) = match refusal {
-            Some(Refusal::ProjectRootsUnavailable) => Some("project_roots_unavailable"),
-            Some(Refusal::MultiRootUnsupported) => Some("multi_root_unsupported"),
-            _ => None,
-        } {
-            let Some(project) = d.project_id.filter(|_| d.local()) else {
-                return Err(DeliveryError::Stale);
-            };
-            if !super::route::project_is_multi(&mut tx, s, project).await? {
-                return Err(DeliveryError::Stale);
+        let terminal = match refusal {
+            Some(Refusal::ProjectRootsUnavailable | Refusal::MultiRootUnsupported) => {
+                let project = d
+                    .project_id
+                    .filter(|_| d.local())
+                    .ok_or(DeliveryError::Stale)?;
+                if !super::route::project_is_multi(&mut tx, s, project).await? {
+                    return Err(DeliveryError::Stale);
+                }
+                Some(
+                    if matches!(refusal, Some(Refusal::ProjectRootsUnavailable)) {
+                        "project_roots_unavailable"
+                    } else {
+                        "multi_root_unsupported"
+                    },
+                )
             }
+            Some(Refusal::ConfirmedIncompatible) => Some("executor_refused"),
+            Some(Refusal::Incompatible) if !d.local() || d.legacy_incompatible_retried => {
+                Some("executor_refused")
+            }
+            _ => None,
+        };
+        if let Some(reason) = terminal {
             let anchor = self
                 .live_anchor(&mut tx, key, &d, true)
                 .await?
+                .filter(|anchor| store::route_matches(&d, anchor))
                 .ok_or(DeliveryError::Stale)?;
             let (_, effects) = self
                 .fail(&mut tx, key, &d, &anchor, reason, (None, replay_ttl))
@@ -351,11 +379,17 @@ impl Dispatch {
         }
         let (result, wake) = match refusal {
             None => {
-                sqlx::query("UPDATE deliveries SET state='receipted',receipted_at=$4,retry_at=NULL,
-                    attempt_lease_until=NULL,status_dirty_generation=status_dirty_generation+1,
-                    status_dirty_at=clock_timestamp(),updated_at=$4 WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
-                    .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(now).execute(&mut *tx).await?;
-                (TransportDisposition::Accepted, Some(now))
+                sqlx::query(
+                    "UPDATE deliveries SET state='receipted',receipted_at=$4,retry_at=NULL,
+                    attempt_lease_until=NULL WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
+                )
+                .bind(s.organization_id)
+                .bind(s.workspace_id)
+                .bind(key.id)
+                .bind(now)
+                .execute(&mut *tx)
+                .await?;
+                (TransportDisposition::Accepted, Some(claim_by))
             }
             Some(Refusal::Deferred(blocker)) => {
                 let valid:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deliveries WHERE
@@ -367,28 +401,35 @@ impl Dispatch {
                     return Err(DeliveryError::Stale);
                 }
                 sqlx::query("UPDATE deliveries SET state='parked',reason='deferred',retry_at=NULL,claim_by=NULL,
-                    attempt_lease_until=NULL,lease_until=NULL,parked_blocker_delivery_id=$4,parked_blocker_claim_generation=$5,
-                    status_dirty_generation=status_dirty_generation+1,status_dirty_at=clock_timestamp(),
-                    updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
+                    attempt_lease_until=NULL,lease_until=NULL,parked_blocker_delivery_id=$4,parked_blocker_claim_generation=$5
+                    WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
                     .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(blocker.delivery_id).bind(blocker.claim_generation)
                     .execute(&mut *tx).await?;
-                (TransportDisposition::Parked, Some(now))
+                (TransportDisposition::Parked, None)
             }
             Some(refusal) => {
-                let reason = match refusal {
-                    Refusal::Capacity => "capacity",
-                    Refusal::Draining => "draining",
-                    Refusal::Incompatible => "incompatible",
-                    Refusal::Deferred(_)
+                let (reason, legacy) = match refusal {
+                    Refusal::Capacity => ("capacity", false),
+                    Refusal::Draining => ("draining", false),
+                    Refusal::Incompatible => ("incompatible", true),
+                    Refusal::ConfirmedIncompatible
+                    | Refusal::Deferred(_)
                     | Refusal::ProjectRootsUnavailable
                     | Refusal::MultiRootUnsupported => unreachable!(),
                 };
-                let retry = now + Duration::seconds(5);
-                sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,
-                    attempt_lease_until=NULL,status_dirty_generation=status_dirty_generation+1,
-                    status_dirty_at=clock_timestamp(),updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
-                    .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(reason).bind(retry).execute(&mut *tx).await?;
-                (TransportDisposition::Refused, Some(now))
+                let delay = if legacy {
+                    Duration::seconds(5)
+                } else {
+                    refusal_delay(key.id, d.transport_refusal_count)
+                };
+                let retry = claim_by.min(now + delay);
+                sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,attempt_lease_until=NULL,
+                    transport_refusal_count=least(transport_refusal_count+(NOT $6::boolean)::int,5),
+                    legacy_incompatible_retried=legacy_incompatible_retried OR $6
+                    WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
+                    .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(reason).bind(retry).bind(legacy)
+                    .execute(&mut *tx).await?;
+                (TransportDisposition::Refused, Some(retry))
             }
         };
         tx.commit().await?;
@@ -790,18 +831,18 @@ impl Dispatch {
         let dirty: bool = sqlx::query_scalar(
             "UPDATE deliveries d SET lease_until=$4,
             status_dirty_generation=status_dirty_generation+change.dirty::int,
-            status_dirty_at=CASE WHEN change.dirty THEN $6 ELSE status_dirty_at END,
+            status_dirty_at=CASE WHEN change.dirty AND status_dirty_generation=status_notified_generation THEN $6 ELSE status_dirty_at END,
             route_resolution=COALESCE($8, d.route_resolution),
             task_status=CASE WHEN $5 THEN 'running' ELSE task_status END,
             task_observed_at=CASE WHEN $5 THEN $6 ELSE task_observed_at END,
             task_carrier_epoch=CASE WHEN $5 THEN $7 ELSE task_carrier_epoch END,updated_at=$6
-            FROM (SELECT ($5 AND card_id IS NOT NULL AND (
+            FROM (SELECT ($5 AND (card_id IS NOT NULL OR channel_id IS NOT NULL) AND (
                       task_status IS DISTINCT FROM 'running' OR task_observed_at<=$9
                       OR task_carrier_epoch IS DISTINCT FROM $7))
                   OR ($8::text IS NOT NULL AND route_resolution IS DISTINCT FROM $8) AS dirty
                   FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3)) change
             WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,$3)
-            RETURNING status_dirty_generation>status_notified_generation",
+            RETURNING change.dirty",
         )
         .bind(k.scope.organization_id)
         .bind(k.scope.workspace_id)
@@ -1456,6 +1497,19 @@ impl Dispatch {
     }
 }
 
+fn refusal_delay(delivery_id: Uuid, prior_refusals: i16) -> Duration {
+    let seconds = match prior_refusals {
+        0 => 5,
+        1 => 15,
+        2 => 30,
+        3 => 60,
+        _ => 120,
+    };
+    let bytes = delivery_id.as_bytes();
+    let jitter = u16::from_be_bytes([bytes[14], bytes[15]]) % 500 + 1;
+    Duration::seconds(seconds) + Duration::milliseconds(i64::from(jitter))
+}
+
 pub(super) fn delivery_account(d: &Delivery) -> Option<DeliveryAccountPin> {
     d.runtime_account_generation
         .map(|generation| DeliveryAccountPin {
@@ -1544,7 +1598,7 @@ async fn mark_claim(
             claimed_from_seq=$6,claimed_to_seq=$7,retry_at=NULL,claim_by=NULL,attempt_lease_until=NULL,
             task_status='queued',task_observed_at=$8,task_carrier_epoch=$9,updated_at=$8,
             status_dirty_generation=status_dirty_generation+1,
-            status_dirty_at=$8
+            status_dirty_at=CASE WHEN status_dirty_generation=status_notified_generation THEN $8 ELSE status_dirty_at END
             WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
             .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(k.id).bind(generation).bind(until)
             .bind(range.map(|r|r.0)).bind(range.map(|r|r.1)).bind(now).bind(carrier_epoch).execute(&mut **tx).await?;

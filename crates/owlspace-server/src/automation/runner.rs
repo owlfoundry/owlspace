@@ -18,7 +18,7 @@ use crate::{
     inbox::{self, NotificationCategory, NotificationInput},
     jobs::{
         DueJobOutcome, JobRunner,
-        scan::{Attempt, Queue, Sweep},
+        scan::{Attempt, Queue, QueueBackoffs, Sweep},
     },
 };
 
@@ -30,6 +30,7 @@ use super::{
 };
 
 const RETRY_DELAY: Duration = Duration::seconds(15);
+const SUSPENSION_RETRY_DELAY: Duration = Duration::minutes(10);
 const PARALLEL: usize = 8;
 
 type Identity = (Option<Uuid>, Option<Uuid>);
@@ -390,7 +391,7 @@ async fn update_trigger(
         _ => None,
     };
     sqlx::query(
-        "UPDATE trigger_runs SET state = $4, reason = $5, selected_agent_id = $6, retry_at = NULL,
+        "UPDATE trigger_runs SET state = $4, reason = $5, selected_agent_id = $6, retry_at = NULL, write_suspension_retry_at = NULL,
         live_event_id = CASE WHEN $6::uuid IS NOT NULL THEN live_event_id END,
         updated_at = $7, terminal_at = CASE WHEN $6 IS NULL THEN $7 END
         WHERE (organization_id, workspace_id, id) = ($1, $2, $3)",
@@ -476,7 +477,7 @@ async fn finish_schedule(
             next,
         )
     };
-    sqlx::query("UPDATE schedules SET state = $4, next_run_at = $5, retry_at = NULL, consecutive_failures = $6, updated_at = $7
+    sqlx::query("UPDATE schedules SET state = $4, next_run_at = $5, retry_at = NULL, write_suspension_retry_at = NULL, consecutive_failures = $6, updated_at = $7
         WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
         .bind(key.organization_id).bind(key.workspace_id).bind(key.id).bind(state).bind(next).bind(failures).bind(now)
         .execute(&mut **tx).await?;
@@ -692,7 +693,7 @@ async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Resu
     }
     if suspended {
         // This only parks already-durable work; suspension permits no reservation.
-        return defer(tx, kind, key, now).await;
+        return defer(tx, kind, key, now, true).await;
     }
     if item.superseded() {
         update_trigger(
@@ -728,7 +729,7 @@ async fn pass_one(jobs: &JobRunner, pool: &PgPool, kind: Kind, key: Key) -> Resu
         choose(&mut tx, dispatch, scope, &item, &live, &probes).await?
     };
     if matches!(decision, Decision::Defer) {
-        return defer(tx, kind, key, now).await;
+        return defer(tx, kind, key, now, false).await;
     }
     commit_firing(
         jobs,
@@ -779,15 +780,26 @@ async fn pause_hidden_trigger(
     Ok(true)
 }
 
-async fn defer(mut tx: Tx<'_>, kind: Kind, key: Key, now: OffsetDateTime) -> Result<Attempt> {
-    let retry = now + RETRY_DELAY;
+async fn defer(
+    mut tx: Tx<'_>,
+    kind: Kind,
+    key: Key,
+    now: OffsetDateTime,
+    suspended: bool,
+) -> Result<Attempt> {
+    let retry = now
+        + if suspended {
+            SUSPENSION_RETRY_DELAY
+        } else {
+            RETRY_DELAY
+        };
     let query = match kind {
         Kind::Schedule => {
-            "UPDATE schedules SET retry_at = $4
+            "UPDATE schedules SET retry_at = $4, write_suspension_retry_at = $5
             WHERE (organization_id, workspace_id, id) = ($1, $2, $3)"
         }
         Kind::Trigger => {
-            "UPDATE trigger_runs SET retry_at = $4
+            "UPDATE trigger_runs SET retry_at = $4, write_suspension_retry_at = $5
             WHERE (organization_id, workspace_id, id) = ($1, $2, $3)"
         }
     };
@@ -796,6 +808,7 @@ async fn defer(mut tx: Tx<'_>, kind: Kind, key: Key, now: OffsetDateTime) -> Res
         .bind(key.workspace_id)
         .bind(key.id)
         .bind(retry)
+        .bind(suspended.then_some(retry))
         .execute(&mut *tx)
         .await?;
     tx.commit().await?;
@@ -997,10 +1010,14 @@ pub(crate) struct AutomationPass {
 impl AutomationPass {
     // The dispatch pass can open a Card gate and commit additional matches.
     // Query deadlines after it finishes so those matches wake the next pass.
-    pub(crate) async fn outcome(self, pool: &PgPool) -> Result<DueJobOutcome> {
+    pub(crate) async fn outcome(
+        self,
+        pool: &PgPool,
+        backoffs: &QueueBackoffs,
+    ) -> Result<DueJobOutcome> {
         let (schedule, trigger) = tokio::try_join!(
-            Queue::Schedule.wake(pool, self.schedules.back_off()),
-            Queue::Trigger.wake(pool, self.triggers.back_off()),
+            Queue::Schedule.wake(pool, &self.schedules, backoffs),
+            Queue::Trigger.wake(pool, &self.triggers, backoffs),
         )?;
         Ok(DueJobOutcome {
             processed: self.schedules.processed + self.triggers.processed,

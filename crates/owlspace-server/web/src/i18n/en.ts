@@ -627,6 +627,17 @@ export const en = {
     "If unverified and you approve running a synthetic test turn (calls your model provider and may incur usage), run:",
   "runtime.qualifyGuidanceUnknownHarness":
     "Pick a detected runtime ID from the discover output, then run owlspace integrate qualify for that ID.",
+  "runtime.connectionMethod": "Connection method",
+  "runtime.connectAutomatically": "Connect automatically",
+  "runtime.connectInTerminal": "Connect in terminal",
+  "runtime.autoConnectHarnessHint":
+    "Choose a harness installed on this Machine. The daemon connects when it comes online.",
+  "runtime.chooseAutoHarness": "Choose a built-in harness",
+  "runtime.renewAutoConnect": "Authorize again",
+  "runtime.autoConnectExpired":
+    "The authorization expired. Authorize again to give this Machine another 10 minutes to connect.",
+  "runtime.autoConnectWaiting":
+    "This Machine has 10 minutes to connect with {harness}. You can close this window while it connects.",
   "runtime.harnessSelectionHint":
     "Pre-fills --harness (and any unique verified --channel) in the local command. Your local CLI still owns the actual runtime selection.",
   "runtime.channelSelectionHint":
@@ -2226,6 +2237,9 @@ export const en = {
   "settings.assignExplicitManagersAndCollaborators":
     "Assign explicit managers and collaborators.",
   "timeline.messageTo": "Message {recipient}",
+  "timeline.queued": "Queued",
+  "timeline.starting": "Starting",
+  "timeline.running": "Running",
   "timeline.thinking": "Thinking",
   "timeline.failed": "Failed",
   "timeline.retrying": "Retrying…",

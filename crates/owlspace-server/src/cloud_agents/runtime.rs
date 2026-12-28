@@ -7,7 +7,7 @@ use owlspace_types::{
     fleet::DeliveryPurpose,
 };
 use serde_json::{Value, json};
-use sqlx::{PgPool, types::Json};
+use sqlx::{FromRow as _, PgPool, types::Json};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -20,7 +20,10 @@ use crate::{
         Reconciliation, UnavailableReason,
     },
     instructions::scope_name,
-    jobs::{DueJobHook, DueJobOutcome, JobError, JobFuture, WakeCoordinator},
+    jobs::{
+        DueJobHook, DueJobOutcome, JobError, JobFuture, WakeCoordinator,
+        scan::{QueueBackoffs, Sweep},
+    },
 };
 
 use super::{
@@ -49,18 +52,16 @@ pub(crate) struct CloudAgentRuntime {
     pool: PgPool,
     dispatch: Dispatch,
     scheduler_wake: WakeCoordinator,
+    lock_backoff: QueueBackoffs,
 }
 
 impl CloudAgentRuntime {
-    pub(crate) const fn new(
-        pool: PgPool,
-        dispatch: Dispatch,
-        scheduler_wake: WakeCoordinator,
-    ) -> Self {
+    pub(crate) fn new(pool: PgPool, dispatch: Dispatch, scheduler_wake: WakeCoordinator) -> Self {
         Self {
             pool,
             dispatch,
             scheduler_wake,
+            lock_backoff: QueueBackoffs::default(),
         }
     }
 
@@ -69,23 +70,23 @@ impl CloudAgentRuntime {
         Ok(())
     }
 
-    async fn process(&self, mut run: Run) -> Result<(), JobError> {
+    async fn process(&self, run: &mut Run) -> Result<(), JobError> {
         let claim = self
             .dispatch
             .byo_managed_claim(run.target(), run.attempt())
             .ok_or(JobError::HookFailed)?;
         match run.state.as_str() {
-            "pending_claim" => return self.acquire(&mut run, &claim).await,
-            "settling_success" | "settling_failure" => return self.settle(&mut run, &claim).await,
+            "pending_claim" => return self.acquire(run, &claim).await,
+            "settling_success" | "settling_failure" => return self.settle(run, &claim).await,
             _ => {}
         }
         if run.stop_requested_at.is_none() && run.state != "stopping" {
             match claim.reconcile().await {
                 Ok(Reconciliation::HeldByCaller(lease))
                     if Some(lease.claim_generation) == run.claim_generation => {}
-                Ok(_) => request_stop(&mut run),
-                Err(error) if closed(&error) => request_stop(&mut run),
-                Err(_) => return self.save(&run, RETRY).await,
+                Ok(_) => request_stop(run),
+                Err(error) if closed(&error) => request_stop(run),
+                Err(_) => return self.save(run, RETRY).await,
             }
         }
         let auth = &self.dispatch.auth;
@@ -93,10 +94,10 @@ impl CloudAgentRuntime {
             .runtime_cloud_connection(run.organization_id, run.machine_id, true)
             .await;
         let Ok((conn, configuration_revision)) = conn else {
-            return self.no_driver(&mut run).await;
+            return self.no_driver(run).await;
         };
         let Some(driver) = auth.cloud_drivers.get(conn.provider_kind) else {
-            return self.no_driver(&mut run).await;
+            return self.no_driver(run).await;
         };
         let provider = Provider {
             driver,
@@ -104,14 +105,14 @@ impl CloudAgentRuntime {
             configuration_revision,
         };
         match run.state.as_str() {
-            "submitting" => self.submit(&mut run, &provider).await,
-            "approving" => self.approve(&mut run, &claim, &provider).await,
-            "stopping" => self.stop(&mut run, &provider).await,
+            "submitting" => self.submit(run, &provider).await,
+            "approving" => self.approve(run, &claim, &provider).await,
+            "stopping" => self.stop(run, &provider).await,
             "running" if run.stop_requested_at.is_some() => {
                 run.state = "stopping".into();
-                self.save(&run, IMMEDIATE).await
+                self.save(run, IMMEDIATE).await
             }
-            "running" => self.observe(&mut run, &claim, &provider).await,
+            "running" => self.observe(run, &claim, &provider).await,
             _ => Err(JobError::HookFailed),
         }
     }
@@ -669,17 +670,50 @@ impl DueJobHook for CloudAgentRuntime {
         Box::pin(async move {
             let rows = store::take(pool, max_batch_size.min(CONCURRENT_ROWS)).await?;
             let mut processed = 0;
-            let mut work = stream::iter(rows.into_iter().map(|run| self.process(run)))
-                .buffer_unordered(CONCURRENT_ROWS as usize);
+            let mut work = stream::iter(rows.into_iter().map(|row| async move {
+                // Decode after taking the lease so a bad payload cannot strand its batch.
+                if let Ok(mut run) = Run::from_row(&row) {
+                    if let Err(error) = self.process(&mut run).await {
+                        tracing::warn!(%error, "cloud Agent run reconciliation failed");
+                    } else {
+                        return Ok::<_, JobError>(1);
+                    }
+                } else {
+                    tracing::warn!("cloud Agent reconciliation could not decode a run");
+                }
+                store::back_off_error(pool, &row).await?;
+                Ok(0)
+            }))
+            .buffer_unordered(CONCURRENT_ROWS as usize);
             while let Some(result) = work.next().await {
                 match result {
-                    Ok(()) => processed += 1,
-                    Err(error) => tracing::warn!(%error, "cloud Agent run reconciliation failed"),
+                    Ok(count) => processed += count,
+                    Err(error) => {
+                        tracing::warn!(%error, "could not back off cloud Agent reconciliation");
+                    }
                 }
             }
+            let deadlines = store::wake_deadlines(pool).await?;
+            let delay_ms = self.lock_backoff.next_for(
+                "cloud-runtime",
+                &Sweep {
+                    processed,
+                    busy: deadlines.head.is_some_and(|due| due <= deadlines.now),
+                },
+            );
+            let next_wake_at = if delay_ms == 0 {
+                deadlines.head
+            } else {
+                let retry_at = deadlines.now + Duration::milliseconds(delay_ms);
+                Some(
+                    deadlines
+                        .future
+                        .map_or(retry_at, |future| future.min(retry_at)),
+                )
+            };
             Ok(DueJobOutcome {
                 processed,
-                next_wake_at: store::next_wake(pool).await?,
+                next_wake_at,
             })
         })
     }

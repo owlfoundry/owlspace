@@ -388,7 +388,14 @@ async fn channel_failure_activity_tracks_message_sequence_and_only_latest_reserv
         .unwrap();
     let refusal = activities(&f.app, auth, &path).await;
     assert_eq!(refusal[0]["reason"], "executor_refused");
-    assert_eq!(refusal[0]["retryable"], false);
+    assert_eq!(refusal[0]["retryable"], true);
+    assert_eq!(refusal[0]["phase"], "failed");
+    sqlx::query("UPDATE deliveries SET reason='business_skip_disabled' WHERE id=$1")
+        .bind(parent)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    assert_eq!(activities(&f.app, auth, &path).await[0]["retryable"], false);
     assert_eq!(
         retry(&f.app, auth, &path, parent, Some("permanent"))
             .await

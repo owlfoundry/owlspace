@@ -496,6 +496,90 @@ async fn postpone(pool: &PgPool, id: Uuid) {
 }
 
 #[tokio::test]
+async fn cloud_runtime_poisoned_reconciliation_releases_lease_and_backs_off_until_success() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (_, delivery) = dispatch_card(&f, agent).await;
+    to_state(&f, delivery, "submitting").await;
+    let original: Value =
+        sqlx::query_scalar("SELECT offer_json FROM cloud_delivery_runs WHERE delivery_id=$1")
+            .bind(delivery)
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+    sqlx::query("UPDATE cloud_delivery_runs SET offer_json='{}'::jsonb WHERE delivery_id=$1")
+        .bind(delivery)
+        .execute(&pool)
+        .await
+        .unwrap();
+    for (index, seconds) in [30, 60, 180, 300, 900].into_iter().enumerate() {
+        due(&pool, delivery).await;
+        let start = OffsetDateTime::now_utc();
+        tick(&f.jobs).await;
+        let end = OffsetDateTime::now_utc();
+        let (count, safe, retry): (i16,bool,OffsetDateTime) = sqlx::query_as("SELECT reconcile_error_count,worker_lease_token IS NULL,next_poll_at FROM cloud_delivery_runs WHERE delivery_id=$1")
+            .bind(delivery).fetch_one(&pool).await.unwrap();
+        let shift = time::Duration::seconds(seconds);
+        assert!((start + shift..=end + shift).contains(&retry));
+        assert_eq!(count, i16::try_from(index + 1).unwrap());
+        assert!(safe, "the fenced failure releases the worker lease");
+    }
+    sqlx::query("UPDATE cloud_delivery_runs SET offer_json=$2 WHERE delivery_id=$1")
+        .bind(delivery)
+        .bind(original)
+        .execute(&pool)
+        .await
+        .unwrap();
+    to_state(&f, delivery, "running").await;
+    let count: i16 = sqlx::query_scalar(
+        "SELECT reconcile_error_count FROM cloud_delivery_runs WHERE delivery_id=$1",
+    )
+    .bind(delivery)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[tokio::test]
+async fn cloud_runtime_defers_a_locked_due_run_without_a_hot_tick() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let fake = Fake::default();
+    let (f, owner) = fixture(&url, &pool, |b| b.with_cloud_agent_driver(fake.clone())).await;
+    let (_, agent, _) = verified_agent(&f, &owner, "a13n_service", a13n_binding()).await;
+    let (_, delivery) = dispatch_card(&f, agent).await;
+    to_state(&f, delivery, "submitting").await;
+    due(&pool, delivery).await;
+    let mut lock = pool.begin().await.unwrap();
+    sqlx::query("SELECT delivery_id FROM cloud_delivery_runs WHERE delivery_id=$1 FOR UPDATE")
+        .bind(delivery)
+        .execute(&mut *lock)
+        .await
+        .unwrap();
+    for ms in [500, 1_000, 2_000] {
+        let before = OffsetDateTime::now_utc();
+        let wake = f
+            .jobs
+            .run_due_jobs(None)
+            .await
+            .unwrap()
+            .next_wake_at
+            .unwrap();
+        let after = OffsetDateTime::now_utc();
+        let shift = time::Duration::milliseconds(ms);
+        assert!((before + shift..=after + shift).contains(&wake));
+    }
+    lock.commit().await.unwrap();
+    to_state(&f, delivery, "running").await;
+}
+
+#[tokio::test]
 async fn cloud_runtime_claimed_card_work_has_priority_before_context_reservation() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;

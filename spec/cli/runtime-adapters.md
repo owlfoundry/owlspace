@@ -1,6 +1,6 @@
 # Runtime adapters
 
-The daemon starts and owns the configured runtime process tree and translates its native signals into delivery evidence. Use the harness's supported subprocess, app-server, ACP, PTY, or custom `exec` channel. Qualify a supported fallback before accepting a receipt; once accepted, keep the selected channel, Agent, and project pinned. Reconcile an uncertain native input before retrying it.
+The daemon starts and owns the configured runtime process tree and translates its native signals into delivery evidence. Use the harness's supported subprocess, app-server, ACP, PTY, or custom `exec` channel. Choose an eligible channel before accepting a receipt; once accepted, keep the selected channel, Agent, and project pinned. Reconcile an uncertain native input before retrying it.
 
 ## Settings and local precedence
 
@@ -20,7 +20,11 @@ Qualify `native_resume`, `live_steer`, and `confirmed_stop` for the detected ins
 
 `discover` and `qualify` report `unverified` when there is no evidence for the current installation, `failed` when a recorded trial did not establish unattended eligibility, and `qualified` when it did. After a rescan or reload changes the inventory, the daemon publishes a new runtime-state report against the last applied Machine binding snapshot. Publication is independent of binding refresh and acknowledgement.
 
-Native unattended selection requires a confirmed trial result (or fenced delivery adoption for interactive PTY) and a confirmed stop. Disable unproven resume and steer independently. Interactive PTY trials run against a disposable loopback delivery stub and private trial IPC root without production credentials to prove fenced `delivery input` adoption and owned PTY stop. OpenClaw channels (`gateway-ws` and `one-shot`) remain unavailable for unattended selection while detached or remote writers cannot be proven quiescent on interrupt. The Machine reports installed harnesses with their verified channels only; when a configured selection is unavailable, leave its effective settings unset and retain the configuration source.
+The daemon can advertise and launch a detected structured built-in channel with a stable installation fingerprint and a process lifecycle owned by the registered adapter. This includes Claude `headless-stream`, Codex `app-server`, supported ACP channels, and Pi `rpc`. PTY still requires a successful trial; OpenClaw keeps its separate enablement policy. An explicit harness or channel wins over detection. Implicit selection prefers an already verified eligible match over a newly launchable one.
+
+A launchable channel without matching trial evidence has `native_resume` and `live_steer` disabled. Keep subsequent inputs queued under the existing turn fences. Use fresh `StopEvidence` for every stop.
+
+Interactive PTY eligibility requires a successful trial. PTY trials run against a disposable loopback delivery stub and private trial IPC root without production credentials to prove fenced `delivery input` adoption and owned PTY stop. OpenClaw channels (`gateway-ws` and `one-shot`) remain unavailable for unattended selection while detached or remote writers cannot be proven quiescent on interrupt. The Machine reports channels eligible to launch; when a configured selection is unavailable, leave its effective settings unset and retain the configuration source.
 
 For native protocol adapters, initial setup has a 60-second budget; reopening an existing session allows up to 300 seconds for history replay. Allow 300 seconds after prompt submission for the first matching execution activity, or after launch for adapters that use a fenced fetch as their start signal. Each protocol stdin write has a 10-second timeout. After that evidence, the daemon follows the invocation until settlement or cancellation while the [execution lease](delivery-and-recovery.md#liveness-and-probes) remains current. Live steer has up to 15 seconds for adapter confirmation; native protocol stop has a 10-second grace before process cleanup.
 

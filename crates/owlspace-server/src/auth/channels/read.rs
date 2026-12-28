@@ -70,6 +70,13 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
                     } else {
                         dto::ChannelAgentActivityStatus::Failed
                     },
+                    phase: match row.phase.as_str() {
+                        "queued" => Some(dto::ChannelAgentActivityPhase::Queued),
+                        "starting" => Some(dto::ChannelAgentActivityPhase::Starting),
+                        "running" => Some(dto::ChannelAgentActivityPhase::Running),
+                        "failed" => Some(dto::ChannelAgentActivityPhase::Failed),
+                        _ => None,
+                    },
                     retryable: crate::dispatch::retryable_reason(row.reason.as_deref()),
                     reason: row.reason,
                     intervention_reason,

@@ -357,20 +357,8 @@ pub(crate) async fn run_due(
     batch: u32,
     can_launch: impl Fn() -> bool + Sync,
 ) -> Result<DueJobOutcome, JobError> {
-    // A replica started before the first webhook may lack a key. Fail the sweep so
-    // the scheduler retries, rather than hiding those deliveries from its next wake.
-    if webhook.is_none()
-        && sqlx::query_scalar::<_, bool>("SELECT EXISTS (SELECT 1 FROM outbound_webhooks)
-            AND EXISTS (SELECT 1 FROM notification_deliveries WHERE kind = 'webhook' AND state IN ('pending', 'sending'))")
-            .fetch_one(pool).await?
-    {
-        return Err(JobError::WebhookEncryption);
-    }
-    if push.is_none() && webhook.is_none() {
-        return Ok(DueJobOutcome::default());
-    }
     let can_launch = &can_launch;
-    run_deliveries(
+    let mut outcome = run_deliveries(
         pool,
         push.is_some(),
         webhook.is_some(),
@@ -421,7 +409,32 @@ pub(crate) async fn run_due(
             }
         },
     )
-    .await
+    .await?;
+    // A replica started before the first webhook may lack a key. Preserve its
+    // retries for a correctly configured replica without suppressing Web Push.
+    if webhook.is_none()
+        && let Some(wake) = delivery_wake(pool, false, true, true).await?
+    {
+        tracing::warn!(
+            queue = "webhook",
+            "notification queue lacks a usable key on this Core"
+        );
+        outcome.arm_earlier(wake);
+    }
+    Ok(outcome)
+}
+
+#[derive(Default)]
+struct DeliveryPass {
+    processed: u64,
+    busy: bool,
+    failed: bool,
+}
+
+impl DeliveryPass {
+    fn defer_overdue(&self) -> bool {
+        self.failed || (self.busy && self.processed == 0)
+    }
 }
 
 async fn run_deliveries<F>(
@@ -435,12 +448,15 @@ async fn run_deliveries<F>(
 where
     F: Future<Output = Result<u64, JobError>>,
 {
+    if !push && !webhook {
+        return Ok(DueJobOutcome::default());
+    }
     let queue = Queue::Notifications { push, webhook };
     let mut scan = Scan::open(pool, queue).await?;
     let mut processed = 0;
     let mut visits = batch.saturating_add(32);
-    let mut busy = false;
-    let mut failure = None;
+    let mut push_pass = DeliveryPass::default();
+    let mut webhook_pass = DeliveryPass::default();
     while visits > 0 && processed < u64::from(batch) && can_launch() {
         let remaining = batch - u32::try_from(processed).expect("bounded attempts");
         let candidates = scan
@@ -460,31 +476,56 @@ where
             .map(|(key, candidate)| {
                 visits -= 1;
                 scan.advance(key);
-                process(candidate)
+                let is_webhook = candidate.webhook_id.is_some();
+                let attempt = process(candidate);
+                async move { (is_webhook, attempt.await) }
             })
             .buffer_unordered(PARALLEL);
-        while let Some(result) = results.next().await {
+        while let Some((is_webhook, result)) = results.next().await {
+            let (pass, queue) = if is_webhook {
+                (&mut webhook_pass, "webhook")
+            } else {
+                (&mut push_pass, "push")
+            };
             match result {
-                Ok(0) => busy = true,
-                Ok(delta) => processed += delta,
+                Ok(0) => pass.busy = true,
+                Ok(delta) => {
+                    pass.processed += delta;
+                    processed += delta;
+                }
                 Err(error) => {
-                    busy = true;
-                    failure.get_or_insert(error);
+                    if !pass.failed {
+                        tracing::warn!(queue, %error, "notification queue encountered a failed row");
+                    }
+                    pass.failed = true;
                 }
             }
         }
-        if failure.is_some() {
-            break;
-        }
     }
-    scan.save(pool, busy).await?;
-    let next_wake_at = delivery_wake(pool, push, webhook, processed == 0).await?;
-    if let Some(error) = failure {
-        return Err(error.with_maintenance_wake(next_wake_at));
-    }
+    scan.save(
+        pool,
+        push_pass.busy || push_pass.failed || webhook_pass.busy || webhook_pass.failed,
+    )
+    .await?;
+    let (push_wake, webhook_wake) = tokio::try_join!(
+        async {
+            if push {
+                delivery_wake(pool, true, false, push_pass.defer_overdue()).await
+            } else {
+                Ok(None)
+            }
+        },
+        async {
+            if webhook {
+                delivery_wake(pool, false, true, webhook_pass.defer_overdue()).await
+            } else {
+                Ok(None)
+            }
+        },
+    )?;
     Ok(DueJobOutcome {
         processed,
-        next_wake_at,
+        next_wake_at: push_wake.into_iter().chain(webhook_wake).min(),
     })
 }
 

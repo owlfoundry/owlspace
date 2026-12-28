@@ -2788,6 +2788,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/auto-connect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["issue_auto_connect"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code": {
         parameters: {
             query?: never;
@@ -3667,6 +3683,19 @@ export interface components {
             role: components["schemas"]["OrgRole"];
             status: components["schemas"]["AccountStatus"];
         };
+        AgentAutoConnect: {
+            /** @description A stable Agent registration. Reauthorization retains the existing name and permissions. */
+            agent: components["schemas"]["AgentRegistrationRequest"];
+            harness: components["schemas"]["AutoConnectHarness"];
+        };
+        AgentAutoConnectIssued: {
+            /** Format: uuid */
+            agent_id: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            request_id: string;
+        };
         AgentConnectCodeIssued: {
             /** Format: uuid */
             agent_id: string;
@@ -3872,6 +3901,11 @@ export interface components {
             /** Format: int32 */
             current_days: number | null;
         };
+        /**
+         * @description Built-in harnesses that own a structured process and can be approved remotely.
+         * @enum {string}
+         */
+        AutoConnectHarness: "claude" | "codex" | "a13n-harness-ui" | "antigravity" | "opencode" | "gemini" | "cursor" | "pi" | "qwen-code" | "kimi-code" | "codebuddy" | "qwenpaw" | "trae" | "qoder" | "minimax-code" | "deepseek-harness" | "grok-build" | "copilot" | "kiro";
         AutomationConflict: {
             /** @enum {string} */
             code: "stale_revision";
@@ -4144,11 +4178,14 @@ export interface components {
             /** Format: uuid */
             delivery_id: string;
             intervention_reason?: components["schemas"]["CloudInterventionReason"] | null;
+            phase?: components["schemas"]["ChannelAgentActivityPhase"] | null;
             reason?: string | null;
             retryable: boolean;
             status: components["schemas"]["ChannelAgentActivityStatus"];
             updated_at: string;
         };
+        /** @enum {string} */
+        ChannelAgentActivityPhase: "queued" | "starting" | "running" | "failed";
         /** @enum {string} */
         ChannelAgentActivityStatus: "thinking" | "failed";
         ChannelCreationPolicy: {
@@ -16674,6 +16711,45 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    issue_auto_connect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AgentAutoConnect"];
+            };
+        };
+        responses: {
+            /** @description Machine Owner authorized automatic Agent connection */
+            201: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AgentAutoConnectIssued"];
+                };
             };
             /** @description Authentication or action failed */
             default: {

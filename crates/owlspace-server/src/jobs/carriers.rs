@@ -584,7 +584,10 @@ async fn settle_binding(
             WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
             AND c.kind = 'machine' AND c.state = 'open' AND c.kick_requested_at IS NULL) THEN NULL
         WHEN binding_version > $4 THEN statement_timestamp()
-        ELSE statement_timestamp() + interval '30 seconds' END
+        ELSE statement_timestamp() + (CASE binding_retry_count
+            WHEN 0 THEN 30 WHEN 1 THEN 60 WHEN 2 THEN 180 WHEN 3 THEN 300 ELSE 900 END) * interval '1 second' END,
+        binding_retry_count=CASE WHEN binding_version=$4 AND binding_version>acked_binding_version
+            THEN least(binding_retry_count+1,5) ELSE binding_retry_count END
         WHERE (organization_id, id, binding_lease_until) = ($1, $2, $3)")
         .bind(binding.organization_id).bind(binding.id).bind(binding.binding_lease_until).bind(binding.binding_version)
         .execute(&mut *tx).await?;

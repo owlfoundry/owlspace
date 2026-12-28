@@ -28,7 +28,7 @@ use super::{
     stdio::Stdio,
 };
 use crate::{
-    daemon::report::Report,
+    daemon::{profile::Refresh, report::Report},
     state::{ProfileState, StateError, StateResult},
 };
 
@@ -1141,17 +1141,25 @@ async fn collect_probe(
     }
 }
 
+fn account_probe_delay() -> Duration {
+    let jitter = u64::try_from(Uuid::new_v4().as_u128() % 31_000).expect("bounded jitter");
+    Duration::from_secs(180) + Duration::from_millis(jitter)
+}
+
 pub(in crate::daemon) async fn publish(
     machine: MachineClient,
     state: ProfileState,
     mut reports: watch::Receiver<Option<std::sync::Arc<Report>>>,
+    mut refresh: watch::Receiver<Refresh>,
     observed: observed::Observed,
 ) {
-    let mut timer = time::interval(Duration::from_secs(60));
-    timer.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+    let mut probe_at = time::Instant::now() + account_probe_delay();
+    let mut probe = true;
+    let mut checked_login = None;
     let mut cleared = None;
     let mut logins = tokio::task::JoinSet::new();
     loop {
+        let connection = refresh.borrow_and_update().connection_generation;
         let report = reports.borrow_and_update().clone();
         if state.runtime_accounts_configured()
             && let Some(report) = report
@@ -1162,23 +1170,31 @@ pub(in crate::daemon) async fn publish(
             } else {
                 BTreeMap::new()
             };
-            let slots = state.runtime_account_slots().unwrap_or_default();
-            if enabled
-                || cleared != Some(report.binding_version)
-                || slots.iter().any(|(_, pending)| *pending)
-                || state
-                    .unregistering_runtime_accounts()
-                    .is_ok_and(|slots| !slots.is_empty())
+            let login_signal = (report.binding_version, connection);
+            if !enabled {
+                checked_login = None;
+            } else if logins.is_empty()
+                && !programs.is_empty()
+                && checked_login != Some(login_signal)
             {
-                if logins.is_empty()
-                    && !programs.is_empty()
-                    && let Ok(Some(claim)) = request(machine.claim_runtime_login()).await
+                checked_login = Some(login_signal);
+                if let Ok(Some(claim)) = request(machine.claim_runtime_login()).await
                     && let Some(program) = programs.get(&claim.provider)
                 {
                     let (machine, state, program) =
                         (machine.clone(), state.clone(), program.to_path_buf());
                     logins.spawn(async move { login(&machine, &state, &program, claim).await });
                 }
+            }
+            let slots = state.runtime_account_slots().unwrap_or_default();
+            if probe
+                && (enabled
+                    || cleared != Some(report.binding_version)
+                    || slots.iter().any(|(_, pending)| *pending)
+                    || state
+                        .unregistering_runtime_accounts()
+                        .is_ok_and(|slots| !slots.is_empty()))
+            {
                 let mut input = report_accounts(&state, &report, &programs, &observed, slots).await;
                 if enabled != state.runtime_accounts_enabled().unwrap_or(false) {
                     continue;
@@ -1199,10 +1215,21 @@ pub(in crate::daemon) async fn publish(
                 }
             }
         }
+        if probe {
+            probe_at = time::Instant::now() + account_probe_delay();
+        }
+        probe = false;
         tokio::select! {
-            changed = reports.changed() => if changed.is_err() { return },
-            _ = logins.join_next(), if !logins.is_empty() => {},
-            _ = timer.tick() => {},
+            changed = reports.changed() => {
+                if changed.is_err() { return; }
+                probe = true;
+            },
+            changed = refresh.changed() => if changed.is_err() { return },
+            _ = logins.join_next(), if !logins.is_empty() => {
+                checked_login = None;
+                probe = true;
+            },
+            () = time::sleep_until(probe_at) => probe = true,
         }
     }
 }
@@ -1219,6 +1246,108 @@ mod tests {
         let slots = [(local, true), (web, true), (active, false)];
         assert_eq!(pending_publication_slots(&slots, false), [web]);
         assert_eq!(pending_publication_slots(&slots, true), [local, web]);
+    }
+
+    #[tokio::test]
+    async fn idle_account_probes_outlive_hibernation_and_login_claims_follow_signals() {
+        use axum::{
+            Json, Router,
+            routing::{post, put},
+        };
+        use owlspace_client::{MachineCredential, OwlSpaceClient};
+        use owlspace_types::runtime_accounts::RuntimeAccountReportReceipt;
+        use std::sync::Arc;
+        use tokio::{net::TcpListener, sync::mpsc};
+
+        use crate::state::{CredentialBackend, StateHome, tests::write_profile};
+
+        async fn receive(
+            event: &mut mpsc::UnboundedReceiver<(&'static str, time::Instant)>,
+            expected: &str,
+        ) -> time::Instant {
+            let (kind, at) = time::timeout(Duration::from_secs(2), event.recv())
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(kind, expected);
+            at
+        }
+
+        let temp = tempfile::tempdir().unwrap();
+        let home = StateHome::open(temp.path().canonicalize().unwrap().join("state")).unwrap();
+        let state = write_profile(&home, CredentialBackend::File);
+        state.set_runtime_accounts(true).unwrap();
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let machine = OwlSpaceClient::new(&origin)
+            .unwrap()
+            .machine(MachineCredential::new("fixture-machine").unwrap());
+        let (events, mut event) = mpsc::unbounded_channel();
+        let claims = events.clone();
+        let mock = Router::new()
+            .route(
+                "/api/machine/runtime-logins/claim",
+                post(move || async move {
+                    claims.send(("claim", time::Instant::now())).unwrap();
+                    Json(Value::Null)
+                }),
+            )
+            .route(
+                "/api/machine/runtime-accounts",
+                put(move || async move {
+                    events.send(("probe", time::Instant::now())).unwrap();
+                    Json(RuntimeAccountReportReceipt::default())
+                }),
+            );
+        let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        let report = |binding_version| {
+            Arc::new(Report {
+                runtime: Vec::new(),
+                binding_version,
+                native_candidates: BTreeMap::from([(
+                    RuntimeAccountProvider::Codex,
+                    vec![PathBuf::from("unused-login-program")],
+                )]),
+                codex_targets: Vec::new(),
+                shared_targets: BTreeMap::new(),
+                directories: Vec::new(),
+                unavailable: 0,
+            })
+        };
+        let (reports, rx) = watch::channel(Some(report(1)));
+        let (refresh, refresh_rx) = watch::channel(Refresh::default());
+        let publisher = tokio::spawn(publish(
+            machine,
+            state,
+            rx,
+            refresh_rx,
+            observed::Observed::default(),
+        ));
+        receive(&mut event, "claim").await;
+        let first_probe = receive(&mut event, "probe").await;
+        // Let the response finish before jumping over the former 60s interval.
+        time::sleep(Duration::from_millis(25)).await;
+        time::pause();
+        time::advance(Duration::from_secs(60)).await;
+        time::advance(Duration::from_secs(60)).await;
+        assert!(event.try_recv().is_err());
+        time::advance(Duration::from_secs(92)).await;
+        time::resume();
+        let second_probe = receive(&mut event, "probe").await;
+        assert!(second_probe.duration_since(first_probe) > Duration::from_secs(120));
+        assert!(second_probe.duration_since(first_probe) < Duration::from_secs(215));
+        assert!((0..64).all(|_| {
+            (Duration::from_secs(180)..Duration::from_secs(211)).contains(&account_probe_delay())
+        }));
+
+        assert!(reports.send(Some(report(2))).is_ok());
+        receive(&mut event, "claim").await;
+        receive(&mut event, "probe").await;
+        Refresh::on_connect(&refresh);
+        receive(&mut event, "claim").await;
+        drop(reports);
+        publisher.await.unwrap();
+        server.abort();
     }
 
     #[tokio::test]

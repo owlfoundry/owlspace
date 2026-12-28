@@ -1099,7 +1099,7 @@ async fn write_suspension_defers_without_failing_or_reserving() {
         .await,
         0
     );
-    assert_eq!(count(&f, "SELECT count(*) FROM trigger_runs WHERE trigger_id = $1 AND state = 'pending_selection' AND retry_at > clock_timestamp()", trigger.id).await, 1);
+    assert_eq!(count(&f, "SELECT count(*) FROM trigger_runs WHERE trigger_id = $1 AND state = 'pending_selection' AND retry_at > clock_timestamp() + interval '120 seconds' AND write_suspension_retry_at=retry_at", trigger.id).await, 1);
     assert_eq!(
         count(
             &f,
@@ -1109,28 +1109,38 @@ async fn write_suspension_defers_without_failing_or_reserving() {
         .await,
         0
     );
+    let parked: bool = sqlx::query_scalar("SELECT retry_at > clock_timestamp() + interval '120 seconds' AND write_suspension_retry_at=retry_at FROM schedules WHERE id=$1")
+        .bind(schedule.id).fetch_one(&f.pool).await.unwrap();
+    assert!(parked);
+    let mut tx = f.auth.begin().await.unwrap();
+    f.auth
+        .authority()
+        .fence_organization_write(&mut tx, f.scope.organization_id, &[])
+        .await
+        .unwrap();
     sqlx::query("UPDATE organizations SET name='Restored' WHERE id=$1")
         .bind(f.scope.organization_id)
-        .execute(&f.pool)
+        .execute(&mut *tx)
         .await
         .unwrap();
-    let parked: bool =
-        sqlx::query_scalar("SELECT retry_at > clock_timestamp() FROM schedules WHERE id=$1")
-            .bind(schedule.id)
-            .fetch_one(&f.pool)
+    let now = OffsetDateTime::now_utc();
+    assert!(
+        !owlspace_server::automation::resume_write_suspended(&mut tx, Uuid::new_v4(), now)
             .await
-            .unwrap();
-    assert!(parked);
-    sqlx::query("UPDATE schedules SET retry_at=clock_timestamp() WHERE id=$1")
-        .bind(schedule.id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    sqlx::query("UPDATE trigger_runs SET retry_at=clock_timestamp() WHERE trigger_id=$1")
-        .bind(trigger.id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
+            .unwrap()
+    );
+    assert!(
+        owlspace_server::automation::resume_write_suspended(&mut tx, f.scope.organization_id, now)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !owlspace_server::automation::resume_write_suspended(&mut tx, f.scope.organization_id, now)
+            .await
+            .unwrap()
+    );
+    tx.commit().await.unwrap();
+    owlspace_server::jobs::record_committed_wake(now);
     f.jobs.run_due_jobs(None).await.unwrap();
     assert_eq!(
         latest_schedule_run(&f, schedule.id).await.2,

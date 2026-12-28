@@ -163,6 +163,80 @@ pub struct AgentCredentialIssued {
     pub credential: String,
 }
 
+/// Built-in harnesses that own a structured process and can be approved remotely.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum AutoConnectHarness {
+    Claude,
+    Codex,
+    A13nHarnessUi,
+    Antigravity,
+    Opencode,
+    Gemini,
+    Cursor,
+    Pi,
+    QwenCode,
+    KimiCode,
+    Codebuddy,
+    Qwenpaw,
+    Trae,
+    Qoder,
+    MinimaxCode,
+    DeepseekHarness,
+    GrokBuild,
+    Copilot,
+    Kiro,
+}
+
+impl AutoConnectHarness {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Claude => "claude",
+            Self::Codex => "codex",
+            Self::A13nHarnessUi => "a13n-harness-ui",
+            Self::Antigravity => "antigravity",
+            Self::Opencode => "opencode",
+            Self::Gemini => "gemini",
+            Self::Cursor => "cursor",
+            Self::Pi => "pi",
+            Self::QwenCode => "qwen-code",
+            Self::KimiCode => "kimi-code",
+            Self::Codebuddy => "codebuddy",
+            Self::Qwenpaw => "qwenpaw",
+            Self::Trae => "trae",
+            Self::Qoder => "qoder",
+            Self::MinimaxCode => "minimax-code",
+            Self::DeepseekHarness => "deepseek-harness",
+            Self::GrokBuild => "grok-build",
+            Self::Copilot => "copilot",
+            Self::Kiro => "kiro",
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentAutoConnect {
+    /// A stable Agent registration. Reauthorization retains the existing name and permissions.
+    pub agent: AgentRegistrationRequest,
+    pub harness: AutoConnectHarness,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+pub struct AgentAutoConnectIssued {
+    pub agent_id: Uuid,
+    pub request_id: Uuid,
+    #[schema(format = DateTime)]
+    pub expires_at: String,
+}
+
+#[derive(Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AgentConnectClaim {
+    pub request_id: Uuid,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct AgentConnectCodeIssued {
     pub agent_id: Uuid,
@@ -354,6 +428,9 @@ pub struct ObservedAgentRuntimeState {
 #[serde(transparent)]
 pub struct SetAgentRuntimeConfig(pub Option<AgentRuntimeConfig>);
 
+/// Optional fencing header for Machine runtime-state reports.
+pub const RUNTIME_STATE_BINDING_VERSION: &str = "x-owlspace-binding-version";
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ReportRuntimeState {
@@ -465,6 +542,13 @@ pub struct MachineBindingAgent {
     pub agent_id: Uuid,
     pub name: String,
     pub desired_runtime_config: Option<AgentRuntimeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_connect_request_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(format = DateTime)]
+    pub auto_connect_expires_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_connect_harness: Option<AutoConnectHarness>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub desired_runtime_account: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

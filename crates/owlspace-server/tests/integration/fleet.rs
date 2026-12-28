@@ -1,3 +1,4 @@
+mod auto_connect;
 mod avatars;
 mod connect_codes;
 pub(super) mod gateway;

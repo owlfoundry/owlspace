@@ -1854,6 +1854,9 @@ mod tests {
                     default_project_id: None,
                     projects: Vec::new(),
                     agents: vec![MachineBindingAgent {
+                        auto_connect_request_id: None,
+                        auto_connect_expires_at: None,
+                        auto_connect_harness: None,
                         agent_id: agent,
                         name: "Test Agent".into(),
                         desired_runtime_account: None,

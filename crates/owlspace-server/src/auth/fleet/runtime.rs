@@ -1,12 +1,15 @@
 use owlspace_types::fleet::{
-    AgentRuntimeConfig, ObservedAgentRuntimeState, ObservedMachineRuntimeCapabilities,
+    AgentRuntimeConfig, MachineKind, ObservedAgentRuntimeState, ObservedMachineRuntimeCapabilities,
     ReportRuntimeState, SetAgentRuntimeConfig, normalize_runtime_model_id,
 };
 use sqlx::types::Json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
-use super::{MACHINE_PREFIX, bump_bindings, load_machine_credential, lock_machine};
+use super::{
+    MACHINE_PREFIX, MachineKindExt, bump_bindings, denied, load_machine, load_machine_credential,
+    lock_machine,
+};
 use crate::{
     auth::{AuthError, AuthService, Result, Secret, VerifiedSession},
     authority::{
@@ -36,6 +39,35 @@ impl AuthService {
         let machine = self
             .lock_settings_machine(&mut tx, scope, machine_id, caller, actor.organization_role)
             .await?;
+        let row = load_machine(&mut tx, machine, false).await?;
+        if row.kind == MachineKind::LocalDaemon.as_str() {
+            let previous: Option<Json<AgentRuntimeConfig>> = sqlx::query_scalar(
+                "SELECT desired_runtime_config FROM agents WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4) AND removed_at IS NULL",
+            ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine_id).bind(agent_id)
+                .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
+            let lane = |value: Option<&AgentRuntimeConfig>| {
+                value.map_or_else(
+                    || (None, None),
+                    |config| (config.harness.clone(), config.channel.clone()),
+                )
+            };
+            if lane(previous.as_ref().map(|value| &value.0)) != lane(config.as_ref()) {
+                if row.owner_account_id != caller.account_id {
+                    return Err(denied());
+                }
+                sqlx::query(
+                    "UPDATE agent_connect_codes SET consumed_at = clock_timestamp()
+                    WHERE (organization_id,workspace_id,machine_id,agent_id) = ($1,$2,$3,$4)
+                      AND auto_request_id IS NOT NULL AND consumed_at IS NULL",
+                )
+                .bind(scope.organization_id)
+                .bind(scope.workspace_id)
+                .bind(machine_id)
+                .bind(agent_id)
+                .execute(&mut *tx)
+                .await?;
+            }
+        }
         let updated = sqlx::query(
             "UPDATE agents SET desired_runtime_config = $5, observed_runtime_account = NULL
              WHERE (organization_id, workspace_id, machine_id, id) = ($1, $2, $3, $4)
@@ -66,9 +98,14 @@ impl AuthService {
         Ok(wake)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "lock, validate, and record one atomic Machine report"
+    )]
     pub(super) async fn report_runtime_state(
         &self,
         bearer: &str,
+        binding_version: Option<i64>,
         mut input: ReportRuntimeState,
     ) -> Result<()> {
         normalize_report(&mut input)?;
@@ -102,6 +139,18 @@ impl AuthService {
         .await?;
         lock_machine(&mut tx, machine).await?;
         load_machine_credential(&mut tx, &secret).await?;
+        if let Some(version) = binding_version {
+            let current: i64 = sqlx::query_scalar(
+                "SELECT binding_version FROM machines WHERE (organization_id,id) = ($1,$2)",
+            )
+            .bind(machine.organization_id)
+            .bind(machine.id)
+            .fetch_one(&mut *tx)
+            .await?;
+            if version != current {
+                return Err(AuthError::Conflict);
+            }
+        }
         if attached.len() != workspaces.len() {
             return Err(AuthError::NotFound);
         }

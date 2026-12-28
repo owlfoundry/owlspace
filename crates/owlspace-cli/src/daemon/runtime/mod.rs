@@ -202,22 +202,24 @@ pub(super) trait RuntimeAdapter: Send + Sync {
     }
 }
 
-pub(super) fn qualified(
+pub(super) fn with_capability_evidence(
     adapter: Box<dyn RuntimeAdapter>,
-    capabilities: Qualification,
+    evidence: Option<&Qualification>,
 ) -> Box<dyn RuntimeAdapter> {
-    Box::new(Qualified {
+    Box::new(CapabilityLimited {
         adapter,
-        capabilities,
+        native_resume: evidence.is_some_and(|proof| proof.native_resume),
+        live_steer: evidence.is_some_and(|proof| proof.live_steer),
     })
 }
 
-struct Qualified {
+struct CapabilityLimited {
     adapter: Box<dyn RuntimeAdapter>,
-    capabilities: Qualification,
+    native_resume: bool,
+    live_steer: bool,
 }
 
-impl RuntimeAdapter for Qualified {
+impl RuntimeAdapter for CapabilityLimited {
     fn probe(&self) -> Option<String> {
         self.adapter.probe()
     }
@@ -248,7 +250,7 @@ impl RuntimeAdapter for Qualified {
     }
 
     fn allows_resume(&self) -> bool {
-        self.capabilities.native_resume
+        self.native_resume && self.adapter.allows_resume()
     }
 
     fn multi_root_support(&self) -> MultiRootSupport {
@@ -256,6 +258,6 @@ impl RuntimeAdapter for Qualified {
     }
 
     fn allows_steer(&self) -> bool {
-        self.capabilities.live_steer
+        self.live_steer && self.adapter.allows_steer()
     }
 }

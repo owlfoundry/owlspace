@@ -8,7 +8,7 @@ use crate::{
     authority::WorkspaceScope,
     jobs::{
         DueJobOutcome, GatewayAttempt, GatewayClient, JobRunner, WakeCoordinator,
-        scan::{Attempt, Queue},
+        scan::{Attempt, Queue, QueueBackoffs},
     },
 };
 
@@ -96,6 +96,7 @@ pub(crate) async fn run(
     gateway: Option<&GatewayClient>,
     max: u32,
     deadline: Instant,
+    backoffs: &QueueBackoffs,
 ) -> Result<DueJobOutcome> {
     let sweep = Queue::Dispatch.scan(pool,
         ",machine_id, route_mode='managed' AS managed,
@@ -111,8 +112,8 @@ pub(crate) async fn run(
     // Claims settle before reading the deadline. A failed push may replace its
     // attempt lease with the earlier retry deadline, including in external mode.
     let (dispatch_wake, status_wake) = tokio::try_join!(
-        Queue::Dispatch.wake(pool, sweep.back_off()),
-        Queue::Status.wake(pool, hints.back_off()),
+        Queue::Dispatch.wake(pool, &sweep, backoffs),
+        Queue::Status.wake(pool, &hints, backoffs),
     )?;
     Ok(DueJobOutcome {
         processed: sweep.processed + hints.processed,
@@ -270,12 +271,10 @@ async fn mark_offered(
     now: OffsetDateTime,
     deadline: OffsetDateTime,
 ) -> Result<()> {
-    // Replaying the same offer does not create a new observable status generation.
+    // Offers are still queued in the user-visible projection.
     sqlx::query("UPDATE deliveries SET state='offered',attempt_generation=$4,offer_epoch=$5,
         first_offered_at=COALESCE(first_offered_at,$6),claim_by=$7,attempt_lease_until=$8,retry_at=NULL,
-        receipted_at=NULL,route_resolution=CASE WHEN attempt_generation<>$4 THEN NULL ELSE route_resolution END,
-        status_dirty_generation=status_dirty_generation+(attempt_generation<>$4)::int,
-        status_dirty_at=CASE WHEN attempt_generation<>$4 THEN clock_timestamp() ELSE status_dirty_at END,updated_at=$6
+        receipted_at=NULL,route_resolution=CASE WHEN attempt_generation<>$4 THEN NULL ELSE route_resolution END
         WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
         .bind(k.scope.organization_id)
         .bind(k.scope.workspace_id)

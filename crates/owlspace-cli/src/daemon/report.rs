@@ -4,7 +4,7 @@ use std::time::Duration;
 use owlspace_client::{ClientError, MachineClient};
 use owlspace_types::fleet::{
     AgentRuntimeConfig, MachineBindingSnapshot, ProjectDirectories, ProjectDirectory,
-    ReportAgentRuntimeState, ReportRuntimeState, normalize_runtime_model_id,
+    ReportAgentRuntimeState, ReportRuntimeState, RuntimeConfigSource, normalize_runtime_model_id,
 };
 use tokio::{sync::watch, time};
 
@@ -146,38 +146,24 @@ impl Settings {
         }
         let harness = config.harness.as_deref().and_then(harnesses::find);
         let custom = harness.is_some_and(harnesses::HarnessSpec::is_exec);
-        if !custom {
-            let harnesses = inventory.report();
-            let (harness, channel) = harnesses
-                .iter()
-                .filter(|item| {
-                    config
-                        .harness
-                        .as_ref()
-                        .is_none_or(|name| *name == item.harness)
-                })
-                .find_map(|item| {
-                    item.available_channels
-                        .iter()
-                        .find(|channel| config.channel.as_ref().is_none_or(|name| name == *channel))
-                        .map(|channel| (item.harness.clone(), channel.clone()))
-                })?;
-            config.harness = Some(harness);
-            config.channel = Some(channel);
-        } else if config.channel.is_none() {
-            config.channel = Some(harness?.channels.first()?.canonical_id.into());
-        }
+        let record = if custom {
+            if config.channel.is_none() {
+                config.channel = Some(harness?.channels.first()?.canonical_id.into());
+            }
+            None
+        } else {
+            let record =
+                inventory.preferred(config.harness.as_deref(), config.channel.as_deref())?;
+            config.harness = Some(record.installation.harness.clone());
+            config.channel = Some(record.installation.channel.clone());
+            Some(record)
+        };
         let selection = IntegrationSelection {
             harness: config.harness.clone()?,
             channel: config.channel.clone()?,
             exec: manifest.and_then(|item| item.exec).filter(|_| custom),
         };
         selection.validate().ok()?;
-        let record = if custom {
-            None
-        } else {
-            Some(inventory.record(&selection.harness, &selection.channel)?)
-        };
         let adapter = runtime::resolve(
             &selection,
             config,
@@ -185,7 +171,7 @@ impl Settings {
         )?;
         adapter.probe()?;
         let adapter = match record {
-            Some(record) => runtime::qualified(adapter, record.evidence.clone()),
+            Some(record) => runtime::with_capability_evidence(adapter, record.evidence.as_ref()),
             None => adapter,
         };
         Some((selection, adapter))
@@ -196,6 +182,7 @@ impl Settings {
         snapshot: &MachineBindingSnapshot,
         mut manifest: impl FnMut(AgentKey) -> Option<IntegrationSelection>,
         mut connected: impl FnMut(AgentKey) -> bool,
+        mut auto_connect_pending: impl FnMut(AgentKey) -> bool,
     ) -> Report {
         let Some(inventory) = self.inventory.observed() else {
             // Keep the last confirmed runtime observations in Core until we
@@ -222,7 +209,17 @@ impl Settings {
                     agent_id: agent.agent_id,
                 };
                 let (effective, selected) =
-                    self.select(key, agent.desired_runtime_config.as_ref(), manifest(key));
+                    if agent.auto_connect_request_id.is_some() || auto_connect_pending(key) {
+                        (
+                            EffectiveRuntimeConfig {
+                                config: AgentRuntimeConfig::default(),
+                                source: RuntimeConfigSource::AutoDetected,
+                            },
+                            None,
+                        )
+                    } else {
+                        self.select(key, agent.desired_runtime_config.as_ref(), manifest(key))
+                    };
                 unavailable += usize::from(selected.is_none());
                 if let Some((_, adapter)) = &selected
                     && connected(key)
@@ -334,7 +331,9 @@ pub(super) async fn publish(
                 return;
             }
             let runtime_result = if let Some(request) = batch {
-                machine.put_runtime_state(request).await
+                machine
+                    .put_runtime_state_for_binding(report.binding_version, request)
+                    .await
             } else {
                 Ok(())
             };
@@ -345,10 +344,18 @@ pub(super) async fn publish(
             if reports.has_changed().unwrap_or(true) {
                 break;
             }
-            if runtime_result.is_ok() {
-                batch = batches.next();
-            }
-            if directory_result.is_ok() && runtime_result.is_ok() {
+            let settled = match runtime_result {
+                Ok(()) => {
+                    batch = batches.next();
+                    true
+                }
+                Err(ClientError::Conflict(_)) => {
+                    batch = None;
+                    true
+                }
+                Err(_) => false,
+            };
+            if directory_result.is_ok() && settled {
                 if batch.is_none() {
                     break;
                 }
@@ -487,6 +494,9 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
             projects: Vec::new(),
             agents: (1..=2049)
                 .map(|id| MachineBindingAgent {
+                    auto_connect_request_id: None,
+                    auto_connect_expires_at: None,
+                    auto_connect_harness: None,
                     agent_id: Uuid::from_u128(id),
                     name: "Test Agent".into(),
                     desired_runtime_account: None,
@@ -505,7 +515,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
                 .collect(),
         }],
     };
-    let report = settings.report(&snapshot, |_| None, |_| false);
+    let report = settings.report(&snapshot, |_| None, |_| false, |_| false);
     let sizes: Vec<_> = report
         .runtime
         .iter()
