@@ -266,7 +266,40 @@ impl InventoryState {
 #[derive(Clone, Default, Eq, PartialEq)]
 pub(in crate::daemon) struct Inventory {
     detected: Vec<DetectedHarness>,
-    qualified: Vec<QualificationRecord>,
+    channels: Vec<AvailableChannel>,
+}
+
+#[derive(Clone, Eq, PartialEq)]
+pub(in crate::daemon) struct AvailableChannel {
+    pub installation: Installation,
+    pub evidence: Option<Qualification>,
+}
+
+impl AvailableChannel {
+    fn admit(
+        installation: Installation,
+        channel: &ChannelSpec,
+        cache: &Qualifications,
+    ) -> Option<Self> {
+        let evidence = match cache.lookup(&installation) {
+            Some(record) if eligible(channel, record) => Some(record.evidence.clone()),
+            None if starts_without_trial(channel.protocol) => None,
+            _ => return None,
+        };
+        Some(Self {
+            installation,
+            evidence,
+        })
+    }
+}
+
+// These registry-owned subprocess protocols establish process ownership at launch.
+// Capability evidence is still required to resume or steer a native thread.
+const fn starts_without_trial(protocol: Protocol) -> bool {
+    matches!(
+        protocol,
+        Protocol::ClaudeStream | Protocol::CodexAppServer | Protocol::AcpV1 | Protocol::PiRpc
+    )
 }
 
 impl Inventory {
@@ -288,11 +321,9 @@ impl Inventory {
                 .iter()
                 .filter_map(|channel| {
                     let installation = item.installation(channel)?;
-                    let record = cache.lookup(&installation)?;
-                    eligible(channel, record).then(|| {
-                        inventory.qualified.push(record.clone());
-                        channel.canonical_id.to_owned()
-                    })
+                    let available = AvailableChannel::admit(installation, channel, &cache)?;
+                    inventory.channels.push(available);
+                    Some(channel.canonical_id.to_owned())
                 })
                 .collect();
             inventory.detected.push(DetectedHarness {
@@ -312,29 +343,36 @@ impl Inventory {
                 let name = &harness.harness;
                 harness
                     .available_channels
-                    .retain(|channel| self.record(name, channel).is_some());
+                    .retain(|channel| self.channel(name, channel).is_some());
                 harness
             })
             .collect()
     }
 
-    pub(in crate::daemon) fn record(
+    fn channel(&self, harness: &str, channel: &str) -> Option<&AvailableChannel> {
+        self.preferred(Some(harness), Some(channel))
+    }
+
+    pub(in crate::daemon) fn preferred(
         &self,
-        harness: &str,
-        channel: &str,
-    ) -> Option<&QualificationRecord> {
-        let harness = harnesses::find(harness)?;
-        let channel = harness.channel(channel)?;
-        self.qualified.iter().find(|record| {
-            let installation = &record.installation;
-            installation.harness == harness.canonical_id
-                && installation.channel == channel.canonical_id
-                && installation
-                    .binary_fingerprint
-                    .matches_file(&installation.binary_canonical_path)
-                && resolve_candidates(harness.candidates).as_ref()
-                    == Some(&installation.binary_canonical_path)
-        })
+        harness: Option<&str>,
+        channel: Option<&str>,
+    ) -> Option<&AvailableChannel> {
+        self.channels
+            .iter()
+            .filter(|record| {
+                let installation = &record.installation;
+                harness.is_none_or(|name| name == installation.harness)
+                    && channel.is_none_or(|name| name == installation.channel)
+                    && installation
+                        .binary_fingerprint
+                        .matches_file(&installation.binary_canonical_path)
+                    && harnesses::find(&installation.harness).is_some_and(|spec| {
+                        resolve_candidates(spec.candidates).as_ref()
+                            == Some(&installation.binary_canonical_path)
+                    })
+            })
+            .min_by_key(|record| record.evidence.is_none())
     }
 }
 
@@ -1179,6 +1217,43 @@ mod tests {
                 .lookup(&switched.installation(original).unwrap())
                 .is_none()
         );
+    }
+
+    #[test]
+    fn structured_builtin_launches_without_qualification_but_has_no_resume_or_steer() {
+        let path = protocol_tests::fixture_bin().canonicalize().unwrap();
+        let harness = harnesses::find("claude").unwrap();
+        let detected = Detected {
+            harness,
+            binary_fingerprint: BinaryFingerprint::read(&path, "9.8.7".into()),
+            entry: Some(path),
+            wire_version: None,
+        };
+        let stream = harness.channel("headless-stream").unwrap();
+        let pty = harness.channel("interactive-pty").unwrap();
+        let cache = Qualifications::default();
+        assert!(
+            AvailableChannel::admit(detected.installation(pty).unwrap(), pty, &cache).is_none()
+        );
+        let available =
+            AvailableChannel::admit(detected.installation(stream).unwrap(), stream, &cache)
+                .unwrap();
+        assert!(available.evidence.is_none());
+        let selection = IntegrationSelection {
+            harness: "claude".into(),
+            channel: "headless-stream".into(),
+            exec: None,
+        };
+        let installation = &available.installation;
+        let bare = resolve(
+            &selection,
+            &AgentRuntimeConfig::default(),
+            Some(installation),
+        )
+        .unwrap();
+        assert!(bare.allows_resume() && bare.allows_steer());
+        let fenced = super::super::with_capability_evidence(bare, available.evidence.as_ref());
+        assert!(!fenced.allows_resume() && !fenced.allows_steer());
     }
 
     #[test]

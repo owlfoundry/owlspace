@@ -288,6 +288,14 @@ impl CredentialStore {
         if self.state.profile()?.installation_id != self.profile.installation_id {
             return Err(StateError::InvalidState);
         }
+        self.put_indexed_locked(identity, secret)
+    }
+
+    pub(super) fn put_indexed_locked(
+        &self,
+        identity: CredentialIdentity,
+        secret: Secret,
+    ) -> StateResult<()> {
         if self.backend() == CredentialBackend::Os && identity != CredentialIdentity::Machine {
             let path = self.state.dir.join("native-keys.json");
             let mut index: NativeKeys = storage::load(&path, Format::Json)?.unwrap_or_default();

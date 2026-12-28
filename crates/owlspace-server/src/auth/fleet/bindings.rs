@@ -323,12 +323,24 @@ impl AuthService {
                 (SELECT a.workspace_id, 1::smallint, a.id, '00000000-0000-0000-0000-000000000000'::uuid,
                     jsonb_build_object('kind','agent','workspace_id',a.workspace_id,'agent',jsonb_build_object(
                         'agent_id',a.id,'name',a.name,'desired_runtime_config',a.desired_runtime_config,
+                        'auto_connect_request_id',intent.auto_request_id,'auto_connect_expires_at',intent.expires_at,
+                        'auto_connect_harness',intent.approved_harness,
                         'desired_runtime_account',a.desired_runtime_account,'runtime_account_generation',a.runtime_account_generation,
                         'runtime_account_policy_revision',CASE WHEN a.allowed_runtime_accounts IS NOT NULL THEN a.runtime_account_policy_revision END,
                         'runtime_account_eligible',EXISTS (SELECT 1 FROM agent_credentials c WHERE c.revoked_at IS NULL AND
                             (c.organization_id,c.workspace_id,c.agent_id,c.credential_version) =
                             (a.organization_id,a.workspace_id,a.id,a.credential_version))))
                  FROM bindings b JOIN agents a USING (organization_id,workspace_id,machine_id)
+                 JOIN machines m ON (m.organization_id,m.id) = (b.organization_id,b.machine_id)
+                 LEFT JOIN LATERAL (
+                    SELECT c.auto_request_id, c.expires_at, c.approved_harness FROM agent_connect_codes c
+                    WHERE (c.organization_id,c.workspace_id,c.machine_id,c.agent_id,c.issued_by_account_id) =
+                          (a.organization_id,a.workspace_id,a.machine_id,a.id,m.owner_account_id)
+                      AND c.expected_machine_credential_version = m.credential_version
+                      AND c.approved_harness = a.desired_runtime_config->>'harness'
+                      AND c.consumed_at IS NULL AND c.expires_at > statement_timestamp()
+                    ORDER BY c.created_at DESC LIMIT 1
+                 ) intent ON true
                  WHERE a.removed_at IS NULL AND ($3 IS NULL OR (a.workspace_id,1,a.id) > ($3,$4,$5::uuid))
                  ORDER BY a.workspace_id,a.id LIMIT $8)
                 UNION ALL

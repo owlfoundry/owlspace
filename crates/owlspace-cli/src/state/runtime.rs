@@ -4,6 +4,7 @@ use owlspace_types::fleet::{
     AgentRuntimeConfig, BoundProject, MachineBindingSnapshot, RuntimeConfigSource,
 };
 use serde::{Deserialize, Serialize};
+use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
 use super::{
@@ -54,9 +55,18 @@ pub struct BindingConfig {
     pub configs: AgentConfigs,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     accounts: BTreeMap<Uuid, BTreeMap<Uuid, AccountSelection>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    auto_connect_deadlines: BTreeMap<Uuid, BTreeMap<Uuid, i64>>,
 }
 
 impl BindingConfig {
+    pub(crate) fn connecting(&self, key: AgentKey) -> bool {
+        self.auto_connect_deadlines
+            .get(&key.workspace_id)
+            .and_then(|agents| agents.get(&key.agent_id))
+            .is_some_and(|&expiry| expiry > OffsetDateTime::now_utc().unix_timestamp())
+    }
+
     pub(crate) fn account(&self, key: AgentKey) -> AccountSelection {
         self.accounts
             .get(&key.workspace_id)
@@ -169,6 +179,7 @@ impl ProfileState {
         }
         let mut configs = AgentConfigs::default();
         let mut accounts = BTreeMap::new();
+        let mut auto_connect_deadlines = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut workspace_names = BTreeMap::new();
         let mut workspace_routes = BTreeMap::new();
         for binding in &snapshot.bindings {
@@ -183,6 +194,16 @@ impl ProfileState {
             );
             let agents = configs.workspaces.entry(binding.workspace_id).or_default();
             for agent in &binding.agents {
+                if agent.auto_connect_request_id.is_some()
+                    && !agent.runtime_account_eligible
+                    && let Some(expires) = agent.auto_connect_expires_at.as_deref()
+                    && let Ok(expires) = OffsetDateTime::parse(expires, &Rfc3339)
+                {
+                    auto_connect_deadlines
+                        .entry(binding.workspace_id)
+                        .or_default()
+                        .insert(agent.agent_id, expires.unix_timestamp());
+                }
                 if agent.runtime_account_generation != 0
                     || agent.desired_runtime_account.is_some()
                     || agent.runtime_account_policy_revision.is_some()
@@ -214,6 +235,7 @@ impl ProfileState {
                 workspace_routes,
                 configs,
                 accounts,
+                auto_connect_deadlines,
             },
             true,
         )?;

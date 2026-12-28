@@ -1,5 +1,6 @@
 //! Local multi-profile daemon and its private control protocol.
 
+mod auto_connect;
 mod carrier;
 pub mod ipc;
 mod orchestrator;

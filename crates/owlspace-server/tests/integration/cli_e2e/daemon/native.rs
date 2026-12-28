@@ -154,8 +154,8 @@ async fn finish_dm(
 ) -> (Uuid, String) {
     h.post(dm, epoch, "Deterministic native turn").await;
     let delivery = h.channel_delivery(dm, epoch, previous).await;
-    let (claim, _, _) = h.running(delivery).await;
-    let attempt = h.attempt(delivery, 1);
+    let (claim, _, _, generation) = h.running(delivery).await;
+    let attempt = h.attempt(delivery, generation);
     assert_eq!(attempt["fence"]["claim_generation"], json!(claim));
     assert_eq!(attempt["plan"]["pin"]["cwd"], json!(project));
     assert!(attempt["invocation_ref"]["id"].is_string());
@@ -981,7 +981,7 @@ async fn exact_attention_steer(channel: Channel) {
     let (daemon, _) = h.start(0).await;
     let card = h.card().await;
     let work = h.dispatch(card, "native-steer-work").await;
-    let (claim, _, _) = h.running(work).await;
+    let (claim, _, _, _) = h.running(work).await;
     let attention = h.attention(card).await;
     h.succeeded(attention).await;
     assert_eq!(h.running(work).await.0, claim);
@@ -1057,11 +1057,36 @@ async fn pg17_cli_daemon_periodic_inventory_withdraws_channel_without_fetching_b
     let snapshot = h.machine.get_bindings().await.unwrap();
     h.traffic.deny_bindings.store(true, Ordering::Relaxed);
     let binding_reads = h.traffic.binding_reads.load(Ordering::Relaxed);
-    fs::write(
-        h.cli.fixture_path().unwrap().join("claude.version"),
-        "9.8.8",
-    )
-    .unwrap();
+    let bin = h.cli.fixture_path().unwrap();
+    let machine_path = format!(
+        "{BROWSER}/organizations/{}/machines/{}",
+        h.f.scope.organization_id, snapshot.machine_id
+    );
+    // A version change invalidates trial evidence but leaves the structured channel available.
+    fs::write(bin.join("claude.version"), "9.8.8").unwrap();
+    eventually(async || {
+        h.run_jobs().await;
+        let machine = expect(
+            call(
+                &h.f.app,
+                Method::GET,
+                &machine_path,
+                Value::Null,
+                Some(&h.owner),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
+        machine["observed_runtime_capabilities"]["harnesses"]
+            .as_array()?
+            .contains(
+                &json!({"harness":"claude","available_channels":[CLAUDE.id],"version":"9.8.8"}),
+            )
+            .then_some(())
+    })
+    .await;
+    fs::remove_file(bin.join(CLAUDE.binary)).unwrap();
     let path = format!("/machines/{}/agents/{}", snapshot.machine_id, h.agent);
     let state = eventually(async || {
         h.run_jobs().await;
@@ -1076,21 +1101,27 @@ async fn pg17_cli_daemon_periodic_inventory_withdraws_channel_without_fetching_b
     .await;
     assert_eq!(state["config_source"], "local_override");
     assert!(state["effective"]["channel"].is_null());
-    let path = format!(
-        "{BROWSER}/organizations/{}/machines/{}",
-        h.f.scope.organization_id, snapshot.machine_id
-    );
-    let machine = expect(
-        call(&h.f.app, Method::GET, &path, Value::Null, Some(&h.owner)).await,
-        StatusCode::OK,
-    )
-    .await;
-    assert!(
+    eventually(async || {
+        h.run_jobs().await;
+        let machine = expect(
+            call(
+                &h.f.app,
+                Method::GET,
+                &machine_path,
+                Value::Null,
+                Some(&h.owner),
+            )
+            .await,
+            StatusCode::OK,
+        )
+        .await;
         machine["observed_runtime_capabilities"]["harnesses"]
-            .as_array()
-            .unwrap()
-            .contains(&json!({"harness":"claude","available_channels":[],"version":"9.8.8"}))
-    );
+            .as_array()?
+            .iter()
+            .all(|runtime| runtime["harness"] != CLAUDE.harness)
+            .then_some(())
+    })
+    .await;
     let status = h.cli.run(&["daemon", "status"], None, 0).await;
     assert_eq!(
         status["data"]["profiles"][0]["unavailable_agents"], 1,

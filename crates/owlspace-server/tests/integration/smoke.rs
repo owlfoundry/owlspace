@@ -701,6 +701,11 @@ async fn assert_full_history(pool: &PgPool) {
             20_261_227_000_002,
             20_261_227_000_003,
             20_261_227_000_004,
+            20_261_228_000_001,
+            20_261_228_000_002,
+            20_261_228_000_003,
+            20_261_228_000_004,
+            20_261_228_000_005,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -909,6 +914,10 @@ async fn assert_baseline_constraints_and_seed(pool: &PgPool) {
         "space_paths_current_version_fk",
         "memory_files_namespace_check",
         "skills_namespace_check",
+        "deliveries_transport_refusal_count_range",
+        "machines_binding_retry_count_range",
+        "cloud_delivery_runs_reconcile_error_count_range",
+        "agent_connect_codes_auto_shape",
     ] {
         assert!(constraints.contains_key(name), "missing {name}");
     }

@@ -80,6 +80,9 @@ pub enum MachineWsFrame {
         delivery_id: Uuid,
         attempt_generation: i64,
         reason: WakeupRefusalReason,
+        /// The daemon has ruled out a transient preparation race.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        confirmed_incompatible: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         blocker_delivery_id: Option<Uuid>,
         #[serde(skip_serializing_if = "Option::is_none")]

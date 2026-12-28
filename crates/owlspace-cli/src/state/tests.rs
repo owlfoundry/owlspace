@@ -188,7 +188,7 @@ fn profile_value(backend: CredentialBackend) -> Profile {
     }
 }
 
-fn write_profile(home: &StateHome, backend: CredentialBackend) -> ProfileState {
+pub(crate) fn write_profile(home: &StateHome, backend: CredentialBackend) -> ProfileState {
     let alias = "test-profile".parse().unwrap();
     let state = home.profile_path(&alias);
     storage::private_dir(&state.dir).unwrap();
@@ -503,6 +503,9 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
             default_project_id: None,
             projects: Vec::new(),
             agents: vec![MachineBindingAgent {
+                auto_connect_request_id: None,
+                auto_connect_expires_at: None,
+                auto_connect_harness: None,
                 agent_id: AGENT,
                 name: "Test Agent".into(),
                 desired_runtime_account: None,
@@ -1237,6 +1240,79 @@ fn integration_assets_remain_owned_only_while_their_digest_matches() {
     assert_eq!(fs::read(&skill).unwrap(), [0xff, 0xfe]);
     assert!(!hook.exists());
     assert!(!manifest.exists());
+}
+
+#[test]
+fn auto_connect_recovers_a_persisted_credential_without_taking_local_override_ownership() {
+    use owlspace_types::fleet::AutoConnectHarness;
+    let (_tmp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let profile = state.profile().unwrap();
+    let alias = "test-profile".parse().unwrap();
+    let target = state.integration(&alias, INSTALLATION, WORKSPACE, AGENT);
+    let credentials = state.credentials().unwrap();
+    let slot = CredentialIdentity::Agent {
+        workspace_id: WORKSPACE,
+        agent_id: AGENT,
+    };
+    let expires = time::OffsetDateTime::now_utc() + time::Duration::minutes(10);
+    credentials
+        .put(slot, Secret::new("old-test-credential".into()))
+        .unwrap();
+    let intent = Uuid::new_v4();
+    target
+        .prepare_auto_connect(&profile, intent, AutoConnectHarness::Codex, expires)
+        .unwrap();
+    assert_eq!(target.recover_auto_connect(&profile).unwrap(), Some(false));
+    assert!(target.selection().unwrap().is_none());
+    assert!(
+        target
+            .store_auto_connect(
+                &profile,
+                intent,
+                &Secret::new("issued-test-credential".into())
+            )
+            .unwrap()
+    ); // interrupt after credential storage, before install
+    target
+        .prepare_auto_connect(&profile, intent, AutoConnectHarness::Codex, expires)
+        .unwrap();
+    assert_eq!(target.recover_auto_connect(&profile).unwrap(), Some(true));
+    assert_eq!(target.selection().unwrap().unwrap().harness, "codex");
+    assert!(target.local_selection().unwrap().is_none());
+    assert_eq!(target.recover_auto_connect(&profile).unwrap(), None);
+    let late = Uuid::new_v4();
+    let secret = Secret::new("replacement-test-credential".into());
+    target
+        .prepare_auto_connect(&profile, late, AutoConnectHarness::Pi, expires)
+        .unwrap();
+    credentials
+        .put(slot, Secret::new("new-manual-credential".into()))
+        .unwrap();
+    assert!(!target.store_auto_connect(&profile, late, &secret).unwrap());
+    assert_eq!(target.recover_auto_connect(&profile).unwrap(), Some(true));
+    assert_eq!(
+        credentials.get(slot).unwrap().expose(),
+        "new-manual-credential"
+    );
+    assert_eq!(target.selection().unwrap().unwrap().harness, "codex");
+    let explicit = integration_selection();
+    target.install(Some(&explicit)).unwrap();
+    let replacement = Uuid::new_v4();
+    target
+        .prepare_auto_connect(&profile, replacement, AutoConnectHarness::Pi, expires)
+        .unwrap();
+    assert!(
+        target
+            .store_auto_connect(&profile, replacement, &secret)
+            .unwrap()
+    );
+    assert_eq!(target.recover_auto_connect(&profile).unwrap(), Some(true));
+    assert_eq!(
+        credentials.get(slot).unwrap().expose(),
+        "replacement-test-credential"
+    );
+    assert_eq!(target.local_selection().unwrap(), Some(explicit));
 }
 
 #[test]

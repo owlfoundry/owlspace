@@ -86,7 +86,14 @@ function parseMachineFrame(
       reason === "incompatible" ||
       reason === "project_roots_unavailable" ||
       reason === "multi_root_unsupported")
-    ? { type: frame.type, ...fields, reason }
+    ? {
+        type: frame.type,
+        ...fields,
+        reason,
+        ...(reason === "incompatible" && frame.confirmed_incompatible === true
+          ? { confirmed_incompatible: true }
+          : {}),
+      }
     : null;
 }
 

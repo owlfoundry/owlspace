@@ -301,6 +301,134 @@ test("failed tick retries from completion with a persisted ramp and resets on su
   assert.equal(storage.getAlarm(), Date.now() + 30_250);
 });
 
+const wakeHeader = (at) => ({
+  "x-owlspace-next-wake-at": new Date(at).toISOString(),
+});
+
+test("failed ticks ignore their own overdue wake, keep a future wake and allow healthy backlog", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  t.mock.method(Math, "random", () => 0);
+  const results = [
+    () =>
+      new Response(null, { status: 503, headers: wakeHeader(Date.now() - 1) }),
+    () => new Response(null, { status: 503, headers: wakeHeader(Date.now()) }),
+    () => new Response(null, { status: 503 }),
+    () =>
+      new Response(null, {
+        status: 503,
+        headers: wakeHeader(Date.now() + 5_000),
+      }),
+    () =>
+      Response.json({
+        processed: 20,
+        next_wake_at: new Date(Date.now()).toISOString(),
+      }),
+    clean,
+  ];
+  const { storage, replacement } = fixtureScheduler(() => results.shift()());
+  await replacement().armEarlier(Date.now());
+  for (const delay of [30_000, 60_000, 180_000, 5_000, 0]) {
+    await storage.fire(replacement());
+    assert.equal(storage.getAlarm(), Date.now() + delay);
+    t.mock.timers.setTime(storage.getAlarm());
+  }
+  await storage.fire(replacement());
+  assert.equal(storage.getAlarm(), null);
+});
+
+test("unknown mutation traffic cannot advance a failed tick but a concurrent commit can", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  t.mock.method(Math, "random", () => 0);
+  const pending = Promise.withResolvers();
+  let attempts = 0;
+  const { storage, replacement } = fixtureScheduler(() => {
+    attempts += 1;
+    return attempts === 2
+      ? pending.promise
+      : new Response(null, { status: 503 });
+  });
+  const env = {
+    CORE_SCHEDULER: { idFromName: (name) => name, get: replacement },
+  };
+  const unknown = () => armFrom(env, new Response(null, { status: 503 }), true);
+  await replacement().armEarlier(Date.now());
+  await storage.fire(replacement());
+  t.mock.timers.setTime(storage.getAlarm());
+  const running = replacement();
+  await storage.fire(running, false);
+  await unknown();
+  pending.resolve(
+    new Response(null, { status: 503, headers: wakeHeader(Date.now()) }),
+  );
+  await Promise.all(running.ctx.background);
+  const retry = Date.now() + 60_000;
+  assert.equal(storage.getAlarm(), retry);
+  await unknown();
+  assert.equal(storage.getAlarm(), retry);
+  const committed = Date.now() + 1_000;
+  await armFrom(
+    env,
+    new Response(null, { headers: wakeHeader(committed) }),
+    true,
+  );
+  assert.equal(storage.getAlarm(), committed);
+});
+
+test("an unknown mutation during a retry survives a successful empty result", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  t.mock.method(Math, "random", () => 0);
+  const pending = Promise.withResolvers();
+  const results = [
+    new Response(null, { status: 503 }),
+    pending.promise,
+    clean(),
+  ];
+  const { storage, replacement } = fixtureScheduler(() => results.shift());
+  const env = {
+    CORE_SCHEDULER: { idFromName: (name) => name, get: replacement },
+  };
+  await replacement().armEarlier(Date.now());
+  await storage.fire(replacement());
+  t.mock.timers.setTime(storage.getAlarm());
+  const running = replacement();
+  await storage.fire(running, false);
+  await armFrom(env, new Response(null, { status: 503 }), true);
+  assert.ok(storage.getAlarm() > Date.now());
+  pending.resolve(clean());
+  await Promise.all(running.ctx.background);
+  assert.equal(storage.getAlarm(), Date.now() + 30_000);
+  t.mock.timers.setTime(storage.getAlarm());
+  await storage.fire(replacement());
+  assert.equal(storage.getAlarm(), null);
+  assert.deepEqual(results, []);
+});
+
+test("maintenance can supply its own due hint while its retry is independent of the failed tick", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
+  t.mock.method(Math, "random", () => 0);
+  const operations = [];
+  const { storage, replacement } = fixtureScheduler((request) => {
+    const operation = new URL(request.url).pathname.split("/").at(-1);
+    operations.push(operation);
+    if (operations.length <= 2) {
+      return new Response(null, {
+        status: 503,
+        headers: wakeHeader(Date.now()),
+      });
+    }
+    return clean();
+  });
+  await replacement().scheduleMaintenance();
+  await storage.fire(replacement());
+  assert.equal(storage.getAlarm(), Date.now());
+  await storage.fire(replacement());
+  assert.equal(storage.getAlarm(), Date.now() + 30_000);
+  t.mock.timers.setTime(storage.getAlarm());
+  await storage.fire(replacement());
+  assert.deepEqual(operations, ["tick", "maintenance", "tick", "maintenance"]);
+  assert.equal(storage.getAlarm(), null);
+});
+
 test("cron persists due and maintenance separately, preserving a concurrent real wake and retrying maintenance", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 1_000_000 });
   t.mock.method(Math, "random", () => 0);

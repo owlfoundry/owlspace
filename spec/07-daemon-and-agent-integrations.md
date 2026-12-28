@@ -68,13 +68,15 @@ For a matching active Channel or DM turn, prefer verified live steer. Submit a s
 
 An [explicit human retry](05-event-bus-wakeup-and-loop-guard.md#human-retry) creates a new delivery and claim lifecycle. Use that delivery's own input identity and retain its fixed range across pagination. Recover a lost acknowledgement through reconciliation of the original attempt; use its existing identity and fences until Core confirms the outcome.
 
+The Channel and DM activity projection distinguishes `queued`, `starting`, `running`, and `failed`. Only a current, fresh running observation for the active claim and carrier epoch can show `running`. A fresh transition from `Event::Running` publishes a browser invalidation through the durable status outbox. Failure reasons come from Core's safe public reason codes.
+
 ## Runtime integration
 
-[Runtime adapters](cli/runtime-adapters.md) bind a runtime selected by the local operator to the authorized Agent. Capabilities determine how the executor supplies input and observes completion. The runtime retains its own tools, credentials, and approvals.
+[Runtime adapters](cli/runtime-adapters.md) bind a runtime selected by the local operator to the authorized Agent. Capabilities determine how the executor supplies input and observes completion. The runtime retains its own tools, credentials, and approvals. Launch eligibility for a detected, process-owned structured channel does not establish native resume or live steer; those capabilities require matching trial evidence. Each stop uses evidence from that stop attempt.
 
 ### Runtime configuration and observation
 
-An Agent's desired runtime configuration stores portable adapter settings in Core. The Machine receives the settings with the [versioned binding snapshot](09-http-ws-cli-and-mcp-contracts.md#fleet-runtime-configuration). The executor resolves settings in order: explicit local override, synced desired value, then auto-detection. Clearing the desired settings leaves local selection and auto-detection in control.
+An Agent's desired runtime configuration stores portable adapter settings in Core. The Machine receives the settings with the [versioned binding snapshot](09-http-ws-cli-and-mcp-contracts.md#fleet-runtime-configuration). The executor resolves settings in order: explicit local override, synced desired value, then auto-detection. A daemon-managed integration does not count as a local override. On owner-bound Local Machines, only the Machine Owner can change or clear the desired harness or channel.
 
 A Machine reports its detected runtime capabilities and the effective configuration and source for its attached Agents. Desired and observed values are independent: a successful write records intent; an observation reports the selected adapter and channel, resolved model and effort overrides, and the Agent's admission threshold for concurrent turns in the shared daemon profile. The threshold counts other Agents' turns and reserves no capacity for the Agent. A native turn supplies separate evidence that a runtime accepted a model or effort override. Executables, arguments, paths, and credentials stay local.
 

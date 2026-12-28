@@ -392,7 +392,15 @@ function AgentActivity({
             {activity.intervention_reason
               ? codeLabel(t, activity.intervention_reason)
               : activity.status === "thinking"
-                ? t("timeline.thinking")
+                ? t(
+                    activity.phase === "queued"
+                      ? "timeline.queued"
+                      : activity.phase === "starting"
+                        ? "timeline.starting"
+                        : activity.phase === "running"
+                          ? "timeline.running"
+                          : "timeline.thinking",
+                  )
                 : skipped
                   ? codeLabel(t, "business_skip")
                   : t("timeline.failed")}

@@ -658,10 +658,21 @@ export const zh = {
     "若尚未验证且你同意运行一次合成测试轮次（将调用你的模型服务商并可能产生费用），请手动运行：",
   "runtime.qualifyGuidanceUnknownHarness":
     "从 discover 输出中选择实际检测到的运行时 ID，再对该 ID 执行本地 owlspace integrate qualify。",
+  "runtime.connectionMethod": "连接方式",
+  "runtime.connectAutomatically": "自动连接",
+  "runtime.connectInTerminal": "在终端连接",
+  "runtime.autoConnectHarnessHint":
+    "选择已安装在此机器上的运行时。守护进程上线后会自动连接。",
+  "runtime.chooseAutoHarness": "选择内置运行时",
+  "runtime.renewAutoConnect": "重新授权",
+  "runtime.autoConnectExpired":
+    "授权已过期。重新授权后，此机器有 10 分钟完成连接。",
+  "runtime.autoConnectWaiting":
+    "此机器有 10 分钟使用 {harness} 建立连接。你可以关闭此窗口。",
   "runtime.harnessSelectionHint":
-    "仅用于预填本地命令中的 --harness（及唯一已验证的 --channel）；实际运行时选择仍由本机 CLI 决定。",
+    "仅用于预填本地命令中的 --harness（若只有一个可用通道，也会预填 --channel）；实际运行时选择仍由本机 CLI 决定。",
   "runtime.channelSelectionHint":
-    "可选：预填该运行时已验证的 --channel，不选时由本机 CLI 自行确认。",
+    "可选：将此运行时的可用通道预填为 --channel，不选时由本机 CLI 自行确认。",
   "runtime.registerForMachineInWorkspace":
     "在工作区「{workspace}」的机器「{machine}」上注册 Agent。",
   "runtime.attachWorkspacesStep": "关联工作区",
@@ -1925,6 +1936,7 @@ export const zh = {
   "runtimeAccounts.login.expired": "本次登录请求已过期。",
   "runtime.detectedRuntimes": "检测到的运行时",
   "runtime.reported": "已上报",
+  "runtime.noAvailableChannels": "无可用通道",
   "runtime.noVerifiedChannels": "未验证可用的连接方式",
   "runtime.concurrentTurns": "共享并发上限",
   "runtime.configuredRuntime": "服务端设置",
@@ -2174,6 +2186,9 @@ export const zh = {
     "Agent 必须收到明确邀请后才能加入此私密频道。",
   "settings.assignExplicitManagersAndCollaborators": "指定频道管理者和协作者。",
   "timeline.messageTo": "消息 {recipient}",
+  "timeline.queued": "排队中",
+  "timeline.starting": "启动中",
+  "timeline.running": "运行中",
   "timeline.thinking": "思考中",
   "timeline.failed": "失败",
   "timeline.retrying": "正在重试…",

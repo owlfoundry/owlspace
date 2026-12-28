@@ -261,6 +261,7 @@ pub(crate) struct ChannelActivity {
     pub agent_id: Uuid,
     pub delivery_id: Uuid,
     pub live: bool,
+    pub phase: String,
     pub reason: Option<String>,
     pub intervention: Option<String>,
     pub updated_at: OffsetDateTime,
@@ -274,6 +275,7 @@ pub(crate) fn retryable_reason(reason: Option<&str>) -> bool {
                 | "claim_deadline_expired"
                 | "delivery_deadline_expired"
                 | "executor_failed"
+                | "executor_refused"
                 | "project_roots_unavailable"
                 | "multi_root_unsupported"
         )
@@ -415,6 +417,7 @@ pub(crate) async fn channel_activities(
     sqlx::query_as(AssertSqlSafe(format!("WITH candidates AS (
         SELECT d.id,d.target_agent_id,d.state,d.reason,d.reserved_at,d.updated_at,d.failure_channel_seq,
             d.organization_id,d.workspace_id,d.attempt_generation,d.claim_generation,d.terminal_operation_id,
+            d.machine_id,d.task_status,d.task_observed_at,d.task_carrier_epoch,
             COALESCE(CASE d.state
             WHEN 'pending' THEN LEAST(d.claim_by,d.pending_since + $5::bigint * interval '1 second')>statement_timestamp()
             WHEN 'offered' THEN d.claim_by>statement_timestamp()
@@ -433,6 +436,14 @@ pub(crate) async fn channel_activities(
         ORDER BY target_agent_id, is_live DESC, reserved_at DESC, id DESC
     )
     SELECT d.target_agent_id AS agent_id,d.id AS delivery_id,d.is_live AS live,
+        CASE WHEN NOT d.is_live THEN 'failed'
+            WHEN d.state <> 'claimed' THEN 'queued'
+            WHEN d.task_status='running' AND d.task_observed_at>statement_timestamp()-$6::bigint*interval '1 second'
+                AND (d.task_carrier_epoch IS NULL OR EXISTS (SELECT 1 FROM ws_connections c
+                    WHERE (c.organization_id,c.workspace_id,c.machine_id,c.connection_epoch)=
+                        (d.organization_id,d.workspace_id,d.machine_id,d.task_carrier_epoch)
+                    AND c.state='open' AND c.kick_requested_at IS NULL)) THEN 'running'
+            ELSE 'starting' END AS phase,
         CASE WHEN NOT d.is_live AND d.reason IN ('execution_lease_expired','claim_deadline_expired',
             'delivery_deadline_expired','executor_failed','executor_refused','project_roots_unavailable',
             'multi_root_unsupported','business_skip_disabled',
@@ -443,7 +454,7 @@ pub(crate) async fn channel_activities(
             AND m.entry_kind='message' AND m.seq>d.failure_channel_seq
     )) ORDER BY d.target_agent_id")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(epoch)
-        .bind(MAX_PENDING_AGE.whole_seconds()).fetch_all(db).await
+        .bind(MAX_PENDING_AGE.whole_seconds()).bind(RUN_LEASE.whole_seconds()).fetch_all(db).await
 }
 
 /// Projects tasks for Cards already admitted by the caller's read snapshot.

@@ -254,7 +254,7 @@ impl CoreWs {
                         Some(row.connection_epoch),
                     )
                     .await?;
-                    let changed = sqlx::query("UPDATE machines SET binding_retry_at = statement_timestamp(), binding_lease_until = NULL
+                    let changed = sqlx::query("UPDATE machines SET binding_retry_at = statement_timestamp(), binding_lease_until = NULL, binding_retry_count = 0
                         WHERE (organization_id, id) = ($1, $2) AND binding_version > acked_binding_version")
                         .bind(scope.organization_id).bind(machine).execute(&mut *tx).await?.rows_affected();
                     let due = crate::dispatch::wake_carrier(&mut tx, scope, machine).await?;
@@ -327,6 +327,7 @@ impl CoreWs {
                 delivery_id,
                 attempt_generation,
                 reason,
+                confirmed_incompatible,
                 blocker_delivery_id,
                 blocker_claim_generation,
             } => (
@@ -336,7 +337,13 @@ impl CoreWs {
                     match (reason, blocker_delivery_id, blocker_claim_generation) {
                         (WakeupRefusalReason::Capacity, None, None) => Refusal::Capacity,
                         (WakeupRefusalReason::Draining, None, None) => Refusal::Draining,
-                        (WakeupRefusalReason::Incompatible, None, None) => Refusal::Incompatible,
+                        (WakeupRefusalReason::Incompatible, None, None) => {
+                            if confirmed_incompatible == Some(true) {
+                                Refusal::ConfirmedIncompatible
+                            } else {
+                                Refusal::Incompatible
+                            }
+                        }
                         (WakeupRefusalReason::ProjectRootsUnavailable, None, None) => {
                             Refusal::ProjectRootsUnavailable
                         }
@@ -441,7 +448,8 @@ async fn binding_ack(
     }
     let changed = sqlx::query("UPDATE machines SET acked_binding_version = GREATEST(acked_binding_version, $3),
                     binding_retry_at = CASE WHEN binding_version = $3 THEN NULL ELSE binding_retry_at END,
-                    binding_lease_until = CASE WHEN binding_version = $3 THEN NULL ELSE binding_lease_until END
+                    binding_lease_until = CASE WHEN binding_version = $3 THEN NULL ELSE binding_lease_until END,
+                    binding_retry_count = CASE WHEN binding_version = $3 THEN 0 ELSE binding_retry_count END
                     WHERE (organization_id, id) = ($1, $2) AND $3 <= binding_version")
                     .bind(scope.organization_id).bind(machine).bind(binding_version).execute(&mut **tx).await?.rows_affected();
     Ok(changed != 0)

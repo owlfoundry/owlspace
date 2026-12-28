@@ -2,15 +2,15 @@ use crate::{
     auth::AuthFailure,
     auth_openapi::{endpoint, json_endpoint},
     fleet::{
-        AgentConnectCodeIssued, AgentConnectExchange, AgentCredentialIssued, AgentRegistration,
-        AgentRegistrationRequest, CreateWorkspaceProject, DefaultAgentSelection,
-        DefaultProjectSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
-        EnrollmentReceipt, EnrollmentRedemption, EnrollmentRequest, Instructions,
-        MachineBindingManifest, MachineBindingPage, MachineBindingPageQuery,
-        MachineCredentialIssued, MachineProjectDirectories, MachineRegistration,
-        ProjectDirectories, ProjectRootMappings, ReportRuntimeState, SetAgentRuntimeConfig,
-        UpdateWorkspaceProject, WorkspaceMachine, WorkspaceMachineAgents, WorkspaceProject,
-        WorkspaceProjects,
+        AgentAutoConnect, AgentAutoConnectIssued, AgentConnectClaim, AgentConnectCodeIssued,
+        AgentConnectExchange, AgentCredentialIssued, AgentRegistration, AgentRegistrationRequest,
+        CreateWorkspaceProject, DefaultAgentSelection, DefaultProjectSelection, EnrollmentApproval,
+        EnrollmentInspection, EnrollmentIssued, EnrollmentReceipt, EnrollmentRedemption,
+        EnrollmentRequest, Instructions, MachineBindingManifest, MachineBindingPage,
+        MachineBindingPageQuery, MachineCredentialIssued, MachineProjectDirectories,
+        MachineRegistration, ProjectDirectories, ProjectRootMappings, ReportRuntimeState,
+        SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachine, WorkspaceMachineAgents,
+        WorkspaceProject, WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -88,6 +88,10 @@ endpoint!(revoke_agent, delete "/api/browser/organizations/{org}/workspaces/{wor
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(issue_agent_connect_code, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code", 201 "Agent and one-time connection code issued" => AgentConnectCodeIssued,
     request_body (content = AgentRegistrationRequest),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+json_endpoint!(issue_auto_connect, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/auto-connect", 201 "Machine Owner authorized automatic Agent connection" => AgentAutoConnectIssued,
+    request_body (content = AgentAutoConnect),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 json_endpoint!(replace_agent_connect_code, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code", 201 "Replacement one-time connection code issued" => AgentConnectCodeIssued,
@@ -168,6 +172,15 @@ json_endpoint!(exchange_agent_connect_code, post "/api/machine/organizations/{or
     request_body (content = AgentConnectExchange),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("machine_bearer" = [])));
+#[utoipa::path(post, path = "/api/machine/organizations/{org}/workspaces/{workspace}/agents/{agent}/connect-claim", operation_id = "claim_auto_connect",
+    request_body(content = AgentConnectClaim),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("machine_bearer" = [])),
+    responses((status = 200, description = "Auto-connect intent consumed and Agent Credential issued once", body = AgentCredentialIssued,
+        headers(("Cache-Control" = String, description = "no-store"))),
+        (status = "default", description = "Authentication or action failed", body = AuthFailure)))]
+#[allow(dead_code)]
+pub(crate) fn claim_auto_connect() {}
 json_endpoint!(binding_manifest, get "/api/machine/bindings", 200 "Current binding version and workspace count" => MachineBindingManifest,
     security(("machine_bearer" = [])));
 #[utoipa::path(get, path = "/api/machine/bindings/pages", operation_id = "binding_page",
@@ -183,6 +196,7 @@ endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Mach
     security(("machine_bearer" = [])));
 endpoint!(report_runtime_state, put "/api/machine/runtime-state", 204 "Machine capabilities and supplied Agent observations recorded atomically",
     request_body (content = ReportRuntimeState),
+    params(("X-OwlSpace-Binding-Version" = Option<i64>, Header, description = "Binding version used to assemble this report")),
     security(("machine_bearer" = [])));
 json_endpoint!(agent_workspace_instructions, get "/api/machine/organizations/{org}/workspaces/{workspace}/instructions", 200 "Workspace instructions for an Agent or all-surface Scoped PAT" => Instructions,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),

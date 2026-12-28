@@ -700,8 +700,8 @@ pub(crate) async fn supersede_unauthorized(
 // lease. A superseded dependent is excluded even when its old blocker just settled.
 async fn unpark(db: &mut PgConnection, scope: WorkspaceScope) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE deliveries p SET state='pending',retry_at=clock_timestamp(),pending_since=clock_timestamp(),first_offered_at=NULL,
-        parked_blocker_delivery_id=NULL,parked_blocker_claim_generation=NULL,status_dirty_generation=p.status_dirty_generation+1,
-        status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
+        parked_blocker_delivery_id=NULL,parked_blocker_claim_generation=NULL,
+        transport_refusal_count=0,legacy_incompatible_retried=false
         FROM deliveries b WHERE (p.organization_id,p.workspace_id) = ($1,$2) AND p.state='parked'
         AND (b.organization_id,b.workspace_id,b.id)=(p.organization_id,p.workspace_id,p.parked_blocker_delivery_id)
         AND (b.state<>'claimed' OR b.claim_generation IS DISTINCT FROM p.parked_blocker_claim_generation)")

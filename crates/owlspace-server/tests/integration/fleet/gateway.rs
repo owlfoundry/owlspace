@@ -645,6 +645,52 @@ async fn inbox_hint_reaches_an_org_admin_without_a_local_member_and_no_other_acc
     server.abort();
 }
 
+#[tokio::test]
+async fn binding_push_backoff_is_versioned_and_only_current_ack_resets_it() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (callback, trusted_url, _server) = Callback::start(&pool).await;
+    let f = fleet_fixture(url, &pool, trusted_url).await;
+    let (id, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
+    let carrier = open_machine(&f.app, f.scope.workspace_id, &token).await;
+    let version = machine_state(&pool, id).await.0;
+    callback.push.store(503, Ordering::SeqCst);
+    let state = || {
+        sqlx::query_as::<_, (i16, Option<OffsetDateTime>)>(
+            "SELECT binding_retry_count,binding_retry_at FROM machines WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+    };
+    for (index, seconds) in [30, 60, 180, 300, 900, 900].into_iter().enumerate() {
+        if index != 0 {
+            due_now(&pool, id).await;
+        }
+        let before = OffsetDateTime::now_utc();
+        tick(&f).await;
+        let after = OffsetDateTime::now_utc();
+        let (count, Some(deadline)) = state().await.unwrap() else {
+            panic!("expected a retry deadline");
+        };
+        let delay = time::Duration::seconds(seconds);
+        assert!((before + delay..=after + delay).contains(&deadline));
+        assert_eq!(count, i16::try_from((index + 1).min(5)).unwrap());
+        expect(
+            acknowledge(&f.app, &carrier, json!(version - 1)).await,
+            S::NO_CONTENT,
+        )
+        .await;
+        assert_eq!(state().await.unwrap(), (count, Some(deadline)));
+    }
+    expect(
+        acknowledge(&f.app, &carrier, json!(version)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(state().await.unwrap(), (0, None));
+}
+
 async fn due_now(pool: &PgPool, machine: Uuid) {
     sqlx::query("UPDATE machines SET binding_retry_at = statement_timestamp() WHERE id = $1")
         .bind(machine)

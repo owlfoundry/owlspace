@@ -358,17 +358,16 @@ async fn postgres_17_webhook_key_guard_and_shared_claim_budget() {
             .contains("cannot decrypt stored outbound webhooks")
     );
     for replica in [&wrong, &missing] {
-        use crate::jobs::JobError;
-
-        let Err(error) = replica.jobs.run_due_jobs(None).await else {
-            panic!("a replica without a usable webhook key must fail the sweep");
-        };
-        // A failed sweep can also carry a healthy queue's wake deadline.
-        let cause = match &error {
-            JobError::MaintenanceSlice { source, .. } => source.as_ref(),
-            _ => &error,
-        };
-        assert!(matches!(cause, JobError::WebhookEncryption), "{error:?}");
+        let run = replica.jobs.run_due_jobs(None).await.unwrap();
+        assert!(
+            run.next_wake_at.is_some(),
+            "an unusable key must preserve the retry wake"
+        );
+        assert_eq!(
+            untouched(&f.pool).await,
+            10,
+            "no send was claimed on this replica"
+        );
     }
     assert_eq!(untouched(&f.pool).await, 10);
     assert_eq!(s.count().await, 0);

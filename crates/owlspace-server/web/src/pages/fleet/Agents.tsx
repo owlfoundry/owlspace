@@ -8,8 +8,8 @@ import {
   agentConnectionPrompt,
   availableHarnesses,
   initialHarness,
-  uniqueVerifiedChannel,
-  verifiedChannelsForHarness,
+  uniqueAvailableChannel,
+  availableChannelsForHarness,
 } from "../../api/runtime-commands";
 import { codeLabel } from "../../i18n/labels";
 import type { ReactNode } from "react";
@@ -536,14 +536,14 @@ function resolveSelectedRuntime(
 ) {
   const harness = field(form, "harness") || initialHarness(harnesses);
   if (!harness) return { harness: "", channel: "" };
-  const verified = verifiedChannelsForHarness(detected, harness);
+  const available = availableChannelsForHarness(detected, harness);
   const chosenChannel = field(form, "channel").trim();
-  if (chosenChannel && verified.includes(chosenChannel)) {
+  if (chosenChannel && available.includes(chosenChannel)) {
     return { harness, channel: chosenChannel };
   }
   return {
     harness,
-    channel: uniqueVerifiedChannel(detected, harness),
+    channel: uniqueAvailableChannel(detected, harness),
   };
 }
 
@@ -559,7 +559,7 @@ function HarnessPicker({
   const singleHarness = initialHarness(harnesses);
   if (
     singleHarness &&
-    verifiedChannelsForHarness(detected, singleHarness).length <= 1
+    availableChannelsForHarness(detected, singleHarness).length <= 1
   ) {
     return null;
   }
@@ -586,7 +586,10 @@ function HarnessField({
   const [selection, setSelection] = useState(singleHarness);
   const [channelSelection, setChannelSelection] = useState("");
   const activeHarness = singleHarness || selection;
-  const verifiedChannels = verifiedChannelsForHarness(detected, activeHarness);
+  const availableChannels = availableChannelsForHarness(
+    detected,
+    activeHarness,
+  );
   return (
     <>
       {!singleHarness && (
@@ -606,10 +609,10 @@ function HarnessField({
           >
             <Option value="">{t("runtime.autoDetectHarness")}</Option>
             {harnesses.map((harness) => {
-              const channels = verifiedChannelsForHarness(detected, harness);
+              const channels = availableChannelsForHarness(detected, harness);
               const description = channels.length
                 ? channels.join(", ")
-                : t("runtime.noVerifiedChannels");
+                : t("runtime.noAvailableChannels");
               return (
                 <Option key={harness} value={harness} description={description}>
                   {runtimeName(harness)}
@@ -619,7 +622,7 @@ function HarnessField({
           </Select>
         </Field>
       )}
-      {verifiedChannels.length > 1 && (
+      {availableChannels.length > 1 && (
         <Field
           label={t("runtime.fieldChannel")}
           hint={t("runtime.channelSelectionHint")}
@@ -632,7 +635,7 @@ function HarnessField({
             disabled={disabled}
           >
             <Option value="">{t("runtime.autoDetectHarness")}</Option>
-            {verifiedChannels.map((channel) => (
+            {availableChannels.map((channel) => (
               <Option key={channel} value={channel}>
                 {channel}
               </Option>
@@ -649,10 +652,135 @@ function createConnectAttemptId() {
   return nextConnectAttemptId++;
 }
 
+type AutoHarness = Schema<"AutoConnectHarness">;
+
+const autoHarnesses = [
+  "claude",
+  "codex",
+  "a13n-harness-ui",
+  "antigravity",
+  "opencode",
+  "gemini",
+  "cursor",
+  "pi",
+  "qwen-code",
+  "kimi-code",
+  "codebuddy",
+  "qwenpaw",
+  "trae",
+  "qoder",
+  "minimax-code",
+  "deepseek-harness",
+  "grok-build",
+  "copilot",
+  "kiro",
+] as const satisfies readonly AutoHarness[];
+
+function isAutoHarness(value: string): value is AutoHarness {
+  return autoHarnesses.some((harness) => harness === value);
+}
+
+function selectedAutoHarness(form: FormData): AutoHarness {
+  const value = field(form, "autoHarness");
+  if (!isAutoHarness(value))
+    throw new ValidationError("runtime.chooseAutoHarness");
+  return value;
+}
+
+function ConnectionMethod({
+  auto,
+  setAuto,
+  detected,
+  disabled,
+  preferred,
+}: {
+  auto: boolean;
+  setAuto: (_auto: boolean) => void;
+  detected: readonly Schema<"DetectedHarness">[];
+  disabled: boolean;
+  preferred?: string | null | undefined;
+}) {
+  const { t } = useLocale();
+  const candidates = detected
+    .map((entry) => entry.harness)
+    .filter(isAutoHarness);
+  const fallback =
+    preferred && isAutoHarness(preferred)
+      ? preferred
+      : initialHarness(candidates);
+  return (
+    <>
+      <Field label={t("runtime.connectionMethod")}>
+        <Select
+          controlSize="full"
+          value={auto ? "auto" : "manual"}
+          disabled={disabled}
+          onValueChange={(value) => setAuto(value === "auto")}
+        >
+          <Option value="auto">{t("runtime.connectAutomatically")}</Option>
+          <Option value="manual">{t("runtime.connectInTerminal")}</Option>
+        </Select>
+      </Field>
+      {auto ? (
+        <Field
+          label={t("runtime.fieldHarness")}
+          hint={t("runtime.autoConnectHarnessHint")}
+        >
+          <Select
+            controlSize="full"
+            name="autoHarness"
+            defaultValue={fallback}
+            disabled={disabled}
+          >
+            <Option value="">{t("runtime.chooseAutoHarness")}</Option>
+            {autoHarnesses.map((harness) => (
+              <Option key={harness} value={harness}>
+                {runtimeName(harness)}
+              </Option>
+            ))}
+          </Select>
+        </Field>
+      ) : (
+        <HarnessPicker detected={detected} disabled={disabled} />
+      )}
+    </>
+  );
+}
+
+async function authorizeAutoConnect(
+  path: AgentPath,
+  name: string,
+  harness: AutoHarness,
+  permissions: Schema<"AgentPermission">[] = [],
+): Promise<IssuedConnection> {
+  const { org, workspace, machine, agent } = path;
+  const { agent_id, expires_at } = authorizedData(
+    await api.POST(
+      "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/auto-connect",
+      {
+        params: { path: { org, workspace, machine } },
+        body: { agent: { agent_id: agent, name, permissions }, harness },
+      },
+    ),
+  );
+  return {
+    attemptId: createConnectAttemptId(),
+    path: { ...path, agent: agent_id },
+    code: undefined,
+    expiresAt: expires_at,
+    harness,
+    channel: "",
+    autoHarness: harness,
+    autoAgentName: name,
+  };
+}
+
 type IssuedConnection = {
   attemptId: number;
   path: AgentPath;
   code: string | undefined;
+  autoHarness?: AutoHarness;
+  autoAgentName?: string;
   expiresAt: string;
   harness: string;
   channel: string;
@@ -785,7 +913,7 @@ function useAgentConnectionStatus(
   const lost = accessLost(binding.error) || accessLost(manualRefresh.error);
   const state = deriveAgentOnboardingState({
     codeIssued: Boolean(reveal),
-    hasCode: Boolean(reveal?.code),
+    hasCode: Boolean(reveal?.code || reveal?.autoHarness),
     wasActivated,
     agentMissing: Boolean(reveal && bindingLoaded && !agent),
     expired,
@@ -828,7 +956,7 @@ function useAgentConnectionStatus(
   };
 
   return {
-    state,
+    state: reveal?.autoHarness ? { ...state, shouldWarnOnClose: false } : state,
     agent,
     error: manualRefresh.error ?? binding.error,
     refreshing: manualRefresh.pending,
@@ -905,6 +1033,11 @@ function ConnectionInstructions({
     : undefined;
   return (
     <div className="stack">
+      {status.phase === "waiting" && connection.autoHarness && (
+        <p className="muted onboarding-lead">
+          {t("runtime.autoConnectWaiting", { harness: runtimeName(harness) })}
+        </p>
+      )}
       {showCommands && code && (
         <>
           <p className="muted onboarding-lead">{t("secrets.copyNow")}</p>
@@ -972,7 +1105,9 @@ function ConnectionInstructions({
                 {t(
                   status.phase === "revoked"
                     ? "runtime.agentConnectRevoked"
-                    : "runtime.agentConnectExpired",
+                    : connection.autoHarness
+                      ? "runtime.autoConnectExpired"
+                      : "runtime.agentConnectExpired",
                 )}
               </p>
               {onRegenerate && (
@@ -982,7 +1117,11 @@ function ConnectionInstructions({
                   pending={Boolean(regenerating)}
                   onClick={onRegenerate}
                 >
-                  {t("runtime.generateNewCommand")}
+                  {t(
+                    connection.autoHarness
+                      ? "runtime.renewAutoConnect"
+                      : "runtime.generateNewCommand",
+                  )}
                 </Button>
               )}
             </div>
@@ -1160,11 +1299,13 @@ function ConnectionInstructions({
 
 function ConnectCodeDialog({
   path,
+  agent,
   observed,
   close,
   refresh,
 }: {
   path: AgentPath;
+  agent: Schema<"AgentRegistration">;
   observed: Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
   close: () => void;
   refresh: () => Promise<unknown>;
@@ -1173,6 +1314,10 @@ function ConnectCodeDialog({
   const formId = useId();
   const detected = observed?.harnesses ?? [];
   const harnesses = availableHarnesses(detected);
+  const preferred = agent.desired_runtime_config?.harness;
+  const [auto, setAuto] = useState(
+    Boolean(preferred && isAutoHarness(preferred)),
+  );
   const [issuing, setIssuing] = useState(false);
   const [formError, setFormError] = useState<unknown>(null);
   const [reveal, setReveal] = useState<IssuedConnection>();
@@ -1201,7 +1346,14 @@ function ConnectCodeDialog({
   const issueForExisting = async (
     selectedHarness: string,
     selectedChannel: string,
+    autoHarness?: AutoHarness,
   ) => {
+    if (autoHarness) {
+      setReveal(await authorizeAutoConnect(path, agent.name, autoHarness));
+      setFormError(null);
+      void refresh();
+      return;
+    }
     const { code, agent_id, expires_at } = authorizedData(
       await api.POST(
         "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
@@ -1277,7 +1429,9 @@ function ConnectCodeDialog({
         {t("common.cancel")}
       </Button>
       <Button type="submit" form={formId} variant="primary" disabled={issuing}>
-        {issuing ? t("auth.saving") : t("runtime.generateToken")}
+        {issuing
+          ? t("auth.saving")
+          : t(auto ? "runtime.connectAutomatically" : "runtime.generateToken")}
       </Button>
     </>
   );
@@ -1303,7 +1457,11 @@ function ConnectCodeDialog({
           onRefresh={connection.refreshNow}
           onRegenerate={() =>
             void regenerate.run(() =>
-              issueForExisting(reveal.harness, reveal.channel),
+              issueForExisting(
+                reveal.harness,
+                reveal.channel,
+                reveal.autoHarness,
+              ),
             )
           }
           warn={warn}
@@ -1322,14 +1480,23 @@ function ConnectCodeDialog({
           onPendingChange={setIssuing}
           onSubmit={async (form) => {
             const selected = resolveSelectedRuntime(form, detected, harnesses);
-            await issueForExisting(selected.harness, selected.channel);
+            await issueForExisting(
+              selected.harness,
+              selected.channel,
+              auto ? selectedAutoHarness(form) : undefined,
+            );
             setIssuing(false);
           }}
         >
           {(locked) => (
             <>
-              <p className="muted">{t("fleet.runOnTargetMachine")}</p>
-              <HarnessPicker detected={detected} disabled={locked} />
+              <ConnectionMethod
+                auto={auto}
+                setAuto={setAuto}
+                detected={detected}
+                disabled={locked}
+                preferred={preferred}
+              />
             </>
           )}
         </OperationForm>
@@ -1407,6 +1574,7 @@ export function RegisterAgent({
   const [agentId] = useState(() => crypto.randomUUID());
   const detected = observed?.harnesses ?? [];
   const harnesses = availableHarnesses(detected);
+  const [auto, setAuto] = useState(false);
   const [reveal, setReveal] = useState<IssuedConnection>();
   const [issuing, setIssuing] = useState(false);
   const [formError, setFormError] = useState<unknown>(null);
@@ -1442,6 +1610,17 @@ export function RegisterAgent({
   });
 
   const regenerateForRegisteredAgent = async (current: IssuedConnection) => {
+    if (current.autoHarness) {
+      setReveal(
+        await authorizeAutoConnect(
+          current.path,
+          current.autoAgentName ?? "Agent",
+          current.autoHarness,
+        ),
+      );
+      refresh();
+      return;
+    }
     const { code, agent_id, expires_at } = authorizedData(
       await api.POST(
         "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
@@ -1569,6 +1748,21 @@ export function RegisterAgent({
           const grantedPermissions = permissions
             .filter(({ value }) => form.getAll("permissions").includes(value))
             .map(({ value }) => value);
+          if (auto) {
+            const authorization = await authorizeAutoConnect(
+              { ...path, agent: agentId },
+              name,
+              selectedAutoHarness(form),
+              grantedPermissions,
+            );
+            setFormError(null);
+            setReveal({
+              ...authorization,
+              submittedPermissions: grantedPermissions,
+            });
+            refresh();
+            return;
+          }
           const { agent_id, code, expires_at } = authorizedData(
             await api.POST(
               "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/connect-code",
@@ -1607,7 +1801,12 @@ export function RegisterAgent({
                 required
               />
             </Field>
-            <HarnessPicker detected={detected} disabled={pending} />
+            <ConnectionMethod
+              auto={auto}
+              setAuto={setAuto}
+              detected={detected}
+              disabled={pending}
+            />
             <fieldset className="scope-choices agent-permission-choices">
               <legend>{t("agents.agentPermissions")}</legend>
               <p className="muted scope-hint">
@@ -1737,6 +1936,7 @@ export function LocalAgentDetails({
       {connecting && reconnect && (
         <ConnectCodeDialog
           path={path}
+          agent={agent}
           observed={observedMachine}
           close={() => setConnecting(false)}
           refresh={refresh}

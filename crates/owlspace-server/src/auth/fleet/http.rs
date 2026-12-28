@@ -6,10 +6,12 @@ use axum::{
     routing::{delete, get, post, put},
 };
 use owlspace_types::fleet::{
-    AgentConnectExchange, AgentRegistration, AgentRegistrationRequest, CreateWorkspaceProject,
-    DefaultAgentSelection, DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption,
-    EnrollmentRequest, Instructions, ProjectDirectories, ProjectRootMappings, ReportRuntimeState,
-    SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachineAgents, WorkspaceProjectName,
+    AgentAutoConnect, AgentConnectClaim, AgentConnectExchange, AgentRegistration,
+    AgentRegistrationRequest, CreateWorkspaceProject, DefaultAgentSelection,
+    DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption, EnrollmentRequest,
+    Instructions, ProjectDirectories, ProjectRootMappings, RUNTIME_STATE_BINDING_VERSION,
+    ReportRuntimeState, SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachineAgents,
+    WorkspaceProjectName,
 };
 use owlspace_types::runtime_accounts::{
     ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginUpdate,
@@ -134,6 +136,7 @@ impl AuthService {
             .route("/default-agent", put(set_default_agent))
             .route("/agents", get(list_agents).post(register_agent))
             .route("/agents/connect-code", post(issue_agent_connect_code))
+            .route("/agents/auto-connect", post(issue_auto_connect))
             .route(
                 "/agents/{agent}/connect-code",
                 post(replace_agent_connect_code),
@@ -246,6 +249,8 @@ impl AuthService {
             .route("/api/machine/runtime-logins/{operation}", put(update_runtime_login).layer(DefaultBodyLimit::max(1024)))
             .route("/api/machine/organizations/{org}/workspaces/{workspace}/agents/{agent}/connect-exchange",
                 post(exchange_agent_connect_code))
+            .route("/api/machine/organizations/{org}/workspaces/{workspace}/agents/{agent}/connect-claim",
+                post(claim_auto_connect))
             .route(
                 "/api/machine/runtime-state",
                 put(report_runtime_state).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
@@ -508,6 +513,26 @@ async fn issue_agent_connect_code(
     ))
 }
 
+async fn issue_auto_connect(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path(path): Path<Binding>,
+    Json(input): Json<AgentAutoConnect>,
+) -> Result<Response> {
+    let session = service.verify_provider_session(session).await?;
+    let (issued, wake) = service
+        .issue_auto_connect(&session, path.scope(), path.machine(), input)
+        .await?;
+    Ok(response(
+        (
+            StatusCode::CREATED,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(issued),
+        ),
+        wake,
+    ))
+}
+
 async fn replace_agent_connect_code(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
@@ -545,6 +570,24 @@ async fn exchange_agent_connect_code(
     };
     let issued = service
         .exchange_agent_connect_code(scope, agent, bearer(&headers)?, &input.code)
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(issued)))
+}
+
+async fn claim_auto_connect(
+    State(service): State<AuthService>,
+    Source(source): Source,
+    Path((organization_id, workspace_id, agent)): Path<(Uuid, Uuid, Uuid)>,
+    headers: HeaderMap,
+    Json(input): Json<AgentConnectClaim>,
+) -> Result<impl IntoResponse> {
+    service.limiter.check("agent.connect.claim", source, 30)?;
+    let scope = WorkspaceScope {
+        organization_id,
+        workspace_id,
+    };
+    let issued = service
+        .claim_auto_connect(scope, agent, bearer(&headers)?, input.request_id)
         .await?;
     Ok(([(header::CACHE_CONTROL, "no-store")], Json(issued)))
 }
@@ -770,7 +813,20 @@ async fn report_runtime_state(
 ) -> Result<StatusCode> {
     let credential = bearer(&headers)?;
     let Json(input) = input.map_err(|_| AuthError::Invalid)?;
-    service.report_runtime_state(credential, input).await?;
+    let version = headers
+        .get(RUNTIME_STATE_BINDING_VERSION)
+        .map(|value| {
+            value
+                .to_str()
+                .ok()
+                .and_then(|value| value.parse::<i64>().ok())
+                .filter(|version| *version >= 0)
+                .ok_or(AuthError::Invalid)
+        })
+        .transpose()?;
+    service
+        .report_runtime_state(credential, version, input)
+        .await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

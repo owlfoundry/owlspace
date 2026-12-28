@@ -1,6 +1,6 @@
 use owlspace_types::{cloud_agents::CloudAgentBinding, fleet::DeliveryPurpose};
 use serde_json::Value;
-use sqlx::{AssertSqlSafe, PgConnection, PgPool, types::Json};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool, Row as _, postgres::PgRow, types::Json};
 use time::{Duration, OffsetDateTime};
 use uuid::Uuid;
 
@@ -174,8 +174,8 @@ pub(super) async fn enabled(pool: &PgPool, target: ExecutionTarget) -> sqlx::Res
 }
 
 // Cover 20s of optional Skill preparation, one 45s provider operation, and receipt persistence.
-pub(super) async fn take(pool: &PgPool, batch: u32) -> sqlx::Result<Vec<Run>> {
-    sqlx::query_as(AssertSqlSafe(format!("WITH due AS (
+pub(super) async fn take(pool: &PgPool, batch: u32) -> sqlx::Result<Vec<PgRow>> {
+    sqlx::query(AssertSqlSafe(format!("WITH due AS (
         SELECT organization_id,workspace_id,delivery_id,attempt_generation FROM cloud_delivery_runs
         WHERE {ACTIVE} AND offer_json IS NOT NULL AND
               GREATEST(next_poll_at,worker_lease_until)<=statement_timestamp()
@@ -195,13 +195,41 @@ pub(super) async fn take(pool: &PgPool, batch: u32) -> sqlx::Result<Vec<Run>> {
         .bind(i64::from(batch)).fetch_all(pool).await
 }
 
-pub(super) async fn next_wake(pool: &PgPool) -> sqlx::Result<Option<OffsetDateTime>> {
-    sqlx::query_scalar(AssertSqlSafe(format!(
-        "SELECT min(GREATEST(next_poll_at,worker_lease_until))
-        FROM cloud_delivery_runs WHERE {ACTIVE} AND offer_json IS NOT NULL"
+#[derive(sqlx::FromRow)]
+pub(super) struct WakeDeadlines {
+    pub now: OffsetDateTime,
+    pub head: Option<OffsetDateTime>,
+    pub future: Option<OffsetDateTime>,
+}
+
+pub(super) async fn wake_deadlines(pool: &PgPool) -> sqlx::Result<WakeDeadlines> {
+    sqlx::query_as(AssertSqlSafe(format!(
+        "SELECT statement_timestamp() AS now,
+            (SELECT min(GREATEST(next_poll_at,worker_lease_until)) FROM cloud_delivery_runs
+                WHERE {ACTIVE} AND offer_json IS NOT NULL) AS head,
+            (SELECT min(GREATEST(next_poll_at,worker_lease_until)) FROM cloud_delivery_runs
+                WHERE {ACTIVE} AND offer_json IS NOT NULL
+                AND GREATEST(next_poll_at,worker_lease_until)>statement_timestamp()) AS future"
     )))
     .fetch_one(pool)
     .await
+}
+
+/// Release the failed attempt with backoff. A newer worker or terminal transition owns its own wake.
+pub(super) async fn back_off_error(pool: &PgPool, row: &PgRow) -> sqlx::Result<()> {
+    let organization: Uuid = row.try_get("organization_id")?;
+    let workspace: Uuid = row.try_get("workspace_id")?;
+    let delivery: Uuid = row.try_get("delivery_id")?;
+    let generation: i64 = row.try_get("attempt_generation")?;
+    let token: Uuid = row.try_get("worker_lease_token")?;
+    sqlx::query(AssertSqlSafe(format!("UPDATE cloud_delivery_runs SET
+        next_poll_at=least(next_poll_at, statement_timestamp() + (CASE reconcile_error_count
+            WHEN 0 THEN 30 WHEN 1 THEN 60 WHEN 2 THEN 180 WHEN 3 THEN 300 ELSE 900 END) * interval '1 second'),
+        reconcile_error_count=least(reconcile_error_count+1,5), worker_lease_until=NULL, worker_lease_token=NULL
+        WHERE {OWNED} AND {ACTIVE}")))
+        .bind(organization).bind(workspace).bind(delivery).bind(generation)
+        .bind(token).execute(pool).await?;
+    Ok(())
 }
 
 /// Fence runtime writes and return any cancellation that raced the worker read.
@@ -559,7 +587,7 @@ async fn update_run(
         stop_confirmed_at=$13,last_observed_at=$14,last_error=$15,external_operation=$16,approval_ids=$17,
         stop_attempts=$18, next_poll_at=CASE WHEN $6 IN ('succeeded','failed','superseded','stopped') THEN NULL
           ELSE LEAST(next_poll_at,statement_timestamp()+$19*interval '1 second') END,
-        worker_lease_until=NULL,worker_lease_token=NULL,updated_at=statement_timestamp(){input_update}
+        worker_lease_until=NULL,worker_lease_token=NULL,reconcile_error_count=0,updated_at=statement_timestamp(){input_update}
         WHERE {OWNED}")))
         .bind(run.organization_id).bind(run.workspace_id).bind(run.delivery_id).bind(run.attempt_generation)
         .bind(run.worker_lease_token).bind(&run.state).bind(run.claim_generation)

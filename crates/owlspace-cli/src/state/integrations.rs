@@ -4,14 +4,17 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use owlspace_types::fleet::AutoConnectHarness;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::harnesses;
 
 use super::{
-    ProfileAlias, ProfileState, StateError, StateHome, StateResult,
+    CredentialIdentity, CredentialStore, Profile, ProfileAlias, ProfileState, Secret, StateError,
+    StateHome, StateResult,
     storage::{self, Format},
 };
 
@@ -24,6 +27,7 @@ const HOOK_PATH: &str = if cfg!(windows) {
 };
 const MANIFEST: &str = "integrate.json";
 const OWNER: &str = ".integrate-owner.json";
+const AUTO_CONNECT: &str = ".auto-connect.json";
 const WARNINGS: &str = "integration-sync.json";
 
 /// Locally selected native protocol and optional custom executable for an Agent.
@@ -76,11 +80,24 @@ impl IntegrationSelection {
 #[derive(Serialize, Deserialize, Clone, Eq, PartialEq)]
 struct Manifest {
     selection: IntegrationSelection,
+    #[serde(default)]
+    daemon_managed: bool,
     files: BTreeMap<String, String>,
     // Record the new digest before publishing the file. An interrupted install
     // or refresh can then identify precisely the bytes it intended to publish.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pending: BTreeMap<String, String>,
+}
+
+#[derive(Deserialize, Serialize)]
+struct PendingAutoConnect {
+    installation_id: Uuid,
+    request_id: Uuid,
+    harness: AutoConnectHarness,
+    prior_credential: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    issued_credential: Option<String>,
+    preparing_until: i64,
 }
 
 #[derive(Deserialize, Serialize)]
@@ -171,7 +188,7 @@ pub struct AgentIntegration<'a> {
 #[derive(Clone, Copy)]
 enum Action<'a> {
     Inspect,
-    Install(Option<&'a IntegrationSelection>),
+    Install(Option<&'a IntegrationSelection>, bool),
     Sync,
     Uninstall,
 }
@@ -281,6 +298,160 @@ impl AgentIntegration<'_> {
             .map(|manifest| manifest.flatten().map(|m| m.selection))
     }
 
+    pub(crate) fn local_selection(&self) -> StateResult<Option<IntegrationSelection>> {
+        Ok(self
+            .root(false)?
+            .map(|root| self.manifest(&root))
+            .transpose()?
+            .flatten()
+            .filter(|manifest| !manifest.daemon_managed)
+            .map(|manifest| manifest.selection))
+    }
+
+    fn credential_identity(&self) -> CredentialIdentity {
+        CredentialIdentity::Agent {
+            workspace_id: self.workspace,
+            agent_id: self.agent,
+        }
+    }
+
+    pub(crate) fn prepare_auto_connect(
+        &self,
+        profile: &Profile,
+        request_id: Uuid,
+        harness: AutoConnectHarness,
+        expires_at: OffsetDateTime,
+    ) -> StateResult<()> {
+        auto_connect_selection(harness)?;
+        let _lock = self.profile.lock()?;
+        self.check_installation()?;
+        let store = self.profile.credentials_for(profile);
+        store.verify_replaceable_locked(self.credential_identity())?;
+        let root = self.root(true)?.ok_or(StateError::InvalidState)?;
+        self.manifest(&root)?;
+        for (asset, _) in self.assets() {
+            current_digest(&root, asset)?;
+        }
+        let path = root.join(AUTO_CONNECT);
+        if let Some(previous) = self.auto_connect_journal(&root)?
+            && previous.request_id == request_id
+        {
+            return Ok(());
+        }
+        let prior_credential = credential_fingerprint(&store, self.credential_identity())?;
+        storage::save(
+            &path,
+            Format::Json,
+            &PendingAutoConnect {
+                installation_id: self.installation_id,
+                request_id,
+                harness,
+                prior_credential,
+                issued_credential: None,
+                preparing_until: expires_at
+                    .max(OffsetDateTime::now_utc() + time::Duration::seconds(45))
+                    .unix_timestamp(),
+            },
+            true,
+        )
+    }
+
+    pub(crate) fn has_pending_auto_connect(&self) -> StateResult<bool> {
+        let Some(root) = self.root(false)? else {
+            return Ok(false);
+        };
+        Ok(self.auto_connect_journal(&root)?.is_some())
+    }
+
+    pub(crate) fn auto_connect_preparing(&self) -> StateResult<bool> {
+        let Some(root) = self.root(false)? else {
+            return Ok(false);
+        };
+        Ok(self.auto_connect_journal(&root)?.is_some_and(|pending| {
+            pending.preparing_until > OffsetDateTime::now_utc().unix_timestamp()
+        }))
+    }
+
+    /// Write the issued credential only into the slot we observed before contacting Core.
+    pub(crate) fn store_auto_connect(
+        &self,
+        profile: &Profile,
+        request_id: Uuid,
+        credential: &Secret,
+    ) -> StateResult<bool> {
+        let _lock = self.profile.lock()?;
+        self.check_installation()?;
+        let root = self.root(false)?.ok_or(StateError::InvalidState)?;
+        let Some(mut pending) = self
+            .auto_connect_journal(&root)?
+            .filter(|pending| pending.request_id == request_id)
+        else {
+            return Ok(false);
+        };
+        let store = self.profile.credentials_for(profile);
+        let identity = self.credential_identity();
+        let current = credential_fingerprint(&store, identity)?;
+        let issued = digest(credential.expose().as_bytes());
+        if current.as_deref() == Some(&issued) && pending.issued_credential == current {
+            return Ok(true);
+        }
+        if current != pending.prior_credential {
+            return Ok(false);
+        }
+        if pending.issued_credential.as_deref() != Some(&issued) {
+            // Journal the response fingerprint first: a manual connection is not proof of this claim.
+            pending.issued_credential = Some(issued);
+            storage::save(&root.join(AUTO_CONNECT), Format::Json, &pending, true)?;
+        }
+        store.put_indexed_locked(identity, Secret::new(credential.expose().to_owned()))?;
+        Ok(true)
+    }
+
+    // None: no interrupted claim. Some(false): Core issued a credential that is not here.
+    pub(crate) fn recover_auto_connect(&self, profile: &Profile) -> StateResult<Option<bool>> {
+        let Some(root) = self.root(false)? else {
+            return Ok(None);
+        };
+        if self.auto_connect_journal(&root)?.is_none() {
+            return Ok(None);
+        }
+        let _lock = self.profile.lock()?;
+        self.check_installation()?;
+        let Some(pending) = self.auto_connect_journal(&root)? else {
+            return Ok(None);
+        };
+        let store = self.profile.credentials_for(profile);
+        let current = credential_fingerprint(&store, self.credential_identity())?;
+        if current.is_none() || current == pending.prior_credential {
+            return Ok(Some(false));
+        }
+        if current == pending.issued_credential {
+            let selection = auto_connect_selection(pending.harness)?;
+            self.apply_assets(Action::Install(Some(&selection), true))?;
+        }
+        storage::remove(&root.join(AUTO_CONNECT))?;
+        Ok(Some(true))
+    }
+
+    fn auto_connect_journal(&self, root: &Path) -> StateResult<Option<PendingAutoConnect>> {
+        let pending: Option<PendingAutoConnect> =
+            storage::load(&root.join(AUTO_CONNECT), Format::Json)?;
+        if pending
+            .as_ref()
+            .is_some_and(|intent| intent.installation_id != self.installation_id)
+        {
+            return Err(StateError::InvalidState);
+        }
+        Ok(pending)
+    }
+
+    fn check_installation(&self) -> StateResult<()> {
+        if self.profile.profile()?.installation_id != self.installation_id {
+            return Err(StateError::InvalidState);
+        }
+        Ok(())
+    }
+
     /// Materialize the configured assets and optionally record a new local selection.
     /// # Errors
     /// Rejects unsafe paths, invalid state, and concurrent writers.
@@ -288,7 +459,7 @@ impl AgentIntegration<'_> {
         &self,
         selection: Option<&IntegrationSelection>,
     ) -> StateResult<IntegrationReport> {
-        self.apply(Action::Install(selection))
+        self.apply(Action::Install(selection, false))
     }
 
     /// Refresh only recorded assets that still match their ownership digest.
@@ -306,18 +477,23 @@ impl AgentIntegration<'_> {
     }
 
     fn apply(&self, action: Action<'_>) -> StateResult<IntegrationReport> {
-        let explicit = if let Action::Install(Some(selection)) = action {
+        let writer = !matches!(action, Action::Inspect);
+        let _profile_lock = writer.then(|| self.profile.lock()).transpose()?;
+        if writer {
+            self.check_installation()?;
+        }
+        self.apply_assets(action)
+    }
+
+    fn apply_assets(&self, action: Action<'_>) -> StateResult<IntegrationReport> {
+        let writer = !matches!(action, Action::Inspect);
+        let chosen = if let Action::Install(Some(selection), daemon_managed) = action {
             selection.validate()?;
-            Some(selection)
+            Some((selection, daemon_managed))
         } else {
             None
         };
-        let writer = !matches!(action, Action::Inspect);
-        let _profile_lock = writer.then(|| self.profile.lock()).transpose()?;
-        if writer && self.profile.profile()?.installation_id != self.installation_id {
-            return Err(StateError::InvalidState);
-        }
-        let root = self.root(explicit.is_some())?;
+        let root = self.root(chosen.is_some())?;
         let mut report = IntegrationReport {
             configured: false,
             workspace_id: self.workspace,
@@ -337,14 +513,17 @@ impl AgentIntegration<'_> {
         let manifest_path = root.join(MANIFEST);
         let old = self.manifest(&root)?;
         let mut manifest = old.clone();
-        if let Some(selection) = explicit {
-            manifest
-                .get_or_insert_with(|| Manifest {
-                    selection: selection.clone(),
-                    files: BTreeMap::new(),
-                    pending: BTreeMap::new(),
-                })
-                .selection = selection.clone();
+        if let Some((selection, daemon_managed)) = chosen
+            && (!daemon_managed || old.as_ref().is_none_or(|manifest| manifest.daemon_managed))
+        {
+            let manifest = manifest.get_or_insert_with(|| Manifest {
+                selection: selection.clone(),
+                daemon_managed,
+                files: BTreeMap::new(),
+                pending: BTreeMap::new(),
+            });
+            manifest.selection = selection.clone();
+            manifest.daemon_managed = daemon_managed;
         }
         report.configured = manifest.is_some();
         // Inspect every managed file before touching any asset or its ownership record.
@@ -395,12 +574,33 @@ impl AgentIntegration<'_> {
                 storage::remove(&manifest_path)?;
                 storage::remove(&root.join(OWNER))?;
             }
-            (Action::Install(_) | Action::Sync, Some(manifest)) => {
+            (Action::Install(_, _) | Action::Sync, Some(manifest)) => {
                 save_manifest(&root, &manifest, &mut persisted)?;
             }
             _ => (),
         }
         Ok(report)
+    }
+}
+
+fn auto_connect_selection(harness: AutoConnectHarness) -> StateResult<IntegrationSelection> {
+    let harness = harnesses::find(harness.as_str()).ok_or(StateError::InvalidState)?;
+    let channel = harness.channels.first().ok_or(StateError::InvalidState)?;
+    Ok(IntegrationSelection {
+        harness: harness.canonical_id.into(),
+        channel: channel.canonical_id.into(),
+        exec: None,
+    })
+}
+
+fn credential_fingerprint(
+    store: &CredentialStore,
+    key: CredentialIdentity,
+) -> StateResult<Option<String>> {
+    match store.get(key) {
+        Ok(secret) => Ok(Some(digest(secret.expose().as_bytes()))),
+        Err(StateError::CredentialMissing) => Ok(None),
+        Err(error) => Err(error),
     }
 }
 
@@ -473,14 +673,14 @@ fn update_asset(
     let path = root.join(asset);
     // Final permission/path/content check before replacing or removing owned bytes.
     let recheck = || -> StateResult<bool> { Ok(current_digest(root, asset)?.as_deref() == actual) };
-    let refresh = matches!(action, Action::Install(_) | Action::Sync);
+    let refresh = matches!(action, Action::Install(_, _) | Action::Sync);
     if refresh && state == AssetState::Current && manifest.pending.contains_key(asset) {
         manifest.files.insert(asset.into(), desired_digest);
         manifest.pending.remove(asset);
         return Ok(state);
     }
     match (action, state) {
-        (Action::Install(_), AssetState::Missing) => {
+        (Action::Install(_, _), AssetState::Missing) => {
             asset_parents(root, asset, true)?;
             manifest
                 .pending
@@ -499,7 +699,7 @@ fn update_asset(
             save_manifest(root, manifest, persisted)?;
             Ok(AssetState::Installed)
         }
-        (Action::Install(_) | Action::Sync, AssetState::UpdateAvailable) => {
+        (Action::Install(_, _) | Action::Sync, AssetState::UpdateAvailable) => {
             // Preserve the observed digest if completing a refresh interrupted by an older binary.
             manifest.files.insert(
                 asset.into(),

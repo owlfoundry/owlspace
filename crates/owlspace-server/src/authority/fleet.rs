@@ -61,7 +61,7 @@ pub(super) async fn inherit_cloud_machines(
         let changed = attach_bindings(db, scope.organization_id, &workspaces, &machines).await?;
         sqlx::query(
             "UPDATE machines SET binding_version=binding_version+1,
-            binding_retry_at=COALESCE(binding_retry_at,statement_timestamp())
+            binding_retry_at=statement_timestamp(), binding_retry_count=0, binding_lease_until=NULL
             WHERE organization_id=$1 AND id=ANY($2)",
         )
         .bind(scope.organization_id)
@@ -83,7 +83,8 @@ pub(crate) async fn bump_workspace_bindings(
         WHERE (b.organization_id, b.workspace_id) = ($1, $2) AND b.detached_at IS NULL
           AND m.ownership_mode='owner_bound' ORDER BY m.id FOR UPDATE OF m
     ), deadlines AS (
-        UPDATE machines m SET binding_version = m.binding_version + 1, binding_retry_at = COALESCE(m.binding_retry_at, clock_timestamp())
+        UPDATE machines m SET binding_version = m.binding_version + 1, binding_retry_at = clock_timestamp(),
+            binding_retry_count=0, binding_lease_until=NULL
         FROM affected a WHERE (m.organization_id, m.id) = (a.organization_id, a.id) RETURNING m.binding_retry_at
     ) SELECT min(binding_retry_at) FROM deadlines")
         .bind(scope.organization_id).bind(scope.workspace_id).fetch_one(db).await?)
@@ -180,7 +181,7 @@ pub(crate) async fn bump_machine_bindings(
 ) -> Result<OffsetDateTime> {
     Ok(sqlx::query_scalar(
         "UPDATE machines SET binding_version = binding_version + 1,
-        binding_retry_at = COALESCE(binding_retry_at, clock_timestamp())
+        binding_retry_at = clock_timestamp(), binding_retry_count=0, binding_lease_until=NULL
         WHERE (organization_id, id) = ($1, $2) RETURNING binding_retry_at",
     )
     .bind(organization_id)

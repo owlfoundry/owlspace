@@ -701,10 +701,21 @@ export const en = {
     "If unverified and you approve running a synthetic test turn (calls your model provider and may incur usage), run:",
   "runtime.qualifyGuidanceUnknownHarness":
     "Pick a detected runtime ID from the discover output, then run owlspace integrate qualify for that ID.",
+  "runtime.connectionMethod": "Connection method",
+  "runtime.connectAutomatically": "Connect automatically",
+  "runtime.connectInTerminal": "Connect in terminal",
+  "runtime.autoConnectHarnessHint":
+    "Choose a harness installed on this Machine. The daemon connects when it comes online.",
+  "runtime.chooseAutoHarness": "Choose a built-in harness",
+  "runtime.renewAutoConnect": "Authorize again",
+  "runtime.autoConnectExpired":
+    "The authorization expired. Authorize again to give this Machine another 10 minutes to connect.",
+  "runtime.autoConnectWaiting":
+    "This Machine has 10 minutes to connect with {harness}. You can close this window while it connects.",
   "runtime.harnessSelectionHint":
-    "Pre-fills --harness (and any unique verified --channel) in the local command. Your local CLI still owns the actual runtime selection.",
+    "Pre-fills --harness (and --channel when only one is available) in the local command. Your local CLI still owns the actual runtime selection.",
   "runtime.channelSelectionHint":
-    "Optional: pre-fills --channel with a verified channel for this runtime instead of letting the CLI choose.",
+    "Optional: pre-fills --channel with an available channel for this runtime instead of letting the CLI choose.",
   "runtime.registerForMachineInWorkspace":
     "Register an Agent on {machine} in workspace {workspace}.",
   "runtime.attachWorkspacesStep": "Attach to workspaces",
@@ -2037,6 +2048,7 @@ export const en = {
   "runtimeAccounts.login.expired": "This sign-in request expired.",
   "runtime.detectedRuntimes": "Detected runtimes",
   "runtime.reported": "Reported",
+  "runtime.noAvailableChannels": "No available connection method",
   "runtime.noVerifiedChannels": "No verified connection method",
   "runtime.concurrentTurns": "Profile turn limit",
   "runtime.configuredRuntime": "Server settings",
@@ -2300,6 +2312,9 @@ export const en = {
   "settings.assignExplicitManagersAndCollaborators":
     "Assign explicit managers and collaborators.",
   "timeline.messageTo": "Message {recipient}",
+  "timeline.queued": "Queued",
+  "timeline.starting": "Starting",
+  "timeline.running": "Running",
   "timeline.thinking": "Thinking",
   "timeline.failed": "Failed",
   "timeline.retrying": "Retrying…",

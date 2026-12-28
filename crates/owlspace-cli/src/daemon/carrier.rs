@@ -123,7 +123,7 @@ impl Carrier {
                         if first_pong {
                             first_pong = false;
                             status.send_replace(Some(epoch));
-                            initial = Some(Refresh::trigger(&self.refresh, None));
+                            initial = Some(Refresh::on_connect(&self.refresh));
                         }
                     }
                     Ok(Some(MachineWsEvent::Frame(GatewayMachineFrame::BindingsChanged { binding_version }))) => {

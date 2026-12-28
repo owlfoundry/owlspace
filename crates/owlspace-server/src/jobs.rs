@@ -67,7 +67,7 @@ impl DueJobOutcome {
         }
     }
 
-    fn arm_earlier(&mut self, deadline: OffsetDateTime) {
+    pub(crate) fn arm_earlier(&mut self, deadline: OffsetDateTime) {
         self.next_wake_at = Some(
             self.next_wake_at
                 .map_or(deadline, |current| current.min(deadline)),
@@ -206,6 +206,7 @@ pub struct JobRunner {
     push: Option<crate::notifications::runner::PushRunner>,
     webhook: Option<crate::notifications::runner::WebhookRunner>,
     dispatch: crate::dispatch::Dispatch,
+    queue_backoffs: Arc<scan::QueueBackoffs>,
     due_hooks: Arc<[Arc<dyn DueJobHook>]>,
     maintenance_hooks: Arc<[Arc<dyn MaintenanceHook>]>,
 }
@@ -223,6 +224,7 @@ impl JobRunner {
             authority: dispatch.auth.authority().clone(),
             dispatch,
             carrier_gateway,
+            queue_backoffs: Arc::default(),
             files: None,
             push: None,
             webhook: None,
@@ -462,11 +464,15 @@ impl JobRunner {
                     self.carrier_gateway.as_ref(),
                     batch,
                     deadline,
+                    &self.queue_backoffs,
                 ),
             ),
         );
         let automation = match automation {
-            Ok(run) => run.outcome(&self.pool).await.map_err(Into::into),
+            Ok(run) => run
+                .outcome(&self.pool, &self.queue_backoffs)
+                .await
+                .map_err(Into::into),
             Err(error) => Err(error.into()),
         };
         let revisit = DueJobOutcome {

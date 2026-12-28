@@ -73,6 +73,8 @@ pub(super) struct Delivery {
     pub terminal_disposition: Option<sqlx::types::Json<super::Completion>>,
     pub pending_since: OffsetDateTime,
     pub reason: Option<String>,
+    pub transport_refusal_count: i16,
+    pub legacy_incompatible_retried: bool,
 }
 
 impl Delivery {
@@ -798,7 +800,8 @@ pub(super) async fn terminal(
         ),0) END,
         attempt_lease_until=NULL,lease_until=NULL,task_status=$4,task_observed_at=clock_timestamp(),
         status_dirty_generation=status_dirty_generation+1,
-        status_dirty_at=clock_timestamp(),updated_at=clock_timestamp()
+        status_dirty_at=CASE WHEN status_dirty_generation=status_notified_generation THEN clock_timestamp() ELSE status_dirty_at END,
+        updated_at=clock_timestamp()
         WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
     )
     .bind(s.organization_id)

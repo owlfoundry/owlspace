@@ -1,6 +1,6 @@
 # Southbound harness playbooks
 
-Choose a channel supported by the installed harness and qualify its actual tool and completion behavior before unattended dispatch. The daemon starts the selected runtime. All channels use the same [Agent identity, approval, and evidence contract](runtime-adapters.md).
+Choose an eligible channel supported by the installed harness. Exercise the channel to establish capabilities such as native resume and live steer. The daemon starts the selected runtime. All channels use the same [Agent identity, approval, and evidence contract](runtime-adapters.md).
 
 | Harness                                                | Daemon-managed channel                                        |
 | ------------------------------------------------------ | ------------------------------------------------------------- |
