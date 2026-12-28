@@ -33,10 +33,14 @@ Install [Rust](https://rustup.rs/) (pinned by `rust-toolchain.toml`), Node.js 24
 | `make web-check`        | Run ESLint, Prettier, strict `tsc`, and Node unit tests for the embedded PWA.                      |
 | `make web-build`        | Build the embedded PWA Vite bundle.                                                                |
 | `make worker-check`     | Run ESLint, Prettier, and strict `tsc` checks for `deploy/cloudflare/worker/`.                     |
+| `make docs-install`     | Install locked VitePress and Worker dependencies for `docs/`.                                      |
+| `make docs-dev`         | Preview the English and Simplified Chinese documentation at `/docs/`.                              |
+| `make docs-build`       | Build the documentation into `docs/.vitepress/dist/docs/`.                                         |
+| `make docs-check`       | Build both locales, verify the Worker asset layout and sitemap, and dry-run Wrangler.              |
 | `make site-check`       | Run Astro typecheck, ESLint, and Prettier checks for `site/`.                                      |
 | `make site-build`       | Build `site/` and dry-run validate the Cloudflare Worker bundle.                                   |
 | `make dev-up`           | Start local PostgreSQL 17 (`dev/compose.yml`; override `OWLSPACE_DEV_POSTGRES_PORT` per worktree). |
-| `make check`            | Run all local repository, workflow, script, Rust lint, contract, PWA, Worker, and site checks.     |
+| `make check`            | Run repository, workflow, script, Rust lint, contract, PWA, Worker, site, and docs checks.         |
 
 Choose focused checks for the changed behavior and affected consumers. Report what ran and any missing coverage, including checks blocked by unavailable infrastructure. Repository CI runs the [checks selected for the changed inputs](spec/10-pwa-ui-operations-and-tech-stack.md#repository-ci-dispatch).
 

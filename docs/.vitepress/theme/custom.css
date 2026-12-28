@@ -1,0 +1,38 @@
+:root {
+  --vp-c-bg: #fffdf9;
+  --vp-c-bg-alt: #f4eee4;
+  --vp-c-bg-soft: #f8f3ec;
+  --vp-c-bg-elv: #fffdf9;
+  --vp-c-divider: #e5dbd0;
+  --vp-c-text-1: #39322f;
+  --vp-c-text-2: #5d514a;
+  --vp-c-text-3: #6b5d52;
+  --vp-c-brand-1: #964b33;
+  --vp-c-brand-2: #7f3c27;
+  --vp-c-brand-3: #964b33;
+  --vp-c-brand-soft: #f1dfd2;
+  --vp-button-brand-text: #fffdf9;
+  --vp-button-brand-hover-text: var(--vp-button-brand-text);
+  --vp-button-brand-active-text: var(--vp-button-brand-text);
+}
+
+.dark {
+  --vp-c-bg: #231f1d;
+  --vp-c-bg-alt: #191716;
+  --vp-c-bg-soft: #2b2623;
+  --vp-c-bg-elv: #2d2825;
+  --vp-c-divider: #3b322d;
+  --vp-c-text-1: #f3eae2;
+  --vp-c-text-2: #c6b7ab;
+  --vp-c-text-3: #b8a89b;
+  --vp-c-brand-1: #e4a98b;
+  --vp-c-brand-2: #efbda3;
+  --vp-c-brand-3: #e4a98b;
+  --vp-c-brand-soft: #412f27;
+  --vp-button-brand-text: #251b16;
+}
+
+.VPHero .image-src {
+  max-width: 170px;
+  max-height: 170px;
+}

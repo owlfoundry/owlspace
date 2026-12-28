@@ -275,6 +275,7 @@ Repository CI selects checks from the changed paths on ready pull requests and p
 | Shared `owlspace-types` crate            | Rust checks, all Server PostgreSQL 17 shards, Linux native and CLI end-to-end tests, Web, Worker, and prebuilt PR image smoke |
 | Cloudflare Worker                        | Build the Gateway and run Worker checks and the shared Gateway contract                                                       |
 | Release tooling and package metadata     | Crate packaging                                                                                                               |
+| `docs/` or its workflow                  | Build both documentation locales, verify mounted assets and sitemap, and dry-run the documentation Worker                     |
 | Site                                     | Site checks, including `site/scripts/test-*.mjs`                                                                              |
 
 Reviewed platform-independent CLI and Client Rust modules and CLI Skill Markdown select Linux native tests and `cli-e2e` without the additional native platform matrix. State, daemon, IPC, services, upgrade, integration tests, manifests, and unreviewed CLI and Client files select that matrix. The shared `owlspace-types` crate does not add cross-OS jobs. Hygiene rejects OS conditionals, platform constants, and `std::os` references in the shared DTO crate and reviewed portable modules. It also rejects target-specific dependencies in `owlspace-types` and use of such dependencies in the reviewed modules.
