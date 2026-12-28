@@ -25,7 +25,7 @@ const runtimes: Record<string, { label: string; icon?: string }> = {
   claude: { label: "Claude Code", icon: "claude-color.svg" },
   codex: { label: "Codex", icon: "codex-color.svg" },
   "a13n-harness-ui": {
-    label: "Agent Foundation",
+    label: "a13n Harness UI",
     icon: "agent-foundation.svg",
   },
   antigravity: { label: "Antigravity", icon: "antigravity-color.svg" },

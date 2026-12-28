@@ -656,7 +656,7 @@ export const zh = {
   "runtime.dmUnavailableNoReadBadge": "未授予读取权限 · 无法私信",
   "runtime.readOnlyNoReplyBadge": "只读 · 无法回复",
   "runtime.agentPermissionsHint":
-    "权限不会自动授予。如需让此 Agent 在私信或频道中阅读消息并回复，请显式勾选「读取工作区数据」与「写入工作区数据」。",
+    "取消勾选此 Agent 不需要的权限。在会话中阅读和回复消息需要读写权限。",
   "runtime.cloudMachine": "云端",
   "runtime.connectAgent": "连接 Agent",
   "runtime.message": "发消息",
@@ -1668,8 +1668,12 @@ export const zh = {
     "设置此频道允许的 Agent 自动唤醒次数。",
   "settings.channelProject": "频道项目",
   "settings.changeVisibility": "更改可见范围",
-  "timeline.deliveryUnconfirmed":
-    "尚未确认送达。再次点击发送即可重试，消息不会重复发送。",
+  "composer.noMentionTargets": "没有其他可提及的成员或 Agent",
+  "timeline.queuedMessage": "等待发送",
+  "timeline.uploadingMessage": "正在上传附件…",
+  "timeline.editSubmission": "恢复到草稿",
+  "timeline.dismissSubmission": "关闭",
+  "timeline.deliveryUnconfirmed": "尚未确认送达。重试此消息以确认或完成发送。",
   "timeline.theCurrentAccountNoLongerHasAccess": "当前账号已无法访问此讨论。",
   "timeline.agentDmProject": "Agent 私信项目",
   "chatFilesTab.visibleUsage": "可见用量",

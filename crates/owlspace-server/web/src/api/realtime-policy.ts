@@ -1,4 +1,7 @@
-import { isDiscussionBodyQuery } from "./discussion-projection.ts";
+import {
+  isDiscussionBodyQuery,
+  isLocalChannelState,
+} from "./discussion-projection.ts";
 import {
   isFleetAuthorityQuery,
   queryAuthorityScope,
@@ -70,7 +73,8 @@ async function refreshWorkspaceDomains(
       ((topic === "organization" ||
         topic === "workspace" ||
         topic === "channels") &&
-        isDiscussionDetail(queryKey, scope)),
+        isDiscussionDetail(queryKey, scope) &&
+        !isLocalChannelState(queryKey)),
   });
   const matching = (key: readonly unknown[]) =>
     !isChatFilesQuery(key, scope) && workspaceEventQuery(key, scope, topic);

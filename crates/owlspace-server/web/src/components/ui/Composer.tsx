@@ -11,6 +11,7 @@ export function Composer({
   textarea,
   tools,
   formatting,
+  mentionPopup,
   attachments,
   children,
   submit,
@@ -23,6 +24,7 @@ export function Composer({
   textarea: ComponentPropsWithRef<"textarea">;
   tools?: ReactNode;
   formatting?: ReactNode;
+  mentionPopup?: ReactNode;
   attachments?: ReactNode;
   children?: ReactNode;
   submit: string;
@@ -39,6 +41,7 @@ export function Composer({
       }}
     >
       <div className={`composer composer--${variant}`}>
+        {mentionPopup}
         {variant === "chat" ? (
           <>
             {formatting}
@@ -112,5 +115,14 @@ export function MentionPicker({
       disabled={disabled}
       onValueChange={choose}
     />
-  ) : null;
+  ) : (
+    <Button
+      variant="quiet"
+      className="composer-mention"
+      icon={<Icon name="mention" />}
+      aria-label={t("composer.mentionSomeone")}
+      title={t("composer.noMentionTargets")}
+      disabled
+    />
+  );
 }

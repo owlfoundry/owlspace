@@ -1275,7 +1275,11 @@ for (const change of ["workspace downgrade", "organization suspension"]) {
 
 test("production discussion queries erase denied bodies, attachments and child caches, even after a 503", async (t) => {
   const vite = await applicationModules(t);
+  const { channelOutbox } = await vite.ssrLoadModule(
+    "/src/api/channel-outbox.ts",
+  );
   const {
+    channelAcknowledgments,
     channelHistoryOptions,
     cardCommentsOptions,
     messageAttachmentsOptions,
@@ -1300,6 +1304,10 @@ test("production discussion queries erase denied bodies, attachments and child c
   };
   const comments = { items: [detail] };
   const historyOptions = channelHistoryOptions(channel, 0);
+  const localChannelKeys = [
+    channelOutbox(channel, 0).queryKey,
+    channelAcknowledgments(channel, 0).queryKey,
+  ];
   const commentsOptions = cardCommentsOptions(card, 0);
   const childData = new Map([
     [historyOptions.queryKey, { pages: [history], pageParams: [null] }],
@@ -1344,6 +1352,7 @@ test("production discussion queries erase denied bodies, attachments and child c
       [
         discussionDetailKey(scope, "channels", channel.channel, detail, 0),
         messageFiles.queryKey,
+        ...localChannelKeys,
       ],
       403,
     ],
@@ -1360,7 +1369,7 @@ test("production discussion queries erase denied bodies, attachments and child c
     [
       channelOptions(channel),
       { id: channel.channel },
-      [historyOptions.queryKey, messageFiles.queryKey],
+      [historyOptions.queryKey, messageFiles.queryKey, ...localChannelKeys],
       403,
     ],
     [

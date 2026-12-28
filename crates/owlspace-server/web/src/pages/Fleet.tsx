@@ -578,7 +578,10 @@ export function AgentsPage(props: FleetProps) {
   const roster = visible.flatMap(({ machine, agents }) =>
     agents.map((agent) => ({ machine, agent })),
   );
-  const inspector = roster.find(({ agent }) => agent.agent_id === agentId);
+  const requestedAgent = params.get("agent");
+  const inspector = roster.find(
+    ({ agent }) => agent.agent_id === (requestedAgent ?? agentId),
+  );
   const busy =
     people.fleetPending ||
     (!people.fleet.length && cloud?.isPending) ||
@@ -668,7 +671,14 @@ export function AgentsPage(props: FleetProps) {
       {t("runtime.addAgent")}
     </Button>
   );
-  const inspect = (id?: string) => guard?.run(() => setAgentId(id));
+  const inspect = (id?: string) =>
+    guard?.run(() => {
+      setAgentId(id);
+      if (requestedAgent) {
+        params.delete("agent");
+        filters(agentsQuery(params.toString()), true);
+      }
+    });
   const cloudOf = (machine: Machine) => {
     const item = connections.find(({ id }) => id === machine.machine_id);
     return item?.source === "cloud" ? item.connection : undefined;

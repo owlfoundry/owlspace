@@ -697,7 +697,7 @@ export const en = {
   "runtime.dmUnavailableNoReadBadge": "No Read permission · Cannot DM",
   "runtime.readOnlyNoReplyBadge": "Read-only · Cannot reply",
   "runtime.agentPermissionsHint":
-    "Grants are never added automatically. Select Read and Write Workspace data if this Agent should read messages and reply in DMs or Channels.",
+    "Uncheck any permission this Agent does not need. Reading and replying in conversations requires Read and Write.",
   "runtime.cloudMachine": "Cloud",
   "runtime.connectAgent": "Connect Agent",
   "runtime.message": "Message",
@@ -1765,8 +1765,13 @@ export const en = {
     "Control how many automatic Agent wakes this Channel allows.",
   "settings.channelProject": "Channel project",
   "settings.changeVisibility": "Change visibility",
+  "composer.noMentionTargets": "No more people to mention",
+  "timeline.queuedMessage": "Queued",
+  "timeline.uploadingMessage": "Uploading attachment…",
+  "timeline.editSubmission": "Restore to draft",
+  "timeline.dismissSubmission": "Dismiss",
   "timeline.deliveryUnconfirmed":
-    "Delivery is unconfirmed. Press Send again to retry without posting twice.",
+    "Delivery is unconfirmed. Retry this message to check or complete delivery.",
   "timeline.theCurrentAccountNoLongerHasAccess":
     "The current account no longer has access to this discussion.",
   "timeline.agentDmProject": "Agent DM project",

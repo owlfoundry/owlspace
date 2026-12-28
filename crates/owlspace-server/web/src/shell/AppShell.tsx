@@ -112,7 +112,7 @@ export function Notices({
           return (
             <aside
               aria-label={label}
-              className={`notice deployment-notice deployment-notice--${severity}`}
+              className={`deployment-notice deployment-notice--${severity}`}
               key={notice.notice_id}
             >
               <div aria-live={severity === "critical" ? "assertive" : "polite"}>
@@ -548,11 +548,11 @@ export function AppShell({
   );
   const notices = (
     <div className="shell-notices">
-      <ConnectionStatus reconnecting={reconnecting} />
       <Notices
         notices={capabilities.notices ?? []}
         openExternal={guard.openExternal}
       />
+      <ConnectionStatus reconnecting={reconnecting} />
       {isReadOnly(org, workspace) && (
         <aside className="notice">
           {org.suspended

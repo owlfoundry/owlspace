@@ -1,6 +1,7 @@
 import { Tooltip } from "../../components/ui/Tooltip";
 import { codeLabel } from "../../i18n/labels";
-import { historyEntries } from "../../api/channel-history";
+import { acknowledgedHistory, historyEntries } from "../../api/channel-history";
+import { canReplay } from "../../api/channel-outbox";
 import { channelHistoryOptions } from "../../api/discussion-queries";
 import { WorkBar } from "../../shell/WorkBar";
 import { useWorkspaceProjection } from "../../shell/WorkspaceProjection";
@@ -50,7 +51,6 @@ import {
   Avatar,
   Composer,
   InlineFileTrigger,
-  MentionPicker,
   Icon,
   Button,
   Dialog,
@@ -64,7 +64,11 @@ import { MessageGuide } from "./DiscussionGuides";
 import { MessageRow, ReplyPreview } from "./Message";
 import { AgentLabel } from "../../components/AgentLabel";
 import { agentRuntimeIcon } from "../fleet/Runtime";
-import { useChannelComposer, type Mention } from "./useChannelComposer";
+import { useChannelComposer } from "./useChannelComposer";
+import {
+  useComposerMentions,
+  type MentionChoice,
+} from "../../components/ui/ComposerMentions";
 import { ChannelSettings } from "./Settings";
 import { isMessageEndVisible, useReadCursor } from "./useReadCursor";
 
@@ -78,7 +82,6 @@ function Compose({
   people,
   canWrite,
   attachmentsEnabled,
-  onSent,
 }: {
   submission: ReturnType<typeof useChannelComposer>;
   channel: Snapshot;
@@ -87,11 +90,9 @@ function Compose({
   people: People;
   canWrite: boolean;
   attachmentsEnabled: boolean;
-  onSent: () => Promise<unknown>;
 }) {
   const { locale, t } = useLocale();
   const {
-    action,
     draft,
     setDraft,
     mentions,
@@ -104,55 +105,75 @@ function Compose({
     invalidReply,
     blocked,
     send,
-    uncertain,
-    locked,
   } = submission;
   const responder = people.agents.find(
     (agent) => agent.agent_id === channel.default_response_agent_id,
   );
-  const mentionsAllowed = channel.kind !== "human_dm";
-  const options: Mention[] = mentionsAllowed
-    ? [
-        ...people.roster
-          .filter(
-            (person) =>
-              channel.kind !== "dm" &&
-              person.account_id !== account &&
-              (channel.kind !== "private" ||
-                channel.members.some(
-                  (member) => member.account_id === person.account_id,
-                )),
-          )
-          .map((person): Mention => ({
-            id: person.account_id,
-            label: person.display_name,
-            kind: "human",
-            avatarUrl: person.avatar_url,
-          })),
-        ...(!canWrite
-          ? []
-          : people.agents
-              .filter(
-                (agent) =>
-                  agent.credential_active &&
-                  (channel.kind !== "private" ||
-                    channel.members.some(
-                      (member) => member.agent_id === agent.agent_id,
-                    )) &&
-                  (channel.kind !== "dm" ||
-                    channel.dm_agent_id === agent.agent_id),
-              )
-              .map((agent): Mention => ({
-                id: agent.agent_id,
-                label: agent.name,
-                kind: "agent",
-                presence: agent.presence,
-                harness: agent.observed_runtime_state?.effective.harness,
-              }))),
-      ]
-    : [];
-  const formatting = useDiscussionFormatting(draft, setDraft, locked);
+  const choices: MentionChoice[] =
+    channel.kind !== "human_dm"
+      ? [
+          ...people.roster
+            .filter(
+              (person) =>
+                channel.kind !== "dm" &&
+                person.account_id !== account &&
+                (channel.kind !== "private" ||
+                  channel.members.some(
+                    (member) => member.account_id === person.account_id,
+                  )),
+            )
+            .map((person): MentionChoice => ({
+              id: person.account_id,
+              label: person.display_name,
+              kind: "human",
+              icon: (
+                <Avatar name={person.display_name} src={person.avatar_url} />
+              ),
+            })),
+          ...(canWrite
+            ? people.agents
+                .filter(
+                  (agent) =>
+                    agent.credential_active &&
+                    (channel.kind !== "private" ||
+                      channel.members.some(
+                        (member) => member.agent_id === agent.agent_id,
+                      )) &&
+                    (channel.kind !== "dm" ||
+                      channel.dm_agent_id === agent.agent_id),
+                )
+                .map((agent): MentionChoice => ({
+                  id: agent.agent_id,
+                  label: agent.name,
+                  kind: "agent",
+                  icon: (
+                    <AgentBadge
+                      name={agent.name}
+                      status={agent.presence}
+                      {...agentRuntimeIcon(
+                        agent.observed_runtime_state?.effective.harness,
+                      )}
+                    />
+                  ),
+                }))
+            : []),
+        ]
+      : [];
+  const formatting = useDiscussionFormatting(
+    draft,
+    (next) => mention.edit(next),
+    false,
+  );
   const input = formatting.textarea.ref;
+  const mention = useComposerMentions({
+    field: input,
+    value: draft,
+    change: setDraft,
+    selected: mentions,
+    select: setMentions,
+    choices,
+    disabled: false,
+  });
   useEffect(() => {
     if (replyId) input.current?.focus();
   }, [replyId, input]);
@@ -160,41 +181,36 @@ function Compose({
     <Composer
       variant="chat"
       label={t("chat.message")}
+      mentionPopup={mention.popup}
       textarea={{
         ...formatting.textarea,
+        ...mention.textarea,
         value: draft,
         maxLength: 16384,
         onKeyDown: (event) => {
           if (
+            mention.onKeyDown(event) ||
             formatting.onKeyDown(event) ||
             event.key !== "Enter" ||
             event.shiftKey
           )
             return;
           event.preventDefault();
-          if (!locked && (draft.trim() || file))
-            event.currentTarget.form?.requestSubmit();
+          if (!blocked) event.currentTarget.form?.requestSubmit();
         },
-        disabled: locked,
         placeholder: t("timeline.messageTo", { recipient: title }),
-        onChange: ({ currentTarget }) => setDraft(currentTarget.value),
       }}
-      onSubmit={() => void send(onSent)}
-      submit={
-        action.pending
-          ? t("chat.sending")
-          : uncertain
-            ? t("chat.retrySend")
-            : t("chat.send")
-      }
+      onSubmit={() => {
+        mention.close();
+        send();
+      }}
+      submit={t("chat.send")}
       submitDisabled={blocked}
-      busy={action.pending}
       attachments={
         (file || mentions.length > 0) && (
           <>
             {file && (
               <AttachmentChips
-                disabled={locked}
                 attachments={[
                   {
                     key: file.name,
@@ -205,35 +221,7 @@ function Compose({
                 ]}
               />
             )}
-            {mentions.length > 0 && (
-              <div className="picker-chips" aria-label={t("chat.mentions")}>
-                {mentions.map((mention) => (
-                  <button
-                    className="picker-chip"
-                    key={`${mention.kind}:${mention.id}`}
-                    type="button"
-                    disabled={locked}
-                    aria-label={t("chat.removeMention", {
-                      name:
-                        mention.kind === "agent"
-                          ? t("identity.agentName", { name: mention.label })
-                          : mention.label,
-                    })}
-                    onClick={() =>
-                      setMentions((items) =>
-                        items.filter(({ id }) => id !== mention.id),
-                      )
-                    }
-                  >
-                    <span>
-                      @<bdi>{mention.label}</bdi>
-                    </span>
-                    {mention.kind === "agent" && <AgentLabel />}
-                    <Icon name="close" />
-                  </button>
-                ))}
-              </div>
-            )}
+            {mention.chips}
           </>
         )
       }
@@ -244,11 +232,7 @@ function Compose({
               <Icon name="reply" />
               {invalidReply ? (
                 <span className="reply-unavailable">
-                  {t(
-                    locked
-                      ? "message.replyOriginalUnavailable"
-                      : "message.replyUnavailable",
-                  )}
+                  {t("message.replyUnavailable")}
                 </span>
               ) : (
                 <ReplyPreview parent={reply} people={people} />
@@ -258,7 +242,6 @@ function Compose({
                 className="discussion-editor-button"
                 icon={<Icon name="close" />}
                 aria-label={t("message.cancelReply")}
-                disabled={locked}
                 onClick={() => {
                   setReplyId(undefined);
                   input.current?.focus();
@@ -273,50 +256,11 @@ function Compose({
         <>
           {canWrite && attachmentsEnabled && (
             <InlineFileTrigger
-              disabled={locked}
               multiple={false}
               onFiles={([next]) => setFile(next ?? null)}
             />
           )}
-          <MentionPicker
-            disabled={locked}
-            options={options
-              .filter((option) => !mentions.some(({ id }) => id === option.id))
-              .map((option) => ({
-                value: option.id,
-                label:
-                  option.kind === "agent"
-                    ? t("identity.agentName", { name: option.label })
-                    : option.label,
-                presentation: <bdi>{option.label}</bdi>,
-                description:
-                  option.kind === "agent" ? (
-                    <AgentLabel />
-                  ) : (
-                    t("chat.authorMember")
-                  ),
-                icon:
-                  option.kind === "agent" ? (
-                    <AgentBadge
-                      name={option.label}
-                      status={option.presence ?? "unknown"}
-                      {...agentRuntimeIcon(option.harness)}
-                    />
-                  ) : (
-                    <Avatar name={option.label} src={option.avatarUrl} />
-                  ),
-              }))}
-            choose={(value) => {
-              const next = options.find(({ id }) => id === value);
-              if (!next) return;
-              setMentions((items) => [...items, next]);
-              setDraft(
-                (body) =>
-                  `${body}${body && !/\s$/u.test(body) ? " " : ""}@${next.label} `,
-              );
-              formatting.textarea.ref.current?.focus();
-            }}
-          />
+          {channel.kind !== "human_dm" && mention.button}
         </>
       }
     >
@@ -335,15 +279,81 @@ function Compose({
       {canWrite && !attachmentsEnabled && (
         <small className="muted">{t("files.notConfigured")}</small>
       )}
-      {uncertain ? (
-        <p className="muted" role="status">
-          {t("timeline.deliveryUnconfirmed")}
-        </p>
-      ) : (
-        <ErrorState error={action.error} />
-      )}
     </Composer>
   );
+}
+
+function PendingMessages({
+  submission,
+  canSend,
+}: {
+  submission: ReturnType<typeof useChannelComposer>;
+  canSend: boolean;
+}) {
+  const { t } = useLocale();
+  return submission.entries.map((entry) => (
+    <li
+      key={entry.key}
+      className="message-submission"
+      data-failed={entry.failure ? true : undefined}
+    >
+      <p className="message-submission-body">
+        <bdi>{entry.body.body}</bdi>
+      </p>
+      {entry.file && (
+        <small>
+          <bdi>{entry.file.name}</bdi>
+        </small>
+      )}
+      {entry.failure ? (
+        <>
+          {entry.failure.uncertain ? (
+            <small role="status">{t("timeline.deliveryUnconfirmed")}</small>
+          ) : (
+            <ErrorState error={entry.failure.error} />
+          )}
+          <div className="row operation-wrap">
+            {entry.failure.uncertain ? (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!canSend || !canReplay(entry)}
+                onClick={() => submission.retry(entry)}
+              >
+                {t("chat.retrySend")}
+              </Button>
+            ) : (
+              <Button
+                size="sm"
+                variant="secondary"
+                disabled={!canSend || !submission.emptyDraft}
+                onClick={() => submission.restore(entry)}
+              >
+                {t("timeline.editSubmission")}
+              </Button>
+            )}
+            <Button
+              size="sm"
+              variant="quiet"
+              onClick={() => submission.dismiss(entry)}
+            >
+              {t("timeline.dismissSubmission")}
+            </Button>
+          </div>
+        </>
+      ) : (
+        <small className="muted" role="status">
+          {t(
+            entry.sending
+              ? entry.file
+                ? "timeline.uploadingMessage"
+                : "chat.sending"
+              : "timeline.queuedMessage",
+          )}
+        </small>
+      )}
+    </li>
+  ));
 }
 
 function AgentActivity({
@@ -507,22 +517,28 @@ export function Timeline({
     refetchOnMount: "always",
   });
   const pages = readable(history)?.pages ?? [];
-  const entries = historyEntries(pages);
-  const messages = new Map(entries.map((entry) => [entry.id, entry]));
+  const historyRows = historyEntries(pages);
+  const loadedMessages = new Map(historyRows.map((entry) => [entry.id, entry]));
   const submission = useChannelComposer(
     path,
     account,
     canSend,
     channel.thread_epoch,
-    messages,
-    onError,
+    loadedMessages,
+    generation,
   );
-  const first = entries[0];
+  const entries = acknowledgedHistory(
+    historyRows,
+    submission.acknowledged ?? [],
+  );
+  const messages = new Map(entries.map((entry) => [entry.id, entry]));
+  const first = historyRows[0];
   const lastEntry = entries.at(-1)?.seq;
-  const lastReadable = entries.findLast(
+  const pendingKey = submission.entries.at(-1)?.key;
+  const lastReadable = historyRows.findLast(
     (entry) => entry.entry_kind === "message" && !entry.deleted_at,
   );
-  const lastMessageId = lastReadable ? `message-${lastReadable.id}` : "";
+  const lastMessageId = pendingKey ? "" : `message-${entries.at(-1)?.id ?? ""}`;
   const viewport = useRef<HTMLDivElement>(null);
   const observedScrollTop = useRef(0);
   const stickToEnd = useRef(true);
@@ -656,6 +672,12 @@ export function Timeline({
     tailSettled,
     history.isFetchingPreviousPage,
   ]);
+  useLayoutEffect(() => {
+    if (pendingKey && viewport.current && stickToEnd.current) {
+      showLatest(viewport.current, "");
+      observedScrollTop.current = viewport.current.scrollTop;
+    }
+  }, [pendingKey]);
   const readCursor = useReadCursor({
     path,
     account,
@@ -843,7 +865,8 @@ export function Timeline({
             !waitingForHistory &&
             !anchor &&
             !hasNewer &&
-            !entries.length && (
+            !entries.length &&
+            !submission.entries.length && (
               <EmptyState
                 illustration={<MessageGuide />}
                 title={t(canSend ? "chat.firstMessage" : "chat.noMessages")}
@@ -910,8 +933,7 @@ export function Timeline({
                       reply={
                         canSend &&
                         !isDm(channel.kind) &&
-                        entry.thread_epoch === channel.thread_epoch &&
-                        !submission.locked
+                        entry.thread_epoch === channel.thread_epoch
                           ? () => submission.setReplyId(entry.id)
                           : undefined
                       }
@@ -931,6 +953,7 @@ export function Timeline({
                 </Fragment>
               );
             })}
+            <PendingMessages submission={submission} canSend={canSend} />
           </ol>
           {channel.agent_activities.length > 0 && (
             <ul className="collab-list" aria-label={t("chat.agentActivity")}>
@@ -970,11 +993,6 @@ export function Timeline({
               people={people}
               canWrite={canWrite}
               attachmentsEnabled={attachmentsEnabled}
-              onSent={async () => {
-                jumpToLatest();
-                if (lastEntry !== undefined && !history.isFetching)
-                  await history.fetchNextPage({ cancelRefetch: false });
-              }}
             />
           ) : (
             <aside className="notice">{t("chat.readOnly")}</aside>

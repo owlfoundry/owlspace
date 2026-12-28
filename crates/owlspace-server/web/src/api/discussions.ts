@@ -85,14 +85,14 @@ type Submission = {
   file: File | null;
   body: Schema<"CreateMessage">;
   intent?: string;
+  posted?: boolean;
 };
 export async function sendMessage(
   path: DiscussionPath,
-  account: string,
   attempt: Submission,
+  proof: () => void,
 ) {
-  const { key, file, body } = attempt;
-  const proof = sessionProof(account, path);
+  const { key, file, body, posted } = attempt;
   const header = { "Idempotency-Key": key };
   try {
     if (file && !attempt.intent) {
@@ -137,7 +137,8 @@ export async function sendMessage(
       attempt.intent = intent.intent_id;
     }
     proof();
-    return required(
+    attempt.posted = true;
+    const result = required(
       await api.POST(`${channelApi}/messages`, {
         params: { path, header },
         body: {
@@ -151,8 +152,15 @@ export async function sendMessage(
         },
       }),
     );
+    proof();
+    return result;
   } catch (error) {
-    if (attempt.intent && error instanceof ApiError && error.status < 500) {
+    if (
+      !posted &&
+      attempt.intent &&
+      error instanceof ApiError &&
+      error.status < 500
+    ) {
       proof();
       await api
         .DELETE(`${intentApi}/{intent}`, {

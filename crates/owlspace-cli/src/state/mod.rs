@@ -95,10 +95,6 @@ pub enum StateError {
     CredentialStoreUnavailable,
     #[error("native credential storage operation failed")]
     CredentialStoreFailed,
-    #[error(
-        "file credential storage requires explicit consent; choose the file backend explicitly"
-    )]
-    FileConsentRequired,
     #[error("credential is missing")]
     CredentialMissing,
     #[error(

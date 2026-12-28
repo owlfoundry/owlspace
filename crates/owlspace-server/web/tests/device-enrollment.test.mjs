@@ -14,6 +14,18 @@ const button = (dom, predicate) =>
     (el) => el.tagName === "BUTTON" && predicate(el),
   )[0];
 const named = (dom, text) => button(dom, (el) => el.textContent === text);
+const permissionCheckboxes = (dom, container = dom.container) =>
+  dom.findAll(
+    container,
+    (el) =>
+      el.tagName === "INPUT" &&
+      (el.name || el.getAttribute("name")) === "permissions",
+  );
+const permissionValue = (box) => box.value || box.getAttribute("value");
+const selectPermissions = (dom, container, values) => {
+  for (const box of permissionCheckboxes(dom, container))
+    box.checked = values.includes(permissionValue(box));
+};
 const { Response } = globalThis;
 const turn = () => setImmediate();
 
@@ -649,7 +661,7 @@ test("late receipts across account switches and 404 revocation never cross-bind 
   }
 });
 
-test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, separates online vs runtime vs reply readiness, and opens DM only on user click without auto-sending", async (t) => {
+test("RegisterAgent defaults to all grants, scrubs expired/connected codes, separates online vs runtime vs reply readiness, and opens DM only on user click without auto-sending", async (t) => {
   const dom = createTestDom();
   const orgId = "10000000-0000-4000-8000-000000000011";
   const wsId = "10000000-0000-4000-8000-000000000021";
@@ -864,24 +876,16 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
       /owlspace integrate qualify --harness codex/,
     );
 
-    // 2. Explicit grants: NO permission is checked by default; verify empty, read-only, and read+write payloads.
-    const permissionCheckboxes = () =>
-      dom.findAll(
-        dom.container,
-        (el) =>
-          el.tagName === "INPUT" &&
-          (el.type === "checkbox" || el.getAttribute("type") === "checkbox") &&
-          (el.name === "permissions" ||
-            el.getAttribute("name") === "permissions"),
-      );
-    for (const box of permissionCheckboxes()) {
-      const props = dom.reactProps(box);
-      assert.equal(
-        Boolean(box.checked ?? props?.checked ?? props?.defaultChecked),
-        false,
-        "no Agent permission may be checked by default",
-      );
-    }
+    // A fresh form defaults to all four permissions.
+    const checked = permissionCheckboxes(dom).filter(
+      (box) => box.checked ?? dom.reactProps(box)?.defaultChecked,
+    );
+    assert.deepEqual(checked.map(permissionValue), [
+      "read",
+      "write",
+      "automation_write",
+      "dispatch",
+    ]);
 
     // Verify the primary submit button lives in the fixed dialog footer and targets the form.
     const form = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
@@ -900,7 +904,7 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
     );
     assert.equal(submitBtn.getAttribute("form"), form.getAttribute("id"));
 
-    // Explicitly check Read + Write so the Agent can legitimately become response_eligible on real Core.
+    // Submit all defaults; narrower grants are covered by a separate case.
     const nameInput = dom.findAll(
       dom.container,
       (el) =>
@@ -908,15 +912,6 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
         (el.name === "name" || el.getAttribute("name") === "name"),
     )[0];
     nameInput.value = "Repo Reviewer";
-    for (const val of ["read", "write"]) {
-      const box = dom.findAll(
-        dom.container,
-        (el) =>
-          el.tagName === "INPUT" &&
-          (el.value === val || el.getAttribute("value") === val),
-      )[0];
-      box.checked = true;
-    }
     await act(async () => {
       dom.reactProps(form).onSubmit({
         preventDefault() {},
@@ -925,7 +920,12 @@ test("RegisterAgent enforces explicit grants, scrubs expired/connected codes, se
       await turn();
     });
     assert.equal(registerPayloads.length, 1);
-    assert.deepEqual(registerPayloads[0].permissions, ["read", "write"]);
+    assert.deepEqual(registerPayloads[0].permissions, [
+      "read",
+      "write",
+      "automation_write",
+      "dispatch",
+    ]);
     assert.equal(connectCodeCalls, 1);
     assert.match(dom.container.textContent, /owls_aconn_initial_secret/);
     assert.equal(dmPutCalls, 0);
@@ -1219,13 +1219,7 @@ test("RegisterAgent sends exact read-only and read+write payloads and handles po
         (el.name === "name" || el.getAttribute("name") === "name"),
     )[0];
     name1.value = "Observer";
-    const readBox1 = dom.findAll(
-      dom.container,
-      (el) =>
-        el.tagName === "INPUT" &&
-        (el.value === "read" || el.getAttribute("value") === "read"),
-    )[0];
-    readBox1.checked = true;
+    selectPermissions(dom, dom.container, ["read"]);
     const connectDialog = dom.findAll(
       dom.container,
       (el) => el.tagName === "DIALOG",
@@ -1249,15 +1243,7 @@ test("RegisterAgent sends exact read-only and read+write payloads and handles po
         (el.name === "name" || el.getAttribute("name") === "name"),
     )[0];
     name2.value = "Responder";
-    for (const val of ["read", "write"]) {
-      const box = dom.findAll(
-        dom.container,
-        (el) =>
-          el.tagName === "INPUT" &&
-          (el.value === val || el.getAttribute("value") === val),
-      )[0];
-      box.checked = true;
-    }
+    selectPermissions(dom, dom.container, ["read", "write"]);
     const form2 = dom.findAll(dom.container, (el) => el.tagName === "FORM")[0];
     await act(async () => {
       dom.reactProps(form2).onSubmit({
@@ -3080,15 +3066,7 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
           (el.name === "name" || el.getAttribute("name") === "name"),
       )[0];
       nameInput.value = `Agent ${label}`;
-      for (const val of checks) {
-        const box = dom.findAll(
-          dialog(),
-          (el) =>
-            el.tagName === "INPUT" &&
-            (el.value === val || el.getAttribute("value") === val),
-        )[0];
-        box.checked = true;
-      }
+      selectPermissions(dom, dialog(), checks);
       const form = dom.findAll(dialog(), (el) => el.tagName === "FORM")[0];
       await act(async () => {
         dom.reactProps(form).onSubmit({
@@ -3172,13 +3150,7 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
         (el.name === "name" || el.getAttribute("name") === "name"),
     )[0];
     roName.value = "Observer";
-    const roBox = dom.findAll(
-      roDialog(),
-      (el) =>
-        el.tagName === "INPUT" &&
-        (el.value === "read" || el.getAttribute("value") === "read"),
-    )[0];
-    roBox.checked = true;
+    selectPermissions(dom, roDialog(), ["read"]);
     const roForm = dom.findAll(roDialog(), (el) => el.tagName === "FORM")[0];
     await act(async () => {
       dom.reactProps(roForm).onSubmit({

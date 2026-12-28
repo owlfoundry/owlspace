@@ -1616,7 +1616,7 @@ export function RegisterAgent({
               <div className="agent-permission-grid">
                 {permissions.map(({ value, label }) => (
                   <label key={value} className="row scope-choice">
-                    <Checkbox name="permissions" value={value} />
+                    <Checkbox name="permissions" value={value} defaultChecked />
                     {t(label)}
                   </label>
                 ))}

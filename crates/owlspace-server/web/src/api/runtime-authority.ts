@@ -1,4 +1,7 @@
-import { isDiscussionBodyQuery } from "./discussion-projection.ts";
+import {
+  isDiscussionBodyQuery,
+  isLocalChannelState,
+} from "./discussion-projection.ts";
 import type { QueryClient } from "@tanstack/react-query";
 import type { Schema } from "./session";
 import { keyStartsWith } from "./workspace-cache.ts";
@@ -221,6 +224,7 @@ export function clearDiscussionChildren(
       return (
         queryKey[5] === "attachments" ||
         isDiscussionBodyQuery(queryKey) ||
+        isLocalChannelState(queryKey) ||
         (ownerDenied && queryKey[5] === list)
       );
     },

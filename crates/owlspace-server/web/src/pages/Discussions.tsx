@@ -47,6 +47,7 @@ import { field, useAction } from "../components/ui/action";
 import { AgentLabel } from "../components/AgentLabel";
 import { codeLabel } from "../i18n/labels";
 import { workspacePath } from "../routes";
+import { runtimeReader } from "../shell/settings";
 import { agentRuntimeIcon } from "./fleet/Runtime";
 import {
   canManageWorkspace,
@@ -424,6 +425,9 @@ export function Discussions({
     direct ? "dms" : "channels",
   );
   const dmsBase = workspacePath(tenancy, org, workspace, "dms");
+  const agentsBase = runtimeReader({ org, workspace })
+    ? workspacePath(tenancy, org, workspace, "agents")
+    : undefined;
   const showDirectory = Boolean(
     where.state &&
     typeof where.state === "object" &&
@@ -675,6 +679,7 @@ export function Discussions({
                     scope={scope}
                     account={account}
                     dmsBase={dmsBase}
+                    agentsBase={agentsBase}
                     selectedChannelId={selected}
                     channels={allChannels}
                     people={people}
@@ -698,6 +703,7 @@ export function Discussions({
             scope={scope}
             account={account}
             dmsBase={dmsBase}
+            agentsBase={agentsBase}
             selectedChannelId={selected}
             channels={allChannels}
             people={people}
@@ -718,6 +724,7 @@ export function Discussions({
           scope={scope}
           account={account}
           dmsBase={dmsBase}
+          agentsBase={agentsBase}
           selectedChannelId={selected}
           channels={allChannels}
           people={people}

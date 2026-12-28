@@ -9,7 +9,14 @@ import {
 } from "@tanstack/react-query";
 import { act, createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { historyEntries } from "../src/api/channel-history.ts";
+import {
+  acknowledgedHistory,
+  historyEntries,
+} from "../src/api/channel-history.ts";
+import {
+  mentionQuery,
+  rebaseMentions,
+} from "../src/components/ui/mention-text.ts";
 import { refreshWorkspaceQueries } from "../src/api/realtime-policy.ts";
 import { MemoryRouter } from "react-router";
 import { createServer } from "vite";
@@ -1195,7 +1202,7 @@ test(
   },
 );
 
-test("an uncertain reply survives a posting restriction and retries the exact original request", async (t) => {
+test("the outbox unlocks drafts immediately, retries the same request, and publishes receipts before background refresh", async (t) => {
   const { vite, root } = await lifecycleHarness(t, {
     fetch: async () =>
       globalThis.Response.json({
@@ -1210,14 +1217,41 @@ test("an uncertain reply survives a posting restriction and retries the exact or
   const { api, queryClient, revalidateSession } = await vite.ssrLoadModule(
     "/src/api/session.ts",
   );
+  const { channelAcknowledgments } = await vite.ssrLoadModule(
+    "/src/api/discussion-queries.ts",
+  );
   await revalidateSession();
   const requests = [];
+  const first = Promise.withResolvers();
+  const refresh = Promise.withResolvers();
+  const path = { ...scope, channel: "thread" };
+  const cacheKey = channelAcknowledgments(path, 0).queryKey;
+  t.mock.method(queryClient, "invalidateQueries", () => refresh.promise);
   t.mock.method(api, "POST", async (_route, options) => {
     requests.push(options);
-    if (requests.length === 1) throw new TypeError("response lost");
+    if (requests.length === 1) return first.promise;
+    if (requests.length === 2)
+      return {
+        response: globalThis.Response.json({}),
+        data: {
+          id: "posted",
+          channel_id: path.channel,
+          message: {
+            id: "posted",
+            channel_id: path.channel,
+            seq: 52,
+            revision: 1,
+            body: "@Robin hello",
+          },
+        },
+      };
+    if (requests.length === 3) {
+      assert.equal(queryClient.getQueryData(cacheKey)[0].id, "posted");
+      return { response: globalThis.Response.json({}), data: { id: "second" } };
+    }
     return {
-      response: globalThis.Response.json({ id: "posted" }),
-      data: { id: "posted" },
+      response: new globalThis.Response(null, { status: 409 }),
+      error: { error: "stale_thread_epoch" },
     };
   });
   let editor;
@@ -1229,66 +1263,168 @@ test("an uncertain reply survives a posting restriction and retries the exact or
       canSend,
       epoch,
       messages,
-      () => {},
+      0,
     );
     return null;
   }
   const mount = (canSend, epoch = 3, channel = "thread") =>
-    act(async () =>
+    act(() =>
       root.render(
-        createElement(Probe, { key: channel, canSend, epoch, channel }),
+        createElement(
+          QueryClientProvider,
+          { client: queryClient },
+          createElement(Probe, { key: channel, canSend, epoch, channel }),
+        ),
       ),
     );
-  const send = () =>
-    act(async () => {
-      await editor.send(async () => {});
-    });
   try {
     await mount(true);
-    await act(async () => {
-      editor.setDraft("Check this");
+    await act(() => {
+      editor.setDraft("@Robin hello");
       editor.setReplyId("parent");
-      editor.setMentions([{ kind: "agent", id: "robin", label: "Robin" }]);
+      editor.setMentions([
+        { kind: "agent", id: "robin", label: "Robin", start: 0 },
+      ]);
     });
-    await send();
-    assert.equal(editor.uncertain, true);
-    await mount(false);
-    await send();
+    await act(() => editor.send());
     assert.equal(requests.length, 1);
-    messages.clear();
-    await mount(true, 4);
-    assert.equal(editor.locked, true);
-    assert.equal(editor.invalidReply, true);
-    assert.equal(editor.blocked, false);
-    assert.equal(editor.draft, "Check this");
-    assert.equal(editor.replyId, "parent");
-    await send();
-    assert.equal(requests.length, 2);
+    assert.equal(editor.draft, "");
+    assert.equal(editor.entries[0].body.body, "@Robin hello");
+    assert.equal(editor.entries[0].sending, true);
+    await act(() => editor.setDraft("second draft"));
+    await act(() => editor.send());
+    assert.equal(
+      requests.length,
+      1,
+      "the second message waits for the first response",
+    );
+    await mount(true, 3, "other");
+    assert.deepEqual(editor.entries, []);
+    await act(async () => {
+      first.reject(new TypeError("response lost"));
+    });
+    await mount(false);
+    assert.equal(editor.entries[0].failure.uncertain, true);
+    assert.equal(editor.entries[1].body.body, "second draft");
+    await act(() => editor.retry(editor.entries[0]));
+    assert.equal(
+      requests.length,
+      1,
+      "lost write permission disallows a replay",
+    );
+    await mount(true);
+    await act(() => editor.setDraft("untouched draft"));
+    await act(() => editor.retry(editor.entries[0]));
+    assert.equal(requests.length, 3, "refresh cannot hold up the next message");
     assert.deepEqual(requests[0], requests[1]);
-    assert.ok(requests[1].params.header["Idempotency-Key"]);
+    assert.notEqual(
+      requests[0].params.header["Idempotency-Key"],
+      requests[2].params.header["Idempotency-Key"],
+    );
     assert.deepEqual(requests[1].body, {
       expected_thread_epoch: 3,
       reply_to_message_id: "parent",
-      body: "Check this",
+      body: "@Robin hello",
       mentioned_account_ids: [],
       mentioned_agent_ids: ["robin"],
     });
-    assert.equal(editor.uncertain, false);
-    assert.equal(editor.draft, "");
-    assert.equal(editor.replyId, undefined);
-    await act(async () => {
-      editor.setDraft("Not a new post");
-      editor.setReplyId("parent");
+    assert.deepEqual(
+      editor.entries.map(({ failure, key }) => ({
+        error: failure?.error,
+        key,
+      })),
+      [],
+    );
+    assert.equal(editor.draft, "untouched draft");
+    messages.clear();
+    await mount(true, 4);
+    await act(() => editor.setReplyId("parent"));
+    await act(() => editor.send());
+    assert.equal(requests.length, 3, "a new post cannot target an old reply");
+    await act(() => {
+      editor.setReplyId(undefined);
+      editor.setDraft("stale thread");
     });
-    await send();
-    assert.equal(requests.length, 2);
+    await act(() => editor.send());
+    assert.equal(requests.length, 4);
+    assert.equal(editor.entries[0].failure.error.status, 409);
+    assert.equal(editor.entries[0].failure.uncertain, false);
+    await act(() => editor.retry(editor.entries[0]));
+    assert.equal(requests.length, 4, "a definitive conflict is not replayed");
+    await act(() => editor.restore(editor.entries[0]));
+    assert.equal(editor.draft, "stale thread");
+    assert.deepEqual(editor.entries, []);
     await mount(true, 4, "other");
     assert.equal(editor.draft, "");
     assert.equal(editor.replyId, undefined);
   } finally {
-    await act(async () => root.unmount());
+    refresh.resolve();
+    await act(() => root.unmount());
     queryClient.clear();
   }
+});
+
+test("acknowledgments merge by ID and sequence without replacing a newer edit or deletion", () => {
+  const ack = { id: "ours", seq: 52, revision: 1, body: "original" };
+  const changed = { ...ack, revision: 2, body: "edited" };
+  const concurrent = { id: "other", seq: 51, revision: 1, body: ack.body };
+  assert.deepEqual(acknowledgedHistory([concurrent], [ack]), [concurrent, ack]);
+  assert.deepEqual(acknowledgedHistory([concurrent, ack], [ack]), [
+    concurrent,
+    ack,
+  ]);
+  assert.deepEqual(acknowledgedHistory([concurrent, changed], [ack]), [
+    concurrent,
+    changed,
+  ]);
+  const deleted = { ...changed, deleted_at: "2026-12-28" };
+  assert.deepEqual(acknowledgedHistory([concurrent, deleted], [ack]), [
+    concurrent,
+    deleted,
+  ]);
+});
+
+test("mention queries follow the caret and editing a chosen token drops only its structured reference", () => {
+  const human = { id: "human", kind: "human", label: "Alex Chen", start: 0 };
+  const agent = { id: "agent", kind: "agent", label: "Atlas", start: 11 };
+  assert.deepEqual(mentionQuery("Hello @Alx there", 9, 9, []), {
+    start: 6,
+    end: 10,
+    prefix: "Al",
+  });
+  assert.deepEqual(mentionQuery("你好 @", 4, 4, []), {
+    start: 3,
+    end: 4,
+    prefix: "",
+  });
+  assert.equal(mentionQuery("a@example.com", 9, 9, []), null);
+  assert.equal(mentionQuery("@Alex Chen @Atlas", 6, 6, [human, agent]), null);
+  assert.equal(
+    mentionQuery("@Alex C", 7, 7, [{ ...human, label: "Alex" }]),
+    null,
+    "typing after a chosen mention cannot replace its already-anchored @",
+  );
+  assert.deepEqual(
+    rebaseMentions("@Alex Chen @Atlas", "@Alex @Atlas", [human, agent], 5),
+    [{ ...agent, start: 6 }],
+  );
+  assert.deepEqual(
+    rebaseMentions(
+      "@Alex Chen @Atlas",
+      "Hi @Alex Chen @Atlas",
+      [human, agent],
+      3,
+    ),
+    [
+      { ...human, start: 3 },
+      { ...agent, start: 14 },
+    ],
+  );
+  const one = { ...agent, start: 0 };
+  const two = { ...agent, start: 7, id: "different-id-same-name" };
+  assert.deepEqual(rebaseMentions("@Atlas @Atlas", "@Atlas", [one, two], 0), [
+    { ...two, start: 0 },
+  ]);
 });
 
 test("a private responder is identified as a new member until it joins, and managers-only checks its role", async (t) => {

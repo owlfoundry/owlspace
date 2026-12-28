@@ -268,6 +268,16 @@
   display: grid;
   gap: 2px;
 }
+.directory-agent-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 2px;
+}
+.directory-agent-details {
+  min-inline-size: 40px;
+  min-block-size: 40px;
+}
 .directory-row {
   display: flex;
   align-items: center;
@@ -552,6 +562,17 @@ dialog[data-dialog-kind="conversation-directory"] > .dialog-content {
 .discussion-compose-gutter {
   overflow-y: auto;
   padding-block: 8px 10px;
+}
+/* Anchor above the scroll gutter so the list can receive pointer input. */
+.discussion-compose-gutter .composer:has(> .composer-mention-list) {
+  position: static;
+}
+.discussion-compose-area .composer-mention-list {
+  inset-inline-start: max(
+    var(--page-gutter),
+    (100% - var(--discussion-rail)) / 2
+  );
+  inline-size: min(310px, calc(100% - 2 * var(--page-gutter)));
 }
 .timeline-jump {
   position: absolute;
@@ -879,4 +900,20 @@ a.message-reply:is(:hover, :focus-visible) {
 :lang(zh) .discussion-message .safe-markdown,
 :lang(ja) .discussion-message .safe-markdown {
   max-inline-size: 44ic;
+}
+
+.message-submission {
+  margin: 8px 0;
+  padding: 8px 12px;
+  border: 1px dashed var(--owl-border-strong);
+  border-radius: var(--radius-md);
+  background: var(--owl-surface-subtle);
+}
+.message-submission[data-failed] {
+  border-color: var(--owl-warning);
+}
+.message-submission-body {
+  margin: 0;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
