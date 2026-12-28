@@ -16,8 +16,8 @@ import {
   personalExchangeCommand,
   qualifyRuntimeCommand,
   recoverMachineCommand,
-  uniqueVerifiedChannel,
-  verifiedChannelsForHarness,
+  uniqueAvailableChannel,
+  availableChannelsForHarness,
 } from "../src/api/runtime-commands.ts";
 
 test("all-workspace creation cannot send selected IDs", () => {
@@ -487,9 +487,9 @@ test("local discovery, qualification, and daemon guidance commands default to re
   assert.equal(qualifyRuntimeCommand(""), undefined);
   assert.equal(qualifyRuntimeCommand("bad;rm -rf"), undefined);
 
-  // Only a unique verified channel is auto-selected; multiple channels never pick an unverified default.
+  // The command only pre-fills a channel when exactly one is available.
   assert.deepEqual(
-    verifiedChannelsForHarness(
+    availableChannelsForHarness(
       [
         {
           harness: "claude",
@@ -501,14 +501,14 @@ test("local discovery, qualification, and daemon guidance commands default to re
     ["interactive-pty"],
   );
   assert.equal(
-    uniqueVerifiedChannel(
+    uniqueAvailableChannel(
       [{ harness: "claude", available_channels: ["interactive-pty"] }],
       "claude",
     ),
     "interactive-pty",
   );
   assert.equal(
-    uniqueVerifiedChannel(
+    uniqueAvailableChannel(
       [
         {
           harness: "claude",
@@ -520,7 +520,7 @@ test("local discovery, qualification, and daemon guidance commands default to re
     "",
   );
   assert.equal(
-    uniqueVerifiedChannel(
+    uniqueAvailableChannel(
       [{ harness: "claude", available_channels: [] }],
       "claude",
     ),

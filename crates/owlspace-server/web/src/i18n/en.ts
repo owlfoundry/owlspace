@@ -639,9 +639,9 @@ export const en = {
   "runtime.autoConnectWaiting":
     "This Machine has 10 minutes to connect with {harness}. You can close this window while it connects.",
   "runtime.harnessSelectionHint":
-    "Pre-fills --harness (and any unique verified --channel) in the local command. Your local CLI still owns the actual runtime selection.",
+    "Pre-fills --harness (and --channel when only one is available) in the local command. Your local CLI still owns the actual runtime selection.",
   "runtime.channelSelectionHint":
-    "Optional: pre-fills --channel with a verified channel for this runtime instead of letting the CLI choose.",
+    "Optional: pre-fills --channel with an available channel for this runtime instead of letting the CLI choose.",
   "runtime.registerForMachineInWorkspace":
     "Register an Agent on {machine} in workspace {workspace}.",
   "runtime.attachWorkspacesStep": "Attach to workspaces",
@@ -1974,6 +1974,7 @@ export const en = {
   "runtimeAccounts.login.expired": "This sign-in request expired.",
   "runtime.detectedRuntimes": "Detected runtimes",
   "runtime.reported": "Reported",
+  "runtime.noAvailableChannels": "No available connection method",
   "runtime.noVerifiedChannels": "No verified connection method",
   "runtime.concurrentTurns": "Profile turn limit",
   "runtime.configuredRuntime": "Server settings",

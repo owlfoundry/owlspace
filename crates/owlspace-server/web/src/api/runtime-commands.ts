@@ -246,7 +246,7 @@ export function availableHarnesses(
   ];
 }
 
-export function verifiedChannelsForHarness(
+export function availableChannelsForHarness(
   harnesses: readonly {
     harness: string;
     available_channels?: readonly string[];
@@ -266,14 +266,14 @@ export function verifiedChannelsForHarness(
   ];
 }
 
-export function uniqueVerifiedChannel(
+export function uniqueAvailableChannel(
   harnesses: readonly {
     harness: string;
     available_channels?: readonly string[];
   }[] = [],
   harness = "",
 ) {
-  const channels = verifiedChannelsForHarness(harnesses, harness);
+  const channels = availableChannelsForHarness(harnesses, harness);
   return channels.length === 1 ? (channels[0] ?? "") : "";
 }
 

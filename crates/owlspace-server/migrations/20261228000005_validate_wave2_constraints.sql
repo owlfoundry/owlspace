@@ -1,0 +1,4 @@
+ALTER TABLE deliveries VALIDATE CONSTRAINT deliveries_transport_refusal_count_range;
+ALTER TABLE machines VALIDATE CONSTRAINT machines_binding_retry_count_range;
+ALTER TABLE cloud_delivery_runs VALIDATE CONSTRAINT cloud_delivery_runs_reconcile_error_count_range;
+ALTER TABLE agent_connect_codes VALIDATE CONSTRAINT agent_connect_codes_auto_shape;

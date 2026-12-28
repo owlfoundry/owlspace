@@ -8,8 +8,8 @@ import {
   agentConnectionPrompt,
   availableHarnesses,
   initialHarness,
-  uniqueVerifiedChannel,
-  verifiedChannelsForHarness,
+  uniqueAvailableChannel,
+  availableChannelsForHarness,
 } from "../../api/runtime-commands";
 import { codeLabel } from "../../i18n/labels";
 import type { ReactNode } from "react";
@@ -536,14 +536,14 @@ function resolveSelectedRuntime(
 ) {
   const harness = field(form, "harness") || initialHarness(harnesses);
   if (!harness) return { harness: "", channel: "" };
-  const verified = verifiedChannelsForHarness(detected, harness);
+  const available = availableChannelsForHarness(detected, harness);
   const chosenChannel = field(form, "channel").trim();
-  if (chosenChannel && verified.includes(chosenChannel)) {
+  if (chosenChannel && available.includes(chosenChannel)) {
     return { harness, channel: chosenChannel };
   }
   return {
     harness,
-    channel: uniqueVerifiedChannel(detected, harness),
+    channel: uniqueAvailableChannel(detected, harness),
   };
 }
 
@@ -559,7 +559,7 @@ function HarnessPicker({
   const singleHarness = initialHarness(harnesses);
   if (
     singleHarness &&
-    verifiedChannelsForHarness(detected, singleHarness).length <= 1
+    availableChannelsForHarness(detected, singleHarness).length <= 1
   ) {
     return null;
   }
@@ -586,7 +586,10 @@ function HarnessField({
   const [selection, setSelection] = useState(singleHarness);
   const [channelSelection, setChannelSelection] = useState("");
   const activeHarness = singleHarness || selection;
-  const verifiedChannels = verifiedChannelsForHarness(detected, activeHarness);
+  const availableChannels = availableChannelsForHarness(
+    detected,
+    activeHarness,
+  );
   return (
     <>
       {!singleHarness && (
@@ -606,10 +609,10 @@ function HarnessField({
           >
             <Option value="">{t("runtime.autoDetectHarness")}</Option>
             {harnesses.map((harness) => {
-              const channels = verifiedChannelsForHarness(detected, harness);
+              const channels = availableChannelsForHarness(detected, harness);
               const description = channels.length
                 ? channels.join(", ")
-                : t("runtime.noVerifiedChannels");
+                : t("runtime.noAvailableChannels");
               return (
                 <Option key={harness} value={harness} description={description}>
                   {runtimeName(harness)}
@@ -619,7 +622,7 @@ function HarnessField({
           </Select>
         </Field>
       )}
-      {verifiedChannels.length > 1 && (
+      {availableChannels.length > 1 && (
         <Field
           label={t("runtime.fieldChannel")}
           hint={t("runtime.channelSelectionHint")}
@@ -632,7 +635,7 @@ function HarnessField({
             disabled={disabled}
           >
             <Option value="">{t("runtime.autoDetectHarness")}</Option>
-            {verifiedChannels.map((channel) => (
+            {availableChannels.map((channel) => (
               <Option key={channel} value={channel}>
                 {channel}
               </Option>

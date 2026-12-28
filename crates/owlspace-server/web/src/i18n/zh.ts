@@ -600,9 +600,9 @@ export const zh = {
   "runtime.autoConnectWaiting":
     "此机器有 10 分钟使用 {harness} 建立连接。你可以关闭此窗口。",
   "runtime.harnessSelectionHint":
-    "仅用于预填本地命令中的 --harness（及唯一已验证的 --channel）；实际运行时选择仍由本机 CLI 决定。",
+    "仅用于预填本地命令中的 --harness（若只有一个可用通道，也会预填 --channel）；实际运行时选择仍由本机 CLI 决定。",
   "runtime.channelSelectionHint":
-    "可选：预填该运行时已验证的 --channel，不选时由本机 CLI 自行确认。",
+    "可选：将此运行时的可用通道预填为 --channel，不选时由本机 CLI 自行确认。",
   "runtime.registerForMachineInWorkspace":
     "在工作区「{workspace}」的机器「{machine}」上注册 Agent。",
   "runtime.attachWorkspacesStep": "关联工作区",
@@ -1866,6 +1866,7 @@ export const zh = {
   "runtimeAccounts.login.expired": "本次登录请求已过期。",
   "runtime.detectedRuntimes": "检测到的运行时",
   "runtime.reported": "已上报",
+  "runtime.noAvailableChannels": "无可用通道",
   "runtime.noVerifiedChannels": "未验证可用的连接方式",
   "runtime.concurrentTurns": "共享并发上限",
   "runtime.configuredRuntime": "服务端设置",

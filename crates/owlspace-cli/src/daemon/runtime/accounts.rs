@@ -47,6 +47,11 @@ pub(super) mod trae;
 const DEVICE_URL: &str = "https://auth.openai.com/codex/device";
 const REQUEST: Duration = Duration::from_secs(5);
 const PROBE: Duration = Duration::from_secs(6);
+const LOGIN_RETRY_DELAYS: [Duration; 3] = [
+    Duration::from_secs(5),
+    Duration::from_secs(10),
+    Duration::from_secs(15),
+];
 const CODEX_OVERRIDES: &[&str] = &[
     "OPENAI_API_KEY",
     "CODEX_API_KEY",
@@ -1146,6 +1151,73 @@ fn account_probe_delay() -> Duration {
     Duration::from_secs(180) + Duration::from_millis(jitter)
 }
 
+fn next_account_probe(web_publication_pending: bool, retries: &mut usize) -> Duration {
+    // Web slots need a fresh observation before Core's short publishing lease
+    // expires. Keep retrying real probes briefly, then return to the idle cadence.
+    if web_publication_pending {
+        if let Some(&delay) = LOGIN_RETRY_DELAYS.get(*retries) {
+            *retries += 1;
+            return delay;
+        }
+    } else {
+        *retries = 0;
+    }
+    account_probe_delay()
+}
+
+#[derive(Default)]
+struct LoginClaims {
+    signal: Option<(i64, u64)>,
+    checked: bool,
+    retries: usize,
+    retry_at: Option<time::Instant>,
+}
+
+impl LoginClaims {
+    async fn check(
+        &mut self,
+        machine: &MachineClient,
+        signal: (i64, u64),
+    ) -> Option<RuntimeLoginClaim> {
+        if self.signal != Some(signal) {
+            *self = Self {
+                signal: Some(signal),
+                ..Self::default()
+            };
+        }
+        if self.checked
+            || self.retries > LOGIN_RETRY_DELAYS.len()
+            || self.retry_at.is_some_and(|at| time::Instant::now() < at)
+        {
+            return None;
+        }
+        self.retry_at = None;
+        let retry = match time::timeout(REQUEST, machine.claim_runtime_login()).await {
+            Ok(Ok(claim)) => {
+                self.checked = true;
+                return claim;
+            }
+            // The Core claims only a pending operation. A lost response cannot
+            // cause a second local login for the same claim.
+            Err(_)
+            | Ok(Err(
+                ClientError::Transport | ClientError::UnknownCommit | ClientError::RateLimited,
+            )) => true,
+            Ok(Err(ClientError::HttpStatus(status))) => status.is_server_error(),
+            Ok(Err(_)) => false,
+        };
+        if retry {
+            self.retry_at = LOGIN_RETRY_DELAYS
+                .get(self.retries)
+                .map(|delay| time::Instant::now() + *delay);
+            self.retries += 1;
+        } else {
+            self.retries = LOGIN_RETRY_DELAYS.len() + 1;
+        }
+        None
+    }
+}
+
 pub(in crate::daemon) async fn publish(
     machine: MachineClient,
     state: ProfileState,
@@ -1155,12 +1227,14 @@ pub(in crate::daemon) async fn publish(
 ) {
     let mut probe_at = time::Instant::now() + account_probe_delay();
     let mut probe = true;
-    let mut checked_login = None;
+    let mut claims = LoginClaims::default();
+    let mut publication_retries = 0;
     let mut cleared = None;
     let mut logins = tokio::task::JoinSet::new();
     loop {
         let connection = refresh.borrow_and_update().connection_generation;
         let report = reports.borrow_and_update().clone();
+        let mut web_publication_pending = false;
         if state.runtime_accounts_configured()
             && let Some(report) = report
         {
@@ -1170,21 +1244,17 @@ pub(in crate::daemon) async fn publish(
             } else {
                 BTreeMap::new()
             };
-            let login_signal = (report.binding_version, connection);
-            if !enabled {
-                checked_login = None;
+            if programs.is_empty() {
+                claims = LoginClaims::default();
             } else if logins.is_empty()
-                && !programs.is_empty()
-                && checked_login != Some(login_signal)
+                && let Some(claim) = claims
+                    .check(&machine, (report.binding_version, connection))
+                    .await
+                && let Some(program) = programs.get(&claim.provider)
             {
-                checked_login = Some(login_signal);
-                if let Ok(Some(claim)) = request(machine.claim_runtime_login()).await
-                    && let Some(program) = programs.get(&claim.provider)
-                {
-                    let (machine, state, program) =
-                        (machine.clone(), state.clone(), program.to_path_buf());
-                    logins.spawn(async move { login(&machine, &state, &program, claim).await });
-                }
+                let (machine, state, program) =
+                    (machine.clone(), state.clone(), program.to_path_buf());
+                logins.spawn(async move { login(&machine, &state, &program, claim).await });
             }
             let slots = state.runtime_account_slots().unwrap_or_default();
             if probe
@@ -1196,6 +1266,10 @@ pub(in crate::daemon) async fn publish(
                         .is_ok_and(|slots| !slots.is_empty()))
             {
                 let mut input = report_accounts(&state, &report, &programs, &observed, slots).await;
+                web_publication_pending = input
+                    .unconfirmed_slots
+                    .iter()
+                    .any(|slot| slot.get_version_num() != 8);
                 if enabled != state.runtime_accounts_enabled().unwrap_or(false) {
                     continue;
                 }
@@ -1211,14 +1285,26 @@ pub(in crate::daemon) async fn publish(
                             .is_ok()
                     {
                         cleared = (!enabled).then_some(report.binding_version);
+                        if web_publication_pending {
+                            web_publication_pending =
+                                state.runtime_account_slots().map_or(true, |slots| {
+                                    slots.iter().any(|(slot, pending)| {
+                                        *pending && slot.get_version_num() != 8
+                                    })
+                                });
+                        }
                     }
                 }
             }
+        } else {
+            claims = LoginClaims::default();
         }
         if probe {
-            probe_at = time::Instant::now() + account_probe_delay();
+            probe_at = time::Instant::now()
+                + next_account_probe(web_publication_pending, &mut publication_retries);
         }
         probe = false;
+        let claim_at = claims.retry_at;
         tokio::select! {
             changed = reports.changed() => {
                 if changed.is_err() { return; }
@@ -1226,9 +1312,11 @@ pub(in crate::daemon) async fn publish(
             },
             changed = refresh.changed() => if changed.is_err() { return },
             _ = logins.join_next(), if !logins.is_empty() => {
-                checked_login = None;
+                claims = LoginClaims::default();
+                publication_retries = 0;
                 probe = true;
             },
+            () = time::sleep_until(claim_at.unwrap_or(probe_at)), if claim_at.is_some() => {},
             () = time::sleep_until(probe_at) => probe = true,
         }
     }
@@ -1236,7 +1324,53 @@ pub(in crate::daemon) async fn publish(
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use axum::{
+        Json, Router,
+        http::StatusCode,
+        response::IntoResponse,
+        routing::{post, put},
+    };
+    use owlspace_client::{MachineCredential, OwlSpaceClient};
+    use owlspace_types::runtime_accounts::RuntimeAccountReportReceipt;
+    use tokio::{net::TcpListener, sync::mpsc, task::JoinHandle};
+
     use super::*;
+    use crate::state::{CredentialBackend, StateHome, tests::write_profile};
+
+    fn account_profile(dir: &tempfile::TempDir) -> ProfileState {
+        let home = StateHome::open(dir.path().canonicalize().unwrap().join("state")).unwrap();
+        let state = write_profile(&home, CredentialBackend::File);
+        state.set_runtime_accounts(true).unwrap();
+        state
+    }
+
+    async fn account_server(mock: Router) -> (MachineClient, JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let origin = format!("http://{}", listener.local_addr().unwrap());
+        let machine = OwlSpaceClient::new(&origin)
+            .unwrap()
+            .machine(MachineCredential::new("fixture-machine").unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
+        (machine, server)
+    }
+
+    fn account_report(binding_version: i64, program: &Path) -> Report {
+        Report {
+            runtime: Vec::new(),
+            binding_version,
+            native_candidates: BTreeMap::from([(
+                RuntimeAccountProvider::Codex,
+                vec![program.to_path_buf()],
+            )]),
+            codex_targets: Vec::new(),
+            shared_targets: BTreeMap::new(),
+            directories: Vec::new(),
+            unavailable: 0,
+        }
+    }
 
     #[test]
     fn disabled_reporting_leaves_pending_local_assertions_for_reenable() {
@@ -1250,17 +1384,6 @@ mod tests {
 
     #[tokio::test]
     async fn idle_account_probes_outlive_hibernation_and_login_claims_follow_signals() {
-        use axum::{
-            Json, Router,
-            routing::{post, put},
-        };
-        use owlspace_client::{MachineCredential, OwlSpaceClient};
-        use owlspace_types::runtime_accounts::RuntimeAccountReportReceipt;
-        use std::sync::Arc;
-        use tokio::{net::TcpListener, sync::mpsc};
-
-        use crate::state::{CredentialBackend, StateHome, tests::write_profile};
-
         async fn receive(
             event: &mut mpsc::UnboundedReceiver<(&'static str, time::Instant)>,
             expected: &str,
@@ -1274,14 +1397,7 @@ mod tests {
         }
 
         let temp = tempfile::tempdir().unwrap();
-        let home = StateHome::open(temp.path().canonicalize().unwrap().join("state")).unwrap();
-        let state = write_profile(&home, CredentialBackend::File);
-        state.set_runtime_accounts(true).unwrap();
-        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let origin = format!("http://{}", listener.local_addr().unwrap());
-        let machine = OwlSpaceClient::new(&origin)
-            .unwrap()
-            .machine(MachineCredential::new("fixture-machine").unwrap());
+        let state = account_profile(&temp);
         let (events, mut event) = mpsc::unbounded_channel();
         let claims = events.clone();
         let mock = Router::new()
@@ -1299,21 +1415,8 @@ mod tests {
                     Json(RuntimeAccountReportReceipt::default())
                 }),
             );
-        let server = tokio::spawn(async move { axum::serve(listener, mock).await.unwrap() });
-        let report = |binding_version| {
-            Arc::new(Report {
-                runtime: Vec::new(),
-                binding_version,
-                native_candidates: BTreeMap::from([(
-                    RuntimeAccountProvider::Codex,
-                    vec![PathBuf::from("unused-login-program")],
-                )]),
-                codex_targets: Vec::new(),
-                shared_targets: BTreeMap::new(),
-                directories: Vec::new(),
-                unavailable: 0,
-            })
-        };
+        let (machine, server) = account_server(mock).await;
+        let report = |version| Arc::new(account_report(version, Path::new("unused-login-program")));
         let (reports, rx) = watch::channel(Some(report(1)));
         let (refresh, refresh_rx) = watch::channel(Refresh::default());
         let publisher = tokio::spawn(publish(
@@ -1345,6 +1448,158 @@ mod tests {
         receive(&mut event, "probe").await;
         Refresh::on_connect(&refresh);
         receive(&mut event, "claim").await;
+        drop(reports);
+        publisher.await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn login_claim_retries_a_transient_error_without_a_new_signal() {
+        let temp = tempfile::tempdir().unwrap();
+        let state = account_profile(&temp);
+        let attempt = Arc::new(AtomicUsize::new(0));
+        let operation_id = Uuid::new_v4();
+        let claim_id = Uuid::new_v4();
+        let (sent, mut updates) = mpsc::unbounded_channel();
+        let mock = Router::new()
+            .route(
+                "/api/machine/runtime-logins/claim",
+                post(move || async move {
+                    match attempt.fetch_add(1, Ordering::Relaxed) {
+                        0 => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+                        1 => Json(Some(RuntimeLoginClaim {
+                            provider: RuntimeLoginProvider::Codex,
+                            operation_id,
+                            claim_id,
+                        }))
+                        .into_response(),
+                        _ => Json(Value::Null).into_response(),
+                    }
+                }),
+            )
+            .route(
+                "/api/machine/runtime-logins/{operation}",
+                put(move |Json(update): Json<RuntimeLoginUpdate>| async move {
+                    sent.send(update).unwrap();
+                    StatusCode::NO_CONTENT
+                }),
+            )
+            .route(
+                "/api/machine/runtime-accounts",
+                put(|| async { Json(RuntimeAccountReportReceipt::default()) }),
+            );
+        let (machine, server) = account_server(mock).await;
+        // A missing executable makes the worker acknowledge the claim with Failed.
+        let report = Arc::new(account_report(1, &temp.path().join("missing-program")));
+        let (reports, rx) = watch::channel(Some(report));
+        let (_refresh, refresh_rx) = watch::channel(Refresh::default());
+        let publisher = tokio::spawn(publish(
+            machine,
+            state,
+            rx,
+            refresh_rx,
+            observed::Observed::default(),
+        ));
+        let update = time::timeout(Duration::from_secs(20), updates.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(matches!(update, RuntimeLoginUpdate::Failed { claim_id: id } if id == claim_id));
+        drop(reports);
+        publisher.await.unwrap();
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn pending_web_login_retries_a_failed_publication_before_the_lease_expires() {
+        use crate::daemon::runtime::protocol_tests::fixture_bin;
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = account_profile(&temp);
+        let slot = Uuid::new_v4();
+        let staging = state.create_account_staging().unwrap();
+        let home = staging.path().join("account");
+        std::fs::write(home.join("fixture-auth"), "alternate").unwrap();
+        let program = fixture_bin();
+        let (identity, _) = inspect(program, &home, false).await.unwrap();
+        // Start with the same persisted Pending slot as a completed Web login.
+        state
+            .prepare_runtime_account(slot, RuntimeLoginProvider::Codex, &staging, identity)
+            .unwrap()
+            .publish()
+            .unwrap();
+        let (sent, mut received) = mpsc::unbounded_channel();
+        let attempt = Arc::new(AtomicUsize::new(0));
+        let mock = Router::new()
+            .route(
+                "/api/machine/runtime-logins/claim",
+                post(|| async { Json(Value::Null) }),
+            )
+            .route(
+                "/api/machine/runtime-accounts",
+                put(
+                    move |Json(report): Json<ReportRuntimeAccounts>| async move {
+                        sent.send((time::Instant::now(), report)).unwrap();
+                        if attempt.fetch_add(1, Ordering::Relaxed) == 0 {
+                            return StatusCode::SERVICE_UNAVAILABLE.into_response();
+                        }
+                        Json(RuntimeAccountReportReceipt {
+                            confirmed_slots: vec![slot],
+                            ..Default::default()
+                        })
+                        .into_response()
+                    },
+                ),
+            );
+        let (machine, server) = account_server(mock).await;
+        let mut report = account_report(1, program);
+        report.codex_targets.push(AccountTarget {
+            workspace_id: Uuid::new_v4(),
+            agent_id: Uuid::new_v4(),
+            slot_id: Some(slot),
+            model: None,
+            program: program.to_path_buf(),
+            runtime_identity: String::new(),
+        });
+        let (reports, rx) = watch::channel(Some(Arc::new(report)));
+        let (_refresh, refresh_rx) = watch::channel(Refresh::default());
+        let publisher = tokio::spawn(publish(
+            machine,
+            state.clone(),
+            rx,
+            refresh_rx,
+            observed::Observed::default(),
+        ));
+        let (first, initial) = time::timeout(Duration::from_secs(12), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        let (next, retry) = time::timeout(Duration::from_secs(20), received.recv())
+            .await
+            .unwrap()
+            .unwrap();
+        assert!(next.duration_since(first) < Duration::from_secs(90));
+        assert!(retry.sequence > initial.sequence);
+        for report in [initial, retry] {
+            assert_eq!(report.unconfirmed_slots, [slot]);
+            assert!(
+                report
+                    .accounts
+                    .iter()
+                    .any(|a| a.slot_id == slot && a.selectable)
+            );
+        }
+        time::timeout(Duration::from_secs(2), async {
+            while state.runtime_account_slots().unwrap() != [(slot, false)] {
+                time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .unwrap();
+        time::pause();
+        time::advance(Duration::from_secs(30)).await;
+        time::resume();
+        assert!(received.try_recv().is_err());
         drop(reports);
         publisher.await.unwrap();
         server.abort();
