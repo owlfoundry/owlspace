@@ -7,11 +7,10 @@ import type { EnrollmentReceiptStatus } from "./onboarding-state";
 export type LocalEnrollmentIssue = {
   account: string;
   org: string;
-  workspace: string;
   setupId: string | undefined;
   expiresAt: string | undefined;
   // One-time enrollment code lives strictly in memory and is cleared once
-  // redeemed, expired, unavailable, reset, or when account/org changes.
+  // redeemed, expired, unavailable, or when the modal closes.
   code: string | undefined;
   receiptStatus: EnrollmentReceiptStatus;
   redeemedMachineId: string | undefined;
@@ -37,15 +36,13 @@ export function useLocalEnrollment(account: string, org: string) {
   issueRef.current = issue;
 
   const attemptRef = useRef(0);
-  const issueRequest = useRef<
-    { controller: AbortController; workspace: string } | undefined
-  >(undefined);
+  const issueRequest = useRef<AbortController | undefined>(undefined);
   const receiptRequest = useRef<AbortController | undefined>(undefined);
 
   useEffect(() => {
     return () => {
       attemptRef.current += 1;
-      issueRequest.current?.controller.abort();
+      issueRequest.current?.abort();
       issueRequest.current = undefined;
       receiptRequest.current?.abort();
       receiptRequest.current = undefined;
@@ -53,83 +50,63 @@ export function useLocalEnrollment(account: string, org: string) {
     };
   }, [account, org]);
 
-  const reset = useCallback(() => {
+  const start = useCallback(() => {
+    if (issueRequest.current) return;
     attemptRef.current += 1;
-    issueRequest.current?.controller.abort();
-    issueRequest.current = undefined;
+    const myAttempt = attemptRef.current;
     receiptRequest.current?.abort();
     receiptRequest.current = undefined;
-    setIssue(undefined);
-  }, []);
 
-  const start = useCallback(
-    (workspace: string) => {
-      if (
-        issueRequest.current &&
-        !issueRequest.current.controller.signal.aborted &&
-        issueRequest.current.workspace === workspace
-      ) {
-        return;
-      }
-      attemptRef.current += 1;
-      const myAttempt = attemptRef.current;
-      issueRequest.current?.controller.abort();
-      receiptRequest.current?.abort();
-      receiptRequest.current = undefined;
+    const controller = new AbortController();
+    issueRequest.current = controller;
 
-      const controller = new AbortController();
-      issueRequest.current = { controller, workspace };
+    const base: LocalEnrollmentIssue = {
+      account,
+      org,
+      setupId: undefined,
+      expiresAt: undefined,
+      code: undefined,
+      receiptStatus: "pending",
+      redeemedMachineId: undefined,
+      pending: true,
+      error: undefined,
+    };
+    setIssue(base);
 
-      const base: LocalEnrollmentIssue = {
-        account,
-        org,
-        workspace,
-        setupId: undefined,
-        expiresAt: undefined,
-        code: undefined,
-        receiptStatus: "pending",
-        redeemedMachineId: undefined,
-        pending: true,
-        error: undefined,
-      };
-      setIssue(base);
-
-      void (async () => {
-        try {
-          const result = required(
-            await api.POST(
-              "/api/browser/organizations/{org}/machine-enrollments",
-              {
-                params: { path: { org } },
-                body: {
-                  kind: "local_daemon",
-                  workspace_ids: workspace ? [workspace] : [],
-                },
-                signal: controller.signal,
+    void (async () => {
+      try {
+        const result = required(
+          await api.POST(
+            "/api/browser/organizations/{org}/machine-enrollments",
+            {
+              params: { path: { org } },
+              body: {
+                kind: "local_daemon",
+                workspace_ids: [],
               },
-            ),
-          );
-          if (controller.signal.aborted || attemptRef.current !== myAttempt)
-            return;
-          setIssue({
-            ...base,
-            setupId: result.setup_id,
-            expiresAt: result.expires_at,
-            code: result.code,
-            pending: false,
-          });
-        } catch (error) {
-          if (controller.signal.aborted || attemptRef.current !== myAttempt)
-            return;
-          setIssue({ ...base, pending: false, error });
-        } finally {
-          if (issueRequest.current?.controller === controller)
-            issueRequest.current = undefined;
-        }
-      })();
-    },
-    [account, org],
-  );
+              signal: controller.signal,
+            },
+          ),
+        );
+        if (controller.signal.aborted || attemptRef.current !== myAttempt)
+          return;
+        setIssue({
+          ...base,
+          setupId: result.setup_id,
+          expiresAt: result.expires_at,
+          code: result.code,
+          pending: false,
+        });
+      } catch (error) {
+        if (controller.signal.aborted || attemptRef.current !== myAttempt)
+          return;
+        setIssue({ ...base, pending: false, error });
+      } finally {
+        if (issueRequest.current === controller)
+          issueRequest.current = undefined;
+      }
+    })();
+  }, [account, org]);
 
   const checkReceipt = useCallback(async (): Promise<ReceiptCheckResult> => {
     const current = issueRef.current;
@@ -246,7 +223,6 @@ export function useLocalEnrollment(account: string, org: string) {
   return {
     issue: scopedIssue,
     start,
-    reset,
     checkReceipt,
     markExpired,
   };

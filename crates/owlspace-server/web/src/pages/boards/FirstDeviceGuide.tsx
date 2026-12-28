@@ -5,10 +5,7 @@ import { useLocale } from "../../i18n/provider";
 import { buildPath, refreshRuntime } from "../Fleet";
 import type { WorkspaceProps } from "../Workspace";
 import { AddMachine } from "../fleet/AddMachine";
-import {
-  useLocalEnrollment,
-  useOrganizationMachines,
-} from "../fleet/local-enrollment";
+import { useOrganizationMachines } from "../fleet/local-enrollment";
 
 export function FirstDeviceGuide({
   props,
@@ -33,14 +30,13 @@ export function FirstDeviceGuide({
     { org, account },
     !dismissed || open,
   );
-  const enrollment = useLocalEnrollment(account, org.organization_id);
   const local = (registrations.data ?? []).filter(
     (machine) => machine.owned_by_me && machine.kind === "local_daemon",
   );
   const machines = local.map((machine) => ({
     id: machine.machine_id,
     name: machine.name,
-    attached: machine.workspace_ids.includes(workspace.workspace_id),
+    workspaceIds: machine.workspace_ids,
     credentialActive: machine.credential_active,
     reported: !!machine.observed_runtime_capabilities,
     runtimes: (machine.observed_runtime_capabilities?.harnesses ?? []).map(
@@ -51,10 +47,7 @@ export function FirstDeviceGuide({
       }),
     ),
   }));
-  const close = () => {
-    enrollment.reset();
-    setOpen(false);
-  };
+  const close = () => setOpen(false);
   return (
     <>
       {!dismissed && registrations.isSuccess && local.length === 0 && (
@@ -79,13 +72,7 @@ export function FirstDeviceGuide({
           </header>
           <p className="muted">{t("runtime.firstDeviceDetail")}</p>
           <div>
-            <Button
-              size="sm"
-              onClick={() => {
-                setOpen(true);
-                enrollment.start(workspace.workspace_id);
-              }}
-            >
+            <Button size="sm" onClick={() => setOpen(true)}>
               {t("runtime.registerDevice")}
             </Button>
           </div>
@@ -93,23 +80,19 @@ export function FirstDeviceGuide({
       )}
       {open && (
         <AddMachine
-          {...{ org, workspace, machines, enrollment }}
+          {...{ org, workspace, machines, account }}
           initial="local"
-          machinesReady={registrations.isSuccess}
           refreshError={registrations.error}
-          refresh={() => registrations.refetch({ throwOnError: true })}
+          refresh={() => refreshRuntime(org.organization_id)}
           close={close}
-          addAgent={(id) => {
+          addAgent={(id, workspace) => {
             close();
             void refreshRuntime(org.organization_id, workspace.workspace_id);
             void navigate(
-              buildPath(props, "agents", { machine: id, add: "1" }),
-            );
-          }}
-          reviewAttachment={(id) => {
-            close();
-            void navigate(
-              buildPath(props, "machines", { machine: id, return: "agents" }),
+              buildPath({ ...props, workspace }, "agents", {
+                machine: id,
+                add: "1",
+              }),
             );
           }}
         />

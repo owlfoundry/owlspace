@@ -20,14 +20,14 @@ test("AddMachine binds strictly to the setup_id receipt and ignores unrelated co
   const existing = {
     id: "m-old-1",
     name: "Old Desktop",
-    attached: true,
+    workspaceIds: ["workspace"],
     credentialActive: true,
     reported: true,
   };
   const concurrentOther = {
     id: "m-other-b",
     name: "Other Device B",
-    attached: true,
+    workspaceIds: ["workspace"],
     credentialActive: true,
     reported: true,
     runtimes: [{ harness: "claude", availableChannels: ["headless-stream"] }],
@@ -62,7 +62,7 @@ test("AddMachine binds strictly to the setup_id receipt and ignores unrelated co
   const enrolledA = {
     id: "m-new-a",
     name: "Studio MacBook",
-    attached: true,
+    workspaceIds: ["workspace"],
     credentialActive: true,
     reported: false,
   };
@@ -114,7 +114,7 @@ test("AddMachine distinguishes empty reports, unverified installations, revoked 
       {
         id: "m-1",
         name: "Bare Host",
-        attached: true,
+        workspaceIds: ["workspace"],
         credentialActive: true,
         reported: true,
         runtimes: [],
@@ -133,7 +133,7 @@ test("AddMachine distinguishes empty reports, unverified installations, revoked 
       {
         id: "m-1",
         name: "Dev Laptop",
-        attached: true,
+        workspaceIds: ["workspace"],
         credentialActive: true,
         reported: true,
         runtimes: [{ harness: "codex", availableChannels: [] }],
@@ -152,7 +152,7 @@ test("AddMachine distinguishes empty reports, unverified installations, revoked 
       {
         id: "m-1",
         name: "Dev Laptop",
-        attached: true,
+        workspaceIds: ["workspace"],
         credentialActive: true,
         reported: true,
         runtimes: [
@@ -173,7 +173,7 @@ test("AddMachine distinguishes empty reports, unverified installations, revoked 
       {
         id: "m-1",
         name: "Revoked Host",
-        attached: false,
+        workspaceIds: [],
         credentialActive: false,
         reported: false,
       },

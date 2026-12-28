@@ -534,9 +534,10 @@ export const zh = {
   "runtime.optionalAdvanced": "高级设置（可选）",
   "runtime.machineType": "机器类型",
   "runtime.terminal": "命令行",
-  "runtime.targetPlatform": "目标机器的操作系统",
+  "runtime.targetPlatform": "目标设备的命令行环境",
   "runtime.platformUnix": "macOS / Linux",
-  "runtime.platformWindows": "Windows",
+  "runtime.platformPowerShell": "PowerShell",
+  "runtime.platformCmd": "CMD",
   "runtime.installCli": "安装 OwlSpace CLI",
   "runtime.ifNotInstalled": "已安装可跳过",
   "runtime.installSourceUnavailable":
@@ -555,7 +556,7 @@ export const zh = {
   "runtime.machineAgentInstructions":
     "粘贴给目标设备上的 Claude Code、Codex、OpenClaw 等编码 Agent，由它自动安装并注册 OwlSpace。",
   "runtime.agentPromptAfterRegister":
-    "在左侧生成注册命令后，可在此直接预览并一键复制给你的 Agent。",
+    "注册命令生成后，可在这里预览并复制给你的 Agent。",
   "runtime.connectAgentInstructions":
     "粘贴给已注册机器上的编码 Agent，由它完成运行时连接。",
   "runtime.waitingForMachine": "正在等待设备完成注册…",
@@ -569,11 +570,7 @@ export const zh = {
   "runtime.reportReceivedNoRuntimes": "已收到报告 · 未检测到运行时",
   "runtime.reportReceivedUnverified": "已收到报告 · 通道未验证",
   "runtime.runtimeReportedPartial": "已上报运行时 · 部分未验证",
-  "runtime.machineReadyDetail": "已收到运行时报告，可以继续添加 Agent。",
-  "runtime.machineReadyAttachDetail":
-    "已收到运行时报告。请先将此设备关联到当前工作区，再添加 Agent。",
-  "runtime.machineOrgOnlyAttachDetail":
-    "设备已完成组织级登记，尚未挂载到任何工作区。请先前往该设备的挂载设置显式挂载到目标工作区，再添加 Agent。",
+  "runtime.machineReadyDetail": "已收到运行时报告。",
   "runtime.machineOrgOnlyNoWriteDetail":
     "设备已完成组织级登记，尚未挂载到任何工作区。你需要目标工作区的写入权限才能挂载此设备并添加 Agent。",
   "runtime.machineReadyEmptyRuntimes":
@@ -595,9 +592,12 @@ export const zh = {
     "可选：预填该运行时已验证的 --channel，不选时由本机 CLI 自行确认。",
   "runtime.registerForMachineInWorkspace":
     "在工作区「{workspace}」的设备「{machine}」上注册 Agent。",
-  "runtime.attachedWorkspaceBadge": "已关联到 {workspace}",
-  "runtime.notAttachedWorkspaceBadge": "尚未关联到 {workspace}",
-  "runtime.orgOnlyUnattachedBadge": "仅组织级登记 · 未挂载工作区",
+  "runtime.attachWorkspacesStep": "关联工作区",
+  "runtime.attachWorkspacesDetail":
+    "选择要使用此设备的工作区。你也可以稍后在「组织设置 → 机器」中关联。",
+  "runtime.saveWorkspaceAttachments": "关联所选工作区",
+  "runtime.workspaceAttachmentAdded": "已关联",
+  "runtime.workspaceAttachmentsSaved": "已保存工作区关联。",
   "runtime.registrationUnavailable":
     "此注册命令已失效，可能已过期、设备已移除或权限已变更。",
   "runtime.deviceRevokedDetail":
@@ -697,9 +697,6 @@ export const zh = {
   "runtime.otherLocalMachines": "你的其他本地机器",
   "runtime.addMachine": "添加机器",
   "runtime.registerDevice": "注册设备",
-  "runtime.deviceWorkspace": "关联工作区",
-  "runtime.deviceOrganizationOnly": "仅注册到组织",
-  "runtime.applyDeviceWorkspace": "按此工作区范围重新注册",
   "runtime.preparingRegistration": "正在准备注册命令…",
   "runtime.registrationExpired": "此注册命令已过期。请重试以获取新命令。",
   "runtime.firstDeviceTitle": "连接你的第一台设备",

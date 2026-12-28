@@ -567,9 +567,10 @@ export const en = {
   "runtime.optionalAdvanced": "Advanced (optional)",
   "runtime.machineType": "Machine type",
   "runtime.terminal": "Terminal",
-  "runtime.targetPlatform": "Target operating system",
+  "runtime.targetPlatform": "Target device shell",
   "runtime.platformUnix": "macOS / Linux",
-  "runtime.platformWindows": "Windows",
+  "runtime.platformPowerShell": "PowerShell",
+  "runtime.platformCmd": "CMD",
   "runtime.installCli": "Install OwlSpace CLI",
   "runtime.ifNotInstalled": "If not already installed",
   "runtime.installSourceUnavailable":
@@ -591,7 +592,7 @@ export const en = {
   "runtime.machineAgentInstructions":
     "Paste into Claude Code, Codex, OpenClaw, or another coding agent on the target device to install and register OwlSpace.",
   "runtime.agentPromptAfterRegister":
-    "Generate a registration command on the left to preview and copy the prompt for your agent.",
+    "You can preview and copy the prompt once the registration command is ready.",
   "runtime.connectAgentInstructions":
     "Paste into your coding agent on the enrolled Machine to connect this runtime.",
   "runtime.waitingForMachine": "Waiting for device to register…",
@@ -607,12 +608,7 @@ export const en = {
   "runtime.reportReceivedNoRuntimes": "Report received · No runtimes",
   "runtime.reportReceivedUnverified": "Report received · Unverified",
   "runtime.runtimeReportedPartial": "Runtime reported · Some unverified",
-  "runtime.machineReadyDetail":
-    "Runtime report received — ready to add an Agent.",
-  "runtime.machineReadyAttachDetail":
-    "Runtime report received. Attach this device to the Workspace before adding an Agent.",
-  "runtime.machineOrgOnlyAttachDetail":
-    "Device registered in the organization only — not attached to any Workspace yet. Review workspace attachments to attach this device before adding an Agent.",
+  "runtime.machineReadyDetail": "Runtime report received.",
   "runtime.machineOrgOnlyNoWriteDetail":
     "Device registered in the organization only — not attached to any Workspace. Workspace write access is required to attach this device and add an Agent.",
   "runtime.machineReadyEmptyRuntimes":
@@ -637,9 +633,12 @@ export const en = {
     "Optional: pre-fills --channel with a verified channel for this runtime instead of letting the CLI choose.",
   "runtime.registerForMachineInWorkspace":
     "Register an Agent on {machine} in workspace {workspace}.",
-  "runtime.attachedWorkspaceBadge": "Attached to {workspace}",
-  "runtime.notAttachedWorkspaceBadge": "Not attached to {workspace}",
-  "runtime.orgOnlyUnattachedBadge": "Organization only · Not attached",
+  "runtime.attachWorkspacesStep": "Attach to workspaces",
+  "runtime.attachWorkspacesDetail":
+    "Choose where you want to use this device. You can also attach it later in Organization Settings → Machines.",
+  "runtime.saveWorkspaceAttachments": "Attach selected workspaces",
+  "runtime.workspaceAttachmentAdded": "Attached",
+  "runtime.workspaceAttachmentsSaved": "Workspace attachments saved.",
   "runtime.registrationUnavailable":
     "This registration command is no longer active. It may have expired, been retired, or your access changed.",
   "runtime.deviceRevokedDetail":
@@ -745,9 +744,6 @@ export const en = {
   "runtime.otherLocalMachines": "Your other local machines",
   "runtime.addMachine": "Add machine",
   "runtime.registerDevice": "Register device",
-  "runtime.deviceWorkspace": "Associate workspace",
-  "runtime.deviceOrganizationOnly": "Organization only",
-  "runtime.applyDeviceWorkspace": "Register with this workspace scope",
   "runtime.preparingRegistration": "Preparing your registration command…",
   "runtime.registrationExpired":
     "This registration command has expired. Try again for a new command.",

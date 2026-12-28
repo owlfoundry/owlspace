@@ -18,15 +18,31 @@ function powerShellLiteral(value: string) {
 const release =
   "https://github.com/owlfoundry/owlspace/releases/latest/download";
 
-export type InstallPlatform = "unix" | "windows";
+export type InstallPlatform = "unix" | "windows" | "cmd";
 
 export function defaultInstallPlatform(platform: string): InstallPlatform {
   return /^win/i.test(platform) ? "windows" : "unix";
 }
 
+function cmdCommand(command: string) {
+  return `powershell -NoProfile -ExecutionPolicy Bypass -Command "${command}"`;
+}
+
+function cmdPowerShellLiteral(value: string) {
+  // CMD still expands %VAR% and (with delayed expansion) !VAR! within
+  // double quotes. Build those characters, and any quote, inside PowerShell.
+  const parts = value.split(/([%!"])/u);
+  if (parts.length === 1) return powerShellLiteral(value);
+  return `(${parts.map((part, i) => (i % 2 ? `[char]${part.charCodeAt(0)}` : powerShellLiteral(part))).join(" + ")})`;
+}
+
+function windowsInstall(command: string, cmd = command) {
+  return { windows: command, cmd: cmdCommand(cmd) };
+}
+
 const githubInstall = {
   unix: `curl -fsSL ${release}/install.sh | sh`,
-  windows: `irm ${release}/install.ps1 | iex`,
+  ...windowsInstall(`irm ${release}/install.ps1 | iex`),
 } satisfies Record<InstallPlatform, string>;
 
 type CliInstall = components["schemas"]["CliInstall"];
@@ -37,24 +53,28 @@ function installCommands(preset?: CliInstall | null) {
     case undefined:
       return githubInstall;
     case "github":
-      return {
-        unix: `curl -fsSL ${release}/install.sh | sh -s -- --source github${auto ? " --auto-upgrade" : ""}`,
-        windows: `& ([scriptblock]::Create((irm ${release}/install.ps1))) -Source github${auto ? " -AutoUpgrade" : ""}`,
-      };
     case "cdn": {
-      const cdn = "https://dl.owlspace.app";
+      const source = preset.source;
+      const base = source === "cdn" ? "https://dl.owlspace.app" : release;
       return {
-        unix: `curl -fsSL ${cdn}/install.sh | sh -s -- --source cdn${auto ? " --auto-upgrade" : ""}`,
-        windows: `& ([scriptblock]::Create((irm ${cdn}/install.ps1))) -Source cdn${auto ? " -AutoUpgrade" : ""}`,
+        unix: `curl -fsSL ${base}/install.sh | sh -s -- --source ${source}${auto ? " --auto-upgrade" : ""}`,
+        ...windowsInstall(
+          `& ([scriptblock]::Create((irm ${base}/install.ps1))) -Source ${source}${auto ? " -AutoUpgrade" : ""}`,
+        ),
       };
     }
     case "mirror": {
       const base = mirrorBase(preset.base_url);
       if (!base) return undefined;
+      const install = (quote: (_value: string) => string) =>
+        `& ([scriptblock]::Create((irm ${quote(`${base}/install.ps1`)}))) -BaseUrl ${quote(base)}${auto ? " -AutoUpgrade" : ""}`;
       return {
         // Shell quoting alone does not suppress curl's URL globbing.
         unix: `curl --globoff -fsSL ${shellLiteral(`${base}/install.sh`)} | sh -s -- --base-url ${shellLiteral(base)}${auto ? " --auto-upgrade" : ""}`,
-        windows: `& ([scriptblock]::Create((irm ${powerShellLiteral(`${base}/install.ps1`)}))) -BaseUrl ${powerShellLiteral(base)}${auto ? " -AutoUpgrade" : ""}`,
+        ...windowsInstall(
+          install(powerShellLiteral),
+          install(cmdPowerShellLiteral),
+        ),
       };
     }
   }
@@ -115,6 +135,7 @@ function machineEnrollmentPrompt(
           "If owlspace is missing, run the installer for this deployment and OS; it verifies SHA256SUMS:",
           `macOS / Linux: ${commands.unix}`,
           `Windows (PowerShell): ${commands.windows}`,
+          `Windows (CMD): ${commands.cmd}`,
         ]
       : [
           "If owlspace is missing, ask the deployment administrator for the configured installation source.",

@@ -64,7 +64,6 @@ import {
   createMachineInstructionsSessionId,
   MachineInstructionsDialog,
 } from "./fleet/Agents";
-import { useLocalEnrollment } from "./fleet/local-enrollment";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
 import { MachineRuntimeAccounts } from "./fleet/MachineRuntimeAccounts";
 import { isOrgAdmin, WorkspaceHeading } from "./Workspace";
@@ -921,25 +920,6 @@ export function MachinesPage(props: OrganizationFleetProps) {
         ? "local"
         : undefined;
   const { registrations, cloud, refresh } = useOrganizationFleet(props, true);
-  const enrollment = useLocalEnrollment(props.account, org.organization_id);
-  // The URL seeds the picker; the issued scope controls enrollment follow-up.
-  const issuedWorkspace = enrollment.issue?.setupId
-    ? enrollment.issue.workspace
-    : undefined;
-  const enrollmentWorkspace = issuedWorkspace
-    ? org.workspaces.find(
-        (space) =>
-          space.workspace_id === issuedWorkspace &&
-          workspaceCapabilities(org, space).workspaceWrite,
-      )
-    : undefined;
-  const canAttachAnyWorkspace =
-    !org.suspended &&
-    org.workspaces.some(
-      (space) =>
-        space.lifecycle !== "deleted" &&
-        workspaceCapabilities(org, space).workspaceWrite,
-    );
   const locals: Machine[] = (readable(registrations) ?? [])
     .filter((item) => item.kind === "local_daemon")
     .map((registration) => ({
@@ -967,8 +947,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
     (space) =>
       space.lifecycle !== "deleted" &&
       (space.effective_role !== "viewer" || admin) &&
-      ((!admin && (item || space === enrollmentWorkspace)) ||
-        (space === target && (!admin || !item))),
+      ((!admin && item) || (space === target && (!admin || !item))),
   );
   const projections = useQueries({
     queries: spaces.map((space) =>
@@ -1061,9 +1040,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
           {
             id: row.id,
             name: row.name,
-            attached:
-              !!enrollmentWorkspace &&
-              isAttached(row, enrollmentWorkspace) === true,
+            workspaceIds: row.workspaceIds,
             credentialActive: row.registration.credential_active,
             reported: !!row.registration.observed_runtime_capabilities,
             runtimes: (
@@ -1078,7 +1055,6 @@ export function MachinesPage(props: OrganizationFleetProps) {
       : [],
   );
   const close = () => {
-    enrollment.reset();
     setOpening(undefined);
     if (params.has("setup"))
       setParams(
@@ -1126,10 +1102,6 @@ export function MachinesPage(props: OrganizationFleetProps) {
       })}
     </ul>
   );
-  const startLocalEnrollment = () => {
-    setOpening("local");
-    enrollment.start(targetWrite?.workspace_id ?? "");
-  };
   const allMachines = [...locals, ...connections];
   const visibleMachines =
     kindFilter === "local"
@@ -1169,7 +1141,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
               <Button
                 variant="primary"
                 icon={<Icon name="plus" />}
-                onClick={startLocalEnrollment}
+                onClick={() => setOpening("local")}
               >
                 {t("runtime.enrollMachineTitle")}
               </Button>
@@ -1273,7 +1245,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
                 <Button
                   variant="primary"
                   icon={<Icon name="plus" />}
-                  onClick={startLocalEnrollment}
+                  onClick={() => setOpening("local")}
                 >
                   {t("runtime.enrollMachineTitle")}
                 </Button>
@@ -1308,47 +1280,19 @@ export function MachinesPage(props: OrganizationFleetProps) {
           close={close}
           refresh={refresh}
           refreshError={registrations.error}
-          machinesReady={registrations.isSuccess}
           machines={enrollmentMachines}
-          enrollment={enrollment}
-          chooseWorkspace
-          {...(enrollmentWorkspace
-            ? {
-                addAgent: (id: string) => {
-                  close();
-                  void refreshRuntime(
-                    org.organization_id,
-                    enrollmentWorkspace.workspace_id,
-                  );
-                  void navigate(
-                    buildPath(
-                      { ...props, workspace: enrollmentWorkspace },
-                      "agents",
-                      {
-                        machine: id,
-                        add: "1",
-                      },
-                    ),
-                    { state: where.state },
-                  );
-                },
-              }
-            : {})}
-          {...(enrollmentWorkspace || canAttachAnyWorkspace
-            ? {
-                reviewAttachment: (id: string) => {
-                  close();
-                  const next = new URLSearchParams({ machine: id });
-                  const focusWorkspace = enrollmentWorkspace ?? targetWrite;
-                  if (focusWorkspace)
-                    next.set("workspace", focusWorkspace.workspace_id);
-                  if (returnToAgents) next.set("return", "agents");
-                  void navigate(machinePath(props, next), {
-                    state: where.state,
-                  });
-                },
-              }
-            : {})}
+          account={props.account}
+          addAgent={(id, workspace) => {
+            close();
+            void refreshRuntime(org.organization_id, workspace.workspace_id);
+            void navigate(
+              buildPath({ ...props, workspace }, "agents", {
+                machine: id,
+                add: "1",
+              }),
+              { state: where.state },
+            );
+          }}
         />
       )}
       <Toast message={toast} />
