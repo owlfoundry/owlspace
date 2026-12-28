@@ -17,6 +17,7 @@ const read = (path) =>
   readFileSync(new URL(`../dist/${path}`, import.meta.url), "utf8");
 
 const cloudRuntimeIcons = ["/runtimes/anthropic.svg", "/runtimes/openai.svg"];
+const glamaConnectorBadge = "/glama-mcp-connector.svg";
 const legalPages = [
   ["/privacy/", "Privacy Policy"],
   ["/terms/", "Terms of Service"],
@@ -81,7 +82,9 @@ const parsed = JSON.parse(
       fileURLToPath(dist),
       "sitemap-index.xml",
       "sitemap-0.xml",
-      ...cloudRuntimeIcons.map((icon) => icon.slice(1)),
+      ...[...cloudRuntimeIcons, glamaConnectorBadge].map((asset) =>
+        asset.slice(1),
+      ),
       ...htmlFiles,
     ],
     { encoding: "utf8", maxBuffer: 16 * 1024 * 1024 },
@@ -354,7 +357,9 @@ function assertThemeChrome(page, path) {
   }
 }
 
-for (const icon of cloudRuntimeIcons) assertCsp(parsed[icon.slice(1)], icon);
+for (const asset of [...cloudRuntimeIcons, glamaConnectorBadge]) {
+  assertCsp(parsed[asset.slice(1)], asset);
+}
 
 for (const code of LOCALES) {
   const { htmlLang, dir, ogLocale, prefix } = localeMeta(code);
@@ -644,6 +649,35 @@ for (const { locale, slug, path } of guidePages) {
     assert.ok(
       page.articleLinks?.includes(guidePath(locale, "runtime-accounts")),
       `${path}: localized runtime account guide link in article`,
+    );
+  }
+  if (slug === "remote-mcp") {
+    assert.ok(
+      page.articleLinks?.includes(
+        "https://glama.ai/mcp/connectors/io.github.owlfoundry/owlspace",
+      ),
+      `${path}: direct Glama Connector listing link`,
+    );
+    assert.ok(
+      tags(page, "img").some(
+        ({ src, alt }) => src === glamaConnectorBadge && alt,
+      ),
+      `${path}: local Glama Connector badge with alt text`,
+    );
+  }
+  if (
+    [
+      "agents/claude-code",
+      "agents/codex",
+      "agents/gemini-cli",
+      "remote-mcp",
+    ].includes(slug)
+  ) {
+    assert.ok(
+      page.articleLinks?.includes(
+        guidePath(locale, "claude-code-codex-gemini"),
+      ),
+      `${path}: localized cross-model guide link in article`,
     );
   }
   if (slug === "compare") {

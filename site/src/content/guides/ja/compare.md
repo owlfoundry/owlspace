@@ -36,6 +36,7 @@ OwlSpace で「修正案を出す」と「別マシンで検証する」の二�
 - [Codex CLI を並列実行し、人のレビューを挟む](/ja/agents/codex/)
 - [OpenCodeを接続し、マシンごとにモデルを選ぶ](/ja/agents/opencode/)
 - [Gemini CLIで調査し、レビューを経て実装へ渡す](/ja/agents/gemini-cli/)
+- [Claude Code、Codex、Gemini CLIを別々のマシンで連携させる](/ja/claude-code-codex-gemini/)
 
 構成の違いを詳しく知りたい場合は、[チーム向けADE](/ja/agentic-development-environment/)と[リモートMCPによるワークスペースへのアクセス](/ja/remote-mcp/)を参照してください。
 

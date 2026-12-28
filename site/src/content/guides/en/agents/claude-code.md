@@ -46,3 +46,5 @@ Put the team's conventions in Organization or Workspace Instructions instead of 
 See [parallel Codex CLI with human review gates](/agents/codex/) for a second example, or [compare coding agent workspaces](/compare/).
 
 If you use different Claude.ai logins for work and personal projects, [register a separate Claude Code account](/runtime-accounts/) on each machine where the agent runs.
+
+Use the three runtimes in one delivery workflow: [Claude Code, Codex, and Gemini CLI across machines](/claude-code-codex-gemini/).

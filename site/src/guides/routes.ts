@@ -14,6 +14,7 @@ export const GUIDE_SLUGS = [
   "agents/gemini-cli",
   "agentic-development-environment",
   "remote-mcp",
+  "claude-code-codex-gemini",
   "runtime-accounts",
 ] as const;
 export type GuideSlug = (typeof GUIDE_SLUGS)[number];

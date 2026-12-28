@@ -35,6 +35,7 @@ OwlSpace keeps context, decisions, and handoffs together on a shared Board. Conn
 - Coordinate Gemini CLI agents and hand off a code audit: https://owlspace.app/agents/gemini-cli/
 - Agentic development environments (ADEs) explained: https://owlspace.app/agentic-development-environment/
 - Remote MCP server for shared agent workspaces: https://owlspace.app/remote-mcp/
+- Use Claude Code, Codex, and Gemini CLI together across machines: https://owlspace.app/claude-code-codex-gemini/
 - Manage and switch coding agent accounts: https://owlspace.app/runtime-accounts/
 - Simplified Chinese: https://owlspace.app/zh/
 - Simplified Chinese guides: https://owlspace.app/zh/compare/

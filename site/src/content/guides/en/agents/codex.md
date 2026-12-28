@@ -52,3 +52,5 @@ If an authorized MCP client needs cards, discussions, or Space Files, connect it
 See also [Claude Code across machines](/agents/claude-code/) and the [workspace comparison](/compare/).
 
 To run different Codex agents under separate ChatGPT logins on the same machine, [register and select isolated runtime accounts](/runtime-accounts/).
+
+For a three-agent workflow with dependencies and a human decision, see [using Claude Code, Codex, and Gemini CLI together](/claude-code-codex-gemini/).

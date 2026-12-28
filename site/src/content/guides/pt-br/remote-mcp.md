@@ -27,4 +27,6 @@ As descrições das ferramentas não concedem permissões. Se perder a resposta 
 
 Um cliente MCP pode gerar um relatório ou comentar um cartão sem cadastrar uma máquina. No disparo automático, o daemon da máquina cadastrada recebe o trabalho e inicia o agente vinculado. O servidor coordena a execução; as ferramentas locais rodam no ambiente do agente. Veja a [arquitetura do ADE para equipes](/pt-br/agentic-development-environment/) e a [integração nativa do OpenCode](/pt-br/agents/opencode/).
 
-Consulte também a entrada no [diretório MCP da Glama](https://glama.ai/mcp/servers/owlfoundry/owlspace).
+Veja o fluxo de despacho e repasse no guia [como usar Claude Code, Codex e Gemini CLI juntos em máquinas diferentes](/pt-br/claude-code-codex-gemini/).
+
+[![Conector MCP do OwlSpace na Glama](/glama-mcp-connector.svg)](https://glama.ai/mcp/connectors/io.github.owlfoundry/owlspace)

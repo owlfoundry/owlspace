@@ -36,6 +36,7 @@ In OwlSpace, give one agent a card to draft a change and a second agent a depend
 - [Run Codex CLI in parallel with human review gates](/agents/codex/)
 - [Connect OpenCode and choose a model per machine](/agents/opencode/)
 - [Turn a Gemini CLI audit into a reviewed handoff](/agents/gemini-cli/)
+- [Use Claude Code, Codex, and Gemini CLI together across machines](/claude-code-codex-gemini/)
 
 For how the pieces fit together, see [agentic development environments](/agentic-development-environment/) and [workspace access through Remote MCP](/remote-mcp/).
 

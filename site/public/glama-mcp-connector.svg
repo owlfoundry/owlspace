@@ -1,0 +1,8 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="168" height="24" viewBox="0 0 168 24">
+  <rect x="0.5" y="0.5" width="167" height="23" rx="5" fill="#302925" stroke="#827269"/>
+  <path d="M57 1v22" stroke="#827269"/>
+  <g fill="#fbf9f5" font-family="system-ui, sans-serif" font-size="12" text-anchor="middle">
+    <text x="29" y="16" font-weight="600">Glama</text>
+    <text x="112" y="16">MCP Connector</text>
+  </g>
+</svg>

@@ -37,3 +37,5 @@ This runs a real Gemini turn and may incur provider usage. During dispatch, the 
 OwlSpace declines native ACP permission and input prompts during unattended turns. The Decision Gate is the workspace mechanism for a human decision about the work; local tool permissions stay with Gemini CLI. For the distinction between workspace and runtime, see [OwlSpace as an agentic development environment](/agentic-development-environment/).
 
 Gemini CLI follows the machine’s native login. If the next agent uses Claude Code or OpenCode, see [which runtimes support isolated account selection](/runtime-accounts/).
+
+For a workflow with separate planning, implementation, and verification, see [how to use Claude Code, Codex, and Gemini CLI together](/claude-code-codex-gemini/).

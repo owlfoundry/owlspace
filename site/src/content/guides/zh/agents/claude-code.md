@@ -46,3 +46,5 @@ publishedDate: "2026-12-18"
 你还可以继续查看 [Codex CLI 并行运行与人工评审指南](/zh/agents/codex/)，或前往 [编码 Agent 工作台对比](/zh/compare/)。
 
 如果你为工作项目和个人项目分别使用不同的 Claude.ai 账号，可以在每台运行设备上[注册隔离的 Claude Code 运行账号](/zh/runtime-accounts/)。
+
+把三种运行环境接入同一交付流程：[跨设备搭配使用 Claude Code、Codex 和 Gemini CLI](/zh/claude-code-codex-gemini/)。

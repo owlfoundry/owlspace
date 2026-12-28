@@ -36,6 +36,7 @@ publishedDate: "2026-12-18"
 - [并行运行 Codex CLI 并设置人工评审节点](/zh/agents/codex/)
 - [接入 OpenCode 并按设备独立选择模型](/zh/agents/opencode/)
 - [将 Gemini CLI 代码审计转化为可交接的实施简报](/zh/agents/gemini-cli/)
+- [跨设备搭配使用 Claude Code、Codex 和 Gemini CLI](/zh/claude-code-codex-gemini/)
 
 想了解完整架构边界，可参阅 [Agent 开发环境（ADE）解析](/zh/agentic-development-environment/) 与 [通过远程 MCP 访问工作区](/zh/remote-mcp/)。
 
