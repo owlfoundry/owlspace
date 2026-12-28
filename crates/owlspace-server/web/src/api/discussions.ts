@@ -73,14 +73,17 @@ export async function openDm(
   scope: Scope,
   kind: "human" | "agent",
   id: string,
+  headers?: Record<string, string>,
 ) {
   return required(
     kind === "human"
       ? await api.PUT(`${workspaceApi}/human-dms/{account}`, {
           params: { path: { ...scope, account: id } },
+          ...(headers && { headers }),
         })
       : await api.PUT(`${workspaceApi}/agent-dms/{agent}`, {
           params: { path: { ...scope, agent: id } },
+          ...(headers && { headers }),
         }),
   );
 }

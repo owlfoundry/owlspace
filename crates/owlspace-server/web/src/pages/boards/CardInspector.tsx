@@ -686,6 +686,7 @@ function Properties({
           scope={scope}
           label={t("card.project")}
           selection={card.project_id ?? null}
+          boardProject={board.project_id ?? null}
           emptyLabel={t("cardInspector.inheritBoardOrWorkspace")}
           canSelect={writable}
           canManageProjects={canManage}

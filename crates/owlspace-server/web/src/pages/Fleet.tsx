@@ -285,6 +285,7 @@ function AddAgent({
   close: () => void;
 }) {
   const { t } = useLocale();
+  const navigate = useNavigate();
   const [pickedId, setPickedId] = useState<string | undefined>(undefined);
   const [userCleared, setUserCleared] = useState(false);
   const dialogControls = useRef<{ close: () => void; locked: boolean }>(null);
@@ -365,6 +366,17 @@ function AddAgent({
       <RegisterAgent
         key={choice.id}
         path={{ ...scope, machine: choice.id }}
+        autoConnect={{
+          owned: choice.machine.owned_by_me && choice.machine.credential_active,
+          agentManagementHref: (agent) => buildPath(props, "agents", { agent }),
+          onConversation: (channel) => {
+            close();
+            void navigate(
+              `${workspacePath(props.tenancy, props.org, props.workspace, "dms")}/${channel}`,
+              { state: { focusComposer: true } },
+            );
+          },
+        }}
         machine={choice.name}
         workspaceName={props.workspace.name}
         observed={choice.machine.observed_runtime_capabilities}

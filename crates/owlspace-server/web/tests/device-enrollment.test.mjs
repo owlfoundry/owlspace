@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
-import { URL, URLSearchParams } from "node:url";
+import { URL } from "node:url";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement as h, StrictMode, useState } from "react";
 import { createMemoryRouter, RouterProvider } from "react-router";
@@ -241,7 +241,7 @@ test("the local wizard auto-issues once per opening in StrictMode and discards a
 });
 
 for (const contextual of [true, false]) {
-  test(`local enrollment confirms workspace attachments after redemption (${contextual ? "workspace" : "organization"} entry)`, async (t) => {
+  test(`local enrollment infers one target and attaches before auto-connect (${contextual ? "workspace" : "organization"} entry)`, async (t) => {
     const dom = createTestDom();
     const orgId = "10000000-0000-4000-8000-000000000011";
     const a = "10000000-0000-4000-8000-000000000021";
@@ -260,7 +260,7 @@ for (const contextual of [true, false]) {
       organization_id: orgId,
       role: "member",
       workspaces: [
-        workspace(a, "Workspace A"),
+        ...(contextual ? [workspace(a, "Workspace A")] : []),
         workspace(b, "Workspace B", { default_access: "write" }),
         workspace(`${b}-readonly`, "Read-only workspace", {
           effective_role: "viewer",
@@ -275,7 +275,8 @@ for (const contextual of [true, false]) {
     };
     let redeemed = false;
     let report = false;
-    let rejectB = contextual;
+    let rejectAttach = true;
+    const calls = [];
     const attached = new Set();
     const issued = [];
     const puts = [];
@@ -324,6 +325,44 @@ for (const contextual of [true, false]) {
               expires_at: new Date(Date.now() + 60_000).toISOString(),
               redeemed_machine_id: redeemed ? machineId : null,
             });
+          if (path.endsWith("/projects"))
+            return Response.json({ projects: [] });
+          if (path.endsWith("/project-directories")) {
+            calls.push("directories");
+            assert.match(
+              path,
+              new RegExp(
+                `/workspaces/${contextual ? a : b}/machines/${machineId}/`,
+              ),
+            );
+            assert.ok(attached.has(contextual ? a : b));
+            return Response.json({
+              directories: [],
+              mappings: [],
+              projects: [],
+            });
+          }
+          if (path.endsWith("/auto-connect")) {
+            calls.push("auto");
+            assert.ok(attached.has(contextual ? a : b));
+            const { agent, harness } = await request.json();
+            assert.equal(harness, "claude");
+            assert.deepEqual(agent.permissions, [
+              "read",
+              "write",
+              "automation_write",
+              "dispatch",
+            ]);
+            return Response.json({
+              agent_id: agent.agent_id,
+              expires_at: new Date(Date.now() + 60_000).toISOString(),
+            });
+          }
+          if (
+            path.endsWith(`/machines/${machineId}`) &&
+            request.method === "GET"
+          )
+            return Response.json({ agents: [] });
           if (request.method === "PUT") {
             const workspaceId = path.match(
               new RegExp(
@@ -332,8 +371,7 @@ for (const contextual of [true, false]) {
             )?.[1];
             assert.ok(redeemed && workspaceId);
             puts.push(workspaceId);
-            if (rejectB && workspaceId === b)
-              return new Response(null, { status: 503 });
+            if (rejectAttach) return new Response(null, { status: 503 });
             attached.add(workspaceId);
             return new Response(null, { status: 204 });
           }
@@ -386,17 +424,6 @@ for (const contextual of [true, false]) {
         dom.reactProps(el).onClick();
         await turn();
       });
-    const boxes = () =>
-      dom.findAll(
-        dialog(),
-        (el) => el.tagName === "INPUT" && el.type === "checkbox",
-      );
-    const check = (index, checked) =>
-      act(() =>
-        dom.reactProps(boxes()[index]).onChange({ currentTarget: { checked } }),
-      );
-    const checked = () => boxes().map((el) => dom.reactProps(el).checked);
-    const disabled = () => boxes().map((el) => dom.reactProps(el).disabled);
     const registrationKey = ["organization-machines", orgId, false, "operator"];
     queryClient.setQueryData(registrationKey, []);
     try {
@@ -425,52 +452,32 @@ for (const contextual of [true, false]) {
         dialog().textContent,
         /Fixture Device.*Waiting for runtime info/,
       );
-      assert.match(dialog().textContent, /Attach to workspaces/);
+      assert.equal(inDialog("Attach and add 1 Agent"), undefined);
+      report = true;
+      await act(async () => {
+        queryClient.setQueryData(registrationKey, [machine()]);
+        await delay(25);
+      });
+      assert.match(dialog().textContent, /Fixture Device connected/);
+      assert.match(
+        dialog().textContent,
+        contextual ? /Workspace A/ : /Workspace B/,
+      );
       assert.doesNotMatch(
         dialog().textContent,
         /fixture-org-code|Read-only workspace|Archived workspace|Deleted workspace/,
       );
-      assert.deepEqual(checked(), [contextual, false]);
-      assert.equal(inDialog("Add Agent"), undefined);
-      assert.ok(inDialog("Done"));
-      if (contextual) {
-        await check(0, false);
-        assert.ok(inDialog("Attach selected workspaces").disabled);
-        await check(0, true);
-      } else {
-        assert.ok(inDialog("Attach selected workspaces").disabled);
-      }
-      await check(1, true);
-      report = true;
-      await click("Attach selected workspaces");
-      assert.match(dialog().textContent, /Runtimes detected/);
-      if (contextual) {
-        assert.deepEqual(puts, [a, b]);
-        assert.deepEqual(checked(), [true, true]);
-        assert.deepEqual(disabled(), [true, false]);
-        assert.ok(
-          inDialog("Attach selected workspaces"),
-          "failed selection stays retryable",
-        );
-        assert.doesNotMatch(
-          dialog().textContent,
-          /Workspace attachments saved/,
-        );
-        rejectB = false;
-        await click("Attach selected workspaces");
-      }
-      assert.deepEqual(puts, contextual ? [a, b, b] : [b]);
-      assert.deepEqual(disabled(), [contextual, true]);
-      assert.match(dialog().textContent, /Workspace attachments saved/);
-      await click("Add Agent");
-      assert.equal(
-        router.state.location.pathname,
-        `/${contextual ? a : b}/agents`,
-      );
-      assert.deepEqual(
-        Object.fromEntries(new URLSearchParams(router.state.location.search)),
-        { machine: machineId, add: "1" },
-      );
+      assert.deepEqual(puts, []);
+      await click("Attach and add 1 Agent");
+      assert.deepEqual(calls, []);
+      rejectAttach = false;
+      await click("Attach and add 1 Agent");
+      await act(() => delay(25));
+      assert.deepEqual(puts, contextual ? [a, a] : [b, b]);
+      assert.ok(calls.includes("directories"));
+      assert.ok(calls.includes("auto"));
+      assert.match(dialog().textContent, /Waiting for Machine/);
+      assert.equal(inDialog("Start conversation"), undefined);
       assert.equal(issued.length, 1);
     } finally {
       await act(() => root.unmount());
@@ -1408,6 +1415,9 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
             expires_at: new Date(Date.now() + 60_000).toISOString(),
           });
         }
+        if (path.endsWith("/projects")) return Response.json({ projects: [] });
+        if (path.endsWith("/project-directories"))
+          return Response.json({ directories: [], mappings: [], projects: [] });
         if (path.endsWith(`/machines/${machId}`)) {
           return Response.json({
             machine: {
@@ -1481,19 +1491,19 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await turn();
     });
+    assert.match(dom.container.textContent, /No runtimes reported yet/);
     assert.match(
       dom.container.textContent,
-      /No runtimes were reported in the last scan/,
-    );
-    assert.match(
-      dom.container.textContent,
-      /No runtimes detected/,
-      "empty report footer must not contradict the empty runtime list",
+      /Bare Linux Box connected/,
+      "empty runtime inventory does not invalidate enrollment",
     );
     assert.doesNotMatch(dom.container.textContent, /Runtimes detected/);
     assert.match(dom.container.textContent, /owlspace integrate discover/);
     assert.match(dom.container.textContent, /owlspace daemon status/);
-    assert.ok(named(dom, "Add Agent"), "manual Add Agent path stays available");
+    assert.ok(
+      named(dom, "Open terminal setup"),
+      "manual setup stays available",
+    );
 
     // Part 2: Expired Agent connect code scrubs secret and regenerates via /agents/{agent}/connect-code.
     await act(() =>
@@ -1736,6 +1746,13 @@ test("AgentsPage AgentNextSteps prefers the freshly confirmed live binding over 
           h(RouterProvider, { router }),
         ),
       ),
+    );
+    assert.ok(
+      named(dom, "Add 1 Agent"),
+      "Add Agent defaults to the detected-runtime picker",
+    );
+    await act(() =>
+      dom.reactProps(named(dom, "Open terminal setup")).onClick(),
     );
     const nameInput = dom.findAll(
       dom.container,
@@ -2339,7 +2356,7 @@ test("prewarmed shared ['machine-binding', path] credential_active:true cache ne
   }
 });
 
-test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage preserves requested machine across delayed projection refresh without bypassing choices or overriding user selection", async (t) => {
+test("FirstDeviceGuide auto-connect refreshes Fleet and AgentsPage preserves an authorized requested machine across a delayed projection", async (t) => {
   const dom = createTestDom();
   const orgId = "10000000-0000-4000-8000-000000000011";
   const wsId = "10000000-0000-4000-8000-000000000021";
@@ -2395,6 +2412,10 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
       navigator: { platform: "Linux" },
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
+        if (path.endsWith("/projects")) return Response.json({ projects: [] });
+        if (path.endsWith("/project-directories"))
+          return Response.json({ directories: [], mappings: [], projects: [] });
+
         if (path.endsWith("/auth/session"))
           return Response.json({
             account_id: "operator",
@@ -2461,7 +2482,7 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
   queryClient.setQueryData(wsFleetOpts.queryKey, []);
   const invalidateSpy = t.mock.method(queryClient, "invalidateQueries");
 
-  // Part 1: FirstDeviceGuide clicking Add Agent invalidates the target workspace fleet and navigates to ?machine=<id>&add=1.
+  // Part 1: FirstDeviceGuide keeps Agent setup in the enrollment dialog.
   const guideRouter = createMemoryRouter(
     [
       {
@@ -2476,6 +2497,8 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
     { initialEntries: [`/${wsId}/boards`] },
   );
 
+  const addDialog = () =>
+    dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
   try {
     await act(() =>
       root.render(
@@ -2502,29 +2525,22 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await delay(20);
     });
-    assert.equal(named(dom, "Add Agent"), undefined);
-    assert.equal(named(dom, "Attach selected workspaces").disabled, false);
     await act(async () => {
-      dom.reactProps(named(dom, "Attach selected workspaces")).onClick();
+      queryClient.setQueryData(
+        ["organization-machines", orgId, true, "operator"],
+        orgMachines,
+      );
+      await delay(25);
+    });
+    assert.ok(named(dom, "Attach and add 1 Agent"), dom.container.textContent);
+    const beforeCalls = invalidateSpy.mock.callCount();
+    await act(async () => {
+      dom.reactProps(named(dom, "Attach and add 1 Agent")).onClick();
       await turn();
     });
     assert.equal(attachments.length, 1);
-    const beforeCalls = invalidateSpy.mock.callCount();
-    await act(async () => {
-      dom.reactProps(named(dom, "Add Agent")).onClick();
-      await turn();
-    });
-    assert.ok(
-      invalidateSpy.mock.callCount() > beforeCalls,
-      "FirstDeviceGuide Add Agent must trigger workspace fleet refresh",
-    );
-    assert.equal(guideRouter.state.location.pathname, `/${wsId}/agents`);
-    assert.deepEqual(
-      Object.fromEntries(
-        new URLSearchParams(guideRouter.state.location.search),
-      ),
-      { machine: newMachId, add: "1" },
-    );
+    assert.ok(invalidateSpy.mock.callCount() > beforeCalls);
+    assert.equal(guideRouter.state.location.pathname, `/${wsId}/boards`);
 
     // Part 2: AgentsPage opened while AppShell projection is still empty -> preserves requested ID until authorized choice appears.
     let setFleetExternal;
@@ -2600,8 +2616,8 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
       await turn();
     });
     assert.match(
-      dom.container.textContent,
-      /Register an Agent on Fresh Studio Mac in workspace Studio/,
+      addDialog().textContent,
+      /Fresh Studio Mac.*Detected runtimes/,
     );
 
     // Part 3: User manually selects another machine while requested target is delayed -> later refresh MUST NOT override user choice.
@@ -2634,10 +2650,7 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
       dom.reactProps(pickOther).onClick();
       await turn();
     });
-    assert.match(
-      dom.container.textContent,
-      /Register an Agent on Existing Box/,
-    );
+    assert.match(addDialog().textContent, /Existing Box.*Detected runtimes/);
     // Now requested target arrives late -> must keep Existing Box!
     await act(async () => {
       setFleetExternal([
@@ -2654,10 +2667,7 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
       ]);
       await turn();
     });
-    assert.match(
-      dom.container.textContent,
-      /Register an Agent on Existing Box/,
-    );
+    assert.match(addDialog().textContent, /Existing Box.*Detected runtimes/);
 
     // Part 4: Unauthorized requested machine (owned_by_me: false) must NEVER bypass choices!
     await act(() =>
@@ -2915,6 +2925,10 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
       navigator: { platform: "Linux" },
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
+        if (path.endsWith("/projects")) return Response.json({ projects: [] });
+        if (path.endsWith("/project-directories"))
+          return Response.json({ directories: [], mappings: [], projects: [] });
+
         if (path.endsWith("/auth/session"))
           return Response.json({
             account_id: "operator",
@@ -3053,6 +3067,8 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
       await session.mount();
       const dialog = () =>
         dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
+      const manual = named(dom, "Open terminal setup");
+      if (manual) await act(() => dom.reactProps(manual).onClick());
       const nameInput = dom.findAll(
         dialog(),
         (el) =>
@@ -3135,6 +3151,9 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
     };
     const readOnlySession = renderAddWizard("read-only");
     await readOnlySession.mount();
+    await act(() =>
+      dom.reactProps(named(dom, "Open terminal setup")).onClick(),
+    );
     const roDialog = () =>
       dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
     const roName = dom.findAll(
@@ -3259,6 +3278,9 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
     };
     const rwIneligibleSession = renderAddWizard("rw-ineligible");
     await rwIneligibleSession.mount();
+    await act(() =>
+      dom.reactProps(named(dom, "Open terminal setup")).onClick(),
+    );
     const rwDialog = () =>
       dom.findAll(dom.container, (el) => el.tagName === "DIALOG")[0];
     const rwName = dom.findAll(

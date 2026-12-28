@@ -12,6 +12,7 @@ export type LocalMachineCandidate = {
   workspaceIds: readonly string[];
   credentialActive: boolean;
   reported: boolean;
+  observed?: Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
   runtimes?: readonly DetectedRuntimeSummary[];
 };
 

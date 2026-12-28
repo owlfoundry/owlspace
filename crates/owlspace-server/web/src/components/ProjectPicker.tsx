@@ -1,3 +1,4 @@
+import { inheritedProject } from "./onboarding-project";
 import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
@@ -194,6 +195,7 @@ export function ProjectPicker({
   label,
   emptyLabel,
   selection,
+  boardProject,
   onSelect,
   canSelect,
   canManageProjects,
@@ -204,6 +206,7 @@ export function ProjectPicker({
   emptyLabel?: string;
   /** Omit selection to read/change the Workspace default. Other anchors own their selection. */
   selection?: string | null;
+  boardProject?: string | null;
   onSelect?: (_project: string | null) => Promise<void>;
   canSelect: boolean;
   canManageProjects: boolean;
@@ -218,6 +221,23 @@ export function ProjectPicker({
   const project = projects.data?.projects.find(
     (entry) => entry.project_id === projectId,
   );
+  const inheritance = inheritedProject(
+    selection === undefined ? undefined : null,
+    boardProject,
+    projects.data?.default_project_id,
+  );
+  const inherited = projects.data?.projects.find(
+    (entry) => entry.project_id === inheritance?.id,
+  );
+  const unsetLabel =
+    inherited && inheritance
+      ? t(
+          inheritance.source === "board"
+            ? "onboarding.inheritBoard"
+            : "onboarding.inheritWorkspace",
+          { name: inherited.name },
+        )
+      : (emptyLabel ?? t("project.none"));
   async function select(id: string | null) {
     if (onSelect) await onSelect(id);
     else {
@@ -248,7 +268,7 @@ export function ProjectPicker({
               disabled={!canSelect || save.pending}
               onValueChange={(id) => void save.run(() => select(id || null))}
             >
-              <Option value="">{emptyLabel ?? t("project.none")}</Option>
+              <Option value="">{unsetLabel}</Option>
               {projectId && !project && (
                 <Option value={projectId} disabled>
                   {t("projectPicker.projectUnavailable")}

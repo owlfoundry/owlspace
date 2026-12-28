@@ -113,6 +113,17 @@ export function sessionProof(account: string, ...scopes: AuthorityScope[]) {
   };
 }
 
+export type SessionProof = ReturnType<typeof sessionProof>;
+
+/** Hold one identity and Workspace authority across a user action's requests. */
+export async function scopedSessionProof(scope: AuthorityScope) {
+  const check = authorityFence([scope]);
+  const session = active ?? (await readSession());
+  check();
+  if (!session) throw stale();
+  return sessionProof(session.account_id, scope);
+}
+
 export function clearIdentity(broadcast = true) {
   epochs.clearIdentity();
   identityCleanups.forEach((cleanup) => cleanup());

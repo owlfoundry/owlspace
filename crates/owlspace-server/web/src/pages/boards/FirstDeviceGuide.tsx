@@ -2,7 +2,8 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "../../components/ui";
 import { useLocale } from "../../i18n/provider";
-import { buildPath, refreshRuntime } from "../Fleet";
+import { refreshRuntime } from "../Fleet";
+import { workspacePath } from "../../routes";
 import type { WorkspaceProps } from "../Workspace";
 import { AddMachine } from "../fleet/AddMachine";
 import { useOrganizationMachines } from "../fleet/local-enrollment";
@@ -39,6 +40,7 @@ export function FirstDeviceGuide({
     workspaceIds: machine.workspace_ids,
     credentialActive: machine.credential_active,
     reported: !!machine.observed_runtime_capabilities,
+    observed: machine.observed_runtime_capabilities,
     runtimes: (machine.observed_runtime_capabilities?.harnesses ?? []).map(
       (entry) => ({
         harness: entry.harness,
@@ -85,14 +87,14 @@ export function FirstDeviceGuide({
           refreshError={registrations.error}
           refresh={() => refreshRuntime(org.organization_id)}
           close={close}
-          addAgent={(id, workspace) => {
+          agentManagementHref={(agent, workspace) =>
+            `${workspacePath(props.tenancy, org, workspace, "agents")}?agent=${agent}`
+          }
+          openConversation={(channel, workspace) => {
             close();
-            void refreshRuntime(org.organization_id, workspace.workspace_id);
             void navigate(
-              buildPath({ ...props, workspace }, "agents", {
-                machine: id,
-                add: "1",
-              }),
+              `${workspacePath(props.tenancy, org, workspace, "dms")}/${channel}`,
+              { state: { focusComposer: true } },
             );
           }}
         />

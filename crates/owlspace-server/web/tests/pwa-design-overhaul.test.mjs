@@ -1217,6 +1217,14 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
             redeemed_machine_id: redeemedId,
           });
         }
+        if (path.endsWith("/projects"))
+          return globalThis.Response.json({ projects: [] });
+        if (path.endsWith("/project-directories"))
+          return globalThis.Response.json({
+            directories: [],
+            mappings: [],
+            projects: [],
+          });
         if (path.endsWith("/cloud/connections") && failPost) {
           return new globalThis.Response("Service Unavailable", {
             status: 503,
