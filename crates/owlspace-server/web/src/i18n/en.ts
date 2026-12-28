@@ -1518,6 +1518,7 @@ export const en = {
   "composer.formatting": "Text formatting",
   "composer.format.bold": "Bold",
   "composer.format.italic": "Italic",
+  "composer.format.strikethrough": "Strikethrough",
   "composer.format.code": "Inline code",
   "composer.format.link": "Insert link",
   "composer.format.list": "Bulleted list",

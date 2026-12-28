@@ -59,10 +59,7 @@ import {
   Pill,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
-import {
-  useComposerFormattingDefault,
-  useDiscussionFormatting,
-} from "./Formatting";
+import { useDiscussionFormatting } from "./Formatting";
 import { MessageGuide } from "./DiscussionGuides";
 import { MessageRow, ReplyPreview } from "./Message";
 import { AgentLabel } from "../../components/AgentLabel";
@@ -154,13 +151,7 @@ function Compose({
               }))),
       ]
     : [];
-  const defaultFormatting = useComposerFormattingDefault();
-  const formatting = useDiscussionFormatting(
-    draft,
-    setDraft,
-    locked,
-    defaultFormatting,
-  );
+  const formatting = useDiscussionFormatting(draft, setDraft, locked);
   const input = formatting.textarea.ref;
   useEffect(() => {
     if (replyId) input.current?.focus();
@@ -287,7 +278,6 @@ function Compose({
               onFiles={([next]) => setFile(next ?? null)}
             />
           )}
-          {formatting.toggle}
           <MentionPicker
             disabled={locked}
             options={options

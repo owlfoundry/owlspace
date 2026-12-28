@@ -1,6 +1,7 @@
 import { Tooltip } from "./ui/Tooltip";
 import { Children, type ReactNode } from "react";
 import Markdown from "react-markdown";
+import remarkGfm from "remark-gfm";
 import { Link } from "react-router";
 import { basePath, type Schema } from "../api/session";
 import { FragmentLink } from "./FragmentLink";
@@ -87,6 +88,7 @@ export function SafeMarkdown({
   return (
     <div className="safe-markdown">
       <Markdown
+        remarkPlugins={[[remarkGfm, { singleTilde: false }]]}
         skipHtml
         urlTransform={(value) => {
           try {
@@ -114,9 +116,32 @@ export function SafeMarkdown({
             );
           },
           p: ({ children }) => <p>{text(children)}</p>,
-          li: ({ children }) => <li>{text(children)}</li>,
+          li: ({ className, children }) => (
+            <li className={className}>{text(children)}</li>
+          ),
           strong: ({ children }) => <strong>{text(children)}</strong>,
           em: ({ children }) => <em>{text(children)}</em>,
+          del: ({ children }) => <del>{text(children)}</del>,
+          blockquote: ({ children }) => (
+            <blockquote>{text(children)}</blockquote>
+          ),
+          h1: ({ children }) => <h1>{text(children)}</h1>,
+          h2: ({ children }) => <h2>{text(children)}</h2>,
+          h3: ({ children }) => <h3>{text(children)}</h3>,
+          h4: ({ children }) => <h4>{text(children)}</h4>,
+          h5: ({ children }) => <h5>{text(children)}</h5>,
+          h6: ({ children }) => <h6>{text(children)}</h6>,
+          table: ({ children }) => (
+            <div className="safe-markdown-table">
+              <table>{children}</table>
+            </div>
+          ),
+          th: ({ style, children }) => (
+            <th data-align={style?.textAlign}>{text(children)}</th>
+          ),
+          td: ({ style, children }) => (
+            <td data-align={style?.textAlign}>{text(children)}</td>
+          ),
         }}
       >
         {body}

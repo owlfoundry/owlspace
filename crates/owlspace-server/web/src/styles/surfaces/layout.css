@@ -231,6 +231,40 @@
   font-family: var(--font-mono);
   font-size: 11px;
 }
+.safe-markdown li.task-list-item {
+  list-style: none;
+}
+.safe-markdown .task-list-item input[type="checkbox"] {
+  margin-inline-end: 4px;
+  vertical-align: middle;
+}
+.safe-markdown hr {
+  border: 0;
+  border-block-start: 1px solid var(--owl-border);
+}
+.safe-markdown-table {
+  overflow: auto;
+}
+.safe-markdown-table table {
+  border-collapse: collapse;
+}
+.safe-markdown-table :is(th, td) {
+  padding: 4px 8px;
+  border: 1px solid var(--owl-border);
+  text-align: start;
+}
+.safe-markdown-table th {
+  background: var(--owl-surface-subtle);
+}
+.safe-markdown-table [data-align="left"] {
+  text-align: left;
+}
+.safe-markdown-table [data-align="center"] {
+  text-align: center;
+}
+.safe-markdown-table [data-align="right"] {
+  text-align: right;
+}
 .inline-card-link {
   color: var(--owl-ink);
   background: var(--owl-sidebar);

@@ -1321,3 +1321,90 @@ test("a private responder is identified as a new member until it joins, and mana
   );
   await act(async () => root.unmount());
 });
+
+test("safe discussion Markdown renders GFM and retains card chips without loading untrusted HTML or images", async (t) => {
+  const { vite } = await lifecycleHarness(t);
+  const { SafeMarkdown } = await vite.ssrLoadModule(
+    "/src/components/SafeMarkdown.tsx",
+  );
+  const body = [
+    "# Main #123",
+    "## Next #123",
+    "### Detail #123",
+    "Plain #123 and **bold #123**, *italic #123*, ~~old #123~~, `code #123`, and ~literal~.",
+    "> Quote #123",
+    "- List #123\n- [x] Done #123\n- [ ] To do",
+    "1. First\n2. Second",
+    "```text\n#123\n```",
+    "https://example.test/docs and https://owlspace.test/cards/by-number/123#message-note",
+    "---",
+    "| Header #123 | Count |\n| --- | ---: |\n| Cell #123 | 8 |",
+    '<div id="raw-html">Skipped</div>',
+    'Before <img src="https://example.test/raw.png" onerror="alert(1)"> ![image alternative](https://example.test/remote.png)',
+    "[unsafe](javascript:bad) [data](data:text/plain,unsafe) [email](mailto:help@example.test)",
+  ].join("\n\n");
+  const markup = renderToStaticMarkup(
+    createElement(
+      MemoryRouter,
+      {},
+      createElement(SafeMarkdown, {
+        body,
+        linked: [
+          { card_id: "card", card_number: 123, title: "Close the loop" },
+        ],
+        cardLink: (id) => `/cards/${id}`,
+      }),
+    ),
+  );
+  for (const [tag, label] of [
+    ["h1", "Main"],
+    ["h2", "Next"],
+    ["h3", "Detail"],
+    ["p", "Plain"],
+    ["strong", "bold"],
+    ["em", "italic"],
+    ["del", "old"],
+    ["p", "Quote"],
+    ["li", "List"],
+    ["th", "Header"],
+    ["td", "Cell"],
+  ]) {
+    assert.match(
+      markup,
+      new RegExp(
+        `<${tag}>${label} <span><a class="inline-card-link"[^>]*href="/cards/card"`,
+      ),
+    );
+  }
+  assert.match(markup, /<blockquote>\n<p>Quote /);
+  assert.match(markup, /<code>code #123<\/code>/);
+  assert.match(
+    markup,
+    /<pre><code class="language-text">#123\n<\/code><\/pre>/,
+  );
+  assert.match(markup, /~literal~/);
+  assert.match(markup, /<ol>\n<li>First<\/li>\n<li>Second<\/li>/);
+  assert.match(
+    markup,
+    /class="task-list-item"><input[^>]*type="checkbox"[^>]*disabled=""[^>]*checked=""/,
+  );
+  assert.match(
+    markup,
+    /class="task-list-item"><input[^>]*type="checkbox"[^>]*disabled=""\/> To do/,
+  );
+  assert.match(markup, /<hr\/>/);
+  assert.match(markup, /class="safe-markdown-table"><table>/);
+  assert.match(markup, /<td data-align="right">8<\/td>/);
+  assert.match(markup, /href="https:\/\/example.test\/docs"/);
+  assert.match(
+    markup,
+    /class="inline-card-link"[^>]*href="\/cards\/card#message-note"/,
+  );
+  assert.match(markup, /href="mailto:help@example.test"/);
+  assert.match(markup, /<span>image alternative<\/span>/);
+  assert.match(markup, /<span>unsafe<\/span> <span>data<\/span>/);
+  assert.doesNotMatch(
+    markup,
+    /raw-html|<img|raw\.png|remote\.png|href="(?:javascript|data):| style=/,
+  );
+});

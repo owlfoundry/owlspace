@@ -396,6 +396,7 @@ function OwnMessageDialog({
           <p>{t("message.deleteDetail")}</p>
         ) : (
           <div className="discussion-edit">
+            {formatting.tools}
             <Field label={t("chat.message")}>
               <Textarea
                 {...formatting.textarea}
@@ -408,10 +409,6 @@ function OwnMessageDialog({
                 onChange={(event) => setDraft(event.currentTarget.value)}
               />
             </Field>
-            <div className="discussion-edit-format">
-              {formatting.toggle}
-              {formatting.tools}
-            </div>
           </div>
         )}
         <ErrorState error={action.error} />

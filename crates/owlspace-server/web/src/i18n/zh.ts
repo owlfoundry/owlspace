@@ -1427,6 +1427,7 @@ export const zh = {
   "composer.formatting": "文本格式",
   "composer.format.bold": "粗体",
   "composer.format.italic": "斜体",
+  "composer.format.strikethrough": "删除线",
   "composer.format.code": "行内代码",
   "composer.format.link": "插入链接",
   "composer.format.list": "项目列表",
