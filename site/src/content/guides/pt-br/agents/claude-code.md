@@ -48,3 +48,5 @@ Coloque as convenções da equipe nas Instructions da organização ou do worksp
 Você também pode [rodar Codex CLI em paralelo](/pt-br/agents/codex/) ou [comparar outros workspaces para agentes](/pt-br/compare/).
 
 Se você usa contas diferentes do Claude.ai para trabalho e projetos pessoais, [cadastre uma conta isolada do Claude Code](/pt-br/runtime-accounts/) em cada máquina onde o agente roda.
+
+Para trabalhar com os três ambientes na mesma entrega, veja [como usar Claude Code, Codex e Gemini CLI juntos](/pt-br/claude-code-codex-gemini/).

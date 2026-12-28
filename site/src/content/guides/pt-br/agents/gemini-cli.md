@@ -37,3 +37,5 @@ O teste faz uma chamada real ao modelo e pode consumir sua cota ou gerar cobran�
 O OwlSpace recusa solicitações interativas de permissão ou de entrada via ACP durante a execução automática. A decisão no cartão serve para resolver uma dúvida do trabalho; as permissões das ferramentas locais continuam sob controle do Gemini CLI. Veja como essas funções se separam em um [ambiente de desenvolvimento agêntico](/pt-br/agentic-development-environment/).
 
 O Gemini CLI segue o login nativo da máquina. Se o trabalho seguir para Claude Code ou OpenCode, confira [quais ambientes permitem escolher uma conta isolada](/pt-br/runtime-accounts/).
+
+Para separar planejamento, implementação e verificação, veja [como usar Claude Code, Codex e Gemini CLI juntos](/pt-br/claude-code-codex-gemini/).

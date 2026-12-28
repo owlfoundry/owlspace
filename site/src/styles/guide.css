@@ -205,6 +205,10 @@
 .guide-header .header-actions {
   justify-self: end;
 }
+.guide-body [data-agent-prompt] {
+  margin-block-start: clamp(28px, 4.5vw, 48px);
+}
+
 .guide-cta {
   display: flex;
   flex-wrap: wrap;

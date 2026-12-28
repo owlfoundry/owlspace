@@ -52,3 +52,5 @@ owlspace integrate qualify --harness codex --exercise-turn
 延伸阅读：[跨设备协调 Claude Code](/zh/agents/claude-code/) 与 [工作台横向对比](/zh/compare/)。
 
 如果要在同一台设备上用不同的 ChatGPT 登录账号运行多个 Codex Agent，请查看 [注册并选择隔离的运行账号](/zh/runtime-accounts/)。
+
+三种 Agent 如何通过依赖和人工决策接力，请参阅 [Claude Code、Codex 与 Gemini CLI 协作指南](/zh/claude-code-codex-gemini/)。

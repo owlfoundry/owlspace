@@ -22,6 +22,7 @@ class Page(HTMLParser):
         self.article_links = None
         self.footer = None
         self.language_links = None
+        self.agent_prompt = None
 
     def tag(self, name, attrs):
         attrs = {key: value if value is not None else "" for key, value in attrs}
@@ -32,7 +33,11 @@ class Page(HTMLParser):
             self.footer = []
         if name == "ul" and attrs.get("id") == "header-languages":
             self.language_links = []
+        if name == "section" and "data-agent-prompt" in attrs:
+            self.agent_prompt = {"text": "", "links": []}
         if name == "a":
+            if any("data-agent-prompt" in attrs for _, attrs in self.stack):
+                self.agent_prompt["links"].append(attrs)
             if any(tag == "article" for tag, _ in self.stack):
                 self.article_links.append(attrs.get("href"))
             if any(tag == "footer" for tag, _ in self.stack):
@@ -60,6 +65,8 @@ class Page(HTMLParser):
     def handle_data(self, data):
         if self.stack and self.stack[-1][0] == "script":
             self.scripts[-1][1] += data
+        if any("data-agent-prompt-text" in attrs for _, attrs in self.stack):
+            self.agent_prompt["text"] += data
 
 
 def parse_file(path):
@@ -73,6 +80,7 @@ def parse_file(path):
             "articleLinks": parser.article_links,
             "footerLinks": parser.footer,
             "languageLinks": parser.language_links,
+            "agentPrompt": parser.agent_prompt,
         }
     root = ElementTree.parse(path).getroot()
     if root.tag == SITEMAP + "sitemapindex":

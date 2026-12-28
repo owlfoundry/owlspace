@@ -1,7 +1,9 @@
 ---
-import { localeMeta, type Locale, type SiteCopy } from "../i18n";
+import { localeMeta, localeUrl, type Locale, type SiteCopy } from "../i18n";
+import { homeAgentPrompts } from "../i18n/agent-prompt";
 import { guideLocale, guidePath } from "../guides/routes";
 import BaseLayout from "../layouts/BaseLayout.astro";
+import AgentPrompt from "./AgentPrompt.astro";
 import DeploymentStory from "./DeploymentStory.astro";
 import { MechanismStage } from "./MechanismStage";
 import "../styles/stories.css";
@@ -249,6 +251,13 @@ const extraRuntimes: readonly RuntimeEntry[] = [
         </div>
       </div>
     </section>
+    <div class="reading-shell home-agent-prompt">
+      <AgentPrompt
+        {locale}
+        source={localeUrl(locale)}
+        {...homeAgentPrompts[locale]}
+      />
+    </div>
     <section class="finale" aria-labelledby="finale-title" data-reveal>
       <div class="wide-shell finale-ledger">
         <div class="finale-copy">

@@ -27,4 +27,6 @@ Streamable HTTPに対応するクライアントに、運用中のOwlSpaceの `h
 
 状況をまとめたりカードにコメントしたりするだけなら、MCPクライアントをマシンとして登録する必要はありません。自動実行では、登録マシンのデーモンが作業を受け取り、割り当てられたエージェントを起動します。サーバーと実行マシンの役割は[チーム向けADEの構成](/ja/agentic-development-environment/)、実行環境の接続例は[OpenCodeのガイド](/ja/agents/opencode/)を参照してください。
 
-[Glama の MCP ディレクトリ](https://glama.ai/mcp/servers/owlfoundry/owlspace)にも掲載されています。
+自動配信と引き継ぎの例は、[Claude Code、Codex、Gemini CLIの複数マシン連携](/ja/claude-code-codex-gemini/)を参照してください。
+
+[![GlamaでOwlSpace MCP Connectorを見る](/glama-mcp-connector.svg)](https://glama.ai/mcp/connectors/io.github.owlfoundry/owlspace)

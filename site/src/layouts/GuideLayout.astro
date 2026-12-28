@@ -95,6 +95,7 @@ const currentCrumb = {
   "agents/gemini-cli": "Gemini CLI",
   "agentic-development-environment": labels.ade,
   "remote-mcp": copy.footer.remoteMcp,
+  "claude-code-codex-gemini": "Claude Code + Codex + Gemini CLI",
   "runtime-accounts": copy.footer.runtimeAccounts,
 }[slug];
 const breadcrumbs = [
@@ -196,8 +197,11 @@ const sections = headings.filter(({ depth }) => depth === 2);
             ))}
           </ul>
         </nav>
-        <div class="guide-prose">
-          <slot />
+        <div>
+          <div class="guide-prose">
+            <slot />
+          </div>
+          <slot name="agent-prompt" />
         </div>
       </div>
       <section

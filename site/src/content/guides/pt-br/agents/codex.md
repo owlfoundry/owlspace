@@ -52,3 +52,5 @@ Use o [servidor MCP remoto](/pt-br/remote-mcp/) quando um cliente MCP precisar c
 Veja também [Claude Code em várias máquinas](/pt-br/agents/claude-code/) e o [comparativo de workspaces](/pt-br/compare/).
 
 Para usar logins diferentes do ChatGPT com agentes Codex na mesma máquina, veja como [cadastrar e selecionar contas isoladas](/pt-br/runtime-accounts/).
+
+Para organizar dependências e decisões humanas entre três agentes, veja [como usar Claude Code, Codex e Gemini CLI juntos](/pt-br/claude-code-codex-gemini/).

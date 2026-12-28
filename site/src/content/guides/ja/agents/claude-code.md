@@ -48,3 +48,5 @@ irm https://github.com/owlfoundry/owlspace/releases/latest/download/install.ps1 
 [Codex CLI の並列実行ガイド](/ja/agents/codex/) も使えます。[コーディングエージェントの比較](/ja/compare/) に戻る。
 
 仕事用と個人用でClaude.aiのログインを分けているなら、エージェントを動かすマシンごとに[Claude Codeのアカウントを分離して登録](/ja/runtime-accounts/)できます。
+
+[Claude Code、Codex、Gemini CLIの複数マシン連携](/ja/claude-code-codex-gemini/)も参照してください。

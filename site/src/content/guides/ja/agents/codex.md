@@ -52,3 +52,5 @@ owlspace integrate qualify --harness codex --exercise-turn
 関連：[Claude Code の複数マシン連携](/ja/agents/claude-code/)・[ワークスペース比較](/ja/compare/)。
 
 同じマシン上のCodexエージェントに別々のChatGPTアカウントを使わせる場合は、[分離アカウントを登録して選ぶ手順](/ja/runtime-accounts/)を参照してください。
+
+前提カードや人の判断を含む例は、[Claude Code、Codex、Gemini CLIでの作業の引き継ぎ](/ja/claude-code-codex-gemini/)を参照してください。

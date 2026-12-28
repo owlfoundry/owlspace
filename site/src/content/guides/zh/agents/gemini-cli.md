@@ -37,3 +37,5 @@ owlspace integrate qualify --harness gemini --channel acp --exercise-turn
 无人值守执行期间，OwlSpace 会自动拒绝原生的 ACP 权限与交互输入请求：业务层面的取舍通过工作区的人工决策完成，本地工具执行权限则继续由 Gemini CLI 配置管理。关于工作区协调层与本地运行环境的职责划分，可参阅 [Agent 开发环境（ADE）架构说明](/zh/agentic-development-environment/)。
 
 Gemini CLI 默认沿用所在设备的本地登录态；如果下游接手的 Agent 使用 Claude Code 或 OpenCode，可查看[哪些运行环境支持隔离账号选择](/zh/runtime-accounts/)。
+
+如果要把规划、实现和验证分配给不同 Agent，可参考 [Claude Code、Codex 与 Gemini CLI 协作指南](/zh/claude-code-codex-gemini/)。

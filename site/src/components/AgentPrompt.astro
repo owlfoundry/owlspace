@@ -1,0 +1,92 @@
+---
+import { agentPromptLabels } from "../i18n/agent-prompt";
+import type { Locale } from "../i18n/schema";
+
+interface Props {
+  locale: Locale;
+  title: string;
+  text: string;
+  source: string;
+}
+
+const { locale, title, text, source } = Astro.props;
+const copy = agentPromptLabels[locale];
+const prompt = `${text}\n${source}`;
+const q = encodeURIComponent(prompt);
+const links = [
+  { label: copy.chatgpt, href: `https://chatgpt.com/?q=${q}&hints=search` },
+  { label: copy.claude, href: `https://claude.ai/new?q=${q}` },
+  { label: copy.perplexity, href: `https://www.perplexity.ai/search?q=${q}` },
+];
+---
+
+<section
+  class="agent-prompt"
+  aria-labelledby="agent-prompt-title"
+  data-agent-prompt
+>
+  <h2 id="agent-prompt-title">{title}</h2>
+  <p class="agent-note">{copy.note}</p>
+  <blockquote class="agent-text" data-agent-prompt-text>
+    {text}
+    {"\n"}
+    <bdi dir="ltr">{source}</bdi>
+  </blockquote>
+  <div class="agent-actions">
+    <button class="site-button" type="button" data-agent-copy hidden>
+      {copy.copy}
+    </button>
+    {links.map(({ label, href }) => (
+      <a class="text-link" {href} target="_blank" rel="noopener noreferrer">
+        {label}
+      </a>
+    ))}
+  </div>
+  <p
+    class="agent-status"
+    role="status"
+    data-agent-copy-status
+    data-copied={copy.copied}
+    data-copy-failed={copy.copyFailed}
+  ></p>
+</section>
+
+<script is:inline src="/guide-prompt.js" defer></script>
+
+<style>
+  .agent-prompt {
+    padding: clamp(16px, 2.75vw, 24px);
+    border: 1px solid var(--owl-border);
+    border-radius: var(--radius-lg);
+    background: var(--owl-surface);
+  }
+  .agent-prompt h2 {
+    font-size: clamp(17px, 2.1vw, 21px);
+    font-weight: 640;
+  }
+  .agent-note,
+  .agent-status {
+    margin-block-start: 4px;
+    color: var(--owl-muted);
+    font-size: 14px;
+  }
+  .agent-text {
+    margin-block: 14px;
+    padding-inline-start: 12px;
+    border-inline-start: 2px solid var(--owl-border-strong);
+    font-size: 15px;
+    line-height: 1.6;
+    white-space: pre-line;
+    overflow-wrap: anywhere;
+    user-select: text;
+  }
+  .agent-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0 16px;
+  }
+  .agent-status:empty {
+    margin: 0;
+  }
+</style>
