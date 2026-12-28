@@ -34,7 +34,7 @@ use std::{future::Future, pin::Pin, sync::Arc};
 use axum::{
     Json, Router,
     extract::{Request, State},
-    http::{StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     middleware,
     routing::get,
 };
@@ -139,19 +139,22 @@ pub trait CapabilitiesProvider: Send + Sync + 'static {
 
     /// Resolve UI descriptors on Core's repeatable-read, read-only snapshot.
     /// Return scoped data only for an eligible caller. Core authenticates the
-    /// session once and supplies no credentials or request headers to the provider.
+    /// session once and supplies an optional language tag, without credentials
+    /// or raw request headers. The language tag is also available to anonymous callers.
     fn browser_capabilities<'a>(
         &'a self,
         _caller: Option<BrowserCapabilityCaller>,
+        _locale: Option<&'a str>,
         _db: &'a mut PgConnection,
     ) -> Pin<Box<dyn Future<Output = BrowserCapabilities> + Send + 'a>> {
         Box::pin(std::future::ready(BrowserCapabilities::default()))
     }
 
-    /// Resolve Organization labels for an eligible caller on the same snapshot.
+    /// Resolve Organization labels for an eligible caller on the same snapshot and locale.
     fn organization_badges<'a>(
         &'a self,
         _caller: BrowserCapabilityCaller,
+        _locale: Option<&'a str>,
         _db: &'a mut PgConnection,
     ) -> Pin<Box<dyn Future<Output = Vec<OrganizationBadge>> + Send + 'a>> {
         Box::pin(std::future::ready(Vec::new()))
@@ -879,15 +882,20 @@ impl BrowserDiscovery {
     pub(crate) async fn resolve(
         &self,
         caller: Option<BrowserCapabilityCaller>,
+        headers: &HeaderMap,
         snapshot: &mut PgConnection,
     ) -> CapabilitiesResponse {
         let mut response = self.base.clone();
         if let Some(provider) = &self.provider {
-            let extensions = provider.browser_capabilities(caller, snapshot).await;
+            let locale = browser_locale(headers);
+            let extensions = provider
+                .browser_capabilities(caller, locale, snapshot)
+                .await;
             response.surfaces = extensions.surfaces;
             response.notices = extensions.notices;
             if let Some(caller) = caller.filter(|caller| !caller.must_change_password) {
-                response.organization_badges = provider.organization_badges(caller, snapshot).await;
+                response.organization_badges =
+                    provider.organization_badges(caller, locale, snapshot).await;
                 for badge in &mut response.organization_badges {
                     if badge
                         .action_href
@@ -902,6 +910,27 @@ impl BrowserDiscovery {
         }
         response
     }
+}
+
+fn browser_locale(headers: &HeaderMap) -> Option<&str> {
+    let value = headers.get(header::ACCEPT_LANGUAGE)?.to_str().ok()?.trim();
+    // The PWA sends one tag. Accept the leading range from browser defaults too,
+    // even when the full Accept-Language list exceeds 64 bytes.
+    let tag = value.split([',', ';']).next()?.trim();
+    if tag.len() > 64 || !tag.bytes().all(|byte| (b' '..=b'~').contains(&byte)) {
+        return None;
+    }
+    let mut subtags = tag.split('-');
+    let primary = subtags.next()?;
+    (!primary.is_empty()
+        && primary.len() <= 8
+        && primary.bytes().all(|byte| byte.is_ascii_alphabetic())
+        && subtags.all(|part| {
+            !part.is_empty()
+                && part.len() <= 8
+                && part.bytes().all(|byte| byte.is_ascii_alphanumeric())
+        }))
+    .then_some(tag)
 }
 
 fn same_origin_path(path: &str) -> bool {
@@ -1019,7 +1048,10 @@ async fn browser_capabilities(
         let caller = auth
             .capability_caller(&mut snapshot, request.headers())
             .await;
-        state.browser.resolve(caller, &mut snapshot).await
+        state
+            .browser
+            .resolve(caller, request.headers(), &mut snapshot)
+            .await
     } else {
         state.browser.base
     };

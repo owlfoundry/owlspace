@@ -61,9 +61,11 @@ const Context = createContext<{
 
 export function LocaleProvider({
   initial,
+  onLocaleChange,
   children,
 }: {
   initial?: LocalePreference;
+  onLocaleChange?: () => void;
   children: ReactNode;
 }) {
   const [preference, setPreference] = useState<LocalePreference>(
@@ -92,7 +94,11 @@ export function LocaleProvider({
     };
   }, [desired, loadedLocale]);
 
-  useLayoutEffect(() => configureDocument(locale), [locale]);
+  useLayoutEffect(() => {
+    const previous = document.documentElement.lang;
+    configureDocument(locale);
+    if (document.documentElement.lang !== previous) onLocaleChange?.();
+  }, [locale, onLocaleChange]);
   useEffect(() => {
     if (!import.meta.env.PROD || !("serviceWorker" in navigator)) return;
     let canceled = false;

@@ -575,7 +575,9 @@ for (const [source, outcome] of [
       csrf_token: "new-token",
     };
     const beforeHint = Promise.withResolvers();
+    const beforeHintSent = Promise.withResolvers();
     const afterHint = Promise.withResolvers();
+    const afterHintSent = Promise.withResolvers();
     const requests = [];
     const oldConnector = Promise.withResolvers();
     const connectorSent = Promise.withResolvers();
@@ -606,8 +608,14 @@ for (const [source, outcome] of [
         // Model a server response generated before the hint that still reaches
         // the client even if aborting the local request was too late.
         if (requests.length === 1) return globalThis.Response.json(auth);
-        if (requests.length === 2) return beforeHint.promise;
-        if (requests.length === 3) return afterHint.promise;
+        if (requests.length === 2) {
+          beforeHintSent.resolve();
+          return beforeHint.promise;
+        }
+        if (requests.length === 3) {
+          afterHintSent.resolve();
+          return afterHint.promise;
+        }
         throw Error("unexpected session read");
       },
     });
@@ -649,6 +657,7 @@ for (const [source, outcome] of [
     t.after(stop);
     queryClient.setQueryData(["org-members", "design"], ["old-private-data"]);
     const stale = assert.rejects(revalidateSession(), { name: "AbortError" });
+    await beforeHintSent.promise;
     assert.equal(requests.length, 2);
     tabEvents.dispatchEvent(new globalThis.Event("pageshow"));
     assert.equal(identityEpoch(), epoch);
@@ -667,6 +676,7 @@ for (const [source, outcome] of [
     assert.throws(oldProof, { name: "AbortError" });
     assert.equal(queryClient.getQueryCache().getAll().length, 0);
     assert.equal(requests[1].signal.aborted, true);
+    await afterHintSent.promise;
     assert.equal(requests.length, 3);
     assert.equal(requests[2].signal.aborted, false);
     assert.equal(requests[2].cache, "no-store");

@@ -196,7 +196,7 @@ test("locale resolution never treats Traditional Chinese as Simplified", () => {
   for (const tag of ["zh-TW", "zh-HK", "zh-Hant", "en-US"])
     assert.equal(resolveLocale([tag]), "en");
   assert.equal(resolveLocale(["fr-FR", "zh-SG"]), "zh");
-  assert.equal(languageTag("zh"), "zh-Hans");
+  assert.equal(languageTag("zh"), "zh-CN");
 });
 
 const cloudAuthority = (

@@ -4932,6 +4932,10 @@ export interface components {
         };
         /** @description Caller-scoped extension surface descriptor returned by Browser discovery. */
         ExtensionSurface: {
+            /** @description Optional concise badge label rendered alongside the navigation item. */
+            badge?: string | null;
+            /** @description Optional semantic tone for the badge (`neutral`, `accent`, or `warning`). */
+            badge_tone?: string | null;
             /** @description Same-origin route path for the surface. */
             href: string;
             /** @description Human-readable navigation label. */

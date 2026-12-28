@@ -1,7 +1,8 @@
 import { Icon, Pill } from "../components/ui";
-import type {
-  ResolvedOrganizationBadge,
-  SurfaceLink,
+import {
+  badgeTone,
+  type ResolvedOrganizationBadge,
+  type SurfaceLink,
 } from "./extension-surfaces";
 
 export function SurfaceActions({
@@ -13,17 +14,27 @@ export function SurfaceActions({
   open: (_href: string) => void;
   className?: string;
 }) {
-  return links.map(({ key, label, href }) => (
-    <button
-      key={key}
-      type="button"
-      className={className}
-      onClick={() => open(href)}
-    >
-      <Icon name="link" />
-      <span dir="auto">{label}</span>
-    </button>
-  ));
+  return links.map(({ key, label, href, badge, badge_tone }) => {
+    const text = badge?.trim();
+    return (
+      <button
+        key={key}
+        type="button"
+        className={`${className} surface-action`}
+        onClick={() => open(href)}
+      >
+        <Icon name="link" />
+        <span className="surface-action-label" dir="auto">
+          {label}
+        </span>
+        {text && (
+          <Pill tone={badgeTone(badge_tone)}>
+            <bdi>{text}</bdi>
+          </Pill>
+        )}
+      </button>
+    );
+  });
 }
 
 export function OrganizationOptionLabel({

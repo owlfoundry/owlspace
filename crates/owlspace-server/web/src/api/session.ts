@@ -307,6 +307,38 @@ export async function refreshSessionAfterMutation() {
   return current;
 }
 
+export async function refreshLocalizedDiscovery() {
+  const locale = document.documentElement.lang;
+  const epoch = identityEpoch();
+  const current = () =>
+    epoch === identityEpoch() && locale === document.documentElement.lang;
+  const sessionRead = pending?.task;
+  const refreshSession = Boolean(active || sessionRead);
+  const key = ["capabilities", epoch];
+  void queryClient.cancelQueries({ queryKey: key });
+  // Keep embedded data fresh until the session query replaces it. A new sidebar
+  // observer must not start a competing standalone read in the meantime.
+  const standalone = { queryKey: active?.capabilities ? [...key, false] : key };
+  void queryClient.invalidateQueries({ ...standalone, refetchType: "none" });
+  // Let an authority read already in flight finish; a committed mutation may
+  // be waiting on it. The tracked replacement uses the current language.
+  if (sessionRead) await sessionRead.catch(() => {});
+  if (!current()) return;
+  if (refreshSession)
+    await queryClient.invalidateQueries({
+      queryKey: ["session", epoch],
+      exact: true,
+    });
+  if (!current()) return;
+  // A successful session read seeds current embedded capabilities. Refetch only
+  // observers that still need standalone discovery (anonymous or older Core).
+  await queryClient.refetchQueries({
+    ...standalone,
+    type: "active",
+    stale: true,
+  });
+}
+
 export async function reloadSession() {
   await queryClient.invalidateQueries({ queryKey: ["session"] });
 }

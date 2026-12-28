@@ -106,7 +106,7 @@ pub(super) async fn read_session(
             .await?
     };
     let capabilities = discovery
-        .resolve(Some(session.capability_caller()), &mut tx)
+        .resolve(Some(session.capability_caller()), &headers, &mut tx)
         .await;
     tx.commit().await?;
     Ok(Json(dto::SessionContext {

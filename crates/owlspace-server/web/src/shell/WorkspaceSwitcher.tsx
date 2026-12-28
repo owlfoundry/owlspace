@@ -3,10 +3,9 @@ import type { Schema } from "../api/session";
 import { Combobox, Icon, WorkspaceMark } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
 import { defaultWorkspace, inboxWorkspace, workspacePath } from "../routes";
-import {
-  surfaceOptions,
-  type ResolvedOrganizationBadge,
-  type SurfaceLink,
+import type {
+  ResolvedOrganizationBadge,
+  SurfaceLink,
 } from "./extension-surfaces";
 import {
   OrganizationBadgeStrip,
@@ -21,7 +20,6 @@ export function WorkspaceSwitcher({
   workspace,
   tenancy,
   organizations,
-  orgLinks,
   sidebarLinks,
   badges,
   openSurface,
@@ -32,7 +30,6 @@ export function WorkspaceSwitcher({
   open,
 }: WorkspaceProps & {
   organizations: Schema<"SessionContext">["organizations"];
-  orgLinks: readonly SurfaceLink[];
   sidebarLinks: readonly SurfaceLink[];
   badges?: ReadonlyMap<string, ResolvedOrganizationBadge>;
   openSurface: (_href: string) => void;
@@ -43,7 +40,6 @@ export function WorkspaceSwitcher({
   open: (_path: string) => void;
 }) {
   const { t } = useLocale();
-  const extensions = surfaceOptions(orgLinks);
   const activeBadge = badges?.get(org.organization_id);
   return (
     <div className="workspace-switchers">
@@ -89,8 +85,6 @@ export function WorkspaceSwitcher({
           className="organization-switcher"
           value={org.organization_id}
           onValueChange={(id) => {
-            const extension = extensions.find(({ value }) => value === id);
-            if (extension) return openSurface(extension.href);
             if (id === createOrganization) {
               createOrg();
               return;
@@ -130,7 +124,6 @@ export function WorkspaceSwitcher({
                   : {}),
               };
             }),
-            ...extensions,
             {
               value: createOrganization,
               label: t("workspace.createOrganization"),

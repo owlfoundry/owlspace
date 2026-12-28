@@ -1056,6 +1056,7 @@ impl CapabilitiesProvider for ExtensionCapabilities {
     fn browser_capabilities<'a>(
         &'a self,
         caller: Option<BrowserCapabilityCaller>,
+        _locale: Option<&'a str>,
         db: &'a mut PgConnection,
     ) -> Pin<Box<dyn Future<Output = BrowserCapabilities> + Send + 'a>> {
         Box::pin(async move {
@@ -1075,6 +1076,8 @@ impl CapabilitiesProvider for ExtensionCapabilities {
                         slot: "nav".into(),
                         label: "Example".into(),
                         href: "/example".into(),
+                        badge: Some("New".into()),
+                        badge_tone: Some("accent".into()),
                     }],
                     notices: Some(vec![DeploymentNotice {
                         notice_id: "example-notice".into(),
@@ -1093,6 +1096,7 @@ impl CapabilitiesProvider for ExtensionCapabilities {
     fn organization_badges<'a>(
         &'a self,
         caller: BrowserCapabilityCaller,
+        _locale: Option<&'a str>,
         db: &'a mut PgConnection,
     ) -> Pin<Box<dyn Future<Output = Vec<OrganizationBadge>> + Send + 'a>> {
         Box::pin(async move {
@@ -1302,6 +1306,8 @@ async fn extension_factory_uses_verified_pool_and_capability_discovery_does_not_
         .expect("a read snapshot must not wait on the account writer");
     let browser = json_body(response).await;
     assert_eq!(browser["surfaces"][0]["surface_id"], "example");
+    assert_eq!(browser["surfaces"][0]["badge"], "New");
+    assert_eq!(browser["surfaces"][0]["badge_tone"], "accent");
     assert_eq!(browser["notices"][0]["notice_id"], "example-notice");
     assert_eq!(browser["organization_badges"][0]["label"], "Example status");
     assert_eq!(browser["organization_badges"][0]["tone"], "accent");

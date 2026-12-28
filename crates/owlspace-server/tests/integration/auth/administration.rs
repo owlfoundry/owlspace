@@ -1,9 +1,14 @@
 use std::sync::{Arc, Mutex};
 
+use axum::{
+    body::Body,
+    http::{HeaderValue, Request},
+};
 use owlspace_server::{
     ServerBuilder, UsageEvent, UsageFuture, UsageResource, UsageSink, authority::AuthorityLimits,
 };
 use time::format_description::well_known::Rfc3339;
+use tower::ServiceExt;
 
 use super::*;
 
@@ -108,6 +113,7 @@ impl owlspace_server::CapabilitiesProvider for SessionDiscovery {
     fn browser_capabilities<'a>(
         &'a self,
         caller: Option<owlspace_server::BrowserCapabilityCaller>,
+        locale: Option<&'a str>,
         db: &'a mut sqlx::PgConnection,
     ) -> std::pin::Pin<Box<dyn Future<Output = owlspace_server::BrowserCapabilities> + Send + 'a>>
     {
@@ -117,23 +123,116 @@ impl owlspace_server::CapabilitiesProvider for SessionDiscovery {
                 .await
                 .unwrap();
             assert_eq!(read_only, "on");
-            let notices = caller
-                .filter(|caller| !caller.must_change_password)
-                .map(|caller| {
-                    vec![owlspace_types::DeploymentNotice {
-                        notice_id: caller.account_id.to_string(),
-                        severity: "info".into(),
-                        message: "Scoped notice".into(),
-                        href: None,
-                        dismissible: false,
-                    }]
-                });
+            let caller = caller.filter(|caller| !caller.must_change_password);
+            let notices = (caller.is_some() || locale.is_some()).then(|| {
+                vec![owlspace_types::DeploymentNotice {
+                    notice_id: caller
+                        .map_or_else(|| "public".into(), |caller| caller.account_id.to_string()),
+                    severity: "info".into(),
+                    message: locale.unwrap_or("Scoped notice").into(),
+                    href: None,
+                    dismissible: false,
+                }]
+            });
             owlspace_server::BrowserCapabilities {
                 notices,
                 ..Default::default()
             }
         })
     }
+
+    fn organization_badges<'a>(
+        &'a self,
+        _caller: owlspace_server::BrowserCapabilityCaller,
+        locale: Option<&'a str>,
+        db: &'a mut sqlx::PgConnection,
+    ) -> std::pin::Pin<Box<dyn Future<Output = Vec<owlspace_types::OrganizationBadge>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let Some(locale) = locale else {
+                return Vec::new();
+            };
+            let organization_id =
+                sqlx::query_scalar("SELECT id FROM organizations WHERE kind = 'fixed'")
+                    .fetch_one(db)
+                    .await
+                    .unwrap();
+            vec![owlspace_types::OrganizationBadge {
+                organization_id,
+                label: locale.into(),
+                tone: None,
+                action_label: None,
+                action_href: None,
+            }]
+        })
+    }
+}
+
+#[tokio::test]
+async fn browser_discovery_passes_the_sanitized_locale_to_provider_hooks() {
+    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (app, owner, _) = open_local(url, |builder| {
+        builder.with_capabilities_provider(SessionDiscovery)
+    })
+    .await;
+    let long_browser_header =
+        "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7,ja;q=0.6,fr;q=0.5,de;q=0.4,ko;q=0.3";
+    let oversized_tag = "a".repeat(65);
+    for (input, accepted) in [
+        (Some("  zh-CN  "), Some("zh-CN")),
+        (Some("en-US,en;q=0.9"), Some("en-US")),
+        (Some(long_browser_header), Some("zh-CN")),
+        (Some(" "), None),
+        (Some("zh_CN"), None),
+        (Some("*"), None),
+        (Some("中文"), None),
+        (Some(oversized_tag.as_str()), None),
+        (None, None),
+    ] {
+        for (path, cache_control) in [
+            ("/api/browser/capabilities", "private, no-store"),
+            ("/api/browser/auth/session", "no-store"),
+        ] {
+            let mut req = Request::get(path).header(header::COOKIE, &owner.cookie);
+            if let Some(value) = input {
+                req = req.header(
+                    header::ACCEPT_LANGUAGE,
+                    HeaderValue::from_bytes(value.as_bytes()).unwrap(),
+                );
+            }
+            let response = app
+                .clone()
+                .oneshot(req.body(Body::empty()).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.headers()[header::CACHE_CONTROL], cache_control);
+            let body = expect(response, S::OK).await;
+            let capabilities = body.get("capabilities").unwrap_or(&body);
+            assert_eq!(
+                capabilities["notices"][0]["message"],
+                accepted.unwrap_or("Scoped notice")
+            );
+            assert_eq!(
+                capabilities["organization_badges"][0]["label"].as_str(),
+                accepted
+            );
+        }
+    }
+    let response = app
+        .oneshot(
+            Request::get("/api/browser/capabilities")
+                .header(header::ACCEPT_LANGUAGE, "zh-CN")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let public = expect(response, S::OK).await;
+    assert_eq!(public["notices"][0]["notice_id"], "public");
+    assert_eq!(public["notices"][0]["message"], "zh-CN");
+    assert!(public.get("organization_badges").is_none());
 }
 
 #[tokio::test]
