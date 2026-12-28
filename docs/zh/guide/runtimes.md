@@ -10,12 +10,12 @@ OwlSpace 可以把任务交给你平时使用的运行时。例如，笔记本�
 
 用运行守护进程的系统账号安装并登录运行时。在这台机器上执行 `owlspace integrate discover`，查看可用的启动入口。
 
-| 运行时      | 标识       | 默认通道          |
-| ----------- | ---------- | ----------------- |
-| Claude Code | `claude`   | `headless-stream` |
-| Codex       | `codex`    | `app-server`      |
-| Gemini CLI  | `gemini`   | `acp`             |
-| OpenCode    | `opencode` | `acp`             |
+| 运行时                                                     | 标识       | 默认通道          |
+| ---------------------------------------------------------- | ---------- | ----------------- |
+| [Claude Code](https://owlspace.app/zh/agents/claude-code/) | `claude`   | `headless-stream` |
+| [Codex](https://owlspace.app/zh/agents/codex/)             | `codex`    | `app-server`      |
+| [Gemini CLI](https://owlspace.app/zh/agents/gemini-cli/)   | `gemini`   | `acp`             |
+| [OpenCode](https://owlspace.app/zh/agents/opencode/)       | `opencode` | `acp`             |
 
 如果使用其他兼容 Agent Client Protocol（ACP）的运行时，请先确认本机检测结果中有对应的适配器和通道。守护进程需要知道如何启动这个运行时。具体要求见[运行时适配器说明](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/runtime-adapters.md)。
 
@@ -43,4 +43,4 @@ OwlSpace 可以把任务交给你平时使用的运行时。例如，笔记本�
 owlspace doctor --profile <name> --probe
 ```
 
-再回到看板，核对执行 Agent、项目映射和[分派权限](./security.md)。多种运行时如何配合，见 [Claude Code、Codex 和 Gemini CLI 协作示例](https://owlspace.app/claude-code-codex-gemini/)。
+再回到看板，核对执行 Agent、项目映射和[分派权限](./security.md)。

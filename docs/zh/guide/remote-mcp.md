@@ -25,4 +25,4 @@ OAuth 使用的 scope 为 `mcp`。具体工作区和读写范围由授权时的�
 2. 调用 `call_read_tool`，将 `tool` 设为 `kanban.list_cards`。把 `workspace_id` 放在与 `tool` 同一层，具体操作的参数放在 `arguments` 里。
 3. 需要写入且有相应权限时，再调用 `call_write_tool`，例如用 `kanban.add_card_comment` 添加评论。发送前先查看操作的参数定义。
 
-如果找不到某个操作，先核对所选工作区和授权范围。停用客户端后，在**访问凭据**中撤销授权或密钥。另见 [Remote MCP 使用指南](https://owlspace.app/remote-mcp/)和[传输与工具协议](https://github.com/owlfoundry/owlspace/blob/main/spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp)。
+如果找不到某个操作，先核对所选工作区和授权范围。停用客户端后，在**访问凭据**中撤销授权或密钥。另见 [Remote MCP 使用指南](https://owlspace.app/zh/remote-mcp/)和[传输与工具协议](https://github.com/owlfoundry/owlspace/blob/main/spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp)。

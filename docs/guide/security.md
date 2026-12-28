@@ -1,4 +1,5 @@
 ---
+next: false
 description: Understand the OwlSpace execution boundary, Machine dispatch grants, Agent permissions, personal access tokens, telemetry and component licenses.
 ---
 
