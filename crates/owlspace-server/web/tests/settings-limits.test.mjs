@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import { URL } from "node:url";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { act, createElement as h, useState } from "react";
-import { createMemoryRouter, RouterProvider } from "react-router";
+import { createMemoryRouter, RouterProvider, useLocation } from "react-router";
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import { createTestDom } from "./test-dom.mjs";
 
@@ -404,8 +404,23 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
     const optionNames = dom
       .findAll(dom.container, (el) => el.getAttribute?.("role") === "option")
       .map((el) => el.getAttribute("aria-label"));
-    assert.deepEqual(optionNames, ["Alpha Team", "Bravo Labs"]);
-    await act(() => dom.reactProps(switcher).onClick());
+    assert.deepEqual(optionNames, [
+      "Alpha Team",
+      "Bravo Labs",
+      "Create Organization",
+    ]);
+    const create = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute?.("aria-label") === "Create Organization",
+    )[0];
+    await act(() => dom.reactProps(create).onClick());
+    assert.equal(dialogs(dom).length, 1);
+    assert.ok(button(dom, "Discard changes", dialogs(dom)[0]));
+    await act(() =>
+      dom.reactProps(button(dom, "Discard changes", dialogs(dom)[0])).onClick(),
+    );
+    assert.equal(dialogs(dom).length, 1);
+    assert.ok(button(dom, "Create Organization", dialogs(dom)[0]));
 
     // When organization_badges is omitted, zero badge strip placeholders render.
     await act(async () => {
@@ -502,7 +517,24 @@ test("work switcher lists only Organizations and creation; extension badges appe
         el.tagName === "BUTTON" &&
         el.getAttribute("aria-label")?.startsWith("Switch Organization:"),
     )[0];
+    const triggers = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label")?.startsWith("Switch "),
+    );
+    assert.deepEqual(
+      triggers.map((el) => el.getAttribute("aria-label")),
+      ["Switch Organization: Alpha Team", "Switch Workspace: Studio"],
+    );
     await act(() => dom.reactProps(switcher).onClick());
+    assert.equal(
+      dom.findAll(
+        dom.container,
+        (el) => el.getAttribute?.("role") === "combobox",
+      ).length,
+      0,
+    );
     const options = dom.findAll(
       dom.container,
       (el) => el.getAttribute?.("role") === "option",
@@ -525,6 +557,149 @@ test("work switcher lists only Organizations and creation; extension badges appe
     assert.deepEqual(opened, ["create", "/example"]);
   } finally {
     await act(() => root.unmount());
+  }
+});
+
+test("Workspace creation in Settings stays in its opening scope and navigates only after the pending lock releases", async (t) => {
+  const dom = createTestDom();
+  installBrowserShims(dom);
+  const orgA = makeOrg(orgAId, "Atlas", "owner", [makeWs(ws1Id, "Studio")]);
+  const ws2Id = "0194f320-2002-7000-8000-000000000000";
+  const orgB = makeOrg(orgBId, "Beacon", "owner", [makeWs(ws2Id, "Office")]);
+  const createdId = "0194f320-2003-7000-8000-000000000000";
+  const pathA = `/${orgAId}/${ws1Id}/settings/general`;
+  const pathB = `/${orgBId}/${ws2Id}/settings/general`;
+  const session = makeSession([orgA, orgB]);
+  const posted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      CSS: { supports: () => false },
+      navigator: dom.window.navigator,
+      FormData: class extends DomFormData {
+        constructor(form) {
+          super(dom, form);
+        }
+      },
+      fetch: async (request) => {
+        const path = new URL(request.url).pathname;
+        if (path.endsWith("/auth/session")) return Response.json(session);
+        if (request.method === "POST") {
+          posted.resolve({ path, body: await request.json() });
+          await release.promise;
+          return Response.json(
+            { organization_id: orgAId, workspace_id: createdId },
+            { status: 201 },
+          );
+        }
+        return Response.json({});
+      },
+    },
+    { dom },
+  );
+  const { SettingsShell } = await vite.ssrLoadModule(
+    "/src/shell/SettingsShell.tsx",
+  );
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  function Host() {
+    const { pathname } = useLocation();
+    const org = pathname === pathA ? orgA : orgB;
+    return h(
+      SettingsShell,
+      {
+        target: {
+          scope: "workspace",
+          page: "general",
+          org,
+          workspace: org.workspaces[0],
+        },
+        tenancy: "multi_organization",
+        session,
+        capabilities: { surfaces: [] },
+        recent: ws1Id,
+        dirty: false,
+        locked: false,
+      },
+      () => "Body",
+    );
+  }
+  const router = createMemoryRouter([{ path: "*", element: h(Host) }], {
+    initialEntries: [pathB, pathA],
+  });
+  async function openCreate() {
+    const picker = dom.findAll(dom.container, (el) =>
+      el.getAttribute?.("aria-label")?.startsWith("Switch Workspace:"),
+    )[0];
+    await act(() => dom.reactProps(picker).onClick());
+    const create = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute?.("aria-label") === "Create Workspace",
+    )[0];
+    await act(() => dom.reactProps(create).onClick());
+    return dialogs(dom)[0];
+  }
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(RouterProvider, { router }),
+        ),
+      ),
+    );
+    await openCreate();
+    await act(() => router.navigate(-1));
+    assert.equal(router.state.location.pathname, pathB);
+    assert.equal(
+      dialogs(dom).length,
+      0,
+      "an open modal does not carry a draft to another Organization",
+    );
+    await act(() => router.navigate(1));
+    const modal = await openCreate();
+    const form = dom.findAll(modal, (el) => el.tagName === "FORM")[0];
+    const name = dom.findAll(
+      form,
+      (el) => el.tagName === "INPUT" && el.name === "name",
+    )[0];
+    name.value = "Design Lab";
+    await act(() =>
+      dom
+        .reactProps(form)
+        .onSubmit({ currentTarget: form, preventDefault() {} }),
+    );
+    assert.deepEqual(await posted.promise, {
+      path: `/api/browser/organizations/${orgAId}/workspaces`,
+      body: { name: "Design Lab" },
+    });
+    assert.equal(
+      dom.reactProps(button(dom, "Create Workspace", modal)).disabled,
+      true,
+    );
+    await act(() => router.navigate(-1));
+    assert.equal(
+      router.state.location.pathname,
+      pathA,
+      "Back cannot leave a pending creation",
+    );
+    assert.equal(dialogs(dom).length, 1);
+    await act(() => release.resolve());
+    await waitFor(
+      () => router.state.location.pathname === `/${orgAId}/${createdId}`,
+      "created Workspace opens after unlock",
+    );
+    assert.equal(dialogs(dom).length, 0);
+  } finally {
+    release.resolve();
+    await act(() => root.unmount());
+    router.dispose();
+    queryClient.clear();
   }
 });
 

@@ -240,6 +240,14 @@
   margin-block-end: 6px;
   padding-inline: var(--account-inset);
 }
+.organization-plan .setting-row {
+  display: flex;
+  flex-wrap: wrap;
+}
+.organization-plan .setting-row-control {
+  margin-inline-start: auto;
+}
+
 .account-page .setting-row {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px 12px;

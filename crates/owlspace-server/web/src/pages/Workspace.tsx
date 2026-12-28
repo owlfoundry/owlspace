@@ -11,7 +11,7 @@ import { workspaceCapabilities } from "../api/capabilities";
 import { LanguagePicker } from "../i18n/LanguagePicker";
 import { useLocale } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 import { useNavigate } from "react-router";
 import {
   api,
@@ -42,6 +42,7 @@ import {
 import { GuardPolicy } from "../components/LoopGuard";
 import { readable } from "../api/workspace";
 import { ChannelCreationPolicy } from "./discussions/Settings";
+import { OrganizationPlanRow } from "./OrganizationPlan";
 import { OrganizationWorkspacesSection } from "./OrganizationWorkspaces";
 import {
   OrganizationNameFields,
@@ -57,6 +58,7 @@ import {
 import { ValidationError } from "../i18n/validation-error";
 import { ThemePicker } from "../theme";
 import { ChangePasswordDialog } from "./Auth";
+import { useLocalNavigation } from "../shell/NavigationGuard";
 import type { SettingsSignOut } from "../shell/SettingsShell";
 import {
   OrganizationResourceUsage,
@@ -105,6 +107,27 @@ export function WorkspaceHeading({
   );
 }
 
+function useOpenCreatedScope(
+  pending: boolean,
+  close?: () => void,
+  replace = false,
+) {
+  const navigate = useNavigate();
+  const locked = useLocalNavigation()?.locked;
+  const [destination, setDestination] = useState<string>();
+  const open = useEffectEvent((path: string) => {
+    close?.();
+    void navigate(path, { replace });
+  });
+  useEffect(() => {
+    // The creation dialog holds the shell lock until its mutation settles.
+    if (!destination || pending || locked) return;
+    setDestination(undefined);
+    open(destination);
+  }, [destination, pending, locked]);
+  return setDestination;
+}
+
 export function CreateWorkspace({
   open,
   close,
@@ -116,13 +139,8 @@ export function CreateWorkspace({
   org: Org;
   tenancy: Tenancy;
 }) {
-  const { t } = useLocale();
   return (
-    <Dialog open={open} close={close} title={t("workspace.createWorkspace")}>
-      {open && (
-        <WorkspaceCreationForm org={org} tenancy={tenancy} close={close} />
-      )}
-    </Dialog>
+    open && <WorkspaceCreationForm org={org} tenancy={tenancy} close={close} />
   );
 }
 function WorkspaceCreationForm({
@@ -136,36 +154,40 @@ function WorkspaceCreationForm({
 }) {
   const { t } = useLocale();
   const action = useAction();
-  const navigate = useNavigate();
+  const openCreated = useOpenCreatedScope(action.pending, close);
   return (
-    <form
-      className="stack"
-      onSubmit={(event) => {
-        event.preventDefault();
-        const name = field(new FormData(event.currentTarget), "name");
-        void action.run(async () => {
-          const created = required(
-            await api.POST("/api/browser/organizations/{org}/workspaces", {
-              params: { path: { org: org.organization_id } },
-              body: { name },
-            }),
-          );
-          await reloadSession();
-          close();
-          navigate(
-            `${tenancy === "multi_organization" ? `/${org.organization_id}` : ""}/${created.workspace_id}`,
-          );
-        });
-      }}
+    <Dialog
+      open
+      close={close}
+      title={t("workspace.createWorkspace")}
+      dismissible={!action.pending}
     >
-      <Field label={t("org.workspaceName")}>
-        <Input name="name" required autoFocus />
-      </Field>
-      <ErrorState error={action.error} />
-      <Button type="submit" variant="primary" disabled={action.pending}>
-        {t("workspace.createWorkspace")}
-      </Button>
-    </form>
+      <form
+        className="stack"
+        onSubmit={(event) => {
+          event.preventDefault();
+          const name = field(new FormData(event.currentTarget), "name");
+          void action.run(async () => {
+            const created = required(
+              await api.POST("/api/browser/organizations/{org}/workspaces", {
+                params: { path: { org: org.organization_id } },
+                body: { name },
+              }),
+            );
+            await reloadSession();
+            openCreated(workspacePath(tenancy, org, created));
+          });
+        }}
+      >
+        <Field label={t("org.workspaceName")}>
+          <Input name="name" required autoFocus disabled={action.pending} />
+        </Field>
+        <ErrorState error={action.error} />
+        <Button type="submit" variant="primary" disabled={action.pending}>
+          {t("workspace.createWorkspace")}
+        </Button>
+      </form>
+    </Dialog>
   );
 }
 
@@ -176,12 +198,7 @@ export function CreateOrganization({
   open: boolean;
   close: () => void;
 }) {
-  const { t } = useLocale();
-  return (
-    <Dialog open={open} close={close} title={t("workspace.createOrganization")}>
-      {open && <OrganizationCreationForm onOpened={close} />}
-    </Dialog>
-  );
+  return open && <OrganizationCreationForm close={close} />;
 }
 export function useOrganizationCreation({
   onCommitted,
@@ -193,7 +210,7 @@ export function useOrganizationCreation({
   replace: boolean;
 }) {
   const action = useAction();
-  const navigate = useNavigate();
+  const openCreated = useOpenCreatedScope(action.pending, onOpened, replace);
   const committed = useRef<Schema<"CreatedOrganization">>(undefined);
   const [created, setCreated] = useState(false);
 
@@ -220,10 +237,9 @@ export function useOrganizationCreation({
       );
       if (!org || !workspace)
         throw new ValidationError("workspace.openCreatedOrganizationError");
-      onOpened?.();
-      navigate(workspacePath("multi_organization", org, workspace, "boards"), {
-        replace,
-      });
+      openCreated(
+        workspacePath("multi_organization", org, workspace, "boards"),
+      );
     });
   }
   return { submit, created, pending: action.pending, error: action.error };
@@ -233,18 +249,20 @@ export function OrganizationCreationForm({
   onCommitted,
   onOpened,
   initialName,
+  close,
 }: {
   onCommitted?: () => void;
   onOpened?: () => void;
   initialName?: string;
+  close?: () => void;
 }) {
   const { t } = useLocale();
   const { submit, created, pending, error } = useOrganizationCreation({
     onCommitted,
-    onOpened,
+    onOpened: close ?? onOpened,
     replace: initialName !== undefined,
   });
-  return (
+  const form = (
     <form
       className="stack"
       onSubmit={(event) => {
@@ -279,6 +297,18 @@ export function OrganizationCreationForm({
         )}
       </Button>
     </form>
+  );
+  return close ? (
+    <Dialog
+      open
+      title={t("workspace.createOrganization")}
+      close={close}
+      dismissible={!pending}
+    >
+      {form}
+    </Dialog>
+  ) : (
+    form
   );
 }
 
@@ -514,6 +544,7 @@ export function OrganizationGeneral({
         title={t("settings.general")}
         detail={t(roleLabels[org.role])}
       />
+      <OrganizationPlanRow org={org} />
       <SettingsCard title={t("org.name")}>
         {editable ? (
           <form

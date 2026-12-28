@@ -879,19 +879,30 @@ dialog::backdrop {
   font-weight: 620;
 }
 .picker-search {
-  position: relative;
-  margin-block-end: 4px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 -4px 4px;
+  padding-inline: 12px;
+  border-block-end: 1px solid var(--owl-border);
+  color: var(--owl-subtle);
 }
 .picker-search > .ui-icon {
-  position: absolute;
-  inset-inline-start: 8px;
-  inset-block-start: 9px;
-  color: var(--owl-subtle);
-  pointer-events: none;
+  flex: none;
+}
+.picker-search:focus-within {
+  border-block-end-color: var(--owl-accent);
+  color: var(--owl-accent);
 }
 .picker-search .control {
-  min-block-size: 34px;
-  padding-inline-start: 30px;
+  min-block-size: 36px;
+  padding-inline: 0;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+.picker-search .control:focus-visible {
+  outline: none;
 }
 .picker-error {
   display: block;

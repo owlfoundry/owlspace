@@ -127,16 +127,33 @@ export const organizationNavSurfaces = (
   org: Pick<Org, "organization_id"> | undefined,
 ) => dedupeSurfaceTargets(organizationSurfaces(links, org));
 
-export const paletteSurfaces = (
+export function organizationManagementSurface(
+  links: readonly SurfaceLink[],
+  org: Pick<Org, "organization_id">,
+  href: string | null | undefined,
+) {
+  const matches = organizationSurfaces(links, org).filter(
+    (link) => link.href === href,
+  );
+  return matches.find(({ badge }) => badge?.trim()) ?? matches[0];
+}
+
+export function paletteSurfaces(
   links: readonly SurfaceLink[],
   org: Pick<Org, "organization_id"> | undefined,
   workspace: Pick<Workspace, "workspace_id"> | undefined,
-) =>
-  links.filter(({ scope, scope_id }) => {
-    if (scope_id == null) return true;
-    if (scope === "organization") return scope_id === org?.organization_id;
-    return scope === "workspace" && scope_id === workspace?.workspace_id;
-  });
+) {
+  const targets = new Map<string, SurfaceLink>();
+  for (const link of links) {
+    const { href, scope, scope_id } = link;
+    const applicable =
+      scope_id == null ||
+      (scope === "organization" && scope_id === org?.organization_id) ||
+      (scope === "workspace" && scope_id === workspace?.workspace_id);
+    if (applicable && !targets.has(href)) targets.set(href, link);
+  }
+  return [...targets.values()];
+}
 
 export function resolveSurfaceOpen(
   id: string,

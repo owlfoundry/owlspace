@@ -72,10 +72,10 @@ export function useShellGuard(
     window.addEventListener("beforeunload", prevent);
     return () => window.removeEventListener("beforeunload", prevent);
   }, [locked, dirty]);
-  function run(action: () => void) {
+  function run(action: (_discarded: boolean) => void) {
     if (locked) return;
-    if (dirty) setLeave(() => action);
-    else action();
+    if (dirty) setLeave(() => () => action(true));
+    else action(false);
   }
   return {
     acquireLock,

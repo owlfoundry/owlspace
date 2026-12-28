@@ -1226,6 +1226,7 @@ export const zh = {
   "files.expired": "已过期",
   "org.settingsSummary": "{name} · 你的角色：{role}",
   "org.saveName": "保存组织名称",
+  "org.plan": "套餐",
   "org.name": "组织名称",
   "org.lifecycle": "生命周期",
   "limits.automatic": "自动运行限额",
@@ -1235,6 +1236,7 @@ export const zh = {
   "limits.save": "保存自动运行限额",
   "limits.resume": "恢复",
   "limits.loadingUsage": "正在加载用量与限额",
+  "limits.manageOrganizationPlan": "管理套餐",
   "limits.managePlan": "管理限额",
   "limits.organizationUsageTitle": "组织用量与限额",
   "limits.organizationUsageDetail":
