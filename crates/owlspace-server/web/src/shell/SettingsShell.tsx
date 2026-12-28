@@ -45,7 +45,6 @@ import {
   organizationNavSurfaces,
   paletteSurfaces,
   surfaceLinks,
-  surfaceOptions,
 } from "./extension-surfaces";
 import {
   OrganizationBadgeStrip,
@@ -210,9 +209,8 @@ export function SettingsShell({
     }
   }
   const links = surfaceLinks(capabilities.surfaces);
-  const orgNavLinks = organizationNavSurfaces(links, org);
-  const extensions = surfaceOptions(orgNavLinks);
-  const sidebarLinks = target.scope === "organization" ? orgNavLinks : [];
+  const sidebarLinks =
+    target.scope === "organization" ? organizationNavSurfaces(links, org) : [];
   const badges = organizationBadges(
     capabilities.organization_badges,
     session.organizations,
@@ -264,33 +262,24 @@ export function SettingsShell({
                   : "workspace-switcher"
               }
               value={identityOrg.organization_id}
-              options={[
-                ...session.organizations.map((entry) => {
-                  const badge = badges.get(entry.organization_id);
-                  return {
-                    value: entry.organization_id,
-                    label: entry.name,
-                    ...(badge
-                      ? {
-                          presentation: (
-                            <OrganizationOptionLabel
-                              name={entry.name}
-                              badge={badge}
-                            />
-                          ),
-                        }
-                      : {}),
-                  };
-                }),
-                ...extensions,
-              ]}
-              onValueChange={(value) => {
-                const extension = extensions.find(
-                  (entry) => entry.value === value,
-                );
-                if (extension) openExternal(extension.href);
-                else switchOrganization(value);
-              }}
+              options={session.organizations.map((entry) => {
+                const badge = badges.get(entry.organization_id);
+                return {
+                  value: entry.organization_id,
+                  label: entry.name,
+                  ...(badge
+                    ? {
+                        presentation: (
+                          <OrganizationOptionLabel
+                            name={entry.name}
+                            badge={badge}
+                          />
+                        ),
+                      }
+                    : {}),
+                };
+              })}
+              onValueChange={switchOrganization}
             />
           ) : (
             target.scope !== "workspace" && (

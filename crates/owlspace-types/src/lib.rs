@@ -103,6 +103,12 @@ pub struct ExtensionSurface {
     pub label: String,
     /// Same-origin route path for the surface.
     pub href: String,
+    /// Optional concise badge label rendered alongside the navigation item.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge: Option<String>,
+    /// Optional semantic tone for the badge (`neutral`, `accent`, or `warning`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub badge_tone: Option<String>,
 }
 
 /// Caller-scoped label for one Organization in Browser discovery.
@@ -1015,7 +1021,7 @@ mod tests {
     static MACHINE_OPENAPI: LazyLock<serde_json::Value> = LazyLock::new(machine_openapi_json);
 
     #[test]
-    fn extension_surface_scope_id_round_trips_and_is_optional() {
+    fn extension_surface_optional_fields_round_trip() {
         let legacy = serde_json::json!({
             "surface_id": "example",
             "scope": "organization",
@@ -1025,10 +1031,16 @@ mod tests {
         });
         let mut surface: super::ExtensionSurface = serde_json::from_value(legacy.clone()).unwrap();
         assert_eq!(surface.scope_id, None);
+        assert_eq!(surface.badge, None);
+        assert_eq!(surface.badge_tone, None);
         assert_eq!(serde_json::to_value(&surface).unwrap(), legacy);
         surface.scope_id = Some(uuid::Uuid::from_u128(1));
+        surface.badge = Some("Example status".into());
+        surface.badge_tone = Some("accent".into());
         let scoped = serde_json::to_value(&surface).unwrap();
         assert_eq!(scoped["scope_id"], "00000000-0000-0000-0000-000000000001");
+        assert_eq!(scoped["badge"], "Example status");
+        assert_eq!(scoped["badge_tone"], "accent");
         assert_eq!(
             serde_json::from_value::<super::ExtensionSurface>(scoped).unwrap(),
             surface

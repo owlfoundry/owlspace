@@ -4,15 +4,15 @@ import type { Org, Workspace } from "../routes";
 type Surface = Schema<"ExtensionSurface">;
 type Badge = Schema<"OrganizationBadge">;
 export type SurfaceLink = Surface & { key: string };
-export type OrganizationBadgeTone = "neutral" | "accent" | "warning";
+type BadgeTone = "neutral" | "accent" | "warning";
 export type ResolvedOrganizationBadge = {
   organizationId: string;
   label: string;
-  tone: OrganizationBadgeTone;
+  tone: BadgeTone;
   action?: { label: string; href: string };
 };
 
-function badgeTone(tone: string | null | undefined): OrganizationBadgeTone {
+export function badgeTone(tone: string | null | undefined): BadgeTone {
   return tone === "accent" || tone === "warning" ? tone : "neutral";
 }
 
@@ -126,13 +126,6 @@ export const organizationNavSurfaces = (
   links: readonly SurfaceLink[],
   org: Pick<Org, "organization_id"> | undefined,
 ) => dedupeSurfaceTargets(organizationSurfaces(links, org));
-
-export const surfaceOptions = (links: readonly SurfaceLink[]) =>
-  links.map(({ key, label, href }) => ({
-    value: `surface:${key}`,
-    label,
-    href,
-  }));
 
 export const paletteSurfaces = (
   links: readonly SurfaceLink[],

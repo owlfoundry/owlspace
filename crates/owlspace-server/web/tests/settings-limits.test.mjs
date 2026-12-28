@@ -62,7 +62,7 @@ const makeOrgUsage = (overrides = {}) => ({
   },
   replay_retention_days: 30,
   audit_retention_days: 90,
-  manage_url: `/billing/orgs/${orgAId}`,
+  manage_url: `/example/orgs/${orgAId}`,
   seats: { used: 4, limit: 10 },
   workspaces: { used: 2, limit: 5 },
   machines: { used: 3, limit: null },
@@ -231,7 +231,7 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
         label: "Growth",
         tone: "accent",
         action_label: "Manage",
-        action_href: `/billing/orgs/${orgAId}`,
+        action_href: `/example/orgs/${orgAId}`,
       },
       {
         organization_id: orgBId,
@@ -257,7 +257,7 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
     tone: "accent",
     action: {
       label: "Manage",
-      href: `https://owlspace.test/billing/orgs/${orgAId}`,
+      href: `https://owlspace.test/example/orgs/${orgAId}`,
     },
   });
   assert.deepEqual(resolved.get(orgBId), {
@@ -282,7 +282,7 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
         label: "Growth",
         tone: "accent",
         action_label: "Manage",
-        action_href: `/billing/orgs/${orgAId}`,
+        action_href: `/example/orgs/${orgAId}`,
       },
     ],
     notices: [],
@@ -340,7 +340,7 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
       dom.reactProps(button(dom, "Discard changes", dialogs(dom)[0])).onClick();
     });
     assert.deepEqual(assigned, [
-      `https://owlspace.test/billing/orgs/${orgAId}`,
+      `https://owlspace.test/example/orgs/${orgAId}`,
     ]);
 
     const navigation = {
@@ -349,7 +349,7 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
       scope_id: orgAId,
       slot: "navigation",
       label: "Manage",
-      href: `/billing/orgs/${orgAId}`,
+      href: `/example/orgs/${orgAId}`,
     };
     const showLink = async (link) => {
       await act(() => setCaps({ ...capsWithBadges, surfaces: [link] }));
@@ -377,6 +377,36 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
       1,
     );
 
+    await act(() =>
+      setCaps({
+        ...capsWithBadges,
+        surfaces: [{ ...navigation, badge: "  New  ", badge_tone: "warning" }],
+      }),
+    );
+    const sidebarAction = button(dom, "ManageNew", nav);
+    assert.ok(sidebarAction);
+    assert.deepEqual(
+      dom
+        .findAll(
+          sidebarAction,
+          (el) => el.getAttribute?.("class") === "pill pill--warning",
+        )
+        .map((el) => el.textContent),
+      ["New"],
+    );
+    const switcher = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label")?.startsWith("Switch Organization:"),
+    )[0];
+    await act(() => dom.reactProps(switcher).onClick());
+    const optionNames = dom
+      .findAll(dom.container, (el) => el.getAttribute?.("role") === "option")
+      .map((el) => el.getAttribute("aria-label"));
+    assert.deepEqual(optionNames, ["Alpha Team", "Bravo Labs"]);
+    await act(() => dom.reactProps(switcher).onClick());
+
     // When organization_badges is omitted, zero badge strip placeholders render.
     await act(async () => {
       setCaps({ ...capsWithBadges, organization_badges: undefined });
@@ -393,6 +423,108 @@ test("organizationBadges filters to visible orgs, validates same-origin actions,
     await act(() => root.unmount());
     router.dispose();
     queryClient.clear();
+  }
+});
+
+test("work switcher lists only Organizations and creation; extension badges appear on separate navigation", async (t) => {
+  const dom = createTestDom();
+  installBrowserShims(dom);
+  const workspace = makeWs(ws1Id, "Studio");
+  const org = makeOrg(orgAId, "Alpha Team", "owner", [workspace]);
+  const other = makeOrg(orgBId, "Bravo Labs", "member", []);
+  const navigation = {
+    key: "example",
+    surface_id: "example",
+    scope: "organization",
+    scope_id: orgAId,
+    slot: "sidebar",
+    label: "Extension Details",
+    href: "/example",
+    badge: "  New  ",
+    badge_tone: "unknown",
+  };
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      CSS: { supports: () => false },
+      navigator: dom.window.navigator,
+    },
+    { dom },
+  );
+  const { WorkspaceSwitcher } = await vite.ssrLoadModule(
+    "/src/shell/WorkspaceSwitcher.tsx",
+  );
+  const { SurfaceActions } = await vite.ssrLoadModule(
+    "/src/shell/SurfaceActions.tsx",
+  );
+  const opened = [];
+  const open = (path) => opened.push(path);
+  try {
+    await act(() =>
+      root.render(
+        h(
+          "div",
+          null,
+          h(WorkspaceSwitcher, {
+            org,
+            workspace,
+            tenancy: "multi_organization",
+            organizations: [org, other],
+            sidebarLinks: [navigation],
+            openSurface: open,
+            allowCreate: true,
+            inbox: false,
+            create: () => {},
+            createOrg: () => open("create"),
+            open,
+          }),
+          h(SurfaceActions, {
+            className: "nav-link",
+            links: [
+              navigation,
+              {
+                ...navigation,
+                key: "no-badge",
+                label: "Another Extension",
+                badge: "  ",
+                badge_tone: "accent",
+              },
+            ],
+            open,
+          }),
+        ),
+      ),
+    );
+    const switcher = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "BUTTON" &&
+        el.getAttribute("aria-label")?.startsWith("Switch Organization:"),
+    )[0];
+    await act(() => dom.reactProps(switcher).onClick());
+    const options = dom.findAll(
+      dom.container,
+      (el) => el.getAttribute?.("role") === "option",
+    );
+    assert.deepEqual(
+      options.map((el) => el.getAttribute("aria-label")),
+      ["Alpha Team", "Bravo Labs", "Create Organization"],
+    );
+    await act(() => dom.reactProps(options[2]).onClick());
+    const action = button(dom, "Extension DetailsNew");
+    assert.ok(action);
+    const pills = dom.findAll(dom.container, (el) =>
+      el.getAttribute?.("class")?.startsWith("pill "),
+    );
+    assert.deepEqual(
+      pills.map((el) => [el.textContent, el.getAttribute("class")]),
+      [["New", "pill pill--neutral"]],
+    );
+    await act(() => dom.reactProps(action).onClick());
+    assert.deepEqual(opened, ["create", "/example"]);
+  } finally {
+    await act(() => root.unmount());
   }
 });
 
@@ -756,7 +888,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     });
     assert.deepEqual(externalAssignments, [
       {
-        href: `https://owlspace.test/billing/orgs/${orgAId}`,
+        href: `https://owlspace.test/example/orgs/${orgAId}`,
         beforeUnloadPrevented: false,
       },
     ]);

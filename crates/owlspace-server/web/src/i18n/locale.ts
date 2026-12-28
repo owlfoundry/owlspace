@@ -11,7 +11,7 @@ export function resolveLocale(languages: readonly string[]): Locale {
 }
 
 export const languageTag = (locale: Locale) =>
-  locale === "zh" ? "zh-Hans" : "en";
+  locale === "zh" ? "zh-CN" : "en";
 
 export function formatDate(
   locale: Locale,

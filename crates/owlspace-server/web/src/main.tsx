@@ -21,7 +21,12 @@ import {
   PreloadNotice,
   resolveBootstrapElement,
 } from "./components/AppRecovery";
-import { appUrl, basePath, queryClient } from "./api/session";
+import {
+  appUrl,
+  basePath,
+  queryClient,
+  refreshLocalizedDiscovery,
+} from "./api/session";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/primitives.css";
@@ -79,7 +84,11 @@ if (root) {
     loadCatalog: ensureCatalog,
     children: (
       <QueryClientProvider client={queryClient}>
-        <LocaleProvider>
+        <LocaleProvider
+          onLocaleChange={() =>
+            void refreshLocalizedDiscovery().catch(() => {})
+          }
+        >
           <InstallProvider controller={installation}>
             <AppErrorBoundary>
               <RouterProvider router={router} />

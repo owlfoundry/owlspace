@@ -7,8 +7,15 @@ export type CapabilitiesResponse =
 export type BrowserWsHint = components["schemas"]["BrowserWsHint"];
 
 export function createBrowserClient() {
-  return createClient<paths>({
+  const client = createClient<paths>({
     baseUrl: location.origin,
     credentials: "same-origin",
   });
+  client.use({
+    onRequest({ request }) {
+      const locale = document.documentElement?.lang?.trim();
+      if (locale) request.headers.set("Accept-Language", locale);
+    },
+  });
+  return client;
 }

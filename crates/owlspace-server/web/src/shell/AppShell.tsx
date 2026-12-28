@@ -66,7 +66,6 @@ import {
 import {
   accountSurfaces,
   organizationBadges,
-  organizationNavSurfaces,
   organizationSidebarSurfaces,
   paletteSurfaces,
   sameOriginPath,
@@ -304,7 +303,6 @@ export function AppShell({
   const guard = useShellGuard(logout.pending);
   const allowCreate = authority.organizationWrite;
   const links = surfaceLinks(capabilities.surfaces);
-  const orgLinks = organizationNavSurfaces(links, org);
   const sidebarLinks = organizationSidebarSurfaces(links, org);
   const badges = organizationBadges(
     capabilities.organization_badges,
@@ -475,7 +473,6 @@ export function AppShell({
           workspace={workspace}
           tenancy={tenancy}
           organizations={session.organizations}
-          orgLinks={orgLinks}
           sidebarLinks={sidebarLinks}
           badges={badges}
           openSurface={guard.openExternal}

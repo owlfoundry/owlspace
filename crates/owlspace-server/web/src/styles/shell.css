@@ -273,6 +273,18 @@ button.nav-link {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.surface-action-label,
+.surface-action > .pill > bdi {
+  min-inline-size: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.surface-action > .pill {
+  flex: 0 0 auto;
+  max-inline-size: 55%;
+  margin-inline-start: auto;
+}
 .nav-link:hover {
   color: var(--owl-ink);
   background: var(--owl-surface-hover);
@@ -325,11 +337,13 @@ button.nav-link {
   margin-block-start: auto;
   padding-block-start: 8px;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 8px;
   border-block-start: 1px solid var(--owl-border);
 }
 .sidebar-footer-links {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
 .sidebar-footer-links:empty {
@@ -451,6 +465,7 @@ button.nav-link {
 }
 .settings-nav {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 2px;
 }
 .settings-rail-actions {
