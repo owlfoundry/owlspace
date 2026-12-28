@@ -732,6 +732,20 @@ a.message-reply:is(:hover, :focus-visible) {
 .discussion-message .safe-markdown :is(p, li) {
   white-space: pre-line;
 }
+.discussion-message .safe-markdown :is(h1, h2, h3, h4, h5, h6) {
+  font-size: 13px;
+  line-height: 1.2;
+  font-weight: 650;
+}
+.discussion-message .safe-markdown h1 {
+  font-size: 16px;
+}
+.discussion-message .safe-markdown h2 {
+  font-size: 15px;
+}
+.discussion-message .safe-markdown h3 {
+  font-size: 14px;
+}
 .discussion-message .safe-markdown blockquote {
   border-inline-start: 2px solid var(--owl-control-border);
   padding-block: 3px;
@@ -800,26 +814,25 @@ a.message-reply:is(:hover, :focus-visible) {
   inset-block-end: calc(100% + 4px);
   inset-inline: 0 auto;
 }
-.composer-chat-bar .composer-mention .picker-trigger:hover:not(:disabled),
-.discussion-format-toggle[aria-expanded="true"] {
+.composer-chat-bar .composer-mention .picker-trigger:hover:not(:disabled) {
   background: var(--owl-surface-hover);
 }
-.discussion-format-toggle {
-  font-weight: 600;
-}
-.discussion-format-tools:not([hidden]),
-.discussion-edit-format {
+.discussion-format-tools {
   display: flex;
-  flex-wrap: wrap;
   align-items: center;
+  gap: 4px;
 }
 .discussion-format-group {
   display: flex;
   align-items: center;
   position: relative;
+  min-inline-size: 0;
+}
+.discussion-format-group > .discussion-editor-button {
+  flex: 0 1 var(--editor-control);
+  min-inline-size: 0;
 }
 .discussion-format-group + .discussion-format-group {
-  margin-inline-start: 4px;
   padding-inline-start: 5px;
 }
 .discussion-format-group + .discussion-format-group::before {
@@ -845,8 +858,8 @@ a.message-reply:is(:hover, :focus-visible) {
   gap: 4px;
   padding: 0 8px 5px;
 }
-.discussion-edit-format {
-  margin-block-start: 4px;
+.discussion-edit > .discussion-format-tools {
+  margin-block-end: 4px;
 }
 @media (pointer: coarse) {
   .discussion-compose-area .composer--chat,
@@ -857,8 +870,7 @@ a.message-reply:is(:hover, :focus-visible) {
     font-size: 16px;
   }
   .discussion-format-group + .discussion-format-group {
-    margin-inline-start: 0;
-    padding-inline-start: 1px;
+    padding-inline-start: 3px;
   }
 }
 :dir(rtl) .composer-send > svg {

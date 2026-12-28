@@ -1,33 +1,31 @@
 import {
-  useId,
   useLayoutEffect,
   useRef,
-  useState,
-  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
 import { Button, Icon } from "../../components/ui";
 import { useLocale } from "../../i18n/provider";
-import { desktopQuery } from "../../platform/platform";
+import { usesCommandKey } from "../../platform/platform";
 import {
+  continueMarkdownLine,
   formatMarkdown,
   isComposing,
   markdownShortcut,
+  markdownShortcutLabel,
   type MarkdownFormat,
 } from "./markdown-edit";
 
-type FormatButton = {
-  name: MarkdownFormat;
-  glyph: ReactNode;
-  shortcut?: string;
-};
-const groups: { id: string; formats: readonly FormatButton[] }[] = [
+const groups: {
+  id: string;
+  formats: { name: MarkdownFormat; glyph: ReactNode }[];
+}[] = [
   {
     id: "emphasis",
     formats: [
-      { name: "bold", glyph: <strong>B</strong>, shortcut: "Control+B Meta+B" },
-      { name: "italic", glyph: <em>I</em>, shortcut: "Control+I Meta+I" },
+      { name: "bold", glyph: <strong>B</strong> },
+      { name: "italic", glyph: <em>I</em> },
+      { name: "strikethrough", glyph: <s>S</s> },
     ],
   },
   {
@@ -48,31 +46,13 @@ const groups: { id: string; formats: readonly FormatButton[] }[] = [
   },
 ];
 
-const formattingQuery = `${desktopQuery} and (min-height: 500px) and (pointer: fine)`;
-function observeViewport(update: () => void) {
-  const viewport = window.matchMedia(formattingQuery);
-  viewport.addEventListener("change", update);
-  return () => viewport.removeEventListener("change", update);
-}
-
-export function useComposerFormattingDefault() {
-  return useSyncExternalStore(
-    observeViewport,
-    () => window.matchMedia(formattingQuery).matches,
-    () => false,
-  );
-}
-
 export function useDiscussionFormatting(
   value: string,
   change: (_value: string) => void,
   locked: boolean,
-  defaultOpen = false,
 ) {
   const { t } = useLocale();
-  const id = useId();
-  const [override, setOpen] = useState<boolean>();
-  const open = override ?? defaultOpen;
+  const command = usesCommandKey();
   const textarea = useRef<HTMLTextAreaElement>(null);
   const composing = useRef(false);
   const selection = useRef<
@@ -88,29 +68,60 @@ export function useDiscussionFormatting(
     textarea.current?.setSelectionRange(next.start, next.end, next.direction);
   }, [value]);
 
-  function apply(format: MarkdownFormat) {
-    const input = textarea.current;
-    if (!input || locked || composing.current) return;
-    const next = formatMarkdown(
-      input.value,
-      input.selectionStart,
-      input.selectionEnd,
-      format,
-    );
-    input.focus({ preventScroll: true });
+  function commit(
+    input: HTMLTextAreaElement,
+    next: ReturnType<typeof formatMarkdown>,
+  ) {
     if (next.value.length > input.maxLength) return;
     selection.current = { ...next, direction: input.selectionDirection };
     change(next.value);
   }
+  function apply(format: MarkdownFormat) {
+    const input = textarea.current;
+    if (!input || locked || composing.current) return;
+    input.focus({ preventScroll: true });
+    commit(
+      input,
+      formatMarkdown(
+        input.value,
+        input.selectionStart,
+        input.selectionEnd,
+        format,
+      ),
+    );
+  }
   function onKeyDown(event: KeyboardEvent<HTMLTextAreaElement>) {
     if (composing.current || isComposing(event.nativeEvent)) return true;
-    const format = markdownShortcut(event);
-    if (!format) return false;
-    event.preventDefault();
-    apply(format);
-    return true;
+    const format = markdownShortcut(event.nativeEvent);
+    if (format) {
+      // The window-level command palette also listens for Command/Control+K.
+      event.preventDefault();
+      apply(format);
+      return true;
+    }
+    if (
+      !locked &&
+      event.key === "Enter" &&
+      event.shiftKey &&
+      !event.ctrlKey &&
+      !event.metaKey &&
+      !event.altKey
+    ) {
+      const input = event.currentTarget;
+      const next = continueMarkdownLine(
+        input.value,
+        input.selectionStart,
+        input.selectionEnd,
+      );
+      if (next) {
+        event.preventDefault();
+        commit(input, next);
+        return true;
+      }
+    }
+    return false;
   }
-  const label = t("composer.formatting");
+
   return {
     textarea: {
       ref: textarea,
@@ -122,41 +133,25 @@ export function useDiscussionFormatting(
       },
     },
     onKeyDown,
-    toggle: (
-      <Button
-        variant="quiet"
-        className="discussion-editor-button discussion-format-toggle"
-        aria-label={label}
-        tooltip={label}
-        aria-expanded={open}
-        aria-controls={id}
-        disabled={locked}
-        onMouseDown={(event) => event.preventDefault()}
-        onClick={() => setOpen(!open)}
-      >
-        <span aria-hidden="true">Aa</span>
-      </Button>
-    ),
     tools: (
       <div
         className="discussion-format-tools"
-        id={id}
         role="group"
-        aria-label={label}
-        hidden={!open}
+        aria-label={t("composer.formatting")}
       >
         {groups.map(({ id, formats }) => (
           <div className="discussion-format-group" key={id}>
-            {formats.map(({ name, glyph, shortcut }) => {
+            {formats.map(({ name, glyph }) => {
               const nameLabel = t(`composer.format.${name}`);
+              const shortcut = markdownShortcutLabel(name, command);
               return (
                 <Button
                   key={name}
                   variant="quiet"
                   className="discussion-editor-button"
                   aria-label={nameLabel}
-                  aria-keyshortcuts={shortcut}
-                  tooltip={nameLabel}
+                  aria-keyshortcuts={shortcut.aria}
+                  tooltip={`${nameLabel} (${shortcut.hint})`}
                   disabled={locked}
                   onMouseDown={(event) => event.preventDefault()}
                   onClick={() => apply(name)}

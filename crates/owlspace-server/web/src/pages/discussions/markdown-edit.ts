@@ -1,33 +1,81 @@
-export type MarkdownFormat =
-  | "bold"
-  | "italic"
-  | "code"
-  | "link"
-  | "list"
-  | "orderedList"
-  | "quote"
-  | "codeBlock";
+const shortcuts = {
+  bold: { keys: "b", code: "KeyB", shift: false },
+  italic: { keys: "i", code: "KeyI", shift: false },
+  strikethrough: { keys: "x", code: "KeyX", shift: true },
+  link: { keys: "k", code: "KeyK", shift: false },
+  code: { keys: "e", code: "KeyE", shift: false },
+  codeBlock: { keys: "e", code: "KeyE", shift: true },
+  quote: { keys: ".>", code: "Period", shift: true },
+  list: { keys: "8*", code: "Digit8", shift: true },
+  orderedList: { keys: "7&", code: "Digit7", shift: true },
+};
+
+export type MarkdownFormat = keyof typeof shortcuts;
+
+export function markdownShortcutLabel(
+  format: MarkdownFormat,
+  command: boolean,
+) {
+  const { keys, shift } = shortcuts[format];
+  const key = keys.charAt(0).toUpperCase();
+  return {
+    hint: command
+      ? `⌘${shift ? "⇧" : ""}${key}`
+      : `Ctrl+${shift ? "Shift+" : ""}${key}`,
+    aria: `${command ? "Meta" : "Control"}+${shift ? "Shift+" : ""}${key}`,
+  };
+}
 
 export function isComposing(event: { isComposing: boolean; keyCode: number }) {
   // Some IMEs report the committing Enter as keyCode 229 after isComposing clears.
   return event.isComposing || event.keyCode === 229;
 }
 
-export function markdownShortcut(event: {
-  key: string;
-  ctrlKey: boolean;
-  metaKey: boolean;
-  altKey: boolean;
-  shiftKey: boolean;
-}): "bold" | "italic" | undefined {
-  if (!(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey)
+export function markdownShortcut(
+  event: KeyboardEvent,
+): MarkdownFormat | undefined {
+  if (!(event.ctrlKey || event.metaKey) || event.altKey || isComposing(event))
     return;
-  switch (event.key.toLowerCase()) {
-    case "b":
-      return "bold";
-    case "i":
-      return "italic";
+  const key = event.key.toLowerCase();
+  const candidates = (Object.keys(shortcuts) as MarkdownFormat[]).filter(
+    (format) => shortcuts[format].shift === event.shiftKey,
+  );
+  return (
+    candidates.find(
+      (format) => key.length === 1 && shortcuts[format].keys.includes(key),
+    ) ?? candidates.find((format) => shortcuts[format].code === event.code)
+  );
+}
+
+export function continueMarkdownLine(
+  value: string,
+  start: number,
+  end: number,
+) {
+  const lineStart = start === 0 ? 0 : value.lastIndexOf("\n", start - 1) + 1;
+  const lineBreak = value.indexOf("\n", start);
+  const lineEnd = lineBreak === -1 ? value.length : lineBreak;
+  const line = value.slice(lineStart, lineEnd);
+  const prefix = line.match(/^([\t ]*)(?:[-*]|(\d{1,9})\.|>)(?:[\t ]+|$)/);
+  if (!prefix || start < lineStart + prefix[0].length || end > lineEnd) return;
+  if (!line.slice(prefix[0].length).trim()) {
+    return {
+      value: value.slice(0, lineStart) + value.slice(lineEnd),
+      start: lineStart,
+      end: lineStart,
+    };
   }
+  const marker =
+    prefix[2] === undefined
+      ? prefix[0].trimEnd()
+      : `${prefix[1] ?? ""}${Number(prefix[2]) + 1}.`;
+  const next = `\n${marker} `;
+  const caret = start + next.length;
+  return {
+    value: value.slice(0, start) + next + value.slice(end),
+    start: caret,
+    end: caret,
+  };
 }
 
 export function formatMarkdown(
@@ -113,13 +161,17 @@ export function formatMarkdown(
     start = end;
     selection = "";
   }
-  const marker = format === "bold" ? "**" : "*";
-  const before = value.slice(0, start).match(/\*+$/)?.[0].length ?? 0;
-  const after = value.slice(end).match(/^\*+/)?.[0].length ?? 0;
-  // One star adds emphasis, two add strong emphasis, and three combine them.
-  const wraps = (count: number) =>
-    format === "italic" ? count % 2 === 1 : count >= 2;
-  if (wraps(before) && wraps(after)) {
+  const marker =
+    format === "strikethrough" ? "~~" : format === "bold" ? "**" : "*";
+  const before = value.slice(0, start);
+  const after = value.slice(end);
+  // An odd run of stars carries italic, including when combined with bold.
+  const wrapped =
+    format === "italic"
+      ? (before.match(/\*+$/)?.[0].length ?? 0) % 2 === 1 &&
+        (after.match(/^\*+/)?.[0].length ?? 0) % 2 === 1
+      : before.endsWith(marker) && after.startsWith(marker);
+  if (wrapped) {
     start -= marker.length;
     end += marker.length;
     return replace(selection);
