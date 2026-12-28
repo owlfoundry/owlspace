@@ -1364,7 +1364,13 @@ test("the outbox unlocks drafts immediately, retries the same request, and publi
   }
 });
 
-test("a replay conflict releases the attachment and restores the draft after an uncertain send", async (t) => {
+test(
+  "a replay conflict releases the attachment and restores the draft after an uncertain send",
+  { timeout: 30_000 },
+  replayConflictRestoresDraft,
+);
+
+async function replayConflictRestoresDraft(t) {
   const { vite, root } = await lifecycleHarness(t, {
     fetch: async () =>
       globalThis.Response.json({
@@ -1381,16 +1387,33 @@ test("a replay conflict releases the attachment and restores the draft after an 
   );
   await revalidateSession();
   const path = { ...scope, channel: "thread" };
+  const { channelOutbox } = await vite.ssrLoadModule(
+    "/src/api/channel-outbox.ts",
+  );
+  const { queryKey } = channelOutbox(path, 0);
   const intent = "attachment-intent";
   const file = new globalThis.File(["the report"], "report.txt", {
     type: "text/plain",
   });
-  t.mock.method(
-    globalThis.crypto.subtle,
-    "digest",
-    async () => new Uint8Array(32).buffer,
-  );
   const posts = [];
+
+  async function settleFailure(status, submit) {
+    const settled = Promise.withResolvers();
+    const stop = queryClient.getQueryCache().subscribe(({ type }) => {
+      if (type !== "updated") return;
+      const entry = queryClient.getQueryData(queryKey)?.entries[0];
+      if (entry?.failure?.error?.status === status) settled.resolve(entry);
+    });
+    try {
+      await act(async () => {
+        submit();
+        await settled.promise;
+      });
+      return settled.promise;
+    } finally {
+      stop();
+    }
+  }
   const reserve = t.mock.fn();
   const refresh = t.mock.method(
     queryClient,
@@ -1443,14 +1466,14 @@ test("a replay conflict releases the attachment and restores the draft after an 
       editor.setDraft("Draft with attachment");
       editor.setFile(file);
     });
-    await act(() => editor.send());
-    assert.equal(editor.entries[0].failure.error.status, 503);
-    assert.equal(editor.entries[0].failure.uncertain, true);
-    assert.equal(editor.entries[0].intent, intent);
+    const unconfirmed = await settleFailure(503, () => editor.send());
+    assert.equal(unconfirmed.failure.uncertain, true);
+    assert.equal(unconfirmed.intent, intent);
     assert.equal(remove.mock.callCount(), 0);
 
     await mount(4);
-    await act(() => editor.retry(editor.entries[0]));
+    // The outbox settles the conflict after cancelling the upload intent.
+    const conflict = await settleFailure(409, () => editor.retry(unconfirmed));
     assert.deepEqual(
       posts,
       [posts[0], posts[0]],
@@ -1465,19 +1488,18 @@ test("a replay conflict releases the attachment and restores the draft after an 
       "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/messages/upload-intents/{intent}",
       { params: { path: { ...path, intent } } },
     ]);
-    assert.equal(editor.entries[0].failure.error.status, 409);
-    assert.equal(editor.entries[0].failure.uncertain, false);
-    assert.equal(editor.entries[0].intent, undefined);
+    assert.equal(conflict.failure.uncertain, false);
+    assert.equal(conflict.intent, undefined);
     assert.ok(refresh.mock.callCount() > 0);
-    await act(() => editor.restore(editor.entries[0]));
-    assert.deepEqual(editor.entries, []);
+    await act(() => editor.restore(conflict));
+    assert.deepEqual(queryClient.getQueryData(queryKey).entries, []);
     assert.equal(editor.draft, "Draft with attachment");
     assert.equal(editor.file, file);
   } finally {
     await act(() => root.unmount());
     queryClient.clear();
   }
-});
+}
 
 test("acknowledgments merge by ID and sequence without replacing a newer edit or deletion", () => {
   const ack = { id: "ours", seq: 52, revision: 1, body: "original" };
