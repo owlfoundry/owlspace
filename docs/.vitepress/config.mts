@@ -18,7 +18,7 @@ function navigation(zh = false) {
       { text: zh ? "打开应用" : "Open App", link: `${hostname}/app/` },
     ],
     footer: {
-      message: `<a href="${hostname}/" target="_blank" rel="noreferrer">${home}</a>`,
+      message: `<a href="${site}/" target="_blank" rel="noreferrer">${home}</a>`,
     },
     notFound: {
       title: zh ? "页面未找到" : "Page not found",
@@ -53,7 +53,7 @@ function navigation(zh = false) {
       {
         text: zh ? "相关资源" : "Resources",
         items: [
-          { text: home, link: `${hostname}/` },
+          { text: home, link: `${site}/` },
           { text: zh ? "Remote MCP 概览" : "Remote MCP overview", link: `${site}/remote-mcp/` },
           { text: zh ? "工作区对比" : "Workspace comparison", link: `${site}/compare/` },
           { text: zh ? "免费浏览器工具" : "Free browser tools", link: `${hostname}/tools/` },
@@ -79,6 +79,27 @@ export default defineConfig({
       url: base + item.url,
       links: item.links?.map((link) => ({ ...link, url: base + link.url })),
     })),
+  },
+  transformHead({ page, siteData, title, description }) {
+    if (page === "404.md") return;
+
+    const path = page.replace(/^zh\//, "").replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "");
+    const en = `${hostname}${base}${path}`;
+    const zh = `${hostname}${base}zh/${path}`;
+    const canonical = siteData.lang === "zh-CN" ? zh : en;
+    return [
+      ["link", { rel: "canonical", href: canonical }],
+      ["link", { rel: "alternate", hreflang: "en-US", href: en }],
+      ["link", { rel: "alternate", hreflang: "zh-CN", href: zh }],
+      ["link", { rel: "alternate", hreflang: "x-default", href: en }],
+      ["meta", { property: "og:type", content: path ? "article" : "website" }],
+      ["meta", { property: "og:site_name", content: "OwlSpace" }],
+      ["meta", { property: "og:title", content: title }],
+      ["meta", { property: "og:description", content: description }],
+      ["meta", { property: "og:url", content: canonical }],
+      ["meta", { property: "og:image", content: `${hostname}/og-image.png` }],
+      ["meta", { name: "twitter:card", content: "summary_large_image" }],
+    ];
   },
   async buildEnd({ outDir, root }) {
     // Wrangler reads these at the asset root, one level above the mounted site.

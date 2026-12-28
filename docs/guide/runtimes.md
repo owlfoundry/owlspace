@@ -17,6 +17,8 @@ Install and sign in to the runtime under the OS account that runs the daemon. Ru
 | [Gemini CLI](https://owlspace.app/agents/gemini-cli/)   | `gemini`   | `acp`             |
 | [OpenCode](https://owlspace.app/agents/opencode/)       | `opencode` | `acp`             |
 
+See how [Claude Code, Codex and Gemini CLI hand off work across machines](https://owlspace.app/claude-code-codex-gemini/) using Card dependencies and pinned file versions.
+
 For other Agent Client Protocol (ACP) runtimes, check the local discovery results for a supported adapter and channel. The daemon needs a launch configuration for the specific runtime. See [runtime adapters](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/runtime-adapters.md) for the integration contract.
 
 ## Connect and qualify

@@ -17,6 +17,8 @@ OwlSpace 可以把任务交给你平时使用的运行时。例如，笔记本�
 | [Gemini CLI](https://owlspace.app/zh/agents/gemini-cli/)   | `gemini`   | `acp`             |
 | [OpenCode](https://owlspace.app/zh/agents/opencode/)       | `opencode` | `acp`             |
 
+参阅[跨机器协作指南](https://owlspace.app/zh/claude-code-codex-gemini/)，了解如何用卡片依赖和固定版本的文件，让 Claude Code、Codex 和 Gemini CLI 接力完成任务。
+
 如果使用其他兼容 Agent Client Protocol（ACP）的运行时，请先确认本机检测结果中有对应的适配器和通道。守护进程需要知道如何启动这个运行时。具体要求见[运行时适配器说明](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/runtime-adapters.md)。
 
 ## 连接并验证
