@@ -488,10 +488,10 @@ impl Harness {
         .clone()
     }
 
-    async fn running(&self, delivery: Uuid) -> (Uuid, String, Option<String>) {
+    async fn running(&self, delivery: Uuid) -> (Uuid, String, Option<String>, i64) {
         eventually(async || {
             self.run_jobs().await;
-            sqlx::query_as::<_, (Uuid, String, Option<String>)>("SELECT claim_generation,lease_until::text,route_resolution FROM deliveries WHERE id=$1 AND state='claimed' AND task_status='running'")
+            sqlx::query_as::<_, (Uuid, String, Option<String>, i64)>("SELECT claim_generation,lease_until::text,route_resolution,attempt_generation FROM deliveries WHERE id=$1 AND state='claimed' AND task_status='running'")
                 .bind(delivery).fetch_optional(&self.f.pool).await.unwrap()
         }).await
     }
@@ -557,7 +557,7 @@ async fn pg17_cli_daemon_card_work_renews_and_steers_exact_attention_input() {
     fs::remove_dir(project_dir).unwrap();
     let work = h.dispatch(card, "live-steer-work").await;
     let launch = h.entry("turn", work, 0).await;
-    let (claim, until, route) = h.running(work).await;
+    let (claim, until, route, _) = h.running(work).await;
     assert_eq!(route.as_deref(), Some("greenfield_fallback"));
     assert_eq!(
         launch["cwd"],
@@ -587,7 +587,7 @@ async fn pg17_cli_daemon_card_work_renews_and_steers_exact_attention_input() {
     assert!(steer["turn"]["input"]["description_preview"].is_null());
     assert!(steer["turn"]["input"]["revision"].is_number());
     assert!(h.traffic.renewals.load(Ordering::Relaxed) > 0);
-    let (_, later, _) = h.running(work).await;
+    let (_, later, _, _) = h.running(work).await;
     assert!(
         later > until,
         "work lease was renewed while its runtime was active"
@@ -610,7 +610,7 @@ async fn pg17_cli_daemon_card_attention_stops_and_resumes_same_work_fence() {
     let (daemon, _) = h.start(0).await;
     let work = h.dispatch(card, "interrupted-work").await;
     let first = h.entry("turn", work, 0).await;
-    let (claim, _, _) = h.running(work).await;
+    let (claim, _, _, _) = h.running(work).await;
     assert_eq!(first["cwd"], json!(directory));
     let snapshot = |s| serde_json::to_value(s).unwrap();
     let before = snapshot(h.machine.get_bindings().await.unwrap());
@@ -668,7 +668,7 @@ async fn pg17_cli_daemon_defers_and_coalesces_dm_then_rebuilds_at_new_context() 
     h.post(dm, 1, "First message").await;
     let first = h.channel_delivery(dm, 1, &[]).await;
     let initial = h.entry("turn", first, 0).await;
-    let (claim, _, _) = h.running(first).await;
+    let (claim, _, _, _) = h.running(first).await;
     h.post(dm, 1, "Second message is deferred").await;
     let parked = h.channel_delivery(dm, 1, &[first]).await;
     let blocker: (Uuid, Uuid) = eventually(async || {

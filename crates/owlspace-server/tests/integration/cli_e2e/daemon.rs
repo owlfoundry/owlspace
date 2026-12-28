@@ -123,6 +123,7 @@ async fn pg17_cli_daemon_applies_bindings_and_refuses_wakeup_without_execution_d
         .arg("daemon")
         .env("OWLSPACE_HOME", &cli.home)
         .env("HOME", &scratch_path)
+        .env("PATH", &scratch_path)
         .stdout(Stdio::null())
         .kill_on_drop(true)
         .spawn()
@@ -196,8 +197,13 @@ async fn pg17_cli_daemon_applies_bindings_and_refuses_wakeup_without_execution_d
     .await;
     eventually(async || {
         f.jobs.run_due_jobs(None).await.unwrap();
-        let refused: bool = sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM deliveries WHERE target_agent_id=$1 AND reason='incompatible')")
-            .bind(agent_id).fetch_one(&f.pool).await.unwrap();
+        let refused: bool = sqlx::query_scalar(
+            "SELECT EXISTS(SELECT 1 FROM deliveries WHERE target_agent_id=$1 AND state='failed' AND reason='executor_refused')",
+        )
+        .bind(agent_id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap();
         refused.then_some(())
     }).await;
     assert!(
