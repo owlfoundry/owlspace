@@ -8,8 +8,9 @@ use axum::{
 };
 use owlspace_server::{
     ServerBuilder, ServerConfig, ServerMode,
-    config::{PayloadStorage, S3Storage, SecretSource, SecretValue},
+    config::{ConfigError, PayloadStorage, S3Storage, SecretSource, SecretValue},
     files::store::{DownloadOptions, DownloadTarget, ObjectStore, Preview},
+    migrations::MigrationError,
 };
 use serde_json::Value;
 use tower::ServiceExt;
@@ -293,21 +294,24 @@ async fn pwa_csp_uses_the_download_host_boundary_and_presigned_get_disables_cach
             ..ServerConfig::default()
         })
         .build()
-        .await
-        .unwrap();
-        let html = get(&app, "/").await;
-        let csp = html.headers()[header::CONTENT_SECURITY_POLICY]
-            .to_str()
-            .unwrap();
-        assert!(csp.contains(&format!("connect-src 'self' {output_origin};")));
-        let extension = if same_host {
-            String::new()
+        .await;
+        if same_host {
+            assert!(matches!(
+                app,
+                Err(MigrationError::Config(
+                    ConfigError::UnsafeStorageDownloadOrigin
+                ))
+            ));
         } else {
-            format!(" {output_origin}")
-        };
-        assert!(csp.contains(&format!(
-            "img-src 'self'{extension}; media-src 'self'{extension};"
-        )));
+            let html = get(&app.unwrap(), "/").await;
+            let csp = html.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap();
+            assert!(csp.contains(&format!("connect-src 'self' {output_origin};")));
+            assert!(csp.contains(&format!(
+                "img-src 'self' {output_origin}; media-src 'self' {output_origin};"
+            )));
+        }
         let storage = ObjectStore::s3(
             endpoint,
             "space-files".into(),
