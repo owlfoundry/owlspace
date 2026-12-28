@@ -1,6 +1,9 @@
 ---
 import { getEntry, render } from "astro:content";
+import AgentPrompt from "../components/AgentPrompt.astro";
+import { guidePrompts, guidePromptTitles } from "../guides/agent-prompts";
 import { GUIDE_LOCALES, GUIDE_SLUGS, guidePath } from "../guides/routes";
+import { localeUrl } from "../i18n/schema";
 import GuideLayout from "../layouts/GuideLayout.astro";
 
 export async function getStaticPaths() {
@@ -21,8 +24,16 @@ export async function getStaticPaths() {
 
 const { entry, locale, slug } = Astro.props;
 const { Content, headings } = await render(entry);
+const source = new URL(guidePath(locale, slug), localeUrl("en")).href;
 ---
 
 <GuideLayout {...entry.data} {locale} {slug} {headings}>
   <Content />
+  <AgentPrompt
+    slot="agent-prompt"
+    {locale}
+    {source}
+    title={guidePromptTitles[locale]}
+    text={guidePrompts[locale][slug]}
+  />
 </GuideLayout>

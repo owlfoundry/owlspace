@@ -903,6 +903,10 @@
   }
 }
 
+.home-agent-prompt {
+  margin-block-start: clamp(32px, 5vw, 64px);
+}
+
 /* Theme-adaptive Architectural Ledger Finale */
 .finale {
   margin-block-start: var(--section-gap);

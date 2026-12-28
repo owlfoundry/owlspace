@@ -309,6 +309,47 @@ function assertAlternates(path, links, alternates) {
   }
 }
 
+function assertAgentPrompt(page, path, canonical) {
+  assert.ok(page.agentPrompt, `${path}: AI prompt box exists`);
+  const { text, links: promptLinks } = page.agentPrompt;
+  const prompt = text.trim();
+  assert.ok(
+    prompt.endsWith(`\n${canonical}`),
+    `${path}: prompt cites the canonical page`,
+  );
+  assert.deepEqual(
+    promptLinks.map(({ href }) => {
+      const url = new URL(href);
+      assert.ok(href.length < 1200, `${path}: keep AI links short`);
+      assert.equal(url.searchParams.get("q"), prompt, `${path}: exact prompt`);
+      assert.deepEqual(
+        [...url.searchParams.keys()],
+        url.hostname === "chatgpt.com" ? ["q", "hints"] : ["q"],
+        `${path}: only the intended parameters`,
+      );
+      if (url.hostname === "chatgpt.com") {
+        assert.equal(url.searchParams.get("hints"), "search", path);
+      }
+      return `${url.origin}${url.pathname}`;
+    }),
+    [
+      "https://chatgpt.com/",
+      "https://claude.ai/new",
+      "https://www.perplexity.ai/search",
+    ],
+    `${path}: supported AI destinations`,
+  );
+  for (const { target, rel } of promptLinks) {
+    assert.equal(target, "_blank", path);
+    assert.deepEqual(rel.split(/\s+/).sort(), ["noopener", "noreferrer"], path);
+  }
+  assert.equal(
+    page.scripts.filter(([{ src }]) => src === "/guide-prompt.js").length,
+    1,
+    `${path}: external copy script`,
+  );
+}
+
 function assertFooterGuides(page, locale) {
   const code = guideLocale(locale);
   for (const slug of [
@@ -370,6 +411,7 @@ for (const code of LOCALES) {
   assert.equal(document?.lang, htmlLang, code);
   assert.equal(document.dir, dir, code);
   assertThemeChrome(page, prefix);
+  assertAgentPrompt(page, prefix, localeUrl(code));
   const links = inTag("link");
   assert.deepEqual(
     links.filter(({ rel }) => rel === "canonical").map(({ href }) => href),
@@ -619,8 +661,9 @@ for (const { locale, slug, path } of guidePages) {
 
   const anchors = tags(page, "a");
   const sections = tags(page, "h2").filter(
-    ({ id }) => id !== "guide-cta-title",
+    ({ id }) => id !== "guide-cta-title" && id !== "agent-prompt-title",
   );
+  assertAgentPrompt(page, path, canonical);
   assert.equal(tags(page, "h1").length, 1, path);
   assert.ok(sections.length > 1, path);
   for (const { id } of sections) {

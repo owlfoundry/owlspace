@@ -197,8 +197,11 @@ const sections = headings.filter(({ depth }) => depth === 2);
             ))}
           </ul>
         </nav>
-        <div class="guide-prose">
-          <slot />
+        <div>
+          <div class="guide-prose">
+            <slot />
+          </div>
+          <slot name="agent-prompt" />
         </div>
       </div>
       <section
