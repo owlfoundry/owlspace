@@ -10,10 +10,12 @@ export function FileDropzone({
   name,
   required,
   disabled,
+  onSelectionChange,
 }: {
   name: string;
   required?: boolean;
   disabled?: boolean;
+  onSelectionChange?: () => void;
 }) {
   const { locale, t } = useLocale();
   const label = useFieldLabel();
@@ -35,6 +37,7 @@ export function FileDropzone({
     if (disabled || input.current?.matches(":disabled")) return;
     if (input.current) input.current.value = "";
     setFile(undefined);
+    onSelectionChange?.();
     button.current?.focus();
   }
   return (
@@ -67,6 +70,7 @@ export function FileDropzone({
         transfer.items.add(selected);
         input.current.files = transfer.files;
         setFile(selected);
+        onSelectionChange?.();
         setInvalid(false);
       }}
     >
@@ -81,6 +85,7 @@ export function FileDropzone({
         disabled={disabled}
         onChange={({ currentTarget }) => {
           setFile(currentTarget.files?.[0]);
+          onSelectionChange?.();
           setInvalid(false);
         }}
         onInvalid={(event) => {
@@ -132,6 +137,52 @@ export function FileDropzone({
         </small>
       )}
     </div>
+  );
+}
+
+export function FilePickButton({
+  children,
+  variant = "secondary",
+  disabled,
+  directory = false,
+  multiple = directory,
+  accept,
+  onFiles,
+}: {
+  children: string;
+  variant?: "primary" | "secondary";
+  disabled?: boolean;
+  directory?: boolean;
+  multiple?: boolean;
+  accept?: string;
+  onFiles: (_files: FileList) => void;
+}) {
+  const input = useRef<HTMLInputElement>(null);
+  return (
+    <>
+      <Button
+        variant={variant}
+        disabled={disabled}
+        onClick={() => input.current?.click()}
+      >
+        {children}
+      </Button>
+      <input
+        hidden
+        ref={(node) => {
+          input.current = node;
+          if (directory) node?.setAttribute("webkitdirectory", "");
+        }}
+        type="file"
+        accept={accept}
+        multiple={multiple}
+        disabled={disabled}
+        onChange={({ currentTarget }) => {
+          if (currentTarget.files?.length) onFiles(currentTarget.files);
+          currentTarget.value = "";
+        }}
+      />
+    </>
   );
 }
 

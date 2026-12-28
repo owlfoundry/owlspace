@@ -151,6 +151,9 @@ dialog[data-dialog-kind="file-details"][open] {
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
 }
+.files-folder-actions {
+  justify-content: flex-end;
+}
 .pages-quota {
   padding: 12px;
   border: 1px solid var(--owl-border);
@@ -259,4 +262,61 @@ dialog[data-dialog-kind="file-details"][open] {
     grid-column: 2;
     justify-content: start;
   }
+}
+
+.space-file-drop-area {
+  min-block-size: 12rem;
+}
+.space-file-drop-area[data-dragging] {
+  outline: 2px dashed var(--owl-accent);
+  outline-offset: 4px;
+}
+.files-action-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.files-transfer-actions {
+  margin-inline-start: auto;
+}
+.file-select {
+  flex: 0 0 auto;
+  margin-inline: 4px;
+}
+.file-job-list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  max-block-size: 40dvh;
+  overflow: auto;
+}
+.file-job-list li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 12px;
+  padding-block: 8px;
+  border-block-end: 1px solid var(--owl-border);
+}
+.file-job-list li > :nth-child(3) {
+  grid-column: 1 / -1;
+}
+.file-job-path {
+  font-family: var(--font-mono);
+  overflow-wrap: anywhere;
+}
+@media (max-width: 600px) {
+  .files-transfer-actions {
+    margin-inline-start: 0;
+  }
+}
+
+.page-source-drop {
+  display: grid;
+  gap: 8px;
+  padding: 16px;
+  border: 1px dashed var(--owl-border-strong);
+  border-radius: 8px;
+  background: var(--owl-surface-subtle);
 }

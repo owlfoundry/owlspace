@@ -29,6 +29,7 @@ macro_rules! space_paths {
         use utoipa::OpenApi;
         use super::{AuthFailure, Payload};
         use crate::files::{CreateSpaceFileUpload, PromoteSpaceFile, SpaceFileConflict, SpaceFileDetails, SpaceFileDownload,
+            SpaceFileDownloadBatch, SpaceFileDownloadBatchRequest, SpaceFileManifest, SpaceFileManifestRequest,
             SpaceFilePath, SpaceFileUploadIntent, SpaceFileVersion, SpaceFilesResponse};
 
         endpoint!($op list_space_files, get "/space-files", ($($read)*),
@@ -37,6 +38,16 @@ macro_rules! space_paths {
                 ("after" = Option<String>, Query, description = "Continue after this canonical path")),
             ((status = 200, body = SpaceFilesResponse $(, headers($($list_headers)*))?),
                 (status = "default", body = AuthFailure)));
+        endpoint!($op resolve_space_file_manifest, post "/space-files/manifest", ($($write)*),
+            ($($base)* $($scope)*),
+            ((status = 200, body = SpaceFileManifest), (status = "default", body = AuthFailure)),
+            request_body (content = SpaceFileManifestRequest));
+        endpoint!($op issue_space_file_download_batch, post "/space-files/download-batch", ($($write)*),
+            ($($base)* $($scope)*),
+            ((status = 200, body = SpaceFileDownloadBatch),
+                (status = 429, body = AuthFailure, headers(("Retry-After" = u32, description = "Seconds until the actor's download budget resets"))),
+                (status = "default", body = AuthFailure)),
+            request_body (content = SpaceFileDownloadBatchRequest));
         endpoint!($op get_space_file_by_path, get "/space-files/by-path", ($($read)*),
             ($($base)* $($scope)*
                 ("path" = String, Query, description = "Namespace-relative path encoded once as a query value")),
@@ -48,6 +59,10 @@ macro_rules! space_paths {
             ($($base)* $($scope)* ("path_id" = Uuid, Path),
                 ("expected_revision" = i64, Query)),
             ((status = 200, description = "Tombstoned path", body = SpaceFilePath),
+                (status = 409, body = SpaceFileConflict), (status = "default", body = AuthFailure)));
+        endpoint!($op delete_space_file_staging, delete "/space-files/{path_id}/staging", ($($write)*),
+            ($($base)* $($scope)* ("path_id" = Uuid, Path), ("expected_revision" = i64, Query)),
+            ((status = 200, description = "Tombstoned unreferenced Workspace staging path", body = SpaceFilePath),
                 (status = 409, body = SpaceFileConflict), (status = "default", body = AuthFailure)));
         endpoint!($op get_space_file_version, get "/space-files/{path_id}/versions/{version_id}", ($($read)*),
             ($($base)* $($scope)*
@@ -84,7 +99,7 @@ macro_rules! space_paths {
             request_body (content = inline(Payload), content_type = "application/octet-stream"));
         #[derive(OpenApi)]
         #[openapi(paths(list_space_files, get_space_file_by_path, get_space_file, delete_space_file,
-            get_space_file_version, issue_space_file_download, promote_space_file, create_space_file_upload,
+            get_space_file_version, delete_space_file_staging, issue_space_file_download, resolve_space_file_manifest, issue_space_file_download_batch, promote_space_file, create_space_file_upload,
             cancel_space_file_upload, publish_space_file_upload, put_local_space_file_upload,
             $($extra),*))]
         pub(crate) struct $api;

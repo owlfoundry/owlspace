@@ -129,7 +129,7 @@ test("Hosted Pages distinguishes management links from published links", () => {
   );
 });
 
-test("Workspace source URIs escape path segments and derive distinct folders", () => {
+test("Workspace source URIs escape segments and only direct index.html makes a folder publishable", () => {
   assert.equal(
     workspacePageSource("workspace", "one/50% #.md"),
     "space://workspace/one/50%25%20%23.md",
@@ -142,6 +142,6 @@ test("Workspace source URIs escape path segments and derive distinct folders", (
       "readme.md",
       "one-more/index.html",
     ]),
-    ["one", "one/nested", "one-more"],
+    ["one-more"],
   );
 });

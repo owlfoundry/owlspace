@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs::{self, Metadata},
     path::{Path, PathBuf},
 };
@@ -11,7 +11,7 @@ use owlspace_types::pages::{
     PagePublishResponse, PagePublishStatus, PageSummary, PageTtlPreset, PageUnpublishResponse,
     PageVisibility,
 };
-use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use serde_json::json;
 use unicode_normalization::UnicodeNormalization as _;
 use uuid::Uuid;
@@ -54,8 +54,14 @@ pub(super) enum Command {
 
 #[derive(Args)]
 pub(super) struct PublishArgs {
-    /// A space:// URI, local Markdown file, or local directory.
+    /// A space:// URI, local HTML or Markdown file, or local directory.
     source: String,
+    /// Override kind detection for a committed space:// source.
+    #[arg(long, value_enum)]
+    kind: Option<KindArg>,
+    /// Check the source and effective settings without uploading or publishing.
+    #[arg(long)]
+    dry_run: bool,
     /// Republish an existing page.
     #[arg(long)]
     page_id: Option<Uuid>,
@@ -81,6 +87,21 @@ pub(super) struct Settings {
     /// Serve the website's entrypoint for unmatched routes. Use =false to disable.
     #[arg(long, num_args = 0..=1, default_missing_value = "true", require_equals = true)]
     spa_fallback: Option<bool>,
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum KindArg {
+    Website,
+    Markdown,
+}
+
+impl From<KindArg> for PageKind {
+    fn from(value: KindArg) -> Self {
+        match value {
+            KindArg::Website => Self::Website,
+            KindArg::Markdown => Self::Markdown,
+        }
+    }
 }
 
 #[derive(Clone, Copy, ValueEnum)]
@@ -241,31 +262,70 @@ async fn publish<C>(
         None => None,
     };
     let (visibility, ttl_preset) = publish_policy(&args.settings, &limits, prior.as_ref())?;
-    let password = page_password(args.settings.password_stdin)?;
     let request_key = Uuid::new_v4().to_string();
-    let (source_space_path, source_space_paths, kind) =
-        if let Some(uri) = args.source.strip_prefix("space://") {
-            let (namespace, path) = uri.split_once('/').ok_or_else(invalid_source)?;
-            if namespace.parse::<Uuid>().ok() != Some(workspace_id) || path.is_empty() {
-                return Err(invalid_source());
-            }
-            let kind = if is_markdown(Path::new(path)) {
-                PageKind::Markdown
+    let root = format!("space://{workspace_id}/pages/{request_key}");
+    let password;
+    let (source_space_path, source_space_paths, kind) = if let Some(uri) =
+        args.source.strip_prefix("space://")
+    {
+        let (namespace, path) = uri.split_once('/').ok_or_else(invalid_source)?;
+        if namespace.parse::<Uuid>().ok() != Some(workspace_id) || path.is_empty() {
+            return Err(invalid_source());
+        }
+        let relative = decode_path(path.trim_end_matches('/'))?;
+        let kind = args.kind.map_or_else(
+            || {
+                if !path.ends_with('/') && is_markdown(Path::new(&relative)) {
+                    PageKind::Markdown
+                } else {
+                    PageKind::Website
+                }
+            },
+            Into::into,
+        );
+        let mut source = staged_uri(&format!("space://{workspace_id}"), Path::new(&relative))?;
+        if path.ends_with('/') {
+            source.push('/');
+        }
+        let manifest =
+            if kind == PageKind::Website && !path.ends_with('/') && is_html(Path::new(&relative)) {
+                Some(vec![source.clone()])
             } else {
-                PageKind::Website
+                None
             };
-            (format!("space://{workspace_id}/{path}"), None, kind)
-        } else {
-            let root = format!("space://{workspace_id}/pages/{request_key}");
-            let source = LocalSource::read(Path::new(&args.source), &root, &limits)?;
-            source.upload(client, &root).await?
-        };
+        if args.dry_run {
+            return encode(
+                json!({"source_space_path": source, "kind": kind, "visibility": visibility, "ttl_preset": ttl_preset}),
+            );
+        }
+        password = page_password(args.settings.password_stdin)?;
+        (source, manifest, kind)
+    } else {
+        if args.kind.is_some() {
+            return Err(Failure::input(
+                "invalid_page_source",
+                "--kind applies to committed space:// sources.",
+            ));
+        }
+        let source = LocalSource::read(Path::new(&args.source), &root, &limits)?;
+        let (source_path, manifest) = source.paths(&root);
+        if args.dry_run {
+            return encode(json!({
+                "kind": source.kind, "visibility": visibility, "ttl_preset": ttl_preset,
+                "file_count": source.files.len(), "total_bytes": source.total_bytes, "skipped": source.skipped,
+            }));
+        }
+        password = page_password(args.settings.password_stdin)?;
+        source.upload(client).await?;
+        (source_path, manifest, source.kind)
+    };
     let request = PagePublishRequest {
         organization_id,
         workspace_id,
         request_key,
         source_space_path,
         source_space_paths,
+        expected_manifest_digest: None,
         kind,
         page_id: args.page_id,
         slug: args.slug,
@@ -378,7 +438,7 @@ fn publish_policy(
     prior: Option<&PageSummary>,
 ) -> std::result::Result<(PageVisibility, PageTtlPreset), Failure> {
     let visibility = settings.visibility.map_or_else(
-        || prior.map_or(PageVisibility::Public, |page| page.visibility),
+        || prior.map_or(PageVisibility::Private, |page| page.visibility),
         Into::into,
     );
     let allowed = match visibility {
@@ -389,7 +449,14 @@ fn publish_policy(
         return Err(Failure::new(
             1,
             "page_publish_unavailable",
-            "This Workspace cannot publish with the selected visibility.",
+            if settings.visibility.is_none()
+                && prior.is_none()
+                && visibility == PageVisibility::Private
+            {
+                "This Workspace cannot publish privately. To publish publicly, pass --visibility public explicitly."
+            } else {
+                "This Workspace cannot publish with the selected visibility."
+            },
         ));
     }
     let requested = settings
@@ -412,7 +479,7 @@ fn publish_policy(
 fn invalid_source() -> Failure {
     Failure::input(
         "invalid_page_source",
-        "Specify a source in the selected Workspace or a local Markdown file or directory.",
+        "Specify a source in the selected Workspace or a local HTML or Markdown file, or directory.",
     )
 }
 
@@ -446,6 +513,121 @@ fn inspect_source(path: &Path) -> std::result::Result<Metadata, Failure> {
     source_metadata(path)
 }
 
+fn is_html(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("html") || ext.eq_ignore_ascii_case("htm"))
+}
+
+fn sensitive(part: &str) -> bool {
+    let name = part.to_ascii_lowercase();
+    name.starts_with(".env")
+        || matches!(
+            name.as_str(),
+            ".git"
+                | ".aws"
+                | ".ssh"
+                | ".gnupg"
+                | ".kube"
+                | ".docker"
+                | ".netrc"
+                | ".npmrc"
+                | ".pypirc"
+                | "kubeconfig"
+                | "id_rsa"
+                | "id_dsa"
+                | "id_ecdsa"
+                | "id_ed25519"
+                | "credentials"
+                | "credentials.json"
+                | "credentials.yml"
+                | "credentials.yaml"
+                | "secrets.json"
+                | "secrets.yml"
+                | "secrets.yaml"
+        )
+        || name.rsplit_once('.').is_some_and(|(_, ext)| {
+            matches!(
+                ext,
+                "pem"
+                    | "key"
+                    | "pkcs8"
+                    | "p12"
+                    | "pfx"
+                    | "crt"
+                    | "cer"
+                    | "der"
+                    | "jks"
+                    | "keystore"
+                    | "kdbx"
+            )
+        })
+}
+
+fn ignored(part: &str) -> bool {
+    let name = part.to_ascii_lowercase();
+    name.starts_with('.')
+        || matches!(name.as_str(), "node_modules" | "thumbs.db")
+        || [
+            ".map", "~", ".bak", ".backup", ".orig", ".swp", ".swo", ".tmp",
+        ]
+        .iter()
+        .any(|suffix| name.ends_with(suffix))
+}
+
+fn checked_part(part: &str) -> std::result::Result<String, Failure> {
+    let part: String = part.nfc().collect();
+    let alias = part
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        alias.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || alias
+        .strip_prefix("COM")
+        .or_else(|| alias.strip_prefix("LPT"))
+        .is_some_and(|n| {
+            matches!(
+                n,
+                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
+            )
+        });
+    if part.is_empty()
+        || part.len() > 255
+        || part.ends_with(['.', ' '])
+        || reserved
+        || part
+            .chars()
+            .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))
+    {
+        return Err(invalid_source());
+    }
+    if sensitive(&part) {
+        return Err(Failure::input(
+            "page_source_sensitive",
+            format!("Sensitive paths cannot be published: {part}"),
+        ));
+    }
+    Ok(part)
+}
+
+fn decode_path(path: &str) -> std::result::Result<String, Failure> {
+    let mut parts = Vec::new();
+    for part in path.split('/') {
+        let decoded = percent_decode_str(part)
+            .decode_utf8()
+            .map_err(|_| invalid_source())?;
+        parts.push(checked_part(&decoded)?);
+    }
+    let relative = parts.join("/");
+    if relative.len() > 1024 {
+        return Err(invalid_source());
+    }
+    Ok(relative)
+}
+
 fn staged_uri(root: &str, relative: &Path) -> std::result::Result<String, Failure> {
     const SEGMENT: &AsciiSet = &NON_ALPHANUMERIC
         .remove(b'-')
@@ -453,18 +635,27 @@ fn staged_uri(root: &str, relative: &Path) -> std::result::Result<String, Failur
         .remove(b'_')
         .remove(b'~');
     let mut result = root.to_owned();
+    let mut length = root.splitn(4, '/').nth(3).map_or(0, |path| path.len() + 1);
     for component in relative.components() {
-        let component = component.as_os_str().to_str().ok_or_else(invalid_source)?;
-        let normalized: String = component.nfc().collect();
+        let part = checked_part(component.as_os_str().to_str().ok_or_else(invalid_source)?)?;
+        length += part.len() + 1;
+        if length > 1025 {
+            return Err(invalid_source());
+        }
         result.push('/');
-        result.extend(utf8_percent_encode(&normalized, SEGMENT));
+        result.extend(utf8_percent_encode(&part, SEGMENT));
     }
     Ok(result)
 }
 
+const MARKDOWN_LIMIT: u64 = 8 * 1024 * 1024;
+
 struct LocalSource {
     directory: bool,
+    kind: PageKind,
     files: BTreeMap<String, PathBuf>,
+    skipped: Vec<String>,
+    total_bytes: u64,
 }
 
 impl LocalSource {
@@ -472,17 +663,62 @@ impl LocalSource {
         let path = std::path::absolute(path).map_err(ClientError::from)?;
         let metadata = inspect_source(&path)?;
         let directory = metadata.is_dir();
-        if !directory && (!metadata.is_file() || !is_markdown(&path)) {
-            return Err(invalid_source());
+        if let Some(name) = path.file_name() {
+            checked_part(name.to_str().ok_or_else(invalid_source)?)?;
         }
-        let mut pending = vec![(path.clone(), metadata)];
+        let kind = if directory || metadata.is_file() && is_html(&path) {
+            PageKind::Website
+        } else if metadata.is_file() && is_markdown(&path) {
+            PageKind::Markdown
+        } else {
+            return Err(invalid_source());
+        };
+        let mut pending = vec![path.clone()];
         let mut files = BTreeMap::new();
-        while let Some((entry, metadata)) = pending.pop() {
+        let mut aliases = BTreeSet::new();
+        let mut skipped = Vec::new();
+        let mut total_bytes = 0u64;
+        while let Some(entry) = pending.pop() {
+            let metadata = source_metadata(&entry)?;
+            let name = entry.file_name().and_then(|name| name.to_str());
+            if entry != path && name.is_some_and(sensitive) {
+                return Err(Failure::input(
+                    "page_source_sensitive",
+                    "A directory entry has a sensitive name.",
+                ));
+            }
+            if entry != path && name.is_some_and(ignored) {
+                skipped.push(
+                    entry
+                        .strip_prefix(&path)
+                        .map_err(|_| invalid_source())?
+                        .iter()
+                        .map(|part| part.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/"),
+                );
+                continue;
+            }
+            let relative = if directory {
+                entry.strip_prefix(&path).map_err(|_| invalid_source())?
+            } else {
+                Path::new(entry.file_name().ok_or_else(invalid_source)?)
+            };
+            let uri = staged_uri(root, relative)?;
+            let alias = decode_path(uri.splitn(4, '/').nth(3).ok_or_else(invalid_source)?)?
+                .to_lowercase()
+                .to_uppercase()
+                .nfc()
+                .collect::<String>();
+            if !aliases.insert(alias) {
+                return Err(Failure::input(
+                    "page_source_duplicate",
+                    "Two entries conflict after path normalization or case folding.",
+                ));
+            }
             if metadata.is_dir() {
                 for child in fs::read_dir(entry).map_err(ClientError::from)? {
-                    let child = child.map_err(ClientError::from)?.path();
-                    let metadata = source_metadata(&child)?;
-                    pending.push((child, metadata));
+                    pending.push(child.map_err(ClientError::from)?.path());
                 }
                 continue;
             }
@@ -495,39 +731,50 @@ impl LocalSource {
                     "The local source exceeds the page file limit.",
                 ));
             }
-            if metadata.len() > limits.max_file_size_bytes.try_into().unwrap_or(0) {
+            let limit = u64::try_from(limits.max_file_size_bytes).unwrap_or(0);
+            if metadata.len() > limit
+                || kind == PageKind::Markdown && metadata.len() > MARKDOWN_LIMIT
+            {
                 return Err(Failure::input(
                     "page_source_size_limit",
                     "A local source file exceeds the page file size limit.",
                 ));
             }
-            let relative = if directory {
-                entry.strip_prefix(&path).map_err(|_| invalid_source())?
-            } else {
-                Path::new(entry.file_name().ok_or_else(invalid_source)?)
-            };
-            let uri = staged_uri(root, relative)?;
-            if files.insert(uri, entry).is_some() {
-                return Err(Failure::input(
-                    "page_source_duplicate",
-                    "Two local files normalize to the same Space File path.",
-                ));
-            }
+            total_bytes = total_bytes.saturating_add(metadata.len());
+            files.insert(uri, entry);
         }
-        if files.is_empty() {
+        if directory && !files.contains_key(&format!("{root}/index.html")) {
             return Err(Failure::input(
-                "page_source_empty",
-                "The local directory contains no files.",
+                "page_source_entrypoint",
+                "The directory must contain index.html at its root.",
             ));
         }
-        Ok(Self { directory, files })
+        skipped.sort_unstable();
+        Ok(Self {
+            directory,
+            kind,
+            files,
+            skipped,
+            total_bytes,
+        })
     }
 
-    async fn upload<C>(
-        self,
-        client: &WorkspaceClient<C>,
-        root: &str,
-    ) -> std::result::Result<(String, Option<Vec<String>>, PageKind), Failure> {
+    fn paths(&self, root: &str) -> (String, Option<Vec<String>>) {
+        let source = if self.directory {
+            root.to_owned()
+        } else {
+            self.files
+                .keys()
+                .next()
+                .expect("single file source")
+                .clone()
+        };
+        let manifest =
+            (self.kind == PageKind::Website).then(|| self.files.keys().cloned().collect());
+        (source, manifest)
+    }
+
+    async fn upload<C>(&self, client: &WorkspaceClient<C>) -> std::result::Result<(), Failure> {
         for (uri, path) in &self.files {
             if !inspect_source(path)?.is_file() {
                 return Err(invalid_source());
@@ -546,19 +793,7 @@ impl LocalSource {
                 )
                 .await?;
         }
-        if self.directory {
-            Ok((
-                root.to_owned(),
-                Some(self.files.into_keys().collect()),
-                PageKind::Website,
-            ))
-        } else {
-            Ok((
-                self.files.into_keys().next().expect("single file source"),
-                None,
-                PageKind::Markdown,
-            ))
-        }
+        Ok(())
     }
 }
 
@@ -575,6 +810,78 @@ mod tests {
     use tokio::net::TcpListener;
 
     use super::*;
+
+    fn page_limits(private: bool) -> PageLimits {
+        serde_json::from_value(json!({
+            "ttl_options": [{"preset":"7d", "seconds":604_800, "allowed":true, "badge":null}],
+            "counts": {"public":{"current":0,"limit":1},"private":{"current":0,"limit":1},"publishes_last_hour":{"current":0,"limit":2}},
+            "max_page_files": 3, "max_file_size_bytes": 16 * 1024 * 1024,
+            "can_publish": {"public":true,"private":private}, "manage_url":null,
+        })).unwrap()
+    }
+
+    #[test]
+    fn directory_and_single_html_preflight_build_exact_manifests() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().canonicalize().unwrap();
+        fs::write(path.join("main.htm"), "<p>hello</p>").unwrap();
+        fs::write(path.join("style.css.map"), "ignored").unwrap();
+        let limits = page_limits(true);
+        let root = "space://workspace/pages/request";
+        let single = LocalSource::read(&path.join("main.htm"), root, &limits)
+            .unwrap_or_else(|err| panic!("{}", err.message));
+        assert_eq!(single.kind, PageKind::Website);
+        let (source, paths) = single.paths(root);
+        assert_eq!(source, format!("{root}/main.htm"));
+        assert_eq!(paths.unwrap(), [source]);
+        assert!(LocalSource::read(&path, root, &limits).is_err());
+        fs::write(path.join("index.html"), "<title>Index</title>").unwrap();
+        let site =
+            LocalSource::read(&path, root, &limits).unwrap_or_else(|err| panic!("{}", err.message));
+        assert_eq!(site.skipped, ["style.css.map"]);
+        assert_eq!(site.files.len(), 2);
+        fs::create_dir_all(path.join("app/node_modules/dependency")).unwrap();
+        fs::write(
+            path.join("app/node_modules/dependency/private.pem"),
+            "ignored",
+        )
+        .unwrap();
+        let site =
+            LocalSource::read(&path, root, &limits).unwrap_or_else(|err| panic!("{}", err.message));
+        assert_eq!(site.skipped, ["app/node_modules", "style.css.map"]);
+        assert_eq!(site.files.len(), 2);
+        fs::write(path.join(".env.local"), "private fixture").unwrap();
+        assert!(
+            matches!(LocalSource::read(&path, root, &limits), Err(error) if error.reason == "page_source_sensitive")
+        );
+    }
+
+    #[test]
+    fn new_publication_requires_explicit_public_visibility() {
+        let mut settings = Settings {
+            visibility: None,
+            password_stdin: false,
+            rotate_password: None,
+            ttl: None,
+            spa_fallback: None,
+        };
+        assert_eq!(
+            publish_policy(&settings, &page_limits(true), None)
+                .map(|result| result.0)
+                .ok(),
+            Some(PageVisibility::Private)
+        );
+        assert!(
+            matches!(publish_policy(&settings, &page_limits(false), None), Err(error) if error.message.contains("--visibility public"))
+        );
+        settings.visibility = Some(VisibilityArg::Public);
+        assert_eq!(
+            publish_policy(&settings, &page_limits(false), None)
+                .map(|result| result.0)
+                .ok(),
+            Some(PageVisibility::Public)
+        );
+    }
 
     #[tokio::test]
     async fn unpublish_posts_fifty_then_one_in_original_workspace_order() {

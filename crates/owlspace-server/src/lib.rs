@@ -794,7 +794,7 @@ async fn configured_files(
     Ok(Some(SpaceFiles::new(
         pool.clone(),
         authority.clone(),
-        storage.open().await?,
+        storage.open(&config.public_origin).await?,
     )))
 }
 

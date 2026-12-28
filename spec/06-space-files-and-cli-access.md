@@ -31,6 +31,14 @@ Local staging admits one writer per upload intent. For Space and Chat Files, the
 
 Authorize each read before issuing a short-lived presigned download URL (served from an isolated cookieless object-store/download origin with `Content-Disposition: attachment` and `X-Content-Type-Options: nosniff` so downloads never traverse Core containers or share app session cookies). Single-node local-filesystem self-host falls back to authorized Core streaming with attachment and `nosniff` headers. Do not cache file bytes in the Service Worker. A presigned URL remains a short-lived bearer capability until expiry; an explicit version pin keeps referenced artifacts addressable under current grants.
 
+### Transfer manifests and download batches
+
+An authorized manifest resolves up to 1,000 exact paths in one namespace and snapshot. It supplies canonical names, path revisions, and live version IDs, sizes, and SHA-256 digests. Missing entries are omitted, and tombstones retain their revision. Reject traversal, repeated canonical entries, case-insensitive platform aliases, and file/directory collisions. A manifest grants no payload access.
+
+Reauthorize exact versions before issuing download tickets. A batch contains at most 16 objects, each up to 16 MiB; send a larger object alone. The per-actor, per-Core one-minute batch budget is 160 requests, 1,024 objects, and 4 GiB, independent of the existing Chat download limit. Issue tickets only for a fully readable batch, meter its aggregate authorized bytes, and return `Retry-After` when the budget is exhausted. Space Files have no anonymous public sharing route. Already-issued GET capabilities retain their normal short expiry.
+
+S3-compatible storage always uses a hostname distinct from the application hostname. App cookies are host-only; changing the port or path does not isolate them. An HTTPS deployment requires a non-loopback HTTPS endpoint. An HTTP app origin permits a distinct HTTP storage host, including a Compose service. Programmatic Core builders may use a distinct loopback mock with an HTTPS app origin. The store must allow browser CORS reads from the app origin for ZIP downloads.
+
 ## On-demand local copies
 
 Use `owlspace fs ls|pull|push|stat|rm|promote` for on-demand access. Select a drive with `--scope workspace|organization|personal`, or use a `space://` address where a path is accepted. Workspace remains the default. Pass `--delivery-id` for Agent Personal authority and `--target-scope` to select the destination of a promotion. `pull` writes the requested remote version to the chosen local destination with a staged write and atomic replacement. If a local file already exists with identical bytes, leave it unchanged. If its bytes differ, fail without changing it unless the caller supplies `--force`. A remote tombstone is reported without deleting a local file.

@@ -8,8 +8,9 @@ use axum::{
 };
 use owlspace_server::{
     ServerBuilder, ServerConfig, ServerMode,
-    config::{PayloadStorage, S3Storage, SecretSource, SecretValue},
+    config::{ConfigError, PayloadStorage, S3Storage, SecretSource, SecretValue},
     files::store::{DownloadOptions, DownloadTarget, ObjectStore, Preview},
+    migrations::MigrationError,
 };
 use serde_json::Value;
 use tower::ServiceExt;
@@ -273,9 +274,10 @@ async fn pwa_csp_uses_the_download_host_boundary_and_presigned_get_disables_cach
         return;
     };
     let origin = Url::parse("https://app.example.test").unwrap();
-    for (endpoint, same_host) in [
+    for (endpoint, rejected) in [
         ("https://APP.example.test.:9443/prefix", true),
         ("https://assets.example.test:8443", false),
+        ("http://127.0.0.1:7070", false),
     ] {
         let endpoint = Url::parse(endpoint).unwrap();
         let output_origin = endpoint.origin().ascii_serialization();
@@ -293,21 +295,24 @@ async fn pwa_csp_uses_the_download_host_boundary_and_presigned_get_disables_cach
             ..ServerConfig::default()
         })
         .build()
-        .await
-        .unwrap();
-        let html = get(&app, "/").await;
-        let csp = html.headers()[header::CONTENT_SECURITY_POLICY]
-            .to_str()
-            .unwrap();
-        assert!(csp.contains(&format!("connect-src 'self' {output_origin};")));
-        let extension = if same_host {
-            String::new()
+        .await;
+        if rejected {
+            assert!(matches!(
+                app,
+                Err(MigrationError::Config(
+                    ConfigError::UnsafeStorageDownloadOrigin
+                ))
+            ));
         } else {
-            format!(" {output_origin}")
-        };
-        assert!(csp.contains(&format!(
-            "img-src 'self'{extension}; media-src 'self'{extension};"
-        )));
+            let html = get(&app.unwrap(), "/").await;
+            let csp = html.headers()[header::CONTENT_SECURITY_POLICY]
+                .to_str()
+                .unwrap();
+            assert!(csp.contains(&format!("connect-src 'self' {output_origin};")));
+            assert!(csp.contains(&format!(
+                "img-src 'self' {output_origin}; media-src 'self' {output_origin};"
+            )));
+        }
         let storage = ObjectStore::s3(
             endpoint,
             "space-files".into(),
@@ -340,7 +345,7 @@ async fn pwa_csp_uses_the_download_host_boundary_and_presigned_get_disables_cach
             assert_eq!(query.get("response-cache-control").unwrap(), "no-store");
             assert_eq!(
                 query.get("response-content-disposition").unwrap(),
-                if preview.is_some() && !same_host {
+                if preview.is_some() && !rejected {
                     "inline"
                 } else {
                     "attachment"

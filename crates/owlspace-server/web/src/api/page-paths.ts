@@ -46,7 +46,7 @@ export function workspacePageSource(workspace: string, path: string): string {
   return `space://${workspace}/${path.split("/").map(encodeURIComponent).join("/")}`;
 }
 
-export function publishableFolders(paths: readonly string[]): string[] {
+export function fileFolders(paths: readonly string[]): string[] {
   const folders = new Set<string>();
   for (const path of paths) {
     for (let i = path.indexOf("/"); i !== -1; i = path.indexOf("/", i + 1)) {
@@ -54,4 +54,10 @@ export function publishableFolders(paths: readonly string[]): string[] {
     }
   }
   return [...folders];
+}
+
+export function publishableFolders(paths: readonly string[]): string[] {
+  return paths
+    .filter((path) => path.endsWith("/index.html"))
+    .map((path) => path.slice(0, -"/index.html".length));
 }

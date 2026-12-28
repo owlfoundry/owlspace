@@ -124,6 +124,7 @@ pub struct GeneratedPageAccess {
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PagePublishRequest {
     pub organization_id: Uuid,
     pub workspace_id: Uuid,
@@ -133,6 +134,10 @@ pub struct PagePublishRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[schema(min_items = 1, max_items = 1000)]
     pub source_space_paths: Option<Vec<String>>,
+    /// Lowercase SHA-256 of the compact JSON source path and version pairs, sorted by path.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schema(pattern = "^[0-9a-f]{64}$")]
+    pub expected_manifest_digest: Option<String>,
     pub kind: PageKind,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub page_id: Option<Uuid>,
@@ -175,6 +180,7 @@ pub struct PagePublishResponse {
 }
 
 #[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
 pub struct PageConfigureRequest {
     pub organization_id: Uuid,
     pub workspace_id: Uuid,
@@ -219,4 +225,54 @@ pub struct PageUnpublishResponse {
     pub unpublished_ids: Vec<Uuid>,
     pub already_inactive_ids: Vec<Uuid>,
     pub pending_projection_ids: Vec<Uuid>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::{from_value, json, to_value};
+
+    #[test]
+    fn publish_manifest_digest_is_optional_and_retained_on_the_wire() {
+        let mut old = json!({
+            "organization_id": Uuid::nil(),
+            "workspace_id": Uuid::nil(),
+            "request_key": "publication",
+            "source_space_path": "space://workspace/index.html",
+            "kind": "website",
+            "visibility": "private",
+            "ttl_preset": "7d",
+        });
+        let request: PagePublishRequest = from_value(old.clone()).unwrap();
+        assert!(request.expected_manifest_digest.is_none());
+        assert!(
+            to_value(request)
+                .unwrap()
+                .get("expected_manifest_digest")
+                .is_none()
+        );
+
+        let digest = "a".repeat(64);
+        old["expected_manifest_digest"] = json!(digest);
+        let request: PagePublishRequest = from_value(old.clone()).unwrap();
+        assert_eq!(
+            request.expected_manifest_digest.as_deref(),
+            Some(digest.as_str())
+        );
+        old["expected_manifest_dgiest"] = json!(digest);
+        assert!(from_value::<PagePublishRequest>(old).is_err());
+    }
+
+    #[test]
+    fn configure_rejects_publish_only_fields() {
+        let mut settings = json!({
+            "organization_id": Uuid::nil(),
+            "workspace_id": Uuid::nil(),
+            "request_key": "settings",
+            "rotate_password": true,
+        });
+        assert!(from_value::<PageConfigureRequest>(settings.clone()).is_ok());
+        settings["slug"] = json!("page-slug");
+        assert!(from_value::<PageConfigureRequest>(settings).is_err());
+    }
 }

@@ -1108,6 +1108,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/space-files/{path_id}/staging": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["organization_delete_space_file_staging"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/space-files/{path_id}/versions/{version_id}": {
         parameters: {
             query?: never;
@@ -1166,6 +1182,38 @@ export interface paths {
         get: operations["organization_get_space_file_by_path"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/download-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["organization_issue_space_file_download_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/space-files/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["organization_resolve_space_file_manifest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3284,6 +3332,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/{path_id}/staging": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete: operations["delete_space_file_staging"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/{path_id}/versions/{version_id}": {
         parameters: {
             query?: never;
@@ -3342,6 +3406,38 @@ export interface paths {
         get: operations["get_space_file_by_path"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/download-batch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["issue_space_file_download_batch"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/space-files/manifest": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["resolve_space_file_manifest"];
         delete?: never;
         options?: never;
         head?: never;
@@ -5647,6 +5743,8 @@ export interface components {
             ttl_options: components["schemas"]["PageTtlOption"][];
         };
         PagePublishRequest: {
+            /** @description Lowercase SHA-256 of the compact JSON source path and version pairs, sorted by path. */
+            expected_manifest_digest?: string | null;
             kind: components["schemas"]["PageKind"];
             /** Format: uuid */
             organization_id: string;
@@ -6348,6 +6446,9 @@ export interface components {
             code: "intent_unavailable";
         } | {
             /** @enum {string} */
+            code: "file_referenced";
+        } | {
+            /** @enum {string} */
             code: "operation_conflict";
         } | {
             /** @enum {string} */
@@ -6364,6 +6465,20 @@ export interface components {
             expires_at: string;
             /** @description Short-lived cookieless GET capability. Treat as a secret. */
             url: string;
+        };
+        SpaceFileDownloadBatch: {
+            /** @description In request order. The entire batch is authorized before any URL is issued. */
+            downloads: components["schemas"]["SpaceFileDownload"][];
+        };
+        SpaceFileDownloadBatchRequest: {
+            files: components["schemas"]["SpaceFileVersionRef"][];
+        };
+        SpaceFileManifest: {
+            items: components["schemas"]["SpaceFileDetails"][];
+        };
+        SpaceFileManifestRequest: {
+            /** @description Exact namespace-relative paths. Missing paths are omitted; tombstones retain their revision. */
+            paths: string[];
         };
         SpaceFilePath: {
             canonical_path: string;
@@ -6411,6 +6526,12 @@ export interface components {
             sha256: string;
             /** Format: int64 */
             size_bytes: number;
+            /** Format: uuid */
+            version_id: string;
+        };
+        SpaceFileVersionRef: {
+            /** Format: uuid */
+            path_id: string;
             /** Format: uuid */
             version_id: string;
         };
@@ -10365,6 +10486,48 @@ export interface operations {
             };
         };
     };
+    organization_delete_space_file_staging: {
+        parameters: {
+            query: {
+                expected_revision: number;
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+                path_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tombstoned unreferenced Workspace staging path */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFilePath"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     organization_get_space_file_version: {
         parameters: {
             query: {
@@ -10505,6 +10668,86 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpaceFileDetails"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_issue_space_file_download_batch: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpaceFileDownloadBatchRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileDownloadBatch"];
+                };
+            };
+            429: {
+                headers: {
+                    /** @description Seconds until the actor's download budget resets */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    organization_resolve_space_file_manifest: {
+        parameters: {
+            query: {
+                scope: "organization" | "personal";
+            };
+            header?: never;
+            path: {
+                org: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpaceFileManifestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileManifest"];
                 };
             };
             default: {
@@ -18762,6 +19005,52 @@ export interface operations {
             };
         };
     };
+    delete_space_file_staging: {
+        parameters: {
+            query: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                expected_revision: number;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
+            header?: never;
+            path: {
+                org: string;
+                path_id: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tombstoned unreferenced Workspace staging path */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFilePath"];
+                };
+            };
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileConflict"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     get_space_file_version: {
         parameters: {
             query?: {
@@ -18918,6 +19207,94 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["SpaceFileDetails"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    issue_space_file_download_batch: {
+        parameters: {
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpaceFileDownloadBatchRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileDownloadBatch"];
+                };
+            };
+            429: {
+                headers: {
+                    /** @description Seconds until the actor's download budget resets */
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    resolve_space_file_manifest: {
+        parameters: {
+            query?: {
+                /** @description Live owner DM or Schedule claim for Personal Agent files */
+                delivery_id?: string;
+                /** @description Defaults to workspace */
+                scope?: components["schemas"]["SpaceFileScope"];
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpaceFileManifestRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpaceFileManifest"];
                 };
             };
             default: {

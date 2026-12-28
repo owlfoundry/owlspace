@@ -1,7 +1,9 @@
 import { useInfiniteQuery, useQueryClient } from "@tanstack/react-query";
-import { useState } from "react";
+import { useRef, useState } from "react";
+import { formatBytes } from "../../api/format";
 import { publishedPageHref } from "../../api/page-paths";
 import {
+  configurePage,
   listPages,
   pagesKey,
   unpublishPages,
@@ -23,12 +25,18 @@ import {
 } from "../../components/ui";
 import { Time } from "../../components/ui/Operations";
 import { useAction } from "../../components/ui/action";
+import { copyText } from "../../components/ui/clipboard";
 import { useLocale } from "../../i18n/provider";
 import {
   ConfigurePageDialog,
   CopyPageLink,
   ManagementLink,
+  PageReceipt,
+  PublishPageDialog,
+  type PublishSource,
 } from "./PublishPageDialog";
+
+import { PageSourcePicker } from "./PageSourcePicker";
 
 const statusLabels = {
   active: "pages.active",
@@ -55,6 +63,11 @@ export function HostedPages({ scope }: { scope: PagesScope }) {
   const [selected, setSelected] = useState<Set<string>>(() => new Set());
   const [confirm, setConfirm] = useState<string[]>();
   const [edit, setEdit] = useState<PageSummary>();
+  const [target, setTarget] = useState<{
+    page?: PageSummary;
+    source?: PublishSource;
+  }>();
+  const [rotate, setRotate] = useState<PageSummary>();
   const [pendingProjection, setPendingProjection] = useState(false);
   const action = useAction();
 
@@ -91,7 +104,43 @@ export function HostedPages({ scope }: { scope: PagesScope }) {
 
   return (
     <section className="stack" aria-label={t("pages.title")}>
-      {limits && <PageQuotas limits={limits} />}
+      <div className="files-action-bar">
+        {limits && <PageQuotas limits={limits} />}
+        <Button
+          className="files-transfer-actions"
+          variant="primary"
+          disabled={
+            !limits ||
+            !(limits.can_publish.private || limits.can_publish.public)
+          }
+          onClick={() => setTarget({})}
+        >
+          {t("pages.newPage")}
+        </Button>
+      </div>
+      {target &&
+        (target.source ? (
+          <PublishPageDialog
+            scope={scope}
+            source={target.source}
+            replacing={target.page}
+            close={() => setTarget(undefined)}
+          />
+        ) : (
+          <PageSourcePicker
+            scope={scope}
+            title={t(target.page ? "pages.updateContent" : "pages.newPage")}
+            choose={(source) => setTarget({ ...target, source })}
+            close={() => setTarget(undefined)}
+          />
+        ))}
+      {rotate && (
+        <ResetPagePassword
+          scope={scope}
+          page={rotate}
+          close={() => setRotate(undefined)}
+        />
+      )}
       {query.isPending && <Skeleton label={t("pages.loading")} />}
       <ErrorState error={query.error} again={() => void query.refetch()} />
       {pendingProjection && (
@@ -165,6 +214,8 @@ export function HostedPages({ scope }: { scope: PagesScope }) {
                           : "pages.private",
                       )}
                       <span aria-hidden="true">·</span>
+                      <span>{formatBytes(page.total_bytes, locale)}</span>
+                      <span aria-hidden="true">·</span>
                       {page.expires_at ? (
                         <span>
                           {t("pages.expires")} <Time value={page.expires_at} />
@@ -178,9 +229,23 @@ export function HostedPages({ scope }: { scope: PagesScope }) {
                     {url && <CopyPageLink url={url} />}
                     {manageable && (
                       <>
+                        <Button
+                          variant="quiet"
+                          onClick={() => setTarget({ page })}
+                        >
+                          {t("pages.updateContent")}
+                        </Button>
                         <Button variant="quiet" onClick={() => setEdit(page)}>
                           {t("pages.configure")}
                         </Button>
+                        {page.visibility === "private" && (
+                          <Button
+                            variant="quiet"
+                            onClick={() => setRotate(page)}
+                          >
+                            {t("pages.resetPassword")}
+                          </Button>
+                        )}
                         <Button
                           variant="quiet-danger"
                           onClick={() => confirmUnpublish([page.page_id])}
@@ -291,5 +356,67 @@ function PageQuotas({ limits }: { limits: PageLimits }) {
         <ManagementLink url={limits.manage_url} />
       </div>
     </div>
+  );
+}
+
+function ResetPagePassword({
+  scope,
+  page,
+  close,
+}: {
+  scope: PagesScope;
+  page: PageSummary;
+  close: () => void;
+}) {
+  const { t } = useLocale();
+  const client = useQueryClient();
+  const action = useAction();
+  const key = useRef<string>(undefined);
+  const [receipt, setReceipt] =
+    useState<Awaited<ReturnType<typeof configurePage>>>();
+  const [copied, setCopied] = useState(false);
+  function reset() {
+    void action.run(async () => {
+      const result = await configurePage(scope, page.page_id, {
+        request_key: (key.current ??= crypto.randomUUID()),
+        rotate_password: true,
+      });
+      setReceipt(result);
+      if (result.generated_access)
+        setCopied(await copyText(navigator, result.generated_access.share_url));
+      void client.invalidateQueries({ queryKey: pagesKey(scope) });
+    });
+  }
+  return (
+    <Dialog
+      open
+      title={t("pages.resetPassword")}
+      close={close}
+      dismissible={!action.pending}
+    >
+      {receipt ? (
+        <>
+          {copied && <p role="status">{t("common.copied")}</p>}
+          <PageReceipt receipt={receipt} close={close} />
+        </>
+      ) : (
+        <div className="stack">
+          <p>{t("pages.resetConfirm", { slug: page.slug })}</p>
+          <ErrorState error={action.error} />
+          <FormActions>
+            <Button disabled={action.pending} onClick={close}>
+              {t("common.cancel")}
+            </Button>
+            <Button
+              disabled={action.pending}
+              variant="decision"
+              onClick={reset}
+            >
+              {t("pages.resetAndCopy")}
+            </Button>
+          </FormActions>
+        </div>
+      )}
+    </Dialog>
   );
 }

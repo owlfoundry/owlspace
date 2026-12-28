@@ -1,5 +1,9 @@
 import { useRef, useState } from "react";
-import { publishFile, spaceFileAtPath } from "../../api/files";
+import {
+  publishFile,
+  spaceFileAtPath,
+  type FileUploadAttempt,
+} from "../../api/files";
 import { ApiError, type Schema } from "../../api/session";
 import type { SpaceDriveTarget } from "../../api/space-files-model";
 import {
@@ -40,7 +44,8 @@ export function Upload({
   const [lockedDriveName] = useState(driveName);
   const [lockedCurrent] = useState(current);
   const attempt = useRef<
-    { path: string; file: File; revision: number; key: string } | undefined
+    | { path: string; file: File; revision: number; upload: FileUploadAttempt }
+    | undefined
   >(undefined);
   const conflicted = !!lockedCurrent && isUploadRevisionConflict(action.error);
   const locked = draftLocked(action.pending, conflicted);
@@ -73,12 +78,7 @@ export function Upload({
             lockedCurrent?.canonical_path ?? field(data, "path").trim();
           void action.run(async () => {
             const last = attempt.current;
-            const same =
-              last &&
-              last.path === path &&
-              last.file.name === file.name &&
-              last.file.size === file.size &&
-              last.file.lastModified === file.lastModified;
+            const same = last && last.path === path && last.file === file;
             const existing =
               lockedCurrent || same
                 ? null
@@ -88,8 +88,10 @@ export function Upload({
             const revision = same
               ? last.revision
               : (lockedCurrent?.revision ?? existing?.revision ?? 0);
-            const key = same ? last.key : crypto.randomUUID();
-            attempt.current = { path, file, revision, key };
+            const upload = same
+              ? last.upload
+              : { operationId: crypto.randomUUID() };
+            attempt.current = { path, file, revision, upload };
             try {
               await publishFile(
                 lockedDrive,
@@ -97,7 +99,7 @@ export function Upload({
                 path,
                 revision,
                 file,
-                key,
+                upload,
               );
             } catch (error) {
               if (error instanceof ApiError && error.status < 500)
@@ -135,7 +137,14 @@ export function Upload({
             </Field>
           )}
           <Field label={t("common.file")}>
-            <FileDropzone name="file" required disabled={action.pending} />
+            <FileDropzone
+              name="file"
+              required
+              disabled={action.pending}
+              onSelectionChange={() => {
+                attempt.current = undefined;
+              }}
+            />
           </Field>
         </fieldset>
         {conflicted ? (
