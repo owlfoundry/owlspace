@@ -80,7 +80,7 @@ test("settings, runtime and storage states have distinct localized scope and act
   }
   assert.equal(enTranslator("settings.limits"), "Run limits");
   assert.equal(enTranslator("settings.orgLimits"), "Usage & limits");
-  assert.equal(zhTranslator("settings.limits"), "运行限额");
+  assert.equal(zhTranslator("settings.limits"), "运行上限");
   assert.equal(zhTranslator("settings.orgLimits"), "用量与限额");
   assert.notEqual(
     enTranslator("validation.defaultQuotaValue"),
@@ -103,7 +103,7 @@ test("settings, runtime and storage states have distinct localized scope and act
   assert.equal(zhTranslator("storage.personalDrive"), "个人文件");
   assert.equal(enTranslator("settings.agentContext"), "Agent Guidelines");
   assert.equal(zhTranslator("settings.agentContext"), "Agent 上下文");
-  assert.equal(zhTranslator("nav.forAgents"), "Agent 上下文");
+  assert.equal(zhTranslator("nav.forAgents"), "Agent 指南");
   assert.equal(zhTranslator("role.viewer"), "查看者");
   assert.equal(
     zhTranslator("webhooks.noWorkspaceWebhooks"),
@@ -114,16 +114,16 @@ test("settings, runtime and storage states have distinct localized scope and act
 test("Simplified Chinese distinguishes OwlSpace Machines from browser and OAuth devices", () => {
   const deviceKeys = new Set([
     "install.device",
+    "runtimeAccounts.openDevice",
     "runtimeAccounts.writeRequired",
     "runtimeAccounts.deviceInstructions",
-    "runtimeAccounts.openDevice",
     "runtimeAccounts.login.running",
   ]);
   for (const [key, value] of Object.entries(zh)) {
     assert.doesNotMatch(value, /网盘|账户|智能体|计算机|凭证|吊销|[“”]/, key);
     if (!deviceKeys.has(key)) assert.doesNotMatch(value, /设备/, key);
   }
-  assert.equal(zh["runtime.enrollMachineTitle"], "注册机器");
+  assert.equal(zh["runtime.enrollMachineTitle"], "添加机器");
   assert.equal(zh["fleet.attachToWorkspace"], "关联到工作区");
   assert.equal(zh["fleet.detach"], "解除工作区关联");
   assert.match(zh["fleet.enrollNote"], /本地 Harness/);

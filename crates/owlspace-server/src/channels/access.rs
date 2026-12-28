@@ -144,13 +144,15 @@ impl Channels<'_> {
     ) -> Result<Option<(Reader, std::result::Result<(), AuthorityError>)>> {
         use super::{Command, Participant};
         let uses_default = match command {
-            Command::Settings { fields, .. } => fields.default_response_agent_id.is_none(),
+            Command::Settings { fields, .. } | Command::SettingsWithTags { fields, .. } => {
+                fields.default_response_agent_id.is_none()
+            }
             Command::Append { content, .. } => content.undirected(),
             _ => false,
         };
         let (mut accounts, mut agents) = management::dm_participants(tx, scope, channel_id).await?;
         match command {
-            Command::Settings { fields, .. } => {
+            Command::Settings { fields, .. } | Command::SettingsWithTags { fields, .. } => {
                 agents.extend(match fields.default_response_agent_id {
                     Some(id) => id,
                     None => management::responder(tx, scope, channel_id).await?,

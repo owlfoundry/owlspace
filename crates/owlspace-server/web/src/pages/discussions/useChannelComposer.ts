@@ -20,6 +20,7 @@ export function useChannelComposer(
   epoch: number,
   messages: ReadonlyMap<string, Schema<"MessageSummary">>,
   generation: number,
+  tail: readonly Schema<"MessageSummary">[] | undefined,
 ) {
   const [draft, setDraft] = useState("");
   const [mentions, setMentions] = useState<MentionAnchor[]>([]);
@@ -62,13 +63,18 @@ export function useChannelComposer(
   const { data: acknowledged } = useQuery(acknowledgments);
   useEffect(() => {
     if (!acknowledged) return;
+    const oldest = tail?.[0]?.seq;
     const remaining = acknowledged.filter((message) => {
-      const observed = messages.get(message.id);
-      return !observed || observed.revision < message.revision;
+      const observed =
+        messages.get(message.id) ?? tail?.find(({ id }) => id === message.id);
+      return (
+        (oldest === undefined || message.seq >= oldest) &&
+        (!observed || observed.revision < message.revision)
+      );
     });
     if (remaining.length !== acknowledged.length)
       queryClient.setQueryData(acknowledgments.queryKey, remaining);
-  }, [acknowledged, acknowledgments.queryKey, messages]);
+  }, [acknowledged, acknowledgments.queryKey, messages, tail]);
 
   const reply = replyId
     ? (messages.get(replyId) ?? acknowledged?.find(({ id }) => id === replyId))

@@ -1054,3 +1054,152 @@ dialog[data-dialog-kind="agent-inspector"] > .dialog-content {
     grid-row: 1;
   }
 }
+
+.agent-directory-page {
+  max-inline-size: 920px;
+}
+.agent-roster .agent-colleague-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+}
+.agent-roster-identity {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.agent-roster-copy {
+  min-inline-size: 0;
+  display: grid;
+  gap: 3px;
+  overflow-wrap: anywhere;
+}
+.agent-roster-name {
+  gap: 6px 8px;
+}
+.agent-roster-name strong {
+  font-weight: 620;
+}
+.runtime-effective {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+  align-items: center;
+  padding: 12px;
+  border-radius: 8px;
+  background: var(--owl-surface-subtle);
+}
+.runtime-advanced {
+  border-block-start: 1px solid var(--owl-border);
+  padding-block: 8px;
+}
+.runtime-advanced > summary {
+  padding-block: 6px;
+  cursor: pointer;
+}
+.runtime-advanced > .stack {
+  padding-block-start: 8px;
+}
+.agent-danger-zone {
+  border-block-start: 1px solid var(--owl-border);
+  padding-block-start: 16px;
+}
+@media (max-width: 480px) {
+  .agent-roster .agent-colleague-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .agent-roster .agent-row-actions {
+    padding-inline-start: 48px;
+  }
+}
+
+.group-workspace {
+  display: grid;
+  grid-template-columns: minmax(160px, 210px) minmax(0, 1fr);
+  gap: 24px;
+  max-inline-size: 1120px;
+}
+.group-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: grid;
+  gap: 4px;
+  align-content: start;
+}
+.group-list .group-picker {
+  inline-size: 100%;
+  display: grid;
+  justify-items: start;
+  gap: 2px;
+  text-align: start;
+  min-block-size: 52px;
+}
+.group-list .group-picker[aria-pressed="true"] {
+  background: var(--owl-surface-hover);
+  color: var(--owl-ink);
+}
+.group-picker strong,
+.group-identity {
+  overflow-wrap: anywhere;
+}
+.group-controls {
+  min-inline-size: 0;
+}
+.group-detail-title {
+  margin-block-end: 4px;
+}
+.group-default-notice {
+  margin: 0;
+}
+.group-panels {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+}
+.group-panel {
+  align-content: start;
+  min-inline-size: 0;
+  padding: 14px;
+  border: 1px solid var(--owl-border);
+  border-radius: 8px;
+}
+.group-entry {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding-block: 6px;
+  border-block-end: 1px solid var(--owl-border);
+}
+.group-identity {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-inline-size: 0;
+}
+.group-identity small {
+  display: block;
+}
+.group-identity .machine-mark {
+  inline-size: 24px;
+  block-size: 24px;
+}
+.group-panel .group-control-form {
+  grid-template-columns: minmax(0, 1fr);
+}
+.group-panel .group-control-form > .button {
+  justify-self: start;
+}
+@media (max-width: 980px) {
+  .group-panels {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  .group-workspace {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+  }
+}

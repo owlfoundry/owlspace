@@ -32,7 +32,13 @@ pub(super) async fn create(
     };
     let committed = ctx
         .service()
-        .create(ctx.scope, ctx.caller(), kind, fields(body.fields))
+        .create_with_tags(
+            ctx.scope,
+            ctx.caller(),
+            kind,
+            fields(body.fields),
+            body.tags.unwrap_or_default(),
+        )
         .await?;
     committed.hint(&ctx.feed.jobs, &ctx.auth).await;
     Ok((StatusCode::CREATED, channel_result(committed)?))
@@ -72,9 +78,26 @@ pub(super) async fn update(
         dto::UpdateChannel::Update {
             expected_revision,
             fields: input,
-        } => Command::Settings {
+            tags,
+        } => match tags {
+            Some(tags) => Command::SettingsWithTags {
+                expected_revision,
+                fields: fields(input),
+                tags,
+            },
+            None => Command::Settings {
+                expected_revision,
+                fields: fields(input),
+            },
+        },
+        dto::UpdateChannel::SetMetadata {
             expected_revision,
-            fields: fields(input),
+            name,
+            tags,
+        } => Command::SetMetadata {
+            expected_revision,
+            name,
+            tags,
         },
         dto::UpdateChannel::MakePrivate { expected_revision } => {
             Command::MakePrivate { expected_revision }

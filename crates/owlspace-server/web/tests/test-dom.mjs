@@ -149,6 +149,13 @@ export function createTestDom() {
       }
       return !event.defaultPrevented;
     }
+    querySelectorAll(selector) {
+      const name = /^\[([^\]]+)\]$/.exec(selector)?.[1];
+      if (!name) throw new Error(`Unsupported test selector: ${selector}`);
+      return this.childNodes.flatMap((child) =>
+        findAll(child, (node) => node.hasAttribute(name)),
+      );
+    }
     getBoundingClientRect() {
       return {
         left: 0,
@@ -213,6 +220,14 @@ export function createTestDom() {
     HTMLElement: Node,
     setTimeout: (...args) => globalThis.setTimeout(...args),
     clearTimeout: (...args) => globalThis.clearTimeout(...args),
+    ResizeObserver: class {
+      observe() {}
+      disconnect() {}
+    },
+    IntersectionObserver: class {
+      observe() {}
+      disconnect() {}
+    },
   });
   document.defaultView = window;
   const container = new Node(1, "DIV");

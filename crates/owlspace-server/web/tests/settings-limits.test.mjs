@@ -1548,7 +1548,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       setView({ org: orgA, editable: true, mode: "org" });
     });
     await waitFor(
-      () => dom.container.textContent.includes("Save Automatic run limits"),
+      () => dom.container.textContent.includes("Save run limits"),
       "LoopGuard loaded",
     );
     const warningInput = () =>
@@ -1898,8 +1898,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     });
     await waitFor(
       () =>
-        dom.container.textContent.includes("Save Automatic run limits") &&
-        !!quotaInput(),
+        dom.container.textContent.includes("Save run limits") && !!quotaInput(),
       "returned to org view for post-onResponse account switch check",
     );
     await act(async () => {

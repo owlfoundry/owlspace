@@ -512,7 +512,11 @@ pub(super) async fn list(
             AND m.entry_kind = 'message' AND m.deleted_at IS NULL) AS has_unread,
         EXISTS (SELECT 1 FROM channel_messages m WHERE (m.organization_id, m.workspace_id, m.channel_id) =
             (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND m.seq > COALESCE(r.position_seq, 0)
-            AND m.entry_kind = 'message' AND m.deleted_at IS NULL AND $3 = ANY(m.mentioned_account_ids)) AS has_unread_mention
+            AND m.entry_kind = 'message' AND m.deleted_at IS NULL AND $3 = ANY(m.mentioned_account_ids)) AS has_unread_mention,
+        (c.kind IN ('public', 'private') AND c.archived_at IS NULL AND ($4::text = 'admin' OR
+          ($4::text = 'human' AND EXISTS (SELECT 1 FROM channel_members cm WHERE
+            (cm.organization_id, cm.workspace_id, cm.channel_id, cm.account_id) = (c.organization_id, c.workspace_id, c.id, $3)
+            AND cm.role = 'manager')))) AS has_management_role
         FROM channels c LEFT JOIN channel_read_cursors r ON (r.organization_id, r.workspace_id, r.channel_id) =
             (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND r.account_id = $3
         WHERE (c.organization_id, c.workspace_id) = ($1, $2) AND {predicate}
@@ -545,6 +549,9 @@ pub(super) async fn history(
         HistoryWindow::Latest => ("<=", "DESC", i64::MAX),
         HistoryWindow::Before(seq) => ("<", "DESC", seq),
         HistoryWindow::After(seq) => (">", "ASC", seq),
+        HistoryWindow::FromMessage(_) => {
+            unreachable!("resolve message locator before reading rows")
+        }
     };
     let rows: Vec<Row> = sqlx::query_as(AssertSqlSafe(format!(
         "WITH heads AS MATERIALIZED (
@@ -568,6 +575,47 @@ pub(super) async fn history(
     .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(boundary).bind(limit)
     .bind(i64::try_from(crate::discussion::LIST_BYTES).unwrap()).bind(epoch).fetch_all(db).await?;
     Ok(rows.into_iter().map(|row| (row.message, row.body)).unzip())
+}
+
+pub(super) async fn locate(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    message: Uuid,
+    epoch: Option<i64>,
+) -> Result<i64> {
+    sqlx::query_scalar(
+        "SELECT seq FROM channel_messages WHERE (organization_id, workspace_id, channel_id, id) = ($1, $2, $3, $4)
+         AND ($5::bigint IS NULL OR thread_epoch = $5)",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(message)
+    .bind(epoch)
+    .fetch_optional(db)
+    .await?
+    .ok_or(ChannelError::NotFound)
+}
+
+pub(super) async fn first_unread(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    account: Uuid,
+) -> Result<Option<i64>> {
+    Ok(sqlx::query_scalar(
+        "SELECT seq FROM channel_messages WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3)
+           AND seq > COALESCE((SELECT position_seq FROM channel_read_cursors
+             WHERE (organization_id, workspace_id, channel_id, account_id) = ($1, $2, $3, $4)), 0)
+           AND entry_kind = 'message' AND deleted_at IS NULL ORDER BY seq LIMIT 1",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(channel)
+    .bind(account)
+    .fetch_optional(db)
+    .await?)
 }
 
 pub(super) async fn has_at_or_before(

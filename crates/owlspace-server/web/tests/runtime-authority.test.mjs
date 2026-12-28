@@ -1310,7 +1310,7 @@ test("production discussion queries erase denied bodies, attachments and child c
   ];
   const commentsOptions = cardCommentsOptions(card, 0);
   const childData = new Map([
-    [historyOptions.queryKey, { pages: [history], pageParams: [null] }],
+    [historyOptions.queryKey, history],
     [commentsOptions.queryKey, { pages: [comments], pageParams: [""] }],
   ]);
   const attachment = [{ id: "attachment", can_delete: true }];

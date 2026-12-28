@@ -17,10 +17,11 @@ import {
 import { refreshDiscussions, type DiscussionPath } from "../../api/discussions";
 import {
   applyChannelMessageEdit,
-  channelHistoryOptions,
+  channelHistoryBlockOptions,
   channelMessageApi as route,
   messageAttachmentsOptions,
 } from "../../api/discussion-queries";
+import { historyBlock } from "../../api/channel-history";
 import { ValidationError } from "../../i18n/validation-error";
 import { cardTitleLimit, scalarCount } from "../../api/text-limits";
 import {
@@ -475,6 +476,7 @@ export function MessageRow({
   canWrite,
   canSend,
   attachmentsEnabled,
+  inView,
   privateSource,
   selected,
   onError,
@@ -492,6 +494,7 @@ export function MessageRow({
   canWrite: boolean;
   canSend: boolean;
   attachmentsEnabled: boolean;
+  inView: boolean;
   privateSource: boolean;
   selected: boolean;
   onError: (_error: unknown) => void;
@@ -504,7 +507,12 @@ export function MessageRow({
     generation: number;
   }>();
   const generation = useScopeGeneration(path);
-  const historyKey = channelHistoryOptions(path, generation).queryKey;
+  const block = channelHistoryBlockOptions(
+    path,
+    generation,
+    historyBlock(summary.seq),
+    true,
+  );
   const body = useDiscussionBody<Message>({
     scope: path,
     domain: "channels",
@@ -522,11 +530,13 @@ export function MessageRow({
           cache: "no-store",
         }),
       ),
-    refresh: () =>
-      queryClient.invalidateQueries(
-        { queryKey: historyKey, exact: true },
-        { throwOnError: true },
-      ),
+    refresh: async () => {
+      await queryClient.cancelQueries({
+        queryKey: block.queryKey,
+        exact: true,
+      });
+      await queryClient.fetchQuery({ ...block, staleTime: 0 });
+    },
   });
   const entry = body.value;
   const owns = entry.author_account_id === account;
@@ -604,7 +614,8 @@ export function MessageRow({
     : undefined;
   const attachments = useQuery({
     ...messageAttachmentsOptions({ ...path, message: entry.id }, generation),
-    enabled: attachmentsEnabled && !entry.deleted_at && !body.unavailable,
+    enabled:
+      inView && attachmentsEnabled && !entry.deleted_at && !body.unavailable,
   });
   const links = new Set(
     entry.link_locations
@@ -615,6 +626,7 @@ export function MessageRow({
     <li
       className="discussion-message"
       data-continued={continued || undefined}
+      data-message-seq={entry.seq}
       data-message-body-complete={body.complete ? "true" : undefined}
       aria-current={selected ? "true" : undefined}
       id={`message-${entry.id}`}

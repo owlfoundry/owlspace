@@ -816,3 +816,25 @@ body:has(.shell--work, .shell--settings) {
     font-size: 16px;
   }
 }
+
+.nav-label[aria-current="page"] {
+  color: var(--owl-ink);
+}
+.nav-channel-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+}
+.nav-channel-action {
+  opacity: 0;
+}
+.nav-channel-row:is(:hover, :focus-within) .nav-channel-action,
+.nav-channel-action:has(:popover-open) {
+  opacity: 1;
+}
+
+@media (hover: none), (pointer: coarse) {
+  .nav-channel-action {
+    opacity: 1;
+  }
+}

@@ -421,7 +421,10 @@ for (const contextual of [true, false]) {
 
       redeemed = true;
       await click("Refresh status");
-      assert.match(dialog().textContent, /Fixture Device.*Awaiting report/);
+      assert.match(
+        dialog().textContent,
+        /Fixture Device.*Waiting for runtime info/,
+      );
       assert.match(dialog().textContent, /Attach to workspaces/);
       assert.doesNotMatch(
         dialog().textContent,
@@ -440,7 +443,7 @@ for (const contextual of [true, false]) {
       await check(1, true);
       report = true;
       await click("Attach selected workspaces");
-      assert.match(dialog().textContent, /Runtime reported/);
+      assert.match(dialog().textContent, /Runtimes detected/);
       if (contextual) {
         assert.deepEqual(puts, [a, b]);
         assert.deepEqual(checked(), [true, true]);
@@ -597,7 +600,7 @@ test("late receipts across account switches and 404 revocation never cross-bind 
       root.render(h(QueryClientProvider, { client: queryClient }, h(Fixture))),
     );
     assert.match(dom.container.textContent, /owls_enr_secret_1/);
-    assert.match(dom.container.textContent, /Waiting for device to register/);
+    assert.match(dom.container.textContent, /Waiting for machine to register/);
     assert.doesNotMatch(dom.container.textContent, /Concurrent Device B/);
 
     // Start receipt check for Setup A (leaves request in flight).
@@ -967,10 +970,7 @@ test("RegisterAgent defaults to all grants, scrubs expired/connected codes, sepa
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await turn();
     });
-    assert.match(
-      dom.container.textContent,
-      /device presence is currently unknown/,
-    );
+    assert.match(dom.container.textContent, /Machine status is unknown/);
     assert.doesNotMatch(
       dom.container.textContent,
       /Can reply|Message · Queues until online/,
@@ -994,10 +994,10 @@ test("RegisterAgent defaults to all grants, scrubs expired/connected codes, sepa
       await turn();
     });
     assert.match(dom.container.textContent, /No runtime reported/);
-    assert.match(dom.container.textContent, /Not eligible to reply/);
+    assert.match(dom.container.textContent, /Can’t reply right now/);
     assert.match(
       dom.container.textContent,
-      /Check its Read and Write permissions, your Workspace write access, and Machine dispatch group grants/,
+      /Check its Read and Write permissions, your workspace access, and machine grants/,
     );
     assert.doesNotMatch(
       dom.container.textContent,
@@ -1023,11 +1023,11 @@ test("RegisterAgent defaults to all grants, scrubs expired/connected codes, sepa
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await turn();
     });
-    assert.match(dom.container.textContent, /Agent owner lacks write access/);
-    assert.doesNotMatch(
+    assert.match(
       dom.container.textContent,
-      /Can reply|Connected and eligible to reply/,
+      /owner needs workspace write access/,
     );
+    assert.doesNotMatch(dom.container.textContent, /Can reply|Ready to reply/);
 
     // 4c. Missing attention capability with observed runtime must NOT fall through to Can reply!
     currentAgent = {
@@ -1041,14 +1041,8 @@ test("RegisterAgent defaults to all grants, scrubs expired/connected codes, sepa
       dom.reactProps(named(dom, "Refresh status")).onClick();
       await turn();
     });
-    assert.match(
-      dom.container.textContent,
-      /not configured for automatic replies/,
-    );
-    assert.doesNotMatch(
-      dom.container.textContent,
-      /Can reply|Connected and eligible to reply/,
-    );
+    assert.match(dom.container.textContent, /automatic replies are off/);
+    assert.doesNotMatch(dom.container.textContent, /Can reply|Ready to reply/);
 
     // 5. Online + observed runtime + response_eligible=true -> shows Can reply, still 0 auto-sent messages.
     currentAgent = {
@@ -1309,7 +1303,7 @@ test("RegisterAgent sends exact read-only and read+write payloads and handles po
     });
     assert.match(
       dom.container.textContent,
-      /no longer present on the device or workspace/i,
+      /no longer present on the machine or workspace/i,
     );
     assert.doesNotMatch(
       dom.container.textContent,
@@ -1493,10 +1487,10 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
     );
     assert.match(
       dom.container.textContent,
-      /Report received · No runtimes/,
+      /No runtimes detected/,
       "empty report footer must not contradict the empty runtime list",
     );
-    assert.doesNotMatch(dom.container.textContent, /Runtime reported/);
+    assert.doesNotMatch(dom.container.textContent, /Runtimes detected/);
     assert.match(dom.container.textContent, /owlspace integrate discover/);
     assert.match(dom.container.textContent, /owlspace daemon status/);
     assert.ok(named(dom, "Add Agent"), "manual Add Agent path stays available");
@@ -2260,7 +2254,7 @@ test("prewarmed shared ['machine-binding', path] credential_active:true cache ne
       dom.container.textContent,
       /owls_aconn_reissued_secret_no_scrub/,
     );
-    assert.match(dom.container.textContent, /Connected and eligible to reply/);
+    assert.match(dom.container.textContent, /Ready to reply/);
 
     // Path 2: Fresh registration via RegisterAgent with prewarmed active shared cache.
     bindingRequests.length = 0;
@@ -2338,7 +2332,7 @@ test("prewarmed shared ['machine-binding', path] credential_active:true cache ne
       dom.container.textContent,
       /owls_aconn_registered_secret_no_scrub/,
     );
-    assert.match(dom.container.textContent, /Connected and eligible to reply/);
+    assert.match(dom.container.textContent, /Ready to reply/);
   } finally {
     await act(() => root.unmount());
     queryClient.clear();
@@ -2496,7 +2490,7 @@ test("FirstDeviceGuide refreshes workspace fleet on Add Agent and AgentsPage pre
       await delay(20);
     });
     await act(async () => {
-      dom.reactProps(named(dom, "Register device")).onClick();
+      dom.reactProps(named(dom, "Add machine")).onClick();
       await turn();
     });
     assert.deepEqual(issued, [{ kind: "local_daemon", workspace_ids: [] }]);
@@ -2815,7 +2809,7 @@ test("organization-only enrollment without workspace write access states the req
     assert.doesNotMatch(dom.container.textContent, /Attach to workspaces/);
     assert.match(
       dom.container.textContent,
-      /Workspace write access is required to attach this device and add an Agent/,
+      /Workspace write access is required to attach this machine and add an Agent/,
     );
     assert.equal(named(dom, "Attach selected workspaces"), undefined);
     assert.equal(named(dom, "Add Agent"), undefined);
@@ -3115,7 +3109,7 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
           assert.match(dialog().textContent, /No Read permission · Cannot DM/);
           assert.match(
             dialog().textContent,
-            /without Read permission.*register an Agent with Read and Write permissions/i,
+            /needs Read permission to open direct messages/i,
           );
         }
         assert.doesNotMatch(
@@ -3224,10 +3218,7 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
       await delay(20);
     });
     assert.match(roDialog().textContent, /Read-only · Cannot reply/);
-    assert.match(
-      roDialog().textContent,
-      /without Write permission.*Register an Agent with Read and Write permissions/i,
-    );
+    assert.match(roDialog().textContent, /needs Write permission to reply/i);
     assert.doesNotMatch(
       roDialog().textContent,
       /Can reply|messages will queue/,
@@ -3252,7 +3243,7 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
     readOnlySession.router.dispose();
 
     // 2b. When user submitted ["read", "write"] yet server still reports dm_eligible=true & response_eligible=false,
-    //     guidance stays neutral ("Not eligible to reply") instead of blaming missing Write.
+    //     guidance stays neutral ("Can’t reply right now") instead of blaming missing Write.
     liveAgent = {
       ...liveAgent,
       presence: "online",
@@ -3297,7 +3288,7 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
     await act(async () => {
       await delay(30);
     });
-    assert.match(rwDialog().textContent, /Not eligible to reply/);
+    assert.match(rwDialog().textContent, /Can’t reply right now/);
     assert.doesNotMatch(
       rwDialog().textContent,
       /Read-only|without Write permission/i,
@@ -3333,7 +3324,9 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
     // Open AgentInspectorDrawer and confirm no Message agent CTA there either.
     const detailsBtn = dom.findAll(
       dom.container,
-      (el) => el.tagName === "BUTTON" && el.textContent === "Details",
+      (el) =>
+        el.tagName === "BUTTON" &&
+        (el.getAttribute("class") ?? "").includes("agent-roster-identity"),
     )[0];
     await act(async () => {
       dom.reactProps(detailsBtn).onClick();
@@ -3435,10 +3428,7 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
       const link = dom.findAll(dom.container, (el) => el.tagName === "A")[0];
       if (expectedLabel === null) {
         assert.equal(link, undefined, "viewer must not see Agent DM links");
-        assert.match(
-          dom.container.textContent,
-          /Viewer role cannot message Agents/,
-        );
+        assert.match(dom.container.textContent, /Viewers can’t message Agents/);
       } else {
         assert.ok(
           link,

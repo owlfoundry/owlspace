@@ -2,18 +2,16 @@ import {
   infiniteQueryOptions,
   queryOptions,
   skipToken,
-  type InfiniteData,
   type QueryClient,
 } from "@tanstack/react-query";
 import {
-  earlierHistoryCursor,
-  laterHistoryCursor,
+  historyBlockSize,
+  refreshChannelTail,
   type HistoryCursor,
-  initialHistoryCursor,
-  shareHistoryWindow,
+  type HistoryPage,
 } from "./channel-history";
-import { channelApi, type DiscussionPath } from "./discussions";
-import { api, queryClient, required, type Schema } from "./session";
+import { channelApi, channelOptions, type DiscussionPath } from "./discussions";
+import { api, ApiError, queryClient, required, type Schema } from "./session";
 import { utf8Size } from "./text-limits";
 import { cardApi, workspaceKey, type Scope } from "./workspace";
 
@@ -25,35 +23,105 @@ export const cardCommentApi = `${cardCommentsApi}/{comment}` as const;
 type CardPath = Scope & { card: string };
 const privateDiscussionRead = { clearOnAccessLoss: true };
 
+export async function fetchChannelHistory(
+  path: DiscussionPath,
+  signal: AbortSignal,
+  cursor?: HistoryCursor,
+  limit = 50,
+): Promise<HistoryPage> {
+  const requestedAt = performance.now();
+  return {
+    ...required(
+      await api.GET(channelMessagesApi, {
+        params: { path, query: { ...cursor, limit } },
+        signal,
+      }),
+    ),
+    requestedAt,
+  };
+}
+
+export const channelHistoryKey = (path: DiscussionPath, generation: number) =>
+  workspaceKey(path, "channels", path.channel, "history", generation);
+
 export const channelHistoryOptions = (
   path: DiscussionPath,
   generation: number,
-) =>
-  infiniteQueryOptions({
-    queryKey: workspaceKey(
-      path,
-      "channels",
-      path.channel,
-      "history",
-      generation,
-    ),
+) => {
+  const key = channelHistoryKey(path, generation);
+  return queryOptions({
+    queryKey: key,
     meta: privateDiscussionRead,
-    initialPageParam: initialHistoryCursor as HistoryCursor,
-    queryFn: async ({ pageParam, signal }) => {
-      const requestedAt = performance.now();
+    queryFn: ({ client, signal }): Promise<HistoryPage> =>
+      refreshChannelTail(client.getQueryData<HistoryPage>(key), (cursor) =>
+        fetchChannelHistory(path, signal, cursor),
+      ),
+  });
+};
+
+export const channelHistoryBlockOptions = (
+  path: DiscussionPath,
+  generation: number,
+  start: number,
+  enabled: boolean,
+) =>
+  queryOptions({
+    queryKey: [...channelHistoryKey(path, generation), "block", start],
+    meta: privateDiscussionRead,
+    enabled,
+    staleTime: Infinity,
+    queryFn: async ({ signal }) => {
+      const end = start + historyBlockSize;
+      const first = await fetchChannelHistory(
+        path,
+        signal,
+        { after_seq: start },
+        historyBlockSize,
+      );
+      const rows = [...first.messages];
+      let next = first.next_after_seq;
+      // The byte budget can split a single fixed range into multiple pages.
+      while (next != null && next < end) {
+        const page = await fetchChannelHistory(
+          path,
+          signal,
+          { after_seq: next },
+          end - next,
+        );
+        rows.push(...page.messages);
+        next = page.next_after_seq;
+      }
       return {
-        ...required(
-          await api.GET(channelMessagesApi, {
-            params: { path, query: { ...pageParam, limit: 50 } },
-            signal,
-          }),
-        ),
-        requestedAt,
+        messages: rows.filter(({ seq }) => seq <= end),
+        requestedAt: first.requestedAt,
       };
     },
-    structuralSharing: shareHistoryWindow,
-    getPreviousPageParam: earlierHistoryCursor,
-    getNextPageParam: laterHistoryCursor,
+  });
+
+export const channelBrowseOptions = (
+  path: DiscussionPath,
+  generation: number,
+  cursor: HistoryCursor,
+) =>
+  queryOptions({
+    queryKey: [...channelHistoryKey(path, generation), "browse", cursor],
+    ...("around_message_id" in cursor ? {} : { meta: privateDiscussionRead }),
+    queryFn: async ({ client, signal }) => {
+      try {
+        return await fetchChannelHistory(path, signal, cursor);
+      } catch (error) {
+        // A link can be missing even when the channel and its draft are still
+        // accessible. Let the detail query decide whether to clear private data.
+        if (
+          "around_message_id" in cursor &&
+          error instanceof ApiError &&
+          error.status === 404
+        )
+          await client.fetchQuery({ ...channelOptions(path), staleTime: 0 });
+        throw error;
+      }
+    },
+    staleTime: Infinity,
   });
 
 // An acknowledgment can be displayed before history catches up, but it cannot
@@ -106,36 +174,36 @@ export async function applyChannelMessageEdit(
   if (message?.id !== path.message || message.channel_id !== path.channel)
     return;
   checkAuthority();
-  const key = channelHistoryOptions(path, generation).queryKey;
-  // A history read started before the PATCH can still contain the old revision.
-  await client.cancelQueries({ queryKey: key, exact: true });
+  const key = channelHistoryKey(path, generation);
+  const filters = {
+    queryKey: key,
+    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
+      queryKey.length === key.length ||
+      queryKey[key.length] === "block" ||
+      queryKey[key.length] === "browse",
+  };
+  await client.cancelQueries(filters);
   checkAuthority();
-  const bodyBytes = utf8Size(message.body);
-  client.setQueryData<
-    InfiniteData<Schema<"ChannelHistory"> & { requestedAt: number }>
-  >(
-    key,
-    (history) =>
-      history && {
-        ...history,
-        pages: history.pages.map((page) => ({
-          ...page,
-          messages: page.messages.map((entry) =>
-            entry.id === message.id && entry.revision < message.revision
-              ? {
-                  ...message,
-                  body_bytes: bodyBytes,
-                  body_truncated: false,
-                  mention_deliveries:
-                    message.mention_deliveries ??
-                    entry.mention_deliveries?.filter(({ agent_id }) =>
-                      message.mentioned_agent_ids.includes(agent_id),
-                    ) ??
-                    [],
-                }
-              : entry,
-          ),
-        })),
+  client.setQueriesData<Pick<HistoryPage, "messages">>(
+    filters,
+    (page) =>
+      page && {
+        ...page,
+        messages: page.messages.map((entry) =>
+          entry.id === message.id && entry.revision < message.revision
+            ? {
+                ...message,
+                body_bytes: utf8Size(message.body),
+                body_truncated: false,
+                mention_deliveries:
+                  message.mention_deliveries ??
+                  entry.mention_deliveries?.filter(({ agent_id }) =>
+                    message.mentioned_agent_ids.includes(agent_id),
+                  ) ??
+                  [],
+              }
+            : entry,
+        ),
       },
   );
 }

@@ -1,8 +1,7 @@
 import { Tooltip } from "../../components/ui/Tooltip";
 import { codeLabel } from "../../i18n/labels";
-import { acknowledgedHistory, historyEntries } from "../../api/channel-history";
+import { acknowledgedHistory } from "../../api/channel-history";
 import { canReplay } from "../../api/channel-outbox";
-import { channelHistoryOptions } from "../../api/discussion-queries";
 import { WorkBar } from "../../shell/WorkBar";
 import { useWorkspaceProjection } from "../../shell/WorkspaceProjection";
 import { ActionMenu } from "../../components/ui/ActionMenu";
@@ -10,7 +9,6 @@ import { discussionIdentity } from "../../api/discussion-identity";
 import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { SurfaceSkeleton } from "../../components/ui/Loading";
-import { useInfiniteQuery } from "@tanstack/react-query";
 import {
   Fragment,
   useEffect,
@@ -37,7 +35,7 @@ import {
   type Schema,
 } from "../../api/session";
 import type { PromoteOrg } from "../../api/space-files-model";
-import { accessLost, readable } from "../../api/workspace";
+import { accessLost } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
 import {
   isProjectFailure,
@@ -70,7 +68,12 @@ import {
   type MentionChoice,
 } from "../../components/ui/ComposerMentions";
 import { ChannelSettings } from "./Settings";
-import { isMessageEndVisible, useReadCursor } from "./useReadCursor";
+import { useReadCursor } from "./useReadCursor";
+import { useChannelHistory } from "./useChannelHistory";
+import {
+  useTimelinePosition,
+  useTimelineViewport,
+} from "./useTimelineViewport";
 
 type Snapshot = Schema<"ChannelSnapshot">;
 
@@ -456,13 +459,6 @@ function AgentActivity({
   );
 }
 
-function showLatest(scroller: HTMLElement, messageId: string) {
-  scroller.scrollTop = scroller.scrollHeight;
-  const message = document.getElementById(messageId);
-  if (message && !isMessageEndVisible(scroller, message))
-    message.scrollIntoView({ block: "end" });
-}
-
 export function Timeline({
   path,
   org,
@@ -502,7 +498,7 @@ export function Timeline({
   const [settings, setSettings] = useState(false);
   const [newContext, setNewContext] = useState(false);
   const action = useAction();
-  const [search] = useSearchParams();
+  const [search, setSearch] = useSearchParams();
   const canWrite = workspaceWrite && !channel.archived_at;
   const manager =
     canWrite &&
@@ -520,12 +516,16 @@ export function Timeline({
         (channel.posting_policy === "writers_only" && canWrite) ||
         (channel.posting_policy === "managers_only" && manager));
   const generation = useScopeGeneration(path);
-  const history = useInfiniteQuery({
-    ...channelHistoryOptions(path, generation),
-    refetchOnMount: "always",
-  });
-  const pages = readable(history)?.pages ?? [];
-  const historyRows = historyEntries(pages);
+  const view = useTimelineViewport();
+  const messageId = search.get("message");
+  const history = useChannelHistory(
+    path,
+    generation,
+    messageId,
+    view.visible,
+    onError,
+  );
+  const historyRows = history.rows;
   const loadedMessages = new Map(historyRows.map((entry) => [entry.id, entry]));
   const submission = useChannelComposer(
     path,
@@ -534,170 +534,86 @@ export function Timeline({
     channel.thread_epoch,
     loadedMessages,
     generation,
+    history.tail.data?.messages,
   );
+  const latestSeq = history.tail.data?.messages.at(-1)?.seq;
   const entries = acknowledgedHistory(
     historyRows,
-    submission.acknowledged ?? [],
+    history.selected
+      ? []
+      : (submission.acknowledged ?? []).filter(
+          ({ id, seq }) =>
+            loadedMessages.has(id) ||
+            (history.tail.data !== undefined && seq === (latestSeq ?? 0) + 1),
+        ),
   );
   const messages = new Map(entries.map((entry) => [entry.id, entry]));
-  const first = historyRows[0];
-  const lastEntry = entries.at(-1)?.seq;
-  const pendingKey = submission.entries.at(-1)?.key;
   const lastReadable = historyRows.findLast(
     (entry) => entry.entry_kind === "message" && !entry.deleted_at,
   );
-  const lastMessageId = pendingKey ? "" : `message-${entries.at(-1)?.id ?? ""}`;
-  const viewport = useRef<HTMLDivElement>(null);
-  const observedScrollTop = useRef(0);
-  const stickToEnd = useRef(true);
-  const tail = useRef<number | undefined>(undefined);
-  const prependAnchor = useRef<{ id: string; top: number } | undefined>(
-    undefined,
-  );
-  const anchor = search.get("message");
-  const anchorFound = !!anchor && entries.some(({ id }) => id === anchor);
-  const followedAnchor = useRef<string | null>(null);
-  const [seek, setSeek] = useState({ id: anchor, pages: 0 });
-  const seekPages = seek.id === anchor ? seek.pages : 0;
-  const hasNewer = pages.at(-1)?.has_more === true;
-  const waitingForHistory =
-    history.isPending ||
-    (!entries.length && !history.isFetchedAfterMount && history.isFetching);
-  const tailSettled =
-    history.isFetchedAfterMount &&
-    !history.isFetching &&
-    !history.error &&
-    !hasNewer;
-  const anchorMissing =
-    !!anchor &&
-    !anchorFound &&
-    history.isSuccess &&
-    !history.isFetching &&
-    (!history.hasPreviousPage || seekPages >= 10);
-  const [jump, setJump] = useState(false);
-  const [browsingHistory, setBrowsingHistory] = useState(false);
+  const lastId = submission.entries.length
+    ? ""
+    : `message-${entries.at(-1)?.id ?? ""}`;
   const { interruptedAt } = useWorkspaceProjection();
   const [dmProject, setDmProject] = useState(false);
   const identity = discussionIdentity(channel, account, people, t);
   const day = (at: string) => formatDate(locale, at, { dateStyle: "full" });
-  const {
-    fetchNextPage,
-    fetchPreviousPage,
-    hasPreviousPage,
-    isFetching,
-    error,
-  } = history;
+  const ready = history.selected ? history.selectedReady : !!history.tail.data;
+  const selected = history.selected;
+  const positioned =
+    selected &&
+    ("id" in selected
+      ? selected.id
+      : historyRows.find(({ seq }) => seq === selected.seq)?.id);
+  const handleScroll = useTimelinePosition(view, {
+    position: positioned ? `message-${positioned}` : undefined,
+    ready,
+    lastId,
+    lastReadableId: lastReadable ? `message-${lastReadable.id}` : undefined,
+    serverTailSeq: latestSeq,
+    hasEarlier: history.hasEarlier,
+    firstSeq: historyRows[0]?.seq,
+    autoEarlier: !history.earlierPending && !history.earlierError,
+    onEarlier: () => void history.loadEarlier(),
+  });
+  const waitingForHistory = !ready && !history.error;
+  const [showLoading, setShowLoading] = useState(false);
   useEffect(() => {
-    if (isFetching || error) return;
-    if (hasNewer) {
-      void fetchNextPage({ cancelRefetch: false });
-    } else if (anchor && !anchorFound && hasPreviousPage && seekPages < 10) {
-      setSeek({ id: anchor, pages: seekPages + 1 });
-      void fetchPreviousPage({ cancelRefetch: false });
-    }
-  }, [
-    anchor,
-    anchorFound,
-    hasPreviousPage,
-    hasNewer,
-    seekPages,
-    isFetching,
-    error,
-    fetchNextPage,
-    fetchPreviousPage,
-  ]);
-  function loadEarlier() {
-    setBrowsingHistory(true);
-    const item = first && document.getElementById(`message-${first.id}`);
-    if (item) {
-      stickToEnd.current = false;
-      prependAnchor.current = {
-        id: item.id,
-        top: item.getBoundingClientRect().top,
-      };
-    }
-    void fetchPreviousPage({ cancelRefetch: false });
-  }
-  function jumpToLatest() {
-    const scroller = viewport.current;
-    if (!scroller) return;
-    showLatest(scroller, lastMessageId);
-    observedScrollTop.current = scroller.scrollTop;
-    stickToEnd.current = true;
-    setBrowsingHistory(false);
-    setJump(false);
-  }
+    if (!waitingForHistory) return;
+    const timer = window.setTimeout(() => setShowLoading(true), 150);
+    return () => {
+      window.clearTimeout(timer);
+      setShowLoading(false);
+    };
+  }, [waitingForHistory]);
+  const firstUnread = history.tail.data?.first_unread_seq;
+  const [unreadBoundary, setUnreadBoundary] = useState<number>();
   useLayoutEffect(() => {
-    const scroller = viewport.current;
-    if (!scroller) return;
-    const initial = tail.current === undefined;
-    const appended = lastEntry !== undefined && lastEntry > (tail.current ?? 0);
-    const prepend = prependAnchor.current;
-    if (
-      prepend &&
-      (first?.id !== prepend.id.slice("message-".length) ||
-        !history.isFetchingPreviousPage)
-    ) {
-      const item = document.getElementById(prepend.id);
-      if (item)
-        scroller.scrollTop += item.getBoundingClientRect().top - prepend.top;
-      prependAnchor.current = undefined;
-    } else if (
-      anchorFound &&
-      tailSettled &&
-      followedAnchor.current !== anchor
-    ) {
-      // A cached tail can become history when the first fresh page arrives.
-      const latest = anchor === lastReadable?.id;
-      if (latest) showLatest(scroller, lastMessageId);
-      else
-        document
-          .getElementById(`message-${anchor}`)
-          ?.scrollIntoView({ block: "center" });
-      followedAnchor.current = anchor;
-      stickToEnd.current = latest;
-      setBrowsingHistory(!latest);
-      setJump(false);
-    } else if (
-      (!anchor || anchorMissing || followedAnchor.current === anchor) &&
-      (initial || appended || anchorMissing)
-    ) {
-      if (stickToEnd.current) showLatest(scroller, lastMessageId);
-      else if (appended) setJump(true);
-    }
-    // Scroll events arrive after layout. Remember the final browser position so
-    // clamped deep links and restored anchors do not count as scrolling back.
-    observedScrollTop.current = scroller.scrollTop;
-    tail.current = lastEntry;
-  }, [
-    anchor,
-    anchorFound,
-    anchorMissing,
-    first?.id,
-    lastEntry,
-    lastMessageId,
-    lastReadable?.id,
-    tailSettled,
-    history.isFetchingPreviousPage,
-  ]);
-  useLayoutEffect(() => {
-    if (pendingKey && viewport.current && stickToEnd.current) {
-      showLatest(viewport.current, "");
-      observedScrollTop.current = viewport.current.scrollTop;
-    }
-  }, [pendingKey]);
+    if (unread && firstUnread != null) setUnreadBoundary(firstUnread);
+  }, [firstUnread, unread]);
+  const reviewedTail = history.revisionFor(lastReadable?.seq);
   const readCursor = useReadCursor({
     path,
     account,
-    viewport,
+    viewport: view.viewport,
     candidate: unread ? lastReadable : undefined,
-    requestedAt: pages.at(-1)?.requestedAt ?? 0,
+    requestedAt: Math.min(
+      history.tail.data?.requestedAt ?? 0,
+      reviewedTail?.data?.requestedAt ?? 0,
+    ),
     interruptedAt,
     followLatest:
-      !browsingHistory &&
-      tailSettled &&
-      (!anchor || anchorFound || anchorMissing),
-    refreshTime: history.dataUpdatedAt,
+      view.mode === "followLatest" &&
+      history.tailFresh &&
+      !!reviewedTail?.data &&
+      !reviewedTail.isFetching &&
+      !reviewedTail.error,
+    refreshTime: Math.max(
+      history.tail.dataUpdatedAt,
+      reviewedTail?.dataUpdatedAt ?? 0,
+    ),
+    refreshTail: (options) =>
+      history.refreshVisibleTail(options, lastReadable?.seq),
     onError,
   });
   const refresh = (fn: () => Promise<void>) =>
@@ -822,29 +738,30 @@ export function Timeline({
           />
         </Dialog>
       )}
+      {!selected &&
+        unreadBoundary != null &&
+        (historyRows[0]?.seq ?? 0) > unreadBoundary && (
+          <div className="timeline-first-unread">
+            <Button
+              size="sm"
+              variant="quiet"
+              onClick={() => {
+                view.setMode("seeking");
+                history.seekUnread(unreadBoundary);
+              }}
+            >
+              {t("chat.firstUnread")}
+            </Button>
+          </div>
+        )}
       <div
         className="discussion-history"
-        ref={viewport}
+        ref={view.viewport}
         tabIndex={0}
-        onScroll={(event) => {
-          const scroller = event.currentTarget;
-          const top = scroller.scrollTop;
-          const previous = observedScrollTop.current;
-          if (top === previous) return;
-          observedScrollTop.current = top;
-          const remaining = scroller.scrollHeight - top - scroller.clientHeight;
-          const last = document.getElementById(lastMessageId);
-          const returned =
-            browsingHistory &&
-            top > previous &&
-            (remaining <= 1 || (last && isMessageEndVisible(scroller, last)));
-          if (returned) setBrowsingHistory(false);
-          stickToEnd.current =
-            (!browsingHistory || !!returned) && remaining < 42;
-          if (returned || stickToEnd.current) setJump(false);
-        }}
+        aria-busy={waitingForHistory || undefined}
+        onScroll={(event) => handleScroll(event.currentTarget, !!selected)}
       >
-        <div className="discussion-history-inner">
+        <div className="discussion-history-inner" ref={view.inner}>
           {channel.loop_guard_paused === true && (
             <GuardPaused
               allowResume={manager}
@@ -863,16 +780,17 @@ export function Timeline({
           <ErrorState
             error={action.error ?? history.error ?? readCursor.error}
             {...(history.error
-              ? { again: () => void history.refetch() }
+              ? { again: () => void history.retry() }
               : readCursor.error
                 ? { again: readCursor.markRead }
                 : {})}
           />
-          {waitingForHistory && <SurfaceSkeleton kind="timeline" />}
-          {history.isSuccess &&
+          {waitingForHistory && showLoading && (
+            <SurfaceSkeleton kind="timeline" />
+          )}
+          {ready &&
             !waitingForHistory &&
-            !anchor &&
-            !hasNewer &&
+            !selected &&
             !entries.length &&
             !submission.entries.length && (
               <EmptyState
@@ -880,15 +798,21 @@ export function Timeline({
                 title={t(canSend ? "chat.firstMessage" : "chat.noMessages")}
               />
             )}
-          {anchorMissing && (
+          {history.missing && (
             <p className="muted" role="status">
               {t("chat.messageNotFound")}
             </p>
           )}
-          {history.hasPreviousPage && (
-            <Button disabled={history.isFetching} onClick={loadEarlier}>
-              {t("chat.olderMessages")}
-            </Button>
+          {history.hasEarlier && (
+            <div ref={view.sentinel} className="timeline-earlier">
+              <Button
+                disabled={history.earlierPending}
+                onClick={() => void history.loadEarlier()}
+              >
+                {t("chat.olderMessages")}
+              </Button>
+              <ErrorState error={history.earlierError} />
+            </div>
           )}
           <ol className="discussion-messages">
             {entries.map((entry, index) => {
@@ -913,11 +837,17 @@ export function Timeline({
                       <time dateTime={entry.created_at}>{date}</time>
                     </li>
                   )}
+                  {entry.seq === unreadBoundary && (
+                    <li className="timeline-new-divider">
+                      {t("chat.newMessages")}
+                    </li>
+                  )}
                   {entry.entry_kind === "context_divider" ? (
                     <li
                       key={entry.id}
                       className="discussion-context"
                       id={`message-${entry.id}`}
+                      data-message-seq={entry.seq}
                     >
                       <span>{t("chat.resetContext")}</span>
                       <time className="meta" dateTime={entry.created_at}>
@@ -953,6 +883,7 @@ export function Timeline({
                       canWrite={canWrite}
                       canSend={canSend}
                       attachmentsEnabled={attachmentsEnabled}
+                      inView={history.inView(entry.seq)}
                       privateSource={channel.kind !== "public"}
                       selected={search.get("message") === entry.id}
                       onError={onError}
@@ -981,14 +912,22 @@ export function Timeline({
         </div>
       </div>
       <div className="discussion-compose-area">
-        {(jump || browsingHistory) && (
+        {(view.mode === "readingHistory" || selected) && (
           <Button
             variant="secondary"
             size="sm"
             className="timeline-jump"
-            onClick={jumpToLatest}
+            onClick={() => {
+              view.setMode("seeking");
+              history.jumpLatest();
+              if (messageId) {
+                const next = new URLSearchParams(search);
+                next.delete("message");
+                setSearch(next, { replace: true });
+              }
+            }}
           >
-            {t("chat.jumpLatest")} ↓
+            {t(view.newMessages ? "chat.newMessages" : "chat.jumpLatest")} ↓
           </Button>
         )}
         <div className="discussion-compose-gutter">

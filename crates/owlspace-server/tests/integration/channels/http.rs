@@ -1956,3 +1956,186 @@ async fn channel_responder_legacy_settings_and_reply_replay_keep_their_intent() 
         result
     );
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn metadata_tags_and_positioned_history_preserve_channel_authority() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let (_, member) = f.person("tag-outsider@example.test", "member").await;
+    let owner = Credential::Browser(&owner);
+    let member = Credential::Browser(&member);
+    let list = format!("{}/channels", f.root(BROWSER));
+    let defaults = f.send(owner, Method::GET, &list, Value::Null, S::OK).await;
+    assert_eq!(defaults[0]["tags"], json!([]));
+    let general = format!("{list}/{}", uid(&defaults[0]["id"]));
+    f.send(owner, Method::PATCH, &general, json!({
+        "action":"set_metadata","expected_revision":defaults[0]["revision"],"name":"not-general",
+    }), S::BAD_REQUEST).await;
+    let general_tagged = f.send(owner, Method::PATCH, &general, json!({
+        "action":"set_metadata","expected_revision":defaults[0]["revision"],"tags":["Welcome"],
+    }), S::OK).await;
+    assert_eq!(general_tagged["name"], "general");
+    assert_eq!(general_tagged["tags"], json!(["Welcome"]));
+
+    let private = f.send(owner, Method::POST, &list, json!({
+        "kind":"private","name":"Private","topic":"Original topic","posting_policy":"managers_only",
+        "tags":["  Re\u{301}sume\u{301} ","RÉSUMÉ","Straße","STRASSE","研发"],
+    }), S::CREATED).await;
+    assert_eq!(private["tags"], json!(["Résumé", "Straße", "研发"]));
+    assert_eq!(private["tag_keys"], json!(["résumé", "strasse", "研发"]));
+    let private_id = uid(&private["id"]);
+    let path = format!("{list}/{private_id}");
+    let metadata = |revision: &Value, tags: Value| {
+        json!({
+            "action":"set_metadata", "expected_revision":revision, "tags":tags,
+        })
+    };
+    for tags in [
+        json!(["a", "b", "c", "d", "e", "f"]),
+        json!([" "]),
+        json!(["\nsecret"]),
+        json!(["🙂".repeat(33)]),
+    ] {
+        f.send(
+            owner,
+            Method::PATCH,
+            &path,
+            metadata(&private["revision"], tags),
+            S::BAD_REQUEST,
+        )
+        .await;
+    }
+    f.send(
+        member,
+        Method::PATCH,
+        &path,
+        metadata(&private["revision"], json!([])),
+        S::NOT_FOUND,
+    )
+    .await;
+    let renamed = f
+        .send(
+            owner,
+            Method::PATCH,
+            &path,
+            json!({
+                "action":"set_metadata","expected_revision":private["revision"],"name":"Renamed",
+            }),
+            S::OK,
+        )
+        .await;
+    assert_eq!(renamed["tags"], private["tags"]);
+    assert_eq!(renamed["posting_policy"], "managers_only");
+    assert_eq!(renamed["topic"], "Original topic");
+    f.send(
+        owner,
+        Method::PATCH,
+        &path,
+        metadata(&private["revision"], json!([])),
+        S::CONFLICT,
+    )
+    .await;
+    let legacy = f.send(owner, Method::PATCH, &path, json!({
+        "action":"update","expected_revision":renamed["revision"],"name":"Renamed","topic":"Updated",
+    }), S::OK).await;
+    assert_eq!(legacy["tags"], private["tags"]);
+    let outsider = f.send(member, Method::GET, &list, Value::Null, S::OK).await;
+    assert_eq!(outsider.as_array().unwrap().len(), 1);
+    assert_eq!(outsider[0]["tags"], json!(["Welcome"]));
+
+    let timeline = format!("{path}/messages");
+    let first = f
+        .send(
+            owner,
+            Method::POST,
+            &timeline,
+            json!({"body":"First","expected_thread_epoch":1}),
+            S::CREATED,
+        )
+        .await;
+    let first_id = uid(&first["id"]);
+    // Use the same scoped, contiguous rows as ordinary appends without hundreds of HTTP writes.
+    sqlx::query("INSERT INTO channel_messages (organization_id, workspace_id, channel_id, id, seq, entry_kind, thread_epoch, author_account_id, body)
+        SELECT m.organization_id, m.workspace_id, m.channel_id, gen_random_uuid(), n, 'message', 1, m.author_account_id, 'Later'
+        FROM channel_messages m CROSS JOIN generate_series(2, 525) n
+        WHERE (m.organization_id, m.workspace_id, m.channel_id, m.id) = ($1, $2, $3, $4)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(private_id).bind(first_id)
+        .execute(&f.pool).await.unwrap();
+    let latest = f
+        .send(owner, Method::GET, &timeline, Value::Null, S::OK)
+        .await;
+    assert_eq!(latest["messages"][0]["seq"], 476);
+    assert_eq!(latest["first_unread_seq"], 1);
+    let position = format!("{timeline}?around_message_id={first_id}&limit=2");
+    let located = f
+        .send(owner, Method::GET, &position, Value::Null, S::OK)
+        .await;
+    assert_eq!(located["messages"][0]["id"], first["id"]);
+    assert_eq!(located["next_after_seq"], 2);
+    f.send(member, Method::GET, &position, Value::Null, S::NOT_FOUND)
+        .await;
+    f.send(
+        owner,
+        Method::GET,
+        &format!("{general}/messages?around_message_id={first_id}"),
+        Value::Null,
+        S::NOT_FOUND,
+    )
+    .await;
+    f.send(
+        owner,
+        Method::GET,
+        &format!("{position}&after_seq=0"),
+        Value::Null,
+        S::BAD_REQUEST,
+    )
+    .await;
+    f.send(
+        owner,
+        Method::DELETE,
+        &format!("{timeline}/{first_id}?expected_revision=1"),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    let located = f
+        .send(owner, Method::GET, &position, Value::Null, S::OK)
+        .await;
+    assert!(!located["messages"][0]["deleted_at"].is_null());
+    let latest = f
+        .send(owner, Method::GET, &timeline, Value::Null, S::OK)
+        .await;
+    assert_eq!(latest["first_unread_seq"], 2);
+
+    let cleared = f
+        .send(
+            owner,
+            Method::PATCH,
+            &path,
+            metadata(&legacy["revision"], json!([])),
+            S::OK,
+        )
+        .await;
+    assert_eq!(cleared["tags"], json!([]));
+    let archived = f
+        .send(
+            owner,
+            Method::PATCH,
+            &path,
+            json!({"action":"archive","expected_revision":cleared["revision"]}),
+            S::OK,
+        )
+        .await;
+    f.send(
+        owner,
+        Method::PATCH,
+        &path,
+        metadata(&archived["revision"], json!(["No"])),
+        S::FORBIDDEN,
+    )
+    .await;
+}

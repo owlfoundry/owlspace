@@ -67,14 +67,27 @@ async function refreshWorkspaceDomains(
 ) {
   client.removeQueries({
     type: "inactive",
-    predicate: ({ queryKey }) =>
-      (isDiscussionBodyQuery(queryKey) &&
-        workspaceEventQuery(queryKey, scope, topic)) ||
-      ((topic === "organization" ||
-        topic === "workspace" ||
-        topic === "channels") &&
-        isDiscussionDetail(queryKey, scope) &&
-        !isLocalChannelState(queryKey)),
+    predicate: (query) => {
+      const { queryKey } = query;
+      if (query.getObserversCount() > 0) return false;
+      // A prepend subscribes to its fixed browse page only after the GET.
+      if (
+        queryKey[3] === "channels" &&
+        queryKey[5] === "history" &&
+        queryKey[7] === "browse" &&
+        query.state.fetchStatus === "fetching"
+      )
+        return false;
+      return (
+        (isDiscussionBodyQuery(queryKey) &&
+          workspaceEventQuery(queryKey, scope, topic)) ||
+        ((topic === "organization" ||
+          topic === "workspace" ||
+          topic === "channels") &&
+          isDiscussionDetail(queryKey, scope) &&
+          !isLocalChannelState(queryKey))
+      );
+    },
   });
   const matching = (key: readonly unknown[]) =>
     !isChatFilesQuery(key, scope) && workspaceEventQuery(key, scope, topic);
@@ -86,21 +99,26 @@ async function refreshWorkspaceDomains(
     key[3] === "cards" && key[5] === "attachments";
   const dependsOnComment = (key: readonly unknown[]) =>
     revisionPinnedComment(key) || commentAttachments(key);
-  // Invalidation joins an initial GET without cached data. A channel tail
-  // started before this recovery or hint cannot establish the current cursor.
+  // Invalidation joins a GET with no cached data, and doesn’t refetch
+  // offscreen blocks. Cancel those older reads before marking them stale.
   await client.cancelQueries({
-    type: "active",
     fetchStatus: "fetching",
     predicate: ({ queryKey, state }) =>
-      state.data === undefined &&
-      queryKey[0] === "workspace" &&
       queryKey[3] === "channels" &&
       queryKey[5] === "history" &&
+      (queryKey[7] === "block" ||
+        (queryKey.length === 7 && state.data === undefined)) &&
       matching(queryKey),
   });
   await client.invalidateQueries({
     predicate: ({ queryKey }) =>
-      matching(queryKey) && !dependsOnComment(queryKey),
+      matching(queryKey) &&
+      !dependsOnComment(queryKey) &&
+      !(
+        queryKey[3] === "channels" &&
+        queryKey[5] === "history" &&
+        queryKey[7] === "browse"
+      ),
   });
   // Revalidate children after loading the list: a comment can have a new
   // revision or be deleted while its previous observers are still mounted.

@@ -448,19 +448,7 @@ export function AppShell({
         : boards.find((item) => item.id === reference)?.name
       : section === "channels" || section === "dms"
         ? (() => {
-            const showDirectory = Boolean(
-              where.state &&
-              typeof where.state === "object" &&
-              "conversationDirectory" in where.state,
-            );
-            const channel = discussions.find(
-              (item) =>
-                item.id === reference ||
-                (!reference &&
-                  !showDirectory &&
-                  section === "channels" &&
-                  item.is_default),
-            );
+            const channel = discussions.find((item) => item.id === reference);
             if (!channel) return;
             const { name } = discussionIdentity(
               channel,
@@ -508,6 +496,7 @@ export function AppShell({
       people={people}
       unread={unread ?? 0}
       canCreateChannel={canCreateChannel}
+      workspaceAdmin={canManageWorkspace(org, workspace)}
       allowed={new Set(availableNavigation.map((item) => item.section))}
       close={() => setDrawer(false)}
       onSearch={search}

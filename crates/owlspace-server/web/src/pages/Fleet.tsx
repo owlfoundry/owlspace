@@ -26,8 +26,12 @@ import { useLocalNavigation } from "../shell/NavigationGuard";
 import { useSettingsEntry } from "../shell/SettingsNav";
 import { ListPage } from "../components/layout/PageLayout";
 import { AgentMessage } from "./fleet/AgentMessage";
-import { AgentBadge, LocalMachineSteps } from "./fleet/LocalMachineSteps";
 import {
+  AgentBadge as AgentIllustrationMark,
+  LocalMachineSteps,
+} from "./fleet/LocalMachineSteps";
+import {
+  AgentBadge,
   Button,
   Dialog,
   EmptyState,
@@ -56,7 +60,12 @@ import {
   SchedulingInstructions,
 } from "./fleet/Agents";
 import { DispatchGroups } from "./fleet/Groups";
-import { AgentIdentity, MachineMark, runtimeName } from "./fleet/Runtime";
+import {
+  AgentIdentity,
+  MachineMark,
+  agentRuntimeIcon,
+  runtimeName,
+} from "./fleet/Runtime";
 import { AgentRuntimeAccounts } from "./fleet/AgentRuntimeAccounts";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 
@@ -544,7 +553,7 @@ function AgentSourceIllustration() {
         rx="5"
       />
       <path d="M33 46h12v8H33zm6 8v3m-4 0h8m9-10h25m-25 6h14" />
-      <AgentBadge />
+      <AgentIllustrationMark />
     </svg>
   );
 }
@@ -560,6 +569,7 @@ export function AgentsPage(props: FleetProps) {
   const params = new URLSearchParams(where.search);
   const [adding, setAdding] = useState(false);
   const [agentId, setAgentId] = useState<string>();
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>("overview");
   const requested = params.get("machine")?.trim() || undefined;
   const selected =
     requested &&
@@ -671,9 +681,10 @@ export function AgentsPage(props: FleetProps) {
       {t("runtime.addAgent")}
     </Button>
   );
-  const inspect = (id?: string) =>
+  const inspect = (id?: string, tab: InspectorTab = "overview") =>
     guard?.run(() => {
       setAgentId(id);
+      setInspectorTab(tab);
       if (requestedAgent) {
         params.delete("agent");
         filters(agentsQuery(params.toString()), true);
@@ -720,7 +731,7 @@ export function AgentsPage(props: FleetProps) {
     return { needsSetup, tone, label };
   };
   return (
-    <ListPage className="operations-page runtime-page">
+    <ListPage className="operations-page runtime-page agent-directory-page">
       <WorkspaceHeading title={t("settings.agents")}>
         {people.fleet.length > 0 &&
           (busy || roster.length > 0 || selected) &&
@@ -814,61 +825,62 @@ export function AgentsPage(props: FleetProps) {
           {roster.map(({ machine, agent }) => {
             const capabilities = message(agent, machine);
             const status = agentStatus(agent, capabilities);
-            const credentialHintId = `agent-credential-${agent.agent_id}`;
+            const harness = agent.observed_runtime_state?.effective.harness;
             return (
-              <li
-                className="runtime-row agent-colleague-row"
-                key={agent.agent_id}
-              >
+              <li className="agent-colleague-row" key={agent.agent_id}>
                 <button
                   type="button"
                   className="agent-roster-identity"
                   onClick={() => inspect(agent.agent_id)}
                 >
-                  <AgentIdentity
-                    agent={agent}
-                    secondary={
-                      <>
-                        <bdi>{machine.name}</bdi>
-                        <span aria-hidden="true">·</span>
-                        <span>
-                          {machine.kind === "local_daemon"
-                            ? t("provider.local")
-                            : t("runtime.cloudSources")}
-                        </span>
-                      </>
-                    }
+                  <AgentBadge
+                    name={agent.name}
+                    status={agent.presence}
+                    {...agentRuntimeIcon(harness)}
                   />
-                </button>
-                <div className="row agent-readiness">
-                  <span id={credentialHintId}>
-                    <Pill tone={status.tone}>{status.label}</Pill>
+                  <span className="agent-roster-copy">
+                    <span className="row operation-wrap agent-roster-name">
+                      <strong>
+                        <bdi>{agent.name}</bdi>
+                      </strong>
+                      <Pill tone={status.tone}>{status.label}</Pill>
+                    </span>
+                    <span className="meta">
+                      <bdi>
+                        {harness
+                          ? runtimeName(harness)
+                          : t("runtime.noneSelected")}
+                      </bdi>{" "}
+                      · <bdi>{machine.name}</bdi>
+                    </span>
                   </span>
-                </div>
-                <div className="row operation-wrap agent-row-actions">
-                  <AgentMessage
-                    key={where.key}
-                    scope={scope}
-                    account={props.account}
-                    agent={agent}
-                    destination={destination}
-                    refresh={refresh}
-                    credentialHintId={credentialHintId}
-                    offlineQueueLabel
-                    buttonVariant="secondary"
-                    isViewer={props.workspace.effective_role === "viewer"}
-                    {...capabilities}
-                  />
-                  <Button
-                    variant="quiet"
-                    size="sm"
-                    aria-label={t("runtime.detailsForAgent", {
-                      name: agent.name,
-                    })}
-                    onClick={() => inspect(agent.agent_id)}
-                  >
-                    {t("common.details")}
-                  </Button>
+                </button>
+                <div className="agent-row-actions">
+                  {status.needsSetup ? (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      aria-label={t("runtime.detailsForAgent", {
+                        name: agent.name,
+                      })}
+                      onClick={() => inspect(agent.agent_id, "runtime")}
+                    >
+                      {t("agents.configureBinding")}
+                    </Button>
+                  ) : (
+                    <AgentMessage
+                      key={where.key}
+                      scope={scope}
+                      account={props.account}
+                      agent={agent}
+                      destination={destination}
+                      refresh={refresh}
+                      offlineQueueLabel
+                      buttonVariant="secondary"
+                      isViewer={props.workspace.effective_role === "viewer"}
+                      {...capabilities}
+                    />
+                  )}
                 </div>
               </li>
             );
@@ -886,6 +898,7 @@ export function AgentsPage(props: FleetProps) {
           <AgentInspectorDrawer
             key={inspector.agent.agent_id}
             inspector={inspector}
+            initialTab={requestedAgent ? "overview" : inspectorTab}
             roster={roster}
             props={props}
             runtime={runtime}
@@ -921,6 +934,7 @@ type InspectorTab = "overview" | "instructions" | "runtime";
 
 function AgentInspectorDrawer({
   inspector,
+  initialTab,
   roster,
   props,
   runtime,
@@ -935,6 +949,7 @@ function AgentInspectorDrawer({
   close,
 }: {
   inspector: { machine: Machine; agent: Agent };
+  initialTab: InspectorTab;
   roster: readonly { machine: Machine; agent: Agent }[];
   props: FleetProps;
   runtime: Runtime;
@@ -953,7 +968,7 @@ function AgentInspectorDrawer({
   close: () => void;
 }) {
   const { t } = useLocale();
-  const [tab, setTab] = useState<InspectorTab>("overview");
+  const [tab, setTab] = useState(initialTab);
   const { machine, agent } = inspector;
   const { authority, scope, refresh } = runtime;
   const path = { ...scope, machine: machine.machine_id };
@@ -1175,6 +1190,7 @@ function AgentInspectorDrawer({
                 authority.workspaceWrite
               }
               edit={editSettings}
+              editLane={machine.owned_by_me && editSettings}
               floatingSaveBar
               includeInstructions={false}
               cleanup={

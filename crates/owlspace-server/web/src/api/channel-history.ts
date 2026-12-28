@@ -1,43 +1,38 @@
-import { replaceEqualDeep, type InfiniteData } from "@tanstack/react-query";
 import type { Schema } from "./session";
 
 export type HistoryCursor =
-  { before_seq: number } | { after_seq: number } | null;
-type History = Pick<
-  Schema<"ChannelHistory">,
-  "messages" | "has_earlier" | "has_more"
->;
+  | { before_seq: number }
+  | { after_seq: number }
+  | { around_message_id: string };
+export type HistoryPage = Schema<"ChannelHistory"> & { requestedAt: number };
+export type MessageRow = Schema<"MessageSummary">;
 
-export const initialHistoryCursor: HistoryCursor = null;
-
-export function earlierHistoryCursor(page: History): HistoryCursor | undefined {
-  const first = page.messages[0];
-  return page.has_earlier && first ? { before_seq: first.seq } : undefined;
+// Only server pages belong here. A receipt is a display overlay, not evidence
+// that the sequences between its position and the loaded tail were fetched.
+export async function refreshChannelTail(
+  previous: HistoryPage | undefined,
+  fetchPage: (_cursor?: HistoryCursor) => Promise<HistoryPage>,
+): Promise<HistoryPage> {
+  const boundary = previous?.messages.at(-1)?.seq;
+  if (!previous || boundary === undefined) return fetchPage();
+  let page = await fetchPage({ after_seq: boundary });
+  const requestedAt = page.requestedAt;
+  const appended = [...page.messages];
+  while (page.has_more && page.next_after_seq != null) {
+    page = await fetchPage({ after_seq: page.next_after_seq });
+    appended.push(...page.messages);
+  }
+  return {
+    ...page,
+    has_earlier: previous.has_earlier,
+    requestedAt,
+    messages: [...previous.messages, ...appended],
+  };
 }
 
-// During refetch, TanStack rebuilds the loaded window forward from its oldest
-// cursor. Even a backward page must be able to lead into the next forward page.
-export function laterHistoryCursor(page: History): HistoryCursor | undefined {
-  const last = page.messages.at(-1);
-  return last ? { after_seq: last.seq } : undefined;
-}
-
-// Commit the fixed boundary with the first nonempty page, before any observer
-// or WebSocket invalidation can schedule a refetch of the moving tail.
-export function shareHistoryWindow(previous: unknown, incoming: unknown) {
-  const window = incoming as InfiniteData<History, HistoryCursor>;
-  const firstSeq = window.pages[0]?.messages[0]?.seq;
-  const next =
-    window.pageParams[0] === null && firstSeq !== undefined
-      ? {
-          ...window,
-          pageParams: [
-            { after_seq: firstSeq - 1 },
-            ...window.pageParams.slice(1),
-          ],
-        }
-      : window;
-  return replaceEqualDeep(previous, next);
+export const historyBlockSize = 50;
+export function historyBlock(seq: number) {
+  return Math.floor((seq - 1) / historyBlockSize) * historyBlockSize;
 }
 
 export function acknowledgedHistory(
@@ -53,10 +48,15 @@ export function acknowledgedHistory(
   return [...entries.values()].sort((first, second) => first.seq - second.seq);
 }
 
-export function historyEntries(pages: History[]) {
-  const entries = new Map<number, History["messages"][number]>();
+export function historyEntries(
+  pages: ReadonlyArray<Pick<HistoryPage, "messages">>,
+) {
+  const entries = new Map<number, MessageRow>();
   for (const { messages } of pages) {
-    for (const message of messages) entries.set(message.seq, message);
+    for (const message of messages) {
+      if ((entries.get(message.seq)?.revision ?? -1) <= message.revision)
+        entries.set(message.seq, message);
+    }
   }
   return [...entries.values()].sort((first, second) => first.seq - second.seq);
 }

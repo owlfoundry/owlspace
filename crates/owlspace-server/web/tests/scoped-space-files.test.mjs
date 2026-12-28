@@ -1269,8 +1269,8 @@ test("Personal uploads and Promote-to-Personal gate conservatively while persona
     const drawerButtons = dom
       .findAll(dom.container, (node) => node.tagName === "BUTTON")
       .map((node) => node.textContent);
-    assert.ok(drawerButtons.includes("Promote / Copy"));
-    assert.ok(drawerButtons.includes("Delete path"));
+    assert.ok(drawerButtons.includes("Copy to…"));
+    assert.ok(drawerButtons.includes("Delete file"));
     assert.equal(drawerButtons.includes("Upload new version"), false);
 
     // Retry succeeds with unlimited quota -> Upload enables cleanly.

@@ -41,7 +41,8 @@ import {
   isDm,
   refreshDiscussions,
 } from "../api/discussions";
-import { api, required, type Schema } from "../api/session";
+import { api, required, useScopeGeneration, type Schema } from "../api/session";
+import { channelHistoryOptions } from "../api/discussion-queries";
 import { accessLost, readable, type Scope } from "../api/workspace";
 import { field, useAction } from "../components/ui/action";
 import { AgentLabel } from "../components/AgentLabel";
@@ -54,6 +55,9 @@ import {
   isReadOnly,
   type WorkspaceProps,
 } from "./Workspace";
+import { ChannelDirectory } from "./discussions/ChannelDirectory";
+import { TagField } from "./discussions/ChannelTags";
+import { tagGroups, type TagChoice } from "../api/channel-tags";
 import { ConversationDirectory } from "./discussions/ConversationDirectory";
 import { ChannelGuide, DirectGuide } from "./discussions/DiscussionGuides";
 import { ResponderField } from "./discussions/Settings";
@@ -115,12 +119,14 @@ function CreateChannel({
   people,
   scope,
   kinds,
+  suggestions,
   select,
   close,
 }: {
   scope: Scope;
   people: People;
   kinds: Schema<"ChannelVisibility">[];
+  suggestions: TagChoice[];
   select: (_id: string) => void;
   close: () => void;
 }) {
@@ -130,6 +136,7 @@ function CreateChannel({
     kinds[0] ?? "public",
   );
   const [responder, setResponder] = useState("");
+  const [tags, setTags] = useState<string[]>([]);
   return (
     <Dialog
       open
@@ -154,6 +161,7 @@ function CreateChannel({
                   kind,
                   name: field(data, "name"),
                   topic: field(data, "topic"),
+                  tags,
                   default_response_agent_id: responder || null,
                 },
               }),
@@ -185,6 +193,12 @@ function CreateChannel({
         <Field label={t("chat.topic")}>
           <Input name="topic" />
         </Field>
+        <TagField
+          tags={tags}
+          setTags={setTags}
+          suggestions={suggestions}
+          disabled={action.pending}
+        />
         <ResponderField
           people={people}
           privateRoom={visibility === "private"}
@@ -237,6 +251,7 @@ function Selected({
   const { t } = useLocale();
   const { search, hash } = useLocation();
   const path = { ...scope, channel: id };
+  const generation = useScopeGeneration(path);
   const detail = useQuery({
     ...channelOptions(path),
     refetchOnMount: "always",
@@ -246,6 +261,16 @@ function Selected({
   const authorized = useRef(false);
   const fresh = detail.isFetchedAfterMount && detail.isSuccess;
   const lost = accessLost(detail.error);
+  useQuery({
+    ...channelHistoryOptions(path, generation),
+    enabled: !lost,
+    refetchOnMount: "always",
+  });
+  const [showLoading, setShowLoading] = useState(false);
+  useEffect(() => {
+    const timer = window.setTimeout(() => setShowLoading(true), 150);
+    return () => window.clearTimeout(timer);
+  }, []);
   const channel =
     fresh || (authorized.current && !lost) ? detail.data : undefined;
   useEffect(() => {
@@ -300,13 +325,16 @@ function Selected({
             error={detail.error}
             again={() => void detail.refetch()}
           />
-        ) : (
-          <SurfaceSkeleton kind="timeline" />
-        )}
+        ) : showLoading ? (
+          <div className="discussion-history" aria-busy="true">
+            <SurfaceSkeleton kind="timeline" />
+          </div>
+        ) : null}
       </>
     );
   return (
     <Timeline
+      key={generation}
       path={path}
       org={org}
       channel={channel}
@@ -428,16 +456,7 @@ export function Discussions({
   const agentsBase = runtimeReader({ org, workspace })
     ? workspacePath(tenancy, org, workspace, "agents")
     : undefined;
-  const showDirectory = Boolean(
-    where.state &&
-    typeof where.state === "object" &&
-    "conversationDirectory" in where.state,
-  );
-  const selected =
-    reference ??
-    (showDirectory || direct
-      ? undefined
-      : items.find((channel) => channel.is_default)?.id);
+  const selected = reference;
   const cardLink = (id: string) =>
     `${workspacePath(tenancy, org, workspace, "cards")}/${id}`;
   const select = (id: string) => navigate(`${base}/${id}`);
@@ -490,9 +509,40 @@ export function Discussions({
         direct ? "discussions.backToDms" : "discussions.backToChannels",
       )}
       icon={<Icon name="back" />}
-      onClick={() => navigate(base, { state: { conversationDirectory: true } })}
+      onClick={() => navigate(base)}
     />
   ) : undefined;
+
+  if (!direct && !selected)
+    return (
+      <CanvasPage className="discussion-surface channel-directory-page">
+        <WorkBar>{!empty && createChannelAction}</WorkBar>
+        {list.error ? (
+          <ErrorState error={list.error} again={() => void list.refetch()} />
+        ) : list.isPending ? (
+          <SurfaceSkeleton kind="list" />
+        ) : items.length ? (
+          <ChannelDirectory channels={items} base={base} />
+        ) : (
+          <EmptyState
+            illustration={<ChannelGuide />}
+            title={t("discussions.noReadableChannels")}
+          >
+            {createChannelAction}
+          </EmptyState>
+        )}
+        {openNew && canCreateChannel && (
+          <CreateChannel
+            people={people}
+            scope={scope}
+            kinds={kinds}
+            suggestions={tagGroups(items).map(({ tag }) => tag)}
+            select={select}
+            close={() => setOpenCreate(false)}
+          />
+        )}
+      </CanvasPage>
+    );
 
   return (
     <CanvasPage
@@ -740,6 +790,7 @@ export function Discussions({
           people={people}
           scope={scope}
           kinds={kinds}
+          suggestions={tagGroups(allChannels).map(({ tag }) => tag)}
           select={select}
           close={() => setOpenCreate(false)}
         />

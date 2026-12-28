@@ -33,6 +33,7 @@ pub(super) async fn list(ctx: Context) -> Result<Response> {
                 channel: channel_dto(row.channel)?,
                 has_unread: row.has_unread,
                 has_unread_mention: row.has_unread_mention,
+                can_manage: Some(caller.can_write && row.has_management_role),
                 can_send,
             })
         })
@@ -128,6 +129,7 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
 pub(super) struct HistoryQuery {
     after_seq: Option<i64>,
     before_seq: Option<i64>,
+    around_message_id: Option<uuid::Uuid>,
     limit: Option<i64>,
 }
 
@@ -137,11 +139,11 @@ pub(super) async fn history(
 ) -> Result<Response> {
     let (mut tx, cursor) = ctx.read(WorkspaceAction::Read).await?;
     let limit = query.limit.unwrap_or(50);
-    let window = match (query.after_seq, query.before_seq) {
-        (Some(_), Some(_)) => return Err(ChannelError::Invalid("use only one timeline cursor")),
-        (Some(seq), None) => HistoryWindow::After(seq),
-        (None, Some(seq)) => HistoryWindow::Before(seq),
-        (None, None)
+    let window = match (query.after_seq, query.before_seq, query.around_message_id) {
+        (Some(seq), None, None) => HistoryWindow::After(seq),
+        (None, Some(seq), None) => HistoryWindow::Before(seq),
+        (None, None, Some(id)) => HistoryWindow::FromMessage(id),
+        (None, None, None)
             if matches!(
                 ctx.credential.surface(),
                 crate::auth::files::Surface::Machine
@@ -149,7 +151,8 @@ pub(super) async fn history(
         {
             HistoryWindow::After(0)
         }
-        (None, None) => HistoryWindow::Latest,
+        (None, None, None) => HistoryWindow::Latest,
+        _ => return Err(ChannelError::Invalid("use only one timeline cursor")),
     };
     let mut slice = ctx
         .service()
@@ -198,6 +201,7 @@ pub(crate) fn history_page(slice: HistorySlice, budget: usize) -> Result<dto::Ch
         has_earlier: slice.earlier,
         has_more: false,
         next_after_seq: None,
+        first_unread_seq: slice.first_unread_seq,
     };
     let base = serde_json::to_vec(&page)
         .map_err(|_| AuthError::Internal)?
@@ -321,6 +325,12 @@ pub(crate) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
         },
         name: channel.name,
         topic: channel.topic,
+        tag_keys: channel
+            .tags
+            .iter()
+            .map(|tag| channels::tag_key(tag))
+            .collect(),
+        tags: channel.tags,
         instructions: channel.instructions,
         project_id: channel.project_id,
         is_default: channel.is_default,

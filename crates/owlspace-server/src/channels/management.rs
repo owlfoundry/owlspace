@@ -1,4 +1,7 @@
+use std::collections::HashSet;
+
 use sqlx::{PgConnection, Postgres, Transaction};
+use unicode_normalization::UnicodeNormalization;
 use uuid::Uuid;
 
 use crate::authority::{AuthorityError, WorkspaceAction, WorkspaceScope};
@@ -60,6 +63,7 @@ pub(super) async fn create(
     actor: Reader,
     kind: Kind,
     fields: ChannelFields,
+    tags: Vec<String>,
 ) -> Result<Channel> {
     let account = actor.account().ok_or(AuthorityError::Denied)?;
     let policies = creation_policies(tx, scope).await?;
@@ -76,14 +80,15 @@ pub(super) async fn create(
         return Err(AuthorityError::Denied.into());
     }
     validate_fields(tx, scope, &fields).await?;
+    let tags = validate_tags(tags)?;
     let channel: Channel = sqlx::query_as("INSERT INTO channels
         (organization_id, workspace_id, id, kind, name, topic, instructions, project_id, posting_policy,
-         loop_guard_warning_override, loop_guard_hard_stop_override, default_response_agent_id, default_response_revision)
-        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CASE WHEN $12::uuid IS NOT NULL THEN 1 END) RETURNING *")
+         loop_guard_warning_override, loop_guard_hard_stop_override, default_response_agent_id, default_response_revision, tags)
+        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CASE WHEN $12::uuid IS NOT NULL THEN 1 END, $13) RETURNING *")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(Uuid::new_v4()).bind(kind)
         .bind(fields.name.trim()).bind(fields.topic).bind(fields.instructions).bind(fields.project_id)
         .bind(fields.posting_policy).bind(fields.loop_guard_warning_override).bind(fields.loop_guard_hard_stop_override)
-        .bind(fields.default_response_agent_id.flatten()).fetch_one(&mut *tx).await?;
+        .bind(fields.default_response_agent_id.flatten()).bind(tags).fetch_one(&mut *tx).await?;
     put_member(
         tx,
         scope,
@@ -214,7 +219,26 @@ impl Operation<'_, '_> {
             Command::Settings {
                 expected_revision,
                 fields,
-            } => self.settings(tx, &channel, expected_revision, fields).await,
+            } => {
+                self.settings(tx, &channel, expected_revision, fields, None)
+                    .await
+            }
+            Command::SettingsWithTags {
+                expected_revision,
+                fields,
+                tags,
+            } => {
+                self.settings(tx, &channel, expected_revision, fields, Some(tags))
+                    .await
+            }
+            Command::SetMetadata {
+                expected_revision,
+                name,
+                tags,
+            } => {
+                self.metadata(tx, &channel, expected_revision, name, tags)
+                    .await
+            }
             Command::SetProject {
                 expected_revision,
                 project_id,
@@ -252,20 +276,7 @@ impl Operation<'_, '_> {
                 .await?)
             }
             Command::Archive { expected_revision } => {
-                check_revision(expected_revision, channel.revision)?;
-                if channel.is_default {
-                    return Err(ChannelError::Invalid("cannot archive #general"));
-                }
-                Ok(sqlx::query_as(
-                    "UPDATE channels SET archived_at = COALESCE(archived_at, clock_timestamp()),
-                    revision = revision + 1, updated_at = clock_timestamp()
-                    WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *",
-                )
-                .bind(scope.organization_id)
-                .bind(scope.workspace_id)
-                .bind(channel.id)
-                .fetch_one(&mut **tx)
-                .await?)
+                self.archive(tx, &channel, expected_revision).await
             }
             Command::SetMember { participant, role } => {
                 self.set_member(tx, channel, participant, role).await
@@ -282,6 +293,28 @@ impl Operation<'_, '_> {
             }
             _ => unreachable!("timeline command dispatched separately"),
         }
+    }
+
+    async fn archive(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        channel: &Channel,
+        expected_revision: i64,
+    ) -> Result<Channel> {
+        check_revision(expected_revision, channel.revision)?;
+        if channel.is_default {
+            return Err(ChannelError::Invalid("cannot archive #general"));
+        }
+        Ok(sqlx::query_as(
+            "UPDATE channels SET archived_at = COALESCE(archived_at, clock_timestamp()),
+            revision = revision + 1, updated_at = clock_timestamp()
+            WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *",
+        )
+        .bind(self.scope.organization_id)
+        .bind(self.scope.workspace_id)
+        .bind(channel.id)
+        .fetch_one(&mut **tx)
+        .await?)
     }
 
     async fn set_member(
@@ -356,13 +389,12 @@ impl Operation<'_, '_> {
         channel: &Channel,
         expected_revision: i64,
         fields: ChannelFields,
+        tags: Option<Vec<String>>,
     ) -> Result<Channel> {
         let scope = self.scope;
-        check_revision(expected_revision, channel.revision)?;
-        if channel.is_default && fields.name.trim() != "general" {
-            return Err(ChannelError::Invalid("cannot rename #general"));
-        }
+        check_metadata_edit(channel, expected_revision, Some(&fields.name))?;
         validate_fields(tx, scope, &fields).await?;
+        let tags = tags.map(validate_tags).transpose()?;
         let responder = fields
             .default_response_agent_id
             .unwrap_or(channel.default_response_agent_id);
@@ -380,15 +412,42 @@ impl Operation<'_, '_> {
                     default_response_revision = CASE WHEN $11::uuid IS NULL THEN NULL
                         WHEN default_response_agent_id = $11 THEN default_response_revision ELSE revision+1 END,
                     posting_policy = $8, loop_guard_warning_override = $9, loop_guard_hard_stop_override = $10,
-                    revision = revision + 1, updated_at = clock_timestamp()
+                    tags = COALESCE($12, tags), revision = revision + 1, updated_at = clock_timestamp()
                     WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *")
                     .bind(scope.organization_id).bind(scope.workspace_id).bind(channel.id).bind(fields.name.trim())
                     .bind(fields.topic).bind(fields.instructions).bind(fields.project_id).bind(fields.posting_policy)
-                    .bind(fields.loop_guard_warning_override).bind(fields.loop_guard_hard_stop_override).bind(responder).fetch_one(&mut **tx).await?;
+                    .bind(fields.loop_guard_warning_override).bind(fields.loop_guard_hard_stop_override).bind(responder).bind(tags).fetch_one(&mut **tx).await?;
         if let Some(agent) = selection {
             self.select_responder(tx, &updated, agent).await?;
         }
         Ok(updated)
+    }
+
+    async fn metadata(
+        &self,
+        tx: &mut PgConnection,
+        channel: &Channel,
+        expected_revision: i64,
+        name: Option<String>,
+        tags: Option<Vec<String>>,
+    ) -> Result<Channel> {
+        check_metadata_edit(channel, expected_revision, name.as_deref())?;
+        if name.is_none() && tags.is_none() {
+            return Err(ChannelError::Invalid("name or tags required"));
+        }
+        let tags = tags.map(validate_tags).transpose()?;
+        Ok(sqlx::query_as(
+            "UPDATE channels SET name = COALESCE($4, name), tags = COALESCE($5, tags),
+             revision = revision + 1, updated_at = clock_timestamp()
+             WHERE (organization_id, workspace_id, id) = ($1, $2, $3) RETURNING *",
+        )
+        .bind(self.scope.organization_id)
+        .bind(self.scope.workspace_id)
+        .bind(channel.id)
+        .bind(name.as_deref().map(str::trim))
+        .bind(tags)
+        .fetch_one(tx)
+        .await?)
     }
 
     async fn set_project(
@@ -413,6 +472,61 @@ pub(super) fn check_revision(expected: i64, current: i64) -> Result<()> {
     Ok(())
 }
 
+fn check_metadata_edit(channel: &Channel, expected: i64, name: Option<&str>) -> Result<()> {
+    if channel.archived_at.is_some() {
+        return Err(AuthorityError::Denied.into());
+    }
+    check_revision(expected, channel.revision)?;
+    if let Some(name) = name {
+        validate_name(name)?;
+        if channel.is_default && name.trim() != "general" {
+            return Err(ChannelError::Invalid("cannot rename #general"));
+        }
+    }
+    Ok(())
+}
+
+fn validate_name(name: &str) -> Result<()> {
+    let name = name.trim();
+    if name.is_empty() || name.chars().count() > 128 || name.contains('\0') {
+        return Err(ChannelError::Invalid("invalid Channel name"));
+    }
+    Ok(())
+}
+
+pub(crate) fn tag_key(tag: &str) -> String {
+    let decomposed = tag.nfd().collect::<String>();
+    unicase::UniCase::new(decomposed)
+        .to_folded_case()
+        .nfc()
+        .collect()
+}
+
+fn validate_tags(tags: Vec<String>) -> Result<Vec<String>> {
+    if tags.len() > 5 {
+        return Err(ChannelError::Invalid("at most five Channel tags"));
+    }
+    let mut seen = HashSet::new();
+    let mut normalized = Vec::with_capacity(tags.len());
+    for tag in tags {
+        if tag.chars().any(char::is_control) {
+            return Err(ChannelError::Invalid(
+                "Channel tags cannot contain control characters",
+            ));
+        }
+        let tag: String = tag.trim().nfc().collect();
+        if tag.is_empty() || tag.chars().count() > 32 {
+            return Err(ChannelError::Invalid(
+                "Channel tags require 1 to 32 characters",
+            ));
+        }
+        if seen.insert(tag_key(&tag)) {
+            normalized.push(tag);
+        }
+    }
+    Ok(normalized)
+}
+
 async fn validate_fields(
     db: &mut PgConnection,
     scope: WorkspaceScope,
@@ -423,10 +537,8 @@ async fn validate_fields(
     {
         return Err(ChannelError::Invalid("invalid Channel instructions"));
     }
-    let name = fields.name.trim();
-    if name.is_empty()
-        || name.chars().count() > 128
-        || fields.topic.chars().count() > 4096
+    validate_name(&fields.name)?;
+    if fields.topic.chars().count() > 4096
         || fields.loop_guard_warning_override.is_some_and(|n| n < 0)
         || fields.loop_guard_hard_stop_override.is_some_and(|n| n < 0)
     {
