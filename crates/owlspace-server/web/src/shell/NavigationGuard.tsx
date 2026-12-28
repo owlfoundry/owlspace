@@ -128,9 +128,27 @@ export function WorkNavigationGuard({
     section === "for-agents" ||
     section === "boards" ||
     section === "cards" ? (
-    <NavigationGuard guard={guard}>{children}</NavigationGuard>
+    <NavigationGuardScope guard={guard}>{children}</NavigationGuardScope>
   ) : (
     children
+  );
+}
+
+function NavigationGuardScope({
+  guard,
+  children,
+}: {
+  guard: Guard;
+  children: ReactNode;
+}) {
+  return (
+    <GuardContext value={guard}>
+      <NavigationLockContext value={guard.acquireLock}>
+        <NavigationDraftContext value={guard.acquireDraft}>
+          {children}
+        </NavigationDraftContext>
+      </NavigationLockContext>
+    </GuardContext>
   );
 }
 
@@ -143,12 +161,8 @@ export function NavigationGuard({
 }) {
   const { t } = useLocale();
   return (
-    <GuardContext value={guard}>
-      <NavigationLockContext value={guard.acquireLock}>
-        <NavigationDraftContext value={guard.acquireDraft}>
-          {children}
-        </NavigationDraftContext>
-      </NavigationLockContext>
+    <NavigationGuardScope guard={guard}>
+      {children}
       {!guard.locked && guard.confirming && (
         <Dialog open title={t("context.discard")} close={guard.cancel}>
           <p>{t(guard.warning ?? "context.leaveDetail")}</p>
@@ -160,6 +174,6 @@ export function NavigationGuard({
           </div>
         </Dialog>
       )}
-    </GuardContext>
+    </NavigationGuardScope>
   );
 }

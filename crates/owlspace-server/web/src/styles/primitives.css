@@ -614,6 +614,9 @@ dialog::backdrop {
   margin: 3px 0;
 }
 
+.command-input:focus-visible {
+  outline-offset: -2px;
+}
 .command-list {
   block-size: min(352px, calc(var(--dialog-height) * 0.48));
   overflow-y: auto;
@@ -852,6 +855,15 @@ dialog::backdrop {
 }
 .picker-option[data-active="true"] {
   background: var(--owl-surface-hover);
+}
+.picker-options:focus-visible .picker-option[data-active="true"] {
+  outline: 2px solid var(--owl-accent);
+  outline-offset: -2px;
+}
+@media (forced-colors: active) {
+  .picker-options:focus-visible .picker-option[data-active="true"] {
+    outline-color: Highlight;
+  }
 }
 .picker-option[aria-disabled="true"] {
   color: var(--owl-subtle);

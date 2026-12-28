@@ -60,6 +60,10 @@ export type SettingsSignOut = {
   error: unknown;
 };
 
+type CreationIntent = { account: string; routeKey: string } & (
+  { scope: "organization" } | { scope: "workspace"; organizationId: string }
+);
+
 export function SettingsShell({
   target,
   tenancy,
@@ -96,11 +100,7 @@ export function SettingsShell({
     titlebar === "standalone" ? railToggle : desktopBack,
   );
   const [palette, setPalette] = useState(false);
-  const [creation, setCreation] = useState<{
-    scope: "organization" | "workspace";
-    routeKey: string;
-    organizationId: string | undefined;
-  }>();
+  const [creation, setCreation] = useState<CreationIntent>();
   useEffect(() => {
     setDrawer(false);
     setCreation(undefined);
@@ -137,29 +137,33 @@ export function SettingsShell({
   }, [locked]);
 
   const { org } = target;
+  const account = session.account_id;
   const multiOrg = tenancy === "multi_organization";
   const allowCreateWorkspace = org && isOrgAdmin(org) && !org.suspended;
   function startCreation(scope: "organization" | "workspace") {
+    const owner = { account, routeKey: where.key };
+    let intent: CreationIntent;
+    if (scope === "organization") intent = { ...owner, scope };
+    else if (allowCreateWorkspace)
+      intent = { ...owner, scope, organizationId: org.organization_id };
+    else return;
     guard.run((discarded) => {
       // Clear discarded page drafts before the creation flow navigates to its result.
       if (discarded) setDraftVersion((version) => version + 1);
       close();
-      setCreation({
-        scope,
-        routeKey: where.key,
-        organizationId: org?.organization_id,
-      });
+      setCreation(intent);
     });
   }
   const createOrg = () => startCreation("organization");
   const createWorkspace = () => startCreation("workspace");
   const activeCreation =
-    creation?.routeKey === where.key &&
-    creation.organizationId === org?.organization_id
+    creation?.account === account &&
+    creation.routeKey === where.key &&
+    (creation.scope === "organization" ||
+      (allowCreateWorkspace && creation.organizationId === org.organization_id))
       ? creation.scope
       : undefined;
   const closeCreation = () => setCreation(undefined);
-  const account = session.account_id;
   const { workspace, returnTo, state } = settingsWorkspace(
     target,
     tenancy,

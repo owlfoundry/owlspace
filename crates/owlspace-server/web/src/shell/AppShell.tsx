@@ -1,7 +1,11 @@
 import { useWindowControlsOverlay } from "../platform/window-mode";
 import { DesktopNavigation, WindowTitlebar } from "./WindowChrome";
 import { WorkspaceProjection } from "./WorkspaceProjection";
-import { WorkNavigationGuard, useShellGuard } from "./NavigationGuard";
+import {
+  NavigationGuard,
+  WorkNavigationGuard,
+  useShellGuard,
+} from "./NavigationGuard";
 import { WorkBarSlots } from "./WorkBar";
 import { workspaceCapabilities } from "../api/capabilities";
 import { useLocale, type Translate } from "../i18n/provider";
@@ -665,18 +669,20 @@ export function AppShell({
           ) : undefined
         }
       />
-      {tenancy === "multi_organization" && (
-        <CreateOrganization
-          open={activeCreation === "organization"}
+      <NavigationGuard guard={guard}>
+        {tenancy === "multi_organization" && (
+          <CreateOrganization
+            open={activeCreation === "organization"}
+            close={closeCreation}
+          />
+        )}
+        <CreateWorkspace
+          open={allowCreate && activeCreation === "workspace"}
           close={closeCreation}
+          org={org}
+          tenancy={tenancy}
         />
-      )}
-      <CreateWorkspace
-        open={allowCreate && activeCreation === "workspace"}
-        close={closeCreation}
-        org={org}
-        tenancy={tenancy}
-      />
+      </NavigationGuard>
     </div>
   );
 }

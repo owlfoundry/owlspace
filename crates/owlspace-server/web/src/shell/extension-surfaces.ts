@@ -135,7 +135,11 @@ export function organizationManagementSurface(
   const matches = organizationSurfaces(links, org).filter(
     (link) => link.href === href,
   );
-  return matches.find(({ badge }) => badge?.trim()) ?? matches[0];
+  return (
+    matches.find(
+      ({ badge, badge_tone }) => badge_tone === "accent" && badge?.trim(),
+    ) ?? matches[0]
+  );
 }
 
 export function paletteSurfaces(

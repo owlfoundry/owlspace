@@ -38,7 +38,7 @@ export function OrganizationPlanRow({ org }: { org: Org }) {
   );
   const action = badge?.action ?? surface;
   if (!badge && !action) return null;
-  const prompt = surface?.badge?.trim();
+  const prompt = surface?.badge_tone === "accent" && surface.badge?.trim();
   return (
     <div className="settings-group organization-plan">
       <SettingRow
@@ -50,14 +50,19 @@ export function OrganizationPlanRow({ org }: { org: Org }) {
                 <bdi>{badge.label}</bdi>
               </Pill>
             )}
+            {prompt && (
+              <Pill tone="accent">
+                <bdi>{prompt}</bdi>
+              </Pill>
+            )}
           </span>
         }
       >
         {action && (
           <SurfaceActionButton
             href={action.href}
-            label={prompt || action.label}
-            emphasized={!!prompt}
+            label={action.label}
+            emphasized={false}
           />
         )}
       </SettingRow>

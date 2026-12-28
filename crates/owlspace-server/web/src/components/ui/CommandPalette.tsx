@@ -1,4 +1,11 @@
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import {
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+  type RefObject,
+} from "react";
 import { useLocale } from "../../i18n/provider";
 import { Dialog, Input, Kbd } from "./index";
 import { Icon, type IconName } from "./Icon";
@@ -26,15 +33,18 @@ export function CommandPalette({
   status?: ReactNode;
 }) {
   const { t } = useLocale();
+  const input = useRef<HTMLInputElement>(null);
   return (
     <Dialog
       open={open}
       close={close}
       title={t("nav.search")}
+      initialFocus={input}
       kind="command-palette"
     >
       {open && (
         <CommandSearch
+          input={input}
           commands={commands}
           close={close}
           initialQuery={initialQuery}
@@ -46,11 +56,13 @@ export function CommandPalette({
 }
 
 function CommandSearch({
+  input,
   commands,
   close,
   initialQuery,
   status,
 }: {
+  input: RefObject<HTMLInputElement | null>;
   commands: Command[];
   close: () => void;
   initialQuery: string;
@@ -102,7 +114,7 @@ function CommandSearch({
   return (
     <>
       <Input
-        autoFocus
+        ref={input}
         className="command-input"
         aria-label={t("commandPalette.searchNavigation")}
         placeholder={t("commandPalette.searchPagesAndWorkspaces")}
