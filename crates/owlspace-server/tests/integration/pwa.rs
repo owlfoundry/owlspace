@@ -274,9 +274,10 @@ async fn pwa_csp_uses_the_download_host_boundary_and_presigned_get_disables_cach
         return;
     };
     let origin = Url::parse("https://app.example.test").unwrap();
-    for (endpoint, same_host) in [
+    for (endpoint, rejected) in [
         ("https://APP.example.test.:9443/prefix", true),
         ("https://assets.example.test:8443", false),
+        ("http://127.0.0.1:7070", false),
     ] {
         let endpoint = Url::parse(endpoint).unwrap();
         let output_origin = endpoint.origin().ascii_serialization();
@@ -295,7 +296,7 @@ async fn pwa_csp_uses_the_download_host_boundary_and_presigned_get_disables_cach
         })
         .build()
         .await;
-        if same_host {
+        if rejected {
             assert!(matches!(
                 app,
                 Err(MigrationError::Config(
@@ -344,7 +345,7 @@ async fn pwa_csp_uses_the_download_host_boundary_and_presigned_get_disables_cach
             assert_eq!(query.get("response-cache-control").unwrap(), "no-store");
             assert_eq!(
                 query.get("response-content-disposition").unwrap(),
-                if preview.is_some() && !same_host {
+                if preview.is_some() && !rejected {
                     "inline"
                 } else {
                     "attachment"

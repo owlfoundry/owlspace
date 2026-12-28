@@ -17,7 +17,7 @@ use thiserror::Error;
 
 use crate::{
     MigrationMode, SchedulerMode, ServerMode,
-    files::store::{ObjectStore, validate_download_origin},
+    files::store::{DownloadOriginPolicy, ObjectStore, validate_download_origin},
 };
 
 pub(crate) const AUDIT_RETENTION_DAYS: std::ops::RangeInclusive<u32> = 1..=36_500;
@@ -88,16 +88,20 @@ impl PayloadStorage {
         })))
     }
 
-    fn validate(&self, public_origin: &str) -> Result<(), ConfigError> {
+    fn validate(
+        &self,
+        public_origin: &str,
+        policy: DownloadOriginPolicy,
+    ) -> Result<(), ConfigError> {
         if let Self::S3(s3) = self {
-            validate_download_origin(&s3.endpoint, public_origin)
+            validate_download_origin(&s3.endpoint, public_origin, policy)
                 .map_err(|_| ConfigError::UnsafeStorageDownloadOrigin)?;
         }
         Ok(())
     }
 
     pub(crate) async fn open(self, public_origin: &str) -> Result<ObjectStore, ConfigError> {
-        self.validate(public_origin)?;
+        self.validate(public_origin, DownloadOriginPolicy::Embedded)?;
         match self {
             Self::Local(root) => {
                 tokio::fs::create_dir_all(&root)
@@ -775,7 +779,7 @@ pub enum ConfigError {
     #[error("could not initialize the configured payload store")]
     PayloadStorage,
     #[error(
-        "S3 downloads require HTTPS and a hostname distinct from OWLSPACE_PUBLIC_ORIGIN (except local loopback development)"
+        "S3 downloads require a hostname distinct from OWLSPACE_PUBLIC_ORIGIN; HTTPS deployments must use a non-loopback HTTPS endpoint"
     )]
     UnsafeStorageDownloadOrigin,
 }
@@ -898,7 +902,7 @@ impl ServerConfig {
         if config.mode != ServerMode::Gateway {
             config.storage = PayloadStorage::load(&env)?;
             if let Some(storage) = &config.storage {
-                storage.validate(&config.public_origin)?;
+                storage.validate(&config.public_origin, DownloadOriginPolicy::Deployment)?;
             }
             config.load_outbound(&env)?;
         }
@@ -1186,7 +1190,11 @@ mod tests {
             "http://downloads.example.test",
             "https://app.example.test:9999/files",
             "https://APP.example.test./files",
+            "http://127.0.0.1:9000",
             "https://127.0.0.1:9000",
+            "https://[::ffff:127.0.0.1]:9000",
+            "https://LOCALHOST.:9000",
+            "https://mock.localhost:9000",
         ] {
             assert!(
                 matches!(
@@ -1198,6 +1206,11 @@ mod tests {
         }
         assert!(config(app, "https://downloads.example.test").is_ok());
         assert!(config("http://localhost:8080", "http://127.0.0.1:9000").is_ok());
+        assert!(config("http://127.0.0.1:8080", "http://s3:7070").is_ok());
+        assert!(matches!(
+            config("http://127.0.0.1:8080", "http://127.0.0.1:9000"),
+            Err(ConfigError::UnsafeStorageDownloadOrigin)
+        ));
     }
 
     #[test]

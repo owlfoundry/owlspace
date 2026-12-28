@@ -692,8 +692,10 @@ impl LocalSource {
                     entry
                         .strip_prefix(&path)
                         .map_err(|_| invalid_source())?
-                        .display()
-                        .to_string(),
+                        .iter()
+                        .map(|part| part.to_string_lossy())
+                        .collect::<Vec<_>>()
+                        .join("/"),
                 );
                 continue;
             }
@@ -837,6 +839,16 @@ mod tests {
         let site =
             LocalSource::read(&path, root, &limits).unwrap_or_else(|err| panic!("{}", err.message));
         assert_eq!(site.skipped, ["style.css.map"]);
+        assert_eq!(site.files.len(), 2);
+        fs::create_dir_all(path.join("app/node_modules/dependency")).unwrap();
+        fs::write(
+            path.join("app/node_modules/dependency/private.pem"),
+            "ignored",
+        )
+        .unwrap();
+        let site =
+            LocalSource::read(&path, root, &limits).unwrap_or_else(|err| panic!("{}", err.message));
+        assert_eq!(site.skipped, ["app/node_modules", "style.css.map"]);
         assert_eq!(site.files.len(), 2);
         fs::write(path.join(".env.local"), "private fixture").unwrap();
         assert!(

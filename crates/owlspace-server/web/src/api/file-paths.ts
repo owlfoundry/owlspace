@@ -53,6 +53,7 @@ export function pickedFiles(files: FileList): PickedFile[] {
 
 export async function droppedFiles(
   transfer: DataTransfer,
+  descend?: (_path: string) => boolean,
 ): Promise<PickedFile[]> {
   // Entries and the FileList are readable only during the drop event; capture them synchronously.
   const files = Array.from(transfer.files);
@@ -69,7 +70,7 @@ export async function droppedFiles(
         (entry as FileSystemFileEntry).file(resolve, reject),
       );
       result.push({ file, path });
-    } else if (entry.isDirectory) {
+    } else if (entry.isDirectory && (!descend || descend(path))) {
       const reader = (entry as FileSystemDirectoryEntry).createReader();
       for (;;) {
         const children = await new Promise<FileSystemEntry[]>(

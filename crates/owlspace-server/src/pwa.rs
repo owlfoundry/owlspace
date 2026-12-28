@@ -14,12 +14,10 @@ use axum::{
 };
 use rust_embed::RustEmbed;
 use serde_json::json;
-use url::Url;
 
 use crate::{
     ServerConfig,
     config::{ConfigError, PayloadStorage, normalize_pwa_base_path},
-    files::store::isolated_host,
     migrations::MigrationError,
     pwa_integrity as integrity,
 };
@@ -313,25 +311,12 @@ fn content_type(path: &str) -> &'static str {
 }
 
 fn content_security_policy(config: &ServerConfig) -> Result<HeaderValue, ConfigError> {
-    let mut connect = String::new();
-    let mut media = "";
-    if let Some(PayloadStorage::S3(s3)) = &config.storage {
-        let app_origin = Url::parse(&config.public_origin)
-            .map_err(|_| ConfigError::InvalidEnv("OWLSPACE_PUBLIC_ORIGIN"))?;
-        if !matches!(s3.endpoint.scheme(), "http" | "https") || s3.endpoint.host_str().is_none() {
-            return Err(ConfigError::InvalidEnv("OWLSPACE_STORAGE_S3_ENDPOINT"));
-        }
-        connect = format!(" {}", s3.endpoint.origin().ascii_serialization());
-        if s3
-            .endpoint
-            .host_str()
-            .zip(app_origin.host_str())
-            .is_some_and(|(s3, app)| isolated_host(s3, app))
-        {
-            media = &connect;
-        }
-    }
-    format!("default-src 'none'; base-uri 'self'; script-src 'self'; style-src 'self'; font-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'{connect}; img-src 'self'{media}; media-src 'self'{media}; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
+    // Storage must pass origin validation before Core serves the PWA.
+    let storage = match &config.storage {
+        Some(PayloadStorage::S3(s3)) => format!(" {}", s3.endpoint.origin().ascii_serialization()),
+        _ => String::new(),
+    };
+    format!("default-src 'none'; base-uri 'self'; script-src 'self'; style-src 'self'; font-src 'self'; worker-src 'self'; manifest-src 'self'; connect-src 'self'{storage}; img-src 'self'{storage}; media-src 'self'{storage}; object-src 'none'; frame-ancestors 'none'; form-action 'self'")
         .parse().map_err(|_| ConfigError::InvalidEnv("OWLSPACE_STORAGE_S3_ENDPOINT"))
 }
 

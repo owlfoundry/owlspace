@@ -10,6 +10,7 @@ import {
 import { formatBytes } from "../../api/format";
 import {
   checkPagePlan,
+  initialPublishTtl,
   localPageSelection,
   pageManifestDigest,
   type PagePlan,
@@ -52,7 +53,7 @@ import { RememberStaging } from "./StagingCleanup";
 
 export type PublishSource =
   | { path: string; kind: Schema<"PageKind">; directory?: boolean }
-  | { local: PickedFile[] };
+  | { local: PickedFile[]; skipped?: string[] };
 type SourceEntry = {
   path: string;
   bytes: number;
@@ -80,8 +81,12 @@ async function prepareSource(
 ): Promise<ReadySource> {
   if ("local" in source) {
     const local = localPageSelection(source.local);
+    const plan = checkPagePlan(local.entries, local.directory, limits);
     return {
-      ...checkPagePlan(local.entries, local.directory, limits),
+      ...plan,
+      skipped: [
+        ...new Set([...plan.skipped, ...(source.skipped ?? [])]),
+      ].sort(),
       name: local.name,
       directory: local.directory,
       local: true,
@@ -304,11 +309,7 @@ function PageEditor({
   const [rotate, setRotate] = useState(false);
   const [spa, setSpa] = useState(baseline?.spa_fallback ?? false);
   const [ttl, setTtl] = useState<Ttl | "">(
-    page
-      ? ""
-      : (replacing?.ttl_preset ??
-          limits.ttl_options.find((item) => item.allowed)?.preset ??
-          ""),
+    page ? "" : initialPublishTtl(limits.ttl_options, replacing?.ttl_preset),
   );
   const [progress, setProgress] = useState<PublishReceipt>();
   const [unconfirmed, setUnconfirmed] = useState<string>();
@@ -615,7 +616,10 @@ function PageEditor({
                     onValueChange={(value) =>
                       editField(ttl, value as Ttl | "", setTtl)
                     }
-                    disabled={action.pending || !!replacing}
+                    disabled={
+                      action.pending ||
+                      (!!replacing && allowsTtl && ttl === replacing.ttl_preset)
+                    }
                     options={[
                       ...(page
                         ? [{ value: "", label: t("pages.keepExpiry") }]

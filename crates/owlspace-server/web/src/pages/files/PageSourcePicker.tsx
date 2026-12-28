@@ -1,10 +1,7 @@
 import { useState } from "react";
-import {
-  canonicalFilePath,
-  droppedFiles,
-  pickedFiles,
-} from "../../api/file-paths";
+import { canonicalFilePath, pickedFiles } from "../../api/file-paths";
 import { spaceFileManifest } from "../../api/files";
+import { droppedPageFiles } from "../../api/page-preflight";
 import type { PagesScope } from "../../api/pages";
 import {
   Button,
@@ -48,12 +45,12 @@ export function PageSourcePicker({
             if (!event.dataTransfer.types.includes("Files")) return;
             event.preventDefault();
             event.stopPropagation();
-            const files = droppedFiles(event.dataTransfer);
+            const files = droppedPageFiles(event.dataTransfer);
             void action.run(async () => {
-              const picked = await files;
-              if (!picked.length)
+              const selection = await files;
+              if (!selection.local.length)
                 throw new ValidationError("validation.pageSourceType");
-              choose({ local: picked });
+              choose(selection);
             });
           }}
         >

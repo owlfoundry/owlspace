@@ -37,7 +37,7 @@ An authorized manifest resolves up to 1,000 exact paths in one namespace and sna
 
 Reauthorize exact versions before issuing download tickets. A batch contains at most 16 objects, each up to 16 MiB; send a larger object alone. The per-actor, per-Core one-minute batch budget is 160 requests, 1,024 objects, and 4 GiB, independent of the existing Chat download limit. Issue tickets only for a fully readable batch, meter its aggregate authorized bytes, and return `Retry-After` when the budget is exhausted. Space Files have no anonymous public sharing route. Already-issued GET capabilities retain their normal short expiry.
 
-Production S3-compatible storage uses HTTPS on a hostname distinct from the application hostname. App cookies are host-only; changing the port or path does not isolate them. HTTP loopback storage is available for loopback development. The store must allow browser CORS reads from the app origin for ZIP downloads.
+S3-compatible storage always uses a hostname distinct from the application hostname. App cookies are host-only; changing the port or path does not isolate them. An HTTPS deployment requires a non-loopback HTTPS endpoint. An HTTP app origin permits a distinct HTTP storage host, including a Compose service. Programmatic Core builders may use a distinct loopback mock with an HTTPS app origin. The store must allow browser CORS reads from the app origin for ZIP downloads.
 
 ## On-demand local copies
 

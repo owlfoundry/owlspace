@@ -104,34 +104,49 @@ pub struct VerifiedBlob {
     pub sha256: String,
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum DownloadOriginPolicy {
+    Deployment,
+    Embedded,
+}
+
 /// Session cookies are host-only; a port or path on the app hostname is not isolation.
-pub(crate) fn validate_download_origin(endpoint: &Url, app_origin: &str) -> Result<(), StoreError> {
+pub(crate) fn validate_download_origin(
+    endpoint: &Url,
+    app_origin: &str,
+    policy: DownloadOriginPolicy,
+) -> Result<(), StoreError> {
     use url::Host;
 
     let app = Url::parse(app_origin).map_err(|_| StoreError::Configuration)?;
-    let loopback = |host: Host<&str>| match host {
-        Host::Domain(domain) => domain
-            .trim_end_matches('.')
-            .eq_ignore_ascii_case("localhost"),
-        Host::Ipv4(ip) => ip.is_loopback(),
-        Host::Ipv6(ip) => ip.is_loopback(),
-    };
-    let download_loopback = loopback(endpoint.host().ok_or(StoreError::Configuration)?);
-    let app_loopback = loopback(app.host().ok_or(StoreError::Configuration)?);
-    if download_loopback && app_loopback {
-        return Ok(());
-    }
-    let same_host = endpoint
-        .host_str()
-        .zip(app.host_str())
-        .is_some_and(|(a, b)| {
-            a.trim_end_matches('.')
-                .eq_ignore_ascii_case(b.trim_end_matches('.'))
-        });
-    if endpoint.scheme() != "https" || download_loopback || same_host {
+    let app_host = app.host_str().ok_or(StoreError::Configuration)?;
+    let storage_host = endpoint.host_str().ok_or(StoreError::Configuration)?;
+    if !matches!(app.scheme(), "http" | "https")
+        || !matches!(endpoint.scheme(), "http" | "https")
+        || !isolated_host(storage_host, app_host)
+    {
         return Err(StoreError::Configuration);
     }
-    Ok(())
+    if app.scheme() == "http" {
+        return Ok(());
+    }
+
+    let loopback = match endpoint.host().ok_or(StoreError::Configuration)? {
+        Host::Domain(domain) => {
+            let domain = domain.trim_end_matches('.');
+            domain == "localhost" || domain.ends_with(".localhost")
+        }
+        Host::Ipv4(ip) => ip.is_loopback(),
+        Host::Ipv6(ip) => {
+            ip.is_loopback() || ip.to_ipv4_mapped().is_some_and(|ip| ip.is_loopback())
+        }
+    };
+    match policy {
+        DownloadOriginPolicy::Deployment if !loopback && endpoint.scheme() == "https" => Ok(()),
+        // Programmatic builders can use in-process mock stores with an HTTPS app origin.
+        DownloadOriginPolicy::Embedded if loopback || endpoint.scheme() == "https" => Ok(()),
+        _ => Err(StoreError::Configuration),
+    }
 }
 
 impl ObjectStore {
@@ -652,7 +667,7 @@ fn local_copy(
     result
 }
 
-pub(crate) fn isolated_host(storage: &str, app: &str) -> bool {
+fn isolated_host(storage: &str, app: &str) -> bool {
     !storage
         .trim_end_matches('.')
         .eq_ignore_ascii_case(app.trim_end_matches('.'))

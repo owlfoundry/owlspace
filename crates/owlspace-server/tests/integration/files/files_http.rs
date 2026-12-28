@@ -985,10 +985,14 @@ async fn file_http_authority_proof_quota_and_reclamation() {
 
 // Reuse the storage verification fixture's single RAII VersityGW container.
 pub(super) async fn s3_round_trip(
-    endpoint: reqwest::Url,
+    mut endpoint: reqwest::Url,
     bucket: String,
     client: &reqwest::Client,
 ) {
+    // Browser requests use localhost; connect to the same test store on a distinct host.
+    if endpoint.host_str() == Some("localhost") {
+        endpoint.set_host(Some("127.0.0.1")).unwrap();
+    }
     let (_db, url, pool) = common::postgres_migrated().await.unwrap();
     let f = HttpFixture::new(
         url,

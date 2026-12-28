@@ -5,6 +5,8 @@ import test from "node:test";
 import { droppedFiles, uniqueFilePaths } from "../src/api/file-paths.ts";
 import {
   checkPagePlan,
+  droppedPageFiles,
+  initialPublishTtl,
   pageManifestDigest,
 } from "../src/api/page-preflight.ts";
 
@@ -18,6 +20,8 @@ test("local and committed preflight use the same filtering and portable paths", 
       file("app/é.css", 9),
       file(".DS_Store", 300),
       file("node_modules/ignored.js"),
+      file("node_modules/dependency/fixtures/private.pem"),
+      file("node_modules/.aws/credentials"),
       file("app/styles.css.map"),
     ],
     true,
@@ -28,14 +32,15 @@ test("local and committed preflight use the same filtering and portable paths", 
   assert.deepEqual(plan.skipped, [
     ".DS_Store",
     "app/styles.css.map",
-    "node_modules/ignored.js",
+    "node_modules",
   ]);
   assert.throws(() => checkPagePlan([file("nested/index.html")], true, limits));
   for (const path of [
     "nested/.env.sample",
     ".git/config",
     "keys/private.PEM",
-    "node_modules/.aws/credentials",
+    "nested/.aws/credentials",
+    ".git/node_modules/private.pem",
   ])
     assert.throws(() =>
       checkPagePlan([file("index.html"), file(path)], true, limits),
@@ -57,6 +62,18 @@ test("local and committed preflight use the same filtering and portable paths", 
     checkPagePlan([file("demo.HTM")], false, limits).kind,
     "website",
   );
+});
+
+test("replacement keeps a permitted lifetime and falls back after a plan downgrade", () => {
+  const options = [
+    { preset: "never", allowed: false },
+    { preset: "1d", allowed: true },
+    { preset: "7d", allowed: true },
+  ];
+  assert.equal(initialPublishTtl(options, "7d"), "7d");
+  assert.equal(initialPublishTtl(options, "never"), "1d");
+  assert.equal(initialPublishTtl(options, "30d"), "1d");
+  assert.equal(initialPublishTtl(options.slice(0, 1), "never"), "");
 });
 
 test("page digest uses decoded NFC paths, lowercase UUIDs, and Rust's scalar order", async () => {
@@ -99,4 +116,39 @@ test("folder drop reads all Chromium entry batches", async () => {
   });
   assert.equal(files.length, 101);
   assert.equal(files.at(-1).path, "public/file-100.txt");
+});
+
+test("a page drop records ignored directories without reading them and rejects sensitive directories", async () => {
+  const directory = (name, ...entries) => ({
+    name,
+    isDirectory: true,
+    createReader: () => {
+      if (!entries.length) assert.fail(`Unexpected traversal of ${name}`);
+      const batches = [entries, []];
+      return { readEntries: (resolve) => resolve(batches.shift()) };
+    },
+  });
+  const transfer = (entry) => ({
+    files: [],
+    items: [{ kind: "file", webkitGetAsEntry: () => entry }],
+  });
+  const index = {
+    name: "index.html",
+    isFile: true,
+    file: (resolve) => resolve(new File(["<p>hi</p>"], "index.html")),
+  };
+  const selection = await droppedPageFiles(
+    transfer(
+      directory("public", directory("src", directory("node_modules")), index),
+    ),
+  );
+  assert.deepEqual(
+    selection.local.map(({ path }) => path),
+    ["public/index.html"],
+  );
+  assert.deepEqual(selection.skipped, ["src/node_modules"]);
+  await assert.rejects(
+    droppedPageFiles(transfer(directory("public", directory(".git"), index))),
+    { key: "validation.pageSensitive" },
+  );
 });

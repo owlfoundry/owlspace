@@ -1,5 +1,10 @@
 import { ValidationError } from "../i18n/validation-error.ts";
-import { uniqueFilePaths, type PickedFile } from "./file-paths.ts";
+import {
+  droppedFiles,
+  uniqueFilePaths,
+  type PickedFile,
+} from "./file-paths.ts";
+import type { PageLimits } from "./pages.ts";
 
 const sensitive = new Set([
   ".git",
@@ -27,6 +32,49 @@ const sensitive = new Set([
 const sensitiveExtension =
   /\.(?:pem|key|pkcs8|p12|pfx|crt|cer|der|jks|keystore|kdbx)$/;
 const ignored = /(?:\.map|~|\.bak|\.backup|\.orig|\.swp|\.swo|\.tmp)$/;
+
+function skipPageName(part: string) {
+  const name = part.normalize("NFC").toLowerCase();
+  if (
+    sensitive.has(name) ||
+    name.startsWith(".env") ||
+    sensitiveExtension.test(name)
+  )
+    throw new ValidationError("validation.pageSensitive");
+  return (
+    name.startsWith(".") ||
+    name === "node_modules" ||
+    name === "thumbs.db" ||
+    ignored.test(name)
+  );
+}
+
+export async function droppedPageFiles(transfer: DataTransfer) {
+  const skipped: string[] = [];
+  const local = await droppedFiles(transfer, (path) => {
+    const parent = path.lastIndexOf("/");
+    const ignore = skipPageName(path.slice(parent + 1));
+    if (parent < 0 || !ignore) return true;
+    skipped.push(path.slice(path.indexOf("/") + 1));
+    return false;
+  });
+  return { local, skipped };
+}
+
+type TtlOption = PageLimits["ttl_options"][number];
+
+export function initialPublishTtl(
+  options: readonly TtlOption[],
+  previous?: TtlOption["preset"],
+) {
+  return (
+    options.find(({ preset, allowed }) => allowed && preset === previous)
+      ?.preset ??
+    options.find(({ allowed }) => allowed)?.preset ??
+    ""
+  );
+}
+
 export type PageSourceEntry = { path: string; bytes: number };
 export type PagePlan<T> = {
   kind: "markdown" | "website";
@@ -41,30 +89,14 @@ export function checkPagePlan<T extends PageSourceEntry>(
   limits: { max_page_files: number; max_file_size_bytes: number },
 ): PagePlan<T> {
   const candidates: T[] = [];
-  const skipped: string[] = [];
+  const skipped = new Set<string>();
   for (const entry of entries) {
-    const parts = entry.path.normalize("NFC").toLowerCase().split("/");
-    if (
-      parts.some(
-        (name) =>
-          sensitive.has(name) ||
-          name.startsWith(".env") ||
-          sensitiveExtension.test(name),
-      )
-    )
-      throw new ValidationError("validation.pageSensitive");
-    if (
-      directory &&
-      parts.some(
-        (name) =>
-          name.startsWith(".") ||
-          name === "node_modules" ||
-          name === "thumbs.db" ||
-          ignored.test(name),
-      )
-    ) {
-      skipped.push(entry.path);
-    } else candidates.push(entry);
+    const parts = entry.path.split("/");
+    const ignoredAt = parts.findIndex(
+      (part) => skipPageName(part) && directory,
+    );
+    if (ignoredAt < 0) candidates.push(entry);
+    else skipped.add(parts.slice(0, ignoredAt + 1).join("/"));
   }
   const paths = uniqueFilePaths(candidates.map((entry) => entry.path));
   const included = candidates.map((entry, index) => ({
@@ -93,7 +125,7 @@ export function checkPagePlan<T extends PageSourceEntry>(
   return {
     entries: included,
     kind,
-    skipped: skipped.sort(),
+    skipped: [...skipped].sort(),
     bytes: included.reduce((total, file) => total + file.bytes, 0),
   };
 }
@@ -102,13 +134,7 @@ export function localPageSelection(files: PickedFile[]) {
   const root = files[0]?.path.split("/")[0] ?? "";
   const directory =
     files.length > 0 && files.every(({ path }) => path.startsWith(`${root}/`));
-  if (
-    directory &&
-    (sensitive.has(root.toLowerCase()) ||
-      root.toLowerCase().startsWith(".env") ||
-      sensitiveExtension.test(root.toLowerCase()))
-  )
-    throw new ValidationError("validation.pageSensitive");
+  if (directory) skipPageName(root);
   return {
     name: directory ? root : (files[0]?.path ?? ""),
     directory,
