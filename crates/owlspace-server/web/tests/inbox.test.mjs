@@ -64,6 +64,11 @@ test("the action model never moves a closed decision back to the active Inbox", 
   assert.deepEqual(noticeActions(unread, false), ["read", "done"]);
   assert.deepEqual(noticeActions(read, false), ["done"]);
   assert.deepEqual(noticeActions(read, true), ["reopen"]);
+  assert.deepEqual(noticeActions(unread, true), ["read", "reopen"]);
+  assert.deepEqual(
+    noticeActions({ ...read, gate_id: "gate", resolved_at: "closed" }, true),
+    [],
+  );
   assert.deepEqual(
     noticeActions({ ...unread, gate_id: "gate", resolved_at: "closed" }, true),
     ["read"],
@@ -135,7 +140,7 @@ const section = {
   ],
 };
 
-test("expanding a group is a read-only fetch; row shortcuts and inline details target one notice", async (t) => {
+test("icon actions, grouped rows, and inline details target individual notices without duplicate controls", async (t) => {
   const dom = createTestDom();
   const { vite, root } = await lifecycleHarness(
     t,
@@ -193,8 +198,15 @@ test("expanding a group is a read-only fetch; row shortcuts and inline details t
     const find = (predicate) => dom.findAll(dom.container, predicate)[0];
     const title = (id) =>
       find((node) => node.getAttribute("id") === `inbox-notice-${id}`);
-    const byClass = (name) =>
-      find((node) => node.getAttribute("class")?.split(" ").includes(name));
+    const hasClass = (node, name) =>
+      node.getAttribute("class")?.split(" ").includes(name);
+    const byClass = (name) => find((node) => hasClass(node, name));
+    const row = (id) =>
+      find((node) => node.getAttribute("data-inbox-row") === id);
+    const icons = (id) =>
+      dom.findAll(row(id), (node) => hasClass(node, "inbox-quick-action"));
+    const labels = (id) =>
+      icons(id).map((node) => node.getAttribute("aria-label"));
     const click = (node) => act(async () => dom.reactProps(node).onClick({}));
     const press = (node, key, modifiers = {}) =>
       act(async () =>
@@ -203,6 +215,20 @@ test("expanding a group is a read-only fetch; row shortcuts and inline details t
           .onKeyDown({ key, preventDefault() {}, ...modifiers }),
       );
     assert.ok(title("headline"));
+    assert.equal(title("headline").getAttribute("aria-keyshortcuts"), "R E");
+    assert.deepEqual(labels("headline"), ["Mark as read", "Archive notice"]);
+    assert.ok(icons("headline").every((button) => button.textContent === ""));
+    assert.deepEqual(
+      dom
+        .findAll(row("headline"), (node) => hasClass(node, "tooltip"))
+        .map((node) => node.textContent),
+      ["Mark as read (R)", "Archive notice (E)"],
+    );
+    assert.equal(
+      dom.findAll(row("headline"), (node) => hasClass(node, "action-menu"))
+        .length,
+      0,
+    );
     assert.match(
       byClass("inbox-group-toggle").getAttribute("aria-label"),
       /2 notices · 1 unread/,
@@ -212,11 +238,23 @@ test("expanding a group is a read-only fetch; row shortcuts and inline details t
       queryClient.refetchQueries({ queryKey: [...inboxKey, "anchor"] }),
     );
     assert.ok(title("older"));
+    assert.deepEqual(labels("older"), ["Archive notice"]);
+    assert.equal(title("older").getAttribute("aria-keyshortcuts"), "E");
     assert.deepEqual(writes, []);
     await press(title("headline"), "r", { metaKey: true });
     assert.deepEqual(writes, []);
     await click(title("headline"));
     assert.ok(byClass("inbox-detail"));
+    assert.deepEqual(labels("headline"), []);
+    assert.deepEqual(
+      dom
+        .findAll(
+          byClass("inbox-detail-actions"),
+          (node) => node.tagName === "BUTTON",
+        )
+        .map((node) => node.textContent),
+      ["Mark as read", "Archive notice", "Collapse"],
+    );
     assert.deepEqual(writes, [["read", ["headline"]]]);
     await act(async () =>
       dom
@@ -226,6 +264,8 @@ test("expanding a group is a read-only fetch; row shortcuts and inline details t
         .onKeyDown({ key: "Escape", stopPropagation() {} }),
     );
     assert.equal(byClass("inbox-detail"), undefined);
+    await click(icons("older")[0]);
+    assert.deepEqual(writes.at(-1), ["done", ["older"]]);
     await press(title("older"), "e");
     assert.deepEqual(writes.at(-1), ["done", ["older"]]);
     await click(byClass("inbox-filter"));

@@ -9,6 +9,7 @@ import {
 import { Link } from "react-router";
 import {
   alerting,
+  noticeActionKey,
   noticeActions,
   noticeShortcut,
   resolvedGate,
@@ -24,8 +25,7 @@ import {
   workspaceKey,
   type Scope,
 } from "../api/workspace";
-import { Button, ErrorState, Icon } from "../components/ui";
-import { ActionMenu } from "../components/ui/ActionMenu";
+import { Button, ErrorState, Icon, Tooltip } from "../components/ui";
 import { StatusIcon } from "../components/ui/StatusIcon";
 import { codeLabel } from "../i18n/labels";
 import { formatDate } from "../i18n/locale";
@@ -229,27 +229,45 @@ function NoticeRow({
           (text) => text && text !== headlineText,
         );
   const actions = noticeActions(notice, archived);
-  const primary =
-    activeGate && link
-      ? "decision"
-      : archived && actions.includes("reopen")
-        ? "reopen"
-        : !archived
-          ? actions[0]
-          : undefined;
-  const actionButton = (kind: InboxAction, className?: string) => (
-    <Button
-      key={kind}
-      className={className}
-      size="sm"
-      variant="quiet"
-      icon={<Icon name={actionIcon[kind]} />}
-      disabled={controller.pending}
-      onClick={() => controller.change(kind, notice)}
-    >
-      {t(actionLabel[kind])}
-    </Button>
-  );
+  const actionButton = (kind: InboxAction, iconOnly = false) => {
+    const label = t(actionLabel[kind]);
+    return (
+      <Button
+        key={kind}
+        className={iconOnly ? "inbox-quick-action" : undefined}
+        size="sm"
+        variant="quiet"
+        icon={<Icon name={actionIcon[kind]} />}
+        aria-label={iconOnly ? label : undefined}
+        tooltip={
+          iconOnly
+            ? t("inbox.actionShortcut", {
+                action: label,
+                key: noticeActionKey[kind].toUpperCase(),
+              })
+            : undefined
+        }
+        disabled={controller.pending}
+        onClick={() => controller.change(kind, notice)}
+      >
+        {!iconOnly && label}
+      </Button>
+    );
+  };
+  const decisionLabel = t("inbox.viewDecision");
+  const followLink = {
+    onClick(event: React.MouseEvent) {
+      if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey) {
+        open(false);
+        return;
+      }
+      event.preventDefault();
+      open();
+    },
+    onAuxClick(event: React.MouseEvent) {
+      if (event.button === 1) open(false);
+    },
+  };
   const content = (
     <>
       <strong>{child ? title : (subject ?? title)}</strong>
@@ -260,6 +278,10 @@ function NoticeRow({
     className: "inbox-headline",
     id: noticeFocusId(notice.id),
     "data-inbox-headline": true,
+    "aria-keyshortcuts":
+      actions
+        .map((action) => noticeActionKey[action].toUpperCase())
+        .join(" ") || undefined,
     onKeyDown: (event: React.KeyboardEvent<HTMLElement>) => {
       if (
         event.altKey ||
@@ -314,26 +336,7 @@ function NoticeRow({
         />
         {!child && <SourceMark notice={notice} />}
         {link ? (
-          <Link
-            {...headlineProps}
-            to={link}
-            onClick={(event) => {
-              if (
-                event.metaKey ||
-                event.ctrlKey ||
-                event.altKey ||
-                event.shiftKey
-              ) {
-                open(false);
-                return;
-              }
-              event.preventDefault();
-              open();
-            }}
-            onAuxClick={(event) => {
-              if (event.button === 1) open(false);
-            }}
-          >
+          <Link {...headlineProps} {...followLink} to={link}>
             {content}
           </Link>
         ) : (
@@ -347,51 +350,28 @@ function NoticeRow({
             {content}
           </button>
         )}
-        <RowTime notice={notice} />
-        <div className="inbox-row-actions">
+        <div className="inbox-row-meta">
+          <RowTime notice={notice} />
           {children}
-          {!child &&
-            (primary === "decision" ? (
-              <Link
-                className="button button--quiet button--sm inbox-primary inbox-decision"
-                to={link!}
-                onClick={(event) => {
-                  if (
-                    event.metaKey ||
-                    event.ctrlKey ||
-                    event.altKey ||
-                    event.shiftKey
-                  ) {
-                    open(false);
-                    return;
-                  }
-                  event.preventDefault();
-                  open();
-                }}
-                onAuxClick={(event) => {
-                  if (event.button === 1) open(false);
-                }}
-              >
-                {t("inbox.viewDecision")}
-              </Link>
-            ) : (
-              primary && actionButton(primary, "inbox-primary")
-            ))}
-          {(actions.length > 0 || (primary === "decision" && link)) && (
-            <ActionMenu label={t("inbox.noticeActions")}>
-              {primary === "decision" && link && (
-                <Button
-                  variant="quiet"
-                  icon={<StatusIcon kind="blocked" />}
-                  onClick={() => open()}
-                >
-                  {t("inbox.viewDecision")}
-                </Button>
-              )}
-              {actions.map((kind) => actionButton(kind))}
-            </ActionMenu>
-          )}
         </div>
+        {!isReading && (actions.length > 0 || (activeGate && link)) && (
+          <div className="inbox-row-actions">
+            {activeGate && link && (
+              <Tooltip text={decisionLabel}>
+                <Link
+                  {...followLink}
+                  className="button button--quiet button--sm inbox-decision"
+                  to={link}
+                  aria-label={decisionLabel}
+                >
+                  <span className="inbox-decision-label">{decisionLabel}</span>
+                  <Icon name="forward" />
+                </Link>
+              </Tooltip>
+            )}
+            {actions.map((kind) => actionButton(kind, true))}
+          </div>
+        )}
       </div>
       {retry && (
         <div className="inbox-inline-error">

@@ -1198,7 +1198,7 @@ export const en = {
   "inbox.awaitingDecision": "Awaiting decision",
   "inbox.decisionEnded": "Decision closed",
   "inbox.viewDecision": "View decision",
-  "inbox.noticeActions": "Notice actions",
+  "inbox.actionShortcut": "{action} ({key})",
   "inbox.sectionActions": "Section actions",
   "inbox.noticeDetails": "Notice details",
   "inbox.sectionCount": "{count} groups",

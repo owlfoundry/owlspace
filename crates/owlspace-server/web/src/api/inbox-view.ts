@@ -53,12 +53,18 @@ export function noticeActions(notice: Notice, archived: boolean) {
   return actions;
 }
 
+export const noticeActionKey = {
+  read: "r",
+  done: "e",
+  reopen: "e",
+} satisfies Record<InboxAction, string>;
+
 export function noticeShortcut(key: string, notice: Notice, archived: boolean) {
-  const action =
-    key === "r" ? "read" : key === "e" ? (archived ? "reopen" : "done") : null;
-  return action && noticeActions(notice, archived).includes(action)
-    ? action
-    : null;
+  return (
+    noticeActions(notice, archived).find(
+      (action) => noticeActionKey[action] === key,
+    ) ?? null
+  );
 }
 
 export function pushState({

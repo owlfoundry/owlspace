@@ -5,6 +5,7 @@ const shapes = {
   sidebar: <path d="M2.5 3h11v10h-11zM6.5 3v10" />,
   reply: <path d="M6 3 2 7l4 4M2 7h6a5.5 5.5 0 0 1 5.5 5.5" />,
   back: <path d="M13.5 8h-11m4-4-4 4 4 4" />,
+  forward: <path d="M2.5 8h11m-4-4 4 4-4 4" />,
   people: (
     <>
       <circle cx="6" cy="5" r="2.25" />

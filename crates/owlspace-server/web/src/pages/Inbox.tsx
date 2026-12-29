@@ -905,7 +905,7 @@ function InboxView({ org, workspace, tenancy, account, vapid }: Props) {
               variant="quiet"
               size="sm"
               className="inbox-filter"
-              icon={<Icon name="sliders" />}
+              icon={<Icon name="mail" />}
               aria-pressed={unreadOnly}
               onClick={() => setUnread(!unreadOnly)}
             >
