@@ -21,6 +21,7 @@ import {
   AgentDirectoryMode,
   AgentOptionEditor,
   AgentProjectPicker,
+  SelectedAgentFolders,
   preferenceKey,
   rememberOptions,
   resolveSetupProject,
@@ -51,7 +52,7 @@ import {
   Input,
   Pill,
 } from "../../components/ui";
-import { useAction } from "../../components/ui/action";
+import { isRevisionConflict, useAction } from "../../components/ui/action";
 import type { Scope as ProjectScope } from "../../api/workspace-cache";
 
 const runtimes: Record<string, { label: string; icon?: string }> = {
@@ -749,6 +750,7 @@ export function AgentDefaultProject({
     choice: ProjectDraft;
   }>();
   const receipts = useRef<ProjectReceipts>(new Map());
+  const [projectConflict, setProjectConflict] = useState(false);
   const { workspace, report } = useSetupProjects(path, owner);
   const current = agent.default_project_id ?? null;
   const existing = workspace?.projects?.find(
@@ -763,6 +765,48 @@ export function AgentDefaultProject({
       (draft.choice.kind === "existing" ? draft.choice.id : null) !== current);
   useNavigationDraft(edit && changed, "machine");
   useNavigationLock(action.pending);
+  function choose(choice: ProjectDraft) {
+    action.clear();
+    setProjectConflict(false);
+    setDraft((prior) => ({ base: prior ? prior.base : current, choice }));
+  }
+  async function saveProject({ base, choice }: NonNullable<typeof draft>) {
+    setProjectConflict(false);
+    const proof = await scopedSessionProof(path);
+    let project: string | null;
+    try {
+      project = await resolveSetupProject(
+        path,
+        choice,
+        proof,
+        receipts.current,
+        workspace?.projects ?? [],
+        report,
+      );
+    } catch (error) {
+      if (choice.kind !== "folders" || !isRevisionConflict(error)) throw error;
+      setProjectConflict(true);
+      return;
+    }
+    ensureOk(
+      (
+        await api.PUT(
+          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/default-project",
+          {
+            params: { path },
+            headers: proof(),
+            body: {
+              expected_default_project_id: base,
+              default_project_id: project,
+            },
+          },
+        )
+      ).response,
+    );
+    proof();
+    await refresh();
+    setDraft(undefined);
+  }
   return (
     <section className="stack agent-default-project">
       {edit ? (
@@ -778,13 +822,18 @@ export function AgentDefaultProject({
             }
             disabled={action.pending}
             value={draft?.choice ?? saved}
-            onChange={(choice) =>
-              setDraft((prior) => ({
-                base: prior ? prior.base : current,
-                choice,
-              }))
-            }
+            onChange={choose}
           />
+          {draft?.choice.kind === "folders" && (
+            <SelectedAgentFolders
+              value={draft.choice}
+              onChange={choose}
+              disabled={action.pending}
+            />
+          )}
+          {projectConflict && (
+            <p role="alert">{t("agentSetup.projectNameConflict")}</p>
+          )}
           <ErrorState error={action.error} />
           {changed && draft && (
             <div className="row operation-wrap">
@@ -792,37 +841,10 @@ export function AgentDefaultProject({
                 size="sm"
                 variant="primary"
                 pending={action.pending}
-                onClick={() =>
-                  void action.run(async () => {
-                    const proof = await scopedSessionProof(path);
-                    const project = await resolveSetupProject(
-                      path,
-                      draft.choice,
-                      proof,
-                      receipts.current,
-                      workspace?.projects ?? [],
-                      report,
-                    );
-                    ensureOk(
-                      (
-                        await api.PUT(
-                          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/default-project",
-                          {
-                            params: { path },
-                            headers: proof(),
-                            body: {
-                              expected_default_project_id: draft.base,
-                              default_project_id: project,
-                            },
-                          },
-                        )
-                      ).response,
-                    );
-                    proof();
-                    await refresh();
-                    setDraft(undefined);
-                  })
+                disabled={
+                  draft.choice.kind === "folders" && !draft.choice.name.trim()
                 }
+                onClick={() => void action.run(() => saveProject(draft))}
               >
                 {t("agentSetup.saveProject")}
               </Button>
@@ -830,7 +852,11 @@ export function AgentDefaultProject({
                 size="sm"
                 variant="quiet"
                 disabled={action.pending}
-                onClick={() => setDraft(undefined)}
+                onClick={() => {
+                  action.clear();
+                  setProjectConflict(false);
+                  setDraft(undefined);
+                }}
               >
                 {t("agents.discardChanges")}
               </Button>

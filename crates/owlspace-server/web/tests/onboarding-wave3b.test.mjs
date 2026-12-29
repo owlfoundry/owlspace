@@ -141,6 +141,8 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
   const agents = [];
   const patches = [];
   const opened = [];
+  const writes = [];
+  const slowClaude = Promise.withResolvers();
   const dm = { id: "dm", revision: 4, project_id: null };
   const project = {
     project_id: "studio",
@@ -152,6 +154,10 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
     t,
     {
       HTMLElement: dom.HTMLElement,
+      localStorage: {
+        getItem: () => null,
+        setItem: (key) => writes.push(key),
+      },
       fetch: mockApi(async (url, request) => {
         if (url.endsWith("/agents/auto-connect")) {
           const input = await request.json();
@@ -160,6 +166,7 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
             agent: { agent_id },
             harness,
           } = input;
+          if (harness === "claude") await slowClaude.promise;
           if (
             harness === "codex" &&
             issued.filter((entry) => entry.harness === "codex").length === 1
@@ -255,7 +262,10 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
     await chooseProject(dom, "Skip choosing a project");
     await click(dom, "Add and continue");
     await waitFor(() => byText(dom, "BUTTON", "Retry"));
+    assert.match(dom.container.textContent, /Connection summary/);
+    assert.match(dom.container.textContent, /Registering/);
     assert.match(dom.container.textContent, /could not confirm/);
+    assert.deepEqual(agents, [], "Codex completed before Claude returned");
     assert.deepEqual(issued.map(({ harness }) => harness).sort(), [
       "claude",
       "codex",
@@ -271,6 +281,7 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
       "dispatch",
     ]);
     assert.equal(codexSetup.default_project_id, null);
+    await act(() => slowClaude.resolve());
     await click(dom, "Retry");
     await act(() =>
       queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
@@ -289,6 +300,10 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
       issued.filter(({ harness }) => harness === "codex"),
       [firstCodex, firstCodex],
     );
+    const { preferenceKey } = await vite.ssrLoadModule(
+      "/src/pages/fleet/AgentSetupFields.tsx",
+    );
+    assert.deepEqual(writes, [preferenceKey("me", path, "claude", "")]);
     codex.presence = "offline";
     await act(() =>
       queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
@@ -316,7 +331,7 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
     await act(() =>
       queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
     );
-    await waitFor(() => /Could not connect/.test(dom.container.textContent));
+    await waitFor(() => /Agent removed/.test(dom.container.textContent));
     assert.equal(byText(dom, "BUTTON", "Retry"), undefined);
     assert.equal(issued.length, 3);
     assert.equal(opened.length, 0);
@@ -329,12 +344,13 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
       "the initial Agent project does not mutate the DM",
     );
   } finally {
+    slowClaude.resolve();
     await act(() => root.unmount());
     queryClient.clear();
   }
 });
 
-test("An unchanged Machine snapshot does not delay retry after an auto-connect receipt expires", async (t) => {
+test("An unchanged Machine snapshot does not delay expiry and a renewal 409 retries the same intent", async (t) => {
   const dom = createTestDom();
   const issued = [];
   let reads = 0;
@@ -345,6 +361,7 @@ test("An unchanged Machine snapshot does not delay retry after an auto-connect r
         if (url.endsWith("/agents/auto-connect")) {
           const input = await request.json();
           issued.push(input);
+          if (issued.length === 2) return new Response(null, { status: 409 });
           return Response.json({
             agent_id: input.agent.agent_id,
             expires_at:
@@ -355,7 +372,16 @@ test("An unchanged Machine snapshot does not delay retry after an auto-connect r
         }
         if (url.endsWith("/owned-machine")) {
           reads++;
-          return Response.json({ agents: [] });
+          return Response.json({
+            agents: issued.length
+              ? [
+                  {
+                    ...active(issued[0].agent.agent_id),
+                    credential_active: false,
+                  },
+                ]
+              : [],
+          });
         }
         if (url.endsWith("/projects")) return Response.json({ projects: [] });
         return Response.json({ directories: [], mappings: [], projects: [] });
@@ -383,6 +409,7 @@ test("An unchanged Machine snapshot does not delay retry after an auto-connect r
             attached: true,
             ensureAttached: async () => {},
             refresh: () => {},
+            agentManagementHref: (id) => `/agents?agent=${id}`,
           }),
         ),
       ),
@@ -409,6 +436,14 @@ test("An unchanged Machine snapshot does not delay retry after an auto-connect r
       intent_id: issued[1].intent_id,
       renewal_of: issued[0].intent_id,
     });
+    await waitFor(() => byText(dom, "BUTTON", "Retry"));
+    assert.equal(
+      byText(dom, "A", "Agent details").getAttribute("href"),
+      `/agents?agent=${issued[0].agent.agent_id}`,
+    );
+    await click(dom, "Retry");
+    await waitFor(() => issued.length === 3);
+    assert.deepEqual(issued[2], issued[1]);
   } finally {
     await act(() => root.unmount());
     queryClient.clear();
@@ -424,10 +459,15 @@ test("Agent setup distinguishes same-name suggestions and lets a rejected folder
   ];
   const creates = [];
   const issued = [];
+  const writes = [];
   const { vite, root } = await lifecycleHarness(
     t,
     {
       HTMLElement: dom.HTMLElement,
+      localStorage: {
+        getItem: () => null,
+        setItem: (key) => writes.push(key),
+      },
       fetch: mockApi(async (url, request) => {
         if (url.endsWith("/project-directories"))
           return Response.json({
@@ -442,9 +482,11 @@ test("Agent setup distinguishes same-name suggestions and lets a rejected folder
         if (url.endsWith("/projects") && request.method === "POST") {
           const input = await request.json();
           creates.push(input);
-          return input.name === "studio"
-            ? new Response(null, { status: 409 })
-            : Response.json({ project_id: "new-project", name: input.name });
+          if (creates.length <= 2)
+            return new Response(null, {
+              status: creates.length === 1 ? 409 : 503,
+            });
+          return Response.json({ project_id: "new-project", name: input.name });
         }
         if (url.endsWith("/projects")) return Response.json({ projects: [] });
         if (url.endsWith("/auto-connect")) {
@@ -532,10 +574,19 @@ test("Agent setup distinguishes same-name suggestions and lets a rejected folder
         .onChange({ currentTarget: { value: "Team B Studio" } }),
     );
     await click(dom, "Add and continue");
-    await waitFor(() => issued.length === 1);
+    await waitFor(() => byText(dom, "BUTTON", "Retry"));
+    assert.equal(issued.length, 0, "the 503 occurred before any Agent POST");
+    await click(dom, "Retry");
+    const { preferenceKey } = await vite.ssrLoadModule(
+      "/src/pages/fleet/AgentSetupFields.tsx",
+    );
+    await waitFor(() => writes.length === 1);
+    assert.deepEqual(writes, [
+      preferenceKey("me", path, "claude", "interactive-pty"),
+    ]);
     assert.deepEqual(
       creates.map(({ name }) => name),
-      ["studio", "Team B Studio"],
+      ["studio", "Team B Studio", "Team B Studio"],
     );
     assert.deepEqual(creates.at(-1).roots, [
       { path: directories[1].path, primary: true },
@@ -543,6 +594,215 @@ test("Agent setup distinguishes same-name suggestions and lets a rejected folder
     ]);
     assert.equal(issued[0].default_project_id, "new-project");
     assert.equal(issued[0].runtime_config.channel, "interactive-pty");
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("Agent details preserves ordered roots and lets a conflicting project be renamed", async (t) => {
+  const dom = createTestDom();
+  const directories = [
+    { name: "studio", path: "/synthetic/studio" },
+    { name: "shared", path: "/synthetic/shared" },
+  ];
+  const creates = [];
+  const saves = [];
+  let refreshed = false;
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      fetch: mockApi(async (url, request) => {
+        if (url.endsWith("/project-directories"))
+          return Response.json({
+            directories,
+            projects: [],
+            mappings: [],
+            suggestions: [{ harness: "codex", roots: [0, 1] }],
+          });
+        if (url.endsWith("/projects") && request.method === "POST") {
+          creates.push(await request.json());
+          return creates.length === 1
+            ? new Response(null, { status: 409 })
+            : Response.json({ project_id: "new-project", name: "My Studio" });
+        }
+        if (url.endsWith("/default-project") && request.method === "PUT") {
+          saves.push(await request.json());
+          return new Response(null, { status: 204 });
+        }
+        return Response.json({ projects: [] });
+      }),
+    },
+    { dom },
+  );
+  const { AgentDefaultProject } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Runtime.tsx",
+  );
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(AgentDefaultProject, {
+            path: { ...path, agent: "codex-agent" },
+            agent: {
+              ...active("codex-agent", "codex"),
+              default_project_id: "old-project",
+            },
+            edit: true,
+            owner: true,
+            refresh: async () => {
+              refreshed = true;
+            },
+          }),
+        ),
+      ),
+    );
+    await chooseProject(dom, "studio");
+    const [selected] = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FIELDSET" &&
+        el.textContent.startsWith("Selected folders"),
+    );
+    assert.match(
+      selected.textContent,
+      /synthetic\/studioPrimary.*synthetic\/shared/,
+    );
+    await click(dom, "Save working project");
+    await waitFor(() =>
+      /A project with this name already exists/.test(dom.container.textContent),
+    );
+    assert.deepEqual(
+      saves,
+      [],
+      "project conflict does not attempt to bind the Agent",
+    );
+    const [name] = dom.findAll(selected, (el) => el.tagName === "INPUT");
+    await act(() =>
+      dom.reactProps(name).onChange({ currentTarget: { value: "My Studio" } }),
+    );
+    await click(dom, "Save working project");
+    await waitFor(() => refreshed);
+    assert.deepEqual(creates[1].roots, [
+      { path: directories[0].path, primary: true },
+      { path: directories[1].path, primary: false },
+    ]);
+    assert.equal(creates[1].name, "My Studio");
+    assert.deepEqual(saves, [
+      {
+        expected_default_project_id: "old-project",
+        default_project_id: "new-project",
+      },
+    ]);
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("a rejected submission can be edited, and removing its unclaimed registration stops polling", async (t) => {
+  const dom = createTestDom();
+  const issued = [];
+  let agents = [];
+  let reads = 0;
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      fetch: mockApi(async (url, request) => {
+        if (url.endsWith("/auto-connect")) {
+          const input = await request.json();
+          issued.push(input);
+          if (issued.length === 1) return new Response(null, { status: 422 });
+          return Response.json({ agent_id: input.agent.agent_id, expires_at });
+        }
+        if (url.endsWith("/owned-machine")) {
+          reads++;
+          return Response.json({ agents });
+        }
+        if (url.endsWith("/projects")) return Response.json({ projects: [] });
+        return Response.json({ directories: [], mappings: [], projects: [] });
+      }),
+    },
+    { dom },
+  );
+  const { AutoConnectPicker } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AutoConnectPicker.tsx",
+  );
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(AutoConnectPicker, {
+            path,
+            detected: [runtime("codex")],
+            owned: true,
+            attached: true,
+            ensureAttached: async () => {},
+            refresh: () => {},
+          }),
+        ),
+      ),
+    );
+    await click(dom, "Configure 1 selected");
+    await chooseProject(dom, "Skip choosing a project");
+    await click(dom, "Add and continue");
+    await waitFor(() => byText(dom, "BUTTON", "Edit Agent setup"));
+    assert.equal(byText(dom, "BUTTON", "Retry"), undefined);
+    await click(dom, "Edit Agent setup");
+    const label = byText(dom, "SPAN", "Agent name for Codex");
+    const [name] = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "INPUT" &&
+        el.getAttribute("aria-labelledby") === label.getAttribute("id"),
+    );
+    await act(() =>
+      dom
+        .reactProps(name)
+        .onChange({ currentTarget: { value: "Edited agent" } }),
+    );
+    await click(dom, "Add and continue");
+    await waitFor(() => issued.length === 2 && reads > 0);
+    assert.notEqual(issued[0].intent_id, issued[1].intent_id);
+    assert.equal(issued[1].agent.agent_id, issued[0].agent.agent_id);
+    assert.equal(issued[1].agent.name, "Edited agent");
+    assert.match(dom.container.textContent, /Waiting for Machine/);
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Agent removed/,
+      "missing before observation is not removal",
+    );
+    agents = [
+      {
+        ...active(issued[1].agent.agent_id, "codex"),
+        credential_active: false,
+      },
+    ];
+    const readBinding = () =>
+      act(() =>
+        queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
+      );
+    await readBinding();
+    agents = [];
+    await readBinding();
+    await waitFor(() => /Agent removed/.test(dom.container.textContent));
+    assert.equal(byText(dom, "BUTTON", "Retry"), undefined);
+    const terminalReads = reads;
+    await act(() => delay(1_900));
+    assert.equal(reads, terminalReads);
   } finally {
     await act(() => root.unmount());
     queryClient.clear();

@@ -93,27 +93,30 @@ type Draft = {
   expiresAt?: string;
 };
 
-type Wizard = { drafts: Draft[]; step: number };
+type Wizard = { drafts: Draft[]; step: number; editing?: string | undefined };
 type Change =
   | { type: "begin"; drafts: Draft[] }
-  | { type: "update"; id: string; patch: Partial<Draft> }
-  | { type: "advance"; id: string; progress: "issued" | "skipped" };
+  | { type: "edit"; id: string; intent: string }
+  | { type: "update" | "advance"; id: string; patch: Partial<Draft> };
 
 function wizard(state: Wizard, action: Change): Wizard {
   if (action.type === "begin") return { drafts: action.drafts, step: 0 };
-  if (action.type === "advance" && state.drafts[state.step]?.id !== action.id)
-    return state;
+  const current = state.editing ?? state.drafts[state.step]?.id;
+  if (action.type === "advance" && current !== action.id) return state;
+  const patch: Partial<Draft> =
+    action.type === "edit"
+      ? { progress: "draft", intent: action.intent, submission: undefined }
+      : action.patch;
   return {
-    step: state.step + Number(action.type === "advance"),
+    step: state.step + Number(action.type === "advance" && !state.editing),
+    editing:
+      action.type === "edit"
+        ? action.id
+        : action.type === "advance"
+          ? undefined
+          : state.editing,
     drafts: state.drafts.map((draft) =>
-      draft.id !== action.id
-        ? draft
-        : {
-            ...draft,
-            ...(action.type === "update"
-              ? action.patch
-              : { progress: action.progress }),
-          },
+      draft.id === action.id ? { ...draft, ...patch } : draft,
     ),
   };
 }
@@ -204,7 +207,7 @@ function Picker({
   const conversation = useAction();
   const receipts = useRef<ProjectReceipts>(new Map());
   const inFlight = useRef(new Set<string>());
-  const liveSeen = useRef(new Set<string>());
+  const seenRegistrations = useRef(new Map<string, boolean>());
   const mounted = useRef(false);
   const heading = useRef<HTMLHeadingElement>(null);
   const [expiryTick, setExpiryTick] = useState(0);
@@ -213,9 +216,12 @@ function Picker({
     ({ harness }) =>
       checked[harness] !== false && canAutoConnect(owned, harness),
   );
-  const active = state.drafts[state.step];
+  const activeIndex = state.editing
+    ? state.drafts.findIndex(({ id }) => id === state.editing)
+    : state.step;
+  const active = state.drafts[activeIndex];
   const started = state.step >= 0;
-  const complete = started && state.step >= state.drafts.length;
+  const complete = started && !active;
   const connected = attached || locallyAttached;
   const locked =
     attach.pending ||
@@ -224,17 +230,15 @@ function Picker({
   const frozen =
     active?.progress === "posting" || active?.progress === "failed";
   const { workspace, report } = useSetupProjects(path, connected && owned);
-  function revoked(
+  function terminalStage(
     id: string,
     snapshot: Schema<"WorkspaceMachine"> | undefined,
+    agent: Schema<"AgentRegistration"> | undefined,
   ) {
-    return (
-      !!snapshot &&
-      liveSeen.current.has(id) &&
-      !snapshot.agents?.some(
-        (agent) => agent.agent_id === id && agent.credential_active,
-      )
-    );
+    if (!snapshot?.agents || !seenRegistrations.current.has(id)) return;
+    if (!agent) return "removed";
+    if (!agent.credential_active && seenRegistrations.current.get(id))
+      return "revoked";
   }
   const binding = useQuery<Schema<"WorkspaceMachine">>({
     queryKey: ["machine-binding", path, "agent-stepper", generation, key],
@@ -251,14 +255,10 @@ function Picker({
       !accessLost(error) &&
       state.drafts.some(({ id, progress, expiresAt, harness, channel }) => {
         const now = Date.now();
-        if (
-          progress !== "issued" ||
-          !expiresAt ||
-          Date.parse(expiresAt) <= now ||
-          revoked(id, data)
-        )
+        if (progress !== "issued" || !expiresAt || Date.parse(expiresAt) <= now)
           return false;
         const agent = data?.agents?.find(({ agent_id }) => agent_id === id);
+        if (terminalStage(id, data, agent)) return false;
         const stage = autoConnectStage(
           harness,
           agent,
@@ -271,19 +271,26 @@ function Picker({
       })
         ? 1800
         : false,
-    queryFn: async ({ signal }) =>
-      required(
+    queryFn: async ({ signal }) => {
+      const machine = required(
         await api.GET(
           "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}",
           { params: { path }, signal },
         ),
-      ),
+      );
+      if (!signal.aborted) {
+        for (const agent of machine.agents ?? []) {
+          seenRegistrations.current.set(
+            agent.agent_id,
+            agent.credential_active ||
+              (seenRegistrations.current.get(agent.agent_id) ?? false),
+          );
+        }
+      }
+      return machine;
+    },
   });
   const snapshot = readable(binding);
-  useEffect(() => {
-    for (const agent of snapshot?.agents ?? [])
-      if (agent.credential_active) liveSeen.current.add(agent.agent_id);
-  }, [snapshot]);
   const now = Date.now();
   const nextExpiry = Math.min(
     ...state.drafts.flatMap(({ expiresAt }) =>
@@ -309,7 +316,7 @@ function Picker({
   }, [locked, onLock]);
   useEffect(() => {
     if (state.step >= 0) heading.current?.focus();
-  }, [state.step]);
+  }, [state.step, state.editing]);
 
   function begin() {
     void attach.run(async () => {
@@ -371,6 +378,7 @@ function Picker({
       error: undefined,
       projectConflict: false,
     });
+    let movedOn = !advance;
     let resolvingProject = false;
     try {
       const proof = await scopedSessionProof(scope);
@@ -414,24 +422,37 @@ function Picker({
           },
         };
       }
-      update(draft.id, { submission });
-      const issued = await requestAutoConnect(path, submission, proof());
+      const headers = proof();
+      if (!mounted.current) return;
+      dispatch({
+        type: advance ? "advance" : "update",
+        id: draft.id,
+        patch: { submission },
+      });
+      movedOn = true;
+      const issued = await requestAutoConnect(path, submission, headers);
       proof();
-      if (account && advance && draft.progress === "draft")
+      // The same receipt is returned on replay. Only a first POST can prove
+      // that we wrote these options, even if the Project import had to retry.
+      if (account && !draft.submission && !renewalOf)
         rememberOptions(
           preferenceKey(account, path, draft.harness, draft.channel),
           options,
         );
       update(draft.id, { progress: "issued", expiresAt: issued.expires_at });
-      if (advance)
-        dispatch({ type: "advance", id: draft.id, progress: "issued" });
       void binding.refetch();
     } catch (error) {
       const rejected =
         error instanceof ApiError && error.status >= 400 && error.status < 500;
+      const retryRenewal =
+        !!renewalOf && error instanceof ApiError && error.status === 409;
       update(draft.id, {
-        progress: rejected ? (advance ? "draft" : "rejected") : "failed",
-        ...(rejected && advance && { submission: undefined }),
+        progress:
+          rejected && !retryRenewal
+            ? movedOn
+              ? "rejected"
+              : "draft"
+            : "failed",
         error: rejected ? error : undefined,
         projectConflict:
           resolvingProject && error instanceof ApiError && error.status === 409,
@@ -453,7 +474,7 @@ function Picker({
   }
 
   const total = (started ? state.drafts.length : selected.length) + 2;
-  const position = started ? state.step + 2 : 1;
+  const position = started ? (active ? activeIndex : state.step) + 2 : 1;
   return (
     <div className="stack auto-connect-picker agent-setup-wizard">
       <div className="agent-setup-meter">
@@ -543,7 +564,7 @@ function Picker({
         <div key={active.id} className="stack">
           <h3 ref={heading} tabIndex={-1}>
             {t("agentSetup.configureHeading", {
-              index: state.step + 1,
+              index: activeIndex + 1,
               count: state.drafts.length,
               runtime: runtimeName(active.harness),
             })}
@@ -637,7 +658,7 @@ function Picker({
           )}
           {active.projectConflict ? (
             <p role="alert">{t("agentSetup.projectNameConflict")}</p>
-          ) : active.progress === "failed" ? (
+          ) : active.progress === "failed" && !active.error ? (
             <p role="status">{t("agentSetup.addUncertain")}</p>
           ) : (
             <ErrorState error={active.error} />
@@ -668,7 +689,7 @@ function Picker({
                 dispatch({
                   type: "advance",
                   id: active.id,
-                  progress: "skipped",
+                  patch: { progress: "skipped" },
                 })
               }
             >
@@ -690,25 +711,29 @@ function Picker({
               const live = snapshot?.agents?.find(
                 ({ agent_id }) => agent_id === draft.id,
               );
+              const terminal = terminalStage(draft.id, snapshot, live);
               const stage =
                 draft.progress === "skipped"
                   ? "skipped"
                   : accessLost(binding.error)
                     ? "accessLost"
-                    : draft.progress === "posting"
-                      ? "waiting"
-                      : autoConnectStage(
-                          draft.harness,
-                          live,
-                          draft.expiresAt,
-                          draft.progress === "failed" ||
-                            draft.progress === "rejected" ||
-                            revoked(draft.id, snapshot),
-                          now,
-                          draft.channel,
-                        );
+                    : (terminal ??
+                      (draft.progress === "posting"
+                        ? "posting"
+                        : autoConnectStage(
+                            draft.harness,
+                            live,
+                            draft.expiresAt,
+                            draft.progress === "failed" ||
+                              draft.progress === "rejected",
+                            now,
+                            draft.channel,
+                          )));
               const management =
-                live?.credential_active && agentManagementHref?.(draft.id);
+                stage !== "removed" &&
+                stage !== "accessLost" &&
+                (live || draft.expiresAt) &&
+                agentManagementHref?.(draft.id);
               const options = [
                 draft.options.model,
                 draft.options.reasoning_effort,
@@ -764,15 +789,27 @@ function Picker({
                       </Button>
                     )}
                     {stage === "failed" &&
-                      draft.progress !== "rejected" &&
-                      !revoked(draft.id, snapshot) && (
+                      (draft.progress !== "rejected" ? (
                         <Button
                           size="sm"
                           onClick={() => void add(draft, false)}
                         >
                           {t("common.retry")}
                         </Button>
-                      )}
+                      ) : !draft.expiresAt && !live ? (
+                        <Button
+                          size="sm"
+                          onClick={() =>
+                            dispatch({
+                              type: "edit",
+                              id: draft.id,
+                              intent: crypto.randomUUID(),
+                            })
+                          }
+                        >
+                          {t("agentSetup.editAgent")}
+                        </Button>
+                      ) : null)}
                     {management && (
                       <a
                         className="button button--quiet button--sm"
@@ -782,7 +819,15 @@ function Picker({
                       </a>
                     )}
                   </div>
-                  <ErrorState error={draft.error} />
+                  {stage === "failed" &&
+                  draft.progress === "failed" &&
+                  !draft.error ? (
+                    <small className="muted">
+                      {t("agentSetup.addUncertain")}
+                    </small>
+                  ) : (
+                    <ErrorState error={draft.error} />
+                  )}
                 </li>
               );
             })}
