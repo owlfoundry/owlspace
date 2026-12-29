@@ -1,10 +1,10 @@
 ---
-description: Configure OwlSpace server TOML, environment variables, database secrets, local or OwlAuth identity, Web Push and webhooks.
+description: Configure OwlSpace server TOML, environment variables, database secrets, local or OwlAuth identity, Web Push, and webhooks.
 ---
 
 # Server configuration
 
-Settings resolve from **explicit CLI flags → environment → one TOML file → built-in defaults**. Select the file with `--config` or `OWLSPACE_CONFIG`; `--config` wins. Compose mounts a file selected with `OWLSPACE_ALL_CONFIG`, `OWLSPACE_CORE_CONFIG`, or `OWLSPACE_GATEWAY_CONFIG` and passes it to the server. Split Compose also sets role, bind and serving migration mode with CLI flags. Compare your actual manifest and config before changing an environment value.
+Settings resolve from **explicit CLI flags → environment → one TOML file → built-in defaults**. Select the file with `--config` or `OWLSPACE_CONFIG`; `--config` wins. Compose mounts a file selected with `OWLSPACE_ALL_CONFIG`, `OWLSPACE_CORE_CONFIG`, or `OWLSPACE_GATEWAY_CONFIG` and passes it to the server. Split Compose also sets role, bind address, and migration mode with CLI flags. Compare your actual manifest and config before changing an environment value.
 
 ## Server fields
 
@@ -35,15 +35,17 @@ Settings resolve from **explicit CLI flags → environment → one TOML file →
 | `migration_database_url` / `migration_database_url_file` | `OWLSPACE_MIGRATION_DATABASE_URL` / `OWLSPACE_MIGRATION_DATABASE_URL_FILE` | Direct database URL for migrations                               |
 | `internal_shared_secret` / `internal_shared_secret_file` | `OWLSPACE_INTERNAL_SHARED_SECRET` / `OWLSPACE_INTERNAL_SHARED_SECRET_FILE` | Shared key for private coordination calls                        |
 
-The combined Compose example sets `bind = "0.0.0.0:8080"` and `migration_mode = "apply"` for first boot. `OWLSPACE_BIND_HOST` and `OWLSPACE_PORT` change Compose's host mapping, not the server's listener. Preserve the container probe and port mapping if you change `bind`. File storage uses [environment settings](./self-hosting.md), not a TOML storage section.
+The combined Compose example sets `bind = "0.0.0.0:8080"` and `migration_mode = "apply"` for first boot. `OWLSPACE_BIND_HOST` and `OWLSPACE_PORT` control the host port mapping. The server listens on `bind`. If you change it, update the container probe and port mapping to match. Configure file storage with [environment variables](./self-hosting.md).
 
 ## Pass secrets as files
 
-For a supported secret, choose an inline value or its `_FILE` variant in the same layer. Use a read-only mount readable by container UID `10001`, preferably at an absolute path such as `/run/secrets/owlspace_database_url`. The secret file contains one UTF-8 value; the loader removes one trailing LF or CRLF. Relative paths resolve from the process working directory. The database URLs and internal secret have no CLI flags; the equivalent TOML file fields end in `_file`.
+For each supported secret, choose either the inline value or its `_FILE` variant at a given configuration level. Mount the file read-only and give container UID `10001` read access. Prefer an absolute path such as `/run/secrets/owlspace_database_url`. Relative paths resolve from the process working directory.
+
+Store one UTF-8 value per file. The loader removes one trailing LF or CRLF. Configure database URLs and the internal shared secret through environment variables or TOML. TOML file references end in `_file`.
 
 ## Local password sign-in
 
-Use private first-run setup, or set `OWLSPACE_BOOTSTRAP_ADMIN_EMAIL` and `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE` before starting on an empty database. `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD` is the inline alternative. Bootstrap does not replace an existing account. The owner can issue a ten-minute one-use password reset link without SMTP. Keep reset URLs out of proxy logs.
+Use private first-run setup, or set `OWLSPACE_BOOTSTRAP_ADMIN_EMAIL` and `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD_FILE` before starting on an empty database. `OWLSPACE_BOOTSTRAP_ADMIN_PASSWORD` is the inline alternative. Bootstrap leaves existing accounts intact. The owner can issue a ten-minute one-use password reset link without SMTP. Keep reset URLs out of proxy logs.
 
 Local signup and renewal require local password auth. With renewal off, sessions expire seven days after sign-in. Turning renewal on refreshes the seven-day deadline on eligible foreground activity. Enable it across all Core replicas after upgrading them.
 
@@ -64,7 +66,7 @@ Set `OWLSPACE_AUTH_OWLAUTH_ENABLED=true` on Core. Keep local passwords on for hy
 | `OWLSPACE_OWLAUTH_WEBHOOK_SECRET`          | Application webhook signing secret               |
 | `OWLSPACE_OWLAUTH_PREVIOUS_WEBHOOK_SECRET` | Optional previous signing secret during rotation |
 
-All five key and secret variables accept `_FILE`. In OwlAuth register `{public_origin}/api/browser/auth/owlauth/callback` as the redirect URI and `{public_origin}/api/webhooks/owlauth` as the webhook. In a fixed-Organization deployment, let the first owner sign in through OwlAuth, then run `owlspace-server admin grant-owner --sub SUBJECT_UUID` on the trusted Core host with its existing settings. Use exactly one selector: `--sub`, `--account-id`, or an unambiguous `--email`. OwlAuth session renewal follows the configured Application policy, not the local-password switch.
+All five key and secret variables accept `_FILE`. In OwlAuth, register `{public_origin}/api/browser/auth/owlauth/callback` as the redirect URI and `{public_origin}/api/webhooks/owlauth` as the webhook. In a fixed-Organization deployment, let the first owner sign in through OwlAuth, then run `owlspace-server admin grant-owner --sub SUBJECT_UUID` on the trusted Core host with its existing settings. Use exactly one selector: `--sub`, `--account-id`, or an unambiguous `--email`. The OwlAuth Application policy controls OwlAuth session renewal.
 
 ## Web Push and outbound credentials
 
@@ -76,7 +78,7 @@ All five key and secret variables accept `_FILE`. In OwlAuth register `{public_o
 | `OWLSPACE_WEBHOOK_ENCRYPTION_KEY`       | Independent 32-byte key in unpadded base64url; accepts `_FILE`                       |
 | `OWLSPACE_CONNECTOR_ALLOW_PRIVATE_HTTP` | Default `true`; use `false` to require HTTPS DNS endpoints for Remote MCP Connectors |
 
-Set all three VAPID variables together, with identical keys across Core replicas. Preserve the webhook encryption key across restores and replicas. It protects outbound webhook signing secrets and provides separate derived keys for authenticated Connector and cloud Agent provider credentials. Each webhook registration still has its own signing secret. Switching to a different deployment key does not re-encrypt existing credentials.
+Set all three VAPID variables together, with identical keys across Core replicas. Preserve the webhook encryption key across restores and replicas. It protects outbound webhook signing secrets and provides separate derived keys for authenticated Connector and cloud Agent provider credentials. Each webhook registration still has its own signing secret. Existing credentials remain encrypted with the original deployment key.
 
 ## Maintenance and retention
 

@@ -1,14 +1,10 @@
 ---
-description: Connect bring-your-own managed Agent services from A13N, Anthropic or OpenAI and bind them to OwlSpace Workspaces.
+description: Connect managed Agents from A13N, Anthropic, or OpenAI to your OwlSpace Workspaces.
 ---
 
 # Connect cloud runtimes
 
-::: info Deployment scope
-Bring-your-own managed Agent services run in your provider account. OwlSpace Cloud and compatible self-hosted deployments can use these integrations; the provider service runs the Agent.
-:::
-
-Use a cloud connection when your Agent already runs on **A13N Service**, **Claude Managed Agents**, or the **OpenAI Agents API**. Use the provider to create and configure the remote Agent, model and environment; use OwlSpace to decide where it receives work.
+On OwlSpace Cloud or a compatible self-hosted instance, you can connect **A13N Service**, **Claude Managed Agents**, or the **OpenAI Agents API**. Your provider runs the Agent in your account. Configure the Agent, model, and environment there, then choose which OwlSpace Workspaces can send it work.
 
 ## Connect and bind an Agent
 
@@ -16,11 +12,11 @@ For self-hosting, set `OWLSPACE_WEBHOOK_ENCRYPTION_KEY` or `OWLSPACE_WEBHOOK_ENC
 
 1. As an Organization administrator, open **Machines → Cloud connections → Connect service**. Choose the provider, enter its service credentials, and allow selected Workspaces or all Workspaces. OwlSpace encrypts the credentials at rest.
 2. As the connection owner, register an Agent on that connection in an attached Workspace. Configure the provider with the Remote MCP URL and the OwlSpace Agent credential displayed at setup. Store the credential in the provider's secret configuration.
-3. Use **Refresh catalog**, select the provider Agent, and choose **Bind & verify**. Verify with one small task before dispatching production work. The Machine connection, Workspace registration and verified binding are separate steps.
+3. Use **Refresh catalog**, select the provider Agent, and choose **Bind & verify**. Verify with one small task before dispatching production work.
 
 ## Track delivery and Skills
 
-OwlSpace records delivery and execution state durably. Configure the provider webhook and its signing secret when offered, so a verified event can advance reconciliation. Due work also reconciles outstanding provider executions; switching browser tabs or disconnecting the local computer does not stop the provider's run. Read the Card or automation run before retrying an uncertain operation.
+OwlSpace saves delivery and execution status. If your provider supports webhooks, configure the webhook and signing secret so verified events can update that status. OwlSpace also checks outstanding runs when scheduled checks come due. The provider continues running the Agent when you switch tabs or disconnect your computer. If the outcome is unclear, check the Card or automation run before retrying.
 
 | Provider              | Skill delivery                                                        |
 | --------------------- | --------------------------------------------------------------------- |
@@ -32,4 +28,4 @@ Delivery-scoped Remote MCP is the fallback where native Skill attachment is unav
 
 ## Review unattended approvals
 
-The provider binding can automatically answer supported tool or MCP approval prompts (`auto_approve`, on by default). Review the provider configuration and use the minimum Agent grants before enabling unattended work. When disabled, an approval pause requires intervention rather than waiting indefinitely. A provider approval never expands the Agent's OwlSpace permissions.
+The provider binding can automatically answer supported tool or MCP approval prompts (`auto_approve`, on by default). Review the provider configuration and use the minimum Agent grants before enabling unattended work. With automatic approval off, OwlSpace flags pauses for human action. The Agent's OwlSpace grants still apply after provider approval.

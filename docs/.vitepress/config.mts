@@ -13,14 +13,14 @@ const guideSections = [
   ]],
   ["Work and collaboration", "协作与工作流", [
     ["boards-and-cards", "Boards and Cards", "看板与卡片"],
-    ["handoffs-gates-and-inbox", "Handoffs, decisions and Inbox", "交接、人工决策与收件箱"],
+    ["handoffs-gates-and-inbox", "Handoffs, decisions, and Inbox", "交接、人工决策与收件箱"],
     ["channels-and-dms", "Channels and DMs", "频道与私信"],
     ["files-and-hosted-pages", "Files and Hosted Pages", "文件与托管页面"],
     ["agent-context", "Agent Context", "Agent 上下文"],
   ]],
   ["Connect agents", "连接 Agent", [
     ["runtimes", "Local runtimes", "本地运行环境"],
-    ["projects-and-fleet", "Projects and fleet", "项目与机器"],
+    ["projects-and-fleet", "Projects and Machines", "项目与机器"],
     ["cloud-agents", "Cloud runtimes", "云端运行环境"],
     ["connectors", "Connectors", "连接器"],
   ]],

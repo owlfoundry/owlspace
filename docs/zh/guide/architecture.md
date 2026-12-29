@@ -4,7 +4,7 @@ description: 从 WebSocket 入口追踪 OwlSpace 如何通过无状态 Core 完�
 
 # 系统架构
 
-**轻量 WebSocket Gateway**管理连接、路由与本地保活。**无状态 Rust Core**负责授权、工作流和 Remote MCP。Core 实例无需会话亲和即可服务所有工作区；PostgreSQL 17 保存可变的协调状态，文件内容存储保存不可变的文件字节。
+**轻量 WebSocket Gateway** 管理连接、路由和保活。**无状态 Rust Core** 负责授权、工作流和 Remote MCP。任意 Core 实例都能处理所有工作区的请求，客户端无需固定连接到某个实例。PostgreSQL 17 保存协作状态，每个版本的文件内容则单独存储，写入后保持不变。
 
 ```mermaid
 flowchart LR
@@ -19,7 +19,7 @@ flowchart LR
 
 ## 一次卡片分派的过程
 
-Core 检查卡片状态、前置依赖、分派授权和选中的 Agent，然后将分派决策和唤醒记录一并写入 PostgreSQL。Gateway 通过当前机器连接发出唤醒。写入连接、守护进程回执、成功认领、执行结束，分别表示不同阶段。
+Core 检查卡片状态、前置依赖、分派权限和选定的 Agent，在同一笔 PostgreSQL 事务中记录分派决定并预留唤醒任务。Gateway 通过机器的 WebSocket 连接发送唤醒消息。守护进程先回执确认收到消息，再认领任务。认领成功后，守护进程取得执行租约，启动 Agent，并在执行结束后向 Core 提交结果。
 
 ```mermaid
 sequenceDiagram
@@ -42,7 +42,7 @@ sequenceDiagram
     G-->>B: 通知状态可能变化，浏览器重新读取
 ```
 
-重连后的重试以持久化的投递状态为准。守护进程可以确认重复投递，无需再次启动任务。浏览器收到变更提示后重新读取有权访问的状态；WebSocket 提示与持久化事件日志各有用途。
+重连后，Core 根据已保存的投递状态决定是否重试。收到重复消息时，守护进程可以直接回执，无需再次执行任务。浏览器收到 WebSocket 发来的缓存失效提示后，会向 Core 重新请求有权访问的数据。PostgreSQL 持久保存协作状态和事件记录。
 
 ## 状态存在哪里
 
@@ -51,12 +51,12 @@ sequenceDiagram
 | PostgreSQL   | 身份、权限、工作流、投递、自动化和文件元数据        |
 | 文件内容存储 | 不可变的文件内容；单 Core 用本地磁盘，多副本共用 S3 |
 | Gateway      | 当前连接及传输层状态                                |
-| 机器运行环境 | 本地执行、运行时凭据、原生会话与审批                |
+| 机器运行环境 | 本地执行、运行环境凭据、原生会话与审批              |
 
-修订号防止过期写入；纪元和代次使已被替代的路由与工作失效；租约标识当前有效的尝试或认领。迟到的完成回执无法结束一次较新的执行。即便机器保持在线，授权仍以 PostgreSQL 中的当前状态为准。
+Core 按 PostgreSQL 中的最新权限校验每次操作。修订号防止旧数据覆盖新数据，纪元和代次用来淘汰过期的路由和任务，租约则标明当前有效的投递尝试或认领。Core 只接受与当前运行匹配的完成回执。
 
 ## 部署方式
 
-单机可采用合并模式。分离部署时，可以让 Gateway 保持在线，同时替换兼容的 Core 实例。开源 Cloudflare 适配器可以由 Durable Objects 维持连接，并按需运行 Core。外部调度按任务到期时间唤醒 Core；自托管可用内置调度，两者共用同一套 Core 任务处理逻辑。参见[自托管](./self-hosting.md)和[备份与升级](./backup-and-upgrades.md)。
+单机可采用合并模式。分离部署时，可以让 Gateway 保持在线，同时替换兼容的 Core 实例。使用开源 Cloudflare 适配器时，Durable Objects 负责维持连接，Core 按需运行。外部调度按任务到期时间唤醒 Core；自托管可用内置调度，两者共用同一套 Core 任务处理逻辑。参见[自托管](./self-hosting.md)和[备份与升级](./backup-and-upgrades.md)。
 
-Core 为配额策略、用量事件、扩展路由、能力清单、MCP 工具和托管执行提供扩展接口。部署方可在沿用开源工作流、权限和协议定义的同时加入自己的服务。详见[架构规范](https://github.com/owlfoundry/owlspace/blob/main/spec/01-system-context-and-goals.md#two-layer-topology)。
+Core 为配额策略、用量事件、扩展路由、能力清单、MCP 工具和托管执行提供扩展接口。部署方可以接入自己的服务，沿用开源版的工作流、权限和协议定义。详见[架构规范](https://github.com/owlfoundry/owlspace/blob/main/spec/01-system-context-and-goals.md#two-layer-topology)。
