@@ -123,6 +123,17 @@ export function ProfileAvatar({
   );
 }
 
+function positionProfile(element: HTMLElement, trigger: HTMLElement) {
+  const margin = 12;
+  const gap = 8;
+  const anchor = trigger.getBoundingClientRect();
+  const { width, height } = element.getBoundingClientRect();
+  const preferredLeft = anchor.left - width - gap;
+  const left = preferredLeft >= margin ? preferredLeft : anchor.right + gap;
+  element.style.left = `${Math.max(margin, Math.min(left, window.innerWidth - width - margin))}px`;
+  element.style.top = `${Math.max(margin, Math.min(anchor.top - gap, window.innerHeight - height - margin))}px`;
+}
+
 export function ProfileProvider({
   children,
   scope,
@@ -186,14 +197,13 @@ export function ProfileProvider({
     const element = panel.current;
     if (!selection || !desktop || !element) return;
     element.showPopover();
-    const margin = 12;
-    const gap = 8;
-    const anchor = selection.anchor.getBoundingClientRect();
-    const { width, height } = element.getBoundingClientRect();
-    const preferredLeft = anchor.left - width - gap;
-    const left = preferredLeft >= margin ? preferredLeft : anchor.right + gap;
-    element.style.left = `${Math.max(margin, Math.min(left, innerWidth - width - margin))}px`;
-    element.style.top = `${Math.max(margin, Math.min(anchor.top - gap, innerHeight - height - margin))}px`;
+    const reposition = () => positionProfile(element, selection.anchor);
+    reposition();
+    const observer =
+      typeof window.ResizeObserver === "function"
+        ? new window.ResizeObserver(reposition)
+        : undefined;
+    observer?.observe(element, { box: "border-box" });
     element.focus({ preventScroll: true });
     const dismiss = (restoreFocus = false) => {
       openEpoch.current = null;
@@ -224,6 +234,7 @@ export function ProfileProvider({
     window.addEventListener("scroll", scroll, true);
     window.addEventListener("resize", resize);
     return () => {
+      observer?.disconnect();
       element.hidePopover();
       document.removeEventListener("pointerdown", outside);
       document.removeEventListener("keydown", escape);

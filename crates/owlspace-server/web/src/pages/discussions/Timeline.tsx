@@ -14,6 +14,7 @@ import {
   Fragment,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -418,9 +419,9 @@ export function Timeline({
   const projectName = readable(projects)?.projects.find(
     ({ project_id }) => project_id === channel.project_id,
   )?.name;
-  const mayToggleDm =
-    dmVisibility && (!dmVisibility.hidden || !channel.dm_agent_removed);
+  const mayToggleDm = Boolean(dmVisibility && !channel.dm_agent_removed);
   const toggleDmVisibility = () =>
+    mayToggleDm &&
     dmVisibility &&
     void hideDm.run(async () => {
       const route = currentRoute.current;
@@ -678,7 +679,7 @@ export function Timeline({
                 disabled={hideDm.pending}
                 onClick={toggleDmVisibility}
               >
-                {dmVisibility.hidden
+                {dmVisibility?.hidden
                   ? t("discussions.showDm")
                   : t("discussions.hideDm", { name: identity.name })}
               </Button>

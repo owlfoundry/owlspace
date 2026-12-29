@@ -1210,7 +1210,7 @@ button.message-author-name:is(:hover, [aria-expanded="true"]) {
 }
 .discussion-profile-compose textarea {
   min-inline-size: 0;
-  resize: vertical;
+  resize: none;
 }
 .discussion-profile-actions {
   display: flex;

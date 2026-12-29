@@ -1155,6 +1155,99 @@ test("Discussions directory opens existing DMs from profiles, idempotently creat
   }
 });
 
+test("An anchored profile moves up when its content grows and disconnects its observer on close", async (t) => {
+  const dom = createTestDom();
+  const people = { roster: [], agents: [], fleet: [] };
+  let profile;
+  let onResize;
+  let disconnected = false;
+  let height = 260;
+  Object.assign(dom.window, {
+    innerWidth: 1200,
+    innerHeight: 720,
+    ResizeObserver: class {
+      constructor(callback) {
+        onResize = callback;
+      }
+      observe(element) {
+        profile = element;
+        element.getBoundingClientRect = () => ({ width: 316, height });
+      }
+      disconnect() {
+        disconnected = true;
+      }
+    },
+  });
+  dom.HTMLElement.prototype.showPopover = function () {
+    this.getBoundingClientRect = () => ({ width: 316, height });
+  };
+  dom.HTMLElement.prototype.hidePopover = () => {};
+  const { vite, root } = await lifecycleHarness(
+    t,
+    { HTMLElement: dom.HTMLElement },
+    { dom },
+  );
+  const { ProfileProvider, useProfileTrigger } = await vite.ssrLoadModule(
+    "/src/pages/discussions/ProfilePopover.tsx",
+  );
+  const client = new QueryClient({
+    defaultOptions: { queries: { gcTime: Infinity } },
+  });
+  function Trigger() {
+    return h(
+      "button",
+      useProfileTrigger({ kind: "human", id: accMei, name: "Mei Lin" }),
+      "Open profile",
+    );
+  }
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client },
+          h(
+            MemoryRouter,
+            null,
+            h(
+              ProfileProvider,
+              {
+                scope: { org: oid, workspace: wid },
+                account: accAlex,
+                dmsBase: "/dms",
+                channels: [],
+                people,
+                desktop: true,
+              },
+              h(Trigger),
+            ),
+          ),
+        ),
+      ),
+    );
+    const button = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "BUTTON",
+    )[0];
+    button.getBoundingClientRect = () => ({ left: 930, right: 1100, top: 640 });
+    const toggle = () =>
+      dom.reactProps(button).onClick({ currentTarget: button });
+    await act(toggle);
+    assert.equal(profile.style.left, "606px");
+    assert.equal(profile.style.top, "448px");
+
+    height = 416;
+    onResize();
+    assert.equal(profile.style.left, "606px");
+    assert.equal(profile.style.top, "292px");
+    await act(toggle);
+    assert.equal(disconnected, true);
+  } finally {
+    await act(() => root.unmount());
+    client.clear();
+  }
+});
+
 test("Viewer in eligible Human DM keeps text composer active without Agent mentions or file attachments", async (t) => {
   const dom = createTestDom();
   dom.window.matchMedia = mockMatchMedia;
@@ -1166,6 +1259,8 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
   const { Timeline } = await vite.ssrLoadModule(
     "/src/pages/discussions/Timeline.tsx",
   );
+  const { WorkBarSlots } = await vite.ssrLoadModule("/src/shell/WorkBar.tsx");
+  const topBar = dom.document.createElement("div");
   const { WorkspaceProjection } = await vite.ssrLoadModule(
     "/src/shell/WorkspaceProjection.ts",
   );
@@ -1184,21 +1279,76 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
   );
   client.setQueryData(["capabilities", true], { space_files_enabled: true });
 
-  try {
-    await act(() =>
+  const renderTimeline = (channel = {}, dmVisibility) =>
+    act(() =>
       root.render(
         h(
-          QueryClientProvider,
-          { client },
+          WorkBarSlots.Provider,
+          { value: { actions: topBar } },
           h(
-            MemoryRouter,
-            null,
+            QueryClientProvider,
+            { client },
             h(
-              WorkspaceProjection,
-              {
-                value: {
+              MemoryRouter,
+              null,
+              h(
+                WorkspaceProjection,
+                {
+                  value: {
+                    people: {
+                      roster: [],
+                      members: [],
+                      agents: [],
+                      fleet: [],
+                      fleetPending: false,
+                      fleetError: null,
+                      rosterPending: false,
+                      rosterError: null,
+                      agentsReady: true,
+                      refetchRoster: async () => {},
+                      refetchFleet: async () => {},
+                    },
+                    channels: { data: [] },
+                    interruptedAt: 0,
+                  },
+                },
+                h(Timeline, {
+                  path: scope,
+                  org: {
+                    organization_id: oid,
+                    name: "OwlFoundry",
+                    role: "viewer",
+                    suspended: false,
+                    workspaces: [],
+                  },
+                  channel: {
+                    id: chExistingDm,
+                    kind: "human_dm",
+                    human_low_account_id: accAlex,
+                    human_high_account_id: accMei,
+                    can_send: true,
+                    instructions: "",
+                    is_default: false,
+                    revision: 1,
+                    thread_epoch: 1,
+                    topic: "",
+                    created_at: "2026-12-27T00:00:00Z",
+                    updated_at: "2026-12-27T00:00:00Z",
+                    members: [],
+                    agent_activities: [],
+                    ...channel,
+                  },
+                  dmVisibility,
+                  title: "Mei Lin",
                   people: {
-                    roster: [],
+                    roster: [
+                      {
+                        account_id: accMei,
+                        display_name: "Mei Lin",
+                        avatar_url: meiAvatar,
+                        presence: "online",
+                      },
+                    ],
                     members: [],
                     agents: [],
                     fleet: [],
@@ -1210,71 +1360,24 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
                     refetchRoster: async () => {},
                     refetchFleet: async () => {},
                   },
-                  channels: { data: [] },
-                  interruptedAt: 0,
-                },
-              },
-              h(Timeline, {
-                path: scope,
-                org: {
-                  organization_id: oid,
-                  name: "OwlFoundry",
-                  role: "viewer",
-                  suspended: false,
-                  workspaces: [],
-                },
-                channel: {
-                  id: chExistingDm,
-                  kind: "human_dm",
-                  human_low_account_id: accAlex,
-                  human_high_account_id: accMei,
-                  can_send: true,
-                  instructions: "",
-                  is_default: false,
-                  revision: 1,
-                  thread_epoch: 1,
-                  topic: "",
-                  created_at: "2026-12-27T00:00:00Z",
-                  updated_at: "2026-12-27T00:00:00Z",
-                  members: [],
-                  agent_activities: [],
-                },
-                title: "Mei Lin",
-                people: {
-                  roster: [
-                    {
-                      account_id: accMei,
-                      display_name: "Mei Lin",
-                      avatar_url: meiAvatar,
-                      presence: "online",
-                    },
-                  ],
-                  members: [],
-                  agents: [],
-                  fleet: [],
-                  fleetPending: false,
-                  fleetError: null,
-                  rosterPending: false,
-                  rosterError: null,
-                  agentsReady: true,
-                  refetchRoster: async () => {},
-                  refetchFleet: async () => {},
-                },
-                account: accAlex,
-                workspace: "Studio",
-                workspaceWrite: false,
-                workspaceAdmin: false,
-                readOnly: false,
-                unread: false,
-                cardLink: (id) => `/${oid2}/${wid}/cards/${id}`,
-                onError: () => {},
-              }),
+                  account: accAlex,
+                  workspace: "Studio",
+                  workspaceWrite: false,
+                  workspaceAdmin: false,
+                  readOnly: false,
+                  unread: false,
+                  cardLink: (id) => `/${oid2}/${wid}/cards/${id}`,
+                  onError: () => {},
+                }),
+              ),
             ),
           ),
         ),
       ),
     );
 
+  try {
+    await renderTimeline();
     const textareas = dom.findAll(
       dom.container,
       (el) => el.tagName === "TEXTAREA",
@@ -1289,6 +1392,35 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
         (el.getAttribute("aria-label") ?? "").includes("Attach"),
     );
     assert.equal(fileButtons.length, 0);
+
+    await t.test(
+      "Removed Agent DM history has no visibility actions",
+      async () => {
+        const readOnlyAgentDm = {
+          kind: "dm",
+          dm_agent_id: agReady,
+          dm_user_account_id: accAlex,
+          dm_agent_name: "Retired Agent",
+          can_send: false,
+        };
+        const visibility = { hidden: false, throughSeq: 7, returnTo: "/dms" };
+        await renderTimeline(readOnlyAgentDm, visibility);
+        assert.match(topBar.textContent, /Hide DM with Retired Agent/);
+
+        await renderTimeline(
+          { ...readOnlyAgentDm, dm_agent_removed: true },
+          visibility,
+        );
+        assert.doesNotMatch(topBar.textContent, /Hide DM|Show in sidebar/);
+        assert.equal(
+          dom.findAll(
+            topBar,
+            (el) => el.getAttribute("aria-label") === "More actions",
+          ).length,
+          0,
+        );
+      },
+    );
   } finally {
     await act(() => root.unmount());
     client.clear();
