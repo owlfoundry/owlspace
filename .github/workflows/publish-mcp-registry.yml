@@ -25,7 +25,7 @@ jobs:
       - name: Require the exact main ref
         run: test "$GITHUB_REF" = refs/heads/main
 
-      - uses: actions/checkout@v6
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
 
