@@ -616,6 +616,7 @@ impl AuthService {
         tx.commit().await?;
         if remove {
             self.publish_usage(agent_delta(scope, -1)).await;
+            self.hint_dm_projection(scope).await;
         }
         Ok(wake)
     }
@@ -648,7 +649,7 @@ impl AuthService {
         let wake = self
             .retire_agent_in(tx, caller, role, scope, machine_id, agent_id, true, true)
             .await?;
-        Ok(FleetEffects::new(wake, Some(agent_delta(scope, -1))))
+        Ok(FleetEffects::new(wake, Some(agent_delta(scope, -1))).with_dm_projection(scope))
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -179,6 +179,12 @@ pub(crate) async fn visible_humans(
     .await
 }
 
+pub(super) const DM_AGENT_COLUMNS: &str = "a.name AS dm_agent_name,
+    CASE WHEN a.id IS NOT NULL THEN a.removed_at IS NOT NULL END AS dm_agent_removed";
+pub(super) const DM_AGENT_JOIN: &str =
+    "LEFT JOIN agents a ON (a.organization_id, a.workspace_id, a.id) =
+    (c.organization_id, c.workspace_id, c.dm_agent_id)";
+
 pub(super) async fn load(
     db: &mut PgConnection,
     scope: WorkspaceScope,
@@ -187,7 +193,8 @@ pub(super) async fn load(
 ) -> super::Result<super::Channel> {
     let predicate = Reader::scoped_sql("c", "$4", "$5", 6);
     sqlx::query_as(AssertSqlSafe(format!(
-        "SELECT c.* FROM channels c WHERE (c.organization_id, c.workspace_id, c.id) = ($1, $2, $3) AND {predicate}"
+        "SELECT c.*, {DM_AGENT_COLUMNS} FROM channels c {DM_AGENT_JOIN}
+         WHERE (c.organization_id, c.workspace_id, c.id) = ($1, $2, $3) AND {predicate}"
     )))
     .bind(scope.organization_id)
     .bind(scope.workspace_id)

@@ -1,7 +1,11 @@
 import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation, useNavigate } from "react-router";
-import { openDm, refreshDiscussions } from "../../api/discussions";
-import { type Schema } from "../../api/session";
+import {
+  openDm,
+  refreshDiscussions,
+  setDmVisibility,
+} from "../../api/discussions";
+import { sessionProof, type Schema } from "../../api/session";
 import { accessLost, readable, type Scope } from "../../api/workspace";
 import { Button, ErrorState } from "../../components/ui";
 import { useLocale } from "../../i18n/provider";
@@ -80,9 +84,11 @@ export function AgentMessage({
         ? "runtime.messageAgent"
         : "runtime.message",
   );
-  if (existing) {
-    const viewOnly =
-      readOnly || Boolean(existing.archived_at) || existing.can_send !== true;
+  const viewOnly =
+    existing &&
+    (readOnly || Boolean(existing.archived_at) || existing.can_send !== true);
+  const label = viewOnly ? t("runtime.viewConversation") : message;
+  if (existing && !existing.dm_hidden) {
     const linkClass =
       buttonVariant === "secondary"
         ? "button button--secondary button--sm"
@@ -91,12 +97,12 @@ export function AgentMessage({
           : "button button--quiet button--sm";
     return (
       <Link className={linkClass} to={`${destination}/${existing.id}`}>
-        {viewOnly ? t("runtime.viewConversation") : message}
+        {label}
       </Link>
     );
   }
 
-  if (unavailable) {
+  if (unavailable && !existing) {
     const sharedHint =
       unavailable === "runtime.noActiveCredential"
         ? credentialHintId
@@ -139,10 +145,18 @@ export function AgentMessage({
     setOpenError(null);
     void (async () => {
       try {
-        const result = await openDm(scope, "agent", agent.agent_id);
+        const proof = sessionProof(account, scope);
+        const id =
+          existing?.id ??
+          (await openDm(scope, "agent", agent.agent_id, proof())).id;
+        if (existing?.dm_hidden)
+          await setDmVisibility({ ...scope, channel: id }, account, {
+            hidden: false,
+          });
+        proof();
         if (epoch.current !== attempt) return;
         void refreshDiscussions(scope);
-        void navigate(`${destination}/${result.id}`);
+        void navigate(`${destination}/${id}`);
       } catch (error) {
         if (epoch.current !== attempt) return;
         setOpenError(error);
@@ -165,7 +179,7 @@ export function AgentMessage({
         aria-describedby={checking ? hint : undefined}
         onClick={open}
       >
-        {opening ? t("runtime.openingConversation") : message}
+        {opening ? t("runtime.openingConversation") : label}
       </Button>
       {checking && (
         <small className="muted" id={hint}>

@@ -1,3 +1,4 @@
+import { useProfileTrigger } from "./ProfilePopover";
 import { AgentLabel } from "../../components/AgentLabel";
 import { MentionDeliveries } from "../../components/MentionDelivery";
 import { ActionMenu } from "../../components/ui/ActionMenu";
@@ -5,7 +6,7 @@ import { formatDate } from "../../i18n/locale";
 import { useLocale } from "../../i18n/provider";
 import { AgentBadge, Avatar, Icon } from "../../components/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useLayoutEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link } from "react-router";
 import {
   boardsOptions,
@@ -462,10 +463,36 @@ export function ReplyPreview({
   );
 }
 
+function ProfileTrigger({
+  target,
+  className,
+  children,
+}: {
+  target: Parameters<typeof useProfileTrigger>[0];
+  className: string;
+  children: ReactNode;
+}) {
+  const { t } = useLocale();
+  const trigger = useProfileTrigger(target);
+  return trigger && target ? (
+    <button
+      type="button"
+      className={className}
+      aria-label={t("discussions.profileFor", { name: target.name })}
+      {...trigger}
+    >
+      {children}
+    </button>
+  ) : (
+    <span className={className}>{children}</span>
+  );
+}
+
 export function MessageRow({
   path,
   org,
   entry: summary,
+  dmAgentName,
   parent,
   reply,
   continued,
@@ -484,6 +511,7 @@ export function MessageRow({
   path: DiscussionPath;
   org: PromoteOrg;
   entry: Schema<"MessageSummary">;
+  dmAgentName?: string | null | undefined;
   parent: Schema<"MessageSummary"> | undefined;
   reply: (() => void) | undefined;
   continued: boolean;
@@ -608,7 +636,12 @@ export function MessageRow({
     : undefined;
   const name = entry.author_account_id
     ? (member?.display_name ?? t("chat.authorMember"))
-    : (agent?.name ?? t("discussions.agent"));
+    : (agent?.name ?? dmAgentName ?? t("discussions.agent"));
+  const target = entry.author_account_id
+    ? { kind: "human" as const, id: entry.author_account_id, name }
+    : entry.author_principal_id
+      ? { kind: "agent" as const, id: entry.author_principal_id, name }
+      : null;
   const agentIcon = agent
     ? agentRuntimeIcon(agent.observed_runtime_state?.effective.harness)
     : undefined;
@@ -632,7 +665,10 @@ export function MessageRow({
       id={`message-${entry.id}`}
     >
       {!continued && (
-        <div className="message-avatar">
+        <ProfileTrigger
+          target={target}
+          className="message-avatar profile-trigger"
+        >
           {entry.author_account_id ? (
             <Avatar name={name} src={member?.avatar_url} />
           ) : (
@@ -642,12 +678,17 @@ export function MessageRow({
               {...agentIcon}
             />
           )}
-        </div>
+        </ProfileTrigger>
       )}
       <div className="row discussion-author">
-        <strong>
-          <bdi>{name}</bdi>
-        </strong>
+        <ProfileTrigger
+          target={continued ? null : target}
+          className="profile-trigger message-author-name"
+        >
+          <strong>
+            <bdi>{name}</bdi>
+          </strong>
+        </ProfileTrigger>
         {!entry.author_account_id && entry.author_principal_id && (
           <AgentLabel />
         )}

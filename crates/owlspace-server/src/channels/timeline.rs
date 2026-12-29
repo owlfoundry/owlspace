@@ -10,6 +10,8 @@ use super::{
     Message, Mutation, Operation, Reader, Result, links, management, visible_humans,
 };
 
+use super::visibility::{DM_AGENT_COLUMNS, DM_AGENT_JOIN};
+
 impl Content {
     pub(super) fn undirected(&self) -> bool {
         self.reply_to_message_id.is_none()
@@ -506,7 +508,10 @@ pub(super) async fn list(
     mcp_page: Option<(Option<Uuid>, i64)>,
 ) -> Result<Vec<ChannelSummary>> {
     let predicate = Reader::scoped_sql("c", "$3", "$4", 7);
-    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT c.*,
+    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT c.*, {DM_AGENT_COLUMNS},
+        COALESCE(latest.seq, 0) AS last_message_seq,
+        (c.kind IN ('dm', 'human_dm') AND r.dm_hidden_through_seq IS NOT NULL
+            AND COALESCE(latest.seq, 0) <= r.dm_hidden_through_seq) AS dm_hidden,
         EXISTS (SELECT 1 FROM channel_messages m WHERE (m.organization_id, m.workspace_id, m.channel_id) =
             (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND m.seq > COALESCE(r.position_seq, 0)
             AND m.entry_kind = 'message' AND m.deleted_at IS NULL) AS has_unread,
@@ -517,9 +522,16 @@ pub(super) async fn list(
           ($4::text = 'human' AND EXISTS (SELECT 1 FROM channel_members cm WHERE
             (cm.organization_id, cm.workspace_id, cm.channel_id, cm.account_id) = (c.organization_id, c.workspace_id, c.id, $3)
             AND cm.role = 'manager')))) AS has_management_role
-        FROM channels c LEFT JOIN channel_read_cursors r ON (r.organization_id, r.workspace_id, r.channel_id) =
+        FROM channels c {DM_AGENT_JOIN}
+        LEFT JOIN LATERAL (
+            SELECT seq FROM channel_messages m
+            WHERE (m.organization_id, m.workspace_id, m.channel_id) = (c.organization_id, c.workspace_id, c.id)
+              AND m.entry_kind = 'message' ORDER BY seq DESC LIMIT 1
+        ) latest ON true
+        LEFT JOIN channel_read_cursors r ON (r.organization_id, r.workspace_id, r.channel_id) =
             (c.organization_id, c.workspace_id, c.id) AND $4::text <> 'agent' AND r.account_id = $3
         WHERE (c.organization_id, c.workspace_id) = ($1, $2) AND {predicate}
+          AND NOT (c.kind = 'dm' AND a.removed_at IS NOT NULL AND latest.seq IS NULL)
           AND ($5::uuid IS NULL OR c.id > $5)
         ORDER BY CASE WHEN $6::bigint IS NOT NULL THEN c.id END, c.is_default DESC, c.created_at, c.id LIMIT $6")))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(reader.id).bind(reader.kind)
@@ -662,6 +674,62 @@ pub(super) async fn live_message(
 pub(super) enum ReadPosition {
     Message(Uuid),
     Sequence(i64),
+}
+
+pub(super) async fn set_dm_visibility(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    channel: Uuid,
+    account: Uuid,
+    hidden: bool,
+    through_seq: Option<i64>,
+) -> Result<bool> {
+    let changed = if hidden {
+        let latest: Option<i64> = sqlx::query_scalar(
+            "SELECT seq FROM channel_messages
+             WHERE (organization_id, workspace_id, channel_id) = ($1, $2, $3)
+               AND entry_kind = 'message' ORDER BY seq DESC LIMIT 1",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(channel)
+        .fetch_optional(&mut *db)
+        .await?;
+        let latest = latest.unwrap_or(0);
+        let until = through_seq.unwrap_or(latest);
+        if !(0..=latest).contains(&until) {
+            return Err(ChannelError::Invalid(
+                "through_seq is outside the DM message range",
+            ));
+        }
+        sqlx::query(
+            "INSERT INTO channel_read_cursors (organization_id, workspace_id, channel_id, account_id, dm_hidden_through_seq)
+             VALUES ($1, $2, $3, $4, $5)
+             ON CONFLICT (organization_id, workspace_id, channel_id, account_id) WHERE account_id IS NOT NULL
+             DO UPDATE SET dm_hidden_through_seq = EXCLUDED.dm_hidden_through_seq
+             WHERE channel_read_cursors.dm_hidden_through_seq IS DISTINCT FROM EXCLUDED.dm_hidden_through_seq",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(channel)
+        .bind(account)
+        .bind(until)
+        .execute(db)
+        .await?
+    } else {
+        sqlx::query(
+            "UPDATE channel_read_cursors SET dm_hidden_through_seq = NULL
+             WHERE (organization_id, workspace_id, channel_id, account_id) = ($1, $2, $3, $4)
+               AND dm_hidden_through_seq IS NOT NULL",
+        )
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(channel)
+        .bind(account)
+        .execute(db)
+        .await?
+    };
+    Ok(changed.rows_affected() != 0)
 }
 
 pub(super) async fn mark_read(

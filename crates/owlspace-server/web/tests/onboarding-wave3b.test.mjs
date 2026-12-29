@@ -865,7 +865,9 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
     assert.equal(byText(dom, "BUTTON", "Add and use"), undefined);
     const editProject = dom.findAll(
       actions,
-      (el) => el.tagName === "BUTTON" && el.textContent === "Agent DM project",
+      (el) =>
+        el.tagName === "BUTTON" &&
+        (el.getAttribute("class") ?? "").includes("thread-project-pill"),
     )[0];
     assert.ok(editProject);
     await act(() => dom.reactProps(editProject).onClick());

@@ -73,7 +73,11 @@ export function discussionIdentity(
       (item) => item.agent_id === channel.dm_agent_id,
     );
     return {
-      name: agent?.name ?? fallback ?? t("chat.agentDm"),
+      name:
+        channel.dm_agent_name ??
+        agent?.name ??
+        fallback ??
+        t("discussions.agent"),
       presence: agent?.presence ?? "unknown",
       avatarUrl: null,
       harness: agent?.observed_runtime_state?.effective.harness ?? null,

@@ -68,6 +68,7 @@ impl AuthService {
 
         let mut binding_changed = false;
         let mut usage = Vec::new();
+        let mut dm_projections = Vec::new();
         if active {
             usage.push(machine_delta(org, -1));
         }
@@ -80,6 +81,7 @@ impl AuthService {
                 binding_changed = true;
                 if counted > 0 {
                     usage.push(agent_delta(scope, -counted));
+                    dm_projections.push(scope);
                 }
             }
         }
@@ -100,6 +102,9 @@ impl AuthService {
         tx.commit().await?;
         for event in usage {
             self.publish_usage(event).await;
+        }
+        for scope in dm_projections {
+            self.hint_dm_projection(scope).await;
         }
         Ok(Some(OffsetDateTime::now_utc()))
     }

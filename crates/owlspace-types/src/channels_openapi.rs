@@ -152,6 +152,7 @@ pub(crate) mod browser {
             open_agent_dm,
             open_human_dm,
             get_channel_creation_policy,
+            set_dm_visibility,
             set_channel_creation_policy
         ],
         cursor[(
@@ -168,6 +169,8 @@ pub(crate) mod browser {
         (),
         dto::ChannelCreationPolicy
     );
+    endpoint!(set_dm_visibility, put "/channels/{channel}/dm-visibility", (("browser_session" = [], "csrf" = [], "origin" = [])), (("channel" = Uuid, Path)),
+        ((status = 204, description = "DM visibility saved"), (status = "default", body = AuthFailure)), request_body (content = dto::SetDmVisibility));
     endpoint!(set_channel_creation_policy, patch "/channel-creation-policy", (("browser_session" = [], "csrf" = [], "origin" = [])), (),
         ((status = 200, body = dto::ChannelCreationPolicy), (status = "default", body = AuthFailure)), request_body (content = dto::ChannelCreationPolicy));
 }

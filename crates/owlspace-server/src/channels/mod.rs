@@ -119,6 +119,10 @@ pub struct Channel {
     pub loop_guard_hard_stop_override: Option<i32>,
     pub dm_user_account_id: Option<Uuid>,
     pub dm_agent_id: Option<Uuid>,
+    #[sqlx(default)]
+    pub dm_agent_name: Option<String>,
+    #[sqlx(default)]
+    pub dm_agent_removed: Option<bool>,
     pub human_low_account_id: Option<Uuid>,
     pub human_high_account_id: Option<Uuid>,
     pub archived_at: Option<OffsetDateTime>,
@@ -127,11 +131,14 @@ pub struct Channel {
 }
 
 #[derive(Debug, sqlx::FromRow)]
+#[allow(clippy::struct_excessive_bools)] // Independent flags from the authorized read projection.
 pub struct ChannelSummary {
     #[sqlx(flatten)]
     pub channel: Channel,
     pub has_unread: bool,
     pub has_unread_mention: bool,
+    pub dm_hidden: bool,
+    pub last_message_seq: i64,
     pub has_management_role: bool,
 }
 
@@ -1308,6 +1315,39 @@ impl<'a> Channels<'a> {
             timeline::ReadPosition::Sequence(message_seq),
         )
         .await
+    }
+
+    pub(crate) async fn set_dm_visibility(
+        &self,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+        channel_id: Uuid,
+        hidden: bool,
+        through_seq: Option<i64>,
+    ) -> Result<Option<Uuid>> {
+        let mut tx = self.auth.begin().await?;
+        let actor = self
+            .lock_actor(
+                &mut tx,
+                scope,
+                caller,
+                WorkspaceAction::Read,
+                (&[], &[]),
+                false,
+            )
+            .await?;
+        let account = actor.account().ok_or(AuthorityError::Denied)?;
+        let channel = visibility::load(&mut tx, scope, channel_id, actor).await?;
+        if !matches!(channel.kind, Kind::Dm | Kind::HumanDm) {
+            return Err(ChannelError::Invalid(
+                "visibility is only available for DMs",
+            ));
+        }
+        let changed =
+            timeline::set_dm_visibility(&mut tx, scope, channel_id, account, hidden, through_seq)
+                .await?;
+        tx.commit().await?;
+        Ok(changed.then_some(account))
     }
 
     async fn advance_read_cursor(

@@ -196,8 +196,9 @@ function LocalMachineInstructions({
                     language={language}
                     wrap
                   />
-                  <p className="muted onboarding-hint">
-                    {t("runtime.enrollDaemonHint")} <code>owlspace daemon</code>
+                  <p className="muted onboarding-hint enrollment-daemon-hint">
+                    {t("runtime.enrollDaemonHint")}{" "}
+                    <code dir="ltr">owlspace daemon</code>
                   </p>
                 </>
               )}
@@ -368,13 +369,6 @@ function AddLocalMachine({
           agentManagementHref,
           alert,
         }}
-        commands={
-          <LocalMachineInstructions
-            token={undefined}
-            primaryCopy={false}
-            register={null}
-          />
-        }
       />
     );
   }

@@ -2004,6 +2004,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/dm-visibility": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_dm_visibility"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/channels/{channel}/loop-guard/resume": {
         parameters: {
             query?: never;
@@ -4240,6 +4256,8 @@ export interface components {
             default_response_agent_id?: string | null;
             /** Format: uuid */
             dm_agent_id?: string | null;
+            dm_agent_name?: string | null;
+            dm_agent_removed?: boolean | null;
             /** Format: uuid */
             dm_user_account_id?: string | null;
             effective_loop_guard?: components["schemas"]["EffectiveLoopGuard"] | null;
@@ -4356,8 +4374,15 @@ export interface components {
         ChannelSummary: components["schemas"]["Channel"] & {
             can_manage?: boolean | null;
             can_send?: boolean | null;
+            /** @description Whether this DM is hidden for the current account through its latest message. */
+            dm_hidden: boolean;
             has_unread: boolean;
             has_unread_mention: boolean;
+            /**
+             * Format: int64
+             * @description Latest real message sequence (including tombstones), or zero if empty.
+             */
+            last_message_seq: number;
         };
         /** @enum {string} */
         ChannelVisibility: "public" | "private";
@@ -6409,6 +6434,14 @@ export interface components {
         };
         SetChannelMember: {
             role: components["schemas"]["ChannelRole"];
+        };
+        SetDmVisibility: {
+            hidden: boolean;
+            /**
+             * Format: int64
+             * @description When hiding, the last observed real message sequence. Defaults to the current latest message.
+             */
+            through_seq?: number | null;
         };
         SetLoopGuardPolicy: {
             expected: components["schemas"]["LoopGuardPolicy"];
@@ -13671,6 +13704,40 @@ export interface operations {
                 };
             };
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_dm_visibility: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                channel: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetDmVisibility"];
+            };
+        };
+        responses: {
+            /** @description DM visibility saved */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            default: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -67,9 +67,8 @@
   margin-block-end: 0.5rem;
 }
 
-.enrollment-commands {
-  border-block-start: 1px solid var(--owl-border);
-  padding-block-start: 0.25rem;
+.enrollment-daemon-hint code {
+  white-space: nowrap;
 }
 
 .onboarding-project {

@@ -664,8 +664,7 @@ export const en = {
   "runtime.enrollMachine": "Connect this machine",
   "runtime.enrollAsAgentUser":
     "Use the system account that will run your Agent on the target machine.",
-  "runtime.enrollDaemonHint":
-    "No user service manager? Start the daemon in the foreground:",
+  "runtime.enrollDaemonHint": "No user service? Run this in a terminal:",
   "runtime.copyToAgent": "Copy to your agent",
   "runtime.copyToAgentTitle": "Let your agent do it",
   "runtime.previewPrompt": "Preview prompt",
@@ -2196,6 +2195,19 @@ export const en = {
   "discussions.public": "Public",
   "discussions.chooseAConversation": "Choose a conversation",
   "discussions.chooseAChannel": "Choose a Channel",
+  "discussions.hideDm": "Hide DM with {name}",
+  "discussions.archivedDms": "Hidden / removed",
+  "discussions.hiddenDm": "Hidden",
+  "discussions.removedAgent": "Agent removed",
+  "discussions.showDm": "Show in sidebar",
+  "discussions.profileFor": "Profile for {name}",
+  "discussions.editQuickDraft": "Edit draft",
+  "discussions.quickDm": "Message @{name}",
+  "discussions.manageAgent": "Manage Agent",
+  "discussions.selfProfile": "This is your profile.",
+  "discussions.unknownProfile":
+    "This participant is no longer in the directory.",
+  "discussions.noDmProject": "No project · Choose directory",
   "discussions.directoryLabel": "Members & Agents",
   "discussions.showDirectory": "Show members and Agents",
   "discussions.hideDirectory": "Hide members and Agents",
@@ -2914,7 +2926,6 @@ export const en = {
   "webhooks.archivedWorkspaceDeliveryPaused":
     "This Workspace is archived. Outbound webhook deliveries are paused until it is reopened.",
   "onboarding.machineConnected": "{name} connected",
-  "onboarding.showEnrollmentCommands": "View installation instructions",
   "onboarding.targetWorkspace": "Target Workspace",
   "onboarding.chooseWorkspace": "Select a Workspace",
   "onboarding.detectedRuntimes": "Detected runtimes",
@@ -2940,8 +2951,6 @@ export const en = {
   "onboarding.startConversation": "Start conversation",
   "onboarding.startWith": "Start conversation with {name}",
   "onboarding.optionalProject": "Project (optional)",
-  "onboarding.projectsAfterAttach":
-    "Reported folders appear after attaching this Machine.",
   "onboarding.foldersFound":
     "{count} local folders found · Choose projects (optional)",
   "onboarding.noFolders": "No folders found yet",

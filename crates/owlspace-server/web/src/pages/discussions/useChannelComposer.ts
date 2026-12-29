@@ -1,9 +1,11 @@
 import { useEffect, useLayoutEffect, useState } from "react";
 import { useQuery } from "@tanstack/react-query";
 import {
-  canReplay,
   channelOutbox,
   drainChannelOutbox,
+  dismissChannelMessage,
+  enqueueChannelMessage,
+  retryChannelMessage,
   releaseEmptyOutbox,
   type OutboxEntry,
 } from "../../api/channel-outbox";
@@ -82,7 +84,6 @@ export function useChannelComposer(
   const invalidReply =
     !!replyId && (!reply || !!reply.deleted_at || reply.thread_epoch !== epoch);
   const blocked = (!draft.trim() && !file) || invalidReply;
-  const process = () => void drainChannelOutbox(path, generation);
 
   function send() {
     if (!canSend || blocked) return;
@@ -104,48 +105,19 @@ export function useChannelComposer(
         ...mentionFields(mentions),
       },
     };
-    queryClient.setQueryData(options.queryKey, (value) => ({
-      canSend,
-      epoch,
-      entries: [...(value?.entries ?? []), entry],
-    }));
+    enqueueChannelMessage(path, generation, entry);
     setDraft("");
     setMentions([]);
     setReplyId(undefined);
     setFile(null);
-    process();
   }
 
   function retry(entry: OutboxEntry) {
-    if (!canSend || !canReplay(entry)) return;
-    queryClient.setQueryData(
-      options.queryKey,
-      (value) =>
-        value && {
-          ...value,
-          entries: value.entries.map((item) =>
-            item.key === entry.key && item.failure
-              ? { ...item, failure: undefined }
-              : item,
-          ),
-        },
-    );
-    process();
+    if (canSend) retryChannelMessage(path, generation, entry);
   }
 
   function dismiss(entry: OutboxEntry) {
-    if (!entry.failure) return;
-    queryClient.setQueryData(
-      options.queryKey,
-      (value) =>
-        value && {
-          ...value,
-          entries: value.entries.filter(
-            (item) => item.key !== entry.key || !item.failure,
-          ),
-        },
-    );
-    process();
+    dismissChannelMessage(path, generation, entry);
   }
 
   const emptyDraft = !draft && !file && !replyId;

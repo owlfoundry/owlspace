@@ -184,18 +184,40 @@ pub(super) async fn mark_read(
         .service()
         .mark_read_seq(ctx.scope, ctx.caller(), channel, body.last_read_message_seq)
         .await?;
-    if let Some(account) = advanced_account
+    hint_personal_channels(&ctx, advanced_account).await;
+    Ok(Json(dto::ChannelReadCursor {
+        last_read_message_seq,
+    }))
+}
+
+pub(super) async fn set_dm_visibility(
+    ctx: Context,
+    ApiJson(body): ApiJson<dto::SetDmVisibility>,
+) -> Result<StatusCode> {
+    let account = ctx
+        .service()
+        .set_dm_visibility(
+            ctx.scope,
+            ctx.caller(),
+            ctx.channel()?,
+            body.hidden,
+            body.through_seq,
+        )
+        .await?;
+    hint_personal_channels(&ctx, account).await;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn hint_personal_channels(ctx: &Context, account: Option<Uuid>) {
+    if let Some(account) = account
         && let Err(error) = ctx
             .feed
             .jobs
             .push_account_hint(ctx.scope, account, "channels")
             .await
     {
-        tracing::warn!(%error, "could not publish Channel read cursor invalidation");
+        tracing::warn!(%error, "could not publish personal Channel invalidation");
     }
-    Ok(Json(dto::ChannelReadCursor {
-        last_read_message_seq,
-    }))
 }
 
 pub(super) async fn reset(

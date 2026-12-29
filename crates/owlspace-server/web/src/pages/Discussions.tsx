@@ -18,6 +18,7 @@ import {
 import { useQuery } from "@tanstack/react-query";
 import {
   useEffect,
+  useLayoutEffect,
   useId,
   useRef,
   useState,
@@ -34,12 +35,14 @@ import {
 import { usePeople, type People } from "../api/boards";
 import { discussionIdentity } from "../api/discussion-identity";
 import {
+  activeDm,
   channelOptions,
   channelPolicyOptions,
   channelsApi,
   channelsOptions,
   isDm,
   refreshDiscussions,
+  setDmVisibility,
 } from "../api/discussions";
 import { api, required, useScopeGeneration, type Schema } from "../api/session";
 import { channelHistoryOptions } from "../api/discussion-queries";
@@ -59,6 +62,7 @@ import { ChannelDirectory } from "./discussions/ChannelDirectory";
 import { TagField } from "./discussions/ChannelTags";
 import { tagGroups, type TagChoice } from "../api/channel-tags";
 import { ConversationDirectory } from "./discussions/ConversationDirectory";
+import { ProfileProvider } from "./discussions/ProfilePopover";
 import { ChannelGuide, DirectGuide } from "./discussions/DiscussionGuides";
 import { ResponderField } from "./discussions/Settings";
 import { Timeline } from "./discussions/Timeline";
@@ -97,22 +101,109 @@ function channelTitle(
   people: People,
   t: Translate,
 ) {
-  if (channel.kind === "dm")
-    return (
-      people.agents.find((agent) => agent.agent_id === channel.dm_agent_id)
-        ?.name ?? t("chat.agentDm")
-    );
-  if (channel.kind === "human_dm") {
-    const peer =
-      channel.human_low_account_id === account
-        ? channel.human_high_account_id
-        : channel.human_low_account_id;
-    return (
-      people.roster.find((person) => person.account_id === peer)
-        ?.display_name ?? t("chat.humanDm")
-    );
-  }
-  return `#${channel.name ?? t("chat.channel")}`;
+  const { name } = discussionIdentity(channel, account, people, t);
+  return isDm(channel.kind) ? name : `#${name}`;
+}
+
+function ArchivedDms({
+  items,
+  scope,
+  dmsBase,
+  account,
+  people,
+}: {
+  items: readonly Schema<"ChannelSummary">[];
+  scope: Scope;
+  dmsBase: string;
+  account: string;
+  people: People;
+}) {
+  const { t } = useLocale();
+  const action = useAction();
+  const navigate = useNavigate();
+  const location = useLocation();
+  const currentRoute = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentRoute.current = location.key;
+    return () => {
+      currentRoute.current = null;
+    };
+  }, [location.key, scope.org, scope.workspace, account]);
+  if (!items.length) return null;
+  return (
+    <details className="discussion-list archived-dms">
+      <summary>
+        {t("discussions.archivedDms")}{" "}
+        <span className="meta">— {items.length}</span>
+      </summary>
+      <ul className="discussion-hub-items">
+        {items.map((channel) => {
+          const { name } = discussionIdentity(channel, account, people, t);
+          const href = `${dmsBase}/${channel.id}`;
+          const restore = () =>
+            void action.run(async () => {
+              const route = currentRoute.current;
+              await setDmVisibility(
+                { ...scope, channel: channel.id },
+                account,
+                { hidden: false },
+              );
+              if (route && currentRoute.current === route) void navigate(href);
+            });
+          return (
+            <li key={channel.id} className="archived-dm-row">
+              <Link
+                className="discussion-link"
+                to={href}
+                onClick={(event) => {
+                  if (
+                    channel.dm_hidden &&
+                    !channel.dm_agent_removed &&
+                    !(
+                      event.ctrlKey ||
+                      event.metaKey ||
+                      event.shiftKey ||
+                      event.altKey
+                    )
+                  ) {
+                    event.preventDefault();
+                    if (!action.pending) restore();
+                  }
+                }}
+              >
+                <span className="discussion-link-label">
+                  <span className="row">
+                    <strong>
+                      <bdi>{name}</bdi>
+                    </strong>
+                    {channel.kind === "dm" && <AgentLabel />}
+                  </span>
+                  <span className="meta">
+                    {t(
+                      channel.dm_agent_removed
+                        ? "discussions.removedAgent"
+                        : "discussions.hiddenDm",
+                    )}
+                  </span>
+                </span>
+              </Link>
+              {channel.dm_hidden && !channel.dm_agent_removed && (
+                <Button
+                  size="sm"
+                  variant="quiet"
+                  disabled={action.pending}
+                  onClick={restore}
+                >
+                  {t("discussions.showDm")}
+                </Button>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+      <ErrorState error={action.error} />
+    </details>
+  );
 }
 
 function CreateChannel({
@@ -229,6 +320,7 @@ function Selected({
   discussionLink,
   leadingTitle,
   directoryAction,
+  dmVisibility,
 }: {
   scope: Scope;
   org: WorkspaceProps["org"];
@@ -247,6 +339,8 @@ function Selected({
   discussionLink: (_dm: boolean) => string;
   leadingTitle?: ReactNode;
   directoryAction?: ReactNode;
+  dmVisibility?:
+    { throughSeq: number; hidden: boolean; returnTo: string } | undefined;
 }) {
   const { t } = useLocale();
   const { search, hash } = useLocation();
@@ -346,6 +440,7 @@ function Selected({
       cardLink={cardLink}
       leadingTitle={leadingTitle}
       directoryAction={directoryAction}
+      dmVisibility={dmVisibility}
       onError={(error) => {
         if (accessLost(error)) void detail.refetch();
       }}
@@ -440,7 +535,12 @@ export function Discussions({
   const policy = readable(creation);
   const people = usePeople(scope);
   const allChannels = readable(list) ?? [];
-  const items = allChannels.filter(({ kind }) => isDm(kind) === direct);
+  const items = allChannels.filter((channel) =>
+    direct ? activeDm(channel) : !isDm(channel.kind),
+  );
+  const archived = direct
+    ? allChannels.filter((channel) => isDm(channel.kind) && !activeDm(channel))
+    : [];
   const kinds = (["public", "private"] as const).filter(
     (kind) =>
       workspaceWrite &&
@@ -457,10 +557,12 @@ export function Discussions({
     ? workspacePath(tenancy, org, workspace, "agents")
     : undefined;
   const selected = reference;
+  const selectedSummary = allChannels.find(({ id }) => id === selected);
   const cardLink = (id: string) =>
     `${workspacePath(tenancy, org, workspace, "cards")}/${id}`;
   const select = (id: string) => navigate(`${base}/${id}`);
-  const empty = !selected && list.isSuccess && !items.length;
+  const empty =
+    !selected && list.isSuccess && !items.length && !archived.length;
   const canCreateChannel = !direct && kinds.length > 0;
   const createChannelAction = canCreateChannel && (
     <Button variant="primary" size="sm" onClick={() => setOpenCreate(true)}>
@@ -545,256 +647,273 @@ export function Discussions({
     );
 
   return (
-    <CanvasPage
-      className="discussion-surface discussion-page"
-      data-selected-thread={selected ? "true" : undefined}
-      data-directory-open={desktopDirectoryOpen ? "true" : undefined}
+    <ProfileProvider
+      key={`${account}:${scope.org}:${scope.workspace}`}
+      {...{
+        scope,
+        account,
+        dmsBase,
+        agentsBase,
+        people,
+        readOnly,
+        isViewer,
+        workspaceAdmin,
+      }}
+      channels={allChannels}
+      desktop={isDesktopDirectory}
     >
-      {!selected && (
-        <WorkBar>
-          {createChannelAction}
-          {directoryAction}
-        </WorkBar>
-      )}
-      <div className="discussion-workspace">
-        <div className="discussion-main">
-          {selected ? (
-            <Selected
-              key={`${account}:${scope.org}:${scope.workspace}:${selected}`}
-              scope={scope}
-              org={org}
-              id={selected}
-              discussionLink={(dm) =>
-                `${workspacePath(tenancy, org, workspace, dm ? "dms" : "channels")}/${selected}`
-              }
-              direct={direct}
-              people={people}
-              account={account}
-              workspace={workspace.name}
-              unread={items.some(
-                ({ id, has_unread }) => id === selected && has_unread,
-              )}
-              grants={{ workspaceWrite, workspaceAdmin, readOnly }}
-              cardLink={cardLink}
-              leadingTitle={mobileBack}
-              directoryAction={directoryAction}
-            />
-          ) : (
-            <div className="discussion-hub">
-              {list.error ? (
-                <ErrorState
-                  error={list.error}
-                  again={() => void list.refetch()}
-                />
-              ) : list.isPending ? (
-                <SurfaceSkeleton kind="list" />
-              ) : items.length > 0 ? (
-                <nav
-                  className="discussion-list"
-                  aria-label={
-                    direct
-                      ? t("discussions.directMessages")
-                      : t("discussions.channelList")
-                  }
-                >
-                  <h2>
-                    {direct
-                      ? t("discussions.conversations")
-                      : t("discussions.workspaceChannels")}
-                  </h2>
-                  <ul className="discussion-hub-items">
-                    {items.map((channel) => {
-                      const identity = discussionIdentity(
-                        channel,
-                        account,
-                        people,
-                        t,
-                      );
-                      const agentIcon =
-                        channel.kind === "dm"
-                          ? agentRuntimeIcon(identity.harness)
-                          : undefined;
-                      return (
-                        <li key={channel.id}>
-                          <Link
-                            to={`${base}/${channel.id}`}
-                            aria-current={
-                              selected === channel.id ? "page" : undefined
-                            }
-                            className="discussion-link"
-                          >
-                            {direct ? (
-                              <span className="directory-avatar">
-                                {channel.kind === "dm" ? (
-                                  <AgentBadge
-                                    name={identity.name}
-                                    status={identity.presence}
-                                    {...agentIcon}
-                                  />
-                                ) : (
-                                  <>
-                                    <Avatar
-                                      name={identity.name}
-                                      src={identity.avatarUrl}
-                                    />
-                                    <i
-                                      className={`presence-dot presence-dot--${identity.presence}`}
-                                      role="img"
-                                      aria-label={codeLabel(
-                                        t,
-                                        identity.presence,
-                                      )}
-                                    />
-                                  </>
-                                )}
-                              </span>
-                            ) : (
-                              <span
-                                className="discussion-channel-glyph"
-                                aria-hidden="true"
-                              >
-                                {channel.kind === "private" ? (
-                                  <Icon name="lock" />
-                                ) : (
-                                  "#"
-                                )}
-                              </span>
-                            )}
-                            <span className="discussion-link-label">
-                              <span className="row">
-                                <strong>
-                                  <bdi>
-                                    {channelTitle(channel, account, people, t)}
-                                  </bdi>
-                                </strong>
-                                {channel.kind === "dm" && <AgentLabel />}
-                              </span>
-                              <span className="meta">
-                                {channel.kind === "dm"
-                                  ? t("chat.agentDm")
-                                  : channel.kind === "human_dm"
-                                    ? codeLabel(t, identity.presence)
-                                    : channel.kind === "private"
-                                      ? t("chat.privateChannel")
-                                      : t("chat.publicChannel")}
-                                {channel.archived_at &&
-                                  t("common.archivedSuffix")}
-                              </span>
-                            </span>
-                            {channel.has_unread_mention ? (
-                              <span
-                                aria-label={t("common.unreadMention")}
-                                role="img"
-                              >
-                                <Pill>@</Pill>
-                              </span>
-                            ) : (
-                              channel.has_unread && (
-                                <span
-                                  className="discussion-unread"
-                                  aria-label={t("common.unread")}
-                                  role="img"
-                                />
-                              )
-                            )}
-                          </Link>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                </nav>
-              ) : empty ? (
-                <EmptyState
-                  illustration={direct ? <DirectGuide /> : <ChannelGuide />}
-                  title={t(
-                    direct
-                      ? "discussions.noDirectMessagesYet"
-                      : "discussions.noReadableChannels",
-                  )}
-                  {...(direct
-                    ? !readOnly
-                      ? { detail: t("discussions.chooseFromDirectory") }
-                      : {}
-                    : canCreateChannel
-                      ? { detail: t("discussions.nameTopic") }
-                      : {})}
-                >
-                  {createChannelAction}
-                </EmptyState>
-              ) : null}
-
-              {direct && !list.isPending && !list.error && (
-                <div className="discussion-mobile-directory">
-                  <ConversationDirectory
-                    scope={scope}
-                    account={account}
-                    dmsBase={dmsBase}
-                    agentsBase={agentsBase}
-                    selectedChannelId={selected}
-                    channels={allChannels}
-                    people={people}
-                    readOnly={readOnly}
-                    isViewer={isViewer}
-                    embedded
+      <CanvasPage
+        className="discussion-surface discussion-page"
+        data-selected-thread={selected ? "true" : undefined}
+        data-directory-open={desktopDirectoryOpen ? "true" : undefined}
+      >
+        {!selected && (
+          <WorkBar>
+            {createChannelAction}
+            {directoryAction}
+          </WorkBar>
+        )}
+        <div className="discussion-workspace">
+          <div className="discussion-main">
+            {selected ? (
+              <Selected
+                key={`${account}:${scope.org}:${scope.workspace}:${selected}`}
+                scope={scope}
+                org={org}
+                id={selected}
+                discussionLink={(dm) =>
+                  `${workspacePath(tenancy, org, workspace, dm ? "dms" : "channels")}/${selected}`
+                }
+                direct={direct}
+                people={people}
+                account={account}
+                workspace={workspace.name}
+                unread={items.some(
+                  ({ id, has_unread }) => id === selected && has_unread,
+                )}
+                grants={{ workspaceWrite, workspaceAdmin, readOnly }}
+                cardLink={cardLink}
+                leadingTitle={mobileBack}
+                directoryAction={directoryAction}
+                dmVisibility={
+                  selectedSummary && isDm(selectedSummary.kind)
+                    ? {
+                        throughSeq: selectedSummary.last_message_seq,
+                        hidden: selectedSummary.dm_hidden,
+                        returnTo: dmsBase,
+                      }
+                    : undefined
+                }
+              />
+            ) : (
+              <div className="discussion-hub">
+                {list.error ? (
+                  <ErrorState
+                    error={list.error}
+                    again={() => void list.refetch()}
                   />
-                </div>
-              )}
-            </div>
-          )}
+                ) : list.isPending ? (
+                  <SurfaceSkeleton kind="list" />
+                ) : items.length > 0 ? (
+                  <nav
+                    className="discussion-list"
+                    aria-label={
+                      direct
+                        ? t("discussions.directMessages")
+                        : t("discussions.channelList")
+                    }
+                  >
+                    <h2>
+                      {direct
+                        ? t("discussions.conversations")
+                        : t("discussions.workspaceChannels")}
+                    </h2>
+                    <ul className="discussion-hub-items">
+                      {items.map((channel) => {
+                        const identity = discussionIdentity(
+                          channel,
+                          account,
+                          people,
+                          t,
+                        );
+                        const agentIcon =
+                          channel.kind === "dm"
+                            ? agentRuntimeIcon(identity.harness)
+                            : undefined;
+                        return (
+                          <li key={channel.id}>
+                            <Link
+                              to={`${base}/${channel.id}`}
+                              aria-current={
+                                selected === channel.id ? "page" : undefined
+                              }
+                              className="discussion-link"
+                            >
+                              {direct ? (
+                                <span className="directory-avatar">
+                                  {channel.kind === "dm" ? (
+                                    <AgentBadge
+                                      name={identity.name}
+                                      status={identity.presence}
+                                      {...agentIcon}
+                                    />
+                                  ) : (
+                                    <>
+                                      <Avatar
+                                        name={identity.name}
+                                        src={identity.avatarUrl}
+                                      />
+                                      <i
+                                        className={`presence-dot presence-dot--${identity.presence}`}
+                                        role="img"
+                                        aria-label={codeLabel(
+                                          t,
+                                          identity.presence,
+                                        )}
+                                      />
+                                    </>
+                                  )}
+                                </span>
+                              ) : (
+                                <span
+                                  className="discussion-channel-glyph"
+                                  aria-hidden="true"
+                                >
+                                  {channel.kind === "private" ? (
+                                    <Icon name="lock" />
+                                  ) : (
+                                    "#"
+                                  )}
+                                </span>
+                              )}
+                              <span className="discussion-link-label">
+                                <span className="row">
+                                  <strong>
+                                    <bdi>
+                                      {channelTitle(
+                                        channel,
+                                        account,
+                                        people,
+                                        t,
+                                      )}
+                                    </bdi>
+                                  </strong>
+                                  {channel.kind === "dm" && <AgentLabel />}
+                                </span>
+                                <span className="meta">
+                                  {channel.kind === "dm"
+                                    ? t("chat.agentDm")
+                                    : channel.kind === "human_dm"
+                                      ? codeLabel(t, identity.presence)
+                                      : channel.kind === "private"
+                                        ? t("chat.privateChannel")
+                                        : t("chat.publicChannel")}
+                                  {channel.archived_at &&
+                                    t("common.archivedSuffix")}
+                                </span>
+                              </span>
+                              {channel.has_unread_mention ? (
+                                <span
+                                  aria-label={t("common.unreadMention")}
+                                  role="img"
+                                >
+                                  <Pill>@</Pill>
+                                </span>
+                              ) : (
+                                channel.has_unread && (
+                                  <span
+                                    className="discussion-unread"
+                                    aria-label={t("common.unread")}
+                                    role="img"
+                                  />
+                                )
+                              )}
+                            </Link>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </nav>
+                ) : empty ? (
+                  <EmptyState
+                    illustration={direct ? <DirectGuide /> : <ChannelGuide />}
+                    title={t(
+                      direct
+                        ? "discussions.noDirectMessagesYet"
+                        : "discussions.noReadableChannels",
+                    )}
+                    {...(direct
+                      ? !readOnly
+                        ? { detail: t("discussions.chooseFromDirectory") }
+                        : {}
+                      : canCreateChannel
+                        ? { detail: t("discussions.nameTopic") }
+                        : {})}
+                  >
+                    {createChannelAction}
+                  </EmptyState>
+                ) : null}
+
+                {direct && (
+                  <ArchivedDms
+                    items={archived}
+                    scope={scope}
+                    dmsBase={dmsBase}
+                    account={account}
+                    people={people}
+                  />
+                )}
+                {direct && !list.isPending && !list.error && (
+                  <div className="discussion-mobile-directory">
+                    <ConversationDirectory
+                      {...{ account, people, readOnly, isViewer }}
+                      channels={allChannels}
+                      embedded
+                    />
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+
+          <aside
+            id={directoryPaneId}
+            className="discussion-directory-pane"
+            aria-label={t("discussions.directoryLabel")}
+            hidden={!desktopDirectoryOpen}
+          >
+            <ConversationDirectory
+              {...{ account, people, readOnly, isViewer }}
+              channels={allChannels}
+            />
+          </aside>
         </div>
 
-        <aside
-          id={directoryPaneId}
-          className="discussion-directory-pane"
-          aria-label={t("discussions.directoryLabel")}
-          hidden={!desktopDirectoryOpen}
+        <Dialog
+          open={mobileDirectoryOpen}
+          close={() => setMobileDirectoryOpen(false)}
+          title={t("discussions.directoryLabel")}
+          kind="conversation-directory"
+          dismissOnBackdrop
         >
           <ConversationDirectory
-            scope={scope}
-            account={account}
-            dmsBase={dmsBase}
-            agentsBase={agentsBase}
-            selectedChannelId={selected}
+            {...{ account, people, readOnly, isViewer }}
             channels={allChannels}
-            people={people}
-            readOnly={readOnly}
-            isViewer={isViewer}
+            embedded
           />
-        </aside>
-      </div>
+        </Dialog>
 
-      <Dialog
-        open={mobileDirectoryOpen}
-        close={() => setMobileDirectoryOpen(false)}
-        title={t("discussions.directoryLabel")}
-        kind="conversation-directory"
-        dismissOnBackdrop
-      >
-        <ConversationDirectory
-          scope={scope}
-          account={account}
-          dmsBase={dmsBase}
-          agentsBase={agentsBase}
-          selectedChannelId={selected}
-          channels={allChannels}
-          people={people}
-          readOnly={readOnly}
-          isViewer={isViewer}
-          embedded
-          onNavigate={() => setMobileDirectoryOpen(false)}
-        />
-      </Dialog>
-
-      {openNew && canCreateChannel && (
-        <CreateChannel
-          people={people}
-          scope={scope}
-          kinds={kinds}
-          suggestions={tagGroups(allChannels).map(({ tag }) => tag)}
-          select={select}
-          close={() => setOpenCreate(false)}
-        />
-      )}
-    </CanvasPage>
+        {openNew && canCreateChannel && (
+          <CreateChannel
+            people={people}
+            scope={scope}
+            kinds={kinds}
+            suggestions={tagGroups(allChannels).map(({ tag }) => tag)}
+            select={select}
+            close={() => setOpenCreate(false)}
+          />
+        )}
+      </CanvasPage>
+    </ProfileProvider>
   );
 }

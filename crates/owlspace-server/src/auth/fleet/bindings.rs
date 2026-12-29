@@ -153,6 +153,7 @@ impl AuthService {
         if let Some(removed) = removed_agents.filter(|&count| count > 0) {
             self.publish_usage(super::agents::agent_delta(scope, -removed))
                 .await;
+            self.hint_dm_projection(scope).await;
         }
         Ok(wake)
     }

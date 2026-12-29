@@ -1,3 +1,4 @@
+import { useQuery } from "@tanstack/react-query";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { codeLabel } from "../../i18n/labels";
 import { acknowledgedHistory } from "../../api/channel-history";
@@ -13,15 +14,17 @@ import {
   Fragment,
   useEffect,
   useLayoutEffect,
+  useRef,
   useState,
   type ReactNode,
 } from "react";
-import { useLocation, useSearchParams } from "react-router";
+import { useLocation, useNavigate, useSearchParams } from "react-router";
 import type { People } from "../../api/boards";
 import {
   channelApi,
   isDm,
   refreshDiscussions,
+  setDmVisibility,
   type DiscussionPath,
 } from "../../api/discussions";
 import {
@@ -32,8 +35,9 @@ import {
   useCapabilities,
   type Schema,
 } from "../../api/session";
+import { projectsOptions } from "../../api/projects";
 import type { PromoteOrg } from "../../api/space-files-model";
-import { accessLost } from "../../api/workspace";
+import { accessLost, readable } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
 import { ProjectPicker } from "../../components/ProjectPicker";
 import { formatBytes } from "../../api/format";
@@ -370,6 +374,7 @@ export function Timeline({
   cardLink,
   leadingTitle,
   directoryAction,
+  dmVisibility,
   onError,
 }: {
   path: DiscussionPath;
@@ -386,6 +391,8 @@ export function Timeline({
   cardLink: (_id: string) => string;
   leadingTitle?: ReactNode;
   directoryAction?: ReactNode;
+  dmVisibility?:
+    { throughSeq: number; hidden: boolean; returnTo: string } | undefined;
   onError: (_error: unknown) => void;
 }) {
   const { locale, t } = useLocale();
@@ -395,6 +402,40 @@ export function Timeline({
   const [newContext, setNewContext] = useState(false);
   const action = useAction();
   const [search, setSearch] = useSearchParams();
+  const navigate = useNavigate();
+  const { key: locationKey } = useLocation();
+  const hideDm = useAction();
+  const currentRoute = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentRoute.current = locationKey;
+    return () => {
+      currentRoute.current = null;
+    };
+  }, [locationKey]);
+  const projects = useQuery({
+    ...projectsOptions(path),
+    enabled: channel.kind === "dm" && !!channel.project_id,
+  });
+  const projectName = readable(projects)?.projects.find(
+    ({ project_id }) => project_id === channel.project_id,
+  )?.name;
+  const mayToggleDm = Boolean(dmVisibility && !channel.dm_agent_removed);
+  const toggleDmVisibility = () =>
+    mayToggleDm &&
+    dmVisibility &&
+    void hideDm.run(async () => {
+      const route = currentRoute.current;
+      const hidden = !dmVisibility.hidden;
+      await setDmVisibility(
+        path,
+        account,
+        hidden
+          ? { hidden: true, through_seq: dmVisibility.throughSeq }
+          : { hidden: false },
+      );
+      if (hidden && route && currentRoute.current === route)
+        void navigate(dmVisibility.returnTo);
+    });
   const canWrite = workspaceWrite && !channel.archived_at;
   const manager =
     canWrite &&
@@ -539,7 +580,10 @@ export function Timeline({
     >
       <WorkBar
         title={
-          <span className="thread-title">
+          <span
+            className="thread-title"
+            data-dm={isDm(channel.kind) || undefined}
+          >
             {leadingTitle}
             {channel.kind === "dm" ? (
               <AgentBadge
@@ -565,6 +609,9 @@ export function Timeline({
               {channel.archived_at && t("common.archivedSuffix")}
             </strong>
             {channel.kind === "dm" && <AgentLabel />}
+            {channel.dm_agent_removed && (
+              <small>{t("discussions.removedAgent")}</small>
+            )}
             {channel.topic && (
               <Tooltip text={channel.topic}>
                 <small tabIndex={0}>{channel.topic}</small>
@@ -573,7 +620,24 @@ export function Timeline({
           </span>
         }
       >
-        {unread && lastReadable && (
+        {channel.kind === "dm" && canSend && (
+          <Button
+            size="sm"
+            className="thread-project-pill"
+            title={projectName ?? t("discussions.noDmProject")}
+            aria-label={projectName ?? t("discussions.noDmProject")}
+            icon={<Icon name="folder" />}
+            onClick={() => setDmProject(true)}
+          >
+            <bdi>
+              {projectName ??
+                (channel.project_id
+                  ? t("timeline.agentDmProject")
+                  : t("discussions.noDmProject"))}
+            </bdi>
+          </Button>
+        )}
+        {!isDm(channel.kind) && unread && lastReadable && (
           <Button
             size="sm"
             variant="quiet"
@@ -585,21 +649,41 @@ export function Timeline({
           />
         )}
         {directoryAction}
-        {(manager || (channel.kind === "dm" && canSend)) && (
+        {(manager ||
+          (channel.kind === "dm" && canSend) ||
+          mayToggleDm ||
+          (isDm(channel.kind) && unread && lastReadable)) && (
           <ActionMenu label={t("common.moreActions")}>
             {manager && (
               <Button variant="quiet" onClick={() => setSettings(true)}>
                 {t("chat.settings")}
               </Button>
             )}
-            {channel.kind === "dm" && canSend && (
-              <Button variant="quiet" onClick={() => setDmProject(true)}>
-                {t("timeline.agentDmProject")}
+            {isDm(channel.kind) && unread && lastReadable && (
+              <Button
+                variant="quiet"
+                disabled={readCursor.pending}
+                onClick={readCursor.markRead}
+              >
+                {t("chat.markRead")}
               </Button>
             )}
-            <Button variant="quiet" onClick={() => setNewContext(true)}>
-              {t("chat.resetContext")}
-            </Button>
+            {(manager || (channel.kind === "dm" && canSend)) && (
+              <Button variant="quiet" onClick={() => setNewContext(true)}>
+                {t("chat.resetContext")}
+              </Button>
+            )}
+            {mayToggleDm && (
+              <Button
+                variant="quiet"
+                disabled={hideDm.pending}
+                onClick={toggleDmVisibility}
+              >
+                {dmVisibility?.hidden
+                  ? t("discussions.showDm")
+                  : t("discussions.hideDm", { name: identity.name })}
+              </Button>
+            )}
           </ActionMenu>
         )}
       </WorkBar>
@@ -691,7 +775,9 @@ export function Timeline({
             />
           )}
           <ErrorState
-            error={action.error ?? history.error ?? readCursor.error}
+            error={
+              hideDm.error ?? action.error ?? history.error ?? readCursor.error
+            }
             {...(history.error
               ? { again: () => void history.retry() }
               : readCursor.error
@@ -776,6 +862,11 @@ export function Timeline({
                       path={path}
                       org={org}
                       entry={entry}
+                      dmAgentName={
+                        entry.author_principal_id === channel.dm_agent_id
+                          ? channel.dm_agent_name
+                          : undefined
+                      }
                       parent={
                         entry.reply_to_message_id
                           ? messages.get(entry.reply_to_message_id)
