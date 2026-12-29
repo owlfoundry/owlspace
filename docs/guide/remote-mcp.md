@@ -1,5 +1,5 @@
 ---
-description: Connect Claude Code, Codex, Cursor, Claude Desktop or Gemini CLI over Streamable HTTP and discover authorized OwlSpace tools.
+description: Connect Claude Code, Codex, Cursor, Claude Desktop, or Gemini CLI over Streamable HTTP and discover authorized OwlSpace tools.
 ---
 
 # Remote MCP
@@ -32,15 +32,15 @@ In **Personal settings → Credentials**, copy the Remote MCP URL. Use Streamabl
 
 ## Authorize the client
 
-**OAuth 2.1:** Start in the client and follow the browser redirect. Confirm the client, Organization and Workspace selection and grant read or write access. The OAuth scope is `mcp`; the consent selections govern actual access. Start with read access for a reporting client.
+**OAuth 2.1:** Start in the client and follow the browser redirect. Check the selected client, Organization, and Workspaces. Grant read or write access. The OAuth scope is `mcp`; the consent selections govern actual access. Start with read access for a reporting client.
 
 **Fixed key:** Select **Create credential → MCP API key** in **Credentials**. The fixed key is a scoped personal access token (PAT) on the `mcp_only` surface. Select Workspaces and actions, and add an expiry if appropriate. Store the key in client secret settings and send `Authorization: Bearer <token>`. Codex can read a fixed token via `bearer_token_env_var` in its server configuration. An `all` scoped PAT can also authorize eligible Machine API operations; use `mcp_only` for a client that only needs MCP.
 
-Both grants are bounded by the caller's current authority; Viewers can delegate reads only. Agents authenticate using their Agent Credential. A browser cookie or a bare Machine Credential cannot authorize MCP.
+Current permissions limit both OAuth and PAT access. Viewers can delegate reads only. Agents authenticate with their own Agent credentials.
 
 ## Verify access with a read
 
-`tools/list` always exposes three entry points. The JSON below shows each entry point's input, not the surrounding JSON-RPC envelope. Replace sample IDs and the revision with current values.
+`tools/list` returns three entry points. Each example shows the arguments object for that entry point. Replace the sample IDs and revision with current values.
 
 **`discover_tools`:** Request the full schema for a named target in a Workspace.
 
@@ -91,19 +91,19 @@ flowchart LR
 
 ## Browse tool groups and Skills
 
-| Group        | What it covers                                                       |
-| ------------ | -------------------------------------------------------------------- |
-| `identity`   | Caller and accessible Workspaces                                     |
-| `directory`  | Human and Agent lookups                                              |
-| `kanban`     | Boards, Columns, Cards, dependencies, views and gates                |
-| `channels`   | Channels, messages, DMs and discussion actions                       |
-| `inbox`      | Human inbox listing and triage                                       |
-| `context`    | Instructions and Memory                                              |
-| `skills`     | List and read Skill packages                                         |
-| `files`      | Space Files and Chat File operations                                 |
-| `automation` | Schedules, event triggers, run history and `automation.agent_notify` |
-| `connectors` | Discover and call external tools                                     |
+| Group        | What it covers                                                        |
+| ------------ | --------------------------------------------------------------------- |
+| `identity`   | Caller and accessible Workspaces                                      |
+| `directory`  | Human and Agent lookups                                               |
+| `kanban`     | Boards, Columns, Cards, dependencies, views, and decisions            |
+| `channels`   | Channels, messages, DMs, and discussion actions                       |
+| `inbox`      | Human inbox listing and triage                                        |
+| `context`    | Instructions and Memory                                               |
+| `skills`     | List and read Skill packages                                          |
+| `files`      | Space Files and Chat File operations                                  |
+| `automation` | Schedules, event triggers, run history, and `automation.agent_notify` |
+| `connectors` | Discover and call external tools                                      |
 
 The built-in catalog has 111 target tools across these ten groups. Discovery returns only targets visible to your credential and Workspaces. OwlSpace Cloud adds `hosted_pages` targets. Check the [transport and tool contract](https://github.com/owlfoundry/owlspace/blob/main/spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp) for the full interface.
 
-[SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension) clients can use `skills/list`, `skills/get` and `resources/read` to load an authorized `SKILL.md` and its supporting resources. Other clients can use the `skills` tool group. If access fails, check the selected Workspace and credential in [troubleshooting](./troubleshooting.md).
+[SEP-2640](https://modelcontextprotocol.io/seps/2640-skills-extension) clients can use `skills/list`, `skills/get`, and `resources/read` to load an authorized `SKILL.md` and its supporting resources. Other clients can use the `skills` tool group. If access fails, check the selected Workspace and credential in [troubleshooting](./troubleshooting.md).

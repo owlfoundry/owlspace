@@ -1,5 +1,5 @@
 ---
-description: Install, enroll and operate the OwlSpace CLI and daemon on macOS, Linux and Windows; find commands for collaboration and automation.
+description: Install the OwlSpace CLI, enroll a Machine, and manage the daemon on macOS, Linux, and Windows. Find commands for collaboration and automation.
 ---
 
 # CLI and daemon
@@ -36,17 +36,17 @@ The standalone installers verify the archive against `SHA256SUMS` and try to sta
 
 ## Sign in and enroll
 
-Sign in in your browser. Open **Organization settings → Machines → Add machine**, then run the generated command in **Terminal** or choose **Copy to your agent**. To enter the enrollment code at a hidden prompt, use:
+Sign in to OwlSpace in your browser. Open **Organization settings → Machines → Add machine**, then run the generated command in **Terminal** or choose **Copy to your agent**. To enter the enrollment code at a hidden prompt, use:
 
 ```sh
 owlspace enroll https://work.example.com --profile team
 ```
 
-Once the Machine appears online, select the target Workspace in the wizard. Connect a detected runtime or register an Agent and run the separate one-time connection command. A Machine enrollment credential and an Agent credential have different purposes.
+The CLI exchanges the one-time enrollment code for the Machine credential that authenticates the daemon. Once the Machine is online, choose the target Workspace in the wizard. Connect a detected runtime, or register an Agent and run the one-time connection command to provision that Workspace Agent's credential.
 
 ## Qualify the runtime
 
-On the Machine, sign in to the runtime using its native login. Run discovery, then qualify the exact harness and channel if you need native resume or live steer. This example runs a real Codex turn and may incur provider usage:
+On the Machine, sign in to the runtime using its native login. Run discovery, then qualify the exact harness and channel if you need native resume or live steer. This example runs a real Codex turn and may use provider credits:
 
 ```sh
 owlspace integrate discover
@@ -63,19 +63,21 @@ owlspace daemon logs
 owlspace daemon restart
 ```
 
-On headless Linux, `loginctl enable-linger "$USER"` lets the installed user service start at boot. Without a user service manager run `owlspace daemon` in the foreground. Use `owlspace daemon reload` after a profile/configuration change when you need to refresh a running daemon.
+On headless Linux, `loginctl enable-linger "$USER"` lets the installed user service start at boot. Without a user service manager, run `owlspace daemon` in the foreground. Use `owlspace daemon reload` to apply profile or configuration changes to a running daemon.
 
 ## Switch profiles
 
-One daemon can serve multiple Organizations and server origins. Run `owlspace profile list` and `owlspace profile use PROFILE` to choose a default. For scripts, use explicit `--profile`, `--workspace` and the appropriate Agent or PAT identity. Use `owlspace +whoami` to confirm the selected caller before changing state.
+One daemon can serve multiple Organizations and server origins. Run `owlspace profile list` and `owlspace profile use PROFILE` to choose a default. For scripts, use explicit `--profile`, `--workspace`, and the appropriate Agent or PAT identity. Use `owlspace +whoami` to confirm the selected caller before changing state.
 
 ## Upgrade or uninstall
 
-Automatic upgrade is off by default. Run `owlspace upgrade --configure` to inspect policy and `owlspace upgrade --configure --mode auto` to opt in for eligible standalone user-service installs. Use `notify` or `off` for different policies. `owlspace upgrade --check` checks availability, and `owlspace upgrade` applies a standalone update. Package-managed installations use their package manager.
+For package-managed installations, use the package manager to upgrade or uninstall. For standalone installations, run `owlspace upgrade --check` to check for updates and `owlspace upgrade` to install one.
+
+Automatic upgrades are off by default. Inspect the policy with `owlspace upgrade --configure`. Eligible standalone installations running as a user service can opt in with `owlspace upgrade --configure --mode auto`. Other modes are `notify` and `off`.
 
 Set `owlspace upgrade --configure --source cdn` to use Cloud's `https://dl.owlspace.app/cli/` mirror, or use `--source github` for GitHub Releases. Without `--configure`, `--source` applies to one upgrade attempt only. The global policy is shared by all local profiles.
 
-`owlspace uninstall` deregisters the service and removes the standalone executable; package-managed removal may require the package manager. Add `--purge-data` only to remove local OwlSpace state after recovering pending work. It preserves project directories, external runtimes and remote registrations.
+`owlspace uninstall` deregisters the service and removes the standalone executable. Recover pending work before adding `--purge-data` to remove local OwlSpace state. Project directories, external runtimes, and remote registrations stay intact.
 
 ## Diagnose a connection
 
@@ -95,7 +97,7 @@ Set `owlspace upgrade --configure --source cdn` to use Cloud's `https://dl.owlsp
 | Inbox                   | `inbox +triage`; `notify` sends an Agent summary for one Card or automation run                                                                                               |
 | Files and pages         | `fs ls`, `fs pull REMOTE LOCAL`, `fs push LOCAL REMOTE --expected-revision REV --operation-id ID`, `fs chat promote`; on Cloud, `page list`, `page publish`, `page unpublish` |
 | Agent context and tools | `skills list`, `skills sync`; `connectors list`, `discover`, `describe`, `call`                                                                                               |
-| Projects and Machines   | `project list`, `project add DIRECTORY`; `workspace-project` for logical projects, `machine` for permitted fleet operations                                                   |
+| Projects and Machines   | `project list`, `project add DIRECTORY`; `workspace-project` for logical projects, `machine` for Machine administration                                                       |
 | Automation              | `schedule list`, `schedule runs ID`, `trigger list`, `trigger runs ID`                                                                                                        |
 
 Run `--help` on each command for required flags. Use the [full command reference](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/commands.md) for atomic commands with explicit revisions and request fields, and the [CLI recovery guide](./troubleshooting.md) when a credential or process is unavailable.

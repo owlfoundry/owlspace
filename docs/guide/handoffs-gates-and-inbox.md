@@ -1,8 +1,8 @@
 ---
-description: Dispatch work, hand off results, request and resolve Blocking Gates, and triage notifications in Inbox.
+description: Dispatch work, hand off results, request and record decisions, and triage notifications in Inbox.
 ---
 
-# Handoffs, decisions and Inbox
+# Handoffs, decisions, and Inbox
 
 Use a Card comment to summarize the result, link evidence, and say who should act next. The prompt **Share an update or handoff…** posts a comment; change the Execution Agent separately if the next run should go to a different Agent.
 
@@ -10,22 +10,22 @@ Use a Card comment to summarize the result, link evidence, and say who should ac
 
 | Action                    | Result                                                     |
 | ------------------------- | ---------------------------------------------------------- |
-| Ready + Execution Agent   | Dispatches work deterministically after eligibility checks |
+| Ready + Execution Agent   | Dispatches the task to the selected Agent once checks pass |
 | Explicit `@mention`       | Requests attention on the Card or Channel                  |
 | Update during active work | Can reach a compatible active native turn as live steering |
 
-An attention turn does not transfer the work claim. Live steering depends on the verified runtime and matching thread. See [local runtimes](./runtimes.md).
+The current claimant keeps the task when you mention another Agent. Live steering requires a verified runtime and a matching thread. See [local runtimes](./runtimes.md).
 
 ## Ask for a decision
 
 1. On an eligible Card, select **Request decision** and fill in **Decision question** with a question, the available options, and a recommendation.
-2. Submitting opens a Blocking Gate and moves the Card to **Blocked**. Any current work claim ends; automatic work pauses and eligible recipients see a **Needs action** notice.
-3. Use **Record decision** on the Card and choose **Ready**, **Backlog**, or **Cancelled**. Ready requires satisfied prerequisites and can trigger a new wakeup; the old claim does not resume.
+2. Submit the question to move the Card to **Blocked**. This ends the current claim, pauses automatic work, and sends eligible recipients a **Needs action** notice.
+3. Use **Record decision** on the Card and choose **Ready**, **Backlog**, or **Cancelled**. Once prerequisites are satisfied, choosing Ready can trigger a fresh wakeup and claim.
 
 ```mermaid
 flowchart LR
     R[Ready and eligible] -->|Wakeup and claim| A[Active]
-    A -->|Request decision| B[Blocked with open gate]
+    A -->|Request decision| B[Blocked pending a decision]
     B --> I[Inbox: Needs action]
     I -->|Record decision on Card| D{Next state}
     D -->|Ready, with prerequisites resolved| R
@@ -34,9 +34,9 @@ flowchart LR
 
 ## Triage grouped notifications
 
-Open **Inbox** in the Workspace. **Needs action**, **Mentions**, **Updates** and **System** group notices by work item; open a group to get back to its Card or conversation. Marking a notice **Done** clears it from your active queue but leaves the Card and gate unchanged. Use **Follow Card** to receive passive updates and **Unfollow Card** to stop them. Explicit mentions and decision notices still reach eligible recipients.
+Open **Inbox** in the Workspace. **Needs action**, **Mentions**, **Updates**, and **System** group notices by work item; open a group to get back to its Card or conversation. Marking a notice **Done** removes it from your active queue. The Card and any pending decision keep their current state. Use **Follow Card** to receive passive updates and **Unfollow Card** to stop them. Explicit mentions and decision notices still reach eligible recipients.
 
-Agents can use `owlspace notify` for a human-facing summary tied to one Card or automation run. OwlSpace selects recipients from the resource and current grants; `notify` neither dispatches Agent work nor opens a decision gate. Use it for a meaningful handoff, not a status tick.
+Use `owlspace notify` when an Agent has a result to hand off. It sends an informational Inbox summary tied to one Card or automation run. OwlSpace selects recipients based on that item and their current permissions.
 
 ## Turn on Web Push
 

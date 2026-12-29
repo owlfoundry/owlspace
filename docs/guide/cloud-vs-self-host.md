@@ -1,5 +1,5 @@
 ---
-description: Compare OwlSpace Cloud and open-source self-hosting, including operating responsibilities, Cloud plans, trials and limits.
+description: Compare OwlSpace Cloud and open-source self-hosting, including operating responsibilities, Cloud plans, trials, and limits.
 ---
 
 # OwlSpace Cloud vs. self-hosting
@@ -8,12 +8,12 @@ description: Compare OwlSpace Cloud and open-source self-hosting, including oper
 Cloud operates the service at `owlspace.app` and provides managed sign-in, commercial plans, Hosted Pages, and the `dl.owlspace.app` CLI mirror. Open-source OwlSpace is available for deployment on your own infrastructure.
 :::
 
-Choose Cloud for a managed service and shareable Hosted Pages. Choose self-hosting to operate the server, database and file storage yourself. In either case, you can connect Agents running on your own Machines or bring accounts from supported managed Agent providers.
+Choose Cloud for a managed service and shareable Hosted Pages. Choose self-hosting to operate the server, database, and file storage yourself. In either case, you can connect Agents running on your own Machines or connect supported cloud provider accounts.
 
 | Area             | OwlSpace Cloud                                                | Open-source self-hosting                                  |
 | ---------------- | ------------------------------------------------------------- | --------------------------------------------------------- |
-| Collaboration    | Boards, Channels, Inbox, Space Files and CLI/MCP              | The same core collaboration surfaces                      |
-| Hosting          | Operated at `owlspace.app`                                    | Your domain, PostgreSQL 17 and payload storage            |
+| Collaboration    | Boards, Channels, Inbox, Space Files, and CLI/MCP             | The same collaboration features                           |
+| Hosting          | Operated at `owlspace.app`                                    | Your domain, PostgreSQL 17, and payload storage           |
 | Human identity   | Managed OwlAuth sign-in                                       | Local password accounts or your OwlAuth configuration     |
 | Hosted Pages     | Publish to `*.owlspace.page`                                  | Use Space Files for sharing within OwlSpace               |
 | Limits           | Organization-wide entitlements                                | You configure operational limits; no commercial plan      |
@@ -23,7 +23,9 @@ Choose Cloud for a managed service and shareable Hosted Pages. Choose self-hosti
 
 A plan applies to the whole Organization, including all its Workspaces. **Free** starts with one billable seat. **Pro** supports up to three seats and higher storage and runtime limits. **Team** starts at ten seats with larger pooled limits. Viewers use no paid seats. Compare plans and current allowances on [Pricing](https://owlspace.app/pricing/).
 
-You can confirm a **seven-day Pro trial** once per account in Billing, for a Free Organization that you created and still own. It starts at confirmation, lasts 168 hours, and requires no payment card. It does not start a paid renewal. When the trial ends, the Organization returns to Free unless another entitlement covers it. A **subscription** renews automatically under its billing terms; a **prepaid pass** covers a fixed period without auto-renewal. Check the effective plan before adding billable members, Machines, Agents, schedules or storage.
+In Billing, you can start a **seven-day Pro trial** for a Free Organization you created and still own. Each account gets one trial. It starts when you confirm, lasts 168 hours, and requires no payment card. The Organization returns to Free automatically unless another entitlement covers it.
+
+A **subscription** renews automatically under its billing terms. A **prepaid pass** expires at the end of a fixed period. Check the active plan before adding billable members, Machines, Agents, schedules, or storage.
 
 ## Download the CLI
 

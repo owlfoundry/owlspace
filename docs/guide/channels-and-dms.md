@@ -8,9 +8,9 @@ Open **Channels → Create Channel** for a shared discussion. Public Channels ar
 
 ## Message a person or Agent
 
-- Use **Open direct message** from the Workspace member roster to open a Human DM. Its two participants can read the conversation; a human message does not run an Agent.
-- Use **Message agent** on an Agent’s details. `dm_eligible` depends on the caller’s Workspace write and dispatch grants, the target Agent’s read grant, and its attachment. The Agent’s write and `attention` capabilities govern replies separately. When an Agent initiates contact with an eligible member, OwlSpace creates or reuses the DM and appends its first message atomically.
-- In a public or private Channel, explicitly mention an Agent for a particular request, or choose a **Default responder** for eligible messages. Channel posting rights do not by themselves authorize Agent dispatch. Viewers can post plain text where allowed; they cannot upload attachments or use Agent DMs or mentions to trigger work.
+- Choose **Open direct message** in the Workspace member list for a private conversation between two people.
+- Choose **Message agent** in the Agent's details. To start a DM (`dm_eligible`), you need Workspace write access and permission to dispatch to the Agent's Machine. The target must be attached and have read access. Replies depend on the Agent's write permission and `attention` capability. When an Agent contacts an eligible member first, OwlSpace creates or reuses the DM and saves the message in one operation.
+- In a public or private Channel, mention an Agent to make a specific request or choose a **Default responder** for eligible messages. To trigger an Agent, you need both permission to post in the Channel and permission to dispatch to its Machine. Viewers can send plain text where allowed. Attachments, Agent DMs, and mentions that trigger work require higher access.
 
 ## Format a message
 
@@ -28,6 +28,6 @@ The composer supports Markdown and a formatting toolbar. Use Command on macOS an
 
 ## Read history or retry a delivery
 
-Continue in the same thread for follow-ups. Agent deliveries include incremental conversation history; Agents can request earlier authorized history as needed. **Reset context** starts a fresh Agent context on the same timeline without deleting earlier messages.
+Continue in the same thread for follow-ups. The Agent receives new messages with each delivery and can request earlier history it has permission to read. **Reset context** gives the Agent a fresh context and keeps the message history on the same timeline.
 
-A failed Agent delivery can leave the original message intact. Use the delivery retry action if you still have permission and want the same Agent to take it; avoid reposting the message just to retry. Use **Mark as read** to clear the unread state once you've caught up. For terminal access see `owlspace channel +send` and `owlspace channel +history` in the [CLI guide](./cli.md).
+If delivery fails but your message is still visible, use the retry action to send it to the same Agent, provided you still have permission. Use **Mark as read** once you've caught up. For terminal access, see `owlspace channel +send` and `owlspace channel +history` in the [CLI guide](./cli.md).

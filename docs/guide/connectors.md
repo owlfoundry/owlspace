@@ -4,20 +4,20 @@ description: Connect OwlSpace Agents to external MCP and Composio tools, manage 
 
 # Connectors
 
-A Connector lets an authorized OwlSpace caller use tools from another service. For example, connect Linear so an Agent can inspect a source issue before updating a Card. This is **outbound** from OwlSpace. Use [Remote MCP](./remote-mcp.md) when an external client needs to access OwlSpace itself.
+Use a Connector to call an external service from OwlSpace. For example, an Agent can check the original Linear issue before updating a Card. To give an external client access to OwlSpace, use [Remote MCP](./remote-mcp.md).
 
 ## Add and authorize a Connector
 
-1. Open **Connectors → Add connector** in Organization, Workspace or Personal settings. Choose the smallest scope the workflow needs.
-2. For **Remote MCP**, enter the provider's Streamable HTTP URL and select no authentication (`none`), Bearer (`bearer`), custom headers (`custom_headers`), or OAuth (`oauth2`). Presets fill in provider defaults: GitHub uses Bearer, Linear and Notion use OAuth. Select **Connect** to grant OAuth access when required.
-3. For **Composio**, an Organization administrator first configures the Organization's Composio API key. Choose a supported toolkit, complete the Composio linking flow, and check the connection before use. Composio is an external service; its Connector driver is part of the core integration surface.
+1. Open **Connectors → Add connector** in Organization, Workspace, or Personal settings. Choose the smallest scope the workflow needs.
+2. For **Remote MCP**, enter the provider's Streamable HTTP URL and select no authentication (`none`), Bearer (`bearer`), custom headers (`custom_headers`), or OAuth (`oauth2`). Presets fill in provider defaults: GitHub uses Bearer; Linear and Notion use OAuth. Select **Connect** to grant OAuth access when required.
+3. For **Composio**, an Organization administrator first configures the Organization's Composio API key. Choose a supported toolkit, complete the Composio linking flow, and check the connection before use. OwlSpace Core provides the driver for this external service.
 4. Select **Refresh** after changing authorization or when the provider adds tools. Check the cached catalog for the tool and its argument schema.
 
 ## Choose who can use it
 
 An Organization Connector is shared across its permitted Workspaces; a Workspace Connector is specific to one Workspace; a Personal Connector belongs to its owner. All five `connectors.*` proxy tools require current Workspace Write authority. This applies to catalog reads as well as tool calls. An Agent calling a Personal Connector needs an eligible, live delivery for its owner and must select it with `--delivery`. A bare Machine credential cannot call an upstream tool.
 
-Administrators can cap registration counts by namespace. CLI and MCP catalog listings are paginated; page size is up to 50 entries. Core bounds upstream request time and payload size. Refresh a stale catalog instead of assuming every upstream tool is immediately visible.
+Administrators can cap registration counts by namespace. CLI and MCP catalog listings are paginated; page size is up to 50 entries. Core bounds upstream request time and payload size. Refresh the catalog to pick up new upstream tools.
 
 ## Discover and call from the CLI or MCP
 
@@ -41,6 +41,11 @@ In Remote MCP, use `call_read_tool` for `connectors.list_connectors`, `connector
 
 ## Handle an interrupted call
 
-Reconnect on `needs_auth` and retry only after confirming the previous request did not execute. A `connector_busy` response indicates capacity is occupied; wait before reattempting. A timeout can return `outcome_unknown`: inspect the upstream system for the action before retrying. `response_too_large` with `executed: true` means the action completed but the result did not fit the response, so inspect the provider instead of reissuing the write. The proxy makes one upstream attempt per call.
+The proxy makes one upstream attempt per call. Check the result before retrying:
+
+- `needs_auth`: Reconnect and confirm the previous request did not execute before retrying.
+- `connector_busy`: Wait for an active operation to finish, then try again.
+- `outcome_unknown`: A timeout may leave the outcome unclear. Check the upstream service before retrying.
+- `response_too_large` with `executed: true`: The operation completed and its result exceeded the response limit. Check the result with the provider. Repeating the write could duplicate it.
 
 Outbound OAuth and all catalog calls follow the deployment's URL and egress policy. Self-hosters can set `OWLSPACE_CONNECTOR_ALLOW_PRIVATE_HTTP=false` to require HTTPS DNS endpoints for Remote MCP Connectors; see [configuration](./configuration.md).

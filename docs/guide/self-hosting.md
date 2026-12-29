@@ -20,7 +20,7 @@ chmod 0600 .env
 chmod 0644 owlspace.local.toml
 ```
 
-Alternatively, from a repository checkout run these commands in `deploy/self-host`. This manifest defaults to `latest`; set `OWLSPACE_IMAGE_TAG` in `.env` to pin a version.
+Alternatively, from a repository checkout, run these commands in `deploy/self-host`. This manifest defaults to `latest`; set `OWLSPACE_IMAGE_TAG` in `.env` to pin a version.
 
 ```sh
 umask 077
@@ -30,7 +30,7 @@ chmod 0600 .env
 chmod 0644 owlspace.local.toml
 ```
 
-Set `POSTGRES_PASSWORD` in `.env` to a new strong value before starting; `openssl rand -hex 24` generates a value that can be interpolated in the database URLs. Changing the `.env` value later does not rotate an existing database's password. Keep the TOML readable by container UID `10001` and put secrets in the protected environment or mounted files.
+Set `POSTGRES_PASSWORD` in `.env` to a new strong value before starting; `openssl rand -hex 24` generates a value that can be interpolated in the database URLs. To rotate the password later, update it in PostgreSQL as well as in `.env`. Keep the TOML readable by container UID `10001` and put secrets in the protected environment or mounted files.
 
 ```sh
 docker compose config --quiet
@@ -38,11 +38,11 @@ docker compose up -d --wait
 curl --fail http://127.0.0.1:8080/readyz
 ```
 
-Open <http://127.0.0.1:8080>, select **Start setup →**, and create the first owner on your private network before opening public ingress. Sign in and follow [Getting started](./getting-started.md). Outside the deployment host, use its reachable HTTPS origin, not loopback.
+Open <http://127.0.0.1:8080>, select **Start setup →**, and create the first owner on your private network before opening public ingress. Sign in and follow [Getting started](./getting-started.md). From other hosts, use the deployment's reachable HTTPS origin.
 
 ## Configure access and storage
 
-Set `OWLSPACE_PUBLIC_ORIGIN=https://space.example.com` (scheme, host, optional non-default port; no path). Preserve the browser's `Origin` and support WebSocket upgrades under `/api/browser/ws` and `/api/machine/ws`. Block `/internal` and `/internal/` from public ingress. Keep the Compose host port bound to `127.0.0.1` when the proxy runs on the same host. The PWA path setting moves human-facing pages; API paths stay at the deployment root.
+Set `OWLSPACE_PUBLIC_ORIGIN=https://space.example.com` (scheme, host, and optional non-default port; no path). Preserve the browser's `Origin` and support WebSocket upgrades under `/api/browser/ws` and `/api/machine/ws`. Block `/internal` and `/internal/` from public ingress. Keep the Compose host port bound to `127.0.0.1` when the proxy runs on the same host. The PWA path setting moves human-facing pages; API paths stay at the deployment root.
 
 ### Caddy
 
@@ -84,13 +84,13 @@ server {
 }
 ```
 
-Configure proxy logging to omit password-reset paths, invite links, auth callback queries and cookies.
+Configure proxy logging to omit password-reset paths, invite links, auth callback queries, and cookies.
 
 ### Local or S3 payloads
 
-Use `OWLSPACE_STORAGE_LOCAL_DIR=/var/lib/owlspace/files` with one Core and a persistent volume. For multiple replicas or split mode use shared S3: remove the local setting and set `OWLSPACE_STORAGE_S3_ENDPOINT`, `OWLSPACE_STORAGE_S3_BUCKET`, and the access key and secret (`OWLSPACE_STORAGE_S3_ACCESS_KEY`, `OWLSPACE_STORAGE_S3_SECRET_KEY` or their `_FILE` variants). Set `OWLSPACE_STORAGE_S3_REGION` if it differs from `us-east-1`.
+Use `OWLSPACE_STORAGE_LOCAL_DIR=/var/lib/owlspace/files` with one Core and a persistent volume. For multiple replicas or split mode, use shared S3: remove the local setting and set `OWLSPACE_STORAGE_S3_ENDPOINT`, `OWLSPACE_STORAGE_S3_BUCKET`, and the access key and secret (`OWLSPACE_STORAGE_S3_ACCESS_KEY`, `OWLSPACE_STORAGE_S3_SECRET_KEY` or their `_FILE` variants). Set `OWLSPACE_STORAGE_S3_REGION` if it differs from `us-east-1`.
 
-Use a private bucket and a separate HTTPS object-storage origin reachable by Core and file clients. In the bucket CORS policy, allow the OwlSpace origin and `PUT` and `GET`; allow `Content-Type` and `x-amz-checksum-sha256` for signed uploads. Merge the following staging rules into the existing lifecycle policy. This build writes `stage-`; the second rule also covers deployments with the `stage/` prefix. Keep published objects outside both rules.
+Use a private bucket and a separate HTTPS object-storage origin reachable by Core and file clients. In the bucket CORS policy, allow `PUT` and `GET` from the OwlSpace origin; allow `Content-Type` and `x-amz-checksum-sha256` for signed uploads. Merge the following staging rules into the existing lifecycle policy. This build writes `stage-`; the second rule also covers deployments with the `stage/` prefix. Keep published objects outside both rules.
 
 ```json
 {
@@ -123,8 +123,8 @@ docker compose -f compose.split.yaml up -d --wait
 curl --fail http://127.0.0.1:8080/api/browser/capabilities
 ```
 
-The split manifest points Core back to `http://gateway:8082` through `OWLSPACE_GATEWAY_URL`. A successful capabilities request through the public Gateway tests its Core route. The Gateway's own `/readyz` only confirms that the Gateway is ready. See [deployment settings](./configuration.md) and [Core upgrades](./backup-and-upgrades.md).
+The split manifest sets `OWLSPACE_GATEWAY_URL` to `http://gateway:8082` for callbacks from Core. Check Gateway readiness at `/readyz`. To verify routing from Gateway to Core, request `/api/browser/capabilities` through the public Gateway. See [deployment settings](./configuration.md) and [Core upgrades](./backup-and-upgrades.md).
 
 ## Back up and upgrade
 
-Back up PostgreSQL, file payloads and deployment secrets in one consistent window. Move production serving replicas to `migration_mode = "verify"` and apply schema changes in a dedicated migration task. Follow [Backup and upgrades](./backup-and-upgrades.md) before changing the image tag.
+Back up PostgreSQL, file payloads, and deployment secrets in one consistent window. Move production serving replicas to `migration_mode = "verify"` and apply schema changes in a dedicated migration task. Follow [Backup and upgrades](./backup-and-upgrades.md) before changing the image tag.
