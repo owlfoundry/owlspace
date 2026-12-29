@@ -1,6 +1,5 @@
 .legal-header .site-brand {
   min-block-size: 44px;
-  justify-self: start;
 }
 .legal-header .header-nav [aria-current="page"] {
   color: var(--owl-ink);

@@ -75,6 +75,7 @@ body {
 .site-brand {
   display: inline-flex;
   align-items: center;
+  justify-self: start;
   gap: 8px;
   font-weight: 680;
   letter-spacing: -0.035em;
@@ -121,6 +122,8 @@ body {
   position: relative;
 }
 .language-trigger {
+  /* Keep the disclosure as tall as its trigger, without an inline line box. */
+  display: flex;
   list-style: none;
   cursor: pointer;
 }
