@@ -42,6 +42,9 @@ const shapes = {
   check: <path d="m3 8 3 3 7-7" />,
   copy: <path d="M6 6h7v7H6zM10 3H3v7" />,
   mail: <path d="M2 4h12v8H2zM2 4l6 5 6-5" />,
+  mailOpen: <path d="M2 6.5 8 2l6 4.5V13H2V6.5Zm0 0 6 4 6-4" />,
+  archive: <path d="M2 3h12v3.5H2zM3 6.5V13h10V6.5M6.5 9h3" />,
+  undo: <path d="M5.5 2.5 2 6l3.5 3.5M2 6h7a4 4 0 0 1 0 8H7" />,
   globe: (
     <>
       <circle cx="8" cy="8" r="6" />
@@ -145,7 +148,9 @@ export function Icon({
       className={`ui-icon ${className}`}
       fill="none"
       stroke="currentColor"
-      strokeWidth="1.4"
+      strokeWidth={
+        name === "mailOpen" || name === "archive" || name === "undo" ? 1.5 : 1.4
+      }
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

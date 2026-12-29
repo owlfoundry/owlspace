@@ -13,7 +13,7 @@ import {
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import { createTestDom } from "./test-dom.mjs";
 
-test("Inbox keeps categories while loading and does not report an empty tab after a failed refresh", async (t) => {
+test("Inbox keeps its two views while loading and distinguishes a failed refresh from an empty queue", async (t) => {
   const { vite } = await lifecycleHarness(t);
   const { Inbox } = await vite.ssrLoadModule("/src/pages/Inbox.tsx");
   const { queryClient, api } = await vite.ssrLoadModule("/src/api/session.ts");
@@ -36,18 +36,18 @@ test("Inbox keeps categories while loading and does not report an empty tab afte
       ),
     );
   const pending = render();
-  assert.match(pending, /Mentions/);
-  assert.match(pending, /aria-busy="true"/);
+  assert.match(pending, /Archived/);
+  assert.match(pending, /role="status"/);
   assert.doesNotMatch(pending, /caught up/);
   const query = queryClient.getQueryCache().find({
-    queryKey: ["workspace", "design", "studio", "inbox", "groups", "mention"],
+    queryKey: ["workspace", "design", "studio", "inbox", "sections", false],
   });
   const get = t.mock.method(api, "GET", () => ({
-    data: { groups: [] },
+    data: { sections: [], unread_group_count: 0 },
     response: new globalThis.Response(),
   }));
   await query.fetch();
-  assert.match(render(), /caught up in this category/);
+  assert.match(render(), /all caught up/);
   get.mock.mockImplementation(() => ({
     response: new globalThis.Response(null, { status: 503 }),
   }));

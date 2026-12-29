@@ -6,7 +6,7 @@
 
 | Surface   | Responsibility                                                                                                                        |
 | --------- | ------------------------------------------------------------------------------------------------------------------------------------- |
-| Inbox     | Personal notices grouped by anchor, category tabs, and Done                                                                           |
+| Inbox     | Personal notices in priority sections, with unread filtering and a separate archive                                                   |
 | Boards    | Custom Columns, dependencies, assignees and execution Agent, editable comments, handoffs, Blocking Gates, Card following, and history |
 | Channels  | Public and private discussions, unread and mention indicators, Agent attention, and linked Cards                                      |
 | Agents    | Workspace fleet roster, Agent Inspector, registration and direct conversations                                                        |
@@ -54,7 +54,9 @@ Submit protected Browser actions with the session-bound CSRF proof. Require the 
 
 ### Inbox and reminders
 
-Show the four [Inbox categories](05-event-bus-wakeup-and-loop-guard.md#native-inbox) and a Done view. Expand each anchor group to its individual notices. Opening a notice marks that seen notice read; group or bulk actions apply only to the notices seen. Present Follow and Unfollow on readable Cards. Reuse normal authorized resource views for navigation from Inbox. Browser and delegated Human Inbox and follow operations share the same Workspace Read rule. [Machine collaboration](09-http-ws-cli-and-mcp-contracts.md#machine-identity-and-collaboration) exposes these daily workflows without extending the BFF administration surface.
+Show Inbox and Archived views. Inbox presents the four [categories](05-event-bus-wakeup-and-loop-guard.md#native-inbox) as collapsible priority sections, each with its own counts and pagination. Unread only filters both the sections and expanded groups. Archived is one list ordered by the newest matching notice.
+
+Opening a notice marks that notice read and opens its authorized destination or an inline detail. A row action applies to one notice; bulk actions name and operate on the visible notices. Archiving a decision notice leaves the Blocking Gate open. Present Follow and Unfollow on readable Cards. Browser and delegated Human Inbox and follow operations share the same Workspace Read rule. [Machine collaboration](09-http-ws-cli-and-mcp-contracts.md#machine-identity-and-collaboration) exposes these daily workflows without extending the BFF administration surface.
 
 Show [Web Push controls](05-event-bus-wakeup-and-loop-guard.md#web-push-reminders) only when the Browser API advertises a VAPID public key and the client supports subscription. On iOS and iPadOS, instruct users to install OwlSpace to the Home Screen and open it from there. Request permission from the user's enable action before subscription work. Keep the same-origin `sw.js` scoped to `{base_path}/` and dedicated to reminders: no `fetch` interception, offline shell caching, or caching authenticated responses, credentials, or file bytes. On `notificationclick`, focus an existing same-origin OwlSpace client within that scope or open one, and navigate to the generic Inbox at `{base_path}/inbox`.
 

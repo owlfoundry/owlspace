@@ -293,6 +293,10 @@ pub struct InboxGroup {
     pub done: bool,
     pub notices: Vec<InboxNotice>,
     pub has_more_notices: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_number: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card_title: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -300,6 +304,33 @@ pub struct InboxResponse {
     pub groups: Vec<InboxGroup>,
     pub next_cursor: Option<String>,
     pub unread_group_count: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct InboxSectionGroup {
+    pub anchor_kind: String,
+    pub anchor_id: Uuid,
+    pub category: NotificationCategory,
+    pub total_notices: u64,
+    pub unread_notices: u64,
+    pub latest_notice: InboxNotice,
+    pub card_number: Option<u64>,
+    pub card_title: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct InboxSection {
+    pub category: NotificationCategory,
+    pub total_groups: u64,
+    pub unread_groups: u64,
+    pub groups: Vec<InboxSectionGroup>,
+    pub next_cursor: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+pub struct InboxSectionsResponse {
+    pub unread_group_count: u64,
+    pub sections: Vec<InboxSection>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -425,11 +456,11 @@ pub struct InternalJobResponse {
 mod openapi_paths {
     use super::{
         CapabilitiesResponse, HealthResponse, InboxNoticesResponse, InboxResponse,
-        InternalJobResponse, InternalTickRequest, MachineCapabilitiesResponse,
-        NotificationCategory, NotificationIdsRequest, NotificationPreferences,
-        NotificationPreferencesPatch, PushSubscriptionReceipt, PushSubscriptionRequest,
-        PushSubscriptionsResponse, WorkspaceEventsResponse, WorkspaceHumanRoster,
-        auth::AuthFailure,
+        InboxSectionsResponse, InternalJobResponse, InternalTickRequest,
+        MachineCapabilitiesResponse, NotificationCategory, NotificationIdsRequest,
+        NotificationPreferences, NotificationPreferencesPatch, PushSubscriptionReceipt,
+        PushSubscriptionRequest, PushSubscriptionsResponse, WorkspaceEventsResponse,
+        WorkspaceHumanRoster, auth::AuthFailure,
     };
     #[utoipa::path(
         get,
@@ -455,9 +486,20 @@ mod openapi_paths {
 
     #[utoipa::path(
         get,
+        path = "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/sections",
+        tag = "browser",
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("category" = Option<NotificationCategory>, Query), ("cursor" = Option<String>, Query, description = "Requires a category"), ("unread_only" = Option<bool>, Query), ("limit" = Option<u16>, Query)),
+        security(("browser_session" = [])),
+        responses((status = 200, body = InboxSectionsResponse), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure))
+    )]
+    #[allow(dead_code)]
+    fn inbox_sections() {}
+
+    #[utoipa::path(
+        get,
         path = "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/notices",
         tag = "browser",
-        params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("anchor_kind" = String, Query), ("anchor_id" = Uuid, Query), ("cursor" = Option<String>, Query), ("done" = Option<bool>, Query), ("category" = Option<NotificationCategory>, Query), ("limit" = Option<u32>, Query)),
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("anchor_kind" = String, Query), ("anchor_id" = Uuid, Query), ("cursor" = Option<String>, Query), ("done" = Option<bool>, Query), ("category" = Option<NotificationCategory>, Query), ("limit" = Option<u32>, Query), ("unread_only" = Option<bool>, Query)),
         security(("browser_session" = [])),
         responses((status = 200, body = InboxNoticesResponse), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure))
     )]
@@ -632,7 +674,7 @@ mod openapi_paths {
         description = "Same-origin Browser HTTP contract and WebSocket hint schemas for the OwlSpace PWA."
     ),
     paths(openapi_paths::healthz, openapi_paths::browser_capabilities,
-        openapi_paths::workspace_events, openapi_paths::inbox, openapi_paths::inbox_notices,
+        openapi_paths::workspace_events, openapi_paths::inbox, openapi_paths::inbox_sections, openapi_paths::inbox_notices,
         openapi_paths::inbox_read, openapi_paths::inbox_done, openapi_paths::inbox_reopen,
         openapi_paths::notification_preferences, openapi_paths::update_notification_preferences,
         openapi_paths::push_subscriptions, openapi_paths::put_push_subscription, openapi_paths::delete_push_subscription,
@@ -840,6 +882,9 @@ mod openapi_paths {
         InboxNotice,
         InboxGroup,
         InboxResponse,
+        InboxSectionGroup,
+        InboxSection,
+        InboxSectionsResponse,
         InboxNoticesResponse,
         NotificationIdsRequest,
         NotificationPreferences,
