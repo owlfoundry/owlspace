@@ -43,7 +43,7 @@ export function MoonIcon({ className = "h-4 w-4" }: { className?: string }) {
       aria-hidden="true"
     >
       <path
-        d="M15.7 12.5A6.2 6.2 0 0 1 7.5 4.3a6.5 6.5 0 1 0 8.2 8.2Z"
+        d="M17.8 11.4A7 7 0 0 1 8.6 2.2a7.3 7.3 0 1 0 9.2 9.2Z"
         stroke="currentColor"
         strokeWidth="1.5"
         strokeLinejoin="round"
