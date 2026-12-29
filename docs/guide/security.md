@@ -1,34 +1,55 @@
 ---
 next: false
-description: Understand the OwlSpace execution boundary, Machine dispatch grants, Agent permissions, personal access tokens, telemetry and component licenses.
+description: Secure OwlSpace Machines, Agent permissions, human sessions and Remote MCP credentials; understand privacy and licensing boundaries.
 ---
 
 # Security and licensing
 
-Before connecting a Machine, decide who may send it work and what the Agent may do with Workspace data. Review the local account separately: a runtime can use tools and files available to that account.
+::: info OwlSpace Cloud features
+Hosted Pages and their isolated `*.owlspace.page` origins belong to OwlSpace Cloud. The execution, permission and credential controls below also apply to open-source self-hosting.
+:::
+
+Before connecting a Machine, decide who may send it work and what its Agent may do with Workspace data. Review the runtime account separately: it can access whatever local tools and files its OS account and provider configuration allow.
 
 ## Where an Agent runs
 
-With Bring Your Own Agent, the runtime owns execution, model credentials, tools and local approval rules. For a local Agent these stay on the Machine. OwlSpace coordinates work and records what the Agent shares, such as Card updates, comments and published files. The server provides no sandbox for the runtime.
-
-Use a local account and project directory appropriate for the work. Review unattended tool permissions before enabling automatic dispatch. Keep secrets out of Cards, Channels and shared files.
+With Bring Your Own Agent, the runtime owns execution, model credentials, tools and approvals. A local runtime uses its account on the Machine; a [managed runtime](./cloud-agents.md) uses the provider account you connected. OwlSpace coordinates the work and records the results the Agent shares. Use a local account and project directory appropriate for the workload, and review unattended tool permissions before enabling dispatch.
 
 ## Two independent permission checks
 
-1. **Who can dispatch to the Machine?** The sender needs dispatch authority and a Workspace Group with a scheduling grant to that Machine. The grant covers its Agents in that Workspace.
-2. **What can the Agent read or change?** Core checks the acting principal’s current grants for the requested operation. A human-owned Agent is also limited by its owner’s permissions.
+```mermaid
+flowchart LR
+    Sender[Dispatching principal] --> Scheduling{Dispatch authority and Machine grant?}
+    Scheduling -->|Allowed| Machine[Selected Machine and Agent]
+    Machine --> Action[Agent reads or writes]
+    Action --> Data{Principal grants and owner ceiling?}
+    Data -->|Allowed| Resource[Authorized resource]
+```
 
-For example, a team can be allowed to dispatch research to a Machine while its Agent lacks permission to publish a file. Check the Agent’s file access before broadening the Machine’s dispatch group.
+1. **Who can dispatch?** The sender needs dispatch authority and an applicable Workspace Group grant to the target Machine. The Machine grant covers its Agents in that Workspace.
+2. **What can the Agent do?** Core evaluates the acting principal's current data and action grants. A human-owned Agent is also subject to its owner's current authority.
+
+A team may be allowed to dispatch to a Machine even when its Agent cannot publish files. Check the file permission before broadening the dispatch group.
 
 ## Credentials and privacy
 
-Use a separate [Remote MCP](./remote-mcp.md) grant for each client. Limit it to the required Workspaces and actions, then revoke it when the integration is retired. Keep enrollment and connection codes private.
+Human browser writes use a session cookie, an exact allowed `Origin`, and CSRF proof. Sensitive operations such as credential issuance apply step-up checks; an OwlAuth deployment also validates the linked session with OwlAuth before sensitive operations. See [Server configuration](./configuration.md).
 
-Open-source builds include no analytics SDKs and send zero telemetry. The CLI’s update check fetches release artifacts without sending deployment, profile, credential or usage data. Report security issues through the [private reporting process](https://github.com/owlfoundry/owlspace/blob/main/SECURITY.md).
+Use [Remote MCP OAuth consent or a scoped personal access token](./remote-mcp.md) per client. Effective access is the intersection of the credential's scope, its selected Workspaces and the holder's current permissions. Revoke credentials you no longer use, and keep enrollment and connection codes private.
+
+Core protects stored Connector and webhook credentials with encryption at rest. Webhooks, Web Push and OAuth client metadata fetches require HTTPS DNS names and reject local names and redirects. Remote MCP Connectors have a [separate transport policy](./connectors.md); configure network-level egress controls to restrict which internal services are reachable.
+
+## Hosted Pages origin isolation
+
+Each OwlSpace Cloud Hosted Page has its own `*.owlspace.page` origin, separate from the main app and other pages. For a password-protected page, visitors enter the password at `unlock.owlspace.page`, which serves only the unlock flow. Choose private access when the content is meant for people with the passphrase.
+
+## Open-source telemetry and reporting
+
+Open-source builds include no analytics SDKs and send zero telemetry. The CLI update check fetches release artifacts without sending deployment, profile, credential or usage data. Report vulnerabilities through [private security reporting](https://github.com/owlfoundry/owlspace/blob/main/SECURITY.md).
 
 ## Component licenses
 
-- **AGPLv3:** OwlSpace server, embedded browser app and Cloudflare Gateway adapter. A separate commercial licensing path is available from OwlFoundry.
+- **AGPLv3:** OwlSpace server, embedded browser app and Cloudflare Gateway adapter. OwlFoundry offers a separate commercial license.
 - **BSD-3-Clause:** `owlspace-types`, `owlspace-client`, `owlspace-cli` and the public site.
 
 See the [component matrix and license files](https://github.com/owlfoundry/owlspace#components-and-licenses).

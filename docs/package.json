@@ -11,6 +11,7 @@
     "deploy": "wrangler deploy"
   },
   "devDependencies": {
+    "jsdom": "26.1.0",
     "mermaid": "11.17.2",
     "vitepress": "1.6.4",
     "vue": "^3.5.0",

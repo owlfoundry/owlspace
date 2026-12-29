@@ -189,6 +189,7 @@ docs-check: docs-build ## Verify the mounted documentation and dry-run the Worke
 	grep -Fq '<loc>https://owlspace.app/docs/</loc>' docs/.vitepress/dist/docs/sitemap.xml
 	cmp docs/.vitepress/dist/docs/404.html docs/.vitepress/dist/404.html
 	cmp docs/_headers docs/.vitepress/dist/_headers
+	node docs/scripts/check-output.mjs
 	$(PNPM) --dir docs exec wrangler deploy --dry-run
 
 dev-up: ## Start local PostgreSQL 17 (override OWLSPACE_DEV_POSTGRES_PORT per worktree)

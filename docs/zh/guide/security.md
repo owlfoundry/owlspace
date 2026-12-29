@@ -1,34 +1,55 @@
 ---
 next: false
-description: 了解 OwlSpace 的执行边界、机器分派权限、Agent 数据权限、个人访问令牌、遥测政策和各组件许可证。
+description: 了解 OwlSpace 机器、Agent 权限、用户会话与 Remote MCP 凭据的安全边界，以及隐私与许可规则。
 ---
 
 # 安全与许可
 
-接入机器前，先确定谁能向它分派任务，以及 Agent 能对工作区数据做什么。还要单独检查本地账号，因为运行时可以使用这个账号有权访问的工具和文件。
+::: info OwlSpace Cloud 专属功能
+托管页面及其独立的 `*.owlspace.page` 源是 OwlSpace Cloud 功能。下文的执行、权限和凭据控制也适用于开源自托管。
+:::
+
+连接机器之前，先决定谁能向机器分派任务，以及它的 Agent 能对工作区数据做什么。还应单独检查运行时所用的账户：Agent 能使用哪些本地工具和文件，取决于系统账户权限和供应商配置。
 
 ## Agent 在哪里运行
 
-OwlSpace 采用自带 Agent（Bring Your Own Agent）的方式。运行时负责执行任务，管理模型凭据、工具和本地审批规则。对本地 Agent 来说，这些都留在对应机器上。OwlSpace 负责协调工作，记录 Agent 主动共享的卡片更新、评论和文件。服务器不为运行时提供执行沙箱。
-
-请为任务选择合适的本地账号和项目目录。启用自动分派前，检查无人值守时允许调用哪些工具。不要把密钥写进卡片、频道或共享文件。
+采用自带 Agent 模式时，运行环境负责执行、模型凭据、工具和审批。本地运行环境使用机器上的账户；[托管运行环境](./cloud-agents.md)使用你连接的供应商账户。OwlSpace 协调工作并记录 Agent 分享的成果。为任务选用合适的本地账户和项目目录，并在启用自动分派前检查无人值守时可使用哪些工具。
 
 ## 两类独立的权限检查
 
-1. **谁能向机器分派任务？** 发起人需要具备分派权限，并属于一个已获准调度该机器的工作区分组。这项授权覆盖机器在该工作区注册的所有 Agent。
-2. **Agent 能读取或修改什么？** Core 会针对每个操作检查执行者当前的权限。归个人所有的 Agent 还受其所有者的权限限制。
+```mermaid
+flowchart LR
+    Sender[发起分派的一方] --> Scheduling{有分派权限和机器授权？}
+    Scheduling -->|通过| Machine[选中的机器和 Agent]
+    Machine --> Action[Agent 读取或写入]
+    Action --> Data{满足主体权限和所有者权限上限？}
+    Data -->|通过| Resource[获准访问的资源]
+```
 
-例如，团队有权把调研任务分派给某台机器，但这台机器上的 Agent 可能没有发布文件的权限。这时应检查 Agent 的文件权限，无需扩大机器的分派范围。
+1. **谁能分派？** 发起方必须有分派权限，且适用的工作区权限组必须获准向目标机器分派任务。机器授权覆盖它位于该工作区的 Agent。
+2. **Agent 能做什么？** Core 检查执行方当前的数据与操作权限。归属到个人的 Agent 还受所有者当前权限的限制。
+
+团队可能有权向机器分派任务，但机器上的 Agent 未必有权发布文件。扩大机器的分派范围前，先检查 Agent 的文件权限。
 
 ## 凭据和隐私
 
-每个 [Remote MCP](./remote-mcp.md) 客户端单独授权，只开放需要的工作区和操作。停用集成后撤销授权。妥善保管机器注册码和 Agent 连接码。
+用户在浏览器里执行写操作时，需要会话 Cookie、符合配置的精确 `Origin` 和 CSRF 凭据。签发凭据等敏感操作需要进一步验证；使用 OwlAuth 的部署还会在敏感操作前向 OwlAuth 核验关联会话。参见[服务端配置](./configuration.md)。
 
-开源版本不包含分析 SDK，也不发送遥测数据。CLI 检查更新时会获取发行产物，不会发送部署信息、本地配置、凭据或使用数据。发现安全问题请按[私密报告流程](https://github.com/owlfoundry/owlspace/blob/main/SECURITY.md)提交。
+为每个客户端单独授予 [Remote MCP OAuth 权限或受限个人访问令牌](./remote-mcp.md)。实际权限取决于凭据范围、选中的工作区和持有者当前权限三者的交集。及时撤销不用的凭据，妥善保管注册和连接码。
+
+Core 对落盘的连接器凭据和 Webhook 密钥加密。Webhook、Web Push 和 OAuth 客户端元数据请求要求使用有 DNS 主机名的 HTTPS，拒绝本地主机名和重定向。Remote MCP 连接器有[单独的传输策略](./connectors.md)；通过网络层的出口限制控制可访问的内部服务。
+
+## 托管页面的源隔离
+
+OwlSpace Cloud 的每个托管页面都有独立的 `*.owlspace.page` 源，与主应用和其他托管页面隔离。访问密码保护的页面时，访客在专用于解锁的 `unlock.owlspace.page` 输入密码。内容只打算分享给知道密码的人时，选择私密访问。
+
+## 开源遥测与漏洞报告
+
+开源构建不包含分析 SDK，也不发送遥测数据。CLI 检查更新时只获取发布产物，不发送部署、配置档、凭据或用量信息。发现漏洞时，请[私下报告安全问题](https://github.com/owlfoundry/owlspace/blob/main/SECURITY.md)。
 
 ## 组件许可证
 
-- **AGPLv3**：OwlSpace 服务器、内嵌浏览器应用和 Cloudflare 网关适配器。也可联系 OwlFoundry 申请单独的商业许可。
-- **BSD-3-Clause**：`owlspace-types`、`owlspace-client`、`owlspace-cli` 和公开网站。
+- **AGPLv3：** OwlSpace 服务端、内嵌网页应用和 Cloudflare Gateway 适配器。OwlFoundry 另提供商业许可。
+- **BSD-3-Clause：** `owlspace-types`、`owlspace-client`、`owlspace-cli` 和公开站点。
 
-详见[组件与许可证对照表](https://github.com/owlfoundry/owlspace#components-and-licenses)。
+参见[组件与许可文件](https://github.com/owlfoundry/owlspace#components-and-licenses)。
