@@ -3,12 +3,12 @@
 }
 .inbox-content {
   --inbox-row-columns: 6px 28px minmax(0, 1fr) auto;
-  --inbox-time-column: 3;
-  --inbox-time-row: 2;
+  --inbox-meta-column: 3;
+  --inbox-meta-row: 2;
   --inbox-actions-column: 4;
   --inbox-actions-row: 1 / span 2;
-  --inbox-primary: none;
-  --inbox-row-quick: auto 36px;
+  --inbox-action-size: 36px;
+  --inbox-decision-label: none;
   display: grid;
   gap: 16px;
   inline-size: min(100%, 880px);
@@ -206,9 +206,16 @@
   color: var(--owl-warning);
   font-weight: 560;
 }
+.inbox-row-meta {
+  grid-column: var(--inbox-meta-column);
+  grid-row: var(--inbox-meta-row);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  min-inline-size: 0;
+}
 .inbox-time {
-  grid-column: var(--inbox-time-column);
-  grid-row: var(--inbox-time-row);
   color: var(--owl-subtle);
   font-size: 12px;
   line-height: 16px;
@@ -218,32 +225,33 @@
 .inbox-row-actions {
   grid-column: var(--inbox-actions-column);
   grid-row: var(--inbox-actions-row);
-  display: grid;
-  grid-template-columns: var(--inbox-row-quick);
+  display: flex;
   align-items: center;
-  justify-items: end;
+  justify-content: end;
   gap: 2px;
 }
-.inbox-row-actions > .action-menu {
-  grid-column: -2;
-  grid-row: 1;
-}
-.inbox-row-actions > .inbox-primary {
-  grid-column: 2;
-  grid-row: 1;
-  display: var(--inbox-primary);
-  min-inline-size: 0;
-  min-block-size: 36px;
-  padding-inline: 5px;
-  white-space: nowrap;
+.inbox-row-actions > .button {
+  justify-content: center;
+  min-inline-size: var(--inbox-action-size);
+  min-block-size: var(--inbox-action-size);
+  padding-inline: 0;
   color: var(--owl-muted);
-  text-decoration: none;
 }
 .inbox-row-actions > .inbox-decision {
+  gap: 0;
   color: var(--owl-warning);
   font-weight: 620;
+  text-decoration: none;
 }
-.inbox-row-actions .inbox-primary:is(:hover, :focus-visible) {
+.inbox-decision-label {
+  display: var(--inbox-decision-label);
+  padding-inline: 6px 4px;
+  white-space: nowrap;
+}
+.inbox-decision:dir(rtl) .ui-icon {
+  scale: -1 1;
+}
+.inbox-row-actions > .button:is(:hover, :focus-visible):not(:disabled) {
   background: var(--owl-surface-hover);
   color: var(--owl-ink);
 }
@@ -252,8 +260,6 @@
   min-block-size: 36px;
 }
 .inbox-group-toggle {
-  grid-column: 1;
-  grid-row: 1;
   display: inline-flex;
   align-items: center;
   gap: 3px;
@@ -293,9 +299,6 @@
 }
 .inbox-children .inbox-headline strong {
   font-size: 13px;
-}
-.inbox-children .inbox-row-actions {
-  grid-template-columns: 36px;
 }
 .inbox-children .inbox-entry + .inbox-entry {
   border-block-start: 1px solid var(--owl-border);
@@ -396,12 +399,11 @@
 @container inbox (width >= 640px) {
   .inbox-content {
     --inbox-row-columns: 6px 28px minmax(0, 1fr) auto auto;
-    --inbox-time-column: 4;
-    --inbox-time-row: 1;
+    --inbox-meta-column: 4;
+    --inbox-meta-row: 1;
     --inbox-actions-column: 5;
     --inbox-actions-row: 1;
-    --inbox-primary: inline-flex;
-    --inbox-row-quick: auto 118px 36px;
+    --inbox-decision-label: inline;
   }
   .inbox-count-lg {
     display: inline;
@@ -419,12 +421,11 @@
   }
   .inbox-content[data-inbox-dual] .inbox-column--secondary {
     --inbox-row-columns: 6px 28px minmax(0, 1fr) auto;
-    --inbox-time-column: 3;
-    --inbox-time-row: 2;
+    --inbox-meta-column: 3;
+    --inbox-meta-row: 2;
     --inbox-actions-column: 4;
     --inbox-actions-row: 1 / span 2;
-    --inbox-primary: none;
-    --inbox-row-quick: auto 36px;
+    --inbox-decision-label: none;
   }
 }
 @container inbox (width < 400px) {
@@ -453,14 +454,12 @@
 @media (pointer: coarse), (width < 640px) {
   .inbox-summary {
     --inbox-row-columns: 6px 28px minmax(0, 1fr) auto;
-    --inbox-time-column: 3;
-    --inbox-time-row: 2;
+    --inbox-meta-column: 3;
+    --inbox-meta-row: 2;
     --inbox-actions-column: 4;
     --inbox-actions-row: 1 / span 2;
-  }
-  .inbox-content .inbox-row-actions {
-    --inbox-primary: none;
-    --inbox-row-quick: auto 44px;
+    --inbox-action-size: 44px;
+    --inbox-decision-label: none;
   }
   .inbox-content .action-menu > button,
   .inbox-group-toggle,

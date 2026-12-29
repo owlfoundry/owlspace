@@ -1122,7 +1122,7 @@ export const zh = {
   "inbox.awaitingDecision": "待确认",
   "inbox.decisionEnded": "决策已结束",
   "inbox.viewDecision": "查看决策",
-  "inbox.noticeActions": "通知操作",
+  "inbox.actionShortcut": "{action}（{key}）",
   "inbox.sectionActions": "分区操作",
   "inbox.noticeDetails": "通知详情",
   "inbox.sectionCount": "{count} 组",
