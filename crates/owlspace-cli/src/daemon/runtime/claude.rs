@@ -42,7 +42,7 @@ impl RuntimeAdapter for Claude {
                 return Err(invalid());
             }
             claude::isolate(&mut command, &account.home);
-            Some(PathBuf::from(command.as_std().get_program()))
+            self.0.program()
         } else {
             None
         };

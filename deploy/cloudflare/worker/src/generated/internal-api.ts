@@ -236,6 +236,8 @@ export interface components {
             /** Format: uuid */
             machine_id: string;
             purpose: components["schemas"]["DeliveryPurpose"];
+            /** @description A local Agent DM must run in the selected project's real Primary directory. */
+            require_project_root?: boolean | null;
             route: components["schemas"]["WakeupRoute"];
             /** Format: uuid */
             target_agent_id: string;

@@ -236,6 +236,7 @@ async fn pass_one(
         channel_id: d.channel_id,
         thread_epoch: d.thread_epoch,
         automation_run_id: d.schedule_run_id.or(d.trigger_run_id),
+        require_project_root: d.requires_project_root().then_some(true),
         route,
     };
     let result = send_offer(dispatch, executor, &candidate, gateway, k, offer, ws).await;

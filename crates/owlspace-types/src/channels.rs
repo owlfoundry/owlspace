@@ -134,12 +134,25 @@ pub struct ChannelSummary {
 pub struct ChannelSnapshot {
     #[serde(flatten)]
     pub channel: Channel,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_source: Option<ChannelProjectSource>,
     pub members: Vec<ChannelMember>,
     pub agent_activities: Vec<ChannelAgentActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_guard_paused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_send: Option<bool>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelProjectSource {
+    Dm,
+    Agent,
+    Workspace,
+    None,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

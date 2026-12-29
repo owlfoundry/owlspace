@@ -6,16 +6,15 @@ use owlspace_types::runtime_accounts::{
     RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
 };
 use serde_json::{Value, json};
-use tokio::{process::Command, time};
+use tokio::time;
 
-use super::{PROBE, invalid, native_json, scrub, unavailable};
+use super::{PROBE, invalid, native_json, probe_command, unavailable};
 use crate::daemon::runtime::stdio::Stdio;
 
 pub(super) async fn usage(program: &Path) -> io::Result<RuntimeUsage> {
     time::timeout(PROBE, async {
         let cwd = tempfile::tempdir()?;
-        let mut command = Command::new(program);
-        scrub(&mut command);
+        let mut command = probe_command(program)?;
         command
             .current_dir(cwd.path())
             .args(["status", "--output", "json"]);
@@ -23,8 +22,7 @@ pub(super) async fn usage(program: &Path) -> io::Result<RuntimeUsage> {
         if state["logged_in"] != true || state["allow_byok"] != 0 {
             return Ok(unavailable());
         }
-        let mut stream = Command::new(program);
-        scrub(&mut stream);
+        let mut stream = probe_command(program)?;
         stream.current_dir(cwd.path()).args([
             "--print",
             "--input-format",

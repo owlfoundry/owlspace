@@ -3,7 +3,7 @@ import type { Schema } from "../../api/session";
 export type DetectedRuntimeSummary = {
   harness: string;
   version?: string | null;
-  availableChannels: readonly string[];
+  available_channels: readonly string[];
 };
 
 export type LocalMachineCandidate = {
@@ -55,7 +55,7 @@ export function diagnoseMachineRuntimes(
     return { diagnosis: "empty", unverifiedHarnesses: [] };
   }
   const unverifiedHarnesses = runtimes
-    .filter((runtime) => runtime.availableChannels.length === 0)
+    .filter((runtime) => runtime.available_channels.length === 0)
     .map((runtime) => runtime.harness);
   if (unverifiedHarnesses.length === 0) {
     return { diagnosis: "verified", unverifiedHarnesses: [] };

@@ -35,7 +35,7 @@ pub(crate) use observe::detach_comment_mentions;
 mod policy;
 mod retry;
 mod route;
-pub(crate) use route::{RouteChange, supersede_routes};
+pub(crate) use route::{RouteChange, channel_project, supersede_routes};
 
 pub(crate) use guard::policy as effective_guard;
 pub use guard::{

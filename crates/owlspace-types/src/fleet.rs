@@ -1,5 +1,7 @@
 //! Organization Machine transport and Workspace Agent contracts.
 
+use std::collections::BTreeMap;
+
 use crate::cloud_agents::{CloudProviderKind, CloudWorkspaceScope};
 use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
@@ -221,6 +223,16 @@ pub struct AgentAutoConnect {
     /// A stable Agent registration. Reauthorization retains the existing name and permissions.
     pub agent: AgentRegistrationRequest,
     pub harness: AutoConnectHarness,
+    /// A fresh UUID for one issuance intent. Reuse after an uncertain response.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub intent_id: Option<Uuid>,
+    /// Replace the latest expired issuance without changing the Agent settings.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub renewal_of: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_project_id: Option<Uuid>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_config: Option<AgentRuntimeConfig>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
@@ -258,6 +270,8 @@ pub struct AgentConnectExchange {
 )]
 pub struct AgentRegistration {
     pub agent_id: Uuid,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_project_id: Option<Uuid>,
     pub name: String,
     pub delivery_purposes: Vec<DeliveryPurpose>,
     pub presence: AgentPresence,
@@ -328,6 +342,105 @@ pub struct AgentRuntimeConfig {
     pub reasoning_effort: Option<String>,
     #[schema(minimum = 1, maximum = 256)]
     pub max_concurrent_turns: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub workspace_directory_mode: Option<WorkspaceDirectoryMode>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub acp_config_options: BTreeMap<String, String>,
+}
+
+/// Shape validation for extra ACP settings; authorization and harness policy are separate.
+#[must_use]
+pub fn valid_acp_config_options(options: &BTreeMap<String, String>) -> bool {
+    options.len() <= 16
+        && options.iter().all(|(id, value)| {
+            !matches!(id.as_str(), "model" | "thought_level" | "reasoning_effort")
+                && acp_option_token(id, 64)
+                && acp_option_token(value, 128)
+        })
+}
+
+fn acp_option_token(value: &str, max: usize) -> bool {
+    value.len() <= max
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'+'))
+}
+
+/// An ACP choice that can be offered without transmitting opaque protocol metadata.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeOptionChoice {
+    pub value: String,
+    pub name: String,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeConfigOption {
+    pub id: String,
+    pub name: String,
+    pub category: Option<String>,
+    pub current_value: Option<String>,
+    pub options: Vec<RuntimeOptionChoice>,
+}
+
+/// Strip local paths, opaque metadata and unbounded values at both transport boundaries.
+#[must_use]
+pub fn valid_runtime_option_catalog(options: &[RuntimeConfigOption]) -> bool {
+    let label = |value: &str| {
+        !value.trim().is_empty()
+            && value.len() <= 128
+            && !value
+                .chars()
+                .any(|c| c.is_control() || matches!(c, '/' | '\\' | ':' | '~'))
+    };
+    let token = |value: &str| {
+        let mut id = value.to_owned();
+        normalize_runtime_model_id(&mut id) && id == value
+    };
+    options.len() <= 18
+        && options.iter().enumerate().all(|(index, option)| {
+            acp_option_token(&option.id, 64)
+                && label(&option.name)
+                && option
+                    .category
+                    .as_deref()
+                    .is_none_or(|category| acp_option_token(category, 64))
+                && option.current_value.as_deref().is_none_or(token)
+                && option.options.len() <= 64
+                && options[..index]
+                    .iter()
+                    .all(|previous| previous.id != option.id)
+                && option.options.iter().enumerate().all(|(index, choice)| {
+                    token(&choice.value)
+                        && label(&choice.name)
+                        && option.options[..index]
+                            .iter()
+                            .all(|previous| previous.value != choice.value)
+                })
+        })
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceDirectoryMode {
+    #[default]
+    Direct,
+    Isolated,
+}
+
+/// Whether the native protocol can attach real project roots to a separate cwd.
+#[must_use]
+pub fn supports_isolated_runtime(harness: &str, channel: Option<&str>) -> bool {
+    match harness {
+        "a13n-harness-ui" | "antigravity" | "codex" | "opencode" => true,
+        "claude" => channel.is_none_or(|channel| channel == "headless-stream"),
+        _ => false,
+    }
 }
 
 /// Trim a portable native model ID (`model` or `provider/model`) in place.
@@ -419,6 +532,8 @@ pub struct ObservedMachineRuntimeCapabilities {
 pub struct ObservedAgentRuntimeState {
     pub effective: AgentRuntimeConfig,
     pub config_source: RuntimeConfigSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_options: Option<Vec<RuntimeConfigOption>>,
     #[schema(value_type = String, format = DateTime)]
     pub reported_at: String,
 }
@@ -447,6 +562,8 @@ pub struct ReportAgentRuntimeState {
     pub agent_id: Uuid,
     pub effective: AgentRuntimeConfig,
     pub config_source: RuntimeConfigSource,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_options: Option<Vec<RuntimeConfigOption>>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
@@ -466,12 +583,41 @@ pub struct ProjectDirectories {
     pub directories: Vec<ProjectDirectory>,
 }
 
+/// Maximum number of harness suggestions in one directory inventory.
+pub const MAX_PROJECT_SUGGESTIONS: usize = MAX_PROJECT_DIRECTORIES;
+/// Maximum number of ordered roots in a suggested project.
+pub const MAX_PROJECT_SUGGESTION_ROOTS: usize = 64;
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDirectoriesV2 {
+    #[schema(max_items = 2048)]
+    pub directories: Vec<ProjectDirectory>,
+    #[schema(max_items = 2048)]
+    pub suggestions: Vec<ProjectSuggestion>,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectSuggestion {
+    #[schema(min_length = 1, max_length = 128)]
+    pub harness: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(min_length = 1, max_length = 128)]
+    pub name: Option<String>,
+    /// Zero-based indices into the enclosing directory array. The first root is Primary.
+    #[schema(min_items = 1, max_items = 64)]
+    pub roots: Vec<usize>,
+}
+
 mod projects;
 pub use projects::*;
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineProjectDirectories {
     pub directories: Vec<ProjectDirectory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestions: Option<Vec<ProjectSuggestion>>,
     pub mappings: Vec<MachineProjectMapping>,
     pub projects: Vec<MachineProjectStatus>,
 }
@@ -511,6 +657,17 @@ pub struct DefaultProjectSelection {
     pub default_project_id: Option<Uuid>,
 }
 
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct SetAgentDefaultProject {
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true)]
+    pub expected_default_project_id: Option<Uuid>,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    #[schema(required = true)]
+    pub default_project_id: Option<Uuid>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectRootMappings {
@@ -537,11 +694,31 @@ pub struct MachineBinding {
     pub agents: Vec<MachineBindingAgent>,
 }
 
+/// The stable runtime shape read by v0.14 Machine daemons.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct MachineBindingRuntimeConfig {
+    #[schema(min_length = 1, max_length = 64)]
+    pub harness: Option<String>,
+    #[schema(min_length = 1, max_length = 64)]
+    pub channel: Option<String>,
+    #[schema(min_length = 1, max_length = 128)]
+    pub model: Option<String>,
+    #[schema(min_length = 1, max_length = 32)]
+    pub reasoning_effort: Option<String>,
+    #[schema(minimum = 1, maximum = 256)]
+    pub max_concurrent_turns: Option<u32>,
+}
+
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineBindingAgent {
     pub agent_id: Uuid,
     pub name: String,
-    pub desired_runtime_config: Option<AgentRuntimeConfig>,
+    pub desired_runtime_config: Option<MachineBindingRuntimeConfig>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired_workspace_directory_mode: Option<WorkspaceDirectoryMode>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub desired_acp_config_options: Option<BTreeMap<String, String>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_connect_request_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -560,6 +737,79 @@ pub struct MachineBindingAgent {
     pub runtime_account_eligible: bool,
 }
 
+impl MachineBindingAgent {
+    #[must_use]
+    pub fn runtime_config(&self) -> Option<AgentRuntimeConfig> {
+        if self.desired_runtime_config.is_none()
+            && self.desired_workspace_directory_mode.is_none()
+            && self.desired_acp_config_options.is_none()
+        {
+            return None;
+        }
+        let base = self.desired_runtime_config.clone().unwrap_or_default();
+        Some(AgentRuntimeConfig {
+            harness: base.harness,
+            channel: base.channel,
+            model: base.model,
+            reasoning_effort: base.reasoning_effort,
+            max_concurrent_turns: base.max_concurrent_turns,
+            workspace_directory_mode: self.desired_workspace_directory_mode,
+            acp_config_options: self.desired_acp_config_options.clone().unwrap_or_default(),
+        })
+    }
+}
+
+/// Built-in protocols with an explicit, non-session-creating options call.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(rename_all = "kebab-case")]
+pub enum RuntimeCatalogHarness {
+    A13nHarnessUi,
+    Codex,
+}
+
+impl RuntimeCatalogHarness {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::A13nHarnessUi => "a13n-harness-ui",
+            Self::Codex => "codex",
+        }
+    }
+
+    #[must_use]
+    pub fn from_id(id: &str) -> Option<Self> {
+        match id {
+            "a13n-harness-ui" => Some(Self::A13nHarnessUi),
+            "codex" => Some(Self::Codex),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct RuntimeOptionCatalogRequest {
+    pub request_id: Uuid,
+    pub harness: RuntimeCatalogHarness,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize, ToSchema)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum RuntimeOptionCatalog {
+    NotRequested,
+    Pending,
+    Busy,
+    Unavailable,
+    Ready { options: Vec<RuntimeConfigOption> },
+}
+
+#[derive(Deserialize, Serialize, ToSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ReportRuntimeOptionCatalog {
+    pub request_id: Uuid,
+    pub options: Option<Vec<RuntimeConfigOption>>,
+}
+
 /// Fixed-size summary used to fence a complete paginated binding read.
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineBindingManifest {
@@ -567,6 +817,8 @@ pub struct MachineBindingManifest {
     pub machine_id: Uuid,
     pub binding_version: i64,
     pub workspace_count: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_option_catalog_request: Option<RuntimeOptionCatalogRequest>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema, utoipa::IntoParams)]
@@ -614,4 +866,6 @@ pub struct MachineBindingSnapshot {
     pub machine_id: Uuid,
     pub binding_version: i64,
     pub bindings: Vec<MachineBinding>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub runtime_option_catalog_request: Option<RuntimeOptionCatalogRequest>,
 }

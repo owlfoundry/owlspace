@@ -1,12 +1,14 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fs,
     io::Read,
     path::{Path, PathBuf},
 };
 
-use owlspace_types::fleet::{MAX_PROJECT_PATH_BYTES, ProjectDirectory};
-use serde::Deserialize;
+use owlspace_types::fleet::{
+    MAX_PROJECT_PATH_BYTES, MAX_PROJECT_SUGGESTION_ROOTS, MAX_PROJECT_SUGGESTIONS,
+    ProjectDirectoriesV2, ProjectDirectory, ProjectSuggestion,
+};
 
 use crate::state::{LocalProject, MAX_PROJECT_DIRECTORIES};
 
@@ -14,14 +16,45 @@ const MAX_ENTRIES: usize = 16_384;
 const MAX_DEPTH: usize = 8;
 const MAX_FILE: u64 = 4 * 1024 * 1024;
 
-pub(super) fn discover(manual: &[LocalProject], scan_roots: &[PathBuf]) -> Vec<ProjectDirectory> {
-    let home =
-        std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
-    #[cfg(windows)]
-    let data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
-    #[cfg(not(windows))]
-    let data = home.as_ref().map(|home| home.join(".local/share"));
-    collect(manual, scan_roots, home.as_deref(), data.as_deref())
+mod indexes;
+mod sqlite;
+
+#[derive(Clone, Default)]
+pub(super) struct DirectoryInventory {
+    pub(super) content: ProjectDirectoriesV2,
+    pub(super) generation: uuid::Uuid,
+}
+
+pub(super) async fn discover(
+    manual: Vec<LocalProject>,
+    scan_roots: Vec<PathBuf>,
+    owlspace_workspaces: PathBuf,
+) -> DirectoryInventory {
+    let generation = uuid::Uuid::new_v4();
+    let content = tokio::task::spawn_blocking(move || {
+        let home =
+            std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
+        #[cfg(windows)]
+        let data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
+        #[cfg(not(windows))]
+        let data = std::env::var_os("XDG_DATA_HOME")
+            .map(PathBuf::from)
+            .filter(|path| path.is_absolute())
+            .or_else(|| home.as_ref().map(|home| home.join(".local/share")));
+        collect(
+            &manual,
+            &scan_roots,
+            home.as_deref(),
+            data.as_deref(),
+            Some(&owlspace_workspaces),
+        )
+    })
+    .await
+    .unwrap_or_default();
+    DirectoryInventory {
+        content,
+        generation,
+    }
 }
 
 fn collect(
@@ -29,10 +62,15 @@ fn collect(
     scan_roots: &[PathBuf],
     home: Option<&Path>,
     data: Option<&Path>,
-) -> Vec<ProjectDirectory> {
+    excluded: Option<&Path>,
+) -> ProjectDirectoriesV2 {
     let mut scan = Scan {
         budget: MAX_ENTRIES,
+        source_entries: MAX_ENTRIES,
+        root_budget: MAX_ENTRIES,
         directories: BTreeMap::new(),
+        suggestions: BTreeSet::new(),
+        excluded: excluded.map(|path| path.canonicalize().unwrap_or_else(|_| path.to_owned())),
     };
     for entry in manual {
         if !scan.take() {
@@ -43,110 +81,151 @@ fn collect(
             Some(&entry.directory.name),
         );
     }
+    indexes::read(&mut scan, home, data);
+    scan.source_entries = scan.budget;
     for root in scan_roots {
         if !scan.take() {
             break;
         }
         scan.walk(root, 0);
     }
-    if let Some(home) = home {
-        if let Some(doc) = text(&home.join(".codex/config.toml"))
-            && let Ok(config) = toml::from_str::<CodexProjects>(&doc)
-        {
-            for path in config.projects.keys() {
-                if !scan.take() {
-                    break;
-                }
-                scan.add(Path::new(path), None);
-            }
-        }
-        scan.files(&home.join(".a13n-harness-ui/projects"), Source::Harness);
-    }
-    if let Some(data) = data {
-        scan.files(&data.join("opencode/storage/project"), Source::OpenCode);
-    }
-    // Claude Code's encoded directory names are ambiguous; its indexes contain prompts.
-    scan.directories.into_values().collect()
+    scan.finish()
 }
 
-#[derive(Deserialize)]
-struct CodexProjects {
-    #[serde(default)]
-    #[expect(
-        clippy::zero_sized_map_values,
-        reason = "deserialize TOML table keys without retaining values"
-    )]
-    projects: BTreeMap<String, serde::de::IgnoredAny>,
-}
-
-#[derive(Deserialize)]
-struct OpenCodeProject {
-    worktree: PathBuf,
-}
-
-#[derive(Deserialize)]
-struct HarnessProject {
-    kind: String,
-    roots: Vec<Root>,
-}
-
-#[derive(Deserialize)]
-struct Root {
-    path: PathBuf,
-}
-
-#[derive(Clone, Copy)]
-enum Source {
-    Harness,
-    OpenCode,
-}
+type Suggestion = (&'static str, Option<String>, Vec<PathBuf>);
 
 struct Scan {
     budget: usize,
+    source_entries: usize,
+    root_budget: usize,
     directories: BTreeMap<PathBuf, ProjectDirectory>,
+    suggestions: BTreeSet<Suggestion>,
+    excluded: Option<PathBuf>,
 }
 
 impl Scan {
+    fn source(&mut self) {
+        self.source_entries = self.budget.min(MAX_ENTRIES / 8);
+        self.root_budget = 256;
+    }
+
     fn take(&mut self) -> bool {
-        if self.budget == 0 || self.directories.len() >= MAX_PROJECT_DIRECTORIES {
+        if self.budget == 0
+            || self.source_entries == 0
+            || self.directories.len() == MAX_PROJECT_DIRECTORIES
+        {
             return false;
         }
         self.budget -= 1;
+        self.source_entries -= 1;
         true
     }
 
-    fn add(&mut self, path: &Path, name: Option<&str>) {
-        if self.directories.len() >= MAX_PROJECT_DIRECTORIES
+    fn add(&mut self, path: &Path, name: Option<&str>) -> Option<PathBuf> {
+        if path.as_os_str().len() > MAX_PROJECT_PATH_BYTES
             || !plain(path).is_some_and(|m| m.is_dir())
         {
-            return;
+            return None;
         }
-        let Some(name) = name.or_else(|| path.file_name()?.to_str()) else {
-            return;
-        };
-        let name = name.trim();
-        if name.is_empty() || name.chars().count() > 128 || name.chars().any(char::is_control) {
-            return;
+        let name = name
+            .or_else(|| path.file_name()?.to_str())
+            .and_then(valid_name)?;
+        let path = path.canonicalize().ok()?;
+        if self
+            .excluded
+            .as_ref()
+            .is_some_and(|excluded| path.starts_with(excluded))
+        {
+            return None;
         }
-        let Ok(path) = path.canonicalize() else {
-            return;
-        };
-        let Some(value) = path.to_str() else {
-            return;
-        };
+        let value = path.to_str()?;
         if value.len() > MAX_PROJECT_PATH_BYTES || value.chars().any(char::is_control) {
-            return;
+            return None;
         }
-        self.directories
-            .entry(path.clone())
-            .or_insert_with(|| ProjectDirectory {
-                name: name.to_owned(),
-                path: value.to_owned(),
-            });
+        if !self.directories.contains_key(&path) {
+            if self.directories.len() >= MAX_PROJECT_DIRECTORIES {
+                return None;
+            }
+            self.directories.insert(
+                path.clone(),
+                ProjectDirectory {
+                    name: name.to_owned(),
+                    path: value.to_owned(),
+                },
+            );
+        }
+        Some(path)
+    }
+
+    fn group(
+        &mut self,
+        harness: &'static str,
+        name: Option<&str>,
+        paths: impl IntoIterator<Item = PathBuf>,
+    ) {
+        let mut roots = Vec::new();
+        let mut complete = true;
+        for root in paths.into_iter().take(MAX_PROJECT_SUGGESTION_ROOTS + 1) {
+            if self.root_budget == 0 || !self.take() || roots.len() == MAX_PROJECT_SUGGESTION_ROOTS
+            {
+                complete = false;
+                break;
+            }
+            self.root_budget -= 1;
+            match self.add(&root, None) {
+                Some(root) if !roots.contains(&root) => roots.push(root),
+                _ => complete = false,
+            }
+        }
+        if complete && !roots.is_empty() {
+            self.suggestions.insert((
+                harness,
+                name.and_then(valid_name).map(ToOwned::to_owned),
+                roots,
+            ));
+        } else {
+            // Keep valid directories without presenting a partial group as the project.
+            self.suggestions
+                .extend(roots.into_iter().map(|root| (harness, None, vec![root])));
+        }
+    }
+
+    fn finish(self) -> ProjectDirectoriesV2 {
+        let indices = self
+            .directories
+            .keys()
+            .enumerate()
+            .map(|(index, path)| (path, index))
+            .collect::<BTreeMap<_, _>>();
+        let suggestions = self
+            .suggestions
+            .into_iter()
+            .take(MAX_PROJECT_SUGGESTIONS)
+            .filter_map(|(harness, name, paths)| {
+                let roots = paths
+                    .iter()
+                    .map(|path| indices.get(path).copied())
+                    .collect::<Option<Vec<_>>>()?;
+                Some(ProjectSuggestion {
+                    harness: harness.into(),
+                    name,
+                    roots,
+                })
+            })
+            .collect();
+        ProjectDirectoriesV2 {
+            directories: self.directories.into_values().collect(),
+            suggestions,
+        }
     }
 
     fn walk(&mut self, root: &Path, depth: usize) {
-        if !plain(root).is_some_and(|m| m.is_dir()) {
+        if self
+            .excluded
+            .as_ref()
+            .is_some_and(|excluded| root.starts_with(excluded))
+            || !plain(root).is_some_and(|m| m.is_dir())
+        {
             return;
         }
         if plain(&root.join(".git")).is_some_and(|m| m.is_dir() || m.is_file()) {
@@ -172,107 +251,12 @@ impl Scan {
             }
         }
     }
-
-    fn files(&mut self, root: &Path, source: Source) {
-        if !plain(root).is_some_and(|m| m.is_dir()) {
-            return;
-        }
-        let Ok(entries) = fs::read_dir(root) else {
-            return;
-        };
-        for entry in entries {
-            if !self.take() {
-                break;
-            }
-            let Ok(entry) = entry else {
-                continue;
-            };
-            let path = entry.path();
-            match (source, path.extension().and_then(|s| s.to_str())) {
-                (Source::OpenCode, Some("json")) => {
-                    if let Some(project) =
-                        text(&path).and_then(|s| serde_json::from_str::<OpenCodeProject>(&s).ok())
-                    {
-                        self.add(&project.worktree, None);
-                    }
-                }
-                (Source::Harness, Some("json" | "yaml" | "yml")) => {
-                    let Some(doc) = text(&path) else {
-                        continue;
-                    };
-                    let paths = if path.extension().is_some_and(|ext| ext == "json") {
-                        let Ok(project) = serde_json::from_str::<HarnessProject>(&doc) else {
-                            continue;
-                        };
-                        if project.kind != "project" {
-                            continue;
-                        }
-                        project.roots.into_iter().map(|root| root.path).collect()
-                    } else {
-                        harness_yaml(&doc)
-                    };
-                    for project in paths {
-                        if !self.take() {
-                            break;
-                        }
-                        self.add(&project, None);
-                    }
-                }
-                _ => (),
-            }
-        }
-    }
 }
 
-// Recognize a simple project resource only. This is not a general-purpose YAML reader.
-fn harness_yaml(doc: &str) -> Vec<PathBuf> {
-    let mut kind = None;
-    let mut roots = false;
-    let mut roots_seen = false;
-    let mut paths = Vec::new();
-    for line in doc.lines() {
-        let value = line.trim();
-        if value.is_empty() || value.starts_with('#') {
-            continue;
-        }
-        if value == "---" && kind.is_none() && !roots_seen {
-            continue;
-        }
-        if matches!(value, "---" | "...") {
-            return Vec::new();
-        }
-        if line == value && !value.starts_with("- ") {
-            roots = line == "roots:";
-            if roots {
-                if roots_seen {
-                    return Vec::new();
-                }
-                roots_seen = true;
-            }
-            if let Some(value) = line.strip_prefix("kind:")
-                && kind.replace(value.trim()).is_some()
-            {
-                return Vec::new();
-            }
-        }
-        if roots && let Some(path) = value.strip_prefix("- path:") {
-            let path = path.trim();
-            let parsed = if path.starts_with('"') {
-                serde_json::from_str::<String>(path).ok()
-            } else if let Some(quoted) = path.strip_prefix('\'').and_then(|s| s.strip_suffix('\''))
-            {
-                (!quoted.contains('\'')).then(|| quoted.to_owned())
-            } else {
-                (!path.contains(['#', '[', ']', '{', '}', '|', '>', '\t'])).then(|| path.to_owned())
-            };
-            paths.extend(parsed.map(PathBuf::from));
-        }
-    }
-    if kind == Some("project") {
-        paths
-    } else {
-        Vec::new()
-    }
+fn valid_name(name: &str) -> Option<&str> {
+    let name = name.trim();
+    (!name.is_empty() && name.chars().count() <= 128 && !name.chars().any(char::is_control))
+        .then_some(name)
 }
 
 fn plain(path: &Path) -> Option<fs::Metadata> {
@@ -281,6 +265,11 @@ fn plain(path: &Path) -> Option<fs::Metadata> {
         || path
             .components()
             .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return None;
+    }
+    #[cfg(windows)]
+    if !matches!(path.components().next(), Some(std::path::Component::Prefix(prefix)) if matches!(prefix.kind(), std::path::Prefix::Disk(_) | std::path::Prefix::VerbatimDisk(_)))
     {
         return None;
     }
@@ -304,9 +293,8 @@ fn plain(path: &Path) -> Option<fs::Metadata> {
     last
 }
 
-fn text(path: &Path) -> Option<String> {
-    let meta = plain(path)?;
-    if !meta.is_file() || meta.len() > MAX_FILE {
+fn open_regular(path: &Path) -> Option<fs::File> {
+    if !plain(path)?.is_file() {
         return None;
     }
     let mut options = fs::OpenOptions::new();
@@ -326,7 +314,20 @@ fn text(path: &Path) -> Option<String> {
         options.custom_flags(0x0020_0000); // FILE_FLAG_OPEN_REPARSE_POINT
     }
     let file = options.open(path).ok()?;
-    if !file.metadata().ok()?.is_file() {
+    let metadata = file.metadata().ok()?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if metadata.file_attributes() & 0x400 != 0 {
+            return None;
+        }
+    }
+    metadata.is_file().then_some(file)
+}
+
+fn text(path: &Path) -> Option<String> {
+    let file = open_regular(path)?;
+    if file.metadata().ok()?.len() > MAX_FILE {
         return None;
     }
     let mut out = String::new();
@@ -423,7 +424,7 @@ mod tests {
                 path: manual.to_str().unwrap().into(),
             },
         };
-        let projects = collect(&[manual], &[explicit], Some(&base), Some(&data));
+        let projects = collect(&[manual], &[explicit], Some(&base), Some(&data), None).directories;
         let names: Vec<_> = projects.iter().map(|entry| entry.name.as_str()).collect();
         assert_eq!(
             names,
@@ -445,6 +446,10 @@ mod tests {
         // Seed the index so the boundary check needs only two real project directories.
         let mut scan = Scan {
             budget: MAX_ENTRIES,
+            source_entries: MAX_ENTRIES,
+            root_budget: MAX_ENTRIES,
+            suggestions: BTreeSet::new(),
+            excluded: None,
             directories: (0..MAX_PROJECT_DIRECTORIES - 1)
                 .map(|index| {
                     let name = format!("existing-{index}");
@@ -474,9 +479,9 @@ mod tests {
         let project = create_project(&base, "project");
         let mut roots = vec![PathBuf::from("relative"); MAX_ENTRIES - 1];
         roots.push(project.clone());
-        assert_eq!(collect(&[], &roots, None, None).len(), 1);
+        assert_eq!(collect(&[], &roots, None, None, None).directories.len(), 1);
         roots.insert(0, PathBuf::from("relative"));
-        assert_eq!(collect(&[], &roots, None, None), []);
+        assert_eq!(collect(&[], &roots, None, None, None).directories, []);
     }
 
     #[test]

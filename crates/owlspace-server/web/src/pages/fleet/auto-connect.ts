@@ -57,19 +57,19 @@ export function autoConnectStage(
   expiresAt: string | undefined,
   failed: boolean,
   now: number,
+  channel?: string,
 ) {
   // Read a new, picker-local binding after issuance. Core clears the report
   // when issuing a new claim; only the requested runtime's report can qualify.
   const state = deriveAgentOnboardingState({ codeIssued: true, agent });
+  const matchingRuntime =
+    state.observedHarness === harness &&
+    (!channel || state.observedChannel === channel);
   if (agent?.credential_active) {
-    if (
-      agent.presence === "online" &&
-      state.canReply &&
-      state.observedHarness === harness
-    )
+    if (agent.presence === "online" && state.canReply && matchingRuntime)
       return "ready";
     if (
-      state.observedHarness === harness &&
+      matchingRuntime &&
       (!state.dmEligible || state.replyEligibility !== "eligible")
     )
       return "limited";

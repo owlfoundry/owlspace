@@ -14,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time};
 
-use super::{invalid, native_json, observed::Sink, scrub};
+use super::{invalid, native_json, observed::Sink, probe_command};
 
 const CONSOLE_HOST: &str = "opencode.ai";
 const PROVIDER: &str = "opencode-go";
@@ -98,11 +98,10 @@ async fn bounded<T>(limit: Duration, probe: impl Future<Output = io::Result<T>>)
 }
 
 async fn read_identity(program: &Path, home: &Path, cwd: &Path) -> io::Result<String> {
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command
         .current_dir(cwd)
         .args(["auth", "list", "--format", "json", "--standalone"]);
-    scrub(&mut command);
     isolate(&mut command, home);
     let response = native_json(command).await?;
     let id = account(&response)?;
@@ -147,11 +146,10 @@ async fn read(program: &Path, cwd: &Path, route: &str, home: Option<&Path>) -> i
         .query_pairs_mut()
         .append_pair("location[directory]", directory);
     let route = format!("{route}?{}", location.query().ok_or_else(invalid)?);
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command
         .current_dir(cwd)
         .args(["api", "get", &route, "--standalone"]);
-    scrub(&mut command);
     if let Some(home) = home {
         isolate(&mut command, home);
     }

@@ -21,8 +21,8 @@ use tokio::{
 };
 
 use super::{
-    AccountTarget, NativeObservation, PROBE, REQUEST, invalid, reset_timestamp, scrub, unavailable,
-    valid_user_code,
+    AccountTarget, NativeObservation, PROBE, REQUEST, invalid, probe_command, reset_timestamp,
+    unavailable, valid_user_code,
 };
 use crate::daemon::runtime::process::Tree;
 
@@ -338,8 +338,7 @@ struct NativeWeb {
 impl NativeWeb {
     async fn start(program: &Path, home: Option<&Path>, work: Option<&Path>) -> io::Result<Self> {
         let cwd = tempfile::tempdir()?;
-        let mut command = Command::new(program);
-        scrub(&mut command);
+        let mut command = probe_command(program)?;
         if let Some(home) = home {
             isolate(&mut command, home);
         }

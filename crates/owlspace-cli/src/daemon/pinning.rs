@@ -5,16 +5,20 @@ use std::{
 };
 
 use owlspace_types::{
-    fleet::{BoundProject, DeliveryPurpose, ProjectDirectory, resolve_project_roots},
+    fleet::{
+        BoundProject, DeliveryPurpose, ProjectDirectory, WorkspaceDirectoryMode,
+        resolve_project_roots,
+    },
     ws::{WakeupOffer, WakeupRoute},
 };
 use uuid::Uuid;
 
-use crate::state::{ProjectPin, ScopeKey, ThreadScope};
+use crate::state::{ProfileState, ProjectPin, RoutePin, ScopeKey, ThreadScope};
 
 pub(super) fn project(
     project: &BoundProject,
     directories: &[ProjectDirectory],
+    strict: bool,
 ) -> Result<ProjectPin, Uuid> {
     if !project
         .roots
@@ -31,7 +35,7 @@ pub(super) fn project(
             canonical_dir(reported).filter(|path| path == reported && path.is_absolute())
         });
         let Some(canonical) = canonical else {
-            if project.roots.len() == 1 {
+            if !strict && project.roots.len() == 1 {
                 break;
             }
             return Err(root.root_id);
@@ -45,6 +49,30 @@ pub(super) fn project(
         primary_root_id: project.primary_root_id,
         roots,
     })
+}
+
+pub(super) fn route(
+    state: &ProfileState,
+    offer: &WakeupOffer,
+    project: Option<ProjectPin>,
+    mode: WorkspaceDirectoryMode,
+) -> Option<RoutePin> {
+    let cwd = match mode {
+        WorkspaceDirectoryMode::Direct => project
+            .as_ref()
+            .and_then(|pin| pin.roots.get(&pin.primary_root_id))
+            .cloned()
+            .or_else(|| greenfield(offer, &greenfield_root()?))?,
+        WorkspaceDirectoryMode::Isolated => state
+            .isolated_workspace(
+                offer.machine_id,
+                offer.workspace_id,
+                offer.target_agent_id,
+                true,
+            )
+            .ok()?,
+    };
+    Some(RoutePin { cwd, project, mode })
 }
 
 pub(super) fn expected_binding(offer: &WakeupOffer) -> Option<i64> {
@@ -138,6 +166,7 @@ mod tests {
             board_id: None,
             channel_id: None,
             thread_epoch: None,
+            require_project_root: None,
             automation_run_id: Some(Uuid::new_v4()),
             route,
         }
@@ -172,7 +201,7 @@ mod tests {
             roots,
             mappings: std::collections::HashMap::new(),
         };
-        let pinned = project(&definition, &directories).unwrap();
+        let pinned = project(&definition, &directories, false).unwrap();
         assert_eq!(pinned.roots[&primary], Path::new(&directories[0].path));
         assert_eq!(
             pinned.additional_dirs().collect::<Vec<_>>(),
@@ -180,9 +209,9 @@ mod tests {
         );
         definition.roots.reverse();
         definition.roots[0].logical_name = "Renamed".into();
-        assert_eq!(project(&definition, &directories).unwrap(), pinned);
+        assert_eq!(project(&definition, &directories, false).unwrap(), pinned);
         fs::remove_dir(&directories[1].path).unwrap();
-        assert_eq!(project(&definition, &directories), Err(additional));
+        assert_eq!(project(&definition, &directories, false), Err(additional));
     }
 
     #[test]
@@ -236,10 +265,10 @@ mod tests {
             }],
             mappings: std::collections::HashMap::from([(root, dirs[1].path.clone())]),
         };
-        let pinned = project(&definition, &dirs).unwrap();
+        let pinned = project(&definition, &dirs, false).unwrap();
         assert_eq!(pinned.roots[&root], Path::new(&dirs[1].path));
         assert!(pinned.additional_dirs().next().is_none());
-        let fallback = project(&definition, &dirs[..1]).unwrap();
+        let fallback = project(&definition, &dirs[..1], false).unwrap();
         assert!(fallback.roots.is_empty());
         assert_eq!(
             (fallback.project_id, fallback.primary_root_id),
@@ -247,7 +276,84 @@ mod tests {
         );
         assert_ne!(fallback, pinned);
         definition.mappings.clear();
-        assert_eq!(project(&definition, &dirs).unwrap(), fallback);
+        assert_eq!(project(&definition, &dirs, false).unwrap(), fallback);
+    }
+
+    #[test]
+    fn strict_single_and_multi_root_pins_keep_mode_and_effective_directories_separate() {
+        use crate::state::{Secret, StateHome};
+        use owlspace_types::fleet::ProjectRoot;
+
+        let temp = tempfile::tempdir().unwrap();
+        let state = StateHome::open(temp.path().canonicalize().unwrap().join("state")).unwrap();
+        let alias = "test".parse().unwrap();
+        let offer = offer(WakeupRoute::Greenfield);
+        state
+            .create_trial_profile(
+                &alias,
+                "http://127.0.0.1:8080",
+                Uuid::new_v4(),
+                offer.workspace_id,
+                offer.target_agent_id,
+                Secret::new("owls_agent_fixture".to_owned()),
+            )
+            .unwrap();
+        let state = state.profile(&alias).unwrap();
+        let mut bound = BoundProject {
+            project_id: Uuid::new_v4(),
+            primary_root_id: Uuid::new_v4(),
+            roots: Vec::new(),
+            mappings: std::collections::HashMap::new(),
+        };
+        let mut directories = Vec::new();
+        for name in ["primary", "additional"] {
+            let path = temp.path().join(name);
+            fs::create_dir(&path).unwrap();
+            let path = path.canonicalize().unwrap();
+            let root_id = if bound.roots.is_empty() {
+                bound.primary_root_id
+            } else {
+                Uuid::new_v4()
+            };
+            bound.roots.push(ProjectRoot {
+                root_id,
+                logical_name: name.into(),
+                match_name: name.into(),
+            });
+            directories.push(ProjectDirectory {
+                name: name.into(),
+                path: path.to_str().unwrap().into(),
+            });
+        }
+        for count in [1, 2] {
+            let mut selected = bound.clone();
+            selected.roots.truncate(count);
+            assert_eq!(
+                project(&selected, &directories[..(count - 1)], true),
+                Err(selected.roots[count - 1].root_id)
+            );
+            let pin = project(&selected, &directories, true).unwrap();
+            let direct = route(
+                &state,
+                &offer,
+                Some(pin.clone()),
+                WorkspaceDirectoryMode::Direct,
+            )
+            .unwrap();
+            assert_eq!(direct.cwd, Path::new(&directories[0].path));
+            assert_eq!(direct.additional_dirs().count(), count - 1);
+            assert_eq!(direct.is_multi_root(), count > 1);
+            let isolated =
+                route(&state, &offer, Some(pin), WorkspaceDirectoryMode::Isolated).unwrap();
+            assert_ne!(isolated.cwd, direct.cwd);
+            assert_eq!(isolated.project, direct.project);
+            assert_eq!(isolated.additional_dirs().count(), count);
+            assert!(isolated.is_multi_root());
+            assert_eq!(isolated.additional_dirs().next(), Some(&direct.cwd));
+            let mut legacy = serde_json::to_value(&direct).unwrap();
+            legacy.as_object_mut().unwrap().remove("mode");
+            assert_eq!(serde_json::from_value::<RoutePin>(legacy).unwrap(), direct);
+        }
     }
 
     #[cfg(unix)]

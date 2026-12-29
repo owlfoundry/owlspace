@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use owlspace_types::{
     dispatch::{DeliveryClaimFence, DeliveryFailureReason, DeliveryOutcome},
+    fleet::WorkspaceDirectoryMode,
     ws::WakeupOffer,
 };
 use serde::{Deserialize, Serialize};
@@ -28,11 +29,30 @@ pub struct AttemptKey {
 pub(crate) struct RoutePin {
     pub cwd: PathBuf,
     pub project: Option<ProjectPin>,
+    #[serde(default)]
+    pub mode: WorkspaceDirectoryMode,
 }
 
 impl RoutePin {
+    pub(crate) fn additional_dirs(&self) -> impl Iterator<Item = &PathBuf> {
+        self.project.iter().flat_map(|project| {
+            let primary = (self.mode == WorkspaceDirectoryMode::Isolated)
+                .then(|| project.roots.get(&project.primary_root_id))
+                .flatten();
+            primary.into_iter().chain(project.additional_dirs())
+        })
+    }
+
     pub(crate) fn is_multi_root(&self) -> bool {
-        self.project.as_ref().is_some_and(|pin| pin.roots.len() > 1)
+        self.additional_dirs().next().is_some()
+    }
+
+    pub(crate) fn requires_existing_roots(&self, offer: &WakeupOffer) -> bool {
+        offer.require_project_root == Some(true)
+            || self
+                .project
+                .as_ref()
+                .is_some_and(|project| project.roots.len() > 1)
     }
 
     pub(crate) fn greenfield_fallback(&self) -> bool {
@@ -693,10 +713,12 @@ mod recovery_tests {
                 board_id: None,
                 channel_id: None,
                 thread_epoch: None,
+                require_project_root: None,
                 automation_run_id: None,
                 route: WakeupRoute::Greenfield,
             },
             pin: RoutePin {
+                mode: WorkspaceDirectoryMode::Direct,
                 cwd: PathBuf::from("project"),
                 project: None,
             },

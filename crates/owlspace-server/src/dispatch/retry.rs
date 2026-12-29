@@ -179,7 +179,7 @@ impl DispatchObserver {
         {
             return Err(DeliveryError::RateLimited);
         }
-        let project = super::route::channel_project(tx, scope, channel.project_id).await?;
+        let (project, _) = super::route::channel_project(tx, scope, channel.id).await?;
         let route = super::route::reservation(target.managed, project);
         let actor = Initiator::Human {
             account: caller.account_id,

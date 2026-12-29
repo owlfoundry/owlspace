@@ -10,8 +10,8 @@ use owlspace_types::{
         EnrollmentApproval, EnrollmentInspection, EnrollmentRedemption, Instructions,
         MAX_PROJECT_REPORT_BYTES, MachineBinding, MachineBindingEntry, MachineBindingManifest,
         MachineBindingPage, MachineBindingPageQuery, MachineBindingSnapshot,
-        MachineCredentialIssued, ProjectDirectories, ProjectRoot, RUNTIME_STATE_BINDING_VERSION,
-        ReportRuntimeState,
+        MachineCredentialIssued, ProjectDirectories, ProjectDirectoriesV2, ProjectRoot,
+        RUNTIME_STATE_BINDING_VERSION, ReportRuntimeState,
     },
 };
 use uuid::Uuid;
@@ -132,6 +132,26 @@ impl MachineClient {
         &self,
         request: &ProjectDirectories,
     ) -> Result<(), ClientError> {
+        self.put_directory_report("/api/machine/project-directories", request)
+            .await
+    }
+
+    /// Replace directories and their harness suggestions.
+    /// # Errors
+    /// Returns an HTTP, transport, or serialization error. The caller handles rolling compatibility.
+    pub async fn put_project_directories_v2(
+        &self,
+        request: &ProjectDirectoriesV2,
+    ) -> Result<(), ClientError> {
+        self.put_directory_report("/api/machine/project-directories/v2", request)
+            .await
+    }
+
+    async fn put_directory_report(
+        &self,
+        path: &str,
+        request: &impl serde::Serialize,
+    ) -> Result<(), ClientError> {
         let body = serde_json::to_vec(request).map_err(|_| ClientError::Protocol)?;
         if body.len() > MAX_PROJECT_REPORT_BYTES {
             return Err(ClientError::HttpStatus(
@@ -139,11 +159,21 @@ impl MachineClient {
             ));
         }
         let request = self
-            .request(reqwest::Method::PUT, "/api/machine/project-directories")
+            .request(reqwest::Method::PUT, path)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
         crate::transport::empty(request, crate::error::Surface::General).await
     }
+    endpoint!(
+        put_runtime_option_catalog(
+            request: &owlspace_types::fleet::ReportRuntimeOptionCatalog,
+        ) -> (),
+        General,
+        empty,
+        PUT,
+        "/api/machine/runtime-option-catalog",
+        json(request)
+    );
     endpoint!(
         put_runtime_state(request: &ReportRuntimeState) -> (),
         General,
@@ -289,6 +319,7 @@ impl Bindings {
             machine_id: manifest.machine_id,
             binding_version: manifest.binding_version,
             bindings: self.workspaces.into_values().collect(),
+            runtime_option_catalog_request: manifest.runtime_option_catalog_request,
         })
     }
 }

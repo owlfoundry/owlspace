@@ -1,6 +1,7 @@
 use owlspace_types::fleet::{
     AgentRuntimeConfig, MachineKind, ObservedAgentRuntimeState, ObservedMachineRuntimeCapabilities,
-    ReportRuntimeState, SetAgentRuntimeConfig, normalize_runtime_model_id,
+    ReportRuntimeState, SetAgentRuntimeConfig, WorkspaceDirectoryMode, normalize_runtime_model_id,
+    supports_isolated_runtime, valid_acp_config_options, valid_runtime_option_catalog,
 };
 use sqlx::types::Json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -40,11 +41,22 @@ impl AuthService {
             .lock_settings_machine(&mut tx, scope, machine_id, caller, actor.organization_role)
             .await?;
         let row = load_machine(&mut tx, machine, false).await?;
-        if row.kind == MachineKind::LocalDaemon.as_str() {
-            let previous: Option<Json<AgentRuntimeConfig>> = sqlx::query_scalar(
-                "SELECT desired_runtime_config FROM agents WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4) AND removed_at IS NULL",
-            ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine_id).bind(agent_id)
-                .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
+        let previous: Option<Json<AgentRuntimeConfig>> = sqlx::query_scalar(
+            "SELECT desired_runtime_config FROM agents WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4) AND removed_at IS NULL",
+        ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine_id).bind(agent_id)
+            .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
+        let extras = |value: Option<&AgentRuntimeConfig>| {
+            value
+                .filter(|value| !value.acp_config_options.is_empty())
+                .map(|value| value.acp_config_options.clone())
+        };
+        let local = row.kind == MachineKind::LocalDaemon.as_str();
+        if extras(previous.as_ref().map(|value| &value.0)) != extras(config.as_ref())
+            && (!local || row.owner_account_id != caller.account_id)
+        {
+            return Err(denied());
+        }
+        if local {
             let lane = |value: Option<&AgentRuntimeConfig>| {
                 value.map_or_else(
                     || (None, None),
@@ -185,6 +197,7 @@ impl AuthService {
             .bind(Json(ObservedAgentRuntimeState {
                 effective: agent.effective,
                 config_source: agent.config_source,
+                session_options: agent.session_options,
                 reported_at: reported_at.clone(),
             }))
             .execute(&mut *tx)
@@ -246,11 +259,18 @@ fn normalize_report(input: &mut ReportRuntimeState) -> Result<()> {
     }
     for agent in &mut input.agents {
         normalize_config(&mut agent.effective)?;
+        if agent
+            .session_options
+            .as_deref()
+            .is_some_and(|options| !valid_runtime_option_catalog(options))
+        {
+            return Err(AuthError::Invalid);
+        }
     }
     Ok(())
 }
 
-fn normalize_config(config: &mut AgentRuntimeConfig) -> Result<()> {
+pub(super) fn normalize_config(config: &mut AgentRuntimeConfig) -> Result<()> {
     for (value, max, extra) in [
         (&mut config.harness, 64, &b""[..]),
         (&mut config.channel, 64, &b""[..]),
@@ -264,6 +284,14 @@ fn normalize_config(config: &mut AgentRuntimeConfig) -> Result<()> {
         .model
         .as_mut()
         .is_some_and(|model| !normalize_runtime_model_id(model))
+    {
+        return Err(AuthError::Invalid);
+    }
+    if !valid_acp_config_options(&config.acp_config_options)
+        || (config.workspace_directory_mode == Some(WorkspaceDirectoryMode::Isolated)
+            && config.harness.as_deref().is_some_and(|harness| {
+                !supports_isolated_runtime(harness, config.channel.as_deref())
+            }))
     {
         return Err(AuthError::Invalid);
     }

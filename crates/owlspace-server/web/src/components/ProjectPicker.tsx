@@ -10,6 +10,7 @@ import {
   refreshProjects,
   rootAlias,
 } from "../api/projects";
+import { refreshDiscussions } from "../api/discussions";
 import type { Scope } from "../api/workspace-cache";
 import { ProjectDirectorySource } from "./ProjectDirectorySource";
 import {
@@ -196,6 +197,7 @@ export function ProjectPicker({
   emptyLabel,
   selection,
   boardProject,
+  dmInheritance,
   onSelect,
   canSelect,
   canManageProjects,
@@ -207,6 +209,8 @@ export function ProjectPicker({
   /** Omit selection to read/change the Workspace default. Other anchors own their selection. */
   selection?: string | null;
   boardProject?: string | null;
+  /** Omit for non-DM pickers. A DM override hides the underlying default. */
+  dmInheritance?: { source: "agent" | "workspace"; id: string } | null;
   onSelect?: (_project: string | null) => Promise<void>;
   canSelect: boolean;
   canManageProjects: boolean;
@@ -221,11 +225,14 @@ export function ProjectPicker({
   const project = projects.data?.projects.find(
     (entry) => entry.project_id === projectId,
   );
-  const inheritance = inheritedProject(
-    selection === undefined ? undefined : null,
-    boardProject,
-    projects.data?.default_project_id,
-  );
+  const inheritance =
+    dmInheritance !== undefined
+      ? dmInheritance
+      : inheritedProject(
+          selection === undefined ? undefined : null,
+          boardProject,
+          projects.data?.default_project_id,
+        );
   const inherited = projects.data?.projects.find(
     (entry) => entry.project_id === inheritance?.id,
   );
@@ -234,10 +241,14 @@ export function ProjectPicker({
       ? t(
           inheritance.source === "board"
             ? "onboarding.inheritBoard"
-            : "onboarding.inheritWorkspace",
+            : inheritance.source === "agent"
+              ? "timeline.inheritAgentProject"
+              : "onboarding.inheritWorkspace",
           { name: inherited.name },
         )
-      : (emptyLabel ?? t("project.none"));
+      : dmInheritance !== undefined
+        ? t("timeline.inheritProjectDefaults")
+        : (emptyLabel ?? t("project.none"));
   async function select(id: string | null) {
     if (onSelect) await onSelect(id);
     else {
@@ -252,7 +263,7 @@ export function ProjectPicker({
           )
         ).response,
       );
-      await refreshProjects(scope);
+      await Promise.all([refreshProjects(scope), refreshDiscussions(scope)]);
     }
   }
   return (

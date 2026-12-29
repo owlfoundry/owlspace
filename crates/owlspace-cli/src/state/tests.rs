@@ -493,6 +493,7 @@ fn auto_selects_private_files_without_falling_back_on_os_reads() {
 
 fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
     MachineBindingSnapshot {
+        runtime_option_catalog_request: None,
         organization_id: ORG,
         machine_id: MACHINE,
         binding_version: version,
@@ -512,7 +513,11 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
                 runtime_account_policy_revision: None,
                 runtime_account_generation: 0,
                 runtime_account_eligible: true,
-                desired_runtime_config: Some(AgentRuntimeConfig {
+                desired_workspace_directory_mode: Some(
+                    owlspace_types::fleet::WorkspaceDirectoryMode::Isolated,
+                ),
+                desired_acp_config_options: Some([("fast".into(), "on".into())].into()),
+                desired_runtime_config: Some(owlspace_types::fleet::MachineBindingRuntimeConfig {
                     model: Some(model.into()),
                     max_concurrent_turns: Some(2),
                     ..Default::default()

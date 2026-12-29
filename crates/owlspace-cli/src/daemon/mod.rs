@@ -31,6 +31,15 @@ use ipc::{Request, Response};
 use profile::{Prepared, Running, load_failure};
 pub use runtime::accounts::{login_local_account, prepare_local_account, register_local_account};
 use runtime::qualification::{Inventory, InventoryState};
+/// Refresh local runtime search directories for this process.
+///
+/// # Errors
+/// Rejects an invalid or inaccessible local configuration.
+pub fn refresh_runtime_search(home: &StateHome) -> Result<(), StateError> {
+    runtime::toolchain::refresh(home.config()?.runtime_search_dirs);
+    Ok(())
+}
+
 pub use runtime::qualification::{discover as discover_harnesses, qualify as qualify_harness};
 
 #[cfg(windows)]
@@ -168,14 +177,16 @@ impl Supervisor {
     }
 
     async fn reload(&mut self) -> Result<Vec<ProfileOutcome>, StateError> {
-        let roots = self.home.config()?.scan_roots;
+        let config = self.home.config()?;
+        runtime::toolchain::refresh(config.runtime_search_dirs);
+        let roots = config.scan_roots;
         let candidates = self.home.daemon_profile_candidates()?;
         let mut present = BTreeSet::new();
         let mut outcomes = Vec::new();
         let revalidation_deadline = Instant::now() + Duration::from_secs(10);
         for alias in candidates {
             let key = alias.as_str().to_owned();
-            match Prepared::load(&self.home, &alias, &roots, self.inventory.clone()) {
+            match Prepared::load(&self.home, &alias, &roots, self.inventory.clone()).await {
                 Ok(prepared) => {
                     present.insert(key.clone());
                     self.blocked.remove(&key);

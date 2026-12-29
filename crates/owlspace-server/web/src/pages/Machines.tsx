@@ -1047,13 +1047,8 @@ export function MachinesPage(props: OrganizationFleetProps) {
             credentialActive: row.registration.credential_active,
             reported: !!row.registration.observed_runtime_capabilities,
             observed: row.registration.observed_runtime_capabilities,
-            runtimes: (
-              row.registration.observed_runtime_capabilities?.harnesses ?? []
-            ).map((entry) => ({
-              harness: entry.harness,
-              version: entry.version ?? null,
-              availableChannels: entry.available_channels,
-            })),
+            runtimes:
+              row.registration.observed_runtime_capabilities?.harnesses ?? [],
           },
         ]
       : [],

@@ -6,16 +6,16 @@ use owlspace_types::runtime_accounts::{
     RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
 };
 use serde_json::{Value, json};
-use tokio::{process::Command, time};
+use tokio::time;
 
-use super::{Rpc, Stdio, invalid, scrub, unavailable};
+use super::{Rpc, Stdio, invalid, probe_command, unavailable};
 
 pub(super) async fn usage(program: &Path) -> io::Result<RuntimeUsage> {
     if env::var_os("KIRO_API_KEY").is_some() {
         return Ok(unavailable());
     }
     let cwd = tempfile::tempdir()?;
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command.current_dir(cwd.path()).args([
         "acp",
         "--agent-engine",
@@ -25,7 +25,6 @@ pub(super) async fn usage(program: &Path) -> io::Result<RuntimeUsage> {
         "--workspace-trust",
         "untrusted",
     ]);
-    scrub(&mut command);
     let mut rpc = Rpc::new(Stdio::spawn(command)?, true);
     time::timeout(Duration::from_secs(12), async {
         let id = rpc.request("initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")}})).await?;

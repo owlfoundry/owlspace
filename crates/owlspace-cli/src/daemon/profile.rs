@@ -83,7 +83,7 @@ pub(super) struct Prepared {
 }
 
 impl Prepared {
-    pub(super) fn load(
+    pub(super) async fn load(
         home: &StateHome,
         alias: &ProfileAlias,
         roots: &[PathBuf],
@@ -102,7 +102,12 @@ impl Prepared {
             .machine(MachineCredential::new(secret.expose())?);
         let settings = Settings {
             overrides: state.local_agents()?.unwrap_or_default(),
-            directories: projects::discover(&state.projects()?, roots),
+            directories: projects::discover(
+                state.projects()?,
+                roots.to_vec(),
+                home.root().join("workspaces"),
+            )
+            .await,
             inventory,
         };
         let stored_version = state
@@ -223,6 +228,7 @@ impl Running {
         let (stop_deliveries, delivery_stop) = watch::channel(false);
         let serial = Arc::new(Mutex::new(()));
         let observed_usage = super::runtime::accounts::observed::Observed::default();
+        let session_options = super::runtime::options::Observed::default();
         let delivery = orchestrator::Context {
             profile: identity.clone(),
             state: state.clone(),
@@ -235,6 +241,7 @@ impl Running {
             draining: draining.clone(),
             stop: delivery_stop.clone(),
             observed_usage: observed_usage.clone(),
+            session_options: session_options.clone(),
         };
         let deliveries = Task(tokio::spawn(orchestrator::run(
             delivery,
@@ -264,6 +271,8 @@ impl Running {
             stop_deliveries,
             serial,
             observed_usage,
+            session_options: session_options.subscribe(),
+            option_preview: None,
         };
         Self {
             installation_id,
@@ -349,6 +358,8 @@ struct ProfileLoop {
     stop_deliveries: watch::Sender<bool>,
     serial: Arc<Mutex<()>>,
     observed_usage: super::runtime::accounts::observed::Observed,
+    session_options: watch::Receiver<super::runtime::options::Snapshots>,
+    option_preview: Option<(Uuid, Task)>,
 }
 
 impl ProfileLoop {
@@ -394,6 +405,7 @@ impl ProfileLoop {
                 _ = self.revoke.changed() => return ProfileCondition::Revoked,
                 _ = self.triggers.changed() => { next = Some(Instant::now()); }
                 _ = self.updates.changed() => self.report_runtime(),
+                _ = self.session_options.changed() => self.report_runtime(),
                 () = deadline(next) => {
                     let wanted = *self.triggers.borrow_and_update();
                     let machine = self.prepared.machine.clone();
@@ -405,6 +417,7 @@ impl ProfileLoop {
                             _ = self.stop.changed() => return ProfileCondition::Draining,
                             _ = self.revoke.changed() => return ProfileCondition::Revoked,
                             _ = self.updates.changed() => self.report_runtime(),
+                _ = self.session_options.changed() => self.report_runtime(),
                             result = &mut fetch => break result,
                         }
                     };
@@ -504,6 +517,7 @@ impl ProfileLoop {
                 ProfileCondition::Attached
             };
         });
+        self.preview_options(snapshot.runtime_option_catalog_request);
         let snapshot = Arc::new(snapshot);
         if binding_changed {
             self.claim_snapshots.send_replace(Some(snapshot.clone()));
@@ -515,7 +529,45 @@ impl ProfileLoop {
         Some(version)
     }
 
+    fn preview_options(
+        &mut self,
+        request: Option<owlspace_types::fleet::RuntimeOptionCatalogRequest>,
+    ) {
+        let Some(request) = request else { return };
+        if self
+            .option_preview
+            .as_ref()
+            .is_some_and(|(prior, task)| *prior == request.request_id || !task.0.is_finished())
+        {
+            return;
+        }
+        let Some(inventory) = self.updates.borrow().inventory.observed().cloned() else {
+            return;
+        };
+        let machine = self.prepared.machine.clone();
+        self.option_preview = Some((
+            request.request_id,
+            Task(tokio::spawn(async move {
+                let options = super::runtime::options::preview(request.harness, &inventory).await;
+                let report = owlspace_types::fleet::ReportRuntimeOptionCatalog {
+                    request_id: request.request_id,
+                    options,
+                };
+                let _ = time::timeout(
+                    Duration::from_secs(5),
+                    machine.put_runtime_option_catalog(&report),
+                )
+                .await;
+            })),
+        ));
+    }
+
     fn report_runtime(&mut self) {
+        self.preview_options(
+            self.snapshot
+                .as_ref()
+                .and_then(|snapshot| snapshot.runtime_option_catalog_request),
+        );
         // Settings can change while bindings are unchanged or Core's binding GET
         // is stalled. Publish against the last snapshot we actually applied.
         let settings = self.updates.borrow_and_update().clone();
@@ -524,6 +576,7 @@ impl ProfileLoop {
         };
         let report = settings.report(
             snapshot,
+            &self.session_options.borrow_and_update(),
             |key: AgentKey| {
                 self.prepared
                     .state

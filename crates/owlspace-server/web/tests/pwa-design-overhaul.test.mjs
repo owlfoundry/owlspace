@@ -1388,7 +1388,7 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
           credentialActive: true,
           reported: true,
           runtimes: [
-            { harness: "claude", availableChannels: ["headless-stream"] },
+            { harness: "claude", available_channels: ["headless-stream"] },
           ],
         },
       ]);

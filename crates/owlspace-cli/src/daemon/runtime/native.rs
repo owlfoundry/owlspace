@@ -22,6 +22,8 @@ use super::{
     TurnOutcome, stdio::WRITE,
 };
 
+use super::toolchain::{self, Executable, executable};
+
 pub(in crate::daemon) struct RemoteMcp {
     pub origin: String,
     pub credentials: crate::state::CredentialStore,
@@ -64,25 +66,31 @@ pub(super) struct Launch {
     pub args: Vec<String>,
     pub model: Option<String>,
     pub effort: Option<String>,
+    pub acp_config_options: std::collections::BTreeMap<String, String>,
+    pub workspace_directory_mode: Option<owlspace_types::fleet::WorkspaceDirectoryMode>,
 }
 
 impl Launch {
     pub(super) fn identity(&self) -> Option<String> {
-        Some(self.fingerprint(&self.program()?))
+        Some(self.fingerprint(&self.resolve()?))
     }
 
     pub(super) fn program(&self) -> Option<PathBuf> {
-        let path = resolve_candidates(self.candidates)?;
+        Some(self.resolve()?.entry)
+    }
+
+    fn resolve(&self) -> Option<Executable> {
+        let entry = resolve_candidates(self.candidates)?;
         self.installation
             .as_ref()
             .is_none_or(|installation| {
-                path == installation.binary_canonical_path
-                    && installation.binary_fingerprint.matches_file(&path)
+                installation.matches_executable(&entry.canonical_exe, &entry.entry_dir)
             })
-            .then_some(path)
+            .then_some(entry)
     }
 
-    fn fingerprint(&self, path: &Path) -> String {
+    fn fingerprint(&self, program: &Executable) -> String {
+        let path = &program.canonical_exe;
         let mut hash = Sha256::new();
         for field in [
             self.harness.as_bytes(),
@@ -91,6 +99,12 @@ impl Launch {
         ] {
             hash.update((field.len() as u64).to_le_bytes());
             hash.update(field);
+        }
+        if path.parent() != Some(program.entry_dir.as_path()) {
+            let entry = program.entry_dir.as_os_str().as_encoded_bytes();
+            hash.update(b"entry-dir");
+            hash.update((entry.len() as u64).to_le_bytes());
+            hash.update(entry);
         }
         // An in-place upgrade must invalidate pinned work even when PATH stays the same.
         if let Ok(metadata) = path.metadata() {
@@ -113,6 +127,20 @@ impl Launch {
                 hash.update(field.as_bytes());
             }
         }
+        if !self.acp_config_options.is_empty() {
+            hash.update(b"acp-config-options");
+            for (key, value) in &self.acp_config_options {
+                for field in [key, value] {
+                    hash.update((field.len() as u64).to_le_bytes());
+                    hash.update(field.as_bytes());
+                }
+            }
+        }
+        if self.workspace_directory_mode
+            == Some(owlspace_types::fleet::WorkspaceDirectoryMode::Isolated)
+        {
+            hash.update(b"isolated-workspace-directory");
+        }
         if self.channel.has_acp_launch_override() {
             hash.update(self.channel.launch_digest().as_bytes());
         }
@@ -120,56 +148,22 @@ impl Launch {
     }
 
     pub(super) fn command(&self, turn: &PinnedTurn) -> io::Result<process::Command> {
-        let program = self.program().ok_or(io::ErrorKind::NotFound)?;
+        let program = self.resolve().ok_or(io::ErrorKind::NotFound)?;
         if self.fingerprint(&program) != turn.runtime_identity {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let mut command = process::Command::new(program);
+        let mut command = process::Command::new(program.canonical_exe);
         command.args(&self.args).current_dir(&turn.cwd);
         scrub_with_home(&mut command, turn.state_root.as_deref());
         command.envs(self.channel.env.iter().copied());
+        command.env("PATH", program.child_path);
         skill_env(&mut command, &turn.input.skills);
         Ok(command)
     }
 }
 
-pub(super) fn resolve_candidates(candidates: &[&str]) -> Option<PathBuf> {
+pub(super) fn resolve_candidates(candidates: &[&str]) -> Option<Executable> {
     candidates.iter().find_map(executable)
-}
-
-pub(super) fn executable(program: impl AsRef<Path>) -> Option<PathBuf> {
-    let program = program.as_ref();
-    if program.is_absolute() {
-        return canonical_executable(program);
-    }
-    if program.components().count() != 1 {
-        return None;
-    }
-    env::split_paths(&env::var_os("PATH")?)
-        .filter(|dir| dir.is_absolute())
-        .find_map(|dir| canonical_executable(&dir.join(program)))
-}
-
-fn canonical_executable(path: &Path) -> Option<PathBuf> {
-    #[cfg(windows)]
-    let path = match path.extension() {
-        None => path.with_extension("exe"),
-        Some(ext) if ext.eq_ignore_ascii_case("exe") => path.to_owned(),
-        _ => return None,
-    };
-    let meta = path.metadata().ok()?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o111 == 0 {
-            return None;
-        }
-    }
-    if meta.is_file() {
-        path.canonicalize().ok()
-    } else {
-        None
-    }
 }
 
 pub(super) fn owlspace_key(key: &OsStr) -> bool {
@@ -184,32 +178,17 @@ pub(super) fn scrub(command: &mut process::Command) {
             command.env_remove(key);
         }
     }
-}
-
-pub(super) fn tool_search_path() -> Option<std::ffi::OsString> {
-    let exe = env::current_exe().ok()?;
-    if !exe
-        .file_stem()
-        .is_some_and(|stem| stem.eq_ignore_ascii_case("owlspace"))
-    {
-        return None;
+    let program = Path::new(command.as_std().get_program());
+    let entry = program.is_absolute().then(|| program.parent()).flatten();
+    if let Some(path) = toolchain::child_path(entry) {
+        command.env("PATH", path);
     }
-    let dir = exe.parent()?.to_path_buf();
-    let mut dirs: Vec<PathBuf> =
-        env::var_os("PATH").map_or_default(|path| env::split_paths(&path).collect());
-    if !dirs.iter().any(|existing| existing == &dir) {
-        dirs.push(dir);
-    }
-    env::join_paths(dirs).ok()
 }
 
 pub(super) fn scrub_with_home(command: &mut process::Command, state_root: Option<&Path>) {
     scrub(command);
     if let Some(root) = state_root {
         command.env("OWLSPACE_HOME", root);
-        if let Some(path) = tool_search_path() {
-            command.env("PATH", path);
-        }
     }
 }
 

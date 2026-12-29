@@ -7,9 +7,9 @@ use owlspace_types::runtime_accounts::{
 };
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::{process::Command, time};
+use tokio::time;
 
-use super::{PROBE, initialize, invalid, observed::Sink, read_credits, scrub};
+use super::{PROBE, initialize, invalid, observed::Sink, probe_command, read_credits};
 use crate::daemon::runtime::{rpc::Rpc, stdio::Stdio};
 
 pub(in crate::daemon::runtime) fn observe(program: PathBuf, cwd: PathBuf, sink: Sink) {
@@ -40,8 +40,7 @@ async fn read(rpc: &mut Rpc, method: &str, params: Value) -> io::Result<Value> {
 }
 
 async fn inspect(program: PathBuf, cwd: PathBuf) -> io::Result<([u8; 32], RuntimeUsage)> {
-    let mut command = Command::new(program);
-    scrub(&mut command);
+    let mut command = probe_command(program)?;
     command.current_dir(&cwd).args([
         "app-server",
         "--listen",

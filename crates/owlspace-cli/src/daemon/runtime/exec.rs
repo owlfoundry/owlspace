@@ -16,9 +16,10 @@ use crate::state::integrations::IntegrationExec;
 use super::{
     ActiveInvocation, Command, Event, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn,
     RuntimeAdapter, STEER_TIMEOUT, SteerResult, StopEvidence, TurnInput, TurnOutcome,
-    native::{executable, scrub_with_home, skill_env},
+    native::{scrub_with_home, skill_env},
     process::Tree,
     stdio::{self, WRITE},
+    toolchain::executable,
 };
 
 const MAX_INPUT: usize = 256 * 1024;
@@ -51,12 +52,13 @@ impl RuntimeAdapter for Exec {
     }
 
     fn probe(&self) -> Option<String> {
-        self.fingerprint(&executable(&self.0.executable)?).ok()
+        self.fingerprint(&executable(&self.0.executable)?.canonical_exe)
+            .ok()
     }
 
     fn start(&self, turn: PinnedTurn) -> io::Result<ActiveInvocation> {
         let program = executable(&self.0.executable).ok_or(io::ErrorKind::NotFound)?;
-        if self.fingerprint(&program)? != turn.runtime_identity {
+        if self.fingerprint(&program.canonical_exe)? != turn.runtime_identity {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let input_id = turn.input.input_id;
@@ -64,9 +66,10 @@ impl RuntimeAdapter for Exec {
             turn: &turn.input,
             invocation: &turn.invocation,
         })?;
-        let mut command = ProcessCommand::new(program);
+        let mut command = ProcessCommand::new(program.canonical_exe);
         command.args(&self.0.args).current_dir(turn.cwd);
         scrub_with_home(&mut command, turn.state_root.as_deref());
+        command.env("PATH", program.child_path);
         skill_env(&mut command, &turn.input.skills);
         let tree = Tree::spawn(command, true)?;
         let (commands, rx) = mpsc::channel(4);

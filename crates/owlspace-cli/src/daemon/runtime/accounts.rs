@@ -26,6 +26,7 @@ use super::{
     process::Tree,
     rpc::Rpc,
     stdio::Stdio,
+    toolchain,
 };
 use crate::{
     daemon::{profile::Refresh, report::Report},
@@ -171,12 +172,19 @@ fn codex_fingerprint(account: &Value) -> Option<String> {
     (account["type"] == "chatgpt").then(|| hex::encode(Sha256::digest(email.as_bytes())))
 }
 
+fn probe_command(entry: impl AsRef<Path>) -> io::Result<Command> {
+    let program = toolchain::executable(entry).ok_or(io::ErrorKind::NotFound)?;
+    let mut command = Command::new(program.canonical_exe);
+    scrub(&mut command);
+    command.env("PATH", program.child_path);
+    Ok(command)
+}
+
 fn app_server(program: &Path, home: &Path) -> io::Result<Rpc> {
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command
         .current_dir(home)
         .args(["app-server", "--listen", "stdio://"]);
-    scrub(&mut command);
     isolated(&mut command, home);
     Ok(Rpc::new(Stdio::spawn(command)?, false))
 }
@@ -333,9 +341,8 @@ async fn inspect_default_codex(program: &Path, with_usage: bool) -> io::Result<N
         return Ok(NativeObservation::from_login(None));
     }
     let work = tempfile::tempdir()?;
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command.current_dir(work.path());
-    scrub(&mut command);
     if !with_usage {
         // The native status command only loads the stored login. The app-server's
         // backend usage and startup routing can refresh it, so keep that probe
@@ -936,7 +943,9 @@ fn local_program(provider: RuntimeAccountProvider) -> StateResult<PathBuf> {
     let harness = crate::harnesses::find(provider.harness())
         .filter(|_| provider.supports_local_registration())
         .ok_or(StateError::InvalidState)?;
-    super::native::resolve_candidates(harness.candidates).ok_or(StateError::InvalidState)
+    super::native::resolve_candidates(harness.candidates)
+        .map(|program| program.entry)
+        .ok_or(StateError::InvalidState)
 }
 
 /// Allocate a private, stable directory for the selected native runtime.
@@ -959,9 +968,8 @@ pub async fn login_local_account(
     region: Option<&str>,
 ) -> StateResult<()> {
     let (provider, home, _slot_lock) = state.local_account_operation(slot, true)?;
-    let mut command = Command::new(local_program(provider)?);
+    let mut command = probe_command(local_program(provider)?)?;
     command.current_dir(&home);
-    scrub(&mut command);
     if provider != RuntimeAccountProvider::MiniMaxCode && region.is_some() {
         return Err(StateError::InvalidState);
     }
@@ -1110,8 +1118,7 @@ fn reset_timestamp(raw: &str) -> Option<i64> {
 }
 
 async fn antigravity_usage(program: &Path) -> io::Result<RuntimeUsage> {
-    let mut command = Command::new(program);
-    scrub(&mut command);
+    let mut command = probe_command(program)?;
     command.args(["usage", "--json"]);
     Ok(antigravity_windows(
         &time::timeout(PROBE, native_json(command)).await??,
@@ -1367,7 +1374,7 @@ mod tests {
             )]),
             codex_targets: Vec::new(),
             shared_targets: BTreeMap::new(),
-            directories: Vec::new(),
+            directories: crate::daemon::projects::DirectoryInventory::default(),
             unavailable: 0,
         }
     }
