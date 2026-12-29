@@ -11,17 +11,35 @@ mod delivery;
 
 const WAIT: Duration = Duration::from_secs(12);
 
-async fn eventually<T>(mut probe: impl AsyncFnMut() -> Option<T>) -> T {
-    time::timeout(WAIT, async {
-        loop {
-            if let Some(data) = probe().await {
-                return data;
-            }
-            time::sleep(Duration::from_millis(25)).await;
-        }
+#[track_caller]
+fn eventually<T>(mut probe: impl AsyncFnMut() -> Option<T>) -> impl Future<Output = T> {
+    eventually_state("daemon/Core convergence", async move || {
+        probe().await.ok_or(())
     })
-    .await
-    .expect("expected daemon/Core state within deadline")
+}
+
+#[track_caller]
+fn eventually_state<T, S: std::fmt::Debug>(
+    expected: &'static str,
+    mut probe: impl AsyncFnMut() -> Result<T, S>,
+) -> impl Future<Output = T> {
+    let caller = std::panic::Location::caller();
+    async move {
+        let mut last = None;
+        let result = time::timeout(WAIT, async {
+            loop {
+                match probe().await {
+                    Ok(data) => return data,
+                    Err(observed) => last = Some(observed),
+                }
+                time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await;
+        result.unwrap_or_else(|_| {
+            panic!("{caller}: timed out waiting for {expected}; last observation: {last:?}")
+        })
+    }
 }
 
 async fn set_desired(f: &Fixture, browser: &Browser, agent_path: &str, model: &str) {

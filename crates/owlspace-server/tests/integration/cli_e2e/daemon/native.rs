@@ -428,7 +428,7 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
     let codex = format!("/machines/{machine}/agents/{}", h.agent);
     let agy = format!("/machines/{machine}/agents/{agy_agent}/runtime-usage");
     let codex_usage = format!("{codex}/runtime-usage");
-    eventually(async || {
+    eventually_state("native Antigravity and Codex usage", async || {
         h.run_jobs().await;
         let rows = [(&agy, "antigravity", 75.0), (&codex_usage, "codex", 61.0)];
         for (route, provider, used) in rows {
@@ -436,11 +436,11 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
                 .browser(Method::GET, route, Value::Null, StatusCode::OK)
                 .await;
             if body["account"]["provider"] != provider {
-                return None;
+                return Err((provider, body["account"]["provider"].clone()));
             }
             assert_eq!(body["account"]["usage"]["windows"][0]["used_percent"], used);
         }
-        Some(())
+        Ok(())
     })
     .await;
     let get_directory = || runtime_directory(&h, machine);
@@ -457,12 +457,14 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
         StatusCode::OK,
     )
     .await;
-    eventually(async || {
+    eventually_state("Codex device challenge", async || {
         h.run_jobs().await;
         let result = h
             .browser(Method::PUT, &login, Value::Null, StatusCode::OK)
             .await;
-        (result["challenge"]["user_code"] == "FKE1-ME43").then_some(())
+        (result["challenge"]["user_code"] == "FKE1-ME43")
+            .then_some(())
+            .ok_or_else(|| (result["status"].clone(), !result["challenge"].is_null()))
     })
     .await;
     assert!(
@@ -494,12 +496,14 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
             .iter()
             .any(|row| row["slot_id"] == json!(id))
     );
-    eventually(async || {
+    eventually_state("Codex account published in Core", async || {
         h.run_jobs().await;
         let result = h
             .browser(Method::PUT, &login, Value::Null, StatusCode::OK)
             .await;
-        (result["status"] == "succeeded").then_some(())
+        (result["status"] == "succeeded")
+            .then_some(())
+            .ok_or_else(|| result["status"].clone())
     })
     .await;
     assert_eq!(h.traffic.prepared_logins.load(Ordering::Relaxed), 2);
@@ -513,8 +517,13 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
         .lose_account_receipts
         .store(false, Ordering::Relaxed);
     let (daemon, _) = h.start_with(epoch, configure).await;
-    eventually(async || (local_publication(&home).as_deref() == Some("confirmed")).then_some(()))
-        .await;
+    eventually_state("local account publication confirmed", async || {
+        let publication = local_publication(&home);
+        (publication.as_deref() == Some("confirmed"))
+            .then_some(())
+            .ok_or(publication)
+    })
+    .await;
     let published = get_directory().await;
     let slot = published["accounts"]
         .as_array()
@@ -536,21 +545,33 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
         StatusCode::NO_CONTENT,
     )
     .await;
-    eventually(async || {
-        h.run_jobs().await;
-        let observed = h
-            .browser(Method::GET, &codex_usage, Value::Null, StatusCode::OK)
-            .await;
-        let directory = get_directory().await;
-        let native = directory["accounts"]
-            .as_array()?
-            .iter()
-            .find(|row| row["provider"] == "codex" && row["selectable"] == false)?;
-        (observed["account"]["usage"]["windows"][0]["used_percent"] == 23.5
-            && native["native_login"] == "signed_in"
-            && native["usage"]["status"] == "unavailable")
+    eventually_state(
+        "managed Codex usage and sign-in-only native row",
+        async || {
+            h.run_jobs().await;
+            let observed = h
+                .browser(Method::GET, &codex_usage, Value::Null, StatusCode::OK)
+                .await;
+            let directory = get_directory().await;
+            let native = directory["accounts"].as_array().and_then(|accounts| {
+                accounts
+                    .iter()
+                    .find(|row| row["provider"] == "codex" && row["selectable"] == false)
+            });
+            let percent = &observed["account"]["usage"]["windows"][0]["used_percent"];
+            let native_state = native.map(|row| (&row["native_login"], &row["usage"]["status"]));
+            (*percent == 23.5
+                && native_state
+                    .is_some_and(|(login, usage)| *login == "signed_in" && *usage == "unavailable"))
             .then_some(())
-    })
+            .ok_or_else(|| {
+                (
+                    percent.clone(),
+                    native_state.map(|(login, usage)| (login.clone(), usage.clone())),
+                )
+            })
+        },
+    )
     .await;
     let dm = h.dm().await;
     let (delivery, _) = finish_dm(&h, &project, dm, 1, &[]).await;
@@ -570,13 +591,19 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
         StatusCode::NO_CONTENT,
     )
     .await;
-    eventually(async || {
-        h.run_jobs().await;
-        let observed = h
-            .browser(Method::GET, &codex_usage, Value::Null, StatusCode::OK)
-            .await;
-        (observed["account"]["usage"]["windows"][0]["used_percent"] == 61.0).then_some(())
-    })
+    eventually_state(
+        "native Codex usage after clearing the managed policy",
+        async || {
+            h.run_jobs().await;
+            let observed = h
+                .browser(Method::GET, &codex_usage, Value::Null, StatusCode::OK)
+                .await;
+            let percent = &observed["account"]["usage"]["windows"][0]["used_percent"];
+            (*percent == 61.0)
+                .then_some(())
+                .ok_or_else(|| percent.clone())
+        },
+    )
     .await;
     h.stop(daemon).await;
 }
@@ -800,16 +827,29 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
             0,
         )
         .await;
-    eventually(async || {
-        let report = get_directory().await;
-        (report["device_login_providers"] == json!(["kimi_code"])
-            && report["accounts"].as_array()?.iter().any(|row| {
-                row["provider"] == "kimi_code"
-                    && row["native_login"].is_null()
-                    && row["usage"]["status"] == "unavailable"
-            }))
-        .then_some(())
-    })
+    eventually_state(
+        "Kimi device login advertised with an unsigned native row",
+        async || {
+            let report = get_directory().await;
+            let providers = &report["device_login_providers"];
+            let row = report["accounts"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|row| row["provider"] == "kimi_code");
+            (*providers == json!(["kimi_code"])
+                && row.is_some_and(|row| {
+                    row["native_login"].is_null() && row["usage"]["status"] == "unavailable"
+                }))
+            .then_some(())
+            .ok_or_else(|| {
+                (
+                    providers.clone(),
+                    row.map(|row| (row["native_login"].clone(), row["usage"]["status"].clone())),
+                )
+            })
+        },
+    )
     .await;
     let invalid_page = h.sandbox.join("fixture-kimi-invalid-device-page");
     fs::write(&invalid_page, "").unwrap();
@@ -824,13 +864,15 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
         StatusCode::OK,
     )
     .await;
-    eventually(async || {
+    eventually_state("non-official Kimi device page rejected", async || {
         h.run_jobs().await;
         let value = h
             .browser(Method::PUT, &rejected, Value::Null, StatusCode::OK)
             .await;
         assert!(value["challenge"].is_null());
-        (value["status"] == "failed").then_some(())
+        (value["status"] == "failed")
+            .then_some(())
+            .ok_or_else(|| value["status"].clone())
     })
     .await;
     fs::remove_file(invalid_page).unwrap();
@@ -843,34 +885,43 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
         StatusCode::OK,
     )
     .await;
-    eventually(async || {
+    eventually_state("official Kimi device challenge", async || {
         h.run_jobs().await;
         let value = h
             .browser(Method::PUT, &login, Value::Null, StatusCode::OK)
             .await;
         assert_eq!(value["provider"], "kimi_code");
-        (!value["challenge"].is_null()).then(|| {
-            assert_eq!(
-                value["challenge"],
-                json!({"page":"kimi_global","user_code":"KIMI-0365"})
-            );
-        })
+        if value["challenge"].is_null() {
+            return Err(value["status"].clone());
+        }
+        assert_eq!(
+            value["challenge"],
+            json!({"page":"kimi_global","user_code":"KIMI-0365"})
+        );
+        Ok(())
     })
     .await;
     let quota_outage = h.sandbox.join("fixture-kimi-quota-unavailable");
     fs::write(&quota_outage, "").unwrap();
     fs::write(h.sandbox.join("fixture-kimi-approve"), "").unwrap();
-    eventually(async || {
+    eventually_state("Kimi account published despite quota outage", async || {
         h.run_jobs().await;
         let value = h
             .browser(Method::PUT, &login, Value::Null, StatusCode::OK)
             .await;
-        (value["status"] == "succeeded").then_some(())
+        (value["status"] == "succeeded")
+            .then_some(())
+            .ok_or_else(|| value["status"].clone())
     })
     .await;
     let home = native_slot(&h, id);
-    eventually(async || (local_publication(&home).as_deref() == Some("confirmed")).then_some(()))
-        .await;
+    eventually_state("local account publication confirmed", async || {
+        let publication = local_publication(&home);
+        (publication.as_deref() == Some("confirmed"))
+            .then_some(())
+            .ok_or(publication)
+    })
+    .await;
     let directory = get_directory().await;
     let row = directory["accounts"]
         .as_array()
@@ -892,15 +943,19 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
     .await;
     let reload = h.cli.run(&["daemon", "reload"], None, 0).await;
     assert_eq!(reload["data"]["profiles"][0]["disposition"], "scheduled");
-    eventually(async || {
+    eventually_state("Kimi slot quota restored after reload", async || {
         h.run_jobs().await;
-        get_directory().await["accounts"]
-            .as_array()?
-            .iter()
-            .any(|row| {
-                row["slot_id"] == json!(id) && row["usage"]["windows"][0]["used_percent"] == 37.5
-            })
+        let directory = get_directory().await;
+        let row = directory["accounts"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|row| row["slot_id"] == json!(id));
+        let percent = row.map(|row| &row["usage"]["windows"][0]["used_percent"]);
+        percent
+            .is_some_and(|percent| *percent == 37.5)
             .then_some(())
+            .ok_or_else(|| percent.cloned())
     })
     .await;
     h.browser(
@@ -910,27 +965,41 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
         StatusCode::NO_CONTENT,
     )
     .await;
-    eventually(async || {
-        h.run_jobs().await;
-        let agent = h
-            .browser(Method::GET, &route, Value::Null, StatusCode::OK)
-            .await;
-        let effective = &agent["observed_runtime_state"]["effective"];
-        let usage = h
-            .browser(
-                Method::GET,
-                &format!("{route}/runtime-usage"),
-                Value::Null,
-                StatusCode::OK,
-            )
-            .await;
-        (agent["desired_runtime_config"]["max_concurrent_turns"] == 256
-            && effective["model"] == "kimi-code/fixture"
-            && effective["max_concurrent_turns"] == 8
-            && usage["applied_slot_id"] == json!(id)
-            && usage["account"]["usage"]["windows"][0]["used_percent"] == 37.5)
-            .then_some(())
-    })
+    eventually_state(
+        "Kimi managed slot, effective model and clamped concurrency",
+        async || {
+            h.run_jobs().await;
+            let agent = h
+                .browser(Method::GET, &route, Value::Null, StatusCode::OK)
+                .await;
+            let effective = &agent["observed_runtime_state"]["effective"];
+            let usage = h
+                .browser(
+                    Method::GET,
+                    &format!("{route}/runtime-usage"),
+                    Value::Null,
+                    StatusCode::OK,
+                )
+                .await;
+            let desired_limit = &agent["desired_runtime_config"]["max_concurrent_turns"];
+            let percent = &usage["account"]["usage"]["windows"][0]["used_percent"];
+            (*desired_limit == 256
+                && effective["model"] == "kimi-code/fixture"
+                && effective["max_concurrent_turns"] == 8
+                && usage["applied_slot_id"] == json!(id)
+                && *percent == 37.5)
+                .then_some(())
+                .ok_or_else(|| {
+                    (
+                        desired_limit.clone(),
+                        effective["model"].clone(),
+                        effective["max_concurrent_turns"].clone(),
+                        usage["applied_slot_id"].clone(),
+                        percent.clone(),
+                    )
+                })
+        },
+    )
     .await;
     let project = h.project_fallback().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();

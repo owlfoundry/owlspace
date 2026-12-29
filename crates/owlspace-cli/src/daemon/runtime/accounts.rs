@@ -6,6 +6,7 @@ use std::{
     io,
     path::{Path, PathBuf},
     process::Stdio as ProcessStdio,
+    sync::Arc,
     time::Duration,
 };
 
@@ -1225,10 +1226,20 @@ impl LoginClaims {
     }
 }
 
+fn read_report(
+    reports: &mut watch::Receiver<Option<Arc<Report>>>,
+    probe: bool,
+) -> (Option<Arc<Report>>, bool) {
+    // A refresh or timer can win the select while a report is also ready.
+    // Read the snapshot and its unseen bit together so consuming it always schedules a probe.
+    let report = reports.borrow_and_update();
+    (report.clone(), probe || report.has_changed())
+}
+
 pub(in crate::daemon) async fn publish(
     machine: MachineClient,
     state: ProfileState,
-    mut reports: watch::Receiver<Option<std::sync::Arc<Report>>>,
+    mut reports: watch::Receiver<Option<Arc<Report>>>,
     mut refresh: watch::Receiver<Refresh>,
     observed: observed::Observed,
 ) {
@@ -1240,7 +1251,8 @@ pub(in crate::daemon) async fn publish(
     let mut logins = tokio::task::JoinSet::new();
     loop {
         let connection = refresh.borrow_and_update().connection_generation;
-        let report = reports.borrow_and_update().clone();
+        let (report, should_probe) = read_report(&mut reports, probe);
+        probe = should_probe;
         let mut web_publication_pending = false;
         if state.runtime_accounts_configured()
             && let Some(report) = report
@@ -1331,7 +1343,6 @@ pub(in crate::daemon) async fn publish(
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::{
@@ -1387,6 +1398,25 @@ mod tests {
         let slots = [(local, true), (web, true), (active, false)];
         assert_eq!(pending_publication_slots(&slots, false), [web]);
         assert_eq!(pending_publication_slots(&slots, true), [local, web]);
+    }
+
+    #[test]
+    fn a_report_arriving_on_a_non_probe_wakeup_still_requires_a_probe() {
+        let report = |version| Arc::new(account_report(version, Path::new("unused-login-program")));
+        let (reports, mut rx) = watch::channel(Some(report(1)));
+        assert!(read_report(&mut rx, true).1);
+        assert!(!read_report(&mut rx, false).1);
+
+        // A refresh can wake the loop instead of reports.changed(). A manual
+        // reload can also publish a new snapshot at the same binding version.
+        for version in [2, 2] {
+            let latest = report(version);
+            reports.send_replace(Some(latest.clone()));
+            let (snapshot, probe) = read_report(&mut rx, false);
+            assert!(probe, "an unread report was consumed without a probe");
+            assert!(Arc::ptr_eq(&snapshot.unwrap(), &latest));
+            assert!(!read_report(&mut rx, false).1);
+        }
     }
 
     #[tokio::test]

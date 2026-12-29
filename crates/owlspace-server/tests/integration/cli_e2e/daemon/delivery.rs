@@ -322,13 +322,14 @@ impl Harness {
             .spawn()
             .unwrap();
         let snapshot = self.machine.get_bindings().await.unwrap();
-        let epoch = eventually(async || {
+        let epoch = eventually_state("daemon carrier and binding acknowledgement", async || {
             self.run_jobs().await;
             let epoch: Option<i64> = sqlx::query_scalar("SELECT max(connection_epoch) FROM ws_connections WHERE machine_id=$1 AND state='open'")
                 .bind(snapshot.machine_id).fetch_one(&self.f.pool).await.unwrap();
             let ack: i64 = sqlx::query_scalar("SELECT acked_binding_version FROM machines WHERE id=$1")
                 .bind(snapshot.machine_id).fetch_one(&self.f.pool).await.unwrap();
             epoch.filter(|epoch| *epoch > after_epoch && ack == snapshot.binding_version)
+                .ok_or((epoch, after_epoch, ack, snapshot.binding_version))
         }).await;
         (child, epoch)
     }
