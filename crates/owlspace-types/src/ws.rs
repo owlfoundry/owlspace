@@ -133,6 +133,9 @@ pub struct WakeupOffer {
     pub thread_epoch: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_run_id: Option<Uuid>,
+    /// A local Agent DM must run in the selected project's real Primary directory.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub require_project_root: Option<bool>,
     pub route: WakeupRoute,
 }
 

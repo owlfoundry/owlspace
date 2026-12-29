@@ -493,6 +493,7 @@ fn auto_selects_private_files_without_falling_back_on_os_reads() {
 
 fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
     MachineBindingSnapshot {
+        runtime_option_catalog_request: None,
         organization_id: ORG,
         machine_id: MACHINE,
         binding_version: version,

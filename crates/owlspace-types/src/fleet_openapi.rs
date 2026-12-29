@@ -8,9 +8,11 @@ use crate::{
         EnrollmentInspection, EnrollmentIssued, EnrollmentReceipt, EnrollmentRedemption,
         EnrollmentRequest, Instructions, MachineBindingManifest, MachineBindingPage,
         MachineBindingPageQuery, MachineCredentialIssued, MachineProjectDirectories,
-        MachineRegistration, ProjectDirectories, ProjectRootMappings, ReportRuntimeState,
-        SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachine, WorkspaceMachineAgents,
-        WorkspaceProject, WorkspaceProjects,
+        MachineRegistration, ProjectDirectories, ProjectDirectoriesV2, ProjectRootMappings,
+        ReportRuntimeOptionCatalog, ReportRuntimeState, RuntimeCatalogHarness,
+        RuntimeOptionCatalog, SetAgentDefaultProject, SetAgentRuntimeConfig,
+        UpdateWorkspaceProject, WorkspaceMachine, WorkspaceMachineAgents, WorkspaceProject,
+        WorkspaceProjects,
     },
 };
 use utoipa::{
@@ -104,6 +106,10 @@ endpoint!(set_agent_instructions, put "/api/browser/organizations/{org}/workspac
     request_body (content = Instructions),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(set_agent_default_project, put "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/default-project", 204 "Agent default project saved",
+    request_body (content = SetAgentDefaultProject),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
 #[utoipa::path(put, path = "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-config",
     request_body(content = SetAgentRuntimeConfig, description = "Desired overrides; null or an empty object clears them"),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
@@ -194,6 +200,9 @@ fn binding_page() {}
 endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Machine directory list replaced",
     request_body (content = ProjectDirectories),
     security(("machine_bearer" = [])));
+endpoint!(publish_directories_v2, put "/api/machine/project-directories/v2", 204 "Machine directories and harness suggestions replaced",
+    request_body (content = ProjectDirectoriesV2), security(("machine_bearer" = [])));
+
 endpoint!(report_runtime_state, put "/api/machine/runtime-state", 204 "Machine capabilities and supplied Agent observations recorded atomically",
     request_body (content = ReportRuntimeState),
     params(("X-OwlSpace-Binding-Version" = Option<i64>, Header, description = "Binding version used to assemble this report")),
@@ -246,3 +255,12 @@ json_endpoint!(claim_runtime_login, post "/api/machine/runtime-logins/claim", 20
 endpoint!(update_runtime_login, put "/api/machine/runtime-logins/{operation}", 204 "Device login lease renewed or outcome recorded",
     request_body(content = RuntimeLoginUpdate), params(("operation" = Uuid, Path)),
     security(("machine_bearer" = [])));
+
+json_endpoint!(runtime_option_catalog, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/runtime-options/{harness}", 200 "Cached owner-only option catalog" => RuntimeOptionCatalog,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("harness" = RuntimeCatalogHarness, Path)),
+    security(("browser_session" = [])));
+json_endpoint!(refresh_runtime_option_catalog, post "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/runtime-options/{harness}", 200 "Cached result or explicit non-session preview request" => RuntimeOptionCatalog,
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("harness" = RuntimeCatalogHarness, Path)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+endpoint!(report_runtime_option_catalog, put "/api/machine/runtime-option-catalog", 204 "Options preview resolved",
+    request_body(content = ReportRuntimeOptionCatalog), security(("machine_bearer" = [])));

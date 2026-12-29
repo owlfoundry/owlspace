@@ -1,4 +1,4 @@
-use std::{io, path::PathBuf, time::Duration};
+use std::{collections::BTreeMap, io, path::PathBuf, time::Duration};
 
 use owlspace_types::{
     dispatch::DeliveryFailureReason::{
@@ -19,6 +19,7 @@ use super::{
     RuntimeAdapter, STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome,
     accounts::{kimi, observed, opencode, qwen, trae},
     native::{Driver, Launch, MultiRootUnsupported, STOP_GRACE, explicit, invalid, required_str},
+    options::{allowed_extra, choices},
     rpc::{InteractiveRequestDeclined, ResponseError, Rpc, result, server_request},
     setup_timeout,
     stdio::Stdio,
@@ -90,35 +91,33 @@ impl RuntimeAdapter for Acp {
         }
         let usage_evidence = match self.0.harness {
             "grok-build" => grok_socket.map(UsageEvidence::Grok),
-            "kimi-code" if turn.account.is_some() => Some(UsageEvidence::Kimi(PathBuf::from(
-                command.as_std().get_program(),
-            ))),
-            "minimax-code" if turn.account.is_some() => Some(UsageEvidence::MiniMax(
-                PathBuf::from(command.as_std().get_program()),
-            )),
-            "opencode" if !self.0.channel.has_acp_launch_override() => Some(
-                UsageEvidence::OpenCode(PathBuf::from(command.as_std().get_program())),
-            ),
+            "kimi-code" if turn.account.is_some() => self.0.program().map(UsageEvidence::Kimi),
+            "minimax-code" if turn.account.is_some() => {
+                self.0.program().map(UsageEvidence::MiniMax)
+            }
+            "opencode" if !self.0.channel.has_acp_launch_override() => {
+                self.0.program().map(UsageEvidence::OpenCode)
+            }
             "qwen-code" => Some(UsageEvidence::Qwen(
-                turn.account
-                    .as_ref()
-                    .map(|_| PathBuf::from(command.as_std().get_program())),
+                turn.account.as_ref().and_then(|_| self.0.program()),
             )),
-            "trae" => Some(UsageEvidence::Trae(PathBuf::from(
-                command.as_std().get_program(),
-            ))),
+            "trae" => self.0.program().map(UsageEvidence::Trae),
             _ => None,
         };
         let io = Stdio::spawn(command)?;
         let (active, driver) = Driver::open(&turn);
-        let (model, effort) = (self.0.model.clone(), self.0.effort.clone());
+        let settings = AcpSettings {
+            harness: self.0.harness,
+            model: self.0.model.clone(),
+            effort: self.0.effort.clone(),
+            extras: self.0.acp_config_options.clone(),
+        };
         tokio::spawn(own(
             Rpc::new(io, true),
             turn,
             driver,
             self.0.channel,
-            model,
-            effort,
+            settings,
             usage_evidence,
         ));
         Ok(active)
@@ -190,14 +189,129 @@ fn project_directories(initialized: &Value, turn: &PinnedTurn) -> io::Result<Opt
     Ok(Some(json!(turn.additional_dirs)))
 }
 
+struct AcpSettings {
+    harness: &'static str,
+    model: Option<String>,
+    effort: Option<String>,
+    extras: BTreeMap<String, String>,
+}
+
+fn option_by_id<'a>(session: &'a Value, id: &str) -> Option<&'a Value> {
+    session["configOptions"]
+        .as_array()?
+        .iter()
+        .find(|option| option["id"] == id && option["type"] == "select")
+}
+
+async fn apply_settings(
+    rpc: &mut Rpc,
+    id: &str,
+    session: &mut Value,
+    settings: &AcpSettings,
+) -> io::Result<()> {
+    if !settings
+        .extras
+        .iter()
+        .all(|(id, value)| allowed_extra(settings.harness, id, value))
+    {
+        return Err(invalid());
+    }
+    let mut checked = Vec::new();
+    for (category, desired) in [
+        ("model", settings.model.as_deref()),
+        ("thought_level", settings.effort.as_deref()),
+    ] {
+        if let Some(value) = desired {
+            let option = select_option(session, category).ok_or(io::ErrorKind::Unsupported)?;
+            let option_id = required_str(&option["id"])?.to_owned();
+            set_option(rpc, id, session, &option_id, value).await?;
+            checked.push((option_id, value));
+        }
+    }
+    let mut remaining = settings.extras.clone();
+    // Each response may add, drop, or reorder controls after a dependent choice.
+    while !remaining.is_empty() {
+        let option_id = session["configOptions"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|option| option["type"] == "select")
+            .filter_map(|option| option["id"].as_str())
+            .find(|id| remaining.contains_key(*id))
+            .ok_or(io::ErrorKind::Unsupported)?
+            .to_owned();
+        let value = settings.extras.get(&option_id).ok_or_else(invalid)?;
+        if checked.iter().any(|(applied, _)| applied == &option_id) {
+            return Err(invalid());
+        }
+        set_option(rpc, id, session, &option_id, value).await?;
+        remaining.remove(&option_id);
+        checked.push((option_id, value));
+    }
+    if !checked.iter().all(|(id, value)| {
+        option_by_id(session, id).is_some_and(|option| option["currentValue"] == *value)
+    }) {
+        return Err(invalid());
+    }
+    Ok(())
+}
+
+async fn set_option(
+    rpc: &mut Rpc,
+    id: &str,
+    session: &mut Value,
+    option_id: &str,
+    value: &str,
+) -> io::Result<()> {
+    let option = option_by_id(session, option_id).ok_or(io::ErrorKind::Unsupported)?;
+    if !choices(option).any(|option| option["value"] == value) {
+        return Err(invalid());
+    }
+    if option["currentValue"] != value {
+        *session = call(
+            rpc,
+            "session/set_config_option",
+            json!({"sessionId":id,"configId":option_id,"value":value}),
+        )
+        .await?;
+        if !option_by_id(session, option_id).is_some_and(|option| option["currentValue"] == value) {
+            return Err(invalid());
+        }
+    }
+    Ok(())
+}
+
+pub(super) async fn preview_options(
+    rpc: &mut Rpc,
+    cwd: &std::path::Path,
+) -> io::Result<Vec<owlspace_types::fleet::RuntimeConfigOption>> {
+    let initialized = initialize(rpc).await?;
+    if initialized["protocolVersion"] != 1
+        || !initialized["agentCapabilities"]["sessionCapabilities"]["options"].is_object()
+    {
+        return Err(io::ErrorKind::Unsupported.into());
+    }
+    let payload = call(
+        rpc,
+        "session/options",
+        json!({"cwd": cwd.to_str().ok_or_else(invalid)?}),
+    )
+    .await?;
+    Ok(super::options::acp_catalog("a13n-harness-ui", &payload))
+}
+
+async fn initialize(rpc: &mut Rpc) -> io::Result<Value> {
+    call(rpc, "initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")}})).await
+}
+
 async fn setup(
     rpc: &mut Rpc,
     turn: &PinnedTurn,
     channel: &ChannelSpec,
-    model: Option<String>,
-    effort: Option<String>,
+    settings: &AcpSettings,
 ) -> io::Result<(String, Option<String>)> {
-    let initialized = call(rpc, "initialize", json!({"protocolVersion":1,"clientCapabilities":{},"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")}})).await?;
+    let model = settings.model.as_deref();
+    let initialized = initialize(rpc).await?;
     let minimax = turn
         .account
         .as_ref()
@@ -208,10 +322,7 @@ async fn setup(
     let grok_model = if let Some(account) = &turn.account
         && account.provider == RuntimeAccountProvider::GrokBuild
     {
-        Some(super::accounts::grok::model(
-            &initialized,
-            model.as_deref(),
-        )?)
+        Some(super::accounts::grok::model(&initialized, model)?)
     } else {
         None
     };
@@ -232,10 +343,7 @@ async fn setup(
     }
     let mut session = call(rpc, method, params).await?;
     let minimax_model = if minimax {
-        Some(super::accounts::minimax::effective_model(
-            &session,
-            model.as_deref(),
-        )?)
+        Some(super::accounts::minimax::effective_model(&session, model)?)
     } else {
         None
     };
@@ -251,28 +359,11 @@ async fn setup(
         Some(_) => return Err(invalid()),
         None => required_str(&session["sessionId"])?.to_owned(),
     };
-    for (category, requested) in [("model", model), ("thought_level", effort)] {
-        if let Some(requested) = requested {
-            let option = select_option(&session, category).ok_or(io::ErrorKind::Unsupported)?;
-            if option["currentValue"].as_str() != Some(&requested) {
-                let option_id = required_str(&option["id"])?;
-                let changed = call(
-                    rpc,
-                    "session/set_config_option",
-                    json!({"sessionId":id,"configId":option_id,"value":requested}),
-                )
-                .await?;
-                if !changed["configOptions"].as_array().is_some_and(|options| {
-                    options
-                        .iter()
-                        .any(|o| o["id"] == option_id && o["currentValue"] == requested)
-                }) {
-                    return Err(invalid());
-                }
-                session = changed;
-            }
-        }
+    let configured = apply_settings(rpc, &id, &mut session, settings).await;
+    if let Some(sink) = &turn.session_options {
+        sink.record(settings.harness, &session);
     }
+    configured?;
     let effective_model = select_option(&session, "model")
         .and_then(|option| option["currentValue"].as_str())
         .map(ToOwned::to_owned);
@@ -294,13 +385,16 @@ async fn setup(
     Ok((id, effective_model.or(grok_model).or(minimax_model)))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "one process owner fences setup, prompting and teardown"
+)]
 async fn own(
     mut rpc: Rpc,
     mut turn: PinnedTurn,
     mut driver: Driver,
     channel: &ChannelSpec,
-    model: Option<String>,
-    effort: Option<String>,
+    settings: AcpSettings,
     usage_evidence: Option<UsageEvidence>,
 ) {
     let sink = turn.observed_usage.as_ref();
@@ -310,8 +404,13 @@ async fn own(
         let verified = if let (Some(UsageEvidence::Kimi(program)), Some(account)) =
             (&usage_evidence, &turn.account)
         {
-            let (identity, verified_model) =
-                kimi::inspect(program, &account.home, Some(&turn.cwd), model.as_deref()).await?;
+            let (identity, verified_model) = kimi::inspect(
+                program,
+                &account.home,
+                Some(&turn.cwd),
+                settings.model.as_deref(),
+            )
+            .await?;
             if identity != account.fingerprint {
                 return Err(invalid());
             }
@@ -319,7 +418,7 @@ async fn own(
         } else {
             None
         };
-        let result = setup(&mut rpc, &turn, channel, model, effort).await?;
+        let result = setup(&mut rpc, &turn, channel, &settings).await?;
         if let (Some(UsageEvidence::MiniMax(program)), Some(account)) =
             (&usage_evidence, &turn.account)
         {
@@ -384,7 +483,7 @@ async fn own(
                 &turn,
                 &mut driver,
                 &session,
-                channel.acp_dialect,
+                (channel.acp_dialect, settings.harness),
                 quota_sink.as_ref(),
             )
             .await
@@ -508,21 +607,25 @@ enum PromptExit {
     Cancel(TurnOutcome),
 }
 
+fn prompt_params(input: &TurnInput, session: &str, turn_id: Option<&str>) -> Value {
+    let mut params = json!({"sessionId":session,"prompt":[{"type":"text","text":input.prompt()}]});
+    if let Some(turn_id) = turn_id {
+        params["_meta"] =
+            json!({"dev.a13n.harness-ui":{"turnId":turn_id,"inputIds":[input.input_id]}});
+    }
+    params
+}
+
 async fn prompt(
     rpc: &mut Rpc,
     turn: &PinnedTurn,
     driver: &mut Driver,
     session: &str,
-    dialect: AcpDialect,
+    (dialect, harness): (AcpDialect, &str),
     quota_sink: Option<&observed::Sink>,
 ) -> io::Result<TurnOutcome> {
     let turn_id = (dialect == AcpDialect::A13nHarnessUi).then(|| Uuid::new_v4().to_string());
-    let mut params =
-        json!({"sessionId":session,"prompt":[{"type":"text","text":turn.input.prompt()}]});
-    if let Some(turn_id) = &turn_id {
-        params["_meta"] =
-            json!({"dev.a13n.harness-ui":{"turnId":turn_id,"inputIds":[turn.input.input_id]}});
-    }
+    let params = prompt_params(&turn.input, session, turn_id.as_deref());
     let Ok(id) = rpc.request("session/prompt", params).await else {
         return Ok(TurnOutcome::AcpFailure(AcpPromptStartUnconfirmed));
     };
@@ -562,6 +665,13 @@ async fn prompt(
             }
             if let Some(evidence) = pending.as_ref().and_then(|steer| steer.evidence(&frame, session, turn_id.as_deref())) {
                 PendingSteer::resolve(&mut pending, evidence);
+            }
+            let update = &frame["params"];
+            if frame["method"] == "session/update" && update["sessionId"] == session
+                && update["update"]["sessionUpdate"] == "config_option_update"
+                && let Some(sink) = &turn.session_options
+            {
+                sink.record(harness, &update["update"]);
             }
             let response = result(&frame, id);
             if !running
@@ -719,6 +829,25 @@ mod tests {
             );
             rpc.finish().await;
         }
+    }
+
+    #[tokio::test]
+    async fn preview_uses_only_initialize_and_session_options() {
+        let root = tempfile::tempdir().unwrap();
+        let mut command = tokio::process::Command::new(fixture_bin());
+        command.current_dir(root.path()).arg("acp-options-preview");
+        let mut rpc = Rpc::new(Stdio::spawn(command).unwrap(), true);
+        let options = time::timeout(
+            Duration::from_secs(5),
+            preview_options(&mut rpc, root.path()),
+        )
+        .await
+        .unwrap()
+        .unwrap();
+        assert!(options.iter().any(|option| option.id == "provider_model"));
+        rpc.finish().await;
+        assert!(root.path().join("preview-options").is_file());
+        assert!(!root.path().join("preview-created-session").exists());
     }
 
     #[test]

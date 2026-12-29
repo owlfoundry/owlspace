@@ -14,6 +14,21 @@ const button = (dom, predicate) =>
     (el) => el.tagName === "BUTTON" && predicate(el),
   )[0];
 const named = (dom, text) => button(dom, (el) => el.textContent === text);
+async function skipProject(dom, container = dom.container) {
+  const [label] = dom.findAll(
+    container,
+    (el) =>
+      el.tagName === "LABEL" &&
+      el.textContent.startsWith("Skip choosing a project"),
+  );
+  assert.ok(label);
+  const [radio] = dom.findAll(
+    label,
+    (el) => el.tagName === "INPUT" && el.type === "radio",
+  );
+  assert.ok(radio);
+  await act(() => dom.reactProps(radio).onChange());
+}
 const permissionCheckboxes = (dom, container = dom.container) =>
   dom.findAll(
     container,
@@ -452,7 +467,7 @@ for (const contextual of [true, false]) {
         dialog().textContent,
         /Fixture Device.*Waiting for runtime info/,
       );
-      assert.equal(inDialog("Attach and add 1 Agent"), undefined);
+      assert.equal(inDialog("Configure 1 selected"), undefined);
       report = true;
       await act(async () => {
         queryClient.setQueryData(registrationKey, [machine()]);
@@ -468,10 +483,12 @@ for (const contextual of [true, false]) {
         /fixture-org-code|Read-only workspace|Archived workspace|Deleted workspace/,
       );
       assert.deepEqual(puts, []);
-      await click("Attach and add 1 Agent");
+      await click("Configure 1 selected");
       assert.deepEqual(calls, []);
       rejectAttach = false;
-      await click("Attach and add 1 Agent");
+      await click("Configure 1 selected");
+      await skipProject(dom, dialog());
+      await click("Add and continue");
       await act(() => delay(25));
       assert.deepEqual(puts, contextual ? [a, a] : [b, b]);
       assert.ok(calls.includes("directories"));
@@ -1748,7 +1765,7 @@ test("AgentsPage AgentNextSteps prefers the freshly confirmed live binding over 
       ),
     );
     assert.ok(
-      named(dom, "Add 1 Agent"),
+      named(dom, "Configure 1 selected"),
       "Add Agent defaults to the detected-runtime picker",
     );
     await act(() =>
@@ -2532,10 +2549,15 @@ test("FirstDeviceGuide auto-connect refreshes Fleet and AgentsPage preserves an 
       );
       await delay(25);
     });
-    assert.ok(named(dom, "Attach and add 1 Agent"), dom.container.textContent);
+    assert.ok(named(dom, "Configure 1 selected"), dom.container.textContent);
     const beforeCalls = invalidateSpy.mock.callCount();
     await act(async () => {
-      dom.reactProps(named(dom, "Attach and add 1 Agent")).onClick();
+      dom.reactProps(named(dom, "Configure 1 selected")).onClick();
+      await turn();
+    });
+    await skipProject(dom);
+    await act(async () => {
+      dom.reactProps(named(dom, "Add and continue")).onClick();
       await turn();
     });
     assert.equal(attachments.length, 1);

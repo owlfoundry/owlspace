@@ -710,6 +710,7 @@ async fn assert_full_history(pool: &PgPool) {
             20_261_228_000_005,
             CHANNEL_TAGS_VERSION,
             DM_VISIBILITY_VERSION,
+            20_261_229_000_003,
         ]
     );
     migrations::verify(pool).await.unwrap();

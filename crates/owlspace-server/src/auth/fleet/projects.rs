@@ -1,15 +1,17 @@
 use std::collections::{HashMap, HashSet};
 
 use owlspace_types::fleet::{
-    MAX_PROJECT_DIRECTORIES, MAX_PROJECT_PATH_BYTES, MachineProjectDirectories,
-    MachineProjectMapping, MachineProjectStatus, ProjectDirectories, ProjectDirectory, ProjectRoot,
-    WorkspaceProject, WorkspaceProjects, resolve_project_roots,
+    MAX_PROJECT_DIRECTORIES, MAX_PROJECT_PATH_BYTES, MAX_PROJECT_SUGGESTION_ROOTS,
+    MAX_PROJECT_SUGGESTIONS, MachineProjectDirectories, MachineProjectMapping,
+    MachineProjectStatus, ProjectDirectories, ProjectDirectoriesV2, ProjectDirectory, ProjectRoot,
+    ProjectSuggestion, SetAgentDefaultProject, WorkspaceProject, WorkspaceProjects,
+    resolve_project_roots,
 };
 use sqlx::{PgConnection, Postgres, Transaction, types::Json};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::check_text;
+use super::{MachineKindExt, check_text, load_machine};
 use crate::{
     auth::{AuthError, AuthService, Result, VerifiedSession, feed},
     authority::{
@@ -33,6 +35,21 @@ impl AuthService {
         bearer: &str,
         input: ProjectDirectories,
     ) -> Result<()> {
+        self.publish_directories_v2(
+            bearer,
+            ProjectDirectoriesV2 {
+                directories: input.directories,
+                suggestions: Vec::new(),
+            },
+        )
+        .await
+    }
+
+    pub(super) async fn publish_directories_v2(
+        &self,
+        bearer: &str,
+        input: ProjectDirectoriesV2,
+    ) -> Result<()> {
         // Exact paths are opaque OS-local routing metadata. Duplicate names are legitimate;
         // a path can occur only once and must not be normalized to a different local path.
         if input.directories.len() > MAX_PROJECT_DIRECTORIES {
@@ -50,6 +67,7 @@ impl AuthService {
             names.push(directory.name.as_str());
             paths.push(directory.path.as_str());
         }
+        let sources = index_suggestions(paths.len(), input.suggestions)?;
         let mut tx = self.begin().await?;
         let machine = self.fence_machine_credential(&mut tx, bearer).await?;
         self.authority()
@@ -57,9 +75,11 @@ impl AuthService {
             .await?;
         sqlx::query("DELETE FROM machine_project_directories WHERE (organization_id, machine_id) = ($1, $2)")
             .bind(machine.organization_id).bind(machine.id).execute(&mut *tx).await?;
-        sqlx::query("INSERT INTO machine_project_directories (organization_id, machine_id, name, path, slot)
-            SELECT $1, $2, name, path, slot::smallint FROM unnest($3::text[], $4::text[]) WITH ORDINALITY AS directories(name, path, slot)")
-            .bind(machine.organization_id).bind(machine.id).bind(&names).bind(&paths).execute(&mut *tx).await?;
+        sqlx::query("INSERT INTO machine_project_directories (organization_id, machine_id, name, path, slot, sources)
+            SELECT $1, $2, name, path, slot::smallint, sources
+            FROM unnest($3::text[], $4::text[], $5::jsonb[]) WITH ORDINALITY AS directories(name, path, sources, slot)")
+            .bind(machine.organization_id).bind(machine.id).bind(&names).bind(&paths).bind(&sources)
+            .execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(())
     }
@@ -72,8 +92,9 @@ impl AuthService {
         id: Uuid,
     ) -> Result<(MachineProjectDirectories, String)> {
         let (mut tx, admission) = feed::read(self, session, scope).await?;
-        self.fleet_read(&mut tx, session, scope, id).await?;
-        let directories = reported_directories(&mut tx, scope.organization_id, id).await?;
+        let actor = self.fleet_read(&mut tx, session, scope, id).await?;
+        let (directories, suggestions) =
+            reported_directories(&mut tx, scope.organization_id, id, actor.account_id).await?;
         let rows: Vec<(Uuid, Uuid, String)> = sqlx::query_as(
             "SELECT project_id, root_id, path FROM workspace_project_machines
             WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3) ORDER BY project_id, root_id",
@@ -122,6 +143,7 @@ impl AuthService {
         Ok((
             MachineProjectDirectories {
                 directories,
+                suggestions: (!suggestions.is_empty()).then_some(suggestions),
                 mappings,
                 projects,
             },
@@ -180,6 +202,62 @@ impl AuthService {
         })
     }
 
+    pub(super) async fn set_agent_default_project(
+        &self,
+        session: &VerifiedSession,
+        scope: WorkspaceScope,
+        machine_id: Uuid,
+        agent_id: Uuid,
+        input: SetAgentDefaultProject,
+    ) -> Result<Option<OffsetDateTime>> {
+        let mut tx = self.begin().await?;
+        let (caller, actor) = self
+            .lock_settings_workspace(&mut tx, session, scope)
+            .await?;
+        let machine = self
+            .lock_settings_machine(&mut tx, scope, machine_id, caller, actor.organization_role)
+            .await?;
+        if load_machine(&mut tx, machine, false).await?.kind
+            != owlspace_types::fleet::MachineKind::LocalDaemon.as_str()
+        {
+            return Err(AuthError::NotFound);
+        }
+        let current: Option<Uuid> = sqlx::query_scalar(
+            "SELECT default_project_id FROM agents WHERE (organization_id,workspace_id,machine_id,id)=($1,$2,$3,$4) AND removed_at IS NULL",
+        ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine_id).bind(agent_id)
+          .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
+        if current == input.default_project_id {
+            return Ok(None);
+        }
+        if current != input.expected_default_project_id {
+            return Err(AuthError::Conflict);
+        }
+        if let Some(id) = input.default_project_id {
+            check_project(&mut tx, scope, id).await?;
+        }
+        sqlx::query("UPDATE agents SET default_project_id=$5 WHERE (organization_id,workspace_id,machine_id,id)=($1,$2,$3,$4)")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(machine_id).bind(agent_id).bind(input.default_project_id)
+            .execute(&mut *tx).await?;
+        let superseded = crate::dispatch::supersede_routes(
+            &mut tx,
+            scope,
+            crate::dispatch::RouteChange::AgentDefault(agent_id),
+        )
+        .await?;
+        audit(
+            &mut tx,
+            InviteScope::Workspace(scope),
+            actor,
+            agent_id,
+            AuditOutcome::Fleet("agent.default_project.set"),
+        )
+        .await?;
+        let mut changes = crate::presence::Changes::default();
+        changes.include(scope);
+        changes.commit(tx).await?;
+        Ok(superseded.then(OffsetDateTime::now_utc))
+    }
+
     pub(super) async fn set_default_project(
         &self,
         session: &VerifiedSession,
@@ -228,7 +306,11 @@ impl AuthService {
     }
 }
 
-async fn check_project(db: &mut PgConnection, scope: WorkspaceScope, id: Uuid) -> Result<()> {
+pub(super) async fn check_project(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    id: Uuid,
+) -> Result<()> {
     let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM workspace_projects WHERE (organization_id, workspace_id, id) = ($1, $2, $3))")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(id).fetch_one(db).await?;
     if !exists {
@@ -237,23 +319,83 @@ async fn check_project(db: &mut PgConnection, scope: WorkspaceScope, id: Uuid) -
     Ok(())
 }
 
+fn index_suggestions(
+    count: usize,
+    suggestions: Vec<ProjectSuggestion>,
+) -> Result<Vec<Json<Vec<ProjectSuggestion>>>> {
+    if suggestions.len() > MAX_PROJECT_SUGGESTIONS {
+        return Err(AuthError::Invalid);
+    }
+    let mut sources = vec![Json(Vec::new()); count];
+    let mut groups = HashSet::new();
+    for suggestion in suggestions {
+        check_text(&suggestion.harness, 128, false)?;
+        if let Some(name) = &suggestion.name {
+            check_text(name, 128, false)?;
+        }
+        let Some(&primary) = suggestion.roots.first() else {
+            return Err(AuthError::Invalid);
+        };
+        let mut distinct = HashSet::new();
+        if suggestion.roots.len() > MAX_PROJECT_SUGGESTION_ROOTS
+            || suggestion
+                .roots
+                .iter()
+                .any(|&root| root >= count || !distinct.insert(root))
+            || !groups.insert((
+                suggestion.harness.clone(),
+                suggestion.name.clone(),
+                suggestion.roots.clone(),
+            ))
+        {
+            return Err(AuthError::Invalid);
+        }
+        sources[primary].0.push(suggestion);
+    }
+    Ok(sources)
+}
+
+type DirectoryRow = (String, String, i16, Json<Vec<ProjectSuggestion>>);
+
 async fn reported_directories(
     db: &mut PgConnection,
     organization: Uuid,
     machine: Uuid,
-) -> Result<Vec<ProjectDirectory>> {
-    let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT name, path FROM machine_project_directories
-        WHERE (organization_id, machine_id) = ($1, $2) ORDER BY name, path",
+    account: Uuid,
+) -> Result<(Vec<ProjectDirectory>, Vec<ProjectSuggestion>)> {
+    let rows: Vec<DirectoryRow> = sqlx::query_as(
+        "SELECT d.name, d.path, d.slot,
+            CASE WHEN m.owner_account_id = $3 THEN d.sources ELSE '[]'::jsonb END
+        FROM machine_project_directories d
+        JOIN machines m ON (m.organization_id, m.id) = (d.organization_id, d.machine_id)
+        WHERE (d.organization_id, d.machine_id) = ($1, $2) ORDER BY d.name, d.path",
     )
     .bind(organization)
     .bind(machine)
+    .bind(account)
     .fetch_all(db)
     .await?;
-    Ok(rows
+    let indices: HashMap<_, _> = rows
+        .iter()
+        .enumerate()
+        .filter_map(|(index, (_, _, slot, _))| {
+            Some((usize::try_from(*slot).ok()?.checked_sub(1)?, index))
+        })
+        .collect();
+    let mut suggestions = Vec::new();
+    let directories = rows
         .into_iter()
-        .map(|(name, path)| ProjectDirectory { name, path })
-        .collect())
+        .map(|(name, path, _, sources)| {
+            suggestions.extend(sources.0.into_iter().filter_map(|mut group| {
+                for index in &mut group.roots {
+                    *index = *indices.get(index)?;
+                }
+                Some(group)
+            }));
+            ProjectDirectory { name, path }
+        })
+        .collect();
+    Ok((directories, suggestions))
 }
 
 type ProjectRow = (Uuid, String, i64, Uuid, Json<Vec<ProjectRoot>>);

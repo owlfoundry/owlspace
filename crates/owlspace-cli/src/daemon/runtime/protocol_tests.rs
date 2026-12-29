@@ -22,6 +22,57 @@ mod test_process;
 mod fixture;
 mod multi_root;
 
+#[tokio::test]
+async fn acp_options_are_ordered_and_rejected_resets_never_prompt() {
+    use owlspace_types::fleet::WorkspaceDirectoryMode;
+
+    for reset in [false, true] {
+        let root = tempfile::tempdir().unwrap();
+        let mode = if reset {
+            "acp-options-reset"
+        } else {
+            "acp-options"
+        };
+        let mut adapter = acp("a13n-harness-ui", mode);
+        adapter.0.harness = "a13n-harness-ui";
+        adapter.0.model = Some("next".into());
+        adapter.0.effort = Some("high".into());
+        let defaults = adapter.0.identity().unwrap();
+        adapter.0.workspace_directory_mode = Some(WorkspaceDirectoryMode::Isolated);
+        let isolated = adapter.0.identity().unwrap();
+        assert_ne!(defaults, isolated);
+        adapter.0.acp_config_options = [
+            ("fast".into(), "on".into()),
+            ("reasoning_mode".into(), "pro".into()),
+        ]
+        .into();
+        assert_ne!(adapter.0.identity().unwrap(), isolated);
+
+        let mut active = adapter.start(turn(&adapter, root.path(), None)).unwrap();
+        if reset {
+            assert!(matches!(
+                event(&mut active).await,
+                Event::Finished {
+                    stop: StopEvidence::Quiescent,
+                    ..
+                }
+            ));
+        } else {
+            assert!(
+                matches!(event(&mut active).await, Event::Adopted { native_thread_id } if native_thread_id == "options-session")
+            );
+            let progress = event(&mut active).await;
+            assert!(
+                matches!(progress, Event::Running { .. }),
+                "unexpected progress: {progress:?}"
+            );
+            settled(&mut active, DeliveryOutcome::Succeeded).await;
+        }
+        assert!(root.path().join("options-applied-in-order").is_file());
+        assert_eq!(root.path().join("options-prompted").exists(), !reset);
+    }
+}
+
 #[test]
 fn production_adapter_windows() {
     assert_eq!(super::setup_timeout(false), Duration::from_secs(60));
@@ -59,6 +110,8 @@ fn fixture_launch(mode: &str, channel: &'static harnesses::ChannelSpec) -> Launc
         args: vec![mode.to_owned()],
         model: None,
         effort: None,
+        workspace_directory_mode: None,
+        acp_config_options: std::collections::BTreeMap::new(),
     }
 }
 
@@ -87,6 +140,7 @@ pub(super) fn turn(
     PinnedTurn {
         account: None,
         observed_usage: None,
+        session_options: None,
         cwd: cwd.canonicalize().unwrap(),
         additional_dirs: Vec::new(),
         state_root: None,

@@ -936,7 +936,9 @@ fn local_program(provider: RuntimeAccountProvider) -> StateResult<PathBuf> {
     let harness = crate::harnesses::find(provider.harness())
         .filter(|_| provider.supports_local_registration())
         .ok_or(StateError::InvalidState)?;
-    super::native::resolve_candidates(harness.candidates).ok_or(StateError::InvalidState)
+    super::native::resolve_candidates(harness.candidates)
+        .map(|program| program.entry)
+        .ok_or(StateError::InvalidState)
 }
 
 /// Allocate a private, stable directory for the selected native runtime.
@@ -1367,7 +1369,7 @@ mod tests {
             )]),
             codex_targets: Vec::new(),
             shared_targets: BTreeMap::new(),
-            directories: Vec::new(),
+            directories: crate::daemon::projects::DirectoryInventory::default(),
             unavailable: 0,
         }
     }

@@ -14,7 +14,7 @@ use uuid::Uuid;
 use super::{
     ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, PinnedTurn, StopEvidence, TurnInput, TurnOutcome,
     fetch::FetchNotice,
-    native::{Driver, intervention, owlspace_key, skill_paths, tool_search_path},
+    native::{Driver, intervention, owlspace_key, skill_paths},
 };
 
 pub(super) fn launch_prompt(input: &TurnInput) -> String {
@@ -34,6 +34,12 @@ pub(super) fn start(
     command.arg("--").arg(launch_prompt(&turn.input));
     let mut args = vec![command.as_std().get_program().to_owned()];
     args.extend(command.as_std().get_args().map(OsString::from));
+    let child_path = command.as_std().get_envs().find_map(|(key, value)| {
+        (key == "PATH")
+            .then_some(value)
+            .flatten()
+            .map(OsString::from)
+    });
     let (notice, fetched) = FetchNotice::register(&turn)?;
     let (active, mut driver) = Driver::open(&turn);
     let mut pty = OwnedPty::open(
@@ -41,6 +47,7 @@ pub(super) fn start(
         &turn.cwd,
         turn.state_root.as_deref(),
         &turn.input.skills,
+        child_path.as_deref(),
     )?;
     tokio::spawn(async move {
         let mut started = false;
@@ -78,6 +85,7 @@ impl Terminal {
         cwd: &Path,
         state_root: Option<&Path>,
         skills: &MaterializedSkills,
+        child_path: Option<&std::ffi::OsStr>,
     ) -> io::Result<Self> {
         #[cfg(windows)]
         let cwd_buf = normalize_win32_path(cwd);
@@ -96,9 +104,9 @@ impl Terminal {
         }
         if let Some(root) = state_root {
             command.env("OWLSPACE_HOME", root);
-            if let Some(path) = tool_search_path() {
-                command.env("PATH", path);
-            }
+        }
+        if let Some(path) = child_path {
+            command.env("PATH", path);
         }
         for (key, dir) in skill_paths(skills) {
             if let Some(dir) = dir {
@@ -168,10 +176,11 @@ impl OwnedPty {
         cwd: &Path,
         state_root: Option<&Path>,
         skills: &MaterializedSkills,
+        child_path: Option<&std::ffi::OsStr>,
     ) -> io::Result<Self> {
         require_executable(args.first().ok_or(io::ErrorKind::InvalidInput)?)?;
         let witness = Witness::open()?;
-        let terminal = Terminal::open(witness.argv(args), cwd, state_root, skills)?;
+        let terminal = Terminal::open(witness.argv(args), cwd, state_root, skills, child_path)?;
         // portable-pty makes this child the session and process group leader.
         let group = Group::new(terminal.child.process_id(), witness)?;
         Ok(Self {
@@ -242,6 +251,7 @@ impl OwnedPty {
         cwd: &Path,
         state_root: Option<&Path>,
         skills: &MaterializedSkills,
+        child_path: Option<&std::ffi::OsStr>,
     ) -> io::Result<Self> {
         let mut helper = Command::new(std::env::current_exe()?);
         helper
@@ -249,6 +259,9 @@ impl OwnedPty {
             .args(args)
             .current_dir(normalize_win32_path(cwd));
         super::native::scrub_with_home(&mut helper, state_root);
+        if let Some(path) = child_path {
+            helper.env("PATH", path);
+        }
         super::native::skill_env(&mut helper, skills);
         Ok(Self(super::stdio::Stdio::spawn(helper)?))
     }
@@ -282,6 +295,7 @@ pub(in crate::daemon) fn helper(args: Vec<OsString>) -> io::Result<()> {
         &std::env::current_dir()?,
         state_root.as_deref(),
         &skills,
+        std::env::var_os("PATH").as_deref(),
     )?;
     terminal.child.wait()?;
     Ok(())
@@ -296,6 +310,7 @@ async fn normal_unix_pty_exit_keeps_quiescence_evidence() {
         cwd.path(),
         None,
         &MaterializedSkills::default(),
+        None,
     )
     .unwrap();
     time::timeout(Duration::from_secs(3), pty.exit())

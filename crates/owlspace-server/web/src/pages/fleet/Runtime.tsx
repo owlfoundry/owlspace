@@ -16,8 +16,26 @@ import {
   useNavigationLock,
 } from "../../components/ui/navigation-lock";
 import { useLocale, type Key } from "../../i18n/provider";
-import { useId, useState } from "react";
-import { api, appUrl, ensureOk, type Schema } from "../../api/session";
+import { useId, useRef, useState } from "react";
+import {
+  AgentDirectoryMode,
+  AgentOptionEditor,
+  AgentProjectPicker,
+  resolveSetupProject,
+  runtimeDirectorySupported,
+  useSetupProjects,
+  validOptions,
+  type DirectoryMode,
+  type ProjectDraft,
+  type ProjectReceipts,
+} from "./AgentSetupFields";
+import {
+  api,
+  appUrl,
+  ensureOk,
+  scopedSessionProof,
+  type Schema,
+} from "../../api/session";
 import { Time } from "../../components/ui/Operations";
 import {
   AgentBadge,
@@ -334,6 +352,8 @@ export function AgentRuntime({
   const { t } = useLocale();
   const action = useAction();
   const [draft, setDraft] = useState<Partial<RuntimeDraft>>({});
+  const [extras, setExtras] = useState<Record<string, string>>();
+  const [mode, setMode] = useState<DirectoryMode>();
   const heading = useId();
   const config = agent.desired_runtime_config;
   const observed = agent.observed_runtime_state;
@@ -357,7 +377,30 @@ export function AgentRuntime({
       values.harness,
       channels(values.harness),
     ).channel;
-  const dirty = Object.keys(runtimeEdits(saved, values)).length > 0;
+  const harness = values.harness || effective?.harness || "";
+  const channel = values.channel || effective?.channel || "";
+  const switched =
+    values.harness !== saved.harness || values.channel !== saved.channel;
+  const options = {
+    model: values.model,
+    reasoning_effort: values.reasoning_effort,
+    acp_config_options:
+      extras ?? (switched ? {} : (config?.acp_config_options ?? {})),
+  };
+  const directoryMode =
+    mode ??
+    (switched && !runtimeDirectorySupported(harness, channel)
+      ? "direct"
+      : (config?.workspace_directory_mode ?? "direct"));
+  const dirty =
+    Object.keys(runtimeEdits(saved, values)).length > 0 ||
+    extras !== undefined ||
+    mode !== undefined;
+  function discard() {
+    setDraft({});
+    setExtras(undefined);
+    setMode(undefined);
+  }
   useNavigationDraft(edit && dirty, "machine");
   useNavigationLock(action.pending);
   const harnesses = [
@@ -387,7 +430,7 @@ export function AgentRuntime({
         ).response,
       );
       await refresh();
-      setDraft({});
+      discard();
     });
   const channelChoices = [
     ...new Set([...channels(values.harness), values.channel].filter(Boolean)),
@@ -396,6 +439,49 @@ export function AgentRuntime({
   return (
     <section className="runtime-comparison" aria-labelledby={heading}>
       <h2 id={heading}>{t("runtime.settingsTitle")}</h2>
+      <div className="agent-runtime-facts">
+        <section>
+          <small>{t("agentSetup.savedConfig")}</small>
+          <strong>
+            {config?.harness
+              ? runtimeName(config.harness)
+              : t("agentSetup.followDefault")}
+          </strong>
+          <span>
+            {[config?.model, config?.reasoning_effort]
+              .filter(Boolean)
+              .join(" · ") || t("agentSetup.followDefault")}
+          </span>
+        </section>
+        <section>
+          <small>{t("agentSetup.localResolution")}</small>
+          <strong>
+            {effective?.harness
+              ? runtimeName(effective.harness)
+              : t("agentSetup.notObserved")}
+          </strong>
+          <span>
+            {[effective?.channel, effective?.model].filter(Boolean).join(" · ")}
+          </span>
+        </section>
+        <section>
+          <small>{t("agentSetup.sessionConfirmation")}</small>
+          {observed?.session_options?.length ? (
+            <ul>
+              {observed.session_options.map((option) => (
+                <li key={option.id}>
+                  {option.name}:{" "}
+                  <bdi>
+                    {option.current_value ?? t("agentSetup.followDefault")}
+                  </bdi>
+                </li>
+              ))}
+            </ul>
+          ) : (
+            <strong>{t("agentSetup.notObserved")}</strong>
+          )}
+        </section>
+      </div>
       <div className="runtime-effective">
         {effective?.harness ? (
           <>
@@ -436,21 +522,35 @@ export function AgentRuntime({
           className="runtime-config-form"
           onSubmit={(event) => {
             event.preventDefault();
-            if (dirty && !action.pending) void save(replaceRuntime(values));
+            if (dirty && !action.pending && validOptions(options))
+              void save({
+                ...replaceRuntime(values),
+                acp_config_options: options.acp_config_options,
+                workspace_directory_mode:
+                  directoryMode === "direct" ? null : directoryMode,
+              });
           }}
         >
           <Field label={t("runtime.detectedRuntimes")}>
             <Select
               value={values.harness}
               disabled={!editLane || action.pending}
-              onValueChange={(harness) =>
+              onValueChange={(harness) => {
+                const next = changeRuntimeHarness(
+                  values,
+                  harness,
+                  channels(harness),
+                );
                 setDraft(
-                  runtimeEdits(
-                    saved,
-                    changeRuntimeHarness(values, harness, channels(harness)),
-                  ),
-                )
-              }
+                  runtimeEdits(saved, {
+                    ...next,
+                    model: "",
+                    reasoning_effort: "",
+                  }),
+                );
+                setExtras(undefined);
+                setMode(undefined);
+              }}
             >
               <Option value="">{t("runtime.automatic")}</Option>
               {harnesses.map((harness) => (
@@ -470,15 +570,34 @@ export function AgentRuntime({
               ))}
             </Select>
           </Field>
-          <Field label={t("runtime.optionalModel")}>
-            <Input
-              value={values.model}
-              maxLength={128}
+          {runtimeDirectorySupported(harness, channel) && (
+            <AgentDirectoryMode
+              mode={directoryMode}
+              onChange={setMode}
               disabled={action.pending}
-              placeholder={t("runtime.automatic")}
-              onChange={(event) => set("model", event.currentTarget.value)}
             />
-          </Field>
+          )}
+          <AgentOptionEditor
+            path={path}
+            harness={harness}
+            channel={channel}
+            value={options}
+            observed={switched ? null : observed?.session_options}
+            canRefresh={editLane}
+            canEditExtras={editLane}
+            disabled={action.pending}
+            onChange={(next) => {
+              setDraft(
+                runtimeEdits(saved, {
+                  ...values,
+                  model: next.model,
+                  reasoning_effort: next.reasoning_effort,
+                }),
+              );
+              if (next.acp_config_options !== options.acp_config_options)
+                setExtras(next.acp_config_options);
+            }}
+          />
           <details className="runtime-advanced">
             <summary>{t("runtime.advancedSettings")}</summary>
             <div className="stack">
@@ -486,7 +605,11 @@ export function AgentRuntime({
                 <Select
                   value={values.channel}
                   disabled={!editLane || action.pending}
-                  onValueChange={(channel) => set("channel", channel)}
+                  onValueChange={(channel) => {
+                    set("channel", channel);
+                    setExtras(undefined);
+                    setMode(undefined);
+                  }}
                 >
                   <Option value="">{t("runtime.automatic")}</Option>
                   {channelChoices.map((channel) => (
@@ -495,17 +618,6 @@ export function AgentRuntime({
                     </Option>
                   ))}
                 </Select>
-              </Field>
-              <Field label={t("runtime.fieldEffort")}>
-                <Input
-                  value={values.reasoning_effort}
-                  maxLength={32}
-                  placeholder={t("runtime.automatic")}
-                  disabled={action.pending}
-                  onChange={(event) =>
-                    set("reasoning_effort", event.currentTarget.value)
-                  }
-                />
               </Field>
               <Field label={t("runtime.concurrentTurns")}>
                 <Input
@@ -540,7 +652,7 @@ export function AgentRuntime({
                   variant="quiet"
                   size="sm"
                   disabled={action.pending}
-                  onClick={() => setDraft({})}
+                  onClick={discard}
                 >
                   {t("agents.discardChanges")}
                 </Button>
@@ -549,13 +661,131 @@ export function AgentRuntime({
                 type="submit"
                 variant="primary"
                 size="sm"
-                disabled={!dirty || action.pending}
+                disabled={!dirty || action.pending || !validOptions(options)}
               >
                 {action.pending ? t("auth.saving") : t("common.save")}
               </Button>
             </div>
           )}
         </form>
+      )}
+    </section>
+  );
+}
+
+export function AgentDefaultProject({
+  path,
+  agent,
+  edit,
+  owner,
+  refresh,
+}: {
+  path: AgentPath;
+  agent: Schema<"AgentRegistration">;
+  edit: boolean;
+  owner: boolean;
+  refresh: () => Promise<unknown>;
+}) {
+  const { t } = useLocale();
+  const action = useAction();
+  const [draft, setDraft] = useState<{
+    base: string | null;
+    choice: ProjectDraft;
+  }>();
+  const receipts = useRef<ProjectReceipts>(new Map());
+  const { workspace, report } = useSetupProjects(path, owner);
+  const current = agent.default_project_id ?? null;
+  const existing = workspace?.projects?.find(
+    (project) => project.project_id === current,
+  );
+  const saved: ProjectDraft = existing
+    ? { kind: "existing", id: existing.project_id, name: existing.name }
+    : { kind: "inherit" };
+  const changed =
+    !!draft &&
+    (draft.choice.kind === "folders" ||
+      (draft.choice.kind === "existing" ? draft.choice.id : null) !== current);
+  useNavigationDraft(edit && changed, "machine");
+  useNavigationLock(action.pending);
+  return (
+    <section className="stack agent-default-project">
+      {edit ? (
+        <>
+          <AgentProjectPicker
+            path={path}
+            attached={owner}
+            existingOnly={!owner}
+            harness={
+              agent.observed_runtime_state?.effective.harness ??
+              agent.desired_runtime_config?.harness ??
+              ""
+            }
+            disabled={action.pending}
+            value={draft?.choice ?? saved}
+            onChange={(choice) =>
+              setDraft((prior) => ({
+                base: prior ? prior.base : current,
+                choice,
+              }))
+            }
+          />
+          <ErrorState error={action.error} />
+          {changed && draft && (
+            <div className="row operation-wrap">
+              <Button
+                size="sm"
+                variant="primary"
+                pending={action.pending}
+                onClick={() =>
+                  void action.run(async () => {
+                    const proof = await scopedSessionProof(path);
+                    const project = await resolveSetupProject(
+                      path,
+                      draft.choice,
+                      proof,
+                      receipts.current,
+                      workspace?.projects ?? [],
+                      report,
+                    );
+                    ensureOk(
+                      (
+                        await api.PUT(
+                          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/default-project",
+                          {
+                            params: { path },
+                            headers: proof(),
+                            body: {
+                              expected_default_project_id: draft.base,
+                              default_project_id: project,
+                            },
+                          },
+                        )
+                      ).response,
+                    );
+                    proof();
+                    await refresh();
+                    setDraft(undefined);
+                  })
+                }
+              >
+                {t("agentSetup.saveProject")}
+              </Button>
+              <Button
+                size="sm"
+                variant="quiet"
+                disabled={action.pending}
+                onClick={() => setDraft(undefined)}
+              >
+                {t("agents.discardChanges")}
+              </Button>
+            </div>
+          )}
+        </>
+      ) : (
+        <div className="row spread">
+          <strong>{t("agentSetup.workingProject")}</strong>
+          <span>{existing?.name ?? t("agentSetup.inheritProject")}</span>
+        </div>
       )}
     </section>
   );

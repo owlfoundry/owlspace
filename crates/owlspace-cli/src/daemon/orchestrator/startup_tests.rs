@@ -106,6 +106,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
     let state = home.profile(&alias).unwrap();
     state
         .sync_agents(&MachineBindingSnapshot {
+            runtime_option_catalog_request: None,
             organization_id: org,
             machine_id: profile.machine_id,
             binding_version: 1,
@@ -159,10 +160,12 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
             board_id: Some(board_id),
             channel_id: None,
             thread_epoch: None,
+            require_project_root: None,
             automation_run_id: None,
             route: WakeupRoute::Greenfield,
         },
         pin: crate::state::RoutePin {
+            mode: owlspace_types::fleet::WorkspaceDirectoryMode::Direct,
             cwd: cwd.clone(),
             project: None,
         },
@@ -210,7 +213,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
     let (publish, settings) = watch::channel(Settings {
         overrides: AgentConfigs::default(),
         inventory: InventoryState::Unprobed,
-        directories: vec![],
+        directories: crate::daemon::projects::DirectoryInventory::default(),
     });
     let (_applied, applied) = watch::channel(Applied {
         version: Some(1),
@@ -231,6 +234,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
         draining: Arc::default(),
         stop,
         observed_usage: crate::daemon::runtime::accounts::observed::Observed::default(),
+        session_options: crate::daemon::runtime::options::Observed::default(),
     }));
     let replies = tokio::spawn(async move {
         let done = json!({"outcome":"succeeded"});

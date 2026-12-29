@@ -419,6 +419,13 @@ async fn one_shot(
             .current_dir(&turn.cwd)
             .args(["config", "get", "agents", "--json"]);
         super::native::scrub(&mut config);
+        if let Some(path) = command
+            .as_std()
+            .get_envs()
+            .find_map(|(key, value)| (key == "PATH").then_some(value).flatten())
+        {
+            config.env("PATH", path);
+        }
         let verified = tokio::select! {
             () = driver.stop() => None,
             result = time::timeout(SETUP_TIMEOUT, one_shot_project(config, &turn.cwd)) => Some(result),

@@ -2788,6 +2788,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/default-project": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put: operations["set_agent_default_project"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions": {
         parameters: {
             query?: never;
@@ -2943,6 +2959,22 @@ export interface paths {
         put: operations["renew_runtime_login"];
         post: operations["start_runtime_login"];
         delete: operations["cancel_runtime_login"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/runtime-options/{harness}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["runtime_option_catalog"];
+        put?: never;
+        post: operations["refresh_runtime_option_catalog"];
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -3798,7 +3830,20 @@ export interface components {
         AgentAutoConnect: {
             /** @description A stable Agent registration. Reauthorization retains the existing name and permissions. */
             agent: components["schemas"]["AgentRegistrationRequest"];
+            /** Format: uuid */
+            default_project_id?: string | null;
             harness: components["schemas"]["AutoConnectHarness"];
+            /**
+             * Format: uuid
+             * @description A fresh UUID for one issuance intent. Reuse after an uncertain response.
+             */
+            intent_id?: string | null;
+            /**
+             * Format: uuid
+             * @description Replace the latest expired issuance without changing the Agent settings.
+             */
+            renewal_of?: string | null;
+            runtime_config?: components["schemas"]["AgentRuntimeConfig"] | null;
         };
         AgentAutoConnectIssued: {
             /** Format: uuid */
@@ -3828,6 +3873,8 @@ export interface components {
             /** Format: uuid */
             agent_id: string;
             credential_active: boolean;
+            /** Format: uuid */
+            default_project_id?: string | null;
             delivery_purposes: components["schemas"]["DeliveryPurpose"][];
             desired_runtime_config?: components["schemas"]["AgentRuntimeConfig"] | null;
             /** @description Whether the caller can target this Agent for automation, independent of presence. */
@@ -3855,12 +3902,16 @@ export interface components {
         };
         /** @description Path-free adapter settings. Omitted fields defer to the next configuration source. */
         AgentRuntimeConfig: {
+            acp_config_options?: {
+                [key: string]: string;
+            };
             channel?: string | null;
             harness?: string | null;
             /** Format: int32 */
             max_concurrent_turns?: number | null;
             model?: string | null;
             reasoning_effort?: string | null;
+            workspace_directory_mode?: components["schemas"]["WorkspaceDirectoryMode"] | null;
         };
         AgentRuntimeUsage: {
             account?: components["schemas"]["RuntimeAccountSummary"] | null;
@@ -4359,6 +4410,8 @@ export interface components {
             /** Format: uuid */
             message_id: string;
         };
+        /** @enum {string} */
+        ChannelProjectSource: "dm" | "agent" | "workspace" | "none";
         ChannelReadCursor: {
             /** Format: int64 */
             last_read_message_seq: number;
@@ -4368,8 +4421,11 @@ export interface components {
         ChannelSnapshot: components["schemas"]["Channel"] & {
             agent_activities: components["schemas"]["ChannelAgentActivity"][];
             can_send?: boolean | null;
+            /** Format: uuid */
+            effective_project_id?: string | null;
             loop_guard_paused?: boolean | null;
             members: components["schemas"]["ChannelMember"][];
+            project_source?: components["schemas"]["ChannelProjectSource"] | null;
         };
         ChannelSummary: components["schemas"]["Channel"] & {
             can_manage?: boolean | null;
@@ -5360,6 +5416,7 @@ export interface components {
             directories: components["schemas"]["ProjectDirectory"][];
             mappings: components["schemas"]["MachineProjectMapping"][];
             projects: components["schemas"]["MachineProjectStatus"][];
+            suggestions?: components["schemas"]["ProjectSuggestion"][] | null;
         };
         MachineProjectMapping: {
             path: string;
@@ -5636,6 +5693,7 @@ export interface components {
             effective: components["schemas"]["AgentRuntimeConfig"];
             /** Format: date-time */
             reported_at: string;
+            session_options?: components["schemas"]["RuntimeConfigOption"][] | null;
         };
         ObservedMachineRuntimeCapabilities: {
             harnesses: components["schemas"]["DetectedHarness"][];
@@ -6019,6 +6077,12 @@ export interface components {
             /** @enum {string} */
             status: "duplicate";
         };
+        ProjectSuggestion: {
+            harness: string;
+            name?: string | null;
+            /** @description Zero-based indices into the enclosing directory array. The first root is Primary. */
+            roots: number[];
+        };
         PromoteAttachment: {
             /** Format: uuid */
             delivery_id?: string | null;
@@ -6176,6 +6240,18 @@ export interface components {
             amount: string;
             currency: components["schemas"]["RuntimeCurrency"];
         };
+        /**
+         * @description Built-in protocols with an explicit, non-session-creating options call.
+         * @enum {string}
+         */
+        RuntimeCatalogHarness: "a13n-harness-ui" | "codex";
+        RuntimeConfigOption: {
+            category?: string | null;
+            current_value?: string | null;
+            id: string;
+            name: string;
+            options: components["schemas"]["RuntimeOptionChoice"][];
+        };
         /** @enum {string} */
         RuntimeConfigSource: "local_override" | "remote_desired" | "auto_detected";
         /** @enum {string} */
@@ -6204,6 +6280,28 @@ export interface components {
         RuntimeLoginStatus: "pending" | "running" | "publishing" | "succeeded" | "failed" | "cancelled" | "expired";
         /** @enum {string} */
         RuntimeNativeLogin: "signed_in" | "signed_out";
+        RuntimeOptionCatalog: {
+            /** @enum {string} */
+            state: "not_requested";
+        } | {
+            /** @enum {string} */
+            state: "pending";
+        } | {
+            /** @enum {string} */
+            state: "busy";
+        } | {
+            /** @enum {string} */
+            state: "unavailable";
+        } | {
+            options: components["schemas"]["RuntimeConfigOption"][];
+            /** @enum {string} */
+            state: "ready";
+        };
+        /** @description An ACP choice that can be offered without transmitting opaque protocol metadata. */
+        RuntimeOptionChoice: {
+            name: string;
+            value: string;
+        };
         /** @enum {string} */
         RuntimeQuotaBucket: "codex" | "codex_spark" | "codex_reserve" | "codex_other" | "codex_additional" | "claude_plan" | "claude_opus" | "claude_sonnet" | "claude_apps" | "open_code_rolling" | "open_code_weekly" | "open_code_monthly" | "kimi_plan" | "kimi_monthly" | "kimi_code" | "grok_plan" | "grok_monthly" | "copilot_premium" | "copilot_chat" | "copilot_completions" | "kiro_plan" | "kiro_add_on" | "qoder_plan" | "qoder_add_on" | "qwen_plan" | "trae_personal_plan" | "trae_employee_plan" | "gemini" | "claude_and_gpt" | "gemini_argon";
         RuntimeQuotaWindow: {
@@ -6424,6 +6522,12 @@ export interface components {
             name: string;
             /** Format: uuid */
             workspace_id: string;
+        };
+        SetAgentDefaultProject: {
+            /** Format: uuid */
+            default_project_id: string | null;
+            /** Format: uuid */
+            expected_default_project_id: string | null;
         };
         SetAgentRuntimeConfig: components["schemas"]["AgentRuntimeConfig"] | null;
         SetAutoArchivePolicy: {
@@ -6874,6 +6978,8 @@ export interface components {
             default_access?: components["schemas"]["DefaultAccess"] | null;
             name: string;
         };
+        /** @enum {string} */
+        WorkspaceDirectoryMode: "direct" | "isolated";
         /** @description A replayable, Workspace-authorized event. */
         WorkspaceEvent: {
             /** Format: uuid */
@@ -16830,6 +16936,44 @@ export interface operations {
             };
         };
     };
+    set_agent_default_project: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                agent: string;
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAgentDefaultProject"];
+            };
+        };
+        responses: {
+            /** @description Agent default project saved */
+            204: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     get_agent_instructions: {
         parameters: {
             query?: never;
@@ -17374,6 +17518,78 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["RuntimeLogin"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    runtime_option_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                harness: components["schemas"]["RuntimeCatalogHarness"];
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cached owner-only option catalog */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeOptionCatalog"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    refresh_runtime_option_catalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                harness: components["schemas"]["RuntimeCatalogHarness"];
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Cached result or explicit non-session preview request */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeOptionCatalog"];
                 };
             };
             /** @description Authentication or action failed */

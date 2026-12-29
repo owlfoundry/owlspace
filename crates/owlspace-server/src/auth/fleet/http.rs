@@ -9,9 +9,10 @@ use owlspace_types::fleet::{
     AgentAutoConnect, AgentConnectClaim, AgentConnectExchange, AgentRegistration,
     AgentRegistrationRequest, CreateWorkspaceProject, DefaultAgentSelection,
     DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption, EnrollmentRequest,
-    Instructions, ProjectDirectories, ProjectRootMappings, RUNTIME_STATE_BINDING_VERSION,
-    ReportRuntimeState, SetAgentRuntimeConfig, UpdateWorkspaceProject, WorkspaceMachineAgents,
-    WorkspaceProjectName,
+    Instructions, ProjectDirectories, ProjectDirectoriesV2, ProjectRootMappings,
+    RUNTIME_STATE_BINDING_VERSION, ReportRuntimeOptionCatalog, ReportRuntimeState,
+    RuntimeCatalogHarness, SetAgentDefaultProject, SetAgentRuntimeConfig, UpdateWorkspaceProject,
+    WorkspaceMachineAgents, WorkspaceProjectName,
 };
 use owlspace_types::runtime_accounts::{
     ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginUpdate,
@@ -130,6 +131,10 @@ fn organization_enrollment_routes() -> Router<AuthService> {
 }
 
 impl AuthService {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "keep related Fleet route declarations together"
+    )]
     pub(in crate::auth) fn browser_fleet_routes() -> Router<Self> {
         let binding_routes = Router::new()
             .route("/", get(get_binding).put(attach).delete(detach))
@@ -142,6 +147,10 @@ impl AuthService {
                 post(replace_agent_connect_code),
             )
             .route("/agents/{agent}", get(get_agent).delete(remove_agent))
+            .route(
+                "/agents/{agent}/default-project",
+                put(set_agent_default_project),
+            )
             .route(
                 "/agents/{agent}/credential",
                 post(replace_agent).delete(revoke_agent),
@@ -163,6 +172,10 @@ impl AuthService {
                     .layer(crate::auth::http::CONTENT_JSON_LIMIT),
             )
             .route("/project-directories", get(project_directories))
+            .route(
+                "/runtime-options/{harness}",
+                get(runtime_option_catalog).post(refresh_runtime_option_catalog),
+            )
             .route(
                 "/agents/{agent}/runtime-usage",
                 get(agent_runtime_usage).put(set_usage_sharing),
@@ -243,6 +256,7 @@ impl AuthService {
             .route("/api/machine/enrollments/inspect", post(inspect_enrollment))
             .route("/api/machine/enrollments/redeem", post(redeem_enrollment))
             .route("/api/machine/bindings", get(bindings))
+            .route("/api/machine/runtime-option-catalog", put(report_runtime_option_catalog).layer(DefaultBodyLimit::max(512 * 1024)))
             .route("/api/machine/bindings/pages", get(binding_page))
             .route("/api/machine/runtime-accounts", put(report_runtime_accounts).layer(DefaultBodyLimit::max(128 * 1024)))
             .route("/api/machine/runtime-logins/claim", post(claim_runtime_login))
@@ -258,6 +272,10 @@ impl AuthService {
             .route(
                 "/api/machine/project-directories",
                 put(publish_directories).layer(DefaultBodyLimit::max(owlspace_types::fleet::MAX_PROJECT_REPORT_BYTES)),
+            )
+            .route(
+                "/api/machine/project-directories/v2",
+                put(publish_directories_v2).layer(DefaultBodyLimit::max(owlspace_types::fleet::MAX_PROJECT_REPORT_BYTES)),
             )
             .route(
                 "/api/machine/organizations/{org}/workspaces/{workspace}/instructions",
@@ -787,6 +805,25 @@ async fn set_agent_instructions(
     Ok(StatusCode::NO_CONTENT)
 }
 
+async fn set_agent_default_project(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
+    input: std::result::Result<Json<SetAgentDefaultProject>, JsonRejection>,
+) -> Result<Response> {
+    let Json(input) = input.map_err(|_| AuthError::Invalid)?;
+    let wake = service
+        .set_agent_default_project(
+            &session,
+            Workspace { org, workspace }.scope(),
+            machine,
+            agent,
+            input,
+        )
+        .await?;
+    Ok(response(StatusCode::NO_CONTENT, wake))
+}
+
 async fn set_agent_runtime_config(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
@@ -860,6 +897,64 @@ async fn publish_directories(
 ) -> Result<StatusCode> {
     service
         .publish_directories(bearer(&headers)?, input)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn publish_directories_v2(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Json(input): Json<ProjectDirectoriesV2>,
+) -> Result<StatusCode> {
+    service
+        .publish_directories_v2(bearer(&headers)?, input)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn runtime_option_catalog(
+    State(service): State<AuthService>,
+    session: VerifiedSession,
+    Path((org, workspace, machine, harness)): Path<(Uuid, Uuid, Uuid, RuntimeCatalogHarness)>,
+) -> Result<impl IntoResponse> {
+    let path = Binding {
+        org,
+        workspace,
+        machine,
+    };
+    let catalog = service
+        .runtime_option_catalog(&session, path.scope(), path.machine(), harness)
+        .await?;
+    Ok(([(header::CACHE_CONTROL, "no-store")], Json(catalog)))
+}
+
+async fn refresh_runtime_option_catalog(
+    State(service): State<AuthService>,
+    BrowserMutation(session): BrowserMutation,
+    Path((org, workspace, machine, harness)): Path<(Uuid, Uuid, Uuid, RuntimeCatalogHarness)>,
+) -> Result<Response> {
+    let session = service.verify_provider_session(session).await?;
+    let path = Binding {
+        org,
+        workspace,
+        machine,
+    };
+    let (catalog, wake) = service
+        .refresh_runtime_option_catalog(&session, path.scope(), machine, harness)
+        .await?;
+    Ok(response(
+        ([(header::CACHE_CONTROL, "no-store")], Json(catalog)),
+        wake,
+    ))
+}
+
+async fn report_runtime_option_catalog(
+    State(service): State<AuthService>,
+    headers: HeaderMap,
+    Json(input): Json<ReportRuntimeOptionCatalog>,
+) -> Result<StatusCode> {
+    service
+        .report_runtime_option_catalog(bearer(&headers)?, input)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }

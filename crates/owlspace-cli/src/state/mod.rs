@@ -203,6 +203,8 @@ pub struct Config {
     pub active_profile: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub scan_roots: Vec<PathBuf>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub runtime_search_dirs: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "UpgradeSettings::is_default")]
     pub upgrade: UpgradeSettings,
 }
@@ -1003,6 +1005,34 @@ impl ProfileState {
     #[must_use]
     pub(crate) fn state_root(&self) -> Option<&Path> {
         self.dir.parent().and_then(Path::parent)
+    }
+
+    pub(crate) fn isolated_workspace(
+        &self,
+        machine: Uuid,
+        workspace: Uuid,
+        agent: Uuid,
+        create: bool,
+    ) -> StateResult<PathBuf> {
+        let mut path = self
+            .state_root()
+            .ok_or(StateError::UnsafePath)?
+            .canonicalize()?;
+        for component in [
+            "workspaces",
+            &machine.to_string(),
+            &workspace.to_string(),
+            &agent.to_string(),
+            "work",
+        ] {
+            path.push(component);
+            if create {
+                storage::private_dir(&path)?;
+            } else if !storage::directory_exists(&path)? {
+                return Err(StateError::UnsafePath);
+            }
+        }
+        Ok(path)
     }
 
     /// Read profile identity and its persisted credential backend.

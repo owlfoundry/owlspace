@@ -16,12 +16,19 @@ mod test_process;
 mod fixture;
 
 fn run(home: &Path, bin: &Path, args: &[&str]) -> Value {
+    // Keep fixture executables outside the subprocess's excluded temporary search root.
+    let scratch = tempfile::tempdir().unwrap();
     let output = fixture::output(
         env!("CARGO_BIN_EXE_owlspace"),
         Duration::from_secs(30),
         |command| {
             command
                 .env("PATH", bin)
+                .env("TMPDIR", scratch.path())
+                .env("TMP", scratch.path())
+                .env("TEMP", scratch.path())
+                .env("HOME", scratch.path())
+                .env("USERPROFILE", scratch.path())
                 .env("OWLSPACE_HOME", home)
                 .args(["--json", "--non-interactive", "integrate"])
                 .args(args);

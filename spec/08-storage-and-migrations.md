@@ -219,6 +219,16 @@ Persist the selected Agent (or `skipped_no_available_target`) as part of the fir
 
 `cloud_service_connections.workspace_scope` distinguishes shared and selected attachments. Scope changes and Workspace creation serialize on the Organization row. These writes materialize inherited `workspace_machines` and default automatic Group grants transactionally, using the same binding version and retry fence as explicit attachments.
 
+## Local Agent setup storage
+
+`agents.default_project_id` is a nullable logical Project ID. Its foreign key includes Organization and Workspace, and Project deletion clears only the default project column. An Agent default update locks the scoped Agent and compares the expected selection. The update supersedes affected unclaimed DM deliveries in the same transaction; a claimed delivery retains its route.
+
+First Auto Connect stores the Agent, its desired runtime configuration, default Project, and initial non-secret receipt in the same binding transaction. The receipt survives claim-code cleanup and is scoped to the issuing Machine owner and harness. The Agent row also retains the latest renewal receipt. Issuing another renewal compares the previous receipt and its expiry under the Machine lock, preserving current settings and preventing old requests from authorizing a new claim.
+
+The Machine directory snapshot stores v2 source groups alongside its normalized directory list. Rebuilding indices after sorting and deduplication preserves each group's root order and Primary. A v1 replacement clears the groups.
+
+`machine_runtime_option_catalogs` stores one short-lived request or result per Organization, Machine, and supported preview harness. The current Machine credential version fences reads and writes. A daemon settles only the matching outstanding request ID. The data is advisory metadata and does not confer runtime or provider authority.
+
 ## Runtime account storage
 
 `machine_runtime_slots` is the Machine's durable account registry. It orders active registrations independently of the replaceable observation directory. An unregistered ID remains reserved; replacing the native login creates a new slot. The active registry is bounded to 32 slots. An Agent stores `share_runtime_usage`, an optional managed-mode provider and ordered allow-list, and an independent selected slot. A missing list means native default; an empty list means managed with no accounts. Existing verified selections migrate to singleton lists, and selections missing their proof migrate to blocked managed policies.

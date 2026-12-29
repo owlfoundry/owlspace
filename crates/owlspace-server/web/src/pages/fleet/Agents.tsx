@@ -46,6 +46,7 @@ import {
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
 import {
+  AgentDefaultProject,
   AgentRuntime,
   ObservedHarnesses,
   RuntimeLocalGuidance,
@@ -1905,6 +1906,14 @@ export function LocalAgentDetails({
             floatingSaveBar={floatingSaveBar}
           />
         )}
+        <AgentDefaultProject
+          key={`project:${agent.agent_id}`}
+          path={path}
+          agent={agent}
+          edit={edit}
+          owner={editLane}
+          refresh={refresh}
+        />
         <AgentRuntime
           key={agent.agent_id}
           path={path}

@@ -412,13 +412,18 @@ export function Timeline({
       currentRoute.current = null;
     };
   }, [locationKey]);
+  const effectiveProjectId = channel.effective_project_id ?? channel.project_id;
   const projects = useQuery({
     ...projectsOptions(path),
-    enabled: channel.kind === "dm" && !!channel.project_id,
+    enabled: channel.kind === "dm" && !!effectiveProjectId,
   });
-  const projectName = readable(projects)?.projects.find(
-    ({ project_id }) => project_id === channel.project_id,
-  )?.name;
+  const projectLabel =
+    readable(projects)?.projects.find(
+      ({ project_id }) => project_id === effectiveProjectId,
+    )?.name ??
+    (effectiveProjectId
+      ? t("timeline.agentDmProject")
+      : t("discussions.noDmProject"));
   const mayToggleDm = Boolean(dmVisibility && !channel.dm_agent_removed);
   const toggleDmVisibility = () =>
     mayToggleDm &&
@@ -624,17 +629,12 @@ export function Timeline({
           <Button
             size="sm"
             className="thread-project-pill"
-            title={projectName ?? t("discussions.noDmProject")}
-            aria-label={projectName ?? t("discussions.noDmProject")}
+            title={projectLabel}
+            aria-label={projectLabel}
             icon={<Icon name="folder" />}
             onClick={() => setDmProject(true)}
           >
-            <bdi>
-              {projectName ??
-                (channel.project_id
-                  ? t("timeline.agentDmProject")
-                  : t("discussions.noDmProject"))}
-            </bdi>
+            <bdi>{projectLabel}</bdi>
           </Button>
         )}
         {!isDm(channel.kind) && unread && lastReadable && (
@@ -737,7 +737,7 @@ export function Timeline({
       {channel.kind === "dm" &&
         canWrite &&
         canSend &&
-        !channel.project_id &&
+        !effectiveProjectId &&
         channel.thread_epoch === 1 &&
         !!history.tail.data &&
         entries.length === 0 &&
@@ -908,7 +908,7 @@ export function Timeline({
                   key={activity.delivery_id}
                   activity={activity}
                   path={path}
-                  project={channel.project_id}
+                  project={effectiveProjectId}
                   people={people}
                   canRetry={canWrite && canSend && !readOnly}
                   onError={onError}

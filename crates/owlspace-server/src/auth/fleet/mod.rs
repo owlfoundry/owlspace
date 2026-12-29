@@ -18,6 +18,7 @@ mod memory;
 mod projects;
 mod retirement;
 mod runtime;
+mod runtime_catalog;
 mod skills;
 mod workspace_managed;
 

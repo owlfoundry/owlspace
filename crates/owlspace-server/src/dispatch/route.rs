@@ -1,21 +1,41 @@
+use owlspace_types::channels::ChannelProjectSource;
 use sqlx::{AssertSqlSafe, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::authority::WorkspaceScope;
 
-pub(super) async fn channel_project(
+pub(super) const DM_PROJECT: &str =
+    "CASE WHEN dm_machine.kind='local_daemon' THEN dm_agent.default_project_id END";
+pub(super) const DM_PROJECT_JOINS: &str = "LEFT JOIN agents dm_agent
+    ON ch.kind='dm' AND (dm_agent.organization_id,dm_agent.workspace_id,dm_agent.id)
+        =(ch.organization_id,ch.workspace_id,ch.dm_agent_id)
+    LEFT JOIN machines dm_machine ON (dm_machine.organization_id,dm_machine.id)=(dm_agent.organization_id,dm_agent.machine_id)";
+
+pub(crate) async fn channel_project(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
-    project: Option<Uuid>,
-) -> Result<Option<Uuid>, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT COALESCE($3,default_project_id) FROM workspaces WHERE (organization_id,id)=($1,$2)",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .bind(project)
-    .fetch_one(&mut **tx)
-    .await
+    channel: Uuid,
+) -> Result<(Option<Uuid>, ChannelProjectSource), sqlx::Error> {
+    let (explicit, agent, workspace): (Option<Uuid>, Option<Uuid>, Option<Uuid>) =
+        sqlx::query_as(AssertSqlSafe(format!(
+            "SELECT ch.project_id,{DM_PROJECT},w.default_project_id FROM channels ch
+         JOIN workspaces w ON (w.organization_id,w.id)=(ch.organization_id,ch.workspace_id)
+         {DM_PROJECT_JOINS} WHERE (ch.organization_id,ch.workspace_id,ch.id)=($1,$2,$3)"
+        )))
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(channel)
+        .fetch_one(&mut **tx)
+        .await?;
+    Ok(if explicit.is_some() {
+        (explicit, ChannelProjectSource::Dm)
+    } else if agent.is_some() {
+        (agent, ChannelProjectSource::Agent)
+    } else if workspace.is_some() {
+        (workspace, ChannelProjectSource::Workspace)
+    } else {
+        (None, ChannelProjectSource::None)
+    })
 }
 
 pub(super) async fn automation_anchor(
@@ -61,6 +81,7 @@ pub(crate) enum RouteChange {
     Card(Uuid),
     Board(Uuid),
     Channel(Uuid),
+    AgentDefault(Uuid),
     Workspace,
     Project {
         project: Uuid,
@@ -79,6 +100,9 @@ pub(crate) async fn supersede_routes(
         RouteChange::Card(id) => ("target.card_id=$3", Some(id), None),
         RouteChange::Board(id) => ("COALESCE(c.board_id,target.board_id)=$3", Some(id), None),
         RouteChange::Channel(id) => ("target.channel_id=$3", Some(id), None),
+        RouteChange::AgentDefault(id) => {
+            ("target.target_agent_id=$3 AND ch.kind='dm'", Some(id), None)
+        }
         RouteChange::Project { project, machine } => (
             "($3::uuid IS NULL OR target.machine_id=$3)",
             machine,
@@ -92,8 +116,9 @@ pub(crate) async fn supersede_routes(
         LEFT JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(target.organization_id,target.workspace_id,target.card_id)
         LEFT JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(target.organization_id,target.workspace_id,COALESCE(c.board_id,target.board_id))
         LEFT JOIN channels ch ON (ch.organization_id,ch.workspace_id,ch.id)=(target.organization_id,target.workspace_id,target.channel_id)
+        {DM_PROJECT_JOINS}
         LEFT JOIN workspace_projects p ON (p.organization_id,p.workspace_id,p.id)
-            =(target.organization_id,target.workspace_id,COALESCE(c.project_id,b.project_id,ch.project_id,w.default_project_id))
+            =(target.organization_id,target.workspace_id,COALESCE(c.project_id,b.project_id,ch.project_id,{DM_PROJECT},w.default_project_id))
         WHERE (target.organization_id,target.workspace_id)=($1,$2) AND ({filter})
             AND ($4::uuid IS NULL OR p.id=$4 OR target.project_id=$4)
             AND target.route_mode<>'managed' AND target.state IN ('pending','offered','receipted','parked')

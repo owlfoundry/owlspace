@@ -1,4 +1,50 @@
 export const en = {
+  "agentSetup.workingProject": "Working project",
+  "agentSetup.discovered": "Discovered by {runtime}",
+  "agentSetup.primaryFolder": "Primary",
+  "agentSetup.showMore": "Show more",
+  "agentSetup.unmapped": "Some folders still need a mapping on this machine.",
+  "agentSetup.noProjects": "No projects in this Workspace yet.",
+  "agentSetup.otherFolders": "Other folders on this machine",
+  "agentSetup.searchFolders": "Find a local folder",
+  "agentSetup.inheritProject": "Skip choosing a project",
+  "agentSetup.inheritNamed": "Uses the Workspace default: {name}.",
+  "agentSetup.inheritEmpty":
+    "Uses the Workspace default, or an empty directory if none is set.",
+  "agentSetup.directoryMode": "Working directory",
+  "agentSetup.mode.direct": "Use the project directory",
+  "agentSetup.mode.isolated": "Use a separate OwlSpace directory",
+  "agentSetup.modeHelp.direct":
+    "Starts in the primary folder and retains the project’s original context.",
+  "agentSetup.modeHelp.isolated":
+    "Keeps this Agent’s sessions together. Some runtimes may not reuse project history.",
+  "agentSetup.followDefault": "Follow runtime default",
+  "agentSetup.runtimeOptions": "Runtime options",
+  "agentSetup.availableChoices":
+    "Choose from the options this runtime reported.",
+  "agentSetup.followDefaultHelp":
+    "Uses runtime defaults until you choose an override.",
+  "agentSetup.refreshOptions": "Refresh available options",
+  "agentSetup.previewBusy":
+    "This machine is checking another runtime. Try again shortly.",
+  "agentSetup.previewUnavailable":
+    "No options are available for preview. You can follow the runtime default or enter a value.",
+  "agentSetup.manualOptions": "Enter options manually",
+  "agentSetup.invalidOptions":
+    "Enter a model or provider/model ID and a valid reasoning effort.",
+  "agentSetup.step": "Step {step} of {total}",
+  "agentSetup.configureSelected": "Configure {count} selected",
+  "agentSetup.configureHeading": "Configure Agent {index}/{count} · {runtime}",
+  "agentSetup.addContinue": "Add and continue",
+  "agentSetup.skipAgent": "Skip this Agent",
+  "agentSetup.summary": "Connection summary",
+  "agentSetup.skipped": "Skipped",
+  "agentSetup.attachedOnly": "The machine was attached to this Workspace.",
+  "agentSetup.savedConfig": "Saved configuration",
+  "agentSetup.localResolution": "Resolved on this machine",
+  "agentSetup.sessionConfirmation": "Last session confirmation",
+  "agentSetup.notObserved": "Not reported yet",
+  "agentSetup.saveProject": "Save working project",
   "settings.projects": "Projects",
   "projectPicker.project": "Project",
   "projectPicker.folderCount": "{count} folders",

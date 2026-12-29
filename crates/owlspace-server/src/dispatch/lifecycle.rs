@@ -348,7 +348,9 @@ impl Dispatch {
                     .project_id
                     .filter(|_| d.local())
                     .ok_or(DeliveryError::Stale)?;
-                if !super::route::project_is_multi(&mut tx, s, project).await? {
+                if !d.requires_project_root()
+                    && !super::route::project_is_multi(&mut tx, s, project).await?
+                {
                     return Err(DeliveryError::Stale);
                 }
                 Some(

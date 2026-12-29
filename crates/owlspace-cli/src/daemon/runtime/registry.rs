@@ -17,6 +17,9 @@ pub(in crate::daemon) fn resolve(
 ) -> Option<Box<dyn RuntimeAdapter>> {
     let harness = harnesses::find(&selection.harness)?;
     let channel = harness.channel(&selection.channel)?;
+    if channel.protocol != Protocol::AcpV1 && !config.acp_config_options.is_empty() {
+        return None;
+    }
     if channel.protocol == Protocol::Exec {
         return Some(Box::new(Exec(selection.exec.clone()?)));
     }
@@ -35,6 +38,8 @@ pub(in crate::daemon) fn resolve(
         args: channel.launch_args(config.model.as_deref(), config.reasoning_effort.as_deref()),
         model: config.model.clone(),
         effort: config.reasoning_effort.clone(),
+        acp_config_options: config.acp_config_options.clone(),
+        workspace_directory_mode: config.workspace_directory_mode,
     };
     Some(match channel.protocol {
         Protocol::ClaudeStream | Protocol::ClaudePty => Box::new(Claude(launch)),

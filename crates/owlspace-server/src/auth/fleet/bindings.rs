@@ -268,23 +268,26 @@ impl AuthService {
     pub(super) async fn binding_manifest(&self, bearer: &str) -> Result<MachineBindingManifest> {
         let mut tx = self.begin_read().await?;
         let machine = self.read_machine_credential(&mut tx, bearer).await?;
-        let (binding_version, workspace_count) = sqlx::query_as(
+        let (binding_version, workspace_count, credential_version) = sqlx::query_as(
             "SELECT m.binding_version, (SELECT count(*) FROM workspace_machines b
                 JOIN workspaces w ON (w.organization_id,w.id)=(b.organization_id,b.workspace_id)
                 WHERE (b.organization_id,b.machine_id)=(m.organization_id,m.id)
-                    AND b.detached_at IS NULL AND w.status<>'deleted')
+                    AND b.detached_at IS NULL AND w.status<>'deleted'), m.credential_version
              FROM machines m WHERE (m.organization_id,m.id)=($1,$2) AND m.retired_at IS NULL",
         )
         .bind(machine.organization_id)
         .bind(machine.id)
         .fetch_one(&mut *tx)
         .await?;
+        let runtime_option_catalog_request =
+            super::runtime_catalog::pending_catalog(&mut tx, machine, credential_version).await?;
         tx.commit().await?;
         Ok(MachineBindingManifest {
             organization_id: machine.organization_id,
             machine_id: machine.id,
             binding_version,
             workspace_count,
+            runtime_option_catalog_request,
         })
     }
 
@@ -724,7 +727,7 @@ pub(super) const AGENT_REGISTRATION_COLUMNS: &str = "a.id, a.name, to_jsonb(a.de
               (a.organization_id, a.workspace_id, a.id, a.credential_version) AND credential.revoked_at IS NULL)) AS credential_active,
     a.permissions @> ARRAY['read'] AS can_read,
     a.permissions @> ARRAY['read','write'] AS can_respond,
-    a.desired_runtime_config, a.observed_runtime_state";
+    a.desired_runtime_config, a.observed_runtime_state, a.default_project_id";
 
 #[derive(sqlx::FromRow)]
 pub(super) struct AgentRegistrationRow {
@@ -734,6 +737,7 @@ pub(super) struct AgentRegistrationRow {
     pub(super) credential_active: bool,
     can_read: bool,
     pub(super) can_respond: bool,
+    default_project_id: Option<Uuid>,
     desired_runtime_config: Option<Json<AgentRuntimeConfig>>,
     observed_runtime_state: Option<Json<ObservedAgentRuntimeState>>,
 }
@@ -750,6 +754,7 @@ impl AgentRegistrationRow {
         let purposes = self.delivery_purposes.0;
         AgentRegistration {
             agent_id: self.id,
+            default_project_id: self.default_project_id,
             name: self.name,
             dm_eligible: eligible && self.can_read && !organization_suspended,
             response_eligible: eligible

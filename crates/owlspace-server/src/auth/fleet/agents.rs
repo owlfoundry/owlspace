@@ -212,6 +212,10 @@ impl AuthService {
         Ok((issued, wake))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one transaction fences registration, renewal, and the committed receipt"
+    )]
     pub(super) async fn issue_auto_connect(
         &self,
         session: &VerifiedSession,
@@ -225,11 +229,29 @@ impl AuthService {
             .await?;
         let agent_id = input.agent.agent_id;
         let harness = input.harness.as_str();
+        let intent_id = input.intent_id;
+        let renewal_of = input.renewal_of;
+        if intent_id.is_some_and(|id| id.is_nil())
+            || renewal_of.is_some_and(|previous| {
+                previous.is_nil() || intent_id.is_none() || intent_id == Some(previous)
+            })
+        {
+            return Err(AuthError::Invalid);
+        }
+        let mut initial = input.runtime_config.unwrap_or_default();
+        if initial.harness.as_deref().is_some_and(|id| id != harness) {
+            return Err(AuthError::Invalid);
+        }
+        initial.harness = Some(harness.to_owned());
+        super::runtime::normalize_config(&mut initial)?;
         let exists: bool = sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM agents WHERE (organization_id, workspace_id, id) = ($1, $2, $3))")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(agent_id).fetch_one(&mut *tx).await?;
+        if !exists && renewal_of.is_some() {
+            return Err(AuthError::Conflict);
+        }
         let (actor, wake) = if exists {
             let actor = self
-                .fence_credential_replacement(&mut tx, session, scope, machine, agent_id, true)
+                .lock_write_workspace(&mut tx, caller, scope, WorkspaceAction::Write)
                 .await?;
             (actor, None)
         } else {
@@ -265,7 +287,30 @@ impl AuthService {
             (actor, Some(wake))
         };
         let machine_row = lock_machine(&mut tx, machine).await?;
-        if exists && let Some((request_id, expires_at)) = sqlx::query_as(
+        if machine_row.owner_account_id != caller.account_id
+            || machine_row.kind != MachineKind::LocalDaemon.as_str()
+            || !machine_row.credential_active
+        {
+            return Err(denied());
+        }
+        attached(&mut tx, scope, machine.id).await?;
+        if exists && let Some(intent_id) = intent_id
+            && let Some(Json(receipt)) = sqlx::query_scalar::<_, Json<AgentAutoConnectIssued>>(
+                "SELECT receipt FROM agents
+                 CROSS JOIN LATERAL (VALUES (initial_auto_connect_receipt->'receipt'),
+                                            (initial_auto_connect_receipt->'latest_renewal')) AS result(receipt)
+                 WHERE (organization_id,workspace_id,machine_id,id)=($1,$2,$3,$4) AND removed_at IS NULL
+                   AND receipt->>'request_id'=$5
+                   AND initial_auto_connect_receipt->>'harness'=$6 AND initial_auto_connect_receipt->>'account'=$7",
+            ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
+                .bind(intent_id.to_string()).bind(harness).bind(caller.account_id.to_string()).fetch_optional(&mut *tx).await?
+        {
+            return Ok((receipt, None));
+        }
+        if exists && live_agent_with_credential(&mut tx, scope, machine.id, agent_id).await? {
+            return Err(AuthError::Conflict);
+        }
+        if exists && intent_id.is_none() && let Some((request_id, expires_at)) = sqlx::query_as(
             "SELECT c.auto_request_id, c.expires_at FROM agent_connect_codes c JOIN agents a
              ON (a.organization_id,a.workspace_id,a.machine_id,a.id) = (c.organization_id,c.workspace_id,c.machine_id,c.agent_id)
              WHERE (c.organization_id,c.workspace_id,c.machine_id,c.agent_id,c.issued_by_account_id) = ($1,$2,$3,$4,$5)
@@ -275,9 +320,78 @@ impl AuthService {
             .bind(caller.account_id).bind(machine_row.credential_version).bind(harness).fetch_optional(&mut *tx).await? {
             return Ok((auto_connect_receipt(agent_id, request_id, expires_at)?, None));
         }
+        if exists && intent_id.is_some() {
+            let can_renew: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM agents a
+                 CROSS JOIN LATERAL (SELECT COALESCE(initial_auto_connect_receipt->'latest_renewal',
+                                                     initial_auto_connect_receipt->'receipt')) AS prior(receipt)
+                 WHERE (organization_id,workspace_id,machine_id,id)=($1,$2,$3,$4)
+                   AND removed_at IS NULL AND desired_runtime_config->>'harness'=$5
+                   AND desired_runtime_config->>'channel' IS NOT DISTINCT FROM $6
+                   AND initial_auto_connect_receipt->>'harness'=$5
+                   AND initial_auto_connect_receipt->>'account'=$7
+                   AND receipt->>'request_id'=$8 AND (receipt->>'expires_at')::timestamptz <= clock_timestamp()
+                   AND NOT EXISTS (SELECT 1 FROM agent_connect_codes c
+                                   WHERE (c.organization_id,c.workspace_id,c.machine_id,c.agent_id)=
+                                         (a.organization_id,a.workspace_id,a.machine_id,a.id)
+                                     AND c.consumed_at IS NULL AND c.expires_at > clock_timestamp()))",
+            )
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
+            .bind(harness).bind(initial.channel.as_deref()).bind(caller.account_id.to_string())
+            .bind(renewal_of.map(|id| id.to_string())).fetch_one(&mut *tx).await?;
+            if !can_renew {
+                return Err(AuthError::Conflict);
+            }
+        }
         invalidate_connect_code(&mut tx, scope, machine.id, agent_id).await?;
-        let issued =
-            mint_auto_connect(&mut tx, scope, machine, agent_id, &machine_row, harness).await?;
+        if exists {
+            let config = AgentRuntimeConfig {
+                harness: Some(harness.to_owned()),
+                ..AgentRuntimeConfig::default()
+            };
+            sqlx::query("UPDATE agents SET desired_runtime_config = CASE WHEN desired_runtime_config->>'harness' = $5 THEN desired_runtime_config ELSE $6 END,
+                         observed_runtime_account = NULL, observed_runtime_state = NULL
+                         WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4)")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
+                .bind(harness).bind(Json(config)).execute(&mut *tx).await?;
+        } else {
+            if let Some(project_id) = input.default_project_id {
+                super::projects::check_project(&mut tx, scope, project_id).await?;
+            }
+            sqlx::query(
+                "UPDATE agents SET default_project_id = $5, desired_runtime_config = $6
+                         WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4)",
+            )
+            .bind(scope.organization_id)
+            .bind(scope.workspace_id)
+            .bind(machine.id)
+            .bind(agent_id)
+            .bind(input.default_project_id)
+            .bind(Json(initial))
+            .execute(&mut *tx)
+            .await?;
+        }
+        let issued = mint_auto_connect(
+            &mut tx,
+            scope,
+            machine,
+            agent_id,
+            &machine_row,
+            harness,
+            intent_id,
+        )
+        .await?;
+        if renewal_of.is_some() {
+            sqlx::query("UPDATE agents SET initial_auto_connect_receipt=jsonb_set(initial_auto_connect_receipt, '{latest_renewal}', $5)
+                         WHERE (organization_id,workspace_id,machine_id,id)=($1,$2,$3,$4)")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
+                .bind(Json(&issued)).execute(&mut *tx).await?;
+        } else if !exists && intent_id.is_some() {
+            sqlx::query("UPDATE agents SET initial_auto_connect_receipt=$5 WHERE (organization_id,workspace_id,machine_id,id)=($1,$2,$3,$4)")
+                .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
+                .bind(Json(serde_json::json!({"receipt": &issued, "harness": harness, "account": caller.account_id})))
+                .execute(&mut *tx).await?;
+        }
         let wake = match wake {
             Some(wake) => wake,
             None => bump_bindings(&mut tx, machine).await?,
@@ -1094,25 +1208,18 @@ async fn mint_auto_connect(
     agent_id: Uuid,
     row: &MachineRow,
     harness: &str,
+    intent_id: Option<Uuid>,
 ) -> Result<AgentAutoConnectIssued> {
-    let config = AgentRuntimeConfig {
-        harness: Some(harness.to_owned()),
-        ..AgentRuntimeConfig::default()
-    };
-    sqlx::query("UPDATE agents SET desired_runtime_config = CASE WHEN desired_runtime_config->>'harness' = $5 THEN desired_runtime_config ELSE $6 END,
-                    observed_runtime_account = NULL, observed_runtime_state = NULL
-        WHERE (organization_id, workspace_id, machine_id, id) = ($1,$2,$3,$4)")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id).bind(harness)
-        .bind(Json(config)).execute(&mut *db).await?;
-    let request_id = Uuid::new_v4();
+    let request_id = intent_id.unwrap_or_else(Uuid::new_v4);
     // The legacy primary key has no redeemable preimage from any API response.
     let expires_at: OffsetDateTime = sqlx::query_scalar("INSERT INTO agent_connect_codes
         (code_hash, organization_id, workspace_id, machine_id, agent_id, issued_by_account_id, expires_at,
          auto_request_id, expected_machine_credential_version, approved_harness)
-        VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp() + interval '10 minutes',$7,$8,$9) RETURNING expires_at")
+        VALUES ($1,$2,$3,$4,$5,$6,clock_timestamp() + interval '10 minutes',$7,$8,$9)
+        ON CONFLICT (auto_request_id) DO NOTHING RETURNING expires_at")
         .bind(Secret::mint()?.verifier().as_slice()).bind(scope.organization_id).bind(scope.workspace_id)
         .bind(machine.id).bind(agent_id).bind(row.owner_account_id).bind(request_id).bind(row.credential_version).bind(harness)
-        .fetch_one(db).await?;
+        .fetch_optional(db).await?.ok_or(AuthError::Conflict)?;
     auto_connect_receipt(agent_id, request_id, expires_at)
 }
 

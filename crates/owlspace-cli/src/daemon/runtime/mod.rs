@@ -18,6 +18,7 @@ mod exec;
 mod fetch;
 mod native;
 mod openclaw;
+pub(super) mod options;
 mod pi;
 mod process;
 #[cfg(test)]
@@ -27,6 +28,7 @@ pub(super) mod qualification;
 mod registry;
 mod rpc;
 mod stdio;
+pub(in crate::daemon) mod toolchain;
 mod websocket;
 #[cfg(all(test, unix))]
 pub(super) use fetch::FetchNotice;
@@ -86,6 +88,7 @@ pub(super) struct PinnedTurn {
     pub state_root: Option<PathBuf>,
     pub account: Option<crate::state::NativeAccount>,
     pub observed_usage: Option<accounts::observed::Sink>,
+    pub session_options: Option<options::Sink>,
     pub runtime_identity: String,
     pub fetched: super::ipc::DeliveryInputFetched,
     pub remote_mcp: Option<RemoteMcp>,

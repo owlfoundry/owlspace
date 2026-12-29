@@ -78,6 +78,10 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
+    pub(super) fn requires_project_root(&self) -> bool {
+        self.local() && self.input_kind == "dm" && self.project_id.is_some()
+    }
+
     pub fn replay_range(&self) -> Option<(i64, i64)> {
         self.replay_from_seq.zip(self.replay_to_seq)
     }
@@ -703,9 +707,11 @@ pub(super) async fn anchor(
             .await?);
     }
     let acl = crate::channels::read_sql("ch", "$5", "'agent'");
-    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT COALESCE(ch.project_id,w.default_project_id) AS project,ch.dm_user_account_id AS dm_owner
+    let project = super::route::DM_PROJECT;
+    let joins = super::route::DM_PROJECT_JOINS;
+    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT COALESCE(ch.project_id,{project},w.default_project_id) AS project,ch.dm_user_account_id AS dm_owner
         FROM channels ch JOIN workspaces w ON (w.organization_id,w.id)=(ch.organization_id,ch.workspace_id)
-        WHERE (ch.organization_id,ch.workspace_id,ch.id)=($1,$2,$3) AND ($6 OR ch.thread_epoch=$4) AND w.status='active' AND ch.archived_at IS NULL AND {acl}")))
+        {joins} WHERE (ch.organization_id,ch.workspace_id,ch.id)=($1,$2,$3) AND ($6 OR ch.thread_epoch=$4) AND w.status='active' AND ch.archived_at IS NULL AND {acl}")))
         .bind(s.organization_id).bind(s.workspace_id).bind(d.channel_id).bind(d.thread_epoch).bind(d.target_agent_id)
         .bind(d.claim_generation.is_some()).fetch_optional(&mut **tx).await?)
 }

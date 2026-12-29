@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use owlspace_client::{ClientError, MachineClient};
 use owlspace_types::fleet::{
-    AgentRuntimeConfig, MachineBindingSnapshot, ProjectDirectories, ProjectDirectory,
+    AgentRuntimeConfig, MachineBindingSnapshot, ProjectDirectories, ProjectDirectoriesV2,
     ReportAgentRuntimeState, ReportRuntimeState, RuntimeConfigSource, normalize_runtime_model_id,
 };
 use tokio::{sync::watch, time};
@@ -19,6 +19,7 @@ use crate::{
 use super::{
     carrier::unauthorized,
     orchestrator::runtime_execution_limit,
+    projects::DirectoryInventory,
     runtime::{self, RuntimeAdapter, accounts::AccountTarget, qualification::InventoryState},
 };
 
@@ -28,7 +29,7 @@ type Selection = Option<(IntegrationSelection, Box<dyn RuntimeAdapter>)>;
 pub(super) struct Settings {
     pub overrides: AgentConfigs,
     pub inventory: InventoryState,
-    pub directories: Vec<ProjectDirectory>,
+    pub directories: DirectoryInventory,
 }
 
 pub(super) struct Report {
@@ -41,7 +42,7 @@ pub(super) struct Report {
         owlspace_types::runtime_accounts::RuntimeAccountProvider,
         Vec<AccountTarget>,
     >,
-    pub directories: Vec<ProjectDirectory>,
+    pub directories: DirectoryInventory,
     pub unavailable: usize,
 }
 
@@ -177,9 +178,14 @@ impl Settings {
         Some((selection, adapter))
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "one binding snapshot determines all report batches"
+    )]
     pub(super) fn report(
         &self,
         snapshot: &MachineBindingSnapshot,
+        session_options: &runtime::options::Snapshots,
         mut manifest: impl FnMut(AgentKey) -> Option<IntegrationSelection>,
         mut connected: impl FnMut(AgentKey) -> bool,
         mut auto_connect_pending: impl FnMut(AgentKey) -> bool,
@@ -260,6 +266,10 @@ impl Settings {
                     agent_id: key.agent_id,
                     effective: effective.config,
                     config_source: effective.source,
+                    session_options: session_options.get(&key).and_then(|snapshot| {
+                        let identity = selected.as_ref()?.1.probe()?;
+                        (snapshot.identity == identity).then(|| snapshot.options.clone())
+                    }),
                 });
             }
         }
@@ -268,9 +278,19 @@ impl Settings {
         let mut runtime = Vec::new();
         // An empty batch still replaces the Machine's harness list.
         loop {
+            let mut batch = Vec::new();
+            let mut bytes = 0;
+            while let Some(agent) = agents.peek() {
+                let size = serde_json::to_vec(agent).map_or(0, |json| json.len() + 1);
+                if batch.len() == 2048 || bytes + size > 1024 * 1024 {
+                    break;
+                }
+                bytes += size;
+                batch.push(agents.next().expect("peeked row"));
+            }
             runtime.push(ReportRuntimeState {
                 harnesses: inventory.report(),
-                agents: agents.by_ref().take(2048).collect(),
+                agents: batch,
             });
             if agents.peek().is_none() {
                 break;
@@ -288,12 +308,76 @@ impl Settings {
     }
 }
 
+#[derive(Default)]
+struct DirectoryPublication {
+    settled: Option<ProjectDirectoriesV2>,
+    legacy_generation: Option<uuid::Uuid>,
+}
+
+impl DirectoryPublication {
+    async fn publish(
+        &mut self,
+        machine: &MachineClient,
+        inventory: &DirectoryInventory,
+    ) -> Result<(), ClientError> {
+        let content = &inventory.content;
+        if self
+            .legacy_generation
+            .is_some_and(|generation| generation != inventory.generation)
+        {
+            self.legacy_generation = None;
+            self.settled = None;
+        }
+        if self.settled.as_ref() == Some(content) {
+            return Ok(());
+        }
+        let result = if self.legacy_generation.is_none() {
+            match machine.put_project_directories_v2(content).await {
+                Err(
+                    ClientError::NotFound
+                    | ClientError::HttpStatus(reqwest::StatusCode::METHOD_NOT_ALLOWED),
+                ) => {
+                    self.legacy_generation = Some(inventory.generation);
+                    Self::publish_legacy(machine, content).await
+                }
+                result => result,
+            }
+        } else {
+            Self::publish_legacy(machine, content).await
+        };
+        let result = match result {
+            Err(ClientError::HttpStatus(status)) if status.as_u16() == 413 => {
+                eprintln!(
+                    "owlspace daemon: project directory report rejected (HTTP 413, {} directories); reduce project scan roots or raise the ingress request-body limit",
+                    content.directories.len()
+                );
+                Ok(())
+            }
+            result => result,
+        };
+        // A lost response can follow a committed PUT, so clear the previous settlement on failure.
+        self.settled = result.is_ok().then(|| content.clone());
+        result
+    }
+
+    async fn publish_legacy(
+        machine: &MachineClient,
+        content: &ProjectDirectoriesV2,
+    ) -> Result<(), ClientError> {
+        machine
+            .put_project_directories(&ProjectDirectories {
+                directories: content.directories.clone(),
+            })
+            .await
+    }
+}
+
 pub(super) async fn publish(
     machine: MachineClient,
     mut reports: watch::Receiver<Option<std::sync::Arc<Report>>>,
     revoked: watch::Sender<bool>,
 ) {
-    let mut settled_directories = None;
+    let mut directories = DirectoryPublication::default();
     while reports.changed().await.is_ok() {
         let Some(report) = reports.borrow_and_update().clone() else {
             continue;
@@ -303,29 +387,7 @@ pub(super) async fn publish(
         let mut delay = Duration::from_secs(1);
         loop {
             // Try both independently: a transient runtime error must not starve directory reporting.
-            let directory_result = if settled_directories.as_ref() == Some(&report.directories) {
-                Ok(())
-            } else {
-                let result = machine
-                    .put_project_directories(&ProjectDirectories {
-                        directories: report.directories.clone(),
-                    })
-                    .await;
-                // A failed response can follow a committed PUT. In that case even the
-                // previously published set may need to be sent again after a reload.
-                let result = match result {
-                    Err(ClientError::HttpStatus(status)) if status.as_u16() == 413 => {
-                        eprintln!(
-                            "owlspace daemon: project directory report rejected (HTTP 413, {} directories); reduce project scan roots and reload, or raise the ingress request-body limit and restart the daemon to resend an unchanged inventory",
-                            report.directories.len()
-                        );
-                        Ok(())
-                    }
-                    result => result,
-                };
-                settled_directories = result.is_ok().then(|| report.directories.clone());
-                result
-            };
+            let directory_result = directories.publish(&machine, &report.directories).await;
             if directory_result.as_ref().is_err_and(unauthorized) {
                 revoked.send_replace(true);
                 return;
@@ -410,7 +472,7 @@ fn selected_adapter_resolves_namespaced_model_and_admission_limit() {
     let mut settings = Settings {
         overrides: AgentConfigs::default(),
         inventory: InventoryState::Probed(super::runtime::qualification::Inventory::default()),
-        directories: vec![],
+        directories: DirectoryInventory::default(),
     };
     let (effective, adapter) = settings.select(key, None, Some(manifest.clone()));
     assert!(adapter.is_some());
@@ -473,7 +535,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
     let settings = Settings {
         overrides,
         inventory: InventoryState::Probed(super::runtime::qualification::Inventory::default()),
-        directories: vec![],
+        directories: DirectoryInventory::default(),
     };
     let remote = AgentRuntimeConfig {
         harness: Some("codex".into()),
@@ -483,6 +545,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
         ..Default::default()
     };
     let snapshot = MachineBindingSnapshot {
+        runtime_option_catalog_request: None,
         organization_id: Uuid::new_v4(),
         machine_id: Uuid::new_v4(),
         binding_version: 2,
@@ -515,7 +578,13 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
                 .collect(),
         }],
     };
-    let report = settings.report(&snapshot, |_| None, |_| false, |_| false);
+    let report = settings.report(
+        &snapshot,
+        &BTreeMap::default(),
+        |_| None,
+        |_| false,
+        |_| false,
+    );
     let sizes: Vec<_> = report
         .runtime
         .iter()
@@ -540,9 +609,74 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
 }
 
 #[tokio::test]
+async fn directory_report_falls_back_only_when_the_v2_route_is_unavailable() {
+    use axum::{Router, http::StatusCode, routing::put};
+    use owlspace_client::{MachineCredential, OwlSpaceClient};
+    use owlspace_types::fleet::ProjectDirectory;
+    use std::sync::{Arc, Mutex};
+
+    for (status, fallback) in [
+        (StatusCode::NOT_FOUND, true),
+        (StatusCode::METHOD_NOT_ALLOWED, true),
+        (StatusCode::FORBIDDEN, false),
+        (StatusCode::SERVICE_UNAVAILABLE, false),
+    ] {
+        let calls = Arc::new(Mutex::new(Vec::new()));
+        let v2 = calls.clone();
+        let v1 = calls.clone();
+        let router = Router::new()
+            .route(
+                "/api/machine/project-directories/v2",
+                put(move || async move {
+                    v2.lock().unwrap().push(2);
+                    status
+                }),
+            )
+            .route(
+                "/api/machine/project-directories",
+                put(move || async move {
+                    v1.lock().unwrap().push(1);
+                    StatusCode::NO_CONTENT
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let machine = OwlSpaceClient::new(&format!("http://{}", listener.local_addr().unwrap()))
+            .unwrap()
+            .machine(MachineCredential::new("fixture").unwrap());
+        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+        let mut state = DirectoryPublication::default();
+        let mut report = DirectoryInventory {
+            generation: uuid::Uuid::new_v4(),
+            content: ProjectDirectoriesV2 {
+                directories: vec![ProjectDirectory {
+                    name: "alpha".into(),
+                    path: "/alpha".into(),
+                }],
+                suggestions: Vec::new(),
+            },
+        };
+        assert_eq!(state.publish(&machine, &report).await.is_ok(), fallback);
+        report.content.directories[0].path = "/beta".into();
+        assert_eq!(state.publish(&machine, &report).await.is_ok(), fallback);
+        report.generation = uuid::Uuid::new_v4();
+        assert_eq!(state.publish(&machine, &report).await.is_ok(), fallback);
+        assert_eq!(
+            calls.lock().unwrap().as_slice(),
+            if fallback {
+                &[2, 1, 1, 2, 1][..]
+            } else {
+                &[2, 2, 2]
+            }
+        );
+        server.abort();
+    }
+}
+
+#[tokio::test]
 async fn directory_report_does_not_retry_413_until_the_inventory_changes() {
     use axum::{Router, http::StatusCode, routing::put};
     use owlspace_client::{MachineCredential, OwlSpaceClient};
+    use owlspace_types::fleet::ProjectDirectory;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -553,7 +687,7 @@ async fn directory_report_does_not_retry_413_until_the_inventory_changes() {
     let (runtime_sent, mut runtime_received) = tokio::sync::mpsc::unbounded_channel();
     let router = Router::new()
         .route(
-            "/api/machine/project-directories",
+            "/api/machine/project-directories/v2",
             put(move || async move {
                 if count.fetch_add(1, Ordering::SeqCst) == 0 {
                     StatusCode::PAYLOAD_TOO_LARGE
@@ -587,10 +721,16 @@ async fn directory_report_does_not_retry_413_until_the_inventory_changes() {
             native_candidates: std::collections::BTreeMap::new(),
             codex_targets: Vec::new(),
             shared_targets: std::collections::BTreeMap::new(),
-            directories: vec![ProjectDirectory {
-                name: "project".into(),
-                path: path.into(),
-            }],
+            directories: DirectoryInventory {
+                content: ProjectDirectoriesV2 {
+                    directories: vec![ProjectDirectory {
+                        name: "project".into(),
+                        path: path.into(),
+                    }],
+                    suggestions: Vec::new(),
+                },
+                generation: uuid::Uuid::nil(),
+            },
             unavailable: 0,
         })));
         time::timeout(Duration::from_secs(2), runtime_received.recv())

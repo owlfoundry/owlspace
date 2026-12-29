@@ -588,11 +588,11 @@ impl Job {
         let mut project_pin_changed = false;
         if !self.context.project_current(&self.plan, &binding) {
             match binding.project.as_ref() {
-                Some(project) if self.plan.pin.is_multi_root() && project.roots.len() > 1 => {
+                Some(_) if self.plan.pin.requires_existing_roots(&self.plan.offer) => {
                     // Claim solely to settle the unusable multi-root attempt.
                     *project_failure = true;
                 }
-                Some(project) if !self.plan.pin.is_multi_root() && project.roots.len() == 1 => {
+                Some(project) if project.roots.len() == 1 => {
                     project_pin_changed = true;
                 }
                 _ => {
@@ -671,7 +671,7 @@ impl Job {
     }
 
     fn project_roots_unavailable(&self) -> bool {
-        self.plan.pin.is_multi_root()
+        self.plan.pin.requires_existing_roots(&self.plan.offer)
             && self
                 .context
                 .binding(&self.plan.offer)
@@ -853,15 +853,7 @@ impl Job {
                 Some(
                     adapter.start(PinnedTurn {
                         cwd: self.plan.pin.cwd.clone(),
-                        additional_dirs: self
-                            .plan
-                            .pin
-                            .project
-                            .as_ref()
-                            .into_iter()
-                            .flat_map(crate::state::ProjectPin::additional_dirs)
-                            .cloned()
-                            .collect(),
+                        additional_dirs: self.plan.pin.additional_dirs().cloned().collect(),
                         state_root: self
                             .context
                             .state
@@ -871,6 +863,13 @@ impl Job {
                         invocation,
                         account,
                         observed_usage,
+                        session_options: Some(self.context.session_options.sink(
+                            crate::state::AgentKey {
+                                workspace_id: self.key.workspace_id,
+                                agent_id: self.plan.offer.target_agent_id,
+                            },
+                            self.plan.runtime_identity.clone(),
+                        )),
                         fetched: self.fetch_fence(&turn),
                         remote_mcp: (self.plan.channel == "acp").then(|| RemoteMcp {
                             origin: self.context.profile.origin().to_owned(),
@@ -1859,6 +1858,7 @@ mod tests {
         let state = home.profile(&alias).unwrap();
         state
             .sync_agents(&MachineBindingSnapshot {
+                runtime_option_catalog_request: None,
                 organization_id: org,
                 machine_id: profile.machine_id,
                 binding_version: 1,
@@ -1901,7 +1901,7 @@ mod tests {
         let (_settings, settings) = watch::channel(Settings {
             overrides: AgentConfigs::default(),
             inventory: InventoryState::Probed(Inventory::default()),
-            directories: vec![],
+            directories: crate::daemon::projects::DirectoryInventory::default(),
         });
         let (_applied, applied) = watch::channel(Applied {
             version: Some(1),
@@ -1922,6 +1922,7 @@ mod tests {
             draining: Arc::default(),
             stop,
             observed_usage: crate::daemon::runtime::accounts::observed::Observed::default(),
+            session_options: crate::daemon::runtime::options::Observed::default(),
         });
         let key = AttemptKey {
             workspace_id,
@@ -1942,6 +1943,7 @@ mod tests {
             board_id: Some(board_id),
             channel_id: None,
             thread_epoch: None,
+            require_project_root: None,
             automation_run_id: None,
             route: WakeupRoute::Greenfield,
         };
@@ -1949,6 +1951,7 @@ mod tests {
         let plan = AttemptPlan {
             offer,
             pin: crate::state::RoutePin {
+                mode: owlspace_types::fleet::WorkspaceDirectoryMode::Direct,
                 cwd: cwd.clone(),
                 project: None,
             },

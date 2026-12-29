@@ -414,3 +414,65 @@ async fn assert_fenced_project_pages(
         Err(owlspace_client::ClientError::Conflict(_))
     ));
 }
+
+#[tokio::test]
+async fn directory_v2_keeps_group_order_after_directory_sort_and_v1_replaces_groups() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let (machine, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
+    let report = json!({"directories":[{"name":"Zeta","path":"/work/z"},{"name":"Alpha","path":"/work/a"},{"name":"Middle","path":"/work/m"}],
+        "suggestions":[{"harness":"a13n-harness-ui","name":"Fixture","roots":[0,2,1]}]});
+    let catalog = format!("{}/project-directories", binding(f.scope, machine));
+    let get = || async {
+        expect(
+            call(&f.app, Method::GET, &catalog, Value::Null, Some(&f.owner)).await,
+            S::OK,
+        )
+        .await
+    };
+    expect(
+        transport(
+            &f.app,
+            Method::PUT,
+            &format!("{M}/project-directories/v2"),
+            report.clone(),
+            Some(&token),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let found = get().await;
+    assert_eq!(found["directories"][0]["name"], "Alpha");
+    assert_eq!(found["suggestions"][0]["roots"], json!([2, 1, 0]));
+    let mut invalid = report.clone();
+    invalid["suggestions"][0]["roots"] = json!([0, 0]);
+    expect(
+        transport(
+            &f.app,
+            Method::PUT,
+            &format!("{M}/project-directories/v2"),
+            invalid,
+            Some(&token),
+        )
+        .await,
+        S::BAD_REQUEST,
+    )
+    .await;
+    assert_eq!(get().await, found);
+    expect(
+        transport(
+            &f.app,
+            Method::PUT,
+            &format!("{M}/project-directories"),
+            json!({"directories":report["directories"]}),
+            Some(&token),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    assert!(get().await["suggestions"].is_null());
+}

@@ -15,7 +15,7 @@ use super::{
 const LOCAL: &str = "agents.local.toml";
 const SYNCED: &str = "agents.synced.toml";
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct AgentKey {
     pub workspace_id: Uuid,
     pub agent_id: Uuid,
@@ -118,6 +118,25 @@ pub fn merge_runtime_config(
         channel: field!(channel),
         model: field!(model),
         reasoning_effort: field!(reasoning_effort),
+        workspace_directory_mode: field!(workspace_directory_mode),
+        acp_config_options: {
+            let extras = |config: Option<&AgentRuntimeConfig>| {
+                config
+                    .map(|c| c.acp_config_options.clone())
+                    .filter(|map| !map.is_empty())
+            };
+            if let Some(options) = extras(local) {
+                source = RuntimeConfigSource::LocalOverride;
+                options
+            } else if let Some(options) = extras(remote) {
+                if source != RuntimeConfigSource::LocalOverride {
+                    source = RuntimeConfigSource::RemoteDesired;
+                }
+                options
+            } else {
+                auto.acp_config_options.clone()
+            }
+        },
         max_concurrent_turns: {
             if let Some(value) = local.and_then(|config| config.max_concurrent_turns) {
                 source = RuntimeConfigSource::LocalOverride;

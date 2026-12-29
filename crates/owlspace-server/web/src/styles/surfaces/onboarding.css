@@ -120,3 +120,150 @@
     gap: 0 0.75rem;
   }
 }
+
+.agent-setup-meter {
+  display: grid;
+  gap: 0.375rem;
+  color: var(--owl-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.agent-setup-meter progress {
+  inline-size: 100%;
+  block-size: 0.375rem;
+  overflow: hidden;
+  border: 0;
+  border-radius: 100px;
+  accent-color: var(--owl-accent);
+  background: var(--owl-border);
+}
+
+.agent-setup-meter progress::-webkit-progress-bar {
+  background: var(--owl-border);
+}
+.agent-setup-meter progress::-webkit-progress-value {
+  background: var(--owl-accent);
+}
+.agent-setup-meter progress::-moz-progress-bar {
+  background: var(--owl-accent);
+}
+
+.agent-setup-select-list {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr));
+  gap: 0.5rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.agent-setup-section {
+  display: grid;
+  gap: 0.5rem;
+  min-inline-size: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.agent-setup-section legend {
+  margin-block-end: 0.5rem;
+  padding: 0;
+  font-weight: 620;
+}
+
+.agent-setup-group h4 {
+  margin: 0;
+  font-size: 0.8125rem;
+  font-weight: 560;
+  color: var(--owl-muted);
+}
+.agent-setup-group summary {
+  padding-block: 0.375rem;
+  color: var(--owl-muted);
+  cursor: pointer;
+}
+.agent-setup-group summary small {
+  margin-inline-start: 0.375rem;
+}
+.agent-setup-group > .agent-setup-choice {
+  margin-block: 0.375rem;
+}
+.agent-setup-group[open] > summary {
+  margin-block-end: 0.375rem;
+}
+
+.agent-setup-choice {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.625rem;
+  padding: 0.625rem 0.75rem;
+  min-inline-size: 0;
+  border: 1px solid var(--owl-border);
+  border-radius: var(--radius-md);
+  overflow-wrap: anywhere;
+  cursor: pointer;
+  background: var(--owl-surface);
+}
+
+.agent-setup-choice:has(:checked) {
+  border-color: var(--owl-border-strong);
+  background: var(--owl-surface-selected);
+}
+.agent-setup-choice:has(:disabled) {
+  cursor: default;
+}
+.agent-setup-choice:hover:not(:has(:disabled, :checked)) {
+  background: var(--owl-surface-hover);
+}
+.agent-setup-choice > span {
+  flex: 1;
+  min-inline-size: 0;
+}
+.agent-setup-choice strong {
+  display: block;
+  font-size: 0.875rem;
+  font-weight: 560;
+}
+.agent-setup-choice small {
+  display: block;
+  color: var(--owl-muted);
+}
+.agent-setup-choice > :is(input, img) {
+  margin-block-start: 0.125rem;
+}
+.agent-setup-roots {
+  display: grid;
+  gap: 0.25rem;
+  margin-block-start: 0.375rem;
+  font-size: 0.8125rem;
+}
+.agent-setup-roots > span {
+  display: flex;
+  gap: 0.5rem;
+  flex-wrap: wrap;
+}
+.agent-option-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 10rem), 1fr));
+  gap: 0.5rem;
+}
+.agent-setup-actions {
+  border-block-start: 1px solid var(--owl-border);
+  padding-block-start: 0.625rem;
+}
+.agent-setup-actions .button {
+  white-space: normal;
+}
+.agent-setup-result {
+  display: grid;
+  gap: 0.375rem;
+}
+.agent-setup-result-meta {
+  gap: 0.125rem;
+  color: var(--owl-muted);
+}
+.agent-setup-ready {
+  color: var(--owl-success);
+  font-weight: 560;
+}

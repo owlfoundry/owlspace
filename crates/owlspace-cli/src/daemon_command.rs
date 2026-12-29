@@ -222,6 +222,7 @@ async fn runtime_accounts(
     provider: Option<RuntimeAccountProvider>,
     region: Option<&str>,
 ) -> Result {
+    daemon::refresh_runtime_search(home)?;
     let state = home.profile(profile)?;
     let parse_slot = || state.resolve_runtime_account_slot(slot.ok_or(StateError::InvalidState)?);
     let mut result = match mode {

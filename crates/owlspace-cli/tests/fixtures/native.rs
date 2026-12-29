@@ -368,6 +368,10 @@ fn acp(mode: &str) {
         &init,
         &[r#""method":"initialize""#, r#""protocolVersion":1"#],
     );
+    if mode.starts_with("acp-options") {
+        acp_options(&init, mode);
+        return;
+    }
     let configured_request = fs::read_to_string(".fixture-request").ok();
     let request = configured_request.as_deref().unwrap_or("session/request_permission");
     if mode == "acp-interactive-setup" {
@@ -545,6 +549,49 @@ fn acp(mode: &str) {
 fn acp_fixture_error(request: &str) {
     let error = fs::read_to_string(".fixture-rpc-error").unwrap();
     send(format!(r#"{{"jsonrpc":"2.0","id":{},"error":{error}}}"#, field(request, "id")));
+}
+
+fn acp_options(init: &str, mode: &str) {
+    reply(init, r#"{"protocolVersion":1,"agentCapabilities":{"sessionCapabilities":{"options":{}}}}"#);
+    let catalog = |model, effort, reasoning, fast| {
+        let select = |id, category, current, first, second| format!(r#"{{"type":"select","id":"{id}","name":"{id}","category":"{category}","currentValue":"{current}","options":[{{"value":"{first}","name":"{first}"}},{{"value":"{second}","name":"{second}"}}]}}"#);
+        format!(r#"{{"sessionId":"options-session","configOptions":[{},{},{},{}]}}"#,
+            select("depth", "thought_level", effort, "medium", if model == "next" { "high" } else { "low" }),
+            select("reasoning_mode", "inference", reasoning, "standard", "pro"),
+            select("fast", "inference", fast, "off", "on"),
+            select("provider_model", "model", model, "base", "next"))
+    };
+    let establish = read();
+    if mode == "acp-options-preview" {
+        expect(&establish, &["session/options"]);
+        fs::write("preview-options", "enumerated").unwrap();
+        reply(&establish, &catalog("next", "medium", "standard", "off"));
+        if read().contains("session/new") {
+            fs::write("preview-created-session", "unexpected").unwrap();
+        }
+        return;
+    }
+    expect(&establish, &["session/new"]);
+    reply(&establish, &catalog("base", "medium", "standard", "off"));
+    let model = read();
+    expect(&model, &["session/set_config_option", r#""configId":"provider_model""#, r#""value":"next""#]);
+    reply(&model, &catalog("next", "medium", "standard", "off"));
+    let effort = read();
+    expect(&effort, &["session/set_config_option", r#""configId":"depth""#, r#""value":"high""#]);
+    reply(&effort, &catalog("next", "high", "standard", "off"));
+    let reasoning = read();
+    expect(&reasoning, &["session/set_config_option", r#""configId":"reasoning_mode""#, r#""value":"pro""#]);
+    reply(&reasoning, &catalog("next", "high", "pro", "off"));
+    let fast = read();
+    expect(&fast, &["session/set_config_option", r#""configId":"fast""#, r#""value":"on""#]);
+    fs::write("options-applied-in-order", "ok").unwrap();
+    reply(&fast, &catalog("next", if mode == "acp-options-reset" { "medium" } else { "high" }, "pro", "on"));
+    let prompt = read();
+    if prompt.contains("session/prompt") {
+        fs::write("options-prompted", "ok").unwrap();
+        acp_update("options-session", "fixture response");
+        reply(&prompt, r#"{"stopReason":"end_turn"}"#);
+    }
 }
 
 fn acp_update(session: &str, text: &str) {

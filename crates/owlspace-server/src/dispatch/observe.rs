@@ -322,7 +322,7 @@ impl DispatchObserver {
         if targets.is_empty() {
             return Ok(effects);
         }
-        let project = super::route::channel_project(tx, scope, channel.project_id).await?;
+        let (project, _) = super::route::channel_project(tx, scope, channel.id).await?;
         let anchor = Anchor::Channel {
             id: channel.id,
             epoch: channel.thread_epoch,

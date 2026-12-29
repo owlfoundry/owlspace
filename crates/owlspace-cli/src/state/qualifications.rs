@@ -57,10 +57,20 @@ pub(crate) struct Installation {
     pub harness: String,
     pub channel: String,
     pub binary_canonical_path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entry_dir: Option<PathBuf>,
     pub binary_fingerprint: BinaryFingerprint,
     // Older evidence loads for compatibility but cannot match a current launch.
     #[serde(default)]
     pub launch_digest: String,
+}
+
+impl Installation {
+    pub(crate) fn matches_executable(&self, canonical: &Path, entry: &Path) -> bool {
+        canonical == self.binary_canonical_path
+            && self.entry_dir.as_deref().or_else(|| canonical.parent()) == Some(entry)
+            && self.binary_fingerprint.matches_file(canonical)
+    }
 }
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

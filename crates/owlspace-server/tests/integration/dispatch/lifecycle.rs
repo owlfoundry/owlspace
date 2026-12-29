@@ -1096,6 +1096,138 @@ async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one conversation exercises all three project precedence levels"
+)]
+async fn local_dm_project_precedence_supersedes_only_changed_unclaimed_routes() {
+    use crate::common::auth::{PASSWORD, call, expect, login};
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    let (machine, epoch) = open_carrier(&f, target.agent_id, &gateway, true).await;
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    let base = format!(
+        "/api/browser/organizations/{}/workspaces/{}",
+        f.scope.organization_id, f.scope.workspace_id
+    );
+    let mut projects = Vec::new();
+    for name in ["Workspace default", "Agent default", "DM override"] {
+        let response = expect(
+            call(
+                &f.app,
+                Method::POST,
+                &format!("{base}/projects"),
+                json!({"name":name}),
+                Some(&browser),
+            )
+            .await,
+            StatusCode::CREATED,
+        )
+        .await;
+        projects.push(Uuid::parse_str(response["project_id"].as_str().unwrap()).unwrap());
+    }
+    let [workspace, agent_project, explicit] = projects.try_into().unwrap();
+    sqlx::query("UPDATE workspaces SET default_project_id=$2 WHERE id=$1")
+        .bind(f.scope.workspace_id)
+        .bind(workspace)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let set_agent = |expected, selection| {
+        let f = &f;
+        let browser = &browser;
+        let endpoint = format!(
+            "{base}/machines/{machine}/agents/{}/default-project",
+            target.agent_id
+        );
+        async move {
+            expect(
+                call(
+                    &f.app,
+                    Method::PUT,
+                    &endpoint,
+                    json!({"expected_default_project_id":expected,"default_project_id":selection}),
+                    Some(browser),
+                )
+                .await,
+                StatusCode::NO_CONTENT,
+            )
+            .await;
+        }
+    };
+    let channels = Channels::new(&f.auth);
+    let caller = channels::Caller::Human(account(&f));
+    let first = channels
+        .send_dm(
+            f.scope,
+            caller,
+            target.agent_id,
+            1,
+            message("Workspace", None),
+        )
+        .await
+        .unwrap();
+    let mut dm = first.channel.unwrap();
+    let assert_route = |delivery, state, project| {
+        let f = &f;
+        async move {
+            let row: (String, Option<Uuid>, Option<String>) =
+                sqlx::query_as("SELECT state,project_id,reason FROM deliveries WHERE id=$1")
+                    .bind(delivery)
+                    .fetch_one(&f.pool)
+                    .await
+                    .unwrap();
+            assert_eq!(row.0, state);
+            assert_eq!(row.1, Some(project));
+            if state == "superseded" {
+                assert_eq!(row.2.as_deref(), Some("project_route_changed"));
+            }
+        }
+    };
+    let first_id = channel_delivery(&f, first.message_id.unwrap()).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    assert_route(first_id, "offered", workspace).await;
+    set_agent(None, Some(agent_project)).await;
+    assert_route(first_id, "superseded", workspace).await;
+
+    let second = send(&f, &channels, caller, &dm, "Agent", None).await;
+    let second_id = channel_delivery(&f, second.message_id.unwrap()).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    assert_route(second_id, "offered", agent_project).await;
+    let frame = gateway.wakeup(second_id, epoch, 1).unwrap();
+    assert_eq!(frame["frame"]["require_project_root"], true);
+    assert_eq!(frame["frame"]["route"]["project_id"], json!(agent_project));
+
+    dm = channels
+        .apply(
+            f.scope,
+            caller,
+            dm.id,
+            channels::Command::SetProject {
+                expected_revision: dm.revision,
+                project_id: Some(explicit),
+            },
+        )
+        .await
+        .unwrap()
+        .channel
+        .unwrap();
+    assert_route(second_id, "superseded", agent_project).await;
+    let third = send(&f, &channels, caller, &dm, "Explicit", None).await;
+    let third_id = channel_delivery(&f, third.message_id.unwrap()).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    assert_route(third_id, "offered", explicit).await;
+    set_agent(Some(agent_project), None).await;
+    assert_route(third_id, "offered", explicit).await;
+}
+
+#[tokio::test]
 async fn dm_claim_pages_its_fixed_range_and_failure_notifies_only_the_owner() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;

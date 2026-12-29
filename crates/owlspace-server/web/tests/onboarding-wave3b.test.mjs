@@ -41,12 +41,12 @@ function byText(dom, tag, text) {
     (el) => el.tagName === tag && el.textContent === text,
   )[0];
 }
-async function waitFor(check) {
+async function waitFor(check, detail = () => "expected state did not render") {
   for (let i = 0; i < 80; i++) {
     if (check()) return;
     await act(() => delay(15));
   }
-  assert.ok(check(), "expected state did not render");
+  assert.ok(check(), detail());
 }
 async function click(dom, name) {
   const button = byText(dom, "BUTTON", name);
@@ -55,6 +55,25 @@ async function click(dom, name) {
   await act(async () => {
     dom.reactProps(button).onClick();
   });
+}
+
+async function chooseProject(dom, name) {
+  const findLabel = () =>
+    dom.findAll(
+      dom.container,
+      (el) => el.tagName === "LABEL" && el.textContent.startsWith(name),
+    )[0];
+  await waitFor(
+    findLabel,
+    () => `${name} not found in ${dom.container.textContent}`,
+  );
+  const label = findLabel();
+  const [radio] = dom.findAll(
+    label,
+    (el) => el.tagName === "INPUT" && el.type === "radio",
+  );
+  assert.ok(radio, name);
+  await act(() => dom.reactProps(radio).onChange());
 }
 
 function mockApi(handler) {
@@ -99,14 +118,13 @@ test("Auto-connect requires owner and supported detection; every readiness fact 
   assert.equal(stage({ credential_active: false }, "2026-01-01"), "failed");
 });
 
-test("RegisterAgent reuses the detected-runtime picker, preserves partial receipts, and fences the optional DM project", async (t) => {
+test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings separate and retries partial failures without editing the DM", async (t) => {
   const dom = createTestDom();
   const issued = [];
   const agents = [];
   const patches = [];
   const opened = [];
   const dm = { id: "dm", revision: 4, project_id: null };
-  let conflict = true;
   const project = {
     project_id: "studio",
     name: "Studio",
@@ -154,14 +172,7 @@ test("RegisterAgent reuses the detected-runtime picker, preserves partial receip
           });
         if (url.includes("/agent-dms/")) return Response.json(dm);
         if (url.endsWith("/channels/dm")) {
-          if (request.method === "PATCH") {
-            patches.push(await request.json());
-            if (conflict) {
-              dm.project_id = "existing";
-              dm.revision++;
-              return new Response(null, { status: 409 });
-            }
-          }
+          if (request.method === "PATCH") patches.push(await request.json());
           return Response.json(dm);
         }
         return Response.json([]);
@@ -172,7 +183,10 @@ test("RegisterAgent reuses the detected-runtime picker, preserves partial receip
   const { RegisterAgent } = await vite.ssrLoadModule(
     "/src/pages/fleet/Agents.tsx",
   );
-  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
   try {
     await act(() =>
       root.render(
@@ -196,12 +210,6 @@ test("RegisterAgent reuses the detected-runtime picker, preserves partial receip
         ),
       ),
     );
-    const grants = dom.findAll(
-      dom.container,
-      (el) => el.tagName === "INPUT" && el.name === "permissions",
-    );
-    assert.equal(grants.length, 4);
-    assert.ok(grants.every((el) => dom.reactProps(el).checked));
     const boxes = dom.findAll(
       dom.container,
       (el) => el.tagName === "INPUT" && el.type === "checkbox" && !el.name,
@@ -209,10 +217,26 @@ test("RegisterAgent reuses the detected-runtime picker, preserves partial receip
     assert.equal(boxes.length, 3);
     assert.equal(dom.reactProps(boxes[2]).disabled, true);
     assert.equal(dom.reactProps(boxes[2]).checked, false);
+    await click(dom, "Configure 2 selected");
+    await waitFor(
+      () => byText(dom, "BUTTON", "Add and continue"),
+      () => dom.container.textContent,
+    );
+    const grants = dom.findAll(
+      dom.container,
+      (el) => el.tagName === "INPUT" && el.type === "checkbox",
+    );
+    assert.equal(grants.length, 4);
+    assert.ok(grants.every((el) => dom.reactProps(el).checked));
+    assert.ok(byText(dom, "BUTTON", "Add and continue").disabled);
     await act(() =>
       dom.reactProps(grants[2]).onChange({ currentTarget: { checked: false } }),
     );
-    await click(dom, "Add 2 Agents");
+    await waitFor(() => dom.container.textContent.includes("Studio"));
+    await chooseProject(dom, "Studio");
+    await click(dom, "Add and continue");
+    await chooseProject(dom, "Skip choosing a project");
+    await click(dom, "Add and continue");
     await waitFor(
       () =>
         byText(dom, "BUTTON", "Start conversation") &&
@@ -222,11 +246,17 @@ test("RegisterAgent reuses the detected-runtime picker, preserves partial receip
       "claude",
       "codex",
     ]);
-    assert.ok(
-      issued.every(
-        ({ agent }) => agent.permissions.join() === "read,write,dispatch",
-      ),
-    );
+    const claude = issued.find(({ harness }) => harness === "claude");
+    const codexSetup = issued.find(({ harness }) => harness === "codex");
+    assert.deepEqual(claude.agent.permissions, ["read", "write", "dispatch"]);
+    assert.equal(claude.default_project_id, "studio");
+    assert.deepEqual(codexSetup.agent.permissions, [
+      "read",
+      "write",
+      "automation_write",
+      "dispatch",
+    ]);
+    assert.equal(codexSetup.default_project_id, null);
     await click(dom, "Retry");
     await act(() =>
       queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
@@ -249,10 +279,23 @@ test("RegisterAgent reuses the detected-runtime picker, preserves partial receip
     await act(() =>
       queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
     );
-    await waitFor(() => byText(dom, "A", "Agent details"));
-    assert.equal(
-      byText(dom, "A", "Agent details").getAttribute("href"),
-      `/agents?agent=${firstCodex.agent.agent_id}`,
+    await waitFor(
+      () =>
+        dom.findAll(
+          dom.container,
+          (el) =>
+            el.tagName === "BUTTON" && el.textContent === "Start conversation",
+        ).length === 1,
+    );
+    assert.ok(
+      dom.findAll(
+        dom.container,
+        (el) =>
+          el.tagName === "A" &&
+          el.textContent === "Agent details" &&
+          el.getAttribute("href") ===
+            `/agents?agent=${firstCodex.agent.agent_id}`,
+      ).length === 1,
     );
     assert.equal(byText(dom, "BUTTON", "Retry"), undefined);
     agents.splice(agents.indexOf(codex), 1);
@@ -264,26 +307,13 @@ test("RegisterAgent reuses the detected-runtime picker, preserves partial receip
     await waitFor(() => issued.length === 4);
     assert.deepEqual(issued.at(-1), firstCodex);
     assert.equal(opened.length, 0);
-    await click(dom, "Use Studio");
-    await click(dom, "Start conversation with Studio");
-    await waitFor(() => patches.length === 1);
-    assert.deepEqual(patches[0], {
-      action: "set_project",
-      expected_revision: 4,
-      project_id: "studio",
-    });
-    assert.deepEqual(opened, []);
-    conflict = false;
-    await waitFor(
-      () => !byText(dom, "BUTTON", "Start conversation with Studio").disabled,
-    );
-    await click(dom, "Start conversation with Studio");
+    await click(dom, "Start conversation");
     await waitFor(() => opened.length === 1);
     assert.deepEqual(opened, ["dm"]);
-    assert.equal(
-      patches.length,
-      1,
-      "preserve the explicit project set by the other editor",
+    assert.deepEqual(
+      patches,
+      [],
+      "the initial Agent project does not mutate the DM",
     );
   } finally {
     await act(() => root.unmount());
@@ -320,7 +350,10 @@ test("An unchanged Machine snapshot does not delay retry after an auto-connect r
     },
     { dom },
   );
-  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
   const { AutoConnectPicker } = await vite.ssrLoadModule(
     "/src/pages/fleet/AutoConnectPicker.tsx",
   );
@@ -341,14 +374,28 @@ test("An unchanged Machine snapshot does not delay retry after an auto-connect r
         ),
       ),
     );
-    await click(dom, "Add 1 Agent");
-    await waitFor(() => reads === 1);
-    assert.match(dom.container.textContent, /Waiting for Machine/);
+    await click(dom, "Configure 1 selected");
+    await chooseProject(dom, "Skip choosing a project");
+    await click(dom, "Add and continue");
+    await waitFor(
+      () =>
+        reads > 0 && dom.container.textContent.includes("Waiting for Machine"),
+    );
+    const initialReads = reads;
     await waitFor(() => byText(dom, "BUTTON", "Retry"));
-    assert.equal(reads, 1, "retry appears before the next binding poll");
+    assert.equal(
+      reads,
+      initialReads,
+      "retry appears before the next binding poll",
+    );
     await click(dom, "Retry");
     await waitFor(() => issued.length === 2);
-    assert.deepEqual(issued[1], issued[0]);
+    assert.notEqual(issued[1].intent_id, issued[0].intent_id);
+    assert.deepEqual(issued[1], {
+      ...issued[0],
+      intent_id: issued[1].intent_id,
+      renewal_of: issued[0].intent_id,
+    });
   } finally {
     await act(() => root.unmount());
     queryClient.clear();
@@ -777,7 +824,7 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
   const { WorkBarSlots } = await vite.ssrLoadModule("/src/shell/WorkBar.tsx");
   const actions = dom.document.createElement("div");
   dom.container.appendChild(actions);
-  const render = (thread_epoch) =>
+  const render = (thread_epoch, projectFields = {}) =>
     act(() =>
       root.render(
         h(
@@ -799,7 +846,7 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
                     role: "owner",
                     workspaces: [],
                   },
-                  channel: { ...channel, thread_epoch },
+                  channel: { ...channel, thread_epoch, ...projectFields },
                   title: "Studio Agent",
                   people,
                   account: "me",
@@ -861,16 +908,23 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
     });
     await waitFor(() => byText(dom, "BUTTON", "Use repository"));
     assert.match(dom.container.textContent, /Could not use/);
+    const projectPill = () =>
+      dom.findAll(
+        actions,
+        (el) =>
+          el.tagName === "BUTTON" &&
+          (el.getAttribute("class") ?? "").includes("thread-project-pill"),
+      )[0];
+    await render(1, {
+      effective_project_id: project.project_id,
+      project_source: "agent",
+    });
+    await waitFor(() => projectPill()?.textContent === project.name);
+    assert.equal(byText(dom, "BUTTON", "Use repository"), undefined);
     await render(2);
     assert.equal(byText(dom, "BUTTON", "Add and use"), undefined);
-    const editProject = dom.findAll(
-      actions,
-      (el) =>
-        el.tagName === "BUTTON" &&
-        (el.getAttribute("class") ?? "").includes("thread-project-pill"),
-    )[0];
-    assert.ok(editProject);
-    await act(() => dom.reactProps(editProject).onClick());
+    assert.ok(projectPill());
+    await act(() => dom.reactProps(projectPill()).onClick());
     await waitFor(() => byText(dom, "BUTTON", "Inherit Workspace · Studio"));
     assert.deepEqual(saves, [
       {

@@ -41,11 +41,12 @@ use super::{
     StopEvidence, TurnInput, TurnOutcome,
     native::{resolve_candidates, scrub},
     observed_fetch, resolve,
+    toolchain::{self, Executable},
 };
 
 struct Detected {
     harness: &'static HarnessSpec,
-    entry: Option<PathBuf>,
+    entry: Option<Executable>,
     binary_fingerprint: Option<BinaryFingerprint>,
     wire_version: Option<String>,
 }
@@ -64,10 +65,13 @@ impl Detected {
     }
 
     fn installation(&self, channel: &ChannelSpec) -> Option<Installation> {
+        let entry = self.entry.as_ref()?;
         Some(Installation {
             harness: self.harness.canonical_id.into(),
             channel: channel.canonical_id.into(),
-            binary_canonical_path: self.entry.clone()?,
+            binary_canonical_path: entry.canonical_exe.clone(),
+            entry_dir: (entry.canonical_exe.parent() != Some(&entry.entry_dir))
+                .then(|| entry.entry_dir.clone()),
             binary_fingerprint: self.binary_fingerprint.clone()?,
             launch_digest: channel.launch_digest(),
         })
@@ -77,7 +81,7 @@ impl Detected {
 const VERSION_TIMEOUT: Duration = Duration::from_secs(10);
 const VERSION_KILL_WAIT: Duration = Duration::from_secs(3);
 
-async fn version(harness: &HarnessSpec, path: &Path) -> Option<String> {
+async fn version(harness: &HarnessSpec, path: &Executable) -> Option<String> {
     let probe = start_version_probe(harness, path)?;
     let bytes = collect_version_output(probe, VERSION_TIMEOUT)
         .await
@@ -90,7 +94,7 @@ async fn version(harness: &HarnessSpec, path: &Path) -> Option<String> {
 
 fn start_version_probe(
     harness: &HarnessSpec,
-    path: &Path,
+    path: &Executable,
 ) -> Option<(tempfile::TempDir, process::Child)> {
     let temp = tempfile::tempdir().ok()?;
     let root = temp.path().canonicalize().ok()?;
@@ -98,9 +102,10 @@ fn start_version_probe(
     Some((temp, child))
 }
 
-fn version_command(harness: &HarnessSpec, path: &Path, root: &Path) -> process::Command {
-    let mut command = process::Command::new(path);
+fn version_command(harness: &HarnessSpec, path: &Executable, root: &Path) -> process::Command {
+    let mut command = process::Command::new(&path.canonical_exe);
     scrub(&mut command);
+    command.env("PATH", &path.child_path);
     // Some version commands initialize state. Redirect those writes without using
     // the caller's working directory, user configuration, or state root.
     for name in [
@@ -186,11 +191,11 @@ async fn inspect(harness: &'static HarnessSpec) -> Detected {
     let entry = resolve_candidates(harness.candidates);
     let mut wire = None;
     let mut fingerprint = None;
-    if let Some(path) = &entry
-        && let Some(before) = BinaryFingerprint::read(path, String::new())
-        && let Some(raw) = version(harness, path).await
-        && before.matches_file(path)
-        && resolve_candidates(harness.candidates).as_ref() == Some(path)
+    if let Some(program) = &entry
+        && let Some(before) = BinaryFingerprint::read(&program.canonical_exe, String::new())
+        && let Some(raw) = version(harness, program).await
+        && before.matches_file(&program.canonical_exe)
+        && resolve_candidates(harness.candidates).as_ref() == Some(program)
     {
         wire = wire_version(&raw).map(ToOwned::to_owned);
         fingerprint = Some(BinaryFingerprint {
@@ -228,6 +233,7 @@ fn cached_record<'a>(
 /// # Errors
 /// Rejects an invalid or inaccessible qualification store.
 pub async fn discover(home: &StateHome) -> StateResult<Value> {
+    toolchain::refresh(home.config()?.runtime_search_dirs);
     let cache = home.qualifications()?;
     let mut results = installations().await.into_iter().map(|item| {
         let channels = item.harness.channels;
@@ -240,7 +246,7 @@ pub async fn discover(home: &StateHome) -> StateResult<Value> {
             json!({"channel": channel.canonical_id, "evidence": evidence, "qualified_at": record.map(|record| record.qualified_at)})
         }).collect();
         let candidate_channels: Vec<_> = channels.iter().map(|channel| channel.canonical_id).collect();
-        json!({"harness": item.harness.canonical_id, "installed": item.entry.is_some(), "entry_point": item.entry, "version": item.wire_version,
+        json!({"harness": item.harness.canonical_id, "installed": item.entry.is_some(), "entry_point": item.entry.map(|program| program.canonical_exe), "version": item.wire_version,
             "candidate_channels": candidate_channels, "qualifications": qualifications, "custom": item.harness.is_exec()})
     }).collect::<Vec<_>>();
     results.sort_unstable_by(|a, b| a["harness"].as_str().cmp(&b["harness"].as_str()));
@@ -364,13 +370,12 @@ impl Inventory {
                 let installation = &record.installation;
                 harness.is_none_or(|name| name == installation.harness)
                     && channel.is_none_or(|name| name == installation.channel)
-                    && installation
-                        .binary_fingerprint
-                        .matches_file(&installation.binary_canonical_path)
-                    && harnesses::find(&installation.harness).is_some_and(|spec| {
-                        resolve_candidates(spec.candidates).as_ref()
-                            == Some(&installation.binary_canonical_path)
-                    })
+                    && harnesses::find(&installation.harness)
+                        .and_then(|spec| resolve_candidates(spec.candidates))
+                        .is_some_and(|program| {
+                            installation
+                                .matches_executable(&program.canonical_exe, &program.entry_dir)
+                        })
             })
             .min_by_key(|record| record.evidence.is_none())
     }
@@ -392,6 +397,7 @@ pub async fn qualify(
     exercise: bool,
 ) -> StateResult<Value> {
     selection.validate()?;
+    toolchain::refresh(home.config()?.runtime_search_dirs);
     let harness =
         harnesses::find(&selection.harness).ok_or(crate::state::StateError::InvalidState)?;
     let channel = harness
@@ -496,6 +502,7 @@ fn start(
         .start(PinnedTurn {
             account: None,
             observed_usage: None,
+            session_options: None,
             cwd: cwd.to_owned(),
             additional_dirs: Vec::new(),
             state_root: None,
@@ -777,6 +784,7 @@ async fn trial_pty(driver: &dyn RuntimeAdapter) -> Qualification {
     let Ok(mut active) = driver.start(PinnedTurn {
         account: None,
         observed_usage: None,
+        session_options: None,
         cwd: trial.cwd.clone(),
         additional_dirs: Vec::new(),
         state_root: Some(trial.state_root.clone()),
@@ -1040,6 +1048,8 @@ mod tests {
                 installation: None,
                 model: None,
                 effort: None,
+                workspace_directory_mode: None,
+                acp_config_options: std::collections::BTreeMap::new(),
             };
             let adapter = super::super::acp::Acp(launch);
             let turn = protocol_tests::turn(&adapter, &root, None);
@@ -1052,7 +1062,7 @@ mod tests {
                 case.harness
             );
             assert_eq!(command.as_std().get_current_dir(), Some(root.as_path()));
-            let probe = version_command(harness, &program, &root);
+            let probe = version_command(harness, &toolchain::executable(&program).unwrap(), &root);
             assert_eq!(
                 probe.as_std().get_args().collect::<Vec<_>>(),
                 ["--version"],
@@ -1097,8 +1107,11 @@ mod tests {
             version_args: &["--version", "--fixture-timeout"],
             ..*harnesses::find("codex").unwrap()
         };
-        let (home, mut child) = start_version_probe(&harness, protocol_tests::fixture_bin())
-            .expect("spawn the version probe fixture");
+        let (home, mut child) = start_version_probe(
+            &harness,
+            &toolchain::executable(protocol_tests::fixture_bin()).unwrap(),
+        )
+        .expect("spawn the version probe fixture");
         let mut ready = [0; b"ready\n".len()];
         time::timeout(
             VERSION_TIMEOUT,
@@ -1172,7 +1185,7 @@ mod tests {
         let fallback = root.join(format!("fallback{}", std::env::consts::EXE_SUFFIX));
         let candidates = [preferred.to_str().unwrap(), fallback.to_str().unwrap()];
         fs::copy(protocol_tests::fixture_bin(), &fallback).unwrap();
-        assert_eq!(resolve_candidates(&candidates), Some(fallback.clone()));
+        assert_eq!(resolve_candidates(&candidates).unwrap().entry, fallback);
         let harness = harnesses::find("codex").unwrap();
         let original = harness.channels.first().unwrap();
         let detected = Detected {
@@ -1209,7 +1222,7 @@ mod tests {
         }
         fs::copy(protocol_tests::fixture_bin(), &preferred).unwrap();
         let entry = resolve_candidates(&candidates);
-        assert_eq!(entry, Some(preferred));
+        assert_eq!(entry.as_ref().unwrap().entry, preferred);
         // Check the path independently of binary metadata, which might match for two copies.
         let switched = Detected { entry, ..detected };
         assert!(
@@ -1226,7 +1239,7 @@ mod tests {
         let detected = Detected {
             harness,
             binary_fingerprint: BinaryFingerprint::read(&path, "9.8.7".into()),
-            entry: Some(path),
+            entry: toolchain::executable(&path),
             wire_version: None,
         };
         let stream = harness.channel("headless-stream").unwrap();
@@ -1263,7 +1276,7 @@ mod tests {
         let detected = Detected {
             harness,
             binary_fingerprint: BinaryFingerprint::read(&path, "9.8.7".into()),
-            entry: Some(path),
+            entry: toolchain::executable(&path),
             wire_version: None,
         };
         for channel in harness.channels {
