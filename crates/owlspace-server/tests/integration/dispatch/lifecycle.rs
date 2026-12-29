@@ -2230,6 +2230,97 @@ async fn restarted_managed_dispatch_recovers_held_card_input_and_settles() {
 }
 
 #[tokio::test]
+async fn local_acp_diagnostic_is_validated_retained_projected_and_manually_retryable() {
+    use super::{
+        http::{DeliveryHttp, owner, root},
+        retry::{activities, retry},
+    };
+    use crate::{channels::http::Credential, common::auth::BROWSER};
+    use axum::http::StatusCode as S;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let owner = owner(&f).await;
+    let auth = Credential::Browser(&owner);
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Attention).await;
+    let (_, epoch) = open_carrier(&f, target.agent_id, &gateway, true).await;
+    let built = core(url, std::convert::identity).await;
+    let jobs = built.jobs.unwrap();
+    let first = Channels::new(&f.auth)
+        .send_dm(
+            f.scope,
+            channels::Caller::Human(account(&f)),
+            target.agent_id,
+            1,
+            message("Check the Agent", None),
+        )
+        .await
+        .unwrap();
+    let parent = channel_delivery(&f, first.message.unwrap().id).await;
+    let path = format!(
+        "{}/channels/{}",
+        root(&f, BROWSER),
+        first.channel.unwrap().id
+    );
+    jobs.run_due_jobs(None).await.unwrap();
+    let offer = from_offer(&f, parent).await;
+    let http = DeliveryHttp::new(
+        &f,
+        &built.router,
+        &target.credential,
+        parent,
+        offer.attempt.attempt_generation,
+        epoch,
+    );
+    let claim = http.claim(FIXTURE_BINDING_VERSION, S::OK).await;
+    let mut body = http.fence(&claim);
+    body["terminal_operation_id"] = json!(Uuid::new_v4());
+    body["outcome"] = json!("failed");
+    body["failure_reason"] = json!("/private/home/peer-output");
+    let invalid = http
+        .post("complete", body.clone(), S::UNPROCESSABLE_ENTITY)
+        .await;
+    assert_eq!(invalid["code"], "invalid_request");
+    assert!(!invalid.to_string().contains("/private/home/peer-output"));
+    body["failure_reason"] = json!("acp_prompt_start_unconfirmed");
+    let mut wrong_outcome = body.clone();
+    wrong_outcome["outcome"] = json!("succeeded");
+    assert_eq!(
+        http.post("complete", wrong_outcome, S::BAD_REQUEST).await["code"],
+        "invalid_failure_reason"
+    );
+    let mut wrong_claim = body.clone();
+    wrong_claim["claim_generation"] = json!(Uuid::new_v4());
+    assert_eq!(
+        http.post("complete", wrong_claim, S::CONFLICT).await["code"],
+        "stale_delivery"
+    );
+    let done = http.post("complete", body.clone(), S::OK).await;
+    assert_eq!(done, json!({"outcome":"failed"}));
+    body["failure_reason"] = json!("acp_session_unavailable");
+    assert_eq!(http.post("complete", body.clone(), S::OK).await, done);
+    body.as_object_mut().unwrap().remove("failure_reason");
+    assert_eq!(http.post("complete", body, S::OK).await, done);
+
+    jobs.run_due_jobs(None).await.unwrap();
+    let failure = &activities(&f.app, auth, &path).await[0];
+    assert_eq!(failure["delivery_id"], json!(parent));
+    assert_eq!(failure["status"], "failed");
+    assert_eq!(failure["reason"], "acp_prompt_start_unconfirmed");
+    assert_eq!(failure["intervention_reason"], Value::Null);
+    assert_eq!(failure["retryable"], true);
+    assert_eq!(
+        retry(&f.app, auth, &path, parent, Some("manual-acp-retry"))
+            .await
+            .status(),
+        S::ACCEPTED
+    );
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn dm_retry_inherits_claim_after_executor_failure_and_an_unclaimed_retry() {
     use super::{

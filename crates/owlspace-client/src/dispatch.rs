@@ -165,6 +165,7 @@ impl WorkspaceClient<AgentCredential> {
                 fence,
                 terminal_operation_id,
                 outcome: dto::DeliveryOutcome::Failed,
+                failure_reason: None,
             },
         )
         .await

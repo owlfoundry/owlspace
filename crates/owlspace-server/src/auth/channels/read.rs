@@ -63,6 +63,17 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
             .map(|row| {
                 let intervention_reason =
                     dispatch::intervention_reason(row.intervention.as_deref());
+                let retryable = crate::dispatch::retryable_reason(row.reason.as_deref());
+                // Release only public status codes, independent of the Cloud intervention field.
+                let reason = row.reason.filter(|reason| {
+                    retryable
+                        || matches!(
+                            reason.as_str(),
+                            "business_skip_disabled"
+                                | "business_skip_insufficient_capacity"
+                                | "business_skip_capacity_contended"
+                        )
+                });
                 Ok(dto::ChannelAgentActivity {
                     agent_id: row.agent_id,
                     delivery_id: row.delivery_id,
@@ -78,8 +89,8 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
                         "failed" => Some(dto::ChannelAgentActivityPhase::Failed),
                         _ => None,
                     },
-                    retryable: crate::dispatch::retryable_reason(row.reason.as_deref()),
-                    reason: row.reason,
+                    retryable,
+                    reason,
                     intervention_reason,
                     updated_at: feed::timestamp(row.updated_at)?,
                 })

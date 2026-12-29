@@ -263,6 +263,16 @@ export const zh = {
   "display.business_skip": "已跳过",
   "display.claim_deadline_expired": "等待接单超时",
   "display.delivery_deadline_expired": "消息发送超时",
+  "display.acp_authentication_required":
+    "请在这台机器上登录 Agent 运行时，再重试。",
+  "display.acp_native_agent_required":
+    "此机器的 a13n Harness UI 需要原生 Agent 才能提供 ACP 会话。请机主调整配置后重试。",
+  "display.acp_interactive_request_declined":
+    "Agent 需要人工输入。请调整配置以便无人值守运行，再重试。",
+  "display.acp_prompt_start_unconfirmed":
+    "Agent 未确认开始运行。请先检查机器，再重试。",
+  "display.acp_session_unavailable":
+    "无法打开 Agent 会话。请确认运行时可用，再重试。",
   "display.executor_failed": "执行失败",
   "display.executor_refused": "执行被拒绝",
   "runtime.connectionSavedUnverified": "{name} 已保存 · 待验证",

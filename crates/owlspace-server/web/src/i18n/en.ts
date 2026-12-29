@@ -275,6 +275,16 @@ export const en = {
   "display.business_skip": "Skipped",
   "display.claim_deadline_expired": "Queue timed out",
   "display.delivery_deadline_expired": "Send timed out",
+  "display.acp_authentication_required":
+    "Sign in to this machine’s Agent runtime, then retry.",
+  "display.acp_native_agent_required":
+    "This machine’s a13n Harness UI needs a native Agent for ACP sessions. Ask the machine owner to select one, then retry.",
+  "display.acp_interactive_request_declined":
+    "The Agent asked for input that this run can’t provide. Adjust its settings for unattended runs, then retry.",
+  "display.acp_prompt_start_unconfirmed":
+    "The Agent didn’t confirm that it started. Check the machine before retrying.",
+  "display.acp_session_unavailable":
+    "Couldn’t open an Agent session. Check that the runtime is available, then retry.",
   "display.executor_failed": "Execution failed",
   "display.executor_refused": "Execution declined",
   "runtime.connectionSavedUnverified": "{name} saved · Unverified",

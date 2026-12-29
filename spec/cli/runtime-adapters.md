@@ -28,6 +28,8 @@ Interactive PTY eligibility requires a successful trial. PTY trials run against 
 
 For native protocol adapters, initial setup has a 60-second budget; reopening an existing session allows up to 300 seconds for history replay. Allow 300 seconds after prompt submission for the first matching execution activity, or after launch for adapters that use a fenced fetch as their start signal. Each protocol stdin write has a 10-second timeout. After that evidence, the daemon follows the invocation until settlement or cancellation while the [execution lease](delivery-and-recovery.md#liveness-and-probes) remains current. Live steer has up to 15 seconds for adapter confirmation; native protocol stop has a 10-second grace before process cleanup.
 
+ACP diagnostics come from matching structured JSON-RPC replies and local protocol evidence; the daemon reports only [recognized completion codes](../09-http-ws-cli-and-mcp-contracts.md#delivery-http). ACP steering confirms incorporation only from `_a13n/input_accepted` with the exact session, turn, and input IDs. A matching `not_delivered` reply confirms no late arrival. An `unknown` reply, RPC error, or lost response leaves incorporation unknown; the daemon does not replay the input on that evidence.
+
 The native turn input is limited to 512 KiB of serialized JSON. To fit input, the daemon sheds optional context before trimming trailing Channel messages. A retained first or triggering message may be reduced to an `id` and `seq` reference; read the first page with the scoped `delivery input` command for its full content. If the daemon drops trailing messages, `omitted_after_seq` identifies the last retained sequence so the harness can read the remainder under the same claim.
 
 ### Owned `exec` stdio

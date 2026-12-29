@@ -268,18 +268,21 @@ pub(crate) struct ChannelActivity {
 }
 
 pub(crate) fn retryable_reason(reason: Option<&str>) -> bool {
-    matches!(
-        reason,
-        Some(
-            "execution_lease_expired"
-                | "claim_deadline_expired"
-                | "delivery_deadline_expired"
-                | "executor_failed"
-                | "executor_refused"
-                | "project_roots_unavailable"
-                | "multi_root_unsupported"
+    reason
+        .and_then(owlspace_types::dispatch::DeliveryFailureReason::from_code)
+        .is_some()
+        || matches!(
+            reason,
+            Some(
+                "execution_lease_expired"
+                    | "claim_deadline_expired"
+                    | "delivery_deadline_expired"
+                    | "executor_failed"
+                    | "executor_refused"
+                    | "project_roots_unavailable"
+                    | "multi_root_unsupported"
+            )
         )
-    )
 }
 
 // Match the settled delivery to that exact Cloud claim. Provider fields stay inside the Core.
@@ -444,10 +447,7 @@ pub(crate) async fn channel_activities(
                         (d.organization_id,d.workspace_id,d.machine_id,d.task_carrier_epoch)
                     AND c.state='open' AND c.kick_requested_at IS NULL)) THEN 'running'
             ELSE 'starting' END AS phase,
-        CASE WHEN NOT d.is_live AND d.reason IN ('execution_lease_expired','claim_deadline_expired',
-            'delivery_deadline_expired','executor_failed','executor_refused','project_roots_unavailable',
-            'multi_root_unsupported','business_skip_disabled',
-            'business_skip_insufficient_capacity','business_skip_capacity_contended') THEN d.reason END AS reason,
+        CASE WHEN NOT d.is_live THEN d.reason END AS reason,
         cr.last_error AS intervention,d.updated_at
     FROM selected d {CLOUD_INTERVENTION_JOIN} WHERE d.is_live OR (d.source_valid AND d.state='failed' AND NOT EXISTS (
         SELECT 1 FROM channel_messages m WHERE (m.organization_id,m.workspace_id,m.channel_id,m.thread_epoch)=($1,$2,$3,$4)

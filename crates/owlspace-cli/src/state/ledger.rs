@@ -1,7 +1,7 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
 use owlspace_types::{
-    dispatch::{DeliveryClaimFence, DeliveryOutcome},
+    dispatch::{DeliveryClaimFence, DeliveryFailureReason, DeliveryOutcome},
     ws::WakeupOffer,
 };
 use serde::{Deserialize, Serialize};
@@ -46,6 +46,8 @@ impl RoutePin {
 pub struct PendingOutcome {
     pub operation_id: Uuid,
     pub outcome: DeliveryOutcome,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<DeliveryFailureReason>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Deserialize, Serialize)]
@@ -731,6 +733,7 @@ mod recovery_tests {
         let terminal = PendingOutcome {
             operation_id: Uuid::new_v4(),
             outcome: DeliveryOutcome::Succeeded,
+            failure_reason: None,
         };
         ledger
             .record_claim(key, DeliveryClaimFence { ..fence }, Some(run_fence))
@@ -842,6 +845,7 @@ mod recovery_tests {
                 attempt.pending_outcome = Some(PendingOutcome {
                     operation_id: Uuid::new_v4(),
                     outcome: DeliveryOutcome::Failed,
+                    failure_reason: None,
                 });
             }
         }

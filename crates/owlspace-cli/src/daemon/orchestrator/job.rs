@@ -11,9 +11,9 @@ use owlspace_client::{ClientError, DeliveryInputQuery, OwlSpaceClient};
 use owlspace_types::{
     dispatch::{
         AutomationInput, ClaimDelivery, CompleteDelivery, DeliveryClaim, DeliveryClaimFence,
-        DeliveryContext, DeliveryInput, DeliveryLease, DeliveryOutcome, DeliveryReconciliation,
-        DeliveryReportRequest, DeliverySkillEntry, ReconcileDelivery, RenewDelivery,
-        RouteResolution,
+        DeliveryContext, DeliveryFailureReason, DeliveryInput, DeliveryLease, DeliveryOutcome,
+        DeliveryReconciliation, DeliveryReportRequest, DeliverySkillEntry, ReconcileDelivery,
+        RenewDelivery, RouteResolution,
     },
     fleet::DeliveryPurpose,
 };
@@ -166,6 +166,7 @@ async fn replay(
             fence: fence(key, claim, epoch),
             terminal_operation_id: pending.operation_id,
             outcome: pending.outcome,
+            failure_reason: pending.failure_reason,
         },
     ))
     .await;
@@ -327,9 +328,18 @@ impl Authority {
     }
 
     async fn complete(&self, outcome: DeliveryOutcome) {
+        self.complete_with_reason(outcome, None).await;
+    }
+
+    async fn complete_with_reason(
+        &self,
+        outcome: DeliveryOutcome,
+        failure_reason: Option<DeliveryFailureReason>,
+    ) {
         let pending = PendingOutcome {
             operation_id: Uuid::new_v4(),
             outcome,
+            failure_reason,
         };
         let written = self
             .context
@@ -1466,6 +1476,11 @@ impl Job {
                 let _ = self
                     .context
                     .update_ledger(|ledger| ledger.set_evidence(self.key, Evidence::LeaseExpired));
+            }
+            TurnOutcome::AcpFailure(reason) if authority.safe() => {
+                authority
+                    .complete_with_reason(DeliveryOutcome::Failed, Some(reason))
+                    .await;
             }
             TurnOutcome::Intervention { reason: _reason } if authority.safe() => {
                 authority.complete(DeliveryOutcome::Failed).await;

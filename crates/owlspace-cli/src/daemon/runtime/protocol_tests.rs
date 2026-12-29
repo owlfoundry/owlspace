@@ -367,7 +367,15 @@ async fn acp_negotiates_and_declines_permission() {
     let mut active = start(&acp("opencode", "acp-permission"), root.path());
     let end = event(&mut active).await;
     assert!(
-        matches!(&end, Event::Finished { outcome: TurnOutcome::Intervention { reason }, stop: StopEvidence::Quiescent } if reason == "acp_interactive_request_declined"),
+        matches!(
+            &end,
+            Event::Finished {
+                outcome: TurnOutcome::AcpFailure(
+                    owlspace_types::dispatch::DeliveryFailureReason::AcpInteractiveRequestDeclined
+                ),
+                stop: StopEvidence::Quiescent
+            }
+        ),
         "{end:?}: {:?}",
         fs::read_to_string(root.path().join(".fixture-error"))
     );
@@ -375,6 +383,94 @@ async fn acp_negotiates_and_declines_permission() {
         fs::read_to_string(root.path().join("trace")).unwrap(),
         "verified"
     );
+}
+
+#[tokio::test]
+async fn acp_diagnostics_use_structured_error_codes_in_setup_and_prompt() {
+    use owlspace_types::dispatch::DeliveryFailureReason as Reason;
+    for (mode, code, data_code, expected) in [
+        (
+            "acp-setup-error",
+            -32600,
+            "acp_native_agent_required",
+            Reason::AcpNativeAgentRequired,
+        ),
+        (
+            "acp-setup-error",
+            -32000,
+            "vendor",
+            Reason::AcpAuthenticationRequired,
+        ),
+        (
+            "acp-prompt-error",
+            -32000,
+            "vendor",
+            Reason::AcpAuthenticationRequired,
+        ),
+        (
+            "acp-prompt-error",
+            -32600,
+            "authentication_required",
+            Reason::AcpAuthenticationRequired,
+        ),
+        (
+            "acp-prompt-error",
+            -32600,
+            "acp_native_agent_required",
+            Reason::AcpNativeAgentRequired,
+        ),
+        (
+            "acp-setup-error",
+            -32603,
+            "/private/local/path",
+            Reason::AcpSessionUnavailable,
+        ),
+        (
+            "acp-prompt-error",
+            -32603,
+            "/private/local/path",
+            Reason::AcpPromptStartUnconfirmed,
+        ),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        fs::write(root.path().join(".fixture-rpc-error"), json!({"code":code,"message":"acp_native_agent_required /home/private", "data":{"code":data_code}}).to_string()).unwrap();
+        let mut active = start(&acp("opencode", mode), root.path());
+        let end = event(&mut active).await;
+        assert!(
+            matches!(end, Event::Finished {outcome: TurnOutcome::AcpFailure(reason), stop: StopEvidence::Quiescent} if reason == expected),
+            "{mode}: {end:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn malformed_prompt_completion_distinguishes_unconfirmed_start_from_uncertain_result() {
+    let root = tempfile::tempdir().unwrap();
+    let mut active = start(
+        &acp("opencode", "acp-malformed-prompt-before-start"),
+        root.path(),
+    );
+    assert!(matches!(
+        event(&mut active).await,
+        Event::Finished {
+            outcome: TurnOutcome::AcpFailure(
+                owlspace_types::dispatch::DeliveryFailureReason::AcpPromptStartUnconfirmed
+            ),
+            stop: StopEvidence::Quiescent
+        }
+    ));
+    let mut active = start(
+        &acp("opencode", "acp-malformed-prompt-after-start"),
+        root.path(),
+    );
+    adopted(&mut active, false).await;
+    assert!(matches!(
+        event(&mut active).await,
+        Event::Finished {
+            outcome: TurnOutcome::Uncertain,
+            stop: StopEvidence::Quiescent
+        }
+    ));
 }
 
 #[tokio::test]
@@ -397,7 +493,7 @@ async fn acp_declines_interactive_requests_during_setup_prompt_and_cancel() {
             }
             let end = event(&mut active).await;
             assert!(
-                matches!(&end, Event::Finished { outcome: TurnOutcome::Intervention { reason }, stop: StopEvidence::Quiescent } if reason == "acp_interactive_request_declined"),
+                matches!(&end, Event::Finished { outcome: TurnOutcome::AcpFailure(owlspace_types::dispatch::DeliveryFailureReason::AcpInteractiveRequestDeclined), stop: StopEvidence::Quiescent }),
                 "{phase} {request}: {end:?}, fixture: {:?}",
                 fs::read_to_string(root.path().join(".fixture-error"))
             );
@@ -603,6 +699,29 @@ async fn a13n_acp_steer_waits_for_exact_acceptance_not_the_rpc_ack() {
         SteerResult::Incorporated(id)
     );
     stop_acp(&mut active).await;
+}
+
+#[tokio::test]
+async fn a13n_acp_steer_returns_the_negative_disposition() {
+    for (mode, expected) in [
+        (
+            "acp-a13n-steer-not-delivered",
+            SteerResult::NotIncorporatedNoLateArrival,
+        ),
+        ("acp-a13n-steer-unknown", SteerResult::Unknown),
+    ] {
+        let root = tempfile::tempdir().unwrap();
+        let (mut active, _, reply) = a13n_steer(root.path(), mode).await;
+        assert_eq!(
+            time::timeout(Duration::from_secs(3), reply)
+                .await
+                .unwrap()
+                .unwrap(),
+            expected,
+            "{mode}"
+        );
+        stop_acp(&mut active).await;
+    }
 }
 
 #[tokio::test]
