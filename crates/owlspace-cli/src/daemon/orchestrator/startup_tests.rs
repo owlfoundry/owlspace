@@ -1,7 +1,7 @@
 use std::net::Ipv4Addr;
 
 use owlspace_types::{
-    dispatch::{DeliveryLease, DeliveryOutcome},
+    dispatch::{DeliveryFailureReason, DeliveryLease, DeliveryOutcome},
     fleet::{AgentRuntimeConfig, MachineBinding, MachineBindingAgent, MachineBindingSnapshot},
 };
 use serde_json::{Value, json};
@@ -40,7 +40,7 @@ printf '%s\n' '{"type":"running"}' '{"type":"result","outcome":"succeeded"}'"#
     }
 }
 
-async fn respond(core: &TcpListener, delivery: Uuid, endpoint: &str, response: &Value) {
+async fn respond(core: &TcpListener, delivery: Uuid, endpoint: &str, response: &Value) -> Value {
     let (stream, _) = core.accept().await.unwrap();
     let mut stream = BufReader::new(stream);
     let mut request = String::new();
@@ -60,9 +60,15 @@ async fn respond(core: &TcpListener, delivery: Uuid, endpoint: &str, response: &
             length = value.trim().parse().unwrap();
         }
     }
-    stream.read_exact(&mut vec![0; length]).await.unwrap();
+    let mut request_body = vec![0; length];
+    stream.read_exact(&mut request_body).await.unwrap();
     let body = response.to_string();
     stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+    if request_body.is_empty() {
+        Value::Null
+    } else {
+        serde_json::from_slice(&request_body).unwrap()
+    }
 }
 
 #[tokio::test]
@@ -95,6 +101,8 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
             Secret::new("fixture-only".into()),
         )
         .unwrap();
+    let operation_id = Uuid::new_v4();
+    let claim_generation = Uuid::new_v4();
     let state = home.profile(&alias).unwrap();
     state
         .sync_agents(&MachineBindingSnapshot {
@@ -180,7 +188,7 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
             ledger.record_receipt(replay, receipt(replay_plan))?;
             let fence = owlspace_types::dispatch::DeliveryClaimFence {
                 attempt_generation: 1,
-                claim_generation: Uuid::new_v4(),
+                claim_generation,
                 carrier_epoch: 1,
             };
             ledger.record_claim(
@@ -192,8 +200,9 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                 replay,
                 &fence,
                 PendingOutcome {
-                    operation_id: Uuid::new_v4(),
-                    outcome: DeliveryOutcome::Succeeded,
+                    operation_id,
+                    outcome: DeliveryOutcome::Failed,
+                    failure_reason: Some(DeliveryFailureReason::AcpNativeAgentRequired),
                 },
             )
         })
@@ -225,7 +234,24 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
     }));
     let replies = tokio::spawn(async move {
         let done = json!({"outcome":"succeeded"});
-        respond(&core, replay_delivery, "complete", &done).await;
+        let replay = respond(
+            &core,
+            replay_delivery,
+            "complete",
+            &json!({"outcome":"failed"}),
+        )
+        .await;
+        assert_eq!(
+            replay,
+            json!({
+                "attempt_generation": 1,
+                "carrier_epoch": 1,
+                "claim_generation": claim_generation,
+                "terminal_operation_id": operation_id,
+                "outcome": "failed",
+                "failure_reason": "acp_native_agent_required"
+            })
+        );
         respond(
             &core,
             delivery_id,

@@ -1,7 +1,7 @@
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
 use owlspace_types::{
-    dispatch::{DeliveryOutcome, DeliverySkillEntry},
+    dispatch::{DeliveryFailureReason, DeliveryOutcome, DeliverySkillEntry},
     skills::SkillScope,
 };
 use serde::Serialize;
@@ -113,6 +113,7 @@ pub(super) enum TurnOutcome {
         summary: Option<String>,
     },
     Interrupted,
+    AcpFailure(DeliveryFailureReason),
     Intervention {
         reason: String,
     },

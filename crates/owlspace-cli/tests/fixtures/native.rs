@@ -428,6 +428,11 @@ fn acp(mode: &str) {
         expect(&establish, &[r#""mcpServers":[]"#]);
         assert!(!establish.contains("unattendedSafeMcpServers"));
     }
+    if mode == "acp-setup-error" {
+        acp_fixture_error(&establish);
+        assert!(read().is_empty(), "a rejected session must not prompt");
+        return;
+    }
     let id = session("acp", resumed.then(|| field(&establish, "sessionId")));
     if resumed {
         if !resume {
@@ -471,7 +476,14 @@ fn acp(mode: &str) {
         assert!(!prompt.contains("dev.a13n.harness-ui"));
         None
     };
-    if mode == "acp-writer" {
+    if mode == "acp-prompt-error" {
+        acp_fixture_error(&prompt);
+    } else if matches!(mode, "acp-malformed-prompt-before-start" | "acp-malformed-prompt-after-start") {
+        if mode == "acp-malformed-prompt-after-start" {
+            acp_update(&id, "working");
+        }
+        reply(&prompt, "{}");
+    } else if mode == "acp-writer" {
         let mut writer = spawn_writer();
         acp_update(&id, "working");
         expect(&read(), &["session/cancel", &id]);
@@ -530,6 +542,11 @@ fn acp(mode: &str) {
     }
 }
 
+fn acp_fixture_error(request: &str) {
+    let error = fs::read_to_string(".fixture-rpc-error").unwrap();
+    send(format!(r#"{{"jsonrpc":"2.0","id":{},"error":{error}}}"#, field(request, "id")));
+}
+
 fn acp_update(session: &str, text: &str) {
     send(format!(
         r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"{session}","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}}}}}"#
@@ -572,6 +589,8 @@ fn acp_steer(mode: &str, session: &str, turn: &str) -> bool {
             r#"{{"jsonrpc":"2.0","id":{},"error":{{"code":-32602,"message":"invalid params"}}}}"#,
             field(&steer, "id")
         )),
+        "acp-a13n-steer-unknown" => reply(&steer, r#"{"delivery":"unknown"}"#),
+        "acp-a13n-steer-not-delivered" => reply(&steer, r#"{"delivery":"not_delivered"}"#),
         "acp-a13n-steer" | "acp-a13n-steer-timeout" => {
             // A reply and each individual scope mismatch leave steering unresolved.
             reply(&steer, r#"{"delivery":"delivered"}"#);

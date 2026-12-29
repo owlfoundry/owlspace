@@ -624,6 +624,9 @@ fn ledger_preserves_attempt_generation_and_current_carrier() {
     let outcome = PendingOutcome {
         operation_id: ORG,
         outcome: DeliveryOutcome::Failed,
+        failure_reason: Some(
+            owlspace_types::dispatch::DeliveryFailureReason::AcpNativeAgentRequired,
+        ),
     };
     state
         .update_ledger(|ledger| {

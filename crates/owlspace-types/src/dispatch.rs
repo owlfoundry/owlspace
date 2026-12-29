@@ -180,12 +180,60 @@ pub enum DeliveryOutcome {
     MultiRootUnsupported,
 }
 
+/// Safe diagnostic codes reported by a local ACP executor.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum DeliveryFailureReason {
+    AcpAuthenticationRequired,
+    AcpNativeAgentRequired,
+    AcpInteractiveRequestDeclined,
+    AcpPromptStartUnconfirmed,
+    AcpSessionUnavailable,
+}
+
+impl DeliveryFailureReason {
+    const ALL: [Self; 5] = [
+        Self::AcpAuthenticationRequired,
+        Self::AcpNativeAgentRequired,
+        Self::AcpInteractiveRequestDeclined,
+        Self::AcpPromptStartUnconfirmed,
+        Self::AcpSessionUnavailable,
+    ];
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AcpAuthenticationRequired => "acp_authentication_required",
+            Self::AcpNativeAgentRequired => "acp_native_agent_required",
+            Self::AcpInteractiveRequestDeclined => "acp_interactive_request_declined",
+            Self::AcpPromptStartUnconfirmed => "acp_prompt_start_unconfirmed",
+            Self::AcpSessionUnavailable => "acp_session_unavailable",
+        }
+    }
+
+    #[must_use]
+    pub fn from_code(code: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|reason| reason.as_str() == code)
+    }
+}
+
+impl<'de> Deserialize<'de> for DeliveryFailureReason {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let code = String::deserialize(deserializer)?;
+        Self::from_code(&code)
+            .ok_or_else(|| serde::de::Error::custom("unrecognized delivery failure reason"))
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct CompleteDelivery {
     #[serde(flatten)]
     pub fence: DeliveryClaimFence,
     pub terminal_operation_id: Uuid,
     pub outcome: DeliveryOutcome,
+    /// Optional diagnostic for a failed local delivery. Does not alter terminal replay identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<DeliveryFailureReason>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

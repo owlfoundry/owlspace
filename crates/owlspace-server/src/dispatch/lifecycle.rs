@@ -1,4 +1,6 @@
-use owlspace_types::dispatch::{ClaimDelivery, DeliveryAccountPin, RouteResolution};
+use owlspace_types::dispatch::{
+    ClaimDelivery, DeliveryAccountPin, DeliveryFailureReason, RouteResolution,
+};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -42,6 +44,8 @@ pub enum DeliveryError {
     RuntimeAccountBlocked,
     #[error("terminal operation conflicts with the retained request")]
     TerminalConflict,
+    #[error("failure reason requires a failed local delivery")]
+    InvalidFailureReason,
     #[error("invalid fixed-range cursor or limit")]
     InvalidPage,
     #[error("delivery reached the context observation limit")]
@@ -874,6 +878,28 @@ impl Dispatch {
             .await
     }
 
+    /// Settle one claim with an optional local failure diagnostic.
+    /// # Errors
+    /// Returns a masked authority, stale fence, invalid reason, replay conflict or persistence error.
+    pub async fn complete_with_failure_reason(
+        &self,
+        bearer: &str,
+        fence: ClaimFence,
+        operation: Uuid,
+        outcome: CompletionOutcome,
+        failure_reason: Option<DeliveryFailureReason>,
+    ) -> Result<Completion> {
+        self.complete_as_with_reason(
+            Executor::Agent(bearer),
+            fence,
+            operation,
+            outcome,
+            None,
+            failure_reason,
+        )
+        .await
+    }
+
     pub(super) async fn complete_as(
         &self,
         caller: Executor<'_>,
@@ -881,6 +907,19 @@ impl Dispatch {
         operation: Uuid,
         outcome: CompletionOutcome,
         worker: Option<Uuid>,
+    ) -> Result<Completion> {
+        self.complete_as_with_reason(caller, fence, operation, outcome, worker, None)
+            .await
+    }
+
+    async fn complete_as_with_reason(
+        &self,
+        caller: Executor<'_>,
+        fence: ClaimFence,
+        operation: Uuid,
+        outcome: CompletionOutcome,
+        worker: Option<Uuid>,
+        diagnostic: Option<DeliveryFailureReason>,
     ) -> Result<Completion> {
         if let CompletionOutcome::BusinessSkip(reason) = outcome {
             return self
@@ -920,23 +959,10 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         execution_carrier(&mut tx, k, &d, caller, fence.carrier_epoch, true).await?;
-        let mut hash = Sha256::new();
-        hash.update(k.id.as_bytes());
-        hash.update(fence.attempt.attempt_generation.to_be_bytes());
-        hash.update(fence.claim_generation.as_bytes());
-        hash.update(match outcome {
-            CompletionOutcome::Succeeded => "succeeded",
-            CompletionOutcome::Failed => "failed",
-            CompletionOutcome::ProjectRootsUnavailable
-            | CompletionOutcome::MultiRootUnsupported => {
-                if !d.local() {
-                    return Err(DeliveryError::Stale);
-                }
-                failure_reason.expect("project failure reason")
-            }
-            CompletionOutcome::BusinessSkip(_) => unreachable!("business skips settle separately"),
-        });
-        let hash = hash.finalize();
+        if diagnostic.is_some() && (outcome != CompletionOutcome::Failed || !d.local()) {
+            return Err(DeliveryError::InvalidFailureReason);
+        }
+        let hash = completion_hash(fence, outcome, d.local())?;
         if let Some(retained) = d.terminal_operation_id {
             if retained != operation || d.terminal_request_hash.as_deref() != Some(hash.as_slice())
             {
@@ -955,7 +981,10 @@ impl Dispatch {
             return Err(DeliveryError::Stale);
         }
         admission.write?;
-        let (gate_id, effects) = if let Some(reason) = failure_reason {
+        let (gate_id, effects) = if let Some(reason) = diagnostic
+            .map(DeliveryFailureReason::as_str)
+            .or(failure_reason)
+        {
             self.fail(
                 &mut tx,
                 k,
@@ -1495,6 +1524,27 @@ impl Dispatch {
         replay.publish_detached(scope, &self.auth);
         self.auth.inbox_hints(scope, recipients).await;
     }
+}
+
+// Diagnostics annotate the first settlement and do not change terminal replay identity.
+fn completion_hash(fence: ClaimFence, outcome: CompletionOutcome, local: bool) -> Result<[u8; 32]> {
+    let reason = match outcome {
+        CompletionOutcome::Succeeded => "succeeded",
+        CompletionOutcome::Failed => "failed",
+        CompletionOutcome::ProjectRootsUnavailable | CompletionOutcome::MultiRootUnsupported => {
+            if !local {
+                return Err(DeliveryError::Stale);
+            }
+            outcome.failure_reason().expect("project failure reason")
+        }
+        CompletionOutcome::BusinessSkip(_) => unreachable!("business skips settle separately"),
+    };
+    let mut hash = Sha256::new();
+    hash.update(fence.attempt.delivery_id.as_bytes());
+    hash.update(fence.attempt.attempt_generation.to_be_bytes());
+    hash.update(fence.claim_generation.as_bytes());
+    hash.update(reason);
+    Ok(hash.finalize().into())
 }
 
 fn refusal_delay(delivery_id: Uuid, prior_refusals: i16) -> Duration {

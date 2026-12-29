@@ -8,6 +8,28 @@ use super::{StopEvidence, native::invalid, stdio::Stdio};
 #[error("interactive client request declined")]
 pub(super) struct InteractiveRequestDeclined;
 
+#[derive(thiserror::Error)]
+#[error("RPC request failed ({code})")]
+pub(super) struct ResponseError {
+    pub(super) code: i64,
+    pub(super) data_code: Option<String>,
+}
+
+impl std::fmt::Debug for ResponseError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        // The peer controls data.code. Keep it out of error formatting as well as the wire report.
+        f.debug_struct("ResponseError")
+            .field("code", &self.code)
+            .finish_non_exhaustive()
+    }
+}
+
+impl ResponseError {
+    pub(super) fn get(error: &io::Error) -> Option<&Self> {
+        error.get_ref()?.downcast_ref()
+    }
+}
+
 pub(super) struct Rpc {
     io: Stdio,
     next_id: u64,
@@ -104,9 +126,19 @@ pub(super) fn result(frame: &Value, id: u64) -> Option<io::Result<&Value>> {
     }
     let response = match (frame.get("result"), frame.get("error")) {
         (Some(result), None) => Ok(result),
-        (None, Some(error)) if error["code"].as_i64() == Some(-32000) => {
-            Err(io::ErrorKind::PermissionDenied.into())
-        }
+        (None, Some(error)) => Err(error["code"].as_i64().map_or_else(invalid, |code| {
+            io::Error::new(
+                if code == -32000 {
+                    io::ErrorKind::PermissionDenied
+                } else {
+                    io::ErrorKind::InvalidData
+                },
+                ResponseError {
+                    code,
+                    data_code: error["data"]["code"].as_str().map(str::to_owned),
+                },
+            )
+        })),
         _ => Err(invalid()),
     };
     Some(response)
@@ -115,6 +147,17 @@ pub(super) fn result(frame: &Value, id: u64) -> Option<io::Result<&Value>> {
 #[cfg(test)]
 mod tests {
     use serde_json::json;
+
+    #[test]
+    fn typed_peer_error_retains_only_matching_codes_and_does_not_format_peer_text() {
+        let frame = json!({"id":7,"error":{"code":-32000,"message":"/home/private/message", "data":{"code":"/home/private/code", "extra":"secret"}}});
+        assert!(super::result(&frame, 6).is_none());
+        let error = super::result(&frame, 7).unwrap().unwrap_err();
+        let response = super::ResponseError::get(&error).unwrap();
+        assert_eq!(response.code, -32000);
+        assert_eq!(response.data_code.as_deref(), Some("/home/private/code"));
+        assert!(!format!("{error} {error:?}").contains("/home/private"));
+    }
 
     #[test]
     fn server_request_and_stale_response_do_not_complete_client_request() {

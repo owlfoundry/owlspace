@@ -215,11 +215,12 @@ pub(super) async fn complete(
     };
     let completion = ctx
         .dispatch
-        .complete(
+        .complete_with_failure_reason(
             &ctx.bearer,
             ctx.fence(&body.fence),
             body.terminal_operation_id,
             outcome,
+            body.failure_reason,
         )
         .await?;
     Ok(Json(dto::DeliveryCompletion {
@@ -328,6 +329,9 @@ impl IntoResponse for DeliveryError {
             }
             Self::RetryConflict => error(StatusCode::CONFLICT, "delivery_not_retryable", None),
             Self::RateLimited => error(StatusCode::TOO_MANY_REQUESTS, "rate_limited", None),
+            Self::InvalidFailureReason => {
+                error(StatusCode::BAD_REQUEST, "invalid_failure_reason", None)
+            }
             Self::InvalidPage => error(StatusCode::BAD_REQUEST, "invalid_cursor", None),
             Self::ContextObservationLimit => error(
                 StatusCode::UNPROCESSABLE_ENTITY,

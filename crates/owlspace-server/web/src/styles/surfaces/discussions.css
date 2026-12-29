@@ -477,6 +477,21 @@ dialog[data-dialog-kind="conversation-directory"] > .dialog-content {
   padding-inline: 46px 8px;
   gap: 2px;
 }
+/* Activity uses the message avatar rail without becoming a read-cursor anchor. */
+.discussion-agent-activity {
+  min-block-size: 43px;
+}
+.discussion-activity-header {
+  min-block-size: 22px;
+}
+.discussion-activity-header > .button {
+  margin-inline-start: auto;
+}
+.discussion-activity-reason {
+  color: var(--owl-muted);
+  line-height: 1.5;
+  padding-block-end: 3px;
+}
 .discussion-message[aria-current="true"] {
   box-shadow: inset 3px 0 var(--owl-accent);
   background: var(--owl-surface-hover);
