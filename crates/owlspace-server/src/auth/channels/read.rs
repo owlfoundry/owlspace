@@ -33,6 +33,8 @@ pub(super) async fn list(ctx: Context) -> Result<Response> {
                 channel: channel_dto(row.channel)?,
                 has_unread: row.has_unread,
                 has_unread_mention: row.has_unread_mention,
+                dm_hidden: row.dm_hidden,
+                last_message_seq: row.last_message_seq,
                 can_manage: Some(caller.can_write && row.has_management_role),
                 can_send,
             })
@@ -358,6 +360,8 @@ pub(crate) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
         loop_guard_hard_stop_override: channel.loop_guard_hard_stop_override,
         dm_user_account_id: channel.dm_user_account_id,
         dm_agent_id: channel.dm_agent_id,
+        dm_agent_name: channel.dm_agent_name,
+        dm_agent_removed: channel.dm_agent_removed,
         human_low_account_id: channel.human_low_account_id,
         human_high_account_id: channel.human_high_account_id,
         archived_at: channel.archived_at.map(feed::timestamp).transpose()?,

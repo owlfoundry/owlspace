@@ -12,6 +12,8 @@ import type { MentionAnchor } from "../components/ui/mention-text";
 export type OutboxEntry = Parameters<typeof sendMessage>[1] & {
   mentions: MentionAnchor[];
   proof: ReturnType<typeof sessionProof>;
+  onDiscarded?: (() => void) | undefined;
+  onSent?: (() => void) | undefined;
   startedAt?: number;
   sending?: boolean;
   failure?: { error: unknown; uncertain: boolean } | undefined;
@@ -41,6 +43,65 @@ export const channelOutbox = (path: DiscussionPath, generation: number) =>
     // upload and through the safe replay window even with no mounted composer.
     gcTime: Infinity,
   });
+
+export function enqueueChannelMessage(
+  path: DiscussionPath,
+  generation: number,
+  entry: OutboxEntry,
+) {
+  entry.proof();
+  const { queryKey } = channelOutbox(path, generation);
+  queryClient.setQueryData(queryKey, (value) => ({
+    canSend: true,
+    epoch: entry.body.expected_thread_epoch,
+    entries: [...(value?.entries ?? []), entry],
+  }));
+  void drainChannelOutbox(path, generation);
+}
+
+export function retryChannelMessage(
+  path: DiscussionPath,
+  generation: number,
+  entry: OutboxEntry,
+) {
+  if (!canReplay(entry)) return;
+  const { queryKey } = channelOutbox(path, generation);
+  queryClient.setQueryData(
+    queryKey,
+    (value) =>
+      value && {
+        ...value,
+        entries: value.entries.map((item) =>
+          item.key === entry.key && item.failure
+            ? { ...item, failure: undefined }
+            : item,
+        ),
+      },
+  );
+  void drainChannelOutbox(path, generation);
+}
+
+export function dismissChannelMessage(
+  path: DiscussionPath,
+  generation: number,
+  entry: OutboxEntry,
+) {
+  const { queryKey } = channelOutbox(path, generation);
+  const pending = queryClient
+    .getQueryData(queryKey)
+    ?.entries.find((item) => item.key === entry.key && item.failure);
+  if (!pending) return;
+  queryClient.setQueryData(
+    queryKey,
+    (value) =>
+      value && {
+        ...value,
+        entries: value.entries.filter((item) => item.key !== pending.key),
+      },
+  );
+  pending.onDiscarded?.();
+  void drainChannelOutbox(path, generation);
+}
 
 export function releaseEmptyOutbox(path: DiscussionPath, generation: number) {
   const { queryKey } = channelOutbox(path, generation);
@@ -102,6 +163,7 @@ export async function drainChannelOutbox(
     check();
     keepChannelAcknowledgment(path, generation, result);
     finish();
+    attempt.onSent?.();
     void refreshDiscussions(path);
     void drainChannelOutbox(path, generation);
   } catch (error) {

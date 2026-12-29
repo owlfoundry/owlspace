@@ -4,16 +4,23 @@ import { codeLabel } from "../i18n/labels";
 import { sectionLabels } from "./TopBar";
 import { useLocale } from "../i18n/provider";
 import { discussionIdentity } from "../api/discussion-identity";
-import { useId, useState, type ReactNode } from "react";
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 import { AgentLabel } from "../components/AgentLabel";
 import { ActionMenu } from "../components/ui/ActionMenu";
-import { NavLink, useLocation } from "react-router";
+import { NavLink, useLocation, useNavigate } from "react-router";
 import type { Board, People } from "../api/boards";
 import type { Schema } from "../api/session";
-import { isDm } from "../api/discussions";
+import { activeDm, isDm, setDmVisibility } from "../api/discussions";
+import { useAction } from "../components/ui/action";
 import { tagGroups } from "../api/channel-tags";
 import { ChannelMetadata } from "../pages/discussions/ChannelMetadata";
-import { AgentBadge, Avatar, Button, Icon } from "../components/ui";
+import { AgentBadge, Avatar, Button, ErrorState, Icon } from "../components/ui";
 import type { WorkspaceProps } from "../pages/Workspace";
 import { agentRuntimeIcon } from "../pages/fleet/Runtime";
 import { workspacePath, type Section } from "../routes";
@@ -111,6 +118,20 @@ export function Sidebar({
   const { t } = useLocale();
   const to = (next: Section) => workspacePath(tenancy, org, workspace, next);
   const location = useLocation();
+  const navigate = useNavigate();
+  const hideDm = useAction();
+  const currentRoute = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    currentRoute.current = location.key;
+    return () => {
+      currentRoute.current = null;
+    };
+  }, [
+    location.key,
+    session.account_id,
+    org.organization_id,
+    workspace.workspace_id,
+  ]);
   const state = useSettingsEntry(session.account_id);
   const allCards =
     section === "boards" &&
@@ -172,8 +193,11 @@ export function Sidebar({
           )
         }
       >
+        {direct && <ErrorState error={hideDm.error} />}
         {discussions
-          .filter((channel) => isDm(channel.kind) === direct)
+          .filter((channel) =>
+            direct ? activeDm(channel) : !isDm(channel.kind),
+          )
           .map((channel) => {
             const identity = discussionIdentity(
               channel,
@@ -189,7 +213,11 @@ export function Sidebar({
               <div
                 key={channel.id}
                 className={
-                  channel.can_manage && !direct ? "nav-channel-row" : undefined
+                  direct
+                    ? "nav-dm-row"
+                    : channel.can_manage
+                      ? "nav-channel-row"
+                      : undefined
                 }
               >
                 <Tooltip
@@ -258,6 +286,44 @@ export function Sidebar({
                     )}
                   </NavLink>
                 </Tooltip>
+                {direct && (
+                  <Button
+                    variant="quiet"
+                    size="sm"
+                    className="nav-dm-hide"
+                    disabled={hideDm.pending}
+                    aria-label={t("discussions.hideDm", {
+                      name: identity.name,
+                    })}
+                    title={t("discussions.hideDm", { name: identity.name })}
+                    icon={<Icon name="close" />}
+                    onClick={() =>
+                      void hideDm.run(async () => {
+                        const route = currentRoute.current;
+                        await setDmVisibility(
+                          {
+                            org: org.organization_id,
+                            workspace: workspace.workspace_id,
+                            channel: channel.id,
+                          },
+                          session.account_id,
+                          {
+                            hidden: true,
+                            through_seq: channel.last_message_seq,
+                          },
+                        );
+                        if (
+                          route &&
+                          currentRoute.current === route &&
+                          section === "dms" &&
+                          reference === channel.id
+                        ) {
+                          void navigate(to("dms"));
+                        }
+                      })
+                    }
+                  />
+                )}
                 {!direct && channel.can_manage && (
                   <div className="nav-channel-action">
                     <ActionMenu

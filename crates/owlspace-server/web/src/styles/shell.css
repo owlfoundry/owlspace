@@ -1,5 +1,6 @@
 .shell {
   --page-gutter: 24px;
+  --shell-trailing-gutter: var(--page-gutter);
 
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
@@ -412,7 +413,7 @@ button.nav-link {
   align-items: center;
   gap: 10px;
   block-size: 48px;
-  padding-inline: var(--page-gutter);
+  padding-inline: var(--page-gutter) var(--shell-trailing-gutter);
   border-block-end: 1px solid var(--owl-border);
   background: var(--owl-surface);
   color: var(--owl-muted);
@@ -704,7 +705,8 @@ body:has(.shell--work, .shell--settings) {
   align-items: center;
   gap: 8px;
   padding-block: 8px;
-  padding-inline: var(--notice-start, var(--page-gutter)) var(--page-gutter);
+  padding-inline: var(--notice-start, var(--page-gutter))
+    var(--shell-trailing-gutter);
   margin: 0;
   border-block-end: 1px solid var(--owl-border);
   color: var(--owl-ink);
@@ -836,5 +838,30 @@ body:has(.shell--work, .shell--settings) {
 @media (hover: none), (pointer: coarse) {
   .nav-channel-action {
     opacity: 1;
+  }
+}
+
+.nav-dm-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-radius: 6px;
+}
+.nav-dm-row:is(:hover, :focus-within) {
+  background: var(--owl-surface-hover);
+}
+.nav-dm-hide {
+  opacity: 0;
+  padding-inline: 4px;
+}
+.nav-dm-row:is(:hover, :focus-within) .nav-dm-hide {
+  opacity: 1;
+}
+@media (width < 960px), (pointer: coarse) {
+  .nav-dm-row {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .nav-dm-hide {
+    display: none;
   }
 }

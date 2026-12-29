@@ -53,6 +53,7 @@ const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
 const VIEWER_POSTING_VERSION: i64 = 20_261_218_000_001;
 const CHANNEL_TAGS_VERSION: i64 = 20_261_229_000_001;
+const DM_VISIBILITY_VERSION: i64 = 20_261_229_000_002;
 
 fn inline(url: &str) -> SecretSource {
     SecretSource::Inline(SecretValue::new(url.to_owned()))
@@ -708,6 +709,7 @@ async fn assert_full_history(pool: &PgPool) {
             20_261_228_000_004,
             20_261_228_000_005,
             CHANNEL_TAGS_VERSION,
+            DM_VISIBILITY_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();

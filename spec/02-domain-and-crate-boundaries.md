@@ -57,6 +57,8 @@ An Agent DM owner can start a new context. A Channel manager can also reset a pu
 
 Messages have a stable position within the Channel. The human chat read cursor advances monotonically to a message the caller has read; edits retain the original position. New messages beyond the cursor drive sidebar unread indicators, with an `@` badge for human mentions in unread Channel messages. [Inbox attention state](05-event-bus-wakeup-and-loop-guard.md#native-inbox) is separate: it can surface a newly edited mention behind the chat cursor, and marking an Inbox notice Done leaves the chat cursor unchanged.
 
+A human can hide either kind of DM through the latest real message they saw. The preference affects only that account. A later real message makes the DM visible again, including when the message is later deleted. Edits and context dividers leave the preference in effect. A removed Agent's name remains attached to readable DM history; the directory omits a removed Agent's DM if it never contained a real message.
+
 Messages and Card comments can link to Cards in the same Workspace. [Structured Card links](04-kanban-state-machine-and-handoffs.md#structured-card-links) give discussion and Card views a common relationship with access checked at both endpoints.
 
 ## Rust workspace and deployment adapter

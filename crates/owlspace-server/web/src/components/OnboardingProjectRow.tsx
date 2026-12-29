@@ -341,6 +341,14 @@ export function OnboardingProjectRow({
     );
   }
 
+  if (
+    !attached &&
+    !defaults &&
+    !available.size &&
+    !(canWrite && only) &&
+    !projects.isError
+  )
+    return null;
   return (
     <section
       className="onboarding-project stack"
@@ -409,9 +417,7 @@ export function OnboardingProjectRow({
           )}
         </div>
       )}
-      {!attached ? (
-        <small className="muted">{t("onboarding.projectsAfterAttach")}</small>
-      ) : directories.length === 1 && directories[0] ? (
+      {!attached ? null : directories.length === 1 && directories[0] ? (
         <>
           {folder(directories[0], true)}
           <div className="row spread operation-wrap">

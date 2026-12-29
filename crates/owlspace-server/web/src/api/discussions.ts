@@ -3,6 +3,7 @@ import { checksum, uploadAttachmentBytes } from "./attachments";
 import {
   ApiError,
   api,
+  ensureOk,
   queryClient,
   required,
   sessionProof,
@@ -68,6 +69,44 @@ export async function advanceChannelReadCursor(
 
 export const isDm = (kind: Schema<"ChannelKind">) =>
   kind === "dm" || kind === "human_dm";
+
+export const activeDm = (channel: Schema<"ChannelSummary">) =>
+  isDm(channel.kind) && !channel.dm_hidden && !channel.dm_agent_removed;
+
+export async function setDmVisibility(
+  path: DiscussionPath,
+  account: string,
+  body: Schema<"SetDmVisibility">,
+) {
+  const proof = sessionProof(account, path);
+  ensureOk(
+    (
+      await api.PUT(`${channelApi}/dm-visibility`, {
+        params: { path },
+        headers: proof(),
+        body,
+      })
+    ).response,
+  );
+  proof();
+  const { queryKey } = channelsOptions(path);
+  await queryClient.cancelQueries({ queryKey, exact: true });
+  proof();
+  queryClient.setQueryData(queryKey, (rows) =>
+    rows?.map((row) =>
+      row.id !== path.channel
+        ? row
+        : {
+            ...row,
+            dm_hidden:
+              body.hidden &&
+              row.last_message_seq <=
+                (body.through_seq ?? row.last_message_seq),
+          },
+    ),
+  );
+  void queryClient.invalidateQueries({ queryKey, exact: true });
+}
 
 export async function openDm(
   scope: Scope,

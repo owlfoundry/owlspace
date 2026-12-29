@@ -33,6 +33,22 @@ const mockMatchMedia = () => ({
   removeEventListener() {},
 });
 
+const openProfileDm = async (dom, row) => {
+  await act(async () => {
+    dom.reactProps(row).onClick({ currentTarget: row });
+    await setImmediate();
+  });
+  const open = dom.findAll(
+    dom.container,
+    (el) => el.tagName === "BUTTON" && el.textContent === "Open DM",
+  )[0];
+  assert.ok(open, `Expected a DM action in the profile for ${row.textContent}`);
+  await act(async () => {
+    dom.reactProps(open).onClick();
+    await setImmediate();
+  });
+};
+
 test("trustedAvatarUrl accepts only same-origin account avatar routes and Avatar falls back on untrusted or errored images", async (t) => {
   const dom = createTestDom();
   const { vite, root } = await lifecycleHarness(
@@ -623,7 +639,7 @@ test("Sidebar removes the + button from Direct messages while keeping Create Cha
     );
     assert.equal(addButtons.length, 1);
     assert.equal(addButtons[0].getAttribute("aria-label"), "Create Channel");
-    assert.doesNotMatch(dom.container.textContent, /Open direct message/);
+    assert.doesNotMatch(dom.container.textContent, /Open DM/);
 
     const imgs = dom.findAll(dom.container, (el) => el.tagName === "IMG");
     const srcs = imgs.map((el) => el.getAttribute("src"));
@@ -634,9 +650,9 @@ test("Sidebar removes the + button from Direct messages while keeping Create Cha
   }
 });
 
-test("Discussions directory opens existing DMs directly, idempotently creates new human/agent DMs without auto-sending, fences workspace switches, and supports mobile Back from default channel", async (t) => {
+test("Discussions directory opens existing DMs from profiles, idempotently creates new human/agent DMs without auto-sending, fences workspace switches, and supports mobile Back from default channel", async (t) => {
   const dom = createTestDom();
-  dom.window.matchMedia = mockMatchMedia;
+  dom.window.matchMedia = () => ({ ...mockMatchMedia(), matches: false });
   const requests = [];
   let pendingSamDm = null;
   let failSamDm = false;
@@ -645,7 +661,7 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
     t,
     {
       HTMLElement: dom.HTMLElement,
-      matchMedia: mockMatchMedia,
+      matchMedia: dom.window.matchMedia,
       fetch: async (request) => {
         const url = new globalThis.URL(request.url);
         const path = url.pathname;
@@ -883,7 +899,10 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
   const { Discussions } = await vite.ssrLoadModule(
     "/src/pages/Discussions.tsx",
   );
-  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
   const { WorkBarSlots } = await vite.ssrLoadModule("/src/shell/WorkBar.tsx");
   const { WorkspaceProjection } = await vite.ssrLoadModule(
     "/src/shell/WorkspaceProjection.ts",
@@ -1011,21 +1030,28 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
       await setImmediate();
     });
 
-    // 1. Online-but-unverified Agent must be disabled and clearly marked unavailable.
+    // 1. Online-but-unverified Agent keeps a profile available without offering a DM.
     const badAgentRow = await waitFor(
       () => findRowButton("Unverified Online Bot"),
       "Unverified Online Bot row",
     );
-    assert.equal(badAgentRow.disabled, true);
+    assert.equal(badAgentRow.disabled, false);
     assert.match(badAgentRow.textContent, /Online/);
-    assert.match(badAgentRow.textContent, /No active credential/);
+    await act(() =>
+      dom.reactProps(badAgentRow).onClick({ currentTarget: badAgentRow }),
+    );
+    assert.match(dom.container.textContent, /No active credential/);
+    assert.doesNotMatch(dom.container.textContent, /Open DM/);
+    await act(() =>
+      dom.reactProps(badAgentRow).onClick({ currentTarget: badAgentRow }),
+    );
 
     // 1b. Online attention-only local daemon with empty runtime stays clickable and never promises Ready.
     const noRuntimeRow = findRowButton("Local Daemon Bot");
     assert.ok(noRuntimeRow);
     assert.equal(noRuntimeRow.disabled, false);
-    assert.match(noRuntimeRow.textContent, /Online/);
     assert.match(noRuntimeRow.textContent, /No runtime reported/);
+
     assert.doesNotMatch(noRuntimeRow.textContent, /Ready|Can reply/);
 
     // 2. Clicking mobile Back from default channel #general navigates directly to the bare channel directory (does NOT bounce back to #general).
@@ -1053,34 +1079,30 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
     const putCountBeforeMei = requests.filter(
       (req) => req.method === "PUT",
     ).length;
-    await act(async () => {
-      dom.reactProps(meiRow).onClick();
-      await setImmediate();
-    });
+    await openProfileDm(dom, meiRow);
     assert.equal(latestLocation.pathname, `/${oid}/${wid}/dms/${chExistingDm}`);
     assert.equal(
       requests.filter((req) => req.method === "PUT").length,
       putCountBeforeMei,
     );
 
-    // 4. Online active Agent with dm_eligible=false is disabled with honest copy & neutral aria-label (0 PUT calls).
+    // 4. Online active Agent with dm_eligible=false has a descriptive profile but no DM action (0 PUT calls).
     const noReadRow = findRowButton("No Read Audit Bot");
     assert.ok(noReadRow);
-    assert.equal(noReadRow.disabled, true);
-    assert.equal(noReadRow.getAttribute("aria-label"), "No Read Audit Bot");
-    assert.match(noReadRow.textContent, /Direct messages unavailable/);
-    assert.doesNotMatch(noReadRow.textContent, /Can message|Can reply/);
+    assert.equal(noReadRow.disabled, false);
+    await act(() =>
+      dom.reactProps(noReadRow).onClick({ currentTarget: noReadRow }),
+    );
+    assert.match(dom.container.textContent, /Direct messages unavailable/);
+    assert.doesNotMatch(dom.container.textContent, /Open DM/);
 
     // 4b. Clicking offline-but-eligible Agent opens DM idempotently via PUT /agent-dms and NEVER auto-sends a message.
     const agentRow = findRowButton("Queued Build Bot");
     assert.ok(agentRow);
     assert.equal(agentRow.disabled, false);
-    assert.match(agentRow.textContent, /Offline/);
     assert.match(agentRow.textContent, /Messages queue/);
-    await act(async () => {
-      dom.reactProps(agentRow).onClick();
-      await setImmediate();
-    });
+
+    await openProfileDm(dom, agentRow);
     assert.equal(latestLocation.pathname, `/${oid}/${wid}/dms/${chNewAgentDm}`);
     assert.equal(
       requests.filter(
@@ -1101,24 +1123,19 @@ test("Discussions directory opens existing DMs directly, idempotently creates ne
     failSamDm = true;
     const samRow = findRowButton("Sam Park");
     assert.ok(samRow);
-    await act(async () => {
-      dom.reactProps(samRow).onClick();
-      await setImmediate();
-    });
+    await openProfileDm(dom, samRow);
     assert.equal(latestLocation.pathname, `/${oid}/${wid}/dms/${chNewAgentDm}`);
-    const dirAlerts = dom.findAll(
+    const profileAlerts = dom.findAll(
       dom.container,
       (el) => el.getAttribute("role") === "alert",
     );
-    assert.ok(dirAlerts.length >= 1);
+    assert.ok(profileAlerts.length >= 1);
     failSamDm = false;
+    await act(() => dom.reactProps(samRow).onClick({ currentTarget: samRow }));
 
     // 6. Workspace switch while PUT /human-dms is in flight fences the late response from navigating back.
     pendingSamDm = Promise.withResolvers();
-    await act(async () => {
-      dom.reactProps(findRowButton("Sam Park")).onClick();
-      await setImmediate();
-    });
+    await openProfileDm(dom, findRowButton("Sam Park"));
     await act(async () => {
       switchWorkspace(1);
       await setImmediate();
@@ -1280,7 +1297,7 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
 
 test("Same-workspace route switch invalidates in-flight DM PUT on both delayed success and delayed error without hijacking drafts", async (t) => {
   const dom = createTestDom();
-  dom.window.matchMedia = mockMatchMedia;
+  dom.window.matchMedia = () => ({ ...mockMatchMedia(), matches: false });
   let pendingSam = null;
   let failSam = false;
 
@@ -1518,10 +1535,7 @@ test("Same-workspace route switch invalidates in-flight DM PUT on both delayed s
     // 1. Start PUT for Sam from #general, then switch in the SAME workspace to Mei's DM and enter a draft.
     pendingSam = Promise.withResolvers();
     const samBtn = await waitFor(() => findRowButton("Sam Park"), "Sam Park");
-    await act(async () => {
-      dom.reactProps(samBtn).onClick();
-      await setImmediate();
-    });
+    await openProfileDm(dom, samBtn);
     await act(async () => {
       goTo(`/${oid}/${wid}/dms/${chExistingDm}`);
       await setImmediate();
@@ -1555,10 +1569,7 @@ test("Same-workspace route switch invalidates in-flight DM PUT on both delayed s
     // delayed failure MUST NOT leak an alert into #general!
     failSam = true;
     pendingSam = Promise.withResolvers();
-    await act(async () => {
-      dom.reactProps(findRowButton("Sam Park")).onClick();
-      await setImmediate();
-    });
+    await openProfileDm(dom, findRowButton("Sam Park"));
     await act(async () => {
       goTo(`/${oid}/${wid}/channels/${chGeneral}`);
       await setImmediate();
@@ -1571,7 +1582,7 @@ test("Same-workspace route switch invalidates in-flight DM PUT on both delayed s
     assert.equal(latestPath, `/${oid}/${wid}/channels/${chGeneral}`);
     assert.equal(
       dom.findAll(dom.container, (el) =>
-        (el.getAttribute("class") ?? "").includes("directory-alert"),
+        (el.getAttribute("class") ?? "").includes("discussion-profile"),
       ).length,
       0,
     );

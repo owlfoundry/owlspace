@@ -3,7 +3,7 @@ import { ActionMenu } from "../components/ui/ActionMenu";
 import { SegmentedControl } from "../components/ui";
 import { ValidationError } from "../i18n/validation-error.ts";
 import { formatDate } from "../i18n/locale";
-import { useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { useLocale, type Translate } from "../i18n/provider";
 import { roleLabels } from "../i18n/labels";
 import {
@@ -17,7 +17,11 @@ import {
   useQueryClient,
 } from "@tanstack/react-query";
 import { useLocation, useNavigate, useSearchParams } from "react-router";
-import { openDm, refreshDiscussions } from "../api/discussions";
+import {
+  openDm,
+  refreshDiscussions,
+  setDmVisibility,
+} from "../api/discussions";
 import { workspacePath } from "../routes";
 import { accessLost, readable } from "../api/workspace";
 import { workspaceCandidates } from "../api/runtime-authority";
@@ -27,6 +31,7 @@ import {
   apiErrorCode,
   checkApiResult,
   ensureOk,
+  sessionProof,
   reloadSession,
   required,
   type Schema,
@@ -79,6 +84,13 @@ export function Members({
   const navigate = useNavigate();
   const dm = useAction();
   const where = useLocation();
+  const currentRoute = useRef<symbol | null>(null);
+  useLayoutEffect(() => {
+    currentRoute.current = Symbol();
+    return () => {
+      currentRoute.current = null;
+    };
+  }, [where.key, path.org, path.workspace, session.account_id]);
   const [params, setParams] = useSearchParams();
   const tab = params.get("tab") === "invites" ? "invites" : "members";
   const setTab = (page: "members" | "invites") =>
@@ -119,7 +131,16 @@ export function Members({
               ? undefined
               : (id) =>
                   void dm.run(async () => {
-                    const discussion = await openDm(path, "human", id);
+                    const route = currentRoute.current;
+                    const proof = sessionProof(session.account_id, path);
+                    const discussion = await openDm(path, "human", id, proof());
+                    if (!route || currentRoute.current !== route) return;
+                    await setDmVisibility(
+                      { ...path, channel: discussion.id },
+                      session.account_id,
+                      { hidden: false },
+                    );
+                    if (currentRoute.current !== route) return;
                     void refreshDiscussions(path);
                     navigate(
                       `${workspacePath(tenancy, org, workspace, "dms")}/${discussion.id}`,

@@ -70,10 +70,15 @@ pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<Aut
         .route("/agent-dms/{agent}", put(write::open_dm))
         .route("/human-dms/{account}", put(write::open_human_dm));
     if matches!(surface, Surface::Browser) {
-        routes = routes.route(
-            "/channel-creation-policy",
-            get(read::policies).patch(write::policies),
-        );
+        routes = routes
+            .route(
+                "/channel-creation-policy",
+                get(read::policies).patch(write::policies),
+            )
+            .route(
+                "/channels/{channel}/dm-visibility",
+                put(write::set_dm_visibility),
+            );
     }
     if matches!(surface, Surface::Machine) {
         routes = routes.route(

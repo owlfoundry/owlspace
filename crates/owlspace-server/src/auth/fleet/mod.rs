@@ -40,6 +40,7 @@ pub use enrollment::ManagedMachineRegistration;
 pub struct FleetEffects {
     pub next_wake_at: Option<OffsetDateTime>,
     usage: Option<crate::UsageEvent>,
+    dm_projection: Option<WorkspaceScope>,
 }
 
 impl FleetEffects {
@@ -47,13 +48,22 @@ impl FleetEffects {
         Self {
             next_wake_at,
             usage,
+            dm_projection: None,
         }
+    }
+
+    fn with_dm_projection(mut self, scope: WorkspaceScope) -> Self {
+        self.dm_projection = Some(scope);
+        self
     }
 
     /// Publish the committed resource change. Arm `next_wake_at` on the wrapper's scheduler.
     pub async fn publish(self, auth: &AuthService) {
         if let Some(event) = self.usage {
             auth.publish_usage(event).await;
+        }
+        if let Some(scope) = self.dm_projection {
+            auth.hint_dm_projection(scope).await;
         }
     }
 }
@@ -195,6 +205,17 @@ async fn bump_bindings(db: &mut PgConnection, machine: Machine) -> Result<Offset
 }
 
 impl AuthService {
+    // Scope-only invalidation: clients never receive a DM identifier or participant.
+    async fn hint_dm_projection(&self, scope: WorkspaceScope) {
+        let hint = owlspace_types::BrowserWsHint {
+            scope: "channels".into(),
+            seq: None,
+        };
+        if let Err(error) = self.push_workspace_hint(scope, hint).await {
+            tracing::warn!(%error, "could not publish DM projection invalidation");
+        }
+    }
+
     async fn fleet_session(
         &self,
         tx: &mut Transaction<'_, Postgres>,

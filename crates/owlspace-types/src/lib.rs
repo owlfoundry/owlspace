@@ -1361,6 +1361,12 @@ mod tests {
                 serde_json::json!([{"scoped_pat": []}])
             );
         }
+        let visibility = "/channels/{channel}/dm-visibility";
+        assert_eq!(
+            browser["paths"][format!("{b}{visibility}")]["put"]["security"],
+            serde_json::json!([{"browser_session":[],"csrf":[],"origin":[]}])
+        );
+        assert!(machine["paths"].get(format!("{m}{visibility}")).is_none());
         assert!(
             browser["paths"]
                 .get(format!("{b}/channel-creation-policy"))

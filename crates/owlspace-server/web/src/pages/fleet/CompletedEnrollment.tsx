@@ -39,7 +39,6 @@ export function CompletedEnrollment({
   render,
   openConversation,
   agentManagementHref,
-  commands,
   alert,
 }: {
   org: WorkspaceProps["org"];
@@ -57,7 +56,6 @@ export function CompletedEnrollment({
     ((_channel: string, _workspace: Workspace) => void) | undefined;
   agentManagementHref?:
     ((_agent: string, _workspace: Workspace) => string) | undefined;
-  commands: ReactNode;
   alert?: ReactNode;
 }) {
   const { t } = useLocale();
@@ -192,10 +190,6 @@ export function CompletedEnrollment({
           }
         />
       )}
-      <details className="onboarding-manual enrollment-commands">
-        <summary>{t("onboarding.showEnrollmentCommands")}</summary>
-        {commands}
-      </details>
     </div>,
     <Button disabled={busy} onClick={close}>
       {t("common.done")}

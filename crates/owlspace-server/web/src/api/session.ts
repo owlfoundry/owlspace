@@ -53,6 +53,7 @@ export const queryClient = new QueryClient({
 const epochs = createAuthorityEpochs();
 export const identityEpoch = epochs.identityEpoch;
 export const authorityGeneration = epochs.authorityGeneration;
+export const scopeGeneration = epochs.scopeGeneration;
 let active: Schema<"SessionContext"> | null = null;
 let abortIdleRenewal: (() => void) | undefined;
 let signingOut: number | undefined;

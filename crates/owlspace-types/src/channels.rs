@@ -96,6 +96,10 @@ pub struct Channel {
     pub effective_loop_guard: Option<crate::dispatch::EffectiveLoopGuard>,
     pub dm_user_account_id: Option<Uuid>,
     pub dm_agent_id: Option<Uuid>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_agent_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dm_agent_removed: Option<bool>,
     pub human_low_account_id: Option<Uuid>,
     pub human_high_account_id: Option<Uuid>,
     #[schema(format = DateTime)]
@@ -112,6 +116,14 @@ pub struct ChannelSummary {
     pub channel: Channel,
     pub has_unread: bool,
     pub has_unread_mention: bool,
+    /// Whether this DM is hidden for the current account through its latest message.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub dm_hidden: bool,
+    /// Latest real message sequence (including tombstones), or zero if empty.
+    #[serde(default)]
+    #[schema(required = true)]
+    pub last_message_seq: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub can_manage: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -229,6 +241,13 @@ pub enum UpdateChannel {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct ChannelReadCursor {
     pub last_read_message_seq: i64,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub struct SetDmVisibility {
+    pub hidden: bool,
+    /// When hiding, the last observed real message sequence. Defaults to the current latest message.
+    pub through_seq: Option<i64>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]

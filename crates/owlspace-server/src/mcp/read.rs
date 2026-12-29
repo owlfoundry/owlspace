@@ -887,6 +887,8 @@ impl Server {
                         channel: channel_dto(row.channel).map_err(failure)?,
                         has_unread: row.has_unread,
                         has_unread_mention: row.has_unread_mention,
+                        dm_hidden: row.dm_hidden,
+                        last_message_seq: row.last_message_seq,
                         can_manage: None,
                         can_send,
                     });

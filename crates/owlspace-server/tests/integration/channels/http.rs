@@ -2139,3 +2139,297 @@ async fn metadata_tags_and_positioned_history_preserve_channel_authority() {
     )
     .await;
 }
+
+fn dm_row(rows: &Value, id: Uuid) -> Option<&Value> {
+    rows.as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["id"] == json!(id))
+}
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn dm_visibility_is_personal_and_new_messages_resurface_even_after_deletion() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let (peer, peer_browser) = f.person("dm-visibility-peer@example.test", "member").await;
+    f.local_role(
+        peer,
+        Some(owlspace_server::authority::WorkspaceRole::Member),
+    )
+    .await;
+    let (_, outsider) = f.person("dm-visibility-admin@example.test", "admin").await;
+    let owner_auth = Credential::Browser(&owner);
+    let peer_auth = Credential::Browser(&peer_browser);
+    let b = f.root(BROWSER);
+    let original = f
+        .send(
+            owner_auth,
+            Method::PUT,
+            &format!("{b}/human-dms/{peer}"),
+            Value::Null,
+            S::OK,
+        )
+        .await;
+    let id = uid(&original["id"]);
+    let path = format!("{b}/channels/{id}");
+    let visibility = format!("{path}/dm-visibility");
+    let messages = format!("{path}/messages");
+    let hide = json!({"hidden":true});
+    let post = json!({"body":"Hello from a peer", "expected_thread_epoch":1});
+    for (auth, body, status) in [
+        (Credential::Browser(&outsider), hide.clone(), S::NOT_FOUND),
+        (
+            owner_auth,
+            json!({"hidden":true,"through_seq":1}),
+            S::BAD_REQUEST,
+        ),
+        (
+            owner_auth,
+            json!({"hidden":true,"through_seq":-1}),
+            S::BAD_REQUEST,
+        ),
+        (owner_auth, hide.clone(), S::NO_CONTENT),
+    ] {
+        f.send(auth, Method::PUT, &visibility, body, status).await;
+    }
+    let general = f.get(&owner, "/channels").await;
+    let public = general
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|row| row["kind"] == "public")
+        .unwrap();
+    f.send(
+        owner_auth,
+        Method::PUT,
+        &format!("{b}/channels/{}/dm-visibility", uid(&public["id"])),
+        hide,
+        S::BAD_REQUEST,
+    )
+    .await;
+    let pat = f.mint_pat(&owner).await;
+    f.send(
+        Credential::Bearer(&pat),
+        Method::PUT,
+        &format!("{}/channels/{id}/dm-visibility", f.root(MACHINE)),
+        json!({"hidden":true}),
+        S::NOT_FOUND,
+    )
+    .await;
+
+    let detail = f.get(&owner, &format!("/channels/{id}")).await;
+    for field in ["revision", "thread_epoch", "archived_at"] {
+        assert_eq!(detail[field], original[field]);
+    }
+    let owner_rows = f.get(&owner, "/channels").await;
+    let peer_rows = f.get(&peer_browser, "/channels").await;
+    assert_eq!(dm_row(&owner_rows, id).unwrap()["dm_hidden"], true);
+    assert_eq!(dm_row(&peer_rows, id).unwrap()["dm_hidden"], false);
+    assert_eq!(dm_row(&owner_rows, id).unwrap()["last_message_seq"], 0);
+
+    let new = f
+        .send(peer_auth, Method::POST, &messages, post, S::CREATED)
+        .await;
+    f.send(
+        peer_auth,
+        Method::DELETE,
+        &format!("{messages}/{}?expected_revision=1", uid(&new["id"])),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    // A stale hide request cannot consume a newer message the caller had not seen.
+    f.send(
+        owner_auth,
+        Method::PUT,
+        &visibility,
+        json!({"hidden":true,"through_seq":0}),
+        S::NO_CONTENT,
+    )
+    .await;
+    let rows = f.get(&owner, "/channels").await;
+    assert_eq!(dm_row(&rows, id).unwrap()["dm_hidden"], false);
+    assert_eq!(
+        dm_row(&rows, id).unwrap()["last_message_seq"],
+        new["message"]["seq"]
+    );
+}
+
+#[tokio::test]
+async fn dm_visibility_survives_edits_context_reset_and_mark_read_until_explicit_show() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let browser = Credential::Browser(&owner);
+    let (_, agent) = f.agent(vec![AgentPermission::Read]).await;
+    let dm = f.dm(&owner, agent.agent_id).await;
+    let id = uid(&dm["id"]);
+    let path = format!("{}/channels/{id}", f.root(BROWSER));
+    let visibility = format!("{path}/dm-visibility");
+    let message = f
+        .send(
+            browser,
+            Method::POST,
+            &format!("{path}/messages"),
+            json!({"body":"Original","expected_thread_epoch":1}),
+            S::CREATED,
+        )
+        .await;
+    let seq = &message["message"]["seq"];
+    f.send(
+        browser,
+        Method::PUT,
+        &visibility,
+        json!({"hidden":true,"through_seq":seq}),
+        S::NO_CONTENT,
+    )
+    .await;
+    f.send(
+        browser,
+        Method::PATCH,
+        &format!("{path}/messages/{}", uid(&message["id"])),
+        json!({"body":"Edited","expected_revision":1}),
+        S::OK,
+    )
+    .await;
+    f.send(
+        browser,
+        Method::POST,
+        &format!("{path}/reset-thread"),
+        json!({"expected_thread_epoch":1}),
+        S::OK,
+    )
+    .await;
+    let cursor = format!("{path}/read-cursor");
+    f.send(
+        browser,
+        Method::PUT,
+        &cursor,
+        json!({"last_read_message_seq":seq}),
+        S::OK,
+    )
+    .await;
+    let rows = f.get(&owner, "/channels").await;
+    let row = dm_row(&rows, id).unwrap();
+    assert_eq!(row["dm_hidden"], true);
+    assert_eq!(&row["last_message_seq"], seq);
+    assert_eq!(row["has_unread"], false);
+    assert_eq!(row["thread_epoch"], 2);
+
+    f.send(
+        browser,
+        Method::PUT,
+        &visibility,
+        json!({"hidden":false}),
+        S::NO_CONTENT,
+    )
+    .await;
+    let rows = f.get(&owner, "/channels").await;
+    let shown = dm_row(&rows, id).unwrap();
+    assert_eq!(shown["dm_hidden"], false);
+    for field in ["has_unread", "thread_epoch", "revision", "archived_at"] {
+        assert_eq!(shown[field], row[field]);
+    }
+    let positions: (i64, Option<i64>) = sqlx::query_as("SELECT position_seq, dm_hidden_through_seq FROM channel_read_cursors WHERE (organization_id, workspace_id, channel_id, account_id) = ($1,$2,$3,$4)")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(id).bind(f.owner)
+        .fetch_one(&f.pool).await.unwrap();
+    assert_eq!(positions, (seq.as_i64().unwrap(), None));
+}
+
+#[tokio::test]
+async fn dm_visibility_projects_removed_agent_names_only_for_retained_conversations() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool, None).await;
+    let owner = f.owner_browser().await;
+    let browser = Credential::Browser(&owner);
+    let (_, outsider) = f.person("removed-dm-admin@example.test", "admin").await;
+    let b = f.root(BROWSER);
+    let (empty_machine, empty_agent) = f.agent(vec![AgentPermission::Read]).await;
+    let empty = uid(&f.dm(&owner, empty_agent.agent_id).await["id"]);
+    f.send(
+        browser,
+        Method::POST,
+        &format!("{b}/channels/{empty}/reset-thread"),
+        json!({"expected_thread_epoch":1}),
+        S::OK,
+    )
+    .await;
+    let (machine, agent) = f.agent(vec![AgentPermission::Read]).await;
+    let kept = uid(&f.dm(&owner, agent.agent_id).await["id"]);
+    let detail = format!("/channels/{kept}");
+    let messages = format!("{b}{detail}/messages");
+    let before = f.get(&owner, &detail).await;
+    assert_ne!(before["dm_agent_name"].as_str().unwrap(), "");
+    assert_eq!(before["dm_agent_removed"], false);
+    let message = f
+        .send(
+            browser,
+            Method::POST,
+            &messages,
+            json!({"body":"Keeps the conversation","expected_thread_epoch":1}),
+            S::CREATED,
+        )
+        .await;
+    f.send(
+        browser,
+        Method::DELETE,
+        &format!("{messages}/{}?expected_revision=1", uid(&message["id"])),
+        Value::Null,
+        S::NO_CONTENT,
+    )
+    .await;
+    for (machine, agent) in [
+        (empty_machine, empty_agent.agent_id),
+        (machine, agent.agent_id),
+    ] {
+        f.send(
+            browser,
+            Method::DELETE,
+            &format!("{b}/machines/{machine}/agents/{agent}"),
+            Value::Null,
+            S::NO_CONTENT,
+        )
+        .await;
+    }
+    let rows = f.get(&owner, "/channels").await;
+    assert!(dm_row(&rows, empty).is_none());
+    let record = dm_row(&rows, kept).unwrap();
+    assert_eq!(record["dm_agent_name"], before["dm_agent_name"]);
+    assert_eq!(record["dm_agent_removed"], true);
+    assert_eq!(record["can_send"], false);
+    assert_eq!(record["last_message_seq"], message["message"]["seq"]);
+    let snapshot = f.get(&owner, &detail).await;
+    assert_eq!(snapshot["dm_agent_name"], record["dm_agent_name"]);
+    assert_eq!(snapshot["dm_agent_removed"], true);
+    let history = f.get(&owner, &format!("{detail}/messages")).await;
+    assert!(history["messages"][0]["deleted_at"].is_string());
+    assert!(dm_row(&f.get(&outsider, "/channels").await, kept).is_none());
+    f.send(
+        Credential::Browser(&outsider),
+        Method::GET,
+        &format!("{b}{detail}"),
+        Value::Null,
+        S::NOT_FOUND,
+    )
+    .await;
+    f.send(
+        browser,
+        Method::PUT,
+        &format!("{b}{detail}/dm-visibility"),
+        json!({"hidden":true}),
+        S::NO_CONTENT,
+    )
+    .await;
+    assert_eq!(
+        dm_row(&f.get(&owner, "/channels").await, kept).unwrap()["dm_hidden"],
+        true
+    );
+}
