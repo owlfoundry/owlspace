@@ -11,11 +11,11 @@ A Connector lets an authorized OwlSpace caller use tools from another service. F
 1. Open **Connectors → Add connector** in Organization, Workspace or Personal settings. Choose the smallest scope the workflow needs.
 2. For **Remote MCP**, enter the provider's Streamable HTTP URL and select no authentication (`none`), Bearer (`bearer`), custom headers (`custom_headers`), or OAuth (`oauth2`). Presets fill in provider defaults: GitHub uses Bearer, Linear and Notion use OAuth. Select **Connect** to grant OAuth access when required.
 3. For **Composio**, an Organization administrator first configures the Organization's Composio API key. Choose a supported toolkit, complete the Composio linking flow, and check the connection before use. Composio is an external service; its Connector driver is part of the core integration surface.
-4. Select **Refresh** after changing authorization or when the provider adds tools. Inspect the cached catalog before enabling writes.
+4. Select **Refresh** after changing authorization or when the provider adds tools. Check the cached catalog for the tool and its argument schema.
 
 ## Choose who can use it
 
-An Organization Connector is shared across its permitted Workspaces; a Workspace Connector is specific to one Workspace; a Personal Connector belongs to its owner. Reading a cached tool schema and invoking the tool are different permissions. Calls require current Workspace write authority. An Agent calling a Personal Connector needs an eligible, live delivery for its owner and must select it with `--delivery`. A bare Machine credential cannot call an upstream tool.
+An Organization Connector is shared across its permitted Workspaces; a Workspace Connector is specific to one Workspace; a Personal Connector belongs to its owner. All five `connectors.*` proxy tools require current Workspace Write authority. This applies to catalog reads as well as tool calls. An Agent calling a Personal Connector needs an eligible, live delivery for its owner and must select it with `--delivery`. A bare Machine credential cannot call an upstream tool.
 
 Administrators can cap registration counts by namespace. CLI and MCP catalog listings are paginated; page size is up to 50 entries. Core bounds upstream request time and payload size. Refresh a stale catalog instead of assuming every upstream tool is immediately visible.
 
@@ -27,7 +27,17 @@ owlspace connectors discover "search"
 owlspace connectors describe --scope workspace --connector CONNECTOR_SLUG --tool TOOL_NAME
 ```
 
-For `owlspace connectors call`, pass the same scope, slug and tool flags, and pipe one JSON arguments object on stdin. Use `{}` only for a tool whose schema requires no arguments. Remote MCP equivalents include `connectors.discover_connector_tools`, `connectors.describe_connector_tool`, and `connectors.call_tool`.
+Use the schema from `describe` to build a single JSON arguments object. For example, if the tool accepts a `query` string:
+
+```sh
+printf '%s\n' '{"query":"launch checklist"}' | \
+  owlspace --profile PROFILE --workspace WORKSPACE_ID connectors call \
+    --scope workspace --connector CONNECTOR_SLUG --tool TOOL_NAME
+```
+
+Replace the placeholders with values from your setup. The pipe makes the command non-interactive: pass `--profile` and `--workspace` explicitly even if a default profile is set. Use a stored `all`-surface PAT, or select the Agent credential with `--agent AGENT_ID` before `connectors call`. For an Agent using a Personal Connector, use `--scope personal` and add `--delivery DELIVERY_ID` to the call. `--scope workspace` selects the Connector namespace; `--workspace WORKSPACE_ID` selects the Workspace that authorizes the request.
+
+In Remote MCP, use `call_read_tool` for `connectors.list_connectors`, `connectors.list_connector_tools`, `connectors.discover_connector_tools`, and `connectors.describe_connector_tool`. Use `call_write_tool` for `connectors.call_tool`, even if the upstream tool only reads data.
 
 ## Handle an interrupted call
 

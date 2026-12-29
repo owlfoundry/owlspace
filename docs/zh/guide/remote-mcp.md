@@ -32,9 +32,9 @@ description: 通过 Streamable HTTP 接入 Claude Code、Codex、Cursor、Claude
 
 ## 授权客户端
 
-**OAuth 2.1：**从客户端发起连接，按提示进入浏览器。确认客户端、组织和所选工作区，再授予读写权限。OAuth 的 scope 为 `mcp`，实际访问范围以授权时的选择为准。如果客户端只用于生成报表，可以先授予读取权限。
+**OAuth 2.1**：从客户端发起连接，按提示进入浏览器。确认客户端、组织和所选工作区，再授予读写权限。OAuth 的 scope 为 `mcp`，实际访问范围以授权时的选择为准。如果客户端只用于生成报表，可以先授予读取权限。
 
-**固定密钥：**在**访问凭据**中选择**创建凭据 → MCP API 密钥**。固定密钥是仅用于 `mcp_only` 的受限个人访问令牌（PAT）。选择允许的工作区和操作，并按需设置到期时间。将密钥存到客户端的密钥配置中，通过 `Authorization: Bearer <token>` 请求头发送。Codex 可以通过服务端条目的 `bearer_token_env_var` 读取固定密钥。`all` 类型的 Scoped PAT 还可以访问相应的机器 API；只用 MCP 的客户端请选择 `mcp_only`。
+**固定密钥**：在**访问凭据**中选择**创建凭据 → MCP API 密钥**。固定密钥是仅用于 `mcp_only` 的受限个人访问令牌（PAT）。选择允许的工作区和操作，并按需设置到期时间。将密钥存到客户端的密钥配置中，通过 `Authorization: Bearer <token>` 请求头发送。Codex 可以通过服务端条目的 `bearer_token_env_var` 读取固定密钥。`all` 类型的 Scoped PAT 还可以访问相应的机器 API；只用 MCP 的客户端请选择 `mcp_only`。
 
 两种授权都受调用者当前权限限制；查看者只能授予读取权限。Agent 使用自己的 Agent 凭据。浏览器 Cookie 和单独的机器凭据都不能授权 MCP 调用。
 
@@ -42,7 +42,7 @@ description: 通过 Streamable HTTP 接入 Claude Code、Codex、Cursor、Claude
 
 `tools/list` 固定列出三个入口。下列 JSON 是各入口的输入，并非完整 JSON-RPC 请求。请用实际 ID 和当前修订号替换示例值。
 
-**`discover_tools`：**在工作区中查询指定工具的完整定义。
+**`discover_tools`**：在工作区中查询指定工具的完整定义。
 
 ```json
 {
@@ -52,7 +52,7 @@ description: 通过 Streamable HTTP 接入 Claude Code、Codex、Cursor、Claude
 }
 ```
 
-**`call_read_tool`：**列出十张有权访问的卡片。
+**`call_read_tool`**：列出十张有权访问的卡片。
 
 ```json
 {
@@ -62,7 +62,7 @@ description: 通过 Streamable HTTP 接入 Claude Code、Codex、Cursor、Claude
 }
 ```
 
-**`call_write_tool`：**用读取到的卡片修订号和本次操作的固定幂等键发布评论。
+**`call_write_tool`**：用读取到的卡片修订号和本次操作的固定幂等键发布评论。
 
 ```json
 {
@@ -91,18 +91,18 @@ flowchart LR
 
 ## 查找工具组与 Skills
 
-| 工具组       | 适用范围                             |
-| ------------ | ------------------------------------ |
-| `identity`   | 调用者身份和可访问的工作区           |
-| `directory`  | 查询用户和 Agent                     |
-| `kanban`     | 看板、列、卡片、依赖、视图与人工决策 |
-| `channels`   | 频道、消息、私信与会话操作           |
-| `inbox`      | 通知、处理队列与 Agent 提醒          |
-| `context`    | 指令和记忆                           |
-| `skills`     | 列出并读取 Skill 包                  |
-| `files`      | Space Files 与聊天附件操作           |
-| `automation` | 定时计划、事件触发器与运行记录       |
-| `connectors` | 查找并调用外部工具                   |
+| 工具组       | 适用范围                                                   |
+| ------------ | ---------------------------------------------------------- |
+| `identity`   | 调用者身份和可访问的工作区                                 |
+| `directory`  | 查询用户和 Agent                                           |
+| `kanban`     | 看板、列、卡片、依赖、视图与人工决策                       |
+| `channels`   | 频道、消息、私信与会话操作                                 |
+| `inbox`      | 查看和处理人类用户的收件箱                                 |
+| `context`    | 指令和记忆                                                 |
+| `skills`     | 列出并读取 Skill 包                                        |
+| `files`      | Space Files 与聊天附件操作                                 |
+| `automation` | 定时计划、事件触发器、运行记录及 `automation.agent_notify` |
+| `connectors` | 查找并调用外部工具                                         |
 
 内置目录在这十个工具组中共提供 111 个目标工具。发现结果仅包含当前凭据在所选工作区可见的目标。OwlSpace Cloud 另提供 `hosted_pages` 工具。完整接口参见[传输与工具协议](https://github.com/owlfoundry/owlspace/blob/main/spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp)。
 

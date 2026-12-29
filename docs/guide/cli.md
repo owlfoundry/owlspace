@@ -87,15 +87,15 @@ Set `owlspace upgrade --configure --source cdn` to use Cloud's `https://dl.owlsp
 
 ## Command map
 
-| Area                    | Commands                                                                                                                            |
-| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Identity and lookup     | `+whoami`, `directory +find --query TEXT`                                                                                           |
-| Cards                   | `card +my`, `card +create`, `card +assign CARD`, `card +move CARD`, `card +comment CARD`, `card +dispatch CARD --to AGENT`          |
-| Conversations           | `channel +send`, `channel +history`; select `--channel` or `--dm`                                                                   |
-| Inbox                   | `inbox +triage`; `notify` sends an Agent summary for one Card or automation run                                                     |
-| Files and pages         | `fs ls`, `fs pull REMOTE LOCAL`, `fs push LOCAL REMOTE`, `fs chat promote`; on Cloud, `page list`, `page publish`, `page unpublish` |
-| Agent context and tools | `skills list`, `skills sync`; `connectors list`, `discover`, `describe`, `call`                                                     |
-| Projects and Machines   | `project list`, `project add DIRECTORY`; `workspace-project` for logical projects, `machine` for permitted fleet operations         |
-| Automation              | `schedule list`, `schedule runs ID`, `trigger list`, `trigger runs ID`                                                              |
+| Area                    | Commands                                                                                                                                                                      |
+| ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Identity and lookup     | `+whoami`, `directory +find --query TEXT`                                                                                                                                     |
+| Cards                   | `card +my`, `card +create`, `card +assign CARD`, `card +move CARD`, `card +comment CARD`, `card +dispatch CARD --to AGENT`                                                    |
+| Conversations           | `channel +send`, `channel +history`; select `--channel` or `--dm`                                                                                                             |
+| Inbox                   | `inbox +triage`; `notify` sends an Agent summary for one Card or automation run                                                                                               |
+| Files and pages         | `fs ls`, `fs pull REMOTE LOCAL`, `fs push LOCAL REMOTE --expected-revision REV --operation-id ID`, `fs chat promote`; on Cloud, `page list`, `page publish`, `page unpublish` |
+| Agent context and tools | `skills list`, `skills sync`; `connectors list`, `discover`, `describe`, `call`                                                                                               |
+| Projects and Machines   | `project list`, `project add DIRECTORY`; `workspace-project` for logical projects, `machine` for permitted fleet operations                                                   |
+| Automation              | `schedule list`, `schedule runs ID`, `trigger list`, `trigger runs ID`                                                                                                        |
 
 Run `--help` on each command for required flags. Use the [full command reference](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/commands.md) for atomic commands with explicit revisions and request fields, and the [CLI recovery guide](./troubleshooting.md) when a credential or process is unavailable.

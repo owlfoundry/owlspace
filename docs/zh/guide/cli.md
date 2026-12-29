@@ -32,7 +32,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://github.com/o
 
 独立安装脚本会按 `SHA256SUMS` 校验安装包，并尝试启动用户服务。如果服务设置失败，先检查 `owlspace --version` 和 `owlspace daemon status`，再决定是否重装。要固定版本，Unix 可将安装脚本传给 `sh -s -- --version 0.14.0`；PowerShell 可用 `& ([scriptblock]::Create((irm SCRIPT_URL))) -Version 0.14.0`，把 `SCRIPT_URL` 换成安装脚本地址。
 
-**Cargo：**安装 `cargo-binstall` 后可运行 `cargo binstall owlspace-cli` 获取预编译程序，或运行 `cargo install owlspace-cli --locked` 从源码构建。然后执行 `owlspace daemon install` 注册并启动服务。
+**Cargo**：安装 `cargo-binstall` 后可运行 `cargo binstall owlspace-cli` 获取预编译程序，或运行 `cargo install owlspace-cli --locked` 从源码构建。然后执行 `owlspace daemon install` 注册并启动服务。
 
 ## 登录并注册机器
 
@@ -87,15 +87,15 @@ owlspace daemon restart
 
 ## 命令索引
 
-| 用途               | 命令                                                                                                                                 |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
-| 身份与查询         | `+whoami`、`directory +find --query TEXT`                                                                                            |
-| 卡片               | `card +my`、`card +create`、`card +assign CARD`、`card +move CARD`、`card +comment CARD`、`card +dispatch CARD --to AGENT`           |
-| 会话               | `channel +send`、`channel +history`，选择 `--channel` 或 `--dm`                                                                      |
-| 收件箱             | `inbox +triage`；`notify` 将某张卡片或某次自动化运行的概要发给人                                                                     |
-| 文件与页面         | `fs ls`、`fs pull REMOTE LOCAL`、`fs push LOCAL REMOTE`、`fs chat promote`；Cloud 另有 `page list`、`page publish`、`page unpublish` |
-| Agent 上下文与工具 | `skills list`、`skills sync`；`connectors list`、`discover`、`describe`、`call`                                                      |
-| 项目和机器         | `project list`、`project add DIRECTORY`；`workspace-project` 管理逻辑项目，`machine` 用于有权执行的机器操作                          |
-| 自动化             | `schedule list`、`schedule runs ID`、`trigger list`、`trigger runs ID`                                                               |
+| 用途               | 命令                                                                                                                                                                           |
+| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| 身份与查询         | `+whoami`、`directory +find --query TEXT`                                                                                                                                      |
+| 卡片               | `card +my`、`card +create`、`card +assign CARD`、`card +move CARD`、`card +comment CARD`、`card +dispatch CARD --to AGENT`                                                     |
+| 会话               | `channel +send`、`channel +history`，选择 `--channel` 或 `--dm`                                                                                                                |
+| 收件箱             | `inbox +triage`；`notify` 将某张卡片或某次自动化运行的概要发给人                                                                                                               |
+| 文件与页面         | `fs ls`、`fs pull REMOTE LOCAL`、`fs push LOCAL REMOTE --expected-revision REV --operation-id ID`、`fs chat promote`；Cloud 另有 `page list`、`page publish`、`page unpublish` |
+| Agent 上下文与工具 | `skills list`、`skills sync`；`connectors list`、`discover`、`describe`、`call`                                                                                                |
+| 项目和机器         | `project list`、`project add DIRECTORY`；`workspace-project` 管理逻辑项目，`machine` 用于有权执行的机器操作                                                                    |
+| 自动化             | `schedule list`、`schedule runs ID`、`trigger list`、`trigger runs ID`                                                                                                         |
 
 用各命令的 `--help` 查看必填参数。需要显式提供修订号和请求字段时，参见[完整命令参考](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/commands.md)；凭据或进程不可用时，参见 [CLI 故障排查](./troubleshooting.md)。

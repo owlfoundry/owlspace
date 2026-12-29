@@ -91,18 +91,18 @@ flowchart LR
 
 ## Browse tool groups and Skills
 
-| Group        | What it covers                                        |
-| ------------ | ----------------------------------------------------- |
-| `identity`   | Caller and accessible Workspaces                      |
-| `directory`  | Human and Agent lookups                               |
-| `kanban`     | Boards, Columns, Cards, dependencies, views and gates |
-| `channels`   | Channels, messages, DMs and discussion actions        |
-| `inbox`      | Notices, triage and Agent notifications               |
-| `context`    | Instructions and Memory                               |
-| `skills`     | List and read Skill packages                          |
-| `files`      | Space Files and Chat File operations                  |
-| `automation` | Schedules, event triggers and run history             |
-| `connectors` | Discover and call external tools                      |
+| Group        | What it covers                                                       |
+| ------------ | -------------------------------------------------------------------- |
+| `identity`   | Caller and accessible Workspaces                                     |
+| `directory`  | Human and Agent lookups                                              |
+| `kanban`     | Boards, Columns, Cards, dependencies, views and gates                |
+| `channels`   | Channels, messages, DMs and discussion actions                       |
+| `inbox`      | Human inbox listing and triage                                       |
+| `context`    | Instructions and Memory                                              |
+| `skills`     | List and read Skill packages                                         |
+| `files`      | Space Files and Chat File operations                                 |
+| `automation` | Schedules, event triggers, run history and `automation.agent_notify` |
+| `connectors` | Discover and call external tools                                     |
 
 The built-in catalog has 111 target tools across these ten groups. Discovery returns only targets visible to your credential and Workspaces. OwlSpace Cloud adds `hosted_pages` targets. Check the [transport and tool contract](https://github.com/owlfoundry/owlspace/blob/main/spec/09-http-ws-cli-and-mcp-contracts.md#server-side-remote-mcp) for the full interface.
 

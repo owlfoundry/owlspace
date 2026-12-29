@@ -12,8 +12,8 @@ OwlSpace Cloud 为你托管服务。开源自托管部署也支持同样的看�
 
 ## 进入第一个工作区
 
-- **OwlSpace Cloud：** 在 [owlspace.app](https://owlspace.app/) 登录。打开同事发来的邀请，或用**创建组织**建立自己的团队。新组织包含一个默认工作区。
-- **自托管：** [启动 Compose 服务](./self-hosting.md)，完成首次设置，以所有者身份登录并打开默认工作区。
+- **OwlSpace Cloud**： 在 [owlspace.app](https://owlspace.app/) 登录。打开同事发来的邀请，或用**创建组织**建立自己的团队。新组织包含一个默认工作区。
+- **自托管**： [启动 Compose 服务](./self-hosting.md)，完成首次设置，以所有者身份登录并打开默认工作区。
 
 用默认工作区处理第一张卡片。所有者或管理员可以创建更多工作区，区分不同团队及其权限。
 

@@ -26,9 +26,12 @@ In a writable drive, use **Upload files**, **Upload folder**, or drag and drop. 
 
 ```sh
 owlspace fs ls --prefix briefs
-owlspace fs push ./brief.md space://WORKSPACE_UUID/briefs/brief.md
-owlspace fs pull space://WORKSPACE_UUID/briefs/brief.md ./review/brief.md
+owlspace fs push ./brief.md space://WORKSPACE_UUID/briefs/brief.md \
+  --expected-revision 0 --operation-id UPLOAD_ID
+owlspace fs pull space://WORKSPACE_UUID/briefs/brief.md ./brief-review.md
 ```
+
+For `fs push`, use `--expected-revision 0` on a new path or the current revision from `owlspace fs stat` on an existing path. Replace `UPLOAD_ID` with a unique ID for this upload (for example, a UUID). Reuse the same ID when retrying that upload. For `fs pull`, create the local parent directory first if it does not exist.
 
 Use `owlspace fs stat` to find the path and version IDs. To pin a Workspace version, run `owlspace card artifact add CARD --request pin.json` with the current Card revision and the IDs in `pin.json`:
 

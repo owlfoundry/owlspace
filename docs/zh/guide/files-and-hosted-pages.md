@@ -26,9 +26,12 @@ description: 分享版本化 Space Files、转存临时聊天附件、固定卡�
 
 ```sh
 owlspace fs ls --prefix briefs
-owlspace fs push ./brief.md space://WORKSPACE_UUID/briefs/brief.md
-owlspace fs pull space://WORKSPACE_UUID/briefs/brief.md ./review/brief.md
+owlspace fs push ./brief.md space://WORKSPACE_UUID/briefs/brief.md \
+  --expected-revision 0 --operation-id UPLOAD_ID
+owlspace fs pull space://WORKSPACE_UUID/briefs/brief.md ./brief-review.md
 ```
+
+用 `fs push` 上传到新路径时，传入 `--expected-revision 0`；更新已有路径时，传入 `owlspace fs stat` 查到的当前修订号。把 `UPLOAD_ID` 换成本次上传的唯一标识（例如 UUID），重试同一次上传时复用该标识。`fs pull` 的本地目标若包含尚不存在的父目录，请先创建目录。
 
 用 `owlspace fs stat` 查找路径 ID 和版本 ID。要固定工作区文件版本，运行 `owlspace card artifact add CARD --request pin.json`，在 `pin.json` 中填入当前卡片修订号和查到的 ID：
 

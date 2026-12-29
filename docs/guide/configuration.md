@@ -76,7 +76,7 @@ All five key and secret variables accept `_FILE`. In OwlAuth register `{public_o
 | `OWLSPACE_WEBHOOK_ENCRYPTION_KEY`       | Independent 32-byte key in unpadded base64url; accepts `_FILE`                       |
 | `OWLSPACE_CONNECTOR_ALLOW_PRIVATE_HTTP` | Default `true`; use `false` to require HTTPS DNS endpoints for Remote MCP Connectors |
 
-Set all three VAPID variables together, with identical keys across Core replicas. Preserve the webhook encryption key across restores and replicas. It protects outbound webhook and authenticated Connector credentials, separately from per-registration webhook signing keys. Switching to a different deployment key does not re-encrypt existing credentials.
+Set all three VAPID variables together, with identical keys across Core replicas. Preserve the webhook encryption key across restores and replicas. It protects outbound webhook signing secrets and provides separate derived keys for authenticated Connector and cloud Agent provider credentials. Each webhook registration still has its own signing secret. Switching to a different deployment key does not re-encrypt existing credentials.
 
 ## Maintenance and retention
 

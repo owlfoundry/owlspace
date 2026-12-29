@@ -12,6 +12,8 @@ description: 接入 A13N、Anthropic 或 OpenAI 的自带托管 Agent 服务，�
 
 ## 连接并绑定 Agent
 
+自托管时，请先在 Core 上设置 `OWLSPACE_WEBHOOK_ENCRYPTION_KEY` 或 `OWLSPACE_WEBHOOK_ENCRYPTION_KEY_FILE`。Core 用它派生云端供应商凭据的加密密钥；未配置时，创建连接会返回 `503 cloud_agents_unconfigured`。在不同 Core 副本间、重启及还原后都要使用同一份密钥。参见[服务端配置](./configuration.md#web-push-和出站凭据)。
+
 1. 以组织管理员身份打开**机器 → 云端连接 → 连接服务**。选择供应商，输入服务凭据，然后选择指定工作区或所有工作区。OwlSpace 加密保存凭据。
 2. 由连接所有者在已关联的工作区中注册一个 Agent。把设置时显示的 Remote MCP URL 和 OwlSpace Agent 凭据配置到供应商处。将凭据保存在供应商的机密配置中。
 3. 选择**刷新目录**，选中供应商侧的 Agent，再选择**绑定并验证**。分派正式工作之前，先用一个小任务验证。连接机器、注册工作区 Agent、验证远端绑定是三个独立步骤。

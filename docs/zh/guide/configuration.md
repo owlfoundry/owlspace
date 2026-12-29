@@ -76,7 +76,7 @@ description: 配置 OwlSpace 服务端 TOML、环境变量、数据库机密、�
 | `OWLSPACE_WEBHOOK_ENCRYPTION_KEY`       | 无填充 base64url 编码的独立 32 字节密钥；支持 `_FILE`                            |
 | `OWLSPACE_CONNECTOR_ALLOW_PRIVATE_HTTP` | 默认 `true`；设为 `false` 后 Remote MCP 连接器必须使用带 DNS 主机名的 HTTPS 地址 |
 
-同时设置三项 VAPID 变量，所有 Core 副本使用同一密钥对。备份还原和多副本部署中，请保留同一份 Webhook 加密密钥。它用于保护出站 Webhook 和已认证连接器的凭据，与每条 Webhook 自己的签名密钥不同。换用新的部署密钥不会重新加密现有凭据。
+同时设置三项 VAPID 变量，所有 Core 副本使用同一密钥对。备份还原和多副本部署中，请保留同一份 Webhook 加密密钥。它用于保护出站 Webhook 的签名密钥，并分别为需要认证的连接器和云端 Agent 供应商凭据派生加密密钥。每条 Webhook 仍有自己的签名密钥。换用新的部署密钥不会重新加密现有凭据。
 
 ## 维护与保留期限
 

@@ -49,7 +49,7 @@ OwlSpace Cloud 的每个托管页面都有独立的 `*.owlspace.page` 源，与�
 
 ## 组件许可证
 
-- **AGPLv3：** OwlSpace 服务端、内嵌网页应用和 Cloudflare Gateway 适配器。OwlFoundry 另提供商业许可。
-- **BSD-3-Clause：** `owlspace-types`、`owlspace-client`、`owlspace-cli` 和公开站点。
+- **AGPLv3**： OwlSpace 服务端、内嵌网页应用和 Cloudflare Gateway 适配器。OwlFoundry 另提供商业许可。
+- **BSD-3-Clause**： `owlspace-types`、`owlspace-client`、`owlspace-cli` 和公开站点。
 
 参见[组件与许可文件](https://github.com/owlfoundry/owlspace#components-and-licenses)。

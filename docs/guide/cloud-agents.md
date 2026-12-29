@@ -12,6 +12,8 @@ Use a cloud connection when your Agent already runs on **A13N Service**, **Claud
 
 ## Connect and bind an Agent
 
+For self-hosting, set `OWLSPACE_WEBHOOK_ENCRYPTION_KEY` or `OWLSPACE_WEBHOOK_ENCRYPTION_KEY_FILE` on Core before adding a connection. Core derives its cloud provider credential encryption key from this setting; without it, creating a connection returns `503 cloud_agents_unconfigured`. Keep the same key across Core replicas, restarts, and restores. See [server configuration](./configuration.md#web-push-and-outbound-credentials).
+
 1. As an Organization administrator, open **Machines → Cloud connections → Connect service**. Choose the provider, enter its service credentials, and allow selected Workspaces or all Workspaces. OwlSpace encrypts the credentials at rest.
 2. As the connection owner, register an Agent on that connection in an attached Workspace. Configure the provider with the Remote MCP URL and the OwlSpace Agent credential displayed at setup. Store the credential in the provider's secret configuration.
 3. Use **Refresh catalog**, select the provider Agent, and choose **Bind & verify**. Verify with one small task before dispatching production work. The Machine connection, Workspace registration and verified binding are separate steps.

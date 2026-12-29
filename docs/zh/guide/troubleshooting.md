@@ -29,9 +29,9 @@ description: 排查 OwlSpace 卡片分派、机器离线、Agent 私信、Remote
 
 ## Remote MCP 缺少工具，或返回 401/403
 
-- **只有三个工具：**这是 `tools/list` 的正常输出；用 `discover_tools` 查看所选工作区的目标工具。托管页面工具需要 OwlSpace Cloud。
-- **`401`：**检查 `/api/mcp` 完整地址和 Bearer 令牌。重新完成 OAuth 授权，或更换已过期或被撤销的密钥。浏览器 Cookie 或单独的机器凭据不能访问 MCP。
-- **`403` 或目标不可用：**重新核对 OAuth 或 PAT 的授权范围与当前工作区权限。OAuth 和 PAT 的权限上限都是调用者当前的权限。用 `identity.whoami` 核对身份；写入前先尝试一个确定有权限的读取操作。
+- **只有三个工具**：这是 `tools/list` 的正常输出；用 `discover_tools` 查看所选工作区的目标工具。托管页面工具需要 OwlSpace Cloud。
+- **`401`**：检查 `/api/mcp` 完整地址和 Bearer 令牌。重新完成 OAuth 授权，或更换已过期或被撤销的密钥。浏览器 Cookie 或单独的机器凭据不能访问 MCP。
+- **`403` 或目标不可用**：重新核对 OAuth 或 PAT 的授权范围与当前工作区权限。OAuth 和 PAT 的权限上限都是调用者当前的权限。用 `identity.whoami` 核对身份；写入前先尝试一个确定有权限的读取操作。
 
 ## 连接器授权或容量异常
 
