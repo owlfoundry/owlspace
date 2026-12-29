@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashSet},
     fs,
     path::{Path, PathBuf},
 };
@@ -17,7 +17,6 @@ pub(super) fn read(scan: &mut Scan, home: Option<&Path>, data: Option<&Path>) {
         json_project_keys(scan, "claude", &home.join(".claude.json"));
         scan.source();
         codex(scan, home);
-        scan.source();
         antigravity(scan, home);
         scan.source();
         json_project_keys(scan, "gemini", &home.join(".gemini/projects.json"));
@@ -159,26 +158,29 @@ fn codex(scan: &mut Scan, home: &Path) {
             }
         }
         let paths = db.rows(&["threads"],
-            "SELECT CASE WHEN length(CAST(cwd AS BLOB)) <= 2048 THEN cwd END FROM main.threads LIMIT ?1",
+            "SELECT DISTINCT CASE WHEN length(CAST(cwd AS BLOB)) <= 2048 THEN cwd END FROM main.threads LIMIT ?1",
             scan.root_budget, |row| row.get::<_, Option<String>>(0).map(|path| path.map(PathBuf::from)));
         single_roots(scan, "codex", paths.into_iter().flatten());
     });
 }
 
 fn antigravity(scan: &mut Scan, home: &Path) {
+    let mut seen = HashSet::new();
     for database in [Database::AntigravityCli, Database::AntigravityDesktop] {
+        scan.source();
         let _ = database.read(home, |db| {
             let rows = db.rows(&["conversation_summaries"],
-                "SELECT CASE WHEN length(CAST(workspace_uris AS BLOB)) <= 65536 THEN workspace_uris END
+                "SELECT DISTINCT CASE WHEN length(CAST(workspace_uris AS BLOB)) <= 65536 THEN workspace_uris END
                 FROM main.conversation_summaries LIMIT ?1", scan.root_budget.min(128),
                 |row| row.get::<_, Option<String>>(0));
-            for text in rows.into_iter().flatten() {
+            let paths = rows.into_iter().flatten().flat_map(|text| {
                 if let Ok(uris) = serde_json::from_str::<Vec<String>>(&text) {
-                    single_roots(scan, "antigravity", uris.iter().take(64).filter_map(|uri| local_uri(uri)));
-                } else if let Some(path) = local_uri(&text) {
-                    single_roots(scan, "antigravity", [path]);
+                    uris.iter().take(64).filter_map(|uri| local_uri(uri)).collect()
+                } else {
+                    local_uri(&text).into_iter().collect::<Vec<_>>()
                 }
-            }
+            });
+            single_roots(scan, "antigravity", paths.filter(|path| seen.insert(path.clone())));
         });
     }
 }
@@ -198,7 +200,7 @@ fn opencode(scan: &mut Scan, data: &Path) {
     let _ = Database::OpenCode.read(data, |db| {
         let paths = db.rows(
             &["project"],
-            "SELECT CASE WHEN length(CAST(worktree AS BLOB)) <= 2048 THEN worktree END
+            "SELECT DISTINCT CASE WHEN length(CAST(worktree AS BLOB)) <= 2048 THEN worktree END
             FROM main.project WHERE id <> 'global' LIMIT ?1",
             scan.root_budget / 2,
             |row| {
@@ -251,11 +253,14 @@ fn kimi(scan: &mut Scan, home: &Path) {
 }
 
 fn single_roots(scan: &mut Scan, harness: &'static str, paths: impl IntoIterator<Item = PathBuf>) {
+    let mut seen = HashSet::new();
     for path in paths {
         if scan.root_budget == 0 || scan.source_entries == 0 {
             break;
         }
-        scan.group(harness, None, [path]);
+        if seen.insert(path.clone()) {
+            scan.group(harness, None, [path]);
+        }
     }
 }
 

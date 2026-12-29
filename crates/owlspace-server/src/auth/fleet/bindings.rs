@@ -326,7 +326,13 @@ impl AuthService {
                 UNION ALL
                 (SELECT a.workspace_id, 1::smallint, a.id, '00000000-0000-0000-0000-000000000000'::uuid,
                     jsonb_build_object('kind','agent','workspace_id',a.workspace_id,'agent',jsonb_build_object(
-                        'agent_id',a.id,'name',a.name,'desired_runtime_config',a.desired_runtime_config,
+                        'agent_id',a.id,'name',a.name,
+                        'desired_runtime_config',CASE WHEN jsonb_typeof(a.desired_runtime_config) = 'object' THEN jsonb_build_object(
+                            'harness',a.desired_runtime_config->'harness','channel',a.desired_runtime_config->'channel',
+                            'model',a.desired_runtime_config->'model','reasoning_effort',a.desired_runtime_config->'reasoning_effort',
+                            'max_concurrent_turns',a.desired_runtime_config->'max_concurrent_turns') END,
+                        'desired_workspace_directory_mode',a.desired_runtime_config->'workspace_directory_mode',
+                        'desired_acp_config_options',a.desired_runtime_config->'acp_config_options',
                         'auto_connect_request_id',intent.auto_request_id,'auto_connect_expires_at',intent.expires_at,
                         'auto_connect_harness',intent.approved_harness,
                         'desired_runtime_account',a.desired_runtime_account,'runtime_account_generation',a.runtime_account_generation,

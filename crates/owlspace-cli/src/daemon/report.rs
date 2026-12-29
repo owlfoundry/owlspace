@@ -224,7 +224,7 @@ impl Settings {
                             None,
                         )
                     } else {
-                        self.select(key, agent.desired_runtime_config.as_ref(), manifest(key))
+                        self.select(key, agent.runtime_config().as_ref(), manifest(key))
                     };
                 unavailable += usize::from(selected.is_none());
                 if let Some((_, adapter)) = &selected
@@ -537,7 +537,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
         inventory: InventoryState::Probed(super::runtime::qualification::Inventory::default()),
         directories: DirectoryInventory::default(),
     };
-    let remote = AgentRuntimeConfig {
+    let remote = owlspace_types::fleet::MachineBindingRuntimeConfig {
         harness: Some("codex".into()),
         channel: Some("app_server".into()),
         model: Some("remote-model".into()),
@@ -566,8 +566,10 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
                     runtime_account_policy_revision: None,
                     runtime_account_generation: 0,
                     runtime_account_eligible: true,
+                    desired_workspace_directory_mode: None,
+                    desired_acp_config_options: None,
                     desired_runtime_config: Some(if id == 2049 {
-                        AgentRuntimeConfig {
+                        owlspace_types::fleet::MachineBindingRuntimeConfig {
                             channel: Some("incompatible".into()),
                             ..remote.clone()
                         }

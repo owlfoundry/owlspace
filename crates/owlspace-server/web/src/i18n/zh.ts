@@ -4,6 +4,9 @@ export const zh = {
   "agentSetup.workingProject": "工作项目",
   "agentSetup.discovered": "{runtime} 发现的项目",
   "agentSetup.primaryFolder": "主目录",
+  "agentSetup.selectedFolders": "已选目录",
+  "agentSetup.projectNameConflict":
+    "已存在同名项目。请修改项目名称，或选择已有项目。",
   "agentSetup.showMore": "显示更多",
   "agentSetup.unmapped": "部分目录仍需在这台机器上映射。",
   "agentSetup.noProjects": "此工作区还没有项目。",
@@ -15,15 +18,20 @@ export const zh = {
   "agentSetup.directoryMode": "工作目录模式",
   "agentSetup.mode.direct": "直接使用项目目录",
   "agentSetup.mode.isolated": "使用独立 OwlSpace 目录",
-  "agentSetup.modeHelp.direct": "从主目录启动，沿用原项目上下文。",
+  "agentSetup.modeHelp.direct": "在项目的主目录中启动运行时。",
   "agentSetup.modeHelp.isolated":
-    "集中管理该 Agent 的会话；部分运行时不沿用原项目记忆。",
+    "在此 Agent 的独立目录中启动，并将已选项目目录作为附加目录挂载。",
   "agentSetup.followDefault": "跟随运行时默认",
   "agentSetup.runtimeOptions": "运行选项",
   "agentSetup.availableChoices": "可从运行时提供的选项中选择。",
   "agentSetup.followDefaultHelp": "不设置时跟随运行时默认。",
   "agentSetup.refreshOptions": "刷新可用选项",
   "agentSetup.previewBusy": "机器正在读取另一个运行时，请稍后重试。",
+  "agentSetup.previewStopped": "选项预览未完成，请点击刷新重试。",
+  "agentSetup.addUncertain":
+    "OwlSpace 未能确认此请求。重试将安全地重新提交相同配置。",
+  "timeline.inheritAgentProject": "沿用 Agent 默认 · {name}",
+  "timeline.inheritProjectDefaults": "沿用默认设置",
   "agentSetup.previewUnavailable":
     "无法预览可用选项。你可以跟随默认，或手动填写。",
   "agentSetup.manualOptions": "手动填写选项",

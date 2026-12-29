@@ -104,6 +104,23 @@ test("Auto-connect requires owner and supported detection; every readiness fact 
       Date.parse("2027-01-01"),
     );
   assert.equal(stage({}), "ready");
+  const observed = {
+    ...agent,
+    observed_runtime_state: {
+      effective: { harness: "claude", channel: "interactive-pty" },
+    },
+  };
+  assert.equal(
+    autoConnectStage(
+      "claude",
+      observed,
+      expires_at,
+      false,
+      0,
+      "headless-stream",
+    ),
+    "configuring",
+  );
   for (const change of [
     { credential_active: false },
     { presence: "offline" },
@@ -237,11 +254,8 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
     await click(dom, "Add and continue");
     await chooseProject(dom, "Skip choosing a project");
     await click(dom, "Add and continue");
-    await waitFor(
-      () =>
-        byText(dom, "BUTTON", "Start conversation") &&
-        byText(dom, "BUTTON", "Retry"),
-    );
+    await waitFor(() => byText(dom, "BUTTON", "Retry"));
+    assert.match(dom.container.textContent, /could not confirm/);
     assert.deepEqual(issued.map(({ harness }) => harness).sort(), [
       "claude",
       "codex",
@@ -302,10 +316,9 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
     await act(() =>
       queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
     );
-    await waitFor(() => byText(dom, "BUTTON", "Retry"));
-    await click(dom, "Retry");
-    await waitFor(() => issued.length === 4);
-    assert.deepEqual(issued.at(-1), firstCodex);
+    await waitFor(() => /Could not connect/.test(dom.container.textContent));
+    assert.equal(byText(dom, "BUTTON", "Retry"), undefined);
+    assert.equal(issued.length, 3);
     assert.equal(opened.length, 0);
     await click(dom, "Start conversation");
     await waitFor(() => opened.length === 1);
@@ -396,6 +409,210 @@ test("An unchanged Machine snapshot does not delay retry after an auto-connect r
       intent_id: issued[1].intent_id,
       renewal_of: issued[0].intent_id,
     });
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("Agent setup distinguishes same-name suggestions and lets a rejected folder import be renamed", async (t) => {
+  const dom = createTestDom();
+  const directories = [
+    { name: "studio", path: "/synthetic/team-a/studio" },
+    { name: "studio", path: "/synthetic/team-b/studio" },
+    { name: "shared", path: "/synthetic/shared" },
+  ];
+  const creates = [];
+  const issued = [];
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      fetch: mockApi(async (url, request) => {
+        if (url.endsWith("/project-directories"))
+          return Response.json({
+            directories,
+            projects: [],
+            mappings: [],
+            suggestions: [
+              { harness: "claude", roots: [0] },
+              { harness: "claude", roots: [1] },
+            ],
+          });
+        if (url.endsWith("/projects") && request.method === "POST") {
+          const input = await request.json();
+          creates.push(input);
+          return input.name === "studio"
+            ? new Response(null, { status: 409 })
+            : Response.json({ project_id: "new-project", name: input.name });
+        }
+        if (url.endsWith("/projects")) return Response.json({ projects: [] });
+        if (url.endsWith("/auto-connect")) {
+          issued.push(await request.json());
+          return Response.json({ expires_at });
+        }
+        return Response.json({ agents: [] });
+      }),
+    },
+    { dom },
+  );
+  const { AutoConnectPicker } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AutoConnectPicker.tsx",
+  );
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(AutoConnectPicker, {
+            path,
+            detected: [
+              { harness: "claude", available_channels: ["interactive-pty"] },
+            ],
+            owned: true,
+            attached: true,
+            ensureAttached: async () => {},
+            refresh: () => {},
+          }),
+        ),
+      ),
+    );
+    assert.match(dom.container.textContent, /Step 1 of 3/);
+    await click(dom, "Configure 1 selected");
+    const choice = (tag, type, text) =>
+      dom
+        .findAll(
+          dom.container,
+          (el) => el.tagName === "LABEL" && el.textContent.includes(text),
+        )
+        .flatMap((label) =>
+          dom.findAll(label, (el) => el.tagName === tag && el.type === type),
+        )[0];
+    await waitFor(() => choice("INPUT", "radio", directories[1].path));
+    assert.notEqual(
+      choice("INPUT", "radio", directories[0].path),
+      choice("INPUT", "radio", directories[1].path),
+    );
+    await act(() =>
+      dom.reactProps(choice("INPUT", "radio", directories[1].path)).onChange(),
+    );
+    const extra = choice("INPUT", "checkbox", directories[2].path);
+    await act(() =>
+      dom.reactProps(extra).onChange({ currentTarget: { checked: true } }),
+    );
+    const selected = dom.findAll(
+      dom.container,
+      (el) =>
+        el.tagName === "FIELDSET" &&
+        el.textContent.startsWith("Selected folders"),
+    )[0];
+    assert.match(
+      selected.textContent,
+      /team-b\/studioPrimary.*synthetic\/shared/,
+    );
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Use a separate OwlSpace directory/,
+    );
+    await click(dom, "Add and continue");
+    await waitFor(() =>
+      /A project with this name already exists/.test(dom.container.textContent),
+    );
+    assert.match(dom.container.textContent, /Step 2 of 3/);
+    assert.equal(issued.length, 0);
+    const [name] = dom.findAll(selected, (el) => el.tagName === "INPUT");
+    await act(() =>
+      dom
+        .reactProps(name)
+        .onChange({ currentTarget: { value: "Team B Studio" } }),
+    );
+    await click(dom, "Add and continue");
+    await waitFor(() => issued.length === 1);
+    assert.deepEqual(
+      creates.map(({ name }) => name),
+      ["studio", "Team B Studio"],
+    );
+    assert.deepEqual(creates.at(-1).roots, [
+      { path: directories[1].path, primary: true },
+      { path: directories[2].path, primary: false },
+    ]);
+    assert.equal(issued[0].default_project_id, "new-project");
+    assert.equal(issued[0].runtime_config.channel, "interactive-pty");
+  } finally {
+    await act(() => root.unmount());
+    queryClient.clear();
+  }
+});
+
+test("a requested runtime preview replaces the older matching session options", async (t) => {
+  const dom = createTestDom();
+  let requested = false;
+  const model = (name) => ({
+    id: "model",
+    category: "model",
+    name: "Model",
+    options: [{ name, value: name.toLowerCase().replace(" ", "-") }],
+  });
+  const { vite, root } = await lifecycleHarness(
+    t,
+    {
+      HTMLElement: dom.HTMLElement,
+      CSS: { supports: () => false },
+      fetch: mockApi(async (url, request) => {
+        assert.match(url, /runtime-options\/codex$/);
+        if (request.method === "POST") {
+          requested = true;
+          return Response.json({ state: "pending" });
+        }
+        return Response.json({
+          state: "ready",
+          options: [model(requested ? "Fresh model" : "Cached model")],
+        });
+      }),
+    },
+    { dom },
+  );
+  const { AgentOptionEditor, defaultOptions } = await vite.ssrLoadModule(
+    "/src/pages/fleet/AgentSetupFields.tsx",
+  );
+  const { queryClient, revalidateSession } = await vite.ssrLoadModule(
+    "/src/api/session.ts",
+  );
+  await revalidateSession();
+  try {
+    await act(() =>
+      root.render(
+        h(
+          QueryClientProvider,
+          { client: queryClient },
+          h(AgentOptionEditor, {
+            path,
+            harness: "codex",
+            channel: "app-server",
+            value: defaultOptions,
+            observed: [model("Session model")],
+            canRefresh: true,
+            canEditExtras: true,
+            onChange: () => {},
+          }),
+        ),
+      ),
+    );
+    const optionControl = "Follow runtime default";
+    await waitFor(() => byText(dom, "BUTTON", optionControl));
+    await click(dom, optionControl);
+    assert.match(dom.container.textContent, /Session model/);
+    await click(dom, "Refresh available options");
+    await waitFor(() => /Fresh model/.test(dom.container.textContent));
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Session model|Cached model/,
+    );
   } finally {
     await act(() => root.unmount());
     queryClient.clear();
@@ -756,6 +973,7 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
     t,
     {
       matchMedia,
+      CSS: { supports: () => false },
       HTMLElement: dom.HTMLElement,
       fetch: mockApi(async (url, request) => {
         if (url.endsWith("/projects")) {
@@ -921,11 +1139,37 @@ test("Timeline offers folder discovery only in the first empty Agent DM and disp
     });
     await waitFor(() => projectPill()?.textContent === project.name);
     assert.equal(byText(dom, "BUTTON", "Use repository"), undefined);
-    await render(2);
-    assert.equal(byText(dom, "BUTTON", "Add and use"), undefined);
-    assert.ok(projectPill());
     await act(() => dom.reactProps(projectPill()).onClick());
+    await waitFor(() =>
+      byText(dom, "BUTTON", "Inherit Agent default · repository"),
+    );
+    await render(2, {
+      effective_project_id: "studio",
+      project_source: "workspace",
+    });
+    assert.equal(byText(dom, "BUTTON", "Add and use"), undefined);
     await waitFor(() => byText(dom, "BUTTON", "Inherit Workspace · Studio"));
+    await render(2, {
+      project_id: project.project_id,
+      effective_project_id: project.project_id,
+      project_source: "dm",
+    });
+    // The override stays selected. Its clear option cannot guess the hidden default.
+    const projectControl = dom
+      .findAll(dom.container, (el) => el.tagName === "DIALOG")
+      .flatMap((dialog) =>
+        dom.findAll(
+          dialog,
+          (el) => el.tagName === "BUTTON" && el.textContent === "repository",
+        ),
+      )[0];
+    assert.ok(projectControl);
+    await act(() => dom.reactProps(projectControl).onClick());
+    await waitFor(() => /Inherit defaults/.test(dom.container.textContent));
+    assert.doesNotMatch(
+      dom.container.textContent,
+      /Inherit Workspace · Studio/,
+    );
     assert.deepEqual(saves, [
       {
         action: "set_project",

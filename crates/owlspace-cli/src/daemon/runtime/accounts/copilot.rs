@@ -8,11 +8,11 @@ use owlspace_types::runtime_accounts::{
 use serde_json::{Value, json};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
-    process::{ChildStdin, ChildStdout, Command},
+    process::{ChildStdin, ChildStdout},
     time,
 };
 
-use super::{PROBE, invalid, reset_timestamp, scrub, unavailable};
+use super::{PROBE, invalid, probe_command, reset_timestamp, unavailable};
 use crate::daemon::runtime::process::Tree;
 
 const FRAME_LIMIT: usize = 128 * 1024;
@@ -27,9 +27,8 @@ pub(super) async fn usage(program: &Path) -> io::Result<RuntimeUsage> {
         return Ok(unavailable());
     }
     time::timeout(PROBE, async {
-        let mut command = Command::new(program);
+        let mut command = probe_command(program)?;
         let cwd = tempfile::tempdir()?;
-        scrub(&mut command);
         command
             .current_dir(cwd.path())
             .args(["--headless", "--no-auto-update", "--stdio"]);

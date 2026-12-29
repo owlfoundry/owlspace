@@ -21,6 +21,8 @@ import {
   AgentDirectoryMode,
   AgentOptionEditor,
   AgentProjectPicker,
+  preferenceKey,
+  rememberOptions,
   resolveSetupProject,
   runtimeDirectorySupported,
   useSetupProjects,
@@ -34,6 +36,8 @@ import {
   appUrl,
   ensureOk,
   scopedSessionProof,
+  useScopeGeneration,
+  useSession,
   type Schema,
 } from "../../api/session";
 import { Time } from "../../components/ui/Operations";
@@ -331,6 +335,17 @@ const sourceName = {
   remote_desired: "runtime.sourceRemote",
   auto_detected: "runtime.sourceAuto",
 } satisfies Record<Schema<"RuntimeConfigSource">, Key>;
+function sameRuntimeExtras(
+  a: Record<string, string>,
+  b: Record<string, string>,
+) {
+  const entries = Object.entries(a);
+  return (
+    entries.length === Object.keys(b).length &&
+    entries.every(([key, value]) => b[key] === value)
+  );
+}
+
 export function AgentRuntime({
   path,
   agent,
@@ -350,6 +365,8 @@ export function AgentRuntime({
   refresh: () => Promise<unknown>;
 }) {
   const { t } = useLocale();
+  const account = useSession().data?.account_id;
+  const generation = useScopeGeneration(path);
   const action = useAction();
   const [draft, setDraft] = useState<Partial<RuntimeDraft>>({});
   const [extras, setExtras] = useState<Record<string, string>>();
@@ -378,24 +395,35 @@ export function AgentRuntime({
       channels(values.harness),
     ).channel;
   const harness = values.harness || effective?.harness || "";
-  const channel = values.channel || effective?.channel || "";
+  const detectedChannels = channels(harness);
+  const channel =
+    values.channel ||
+    ((harness === effective?.harness ? effective.channel : null) ??
+      (detectedChannels.length === 1 ? detectedChannels[0] : null) ??
+      "");
+  const observedOptions =
+    effective?.harness === harness && (effective.channel ?? "") === channel
+      ? observed?.session_options
+      : undefined;
+  const supportsDirectoryMode = runtimeDirectorySupported(
+    harness,
+    harness === "claude" ? values.channel : channel,
+  );
   const switched =
     values.harness !== saved.harness || values.channel !== saved.channel;
+  const savedExtras = config?.acp_config_options ?? {};
+  const savedMode = config?.workspace_directory_mode ?? "direct";
   const options = {
     model: values.model,
     reasoning_effort: values.reasoning_effort,
-    acp_config_options:
-      extras ?? (switched ? {} : (config?.acp_config_options ?? {})),
+    acp_config_options: extras ?? (switched ? {} : savedExtras),
   };
   const directoryMode =
-    mode ??
-    (switched && !runtimeDirectorySupported(harness, channel)
-      ? "direct"
-      : (config?.workspace_directory_mode ?? "direct"));
+    mode ?? (switched && !supportsDirectoryMode ? "direct" : savedMode);
   const dirty =
     Object.keys(runtimeEdits(saved, values)).length > 0 ||
-    extras !== undefined ||
-    mode !== undefined;
+    !sameRuntimeExtras(options.acp_config_options, savedExtras) ||
+    directoryMode !== savedMode;
   function discard() {
     setDraft({});
     setExtras(undefined);
@@ -414,9 +442,27 @@ export function AgentRuntime({
   ];
   const difference =
     effective &&
-    (Object.keys(saved) as (keyof RuntimeDraft)[]).some(
+    ((Object.keys(saved) as (keyof RuntimeDraft)[]).some(
       (key) => saved[key] && saved[key] !== String(effective[key] ?? ""),
-    );
+    ) ||
+      (!!config?.workspace_directory_mode &&
+        savedMode !== (effective.workspace_directory_mode ?? "direct")) ||
+      Object.entries(savedExtras).some(
+        ([key, value]) => effective.acp_config_options?.[key] !== value,
+      ));
+  const summarizeConfig = (value: typeof config) =>
+    value &&
+    [
+      value.channel,
+      value.model,
+      value.reasoning_effort,
+      t(`agentSetup.mode.${value.workspace_directory_mode ?? "direct"}`),
+      ...Object.entries(value.acp_config_options ?? {}).map(
+        ([key, extra]) => `${key}: ${extra}`,
+      ),
+    ]
+      .filter(Boolean)
+      .join(" · ");
   const set = (key: keyof RuntimeDraft, value: string) =>
     setDraft(runtimeEdits(saved, { ...values, [key]: value }));
   const save = (body: Schema<"SetAgentRuntimeConfig">) =>
@@ -429,6 +475,15 @@ export function AgentRuntime({
           )
         ).response,
       );
+      if (account && harness)
+        rememberOptions(
+          preferenceKey(account, path, harness, channel),
+          body && {
+            model: body.model ?? "",
+            reasoning_effort: body.reasoning_effort ?? "",
+            acp_config_options: body.acp_config_options ?? {},
+          },
+        );
       await refresh();
       discard();
     });
@@ -448,9 +503,9 @@ export function AgentRuntime({
               : t("agentSetup.followDefault")}
           </strong>
           <span>
-            {[config?.model, config?.reasoning_effort]
-              .filter(Boolean)
-              .join(" · ") || t("agentSetup.followDefault")}
+            <bdi>
+              {summarizeConfig(config) || t("agentSetup.followDefault")}
+            </bdi>
           </span>
         </section>
         <section>
@@ -461,7 +516,7 @@ export function AgentRuntime({
               : t("agentSetup.notObserved")}
           </strong>
           <span>
-            {[effective?.channel, effective?.model].filter(Boolean).join(" · ")}
+            <bdi>{summarizeConfig(effective)}</bdi>
           </span>
         </section>
         <section>
@@ -570,7 +625,7 @@ export function AgentRuntime({
               ))}
             </Select>
           </Field>
-          {runtimeDirectorySupported(harness, channel) && (
+          {supportsDirectoryMode && (
             <AgentDirectoryMode
               mode={directoryMode}
               onChange={setMode}
@@ -578,11 +633,12 @@ export function AgentRuntime({
             />
           )}
           <AgentOptionEditor
+            key={JSON.stringify([generation, harness, channel])}
             path={path}
             harness={harness}
             channel={channel}
             value={options}
-            observed={switched ? null : observed?.session_options}
+            observed={observedOptions}
             canRefresh={editLane}
             canEditExtras={editLane}
             disabled={action.pending}
@@ -637,7 +693,7 @@ export function AgentRuntime({
                   variant="quiet"
                   size="sm"
                   disabled={action.pending}
-                  onClick={() => void save({})}
+                  onClick={() => void save(null)}
                 >
                   {t("runtime.clearRuntimeConfiguration")}
                 </Button>

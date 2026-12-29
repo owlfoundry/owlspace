@@ -30,7 +30,7 @@ test("AddMachine binds strictly to the setup_id receipt and ignores unrelated co
     workspaceIds: ["workspace"],
     credentialActive: true,
     reported: true,
-    runtimes: [{ harness: "claude", availableChannels: ["headless-stream"] }],
+    runtimes: [{ harness: "claude", available_channels: ["headless-stream"] }],
   };
 
   // Even when a brand new machine appears in the org list, setup A stays waiting
@@ -91,7 +91,7 @@ test("AddMachine binds strictly to the setup_id receipt and ignores unrelated co
           {
             harness: "claude",
             version: "1.0.2",
-            availableChannels: ["headless-stream"],
+            available_channels: ["headless-stream"],
           },
         ],
       },
@@ -136,7 +136,7 @@ test("AddMachine distinguishes empty reports, unverified installations, revoked 
         workspaceIds: ["workspace"],
         credentialActive: true,
         reported: true,
-        runtimes: [{ harness: "codex", availableChannels: [] }],
+        runtimes: [{ harness: "codex", available_channels: [] }],
       },
     ],
   });
@@ -156,8 +156,8 @@ test("AddMachine distinguishes empty reports, unverified installations, revoked 
         credentialActive: true,
         reported: true,
         runtimes: [
-          { harness: "claude", availableChannels: ["headless-stream"] },
-          { harness: "codex", availableChannels: [] },
+          { harness: "claude", available_channels: ["headless-stream"] },
+          { harness: "codex", available_channels: [] },
         ],
       },
     ],

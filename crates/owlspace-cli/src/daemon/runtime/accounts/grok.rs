@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time};
 
-use super::{AccountTarget, Rpc, Stdio, invalid, reset_timestamp, scrub, unavailable};
+use super::{AccountTarget, Rpc, Stdio, invalid, probe_command, reset_timestamp, unavailable};
 
 pub(in crate::daemon::runtime) fn isolate(command: &mut Command, home: &Path) {
     for (key, _) in env::vars_os() {
@@ -104,9 +104,8 @@ pub(super) async fn inspect(
     program: &Path,
     home: &Path,
 ) -> io::Result<(String, RuntimeUsage, String)> {
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command.current_dir(home).args(["agent", "stdio"]);
-    scrub(&mut command);
     isolate(&mut command, home);
     let _socket = isolated_socket(&mut command)?;
     time::timeout(Duration::from_secs(12), async {
@@ -135,12 +134,11 @@ pub(super) async fn usage<'a>(
     // Use a private leader socket, but retain the native Grok credential home.
     // Cleanup of this one read must not disturb a leader owned by a turn.
     let directory = tempfile::tempdir()?;
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command
         .args(["agent", "stdio", "--leader-socket"])
         .arg(directory.path().join("agent.sock"))
         .current_dir(directory.path());
-    scrub(&mut command);
     let mut rpc = Rpc::new(Stdio::spawn(command)?, true);
     time::timeout(Duration::from_secs(20), async {
         let id = rpc

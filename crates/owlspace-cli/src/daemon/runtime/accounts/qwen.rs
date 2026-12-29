@@ -14,7 +14,7 @@ use tokio::{
 };
 use uuid::Uuid;
 
-use super::{Rpc, Stdio, Tree, invalid, scrub};
+use super::{Rpc, Stdio, Tree, invalid, probe_command};
 
 pub(in crate::daemon::runtime) fn isolate(command: &mut Command, home: &Path) {
     for (key, _) in env::vars_os() {
@@ -44,8 +44,7 @@ pub(in crate::daemon::runtime) async fn identity(
     // The native userinfo route performs an authenticated read from QWEN_HOME.
     // Limit the short-lived daemon to loopback with an ephemeral per-process bearer.
     let bearer = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
-    let mut command = Command::new(program);
-    scrub(&mut command);
+    let mut command = probe_command(program)?;
     isolate(&mut command, home);
     command
         .current_dir(home)
@@ -121,8 +120,7 @@ pub(in crate::daemon::runtime) async fn identity(
 }
 
 pub(super) async fn inspect(program: &Path, home: &Path) -> io::Result<(String, String)> {
-    let mut command = Command::new(program);
-    scrub(&mut command);
+    let mut command = probe_command(program)?;
     isolate(&mut command, home);
     command.current_dir(home).arg("--acp");
     let model = time::timeout(super::PROBE, async {

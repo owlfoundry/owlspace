@@ -360,8 +360,9 @@ for (const contextual of [true, false]) {
           if (path.endsWith("/auto-connect")) {
             calls.push("auto");
             assert.ok(attached.has(contextual ? a : b));
-            const { agent, harness } = await request.json();
+            const { agent, harness, runtime_config } = await request.json();
             assert.equal(harness, "claude");
+            assert.equal(runtime_config.channel, "headless-stream");
             assert.deepEqual(agent.permissions, [
               "read",
               "write",
@@ -602,7 +603,7 @@ test("late receipts across account switches and 404 revocation never cross-bind 
           credentialActive: true,
           reported: true,
           runtimes: [
-            { harness: "claude", availableChannels: ["headless-stream"] },
+            { harness: "claude", available_channels: ["headless-stream"] },
           ],
         },
         {

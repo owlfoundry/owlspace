@@ -302,6 +302,9 @@ impl AuthService {
             .await?;
         }
         tx.commit().await?;
+        if changed {
+            self.hint_dm_projection(scope).await;
+        }
         Ok(wake)
     }
 }

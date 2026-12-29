@@ -1,5 +1,5 @@
 import { useQuery } from "@tanstack/react-query";
-import { useId, useState } from "react";
+import { useEffect, useId, useState } from "react";
 import {
   createProject,
   folderCountLabel,
@@ -45,7 +45,7 @@ export type ProjectDraft =
 export function runtimeDirectorySupported(harness: string, channel: string) {
   return (
     ["a13n-harness-ui", "antigravity", "codex", "opencode"].includes(harness) ||
-    (harness === "claude" && (!channel || channel === "headless-stream"))
+    (harness === "claude" && channel === "headless-stream")
   );
 }
 
@@ -211,18 +211,13 @@ export function AgentProjectPicker({
                   <bdi>{name}</bdi>
                 </strong>
                 <small>{folderCountLabel(t, roots.length)}</small>
-                {roots.length > 1 && (
-                  <span className="agent-setup-roots">
-                    {roots.map((root, i) => (
-                      <span key={root.path}>
-                        <bdi>{root.name}</bdi>
-                        {i === 0 && (
-                          <small>{t("agentSetup.primaryFolder")}</small>
-                        )}
-                      </span>
-                    ))}
-                  </span>
-                )}
+                <span className="agent-setup-roots">
+                  {roots.map((root) => (
+                    <small key={root.path} className="agent-setup-path">
+                      <bdi>{root.path}</bdi>
+                    </small>
+                  ))}
+                </span>
               </span>
             </label>
           ))}
@@ -302,7 +297,15 @@ export function AgentProjectPicker({
                   const primary = roots[0];
                   onChange(
                     primary
-                      ? { kind: "folders", name: primary.name, roots }
+                      ? {
+                          kind: "folders",
+                          name:
+                            value?.kind === "folders" &&
+                            selectedFolders[0]?.path === primary.path
+                              ? value.name
+                              : primary.name,
+                          roots,
+                        }
                       : { kind: "inherit" },
                   );
                 }}
@@ -349,6 +352,41 @@ export function AgentProjectPicker({
         </span>
       </label>
       <ErrorState error={projects.error ?? inventory.error} />
+    </fieldset>
+  );
+}
+
+export function SelectedAgentFolders({
+  value,
+  onChange,
+  disabled,
+}: {
+  value: Extract<ProjectDraft, { kind: "folders" }>;
+  onChange: (_value: ProjectDraft) => void;
+  disabled: boolean;
+}) {
+  const { t } = useLocale();
+  return (
+    <fieldset className="agent-setup-section" disabled={disabled}>
+      <legend>{t("agentSetup.selectedFolders")}</legend>
+      <Field label={t("projectPicker.projectName")}>
+        <Input
+          controlSize="full"
+          maxLength={128}
+          value={value.name}
+          onChange={(event) =>
+            onChange({ ...value, name: event.currentTarget.value })
+          }
+        />
+      </Field>
+      <ul className="agent-setup-roots agent-setup-selected-roots">
+        {value.roots.map(({ path }, index) => (
+          <li key={path}>
+            <bdi className="agent-setup-path">{path}</bdi>
+            {index === 0 && <small>{t("agentSetup.primaryFolder")}</small>}
+          </li>
+        ))}
+      </ul>
     </fieldset>
   );
 }
@@ -463,9 +501,10 @@ export function previousOptions(key: string, harness: string): OptionDraft {
   }
 }
 
-export function rememberOptions(key: string, value: OptionDraft) {
+export function rememberOptions(key: string, value: OptionDraft | null) {
   try {
-    localStorage.setItem(key, JSON.stringify(value));
+    if (value) localStorage.setItem(key, JSON.stringify(value));
+    else localStorage.removeItem(key);
   } catch {
     /* Preferences are optional. */
   }
@@ -507,24 +546,49 @@ export function AgentOptionEditor({
     !!lane &&
     canRefresh &&
     (!channel || channel === (lane === "codex" ? "app-server" : "acp"));
+  const [deadline, setDeadline] = useState<number>();
+  const [timedOut, setTimedOut] = useState(false);
+  const [refreshAfter, setRefreshAfter] = useState<number>();
+  const [busy, setBusy] = useState(false);
+  const action = useAction();
   const query = useQuery<Schema<"RuntimeOptionCatalog">>({
     queryKey: ["runtime-preview", params, generation],
     enabled: supported,
     meta: { clearOnAccessLoss: true },
     gcTime: 0,
-    refetchInterval: (query) =>
-      query.state.data?.state === "pending" ? 1000 : false,
+    retry: 2,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: ({ state }) =>
+      supported &&
+      !timedOut &&
+      (!deadline || Date.now() < deadline) &&
+      state.status !== "error" &&
+      state.data?.state === "pending"
+        ? 1000
+        : false,
     queryFn: async ({ signal }) =>
       required(await api.GET(catalogApi, { params: { path: params }, signal })),
   });
-  const action = useAction();
-  const [busy, setBusy] = useState(false);
   const cache = supported ? readable(query) : undefined;
-  const directory = observed?.length
-    ? observed
-    : cache?.state === "ready"
-      ? cache.options
-      : [];
+  const pending =
+    cache?.state === "pending" && !query.isError && !timedOut && !action.error;
+  useEffect(() => {
+    if (pending && deadline === undefined) setDeadline(Date.now() + 30_000);
+    if (!pending || deadline === undefined) return;
+    const timer = setTimeout(
+      () => setTimedOut(true),
+      Math.max(0, deadline - Date.now()),
+    );
+    return () => clearTimeout(timer);
+  }, [pending, deadline]);
+  const preview = cache?.state === "ready" ? cache.options : undefined;
+  const directory =
+    preview && refreshAfter !== undefined && query.dataUpdatedAt > refreshAfter
+      ? preview
+      : observed?.length
+        ? observed
+        : (preview ?? []);
   const allowed = extraOptions(harness);
   const extras = directory.filter(
     ({ id, category }) =>
@@ -576,10 +640,11 @@ export function AgentOptionEditor({
           <Button
             size="sm"
             variant="quiet"
-            pending={action.pending || cache?.state === "pending"}
-            disabled={cache?.state === "pending"}
+            pending={action.pending || pending}
             onClick={() =>
               void action.run(async () => {
+                setDeadline(Date.now() + 30_000);
+                setTimedOut(false);
                 const proof = await scopedSessionProof(path);
                 const result = required(
                   await api.POST(catalogApi, {
@@ -589,6 +654,8 @@ export function AgentOptionEditor({
                 );
                 proof();
                 setBusy(result.state === "busy");
+                if (result.state !== "busy")
+                  setRefreshAfter(query.dataUpdatedAt);
                 await query.refetch();
               })
             }
@@ -597,6 +664,11 @@ export function AgentOptionEditor({
           </Button>
         )}
       </div>
+      {(query.isError || (cache?.state === "pending" && timedOut)) && (
+        <small role="status" className="muted">
+          {t("agentSetup.previewStopped")}
+        </small>
+      )}
       {(busy || cache?.state === "unavailable") && (
         <small role="status" className="muted">
           {t(busy ? "agentSetup.previewBusy" : "agentSetup.previewUnavailable")}

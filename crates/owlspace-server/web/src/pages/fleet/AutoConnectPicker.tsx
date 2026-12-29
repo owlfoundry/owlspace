@@ -10,6 +10,7 @@ import {
 } from "react";
 import {
   api,
+  ApiError,
   required,
   scopedSessionProof,
   useScopeGeneration,
@@ -34,6 +35,7 @@ import {
   AgentDirectoryMode,
   AgentOptionEditor,
   AgentProjectPicker,
+  SelectedAgentFolders,
   defaultOptions,
   preferenceKey,
   previousOptions,
@@ -84,7 +86,10 @@ type Draft = {
   project?: ProjectDraft;
   mode: DirectoryMode;
   options: OptionDraft;
-  progress: "draft" | "skipped" | "posting" | "issued" | "failed";
+  progress: "draft" | "skipped" | "posting" | "issued" | "failed" | "rejected";
+  submission?: Submission | undefined;
+  error?: unknown;
+  projectConflict?: boolean;
   expiresAt?: string;
 };
 
@@ -92,7 +97,7 @@ type Wizard = { drafts: Draft[]; step: number };
 type Change =
   | { type: "begin"; drafts: Draft[] }
   | { type: "update"; id: string; patch: Partial<Draft> }
-  | { type: "advance"; id: string; progress: "posting" | "skipped" };
+  | { type: "advance"; id: string; progress: "issued" | "skipped" };
 
 function wizard(state: Wizard, action: Change): Wizard {
   if (action.type === "begin") return { drafts: action.drafts, step: 0 };
@@ -160,7 +165,6 @@ type Props = {
   agentManagementHref?: ((_agent: string) => string) | undefined;
   onLock?: (_locked: boolean) => void;
   secondary?: ReactNode;
-  afterEnrollment?: boolean;
 };
 
 export function AutoConnectPicker(props: Props) {
@@ -188,7 +192,6 @@ function Picker({
   agentManagementHref,
   onLock,
   secondary,
-  afterEnrollment,
   account,
   generation,
 }: Props & { account: string; generation: number }) {
@@ -218,29 +221,54 @@ function Picker({
     attach.pending ||
     conversation.pending ||
     state.drafts.some(({ progress }) => progress === "posting");
+  const frozen =
+    active?.progress === "posting" || active?.progress === "failed";
   const { workspace, report } = useSetupProjects(path, connected && owned);
+  function revoked(
+    id: string,
+    snapshot: Schema<"WorkspaceMachine"> | undefined,
+  ) {
+    return (
+      !!snapshot &&
+      liveSeen.current.has(id) &&
+      !snapshot.agents?.some(
+        (agent) => agent.agent_id === id && agent.credential_active,
+      )
+    );
+  }
   const binding = useQuery<Schema<"WorkspaceMachine">>({
     queryKey: ["machine-binding", path, "agent-stepper", generation, key],
     meta: { clearOnAccessLoss: true },
     enabled:
       owned &&
       connected &&
-      state.drafts.some(
-        ({ progress }) => progress === "issued" || progress === "failed",
-      ),
+      state.drafts.some(({ progress }) => progress === "issued"),
     staleTime: 0,
     gcTime: 0,
-    refetchInterval: (query) =>
-      state.drafts.some(
-        ({ id, progress }) =>
-          progress === "issued" &&
-          !query.state.data?.agents?.some(
-            (agent) =>
-              agent.agent_id === id &&
-              agent.credential_active &&
-              agent.observed_runtime_state,
-          ),
-      )
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+    refetchInterval: ({ state: { data, error } }) =>
+      !accessLost(error) &&
+      state.drafts.some(({ id, progress, expiresAt, harness, channel }) => {
+        const now = Date.now();
+        if (
+          progress !== "issued" ||
+          !expiresAt ||
+          Date.parse(expiresAt) <= now ||
+          revoked(id, data)
+        )
+          return false;
+        const agent = data?.agents?.find(({ agent_id }) => agent_id === id);
+        const stage = autoConnectStage(
+          harness,
+          agent,
+          expiresAt,
+          false,
+          now,
+          channel,
+        );
+        return stage === "waiting" || stage === "configuring";
+      })
         ? 1800
         : false,
     queryFn: async ({ signal }) =>
@@ -266,7 +294,7 @@ function Picker({
     if (!Number.isFinite(nextExpiry)) return;
     const timer = setTimeout(
       () => setExpiryTick((prior) => prior + 1),
-      Math.max(1, nextExpiry - Date.now() + 1),
+      Math.min(2_147_483_647, Math.max(1, nextExpiry - Date.now() + 1)),
     );
     return () => clearTimeout(timer);
   }, [nextExpiry, expiryTick]);
@@ -336,28 +364,38 @@ function Picker({
       Date.parse(draft.expiresAt) <= Date.now();
     const intent = renewing ? crypto.randomUUID() : draft.intent;
     const renewalOf = renewing ? draft.intent : draft.renewalOf;
-    if (advance)
-      dispatch({ type: "advance", id: draft.id, progress: "posting" });
-    else update(draft.id, { progress: "posting", intent, renewalOf });
+    update(draft.id, {
+      progress: "posting",
+      intent,
+      renewalOf,
+      error: undefined,
+      projectConflict: false,
+    });
+    let resolvingProject = false;
     try {
       const proof = await scopedSessionProof(scope);
-      const project = await resolveSetupProject(
-        path,
-        draft.project,
-        proof,
-        receipts.current,
-        workspace?.projects ?? [],
-        report,
-      );
-      proof();
       const options = {
         model: draft.options.model.trim(),
         reasoning_effort: draft.options.reasoning_effort.trim(),
         acp_config_options: draft.options.acp_config_options,
       };
-      const issued = await requestAutoConnect(
-        path,
-        {
+      let submission = draft.submission && {
+        ...draft.submission,
+        intent,
+        renewalOf,
+      };
+      if (!submission) {
+        resolvingProject = draft.project.kind === "folders";
+        const project = await resolveSetupProject(
+          path,
+          draft.project,
+          proof,
+          receipts.current,
+          workspace?.projects ?? [],
+          report,
+        );
+        resolvingProject = false;
+        submission = {
           id: draft.id,
           intent,
           renewalOf,
@@ -374,19 +412,30 @@ function Picker({
               workspace_directory_mode: draft.mode,
             }),
           },
-        },
-        proof(),
-      );
+        };
+      }
+      update(draft.id, { submission });
+      const issued = await requestAutoConnect(path, submission, proof());
       proof();
-      if (account)
+      if (account && advance && draft.progress === "draft")
         rememberOptions(
           preferenceKey(account, path, draft.harness, draft.channel),
           options,
         );
       update(draft.id, { progress: "issued", expiresAt: issued.expires_at });
+      if (advance)
+        dispatch({ type: "advance", id: draft.id, progress: "issued" });
       void binding.refetch();
-    } catch {
-      update(draft.id, { progress: "failed" });
+    } catch (error) {
+      const rejected =
+        error instanceof ApiError && error.status >= 400 && error.status < 500;
+      update(draft.id, {
+        progress: rejected ? (advance ? "draft" : "rejected") : "failed",
+        ...(rejected && advance && { submission: undefined }),
+        error: rejected ? error : undefined,
+        projectConflict:
+          resolvingProject && error instanceof ApiError && error.status === 409,
+      });
     } finally {
       inFlight.current.delete(draft.id);
       void refresh();
@@ -403,9 +452,8 @@ function Picker({
     });
   }
 
-  const prefix = afterEnrollment ? 2 : 1;
-  const total = prefix + (started ? state.drafts.length : selected.length) + 1;
-  const position = started ? prefix + state.step + 1 : prefix;
+  const total = (started ? state.drafts.length : selected.length) + 2;
+  const position = started ? state.step + 2 : 1;
   return (
     <div className="stack auto-connect-picker agent-setup-wizard">
       <div className="agent-setup-meter">
@@ -508,6 +556,7 @@ function Picker({
             <Input
               controlSize="full"
               maxLength={128}
+              disabled={frozen}
               value={active.name}
               onChange={(event) =>
                 update(active.id, { name: event.currentTarget.value })
@@ -525,6 +574,7 @@ function Picker({
               {agentPermissions.map(({ value, label }) => (
                 <label className="row" key={value}>
                   <Checkbox
+                    disabled={frozen}
                     checked={active.permissions.includes(value)}
                     onChange={(event) =>
                       update(active.id, {
@@ -546,11 +596,19 @@ function Picker({
             attached={connected}
             harness={active.harness}
             value={active.project}
-            onChange={(project) => update(active.id, { project })}
+            onChange={(project) =>
+              update(active.id, {
+                project,
+                projectConflict: false,
+                error: undefined,
+              })
+            }
+            disabled={frozen}
           />
           {runtimeDirectorySupported(active.harness, active.channel) && (
             <AgentDirectoryMode
               mode={active.mode}
+              disabled={frozen}
               onChange={(mode) => update(active.id, { mode })}
             />
           )}
@@ -562,21 +620,50 @@ function Picker({
             onChange={(options) => update(active.id, { options })}
             canRefresh={owned && connected}
             canEditExtras={owned}
+            disabled={frozen}
           />
+          {active.project?.kind === "folders" && (
+            <SelectedAgentFolders
+              value={active.project}
+              onChange={(project) =>
+                update(active.id, {
+                  project,
+                  projectConflict: false,
+                  error: undefined,
+                })
+              }
+              disabled={frozen}
+            />
+          )}
+          {active.projectConflict ? (
+            <p role="alert">{t("agentSetup.projectNameConflict")}</p>
+          ) : active.progress === "failed" ? (
+            <p role="status">{t("agentSetup.addUncertain")}</p>
+          ) : (
+            <ErrorState error={active.error} />
+          )}
           <div className="row operation-wrap agent-setup-actions">
             <Button
               variant="primary"
+              pending={active.progress === "posting"}
               disabled={
                 !active.name.trim() ||
                 !active.project ||
+                (active.project.kind === "folders" &&
+                  !active.project.name.trim()) ||
                 !validOptions(active.options)
               }
               onClick={() => void add(active, true)}
             >
-              {t("agentSetup.addContinue")}
+              {t(
+                active.progress === "failed"
+                  ? "common.retry"
+                  : "agentSetup.addContinue",
+              )}
             </Button>
             <Button
               variant="quiet"
+              disabled={frozen}
               onClick={() =>
                 dispatch({
                   type: "advance",
@@ -615,10 +702,10 @@ function Picker({
                           live,
                           draft.expiresAt,
                           draft.progress === "failed" ||
-                            (!!snapshot &&
-                              liveSeen.current.has(draft.id) &&
-                              !live?.credential_active),
+                            draft.progress === "rejected" ||
+                            revoked(draft.id, snapshot),
                           now,
+                          draft.channel,
                         );
               const management =
                 live?.credential_active && agentManagementHref?.(draft.id);
@@ -676,11 +763,16 @@ function Picker({
                         {t("onboarding.startConversation")}
                       </Button>
                     )}
-                    {stage === "failed" && (
-                      <Button size="sm" onClick={() => void add(draft, false)}>
-                        {t("common.retry")}
-                      </Button>
-                    )}
+                    {stage === "failed" &&
+                      draft.progress !== "rejected" &&
+                      !revoked(draft.id, snapshot) && (
+                        <Button
+                          size="sm"
+                          onClick={() => void add(draft, false)}
+                        >
+                          {t("common.retry")}
+                        </Button>
+                      )}
                     {management && (
                       <a
                         className="button button--quiet button--sm"
@@ -690,6 +782,7 @@ function Picker({
                       </a>
                     )}
                   </div>
+                  <ErrorState error={draft.error} />
                 </li>
               );
             })}

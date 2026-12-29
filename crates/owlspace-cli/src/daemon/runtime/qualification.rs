@@ -1034,7 +1034,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path().canonicalize().unwrap();
         let fixture = protocol_tests::launch("acp-scoped", "acp");
-        let program = fixture.program().unwrap();
+        let program = toolchain::executable(fixture.program().unwrap()).unwrap();
         for case in SCOPED_ACP_CASES {
             let harness = harnesses::find(case.harness).unwrap();
             let channel = harness.channel("acp").unwrap();
@@ -1054,7 +1054,10 @@ mod tests {
             let adapter = super::super::acp::Acp(launch);
             let turn = protocol_tests::turn(&adapter, &root, None);
             let command = adapter.0.command(&turn).unwrap();
-            assert_eq!(command.as_std().get_program(), program.as_os_str());
+            assert_eq!(
+                command.as_std().get_program(),
+                program.canonical_exe.as_os_str()
+            );
             assert_eq!(
                 command.as_std().get_args().collect::<Vec<_>>(),
                 case.args,
@@ -1062,7 +1065,7 @@ mod tests {
                 case.harness
             );
             assert_eq!(command.as_std().get_current_dir(), Some(root.as_path()));
-            let probe = version_command(harness, &toolchain::executable(&program).unwrap(), &root);
+            let probe = version_command(harness, &program, &root);
             assert_eq!(
                 probe.as_std().get_args().collect::<Vec<_>>(),
                 ["--version"],
@@ -1072,6 +1075,14 @@ mod tests {
             assert_eq!(probe.as_std().get_current_dir(), Some(root.as_path()));
             let probe_env: BTreeMap<_, _> = probe.as_std().get_envs().collect();
             let launch_env: BTreeMap<_, _> = command.as_std().get_envs().collect();
+            assert_eq!(
+                launch_env[OsStr::new("PATH")],
+                Some(program.child_path.as_os_str())
+            );
+            assert_eq!(
+                probe_env[OsStr::new("PATH")],
+                Some(program.child_path.as_os_str())
+            );
             for key in ["HOME", "USERPROFILE"]
                 .into_iter()
                 .chain(case.homes.iter().copied())

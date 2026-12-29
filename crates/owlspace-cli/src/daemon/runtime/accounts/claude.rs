@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 use tokio::{process::Command, time};
 use uuid::Uuid;
 
-use super::{PROBE, Stdio, invalid, observed::Sink, reset_timestamp, scrub, unavailable};
+use super::{PROBE, Stdio, invalid, observed::Sink, probe_command, reset_timestamp, unavailable};
 
 const OVERRIDES: &[&str] = &[
     "ANTHROPIC_API_KEY",
@@ -40,13 +40,12 @@ pub(super) async fn native_login(program: &Path) -> io::Result<Option<RuntimeNat
         return Ok(None);
     }
     let cwd = tempfile::tempdir()?;
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command
         .current_dir(cwd.path())
         .env("DISABLE_AUTOUPDATER", "1")
         .env("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "1")
         .args(["auth", "status"]);
-    scrub(&mut command);
     let (code, frame) = super::json_command_status(command).await?;
     Ok(
         match (
@@ -87,9 +86,8 @@ pub(in crate::daemon::runtime) async fn status(
     home: &Path,
     cwd: &Path,
 ) -> io::Result<()> {
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command.current_dir(cwd).args(["auth", "status"]);
-    scrub(&mut command);
     isolate(&mut command, home);
     let frame = super::json_command(command).await?;
     if frame["loggedIn"] != true
@@ -137,7 +135,7 @@ pub(super) async fn inspect(
     usage: bool,
 ) -> io::Result<(String, RuntimeUsage)> {
     status(program, home, home).await?;
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command.current_dir(home).args([
         "-p",
         "--input-format",
@@ -149,7 +147,6 @@ pub(super) async fn inspect(
         "--strict-mcp-config",
         "--mcp-config={\"mcpServers\":{}}",
     ]);
-    scrub(&mut command);
     isolate(&mut command, home);
     let mut io = Stdio::spawn(command)?;
     let id = time::timeout(PROBE, verify(&mut io)).await??;

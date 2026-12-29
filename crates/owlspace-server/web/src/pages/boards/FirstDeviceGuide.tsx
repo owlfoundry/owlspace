@@ -41,13 +41,7 @@ export function FirstDeviceGuide({
     credentialActive: machine.credential_active,
     reported: !!machine.observed_runtime_capabilities,
     observed: machine.observed_runtime_capabilities,
-    runtimes: (machine.observed_runtime_capabilities?.harnesses ?? []).map(
-      (entry) => ({
-        harness: entry.harness,
-        version: entry.version ?? null,
-        availableChannels: entry.available_channels,
-      }),
-    ),
+    runtimes: machine.observed_runtime_capabilities?.harnesses ?? [],
   }));
   const close = () => setOpen(false);
   return (

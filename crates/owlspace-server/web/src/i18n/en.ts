@@ -2,6 +2,9 @@ export const en = {
   "agentSetup.workingProject": "Working project",
   "agentSetup.discovered": "Discovered by {runtime}",
   "agentSetup.primaryFolder": "Primary",
+  "agentSetup.selectedFolders": "Selected folders",
+  "agentSetup.projectNameConflict":
+    "A project with this name already exists. Rename this project or select an existing one.",
   "agentSetup.showMore": "Show more",
   "agentSetup.unmapped": "Some folders still need a mapping on this machine.",
   "agentSetup.noProjects": "No projects in this Workspace yet.",
@@ -15,9 +18,9 @@ export const en = {
   "agentSetup.mode.direct": "Use the project directory",
   "agentSetup.mode.isolated": "Use a separate OwlSpace directory",
   "agentSetup.modeHelp.direct":
-    "Starts in the primary folder and retains the project’s original context.",
+    "Starts the runtime in the project’s primary folder.",
   "agentSetup.modeHelp.isolated":
-    "Keeps this Agent’s sessions together. Some runtimes may not reuse project history.",
+    "Starts in an Agent-specific directory and attaches the selected project folders as additional directories.",
   "agentSetup.followDefault": "Follow runtime default",
   "agentSetup.runtimeOptions": "Runtime options",
   "agentSetup.availableChoices":
@@ -27,6 +30,12 @@ export const en = {
   "agentSetup.refreshOptions": "Refresh available options",
   "agentSetup.previewBusy":
     "This machine is checking another runtime. Try again shortly.",
+  "agentSetup.previewStopped":
+    "The options preview did not finish. Refresh to try again.",
+  "agentSetup.addUncertain":
+    "OwlSpace could not confirm this request. Retry to submit the same setup safely.",
+  "timeline.inheritAgentProject": "Inherit Agent default · {name}",
+  "timeline.inheritProjectDefaults": "Inherit defaults",
   "agentSetup.previewUnavailable":
     "No options are available for preview. You can follow the runtime default or enter a value.",
   "agentSetup.manualOptions": "Enter options manually",

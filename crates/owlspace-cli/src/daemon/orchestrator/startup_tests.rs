@@ -126,6 +126,8 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                     runtime_account_policy_revision: None,
                     runtime_account_generation: 0,
                     runtime_account_eligible: true,
+                    desired_workspace_directory_mode: None,
+                    desired_acp_config_options: None,
                     desired_runtime_config: None,
                 }],
             }],

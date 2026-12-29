@@ -1,4 +1,6 @@
-use owlspace_types::fleet::AgentRuntimeConfig;
+use owlspace_types::fleet::{
+    AgentRuntimeConfig, WorkspaceDirectoryMode, supports_isolated_runtime,
+};
 
 use crate::{
     harnesses::{self, Protocol},
@@ -7,7 +9,7 @@ use crate::{
 
 use super::{
     RuntimeAdapter, acp::Acp, claude::Claude, codex::Codex, exec::Exec, native::Launch,
-    openclaw::OpenClaw, pi::Pi,
+    openclaw::OpenClaw, options::allowed_extra, pi::Pi,
 };
 
 pub(in crate::daemon) fn resolve(
@@ -17,7 +19,18 @@ pub(in crate::daemon) fn resolve(
 ) -> Option<Box<dyn RuntimeAdapter>> {
     let harness = harnesses::find(&selection.harness)?;
     let channel = harness.channel(&selection.channel)?;
-    if channel.protocol != Protocol::AcpV1 && !config.acp_config_options.is_empty() {
+    if config.workspace_directory_mode == Some(WorkspaceDirectoryMode::Isolated)
+        && !supports_isolated_runtime(harness.canonical_id, Some(channel.canonical_id))
+    {
+        return None;
+    }
+    if !config.acp_config_options.is_empty()
+        && (channel.protocol != Protocol::AcpV1
+            || !config
+                .acp_config_options
+                .iter()
+                .all(|(id, value)| allowed_extra(harness.canonical_id, id, value)))
+    {
         return None;
     }
     if channel.protocol == Protocol::Exec {

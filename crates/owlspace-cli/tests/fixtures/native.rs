@@ -447,7 +447,7 @@ fn acp(mode: &str) {
         reply(&establish, &format!(r#"{{"sessionId":"{id}","configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"opencode-go/fixture"}}]}}"#));
     } else if mode == "acp-kimi-account" {
         fs::write("account-kimi-session", &establish).unwrap();
-        reply(&establish, &format!(r#"{{"sessionId":"{id}","configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"kimi-code/fixture"}}]}}"#));
+        reply(&establish, &format!(r#"{{"sessionId":"{id}","configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"kimi-code/fixture","options":[{{"value":"kimi-code/fixture","name":"Fixture model"}}]}}]}}"#));
     } else if mode.starts_with("acp-qwen-") {
         let auth_type = if mode == "acp-qwen-byok" { "openai" } else { "qwen-subscription" };
         reply(&establish, &format!(r#"{{"sessionId":"{id}","configOptions":[{{"id":"model","category":"model","type":"select","currentValue":"fixture({auth_type})"}}]}}"#));

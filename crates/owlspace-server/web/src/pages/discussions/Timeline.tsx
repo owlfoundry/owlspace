@@ -697,6 +697,13 @@ export function Timeline({
             scope={path}
             label={t("timeline.agentDmProject")}
             selection={channel.project_id ?? null}
+            dmInheritance={
+              effectiveProjectId &&
+              (channel.project_source === "agent" ||
+                channel.project_source === "workspace")
+                ? { id: effectiveProjectId, source: channel.project_source }
+                : null
+            }
             canSelect
             canManageProjects={canWrite}
             onSelect={async (project_id) => {

@@ -24,9 +24,6 @@ fn run(home: &Path, bin: &Path, args: &[&str]) -> Value {
         |command| {
             command
                 .env("PATH", bin)
-                .env("TMPDIR", scratch.path())
-                .env("TMP", scratch.path())
-                .env("TEMP", scratch.path())
                 .env("HOME", scratch.path())
                 .env("USERPROFILE", scratch.path())
                 .env("OWLSPACE_HOME", home)

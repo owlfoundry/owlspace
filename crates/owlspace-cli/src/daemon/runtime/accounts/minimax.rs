@@ -6,7 +6,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::{process::Command, time};
 
-use super::{PROBE, Rpc, Stdio, invalid, scrub};
+use super::{PROBE, Rpc, Stdio, invalid, probe_command};
 
 const PROFILE: &str = "owlspace";
 const ROUTE: &str = "minimax"; // Built-in Token Plan provider, distinct from minimax_api/BYOK.
@@ -105,8 +105,7 @@ pub(in crate::daemon::runtime) async fn seat(
     {
         return Err(invalid());
     }
-    let mut command = Command::new(program);
-    scrub(&mut command);
+    let mut command = probe_command(program)?;
     isolate(&mut command, home, region);
     command
         .current_dir(home)
@@ -166,9 +165,8 @@ pub(super) async fn inspect(program: &Path, home: &Path) -> io::Result<(String, 
     }
     let fingerprint = found.ok_or_else(invalid)?;
     let (region, _) = region(&fingerprint)?;
-    let mut command = Command::new(program);
+    let mut command = probe_command(program)?;
     command.current_dir(home).arg("acp");
-    scrub(&mut command);
     acp(&mut command, home, region);
     time::timeout(PROBE, async {
         let mut rpc = Rpc::new(Stdio::spawn(command)?, true);

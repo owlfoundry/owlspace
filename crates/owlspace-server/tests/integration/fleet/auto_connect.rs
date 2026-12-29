@@ -1,5 +1,41 @@
 use super::*;
 
+fn assert_machine_binding_compatible(agent: &Value) {
+    // The v0.14 agent accepts additive sibling fields, but its runtime config is strict.
+    #[derive(Debug, PartialEq, serde::Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct LegacyConfig {
+        harness: Option<String>,
+        channel: Option<String>,
+        model: Option<String>,
+        reasoning_effort: Option<String>,
+        max_concurrent_turns: Option<u32>,
+    }
+    #[derive(serde::Deserialize)]
+    struct LegacyAgent {
+        desired_runtime_config: LegacyConfig,
+    }
+    let decoded: LegacyAgent = serde_json::from_value(agent.clone()).unwrap();
+    assert_eq!(
+        decoded.desired_runtime_config,
+        LegacyConfig {
+            harness: Some("a13n-harness-ui".into()),
+            channel: None,
+            model: Some("first-model".into()),
+            reasoning_effort: Some("high".into()),
+            max_concurrent_turns: None,
+        }
+    );
+    let current: owlspace_types::fleet::MachineBindingAgent =
+        serde_json::from_value(agent.clone()).unwrap();
+    let config = current.runtime_config().unwrap();
+    assert_eq!(
+        config.workspace_directory_mode,
+        Some(owlspace_types::fleet::WorkspaceDirectoryMode::Isolated)
+    );
+    assert_eq!(config.acp_config_options["fast"], "on");
+}
+
 fn request(agent: Uuid) -> Value {
     json!({"agent":{"agent_id":agent,"name":"Auto-connected Agent","permissions":["read","write"]},"harness":"codex"})
 }
@@ -268,6 +304,7 @@ async fn initial_runtime_and_project_commit_once_and_replay_after_claim_and_clea
         registered["desired_runtime_config"]["workspace_directory_mode"],
         "isolated"
     );
+    assert_machine_binding_compatible(&snapshot(&f, &token).await["bindings"][0]["agents"][0]);
     expect(claim(&f, &token, &intent).await, S::OK).await;
     expect(
         call(

@@ -153,7 +153,6 @@ export function CompletedEnrollment({
       {target && (
         <AutoConnectPicker
           key={target.workspace_id}
-          afterEnrollment
           {...{ path, attached, ensureAttached, refresh }}
           owned={machine.credentialActive}
           detected={machine.runtimes ?? []}

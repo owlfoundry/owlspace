@@ -239,10 +239,7 @@ impl ProfileState {
                             },
                         );
                 }
-                agents.insert(
-                    agent.agent_id,
-                    agent.desired_runtime_config.clone().unwrap_or_default(),
-                );
+                agents.insert(agent.agent_id, agent.runtime_config().unwrap_or_default());
             }
         }
         storage::save(

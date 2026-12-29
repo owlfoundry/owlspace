@@ -59,36 +59,36 @@ fn has_hot_journal(path: &Path) -> bool {
     }
 }
 
-fn safe_header(path: &Path) -> bool {
+fn read_parameters(path: &Path) -> Option<&'static str> {
     let mut header = [0; 20];
-    if open_regular(path).is_none_or(|mut file| file.read_exact(&mut header).is_err())
-        || &header[..16] != b"SQLite format 3\0"
-    {
-        return false;
+    open_regular(path)?.read_exact(&mut header).ok()?;
+    if &header[..16] != b"SQLite format 3\0" {
+        return None;
     }
+    let [wal, shm] = ["-wal", "-shm"].map(|suffix| sidecar(path, suffix));
+    let absent = |p: &Path| {
+        fs::symlink_metadata(p).is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    };
     match &header[18..20] {
-        [2, 2] => ["-wal", "-shm"]
-            .into_iter()
-            .all(|suffix| open_regular(&sidecar(path, suffix)).is_some()),
-        [1, 1] => {
-            ["-wal", "-shm"].into_iter().all(|suffix| {
-                fs::symlink_metadata(sidecar(path, suffix))
-                    .is_err_and(|err| err.kind() == io::ErrorKind::NotFound)
-            }) && !has_hot_journal(path)
+        [2, 2] if open_regular(&wal).is_some() && open_regular(&shm).is_some() => {
+            Some("mode=ro&readonly_shm=1")
         }
-        _ => false,
+        [2, 2] if absent(&wal) && absent(&shm) && !has_hot_journal(path) => {
+            // A clean checkpoint keeps the WAL header after removing both sidecars.
+            Some("mode=ro&immutable=1")
+        }
+        [1, 1] if absent(&wal) && absent(&shm) && !has_hot_journal(path) => Some("mode=ro"),
+        _ => None,
     }
 }
 
 fn read_local<T>(path: &Path, read: impl FnOnce(&Reader<'_>) -> T) -> Option<T> {
-    if !safe_header(path) {
-        return None;
-    }
+    let parameters = read_parameters(path)?;
     let mut uri = Url::from_file_path(path).ok()?;
     if uri.host_str().is_some() {
         return None;
     }
-    uri.set_query(Some("mode=ro&readonly_shm=1"));
+    uri.set_query(Some(parameters));
     let db = Connection::open_with_flags(
         uri.as_str(),
         OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -200,6 +200,22 @@ mod tests {
         fs::copy(sidecar(&path, "-wal"), sidecar(&copy, "-wal")).unwrap();
         assert!(paths(&copy).is_none());
         assert!(!sidecar(&copy, "-shm").exists());
+    }
+
+    #[test]
+    fn closed_wal_database_reads_checkpointed_rows_without_creating_sidecars() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().canonicalize().unwrap().join("closed-wal.sqlite");
+        let db = Connection::open(&path).unwrap();
+        db.execute_batch("PRAGMA journal_mode=WAL; CREATE TABLE projects(path TEXT); INSERT INTO projects VALUES ('checkpointed');").unwrap();
+        drop(db);
+        assert_eq!(&fs::read(&path).unwrap()[18..20], &[2, 2]);
+        let assert_no_sidecars = || {
+            assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 1);
+        };
+        assert_no_sidecars();
+        assert_eq!(paths(&path).unwrap(), ["checkpointed"]);
+        assert_no_sidecars();
     }
 
     #[test]

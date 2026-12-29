@@ -7,7 +7,7 @@ use std::{
 };
 
 #[cfg(unix)]
-use std::fs;
+use std::{fs, os::unix::fs::PermissionsExt};
 
 #[derive(Debug, Eq, PartialEq)]
 pub(super) struct Executable {
@@ -113,9 +113,9 @@ impl Search {
                 .map(|dir| home.join(dir)),
             );
         }
-        let temp = env::temp_dir();
+        let temp_roots = temp_roots(env::temp_dir());
         let mut seen = HashSet::new();
-        dirs.retain(|dir| allowed_dir(dir, &temp) && seen.insert(dir.clone()));
+        dirs.retain(|dir| allowed_dir(dir, &temp_roots) && seen.insert(dir.clone()));
         let own_bin = env::current_exe().ok().and_then(|exe| {
             exe.file_stem()
                 .filter(|name| name.eq_ignore_ascii_case("owlspace"))?;
@@ -179,13 +179,40 @@ impl Search {
     }
 }
 
-fn allowed_dir(path: &Path, temp: &Path) -> bool {
-    path.is_absolute()
-        && !path.starts_with(temp)
-        && !path.components().any(|part| {
+fn temp_roots(temp: PathBuf) -> HashSet<PathBuf> {
+    let roots = [temp];
+    #[cfg(unix)]
+    let roots = roots
+        .into_iter()
+        .chain([PathBuf::from("/tmp"), PathBuf::from("/var/tmp")]);
+    roots
+        .into_iter()
+        .flat_map(|path| [path.canonicalize().ok(), Some(path)])
+        .flatten()
+        .collect()
+}
+
+fn allowed_dir(path: &Path, temp_roots: &HashSet<PathBuf>) -> bool {
+    if !path.is_absolute()
+        || path.components().any(|part| {
             part == Component::ParentDir || part.as_os_str().eq_ignore_ascii_case("node_modules")
         })
-        && env::join_paths([path]).is_ok()
+        || env::join_paths([path]).is_err()
+        || temp_roots.contains(path)
+    {
+        return false;
+    }
+    let Ok(canonical) = path.canonicalize() else {
+        return false;
+    };
+    if temp_roots.contains(&canonical) {
+        return false;
+    }
+    #[cfg(unix)]
+    return fs::metadata(canonical)
+        .is_ok_and(|meta| meta.is_dir() && meta.permissions().mode() & 0o002 == 0);
+    #[cfg(not(unix))]
+    canonical.is_dir()
 }
 
 #[cfg(unix)]
@@ -302,6 +329,31 @@ fn nvm_default(root: &Path, versions: &[(semver::Version, PathBuf)]) -> Option<P
 mod tests {
     use super::*;
     use std::os::unix::fs::{PermissionsExt, symlink};
+
+    #[test]
+    fn search_accepts_private_temp_children_but_not_shared_roots_or_bins() {
+        let temp = tempfile::tempdir().unwrap();
+        let shared = temp.path().join("shared");
+        let private = temp.path().join("private");
+        let alias = temp.path().join("alias");
+        for path in [&shared, &private] {
+            fs::create_dir(path).unwrap();
+        }
+        fs::set_permissions(&shared, fs::Permissions::from_mode(0o777)).unwrap();
+        fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+        symlink(temp.path(), &alias).unwrap();
+        let roots = temp_roots(temp.path().to_owned());
+        assert!(allowed_dir(&private, &roots));
+        for path in [
+            temp.path(),
+            &alias,
+            &shared,
+            Path::new("/tmp"),
+            Path::new("/var/tmp"),
+        ] {
+            assert!(!allowed_dir(path, &roots), "accepted {path:?}");
+        }
+    }
 
     #[test]
     fn nvm_symlink_uses_the_matched_node_for_every_invocation() {
