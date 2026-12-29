@@ -34,10 +34,12 @@ flowchart LR
 
 ## Triage grouped notifications
 
-Open **Inbox** in the Workspace. **Needs action**, **Mentions**, **Updates**, and **System** group notices by work item; open a group to get back to its Card or conversation. Marking a notice **Done** removes it from your active queue. The Card and any pending decision keep their current state. Use **Follow Card** to receive passive updates and **Unfollow Card** to stop them. Explicit mentions and decision notices still reach eligible recipients.
+Open **Inbox** in the Workspace. **Needs action**, **Mentions & messages**, **System**, and **Updates** each group notices by work item. Use **Unread only** to narrow the queue, or open a group’s notice count to see earlier notices. **View decision** takes you to the open decision on its Card.
+
+**Archive notice** moves it to **Archived** and leaves the Card and any pending decision unchanged. From there, **Move to inbox** brings the notice back if its decision is still open or it has no decision. Use **Follow Card** to receive passive updates and **Unfollow Card** to stop them. Explicit mentions and decision notices still reach eligible recipients.
 
 Use `owlspace notify` when an Agent has a result to hand off. It sends an informational Inbox summary tied to one Card or automation run. OwlSpace selects recipients based on that item and their current permissions.
 
 ## Turn on Web Push
 
-Use **Web Push** in the Inbox and allow browser notifications. On iOS, add OwlSpace to the Home Screen in Safari and reopen it there. After subscribing, Needs action and Mentions are on by default; choose whether Updates and System should also send reminders. These preferences control device reminders independently of the Inbox. Self-hosted instances need [VAPID configuration](./configuration.md).
+Open **Notification settings** in the Inbox, turn on **Web Push**, and allow browser notifications. On iOS, add OwlSpace to the Home Screen in Safari and reopen it there. After subscribing, Needs action and Mentions are on by default; choose whether Updates and System should also send reminders. These preferences control device reminders independently of the Inbox. Self-hosted instances need [VAPID configuration](./configuration.md).

@@ -1150,3 +1150,266 @@ async fn gate_resolution_and_retention_preserve_unresolved_gates_without_marking
     );
     assert_ne!(standalone, second);
 }
+
+#[tokio::test]
+#[allow(clippy::too_many_lines)]
+async fn inbox_sections_keep_priority_pages_and_unread_counts_independent() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (app, _jobs, scope, owner) = fixture(url, &pool).await;
+    let path = format!("{}/inbox", base(scope));
+    let sections = format!("{path}/sections");
+    let empty = get(&app, &sections, &owner.browser).await;
+    assert_eq!(empty["unread_group_count"], 0);
+    assert_eq!(empty["sections"].as_array().unwrap().len(), 4);
+
+    let (board, column) = (Uuid::new_v4(), Uuid::new_v4());
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query(
+        "WITH b AS (INSERT INTO boards (organization_id,workspace_id,id,name)
+        VALUES ($1,$2,$3,'Delivery') RETURNING id)
+        INSERT INTO columns (organization_id,workspace_id,board_id,id,name,category,position)
+        SELECT $1,$2,id,$4,'Blocked','blocked',0 FROM b",
+    )
+    .bind(scope.organization_id)
+    .bind(scope.workspace_id)
+    .bind(board)
+    .bind(column)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let cards: Vec<Uuid> = sqlx::query_scalar("WITH records AS (
+        INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,card_number,title,position)
+        SELECT $1,$2,gen_random_uuid(),$3,$4,i,'Delivery ' || i,i FROM generate_series(1,60) i
+        RETURNING id, card_number) SELECT id FROM records ORDER BY card_number")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(board).bind(column)
+        .fetch_all(&mut *tx).await.unwrap();
+    let now = OffsetDateTime::now_utc();
+    let seed = |category, anchor_id, age| NotificationInput {
+        anchor_kind: "card".into(),
+        anchor_id,
+        created_at: Some(now + Duration::seconds(age)),
+        ..notice(scope, owner.id, category)
+    };
+    let mut inputs: Vec<_> = (1..)
+        .zip(&cards)
+        .map(|(age, &card)| seed(Category::Update, card, age))
+        .collect();
+    let gates = [Uuid::new_v4(), Uuid::new_v4()];
+    for (gate, &card) in gates.into_iter().zip(&cards) {
+        sqlx::query("INSERT INTO blocking_gates (organization_id,workspace_id,card_id,id,opener_account_id,reason)
+            VALUES ($1,$2,$3,$4,$5,'Review the rollout')")
+            .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(gate).bind(owner.id)
+            .execute(&mut *tx).await.unwrap();
+        inputs.push(NotificationInput {
+            gate_id: Some(gate),
+            ..seed(Category::NeedsAction, card, -200)
+        });
+    }
+    let gate_notice = inputs[60].id;
+    let mentions: Vec<_> = (0..7)
+        .map(|i| seed(Category::Mention, cards[0], i))
+        .collect();
+    inputs.extend(mentions.iter().cloned());
+    let archived = seed(Category::System, cards[0], 100);
+    inputs.push(archived.clone());
+    inputs.push(seed(Category::System, Uuid::new_v4(), 101)); // no readable Card
+    inbox::record_batch(&mut tx, scope, inputs).await.unwrap();
+    inbox::resolve_gate(&mut tx, scope, gates[1]).await.unwrap();
+    tx.commit().await.unwrap();
+    let read_ids: Vec<_> = mentions[2..].iter().map(|notice| notice.id).collect();
+    for (action, ids) in [("read", read_ids), ("done", vec![archived.id])] {
+        expect(
+            call(
+                &app,
+                Method::POST,
+                &format!("{path}/{action}"),
+                json!({"notification_ids":ids}),
+                Some(&owner.browser),
+            )
+            .await,
+            S::NO_CONTENT,
+        )
+        .await;
+    }
+
+    let all = get(&app, &sections, &owner.browser).await;
+    let legacy = get(&app, &format!("{path}?limit=1"), &owner.browser).await;
+    assert_eq!(all["unread_group_count"], 60);
+    assert_eq!(all["unread_group_count"], legacy["unread_group_count"]);
+    let [action, mention, system, update]: &[Value; 4] = all["sections"]
+        .as_array()
+        .unwrap()
+        .as_slice()
+        .try_into()
+        .unwrap();
+    let gate = &action["groups"][0];
+    assert_eq!(action["category"], "needs_action");
+    assert_eq!(action["total_groups"], 1);
+    assert_eq!(gate["latest_notice"]["id"], json!(gate_notice));
+    assert_eq!(gate["card_number"], 1);
+    assert_eq!(gate["card_title"], "Delivery 1");
+    let mention_group = &mention["groups"][0];
+    assert_eq!(mention["category"], "mention");
+    assert_eq!(mention["unread_groups"], 1);
+    assert_eq!(mention_group["anchor_id"], gate["anchor_id"]);
+    assert_eq!(mention_group["total_notices"], 7);
+    assert_eq!(mention_group["unread_notices"], 2);
+    assert_eq!(mention_group["latest_notice"]["id"], json!(mentions[6].id));
+    assert!(!mention_group["latest_notice"]["read_at"].is_null());
+    assert_eq!(system["total_groups"], 0);
+    let archive = get(&app, &format!("{path}?done=true"), &owner.browser).await;
+    assert_eq!(archive["groups"][0]["notices"][0]["id"], json!(archived.id));
+    assert_eq!(archive["groups"][0]["card_title"], "Delivery 1");
+    assert_eq!(update["total_groups"], 60);
+    assert_eq!(update["groups"].as_array().unwrap().len(), 3);
+    let cursor = update["next_cursor"].as_str().unwrap();
+    let page = get(
+        &app,
+        &format!("{sections}?category=update&cursor={cursor}&limit=2"),
+        &owner.browser,
+    )
+    .await;
+    assert_eq!(page["unread_group_count"], 60);
+    assert_eq!(page["sections"][0]["total_groups"], 60);
+    assert_eq!(page["sections"][0]["groups"][0]["card_number"], 57);
+    let reference = get(
+        &app,
+        &format!("{sections}?category=update&limit=6"),
+        &owner.browser,
+    )
+    .await;
+    assert_eq!(
+        page["sections"][0]["groups"][0],
+        reference["sections"][0]["groups"][3]
+    );
+    for mismatch in ["category=mention", "category=update&unread_only=true"] {
+        assert_eq!(
+            expect(
+                call(
+                    &app,
+                    Method::GET,
+                    &format!("{sections}?cursor={cursor}&{mismatch}"),
+                    Value::Null,
+                    Some(&owner.browser)
+                )
+                .await,
+                S::BAD_REQUEST
+            )
+            .await["code"],
+            "invalid_cursor"
+        );
+    }
+
+    let filtered = get(
+        &app,
+        &format!("{sections}?unread_only=true"),
+        &owner.browser,
+    )
+    .await;
+    let filtered_group = &filtered["sections"][1]["groups"][0];
+    assert_eq!(filtered_group["total_notices"], 2);
+    assert_eq!(filtered_group["latest_notice"]["id"], json!(mentions[1].id));
+    let notices = format!(
+        "{path}/notices?anchor_kind=card&anchor_id={}&category=mention&limit=1",
+        cards[0]
+    );
+    let expanded = get(&app, &format!("{notices}&unread_only=true"), &owner.browser).await;
+    assert_eq!(expanded["notices"][0], filtered_group["latest_notice"]);
+    let cursor = expanded["next_cursor"].as_str().unwrap();
+    let older = get(
+        &app,
+        &format!("{notices}&unread_only=true&cursor={cursor}"),
+        &owner.browser,
+    )
+    .await;
+    assert_eq!(older["notices"][0]["id"], json!(mentions[0].id));
+    assert!(older["next_cursor"].is_null());
+    assert_eq!(
+        expect(
+            call(
+                &app,
+                Method::GET,
+                &format!("{notices}&cursor={cursor}"),
+                Value::Null,
+                Some(&owner.browser)
+            )
+            .await,
+            S::BAD_REQUEST
+        )
+        .await["code"],
+        "invalid_cursor"
+    );
+
+    // Revoking the anchor's visibility removes its metadata, notice, and contribution to counts.
+    sqlx::query("DELETE FROM cards WHERE (organization_id, workspace_id, id) = ($1, $2, $3)")
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(cards[59])
+        .execute(&pool)
+        .await
+        .unwrap();
+    let changed = get(&app, &sections, &owner.browser).await;
+    assert_eq!(changed["unread_group_count"], 59);
+    assert_eq!(changed["sections"][3]["total_groups"], 59);
+    assert_eq!(changed["sections"][3]["groups"][0]["card_number"], 59);
+}
+
+#[tokio::test]
+async fn inbox_section_pages_recheck_private_channel_membership() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let (app, _jobs, scope, owner) = fixture(url, &pool).await;
+    let participant = signup(&app, "private-inbox@example.test").await;
+    let channel = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("WITH ch AS (INSERT INTO channels (organization_id,workspace_id,id,kind,name,posting_policy)
+        VALUES ($1,$2,$3,'private','Planning','all_members') RETURNING id)
+        INSERT INTO channel_members (organization_id,workspace_id,channel_id,account_id,role)
+        SELECT $1,$2,id,$4,'member' FROM ch")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(participant.id)
+        .execute(&mut *tx).await.unwrap();
+    let inputs = [
+        NotificationInput {
+            anchor_kind: "channel".into(),
+            anchor_id: channel,
+            title: Some("Only members see this".into()),
+            ..notice(scope, participant.id, Category::Mention)
+        },
+        NotificationInput {
+            anchor_kind: "channel".into(),
+            anchor_id: channel,
+            ..notice(scope, participant.id, Category::Mention)
+        },
+        notice(scope, owner.id, Category::Update),
+    ];
+    inbox::record_batch(&mut tx, scope, inputs).await.unwrap();
+    tx.commit().await.unwrap();
+    let path = format!("{}/inbox", base(scope));
+    let endpoint = format!("{path}/sections?category=mention&unread_only=true");
+    let page = get(&app, &endpoint, &participant.browser).await;
+    assert_eq!(page["unread_group_count"], 1);
+    assert_eq!(page["sections"][0]["groups"][0]["total_notices"], 2);
+    let notices = format!(
+        "{path}/notices?anchor_kind=channel&anchor_id={channel}&category=mention&unread_only=true&limit=1"
+    );
+    let first = get(&app, &notices, &participant.browser).await;
+    let cursor = first["next_cursor"].as_str().unwrap();
+    sqlx::query("DELETE FROM channel_members WHERE (organization_id, workspace_id, channel_id, account_id) = ($1,$2,$3,$4)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(channel).bind(participant.id)
+        .execute(&pool).await.unwrap();
+    let revoked = get(&app, &endpoint, &participant.browser).await;
+    assert_eq!(revoked["unread_group_count"], 0);
+    assert_eq!(revoked["sections"][0]["groups"], json!([]));
+    assert_eq!(
+        get(
+            &app,
+            &format!("{notices}&cursor={cursor}"),
+            &participant.browser
+        )
+        .await,
+        json!({"notices": [], "next_cursor": null})
+    );
+}

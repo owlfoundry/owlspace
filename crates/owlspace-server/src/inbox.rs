@@ -6,7 +6,8 @@
 use std::collections::{HashMap, HashSet, hash_map::Entry};
 
 use owlspace_types::{
-    InboxGroup, InboxNotice, NotificationPreferences, NotificationPreferencesPatch,
+    InboxGroup, InboxNotice, InboxSectionGroup, NotificationPreferences,
+    NotificationPreferencesPatch,
 };
 use sqlx::{AssertSqlSafe, PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
@@ -359,7 +360,7 @@ pub(crate) async fn reopen(
     .rows_affected())
 }
 
-#[derive(Clone, Copy, serde::Serialize, serde::Deserialize)]
+#[derive(Debug, Clone, Copy, serde::Serialize, serde::Deserialize)]
 pub(crate) struct Position {
     #[serde(with = "time::serde::rfc3339")]
     pub created_at: OffsetDateTime,
@@ -374,11 +375,13 @@ pub(crate) struct Filter {
     pub done: bool,
 }
 
+// Keep the payload projection shared by the legacy feed, the section heads and anchor pages.
+const NOTICE_COLUMNS: &str = "id, category, reason, anchor_kind, anchor_id, source_kind, source_id,
+    gate_id, message_id, comment_id, resolved_at, title, body, created_at, read_at, archived_at";
+
 fn matching_sql(caller_kind: &str) -> String {
     let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id", "$3", caller_kind);
-    format!("SELECT id, category, reason, anchor_kind, anchor_id, source_kind, source_id,
-                    gate_id, message_id, comment_id, resolved_at, title, body, created_at, read_at, archived_at
-             FROM notifications n WHERE (organization_id, workspace_id, recipient_account_id) = ($1, $2, $3)
+    format!("SELECT {NOTICE_COLUMNS} FROM notifications n WHERE (organization_id, workspace_id, recipient_account_id) = ($1, $2, $3)
                AND {visible} AND ($4::text IS NULL OR category = $4)
                AND (archived_at IS NOT NULL) = $5 AND ($5 OR resolved_at IS NULL)")
 }
@@ -391,6 +394,8 @@ struct GroupRow {
     latest_id: Uuid,
     category: sqlx::types::Json<NotificationCategory>,
     notices: sqlx::types::Json<Vec<InboxNotice>>,
+    card_number: Option<i64>,
+    card_title: Option<String>,
 }
 
 pub(crate) async fn groups(
@@ -417,13 +422,16 @@ pub(crate) async fn groups(
              ORDER BY latest DESC, latest_id DESC LIMIT $8
          )
          SELECT p.anchor_kind, p.anchor_id, p.latest, p.latest_id,
-                to_jsonb(p.strongest) AS category, preview.notices
+                to_jsonb(p.strongest) AS category, preview.notices,
+                card.card_number, card.title AS card_title
          FROM page p CROSS JOIN LATERAL (
              SELECT jsonb_agg(to_jsonb(n) ORDER BY n.created_at DESC, n.id DESC) AS notices
              FROM (SELECT * FROM matching
                    WHERE (anchor_kind, anchor_id) = (p.anchor_kind, p.anchor_id)
                    ORDER BY created_at DESC, id DESC LIMIT $9) n
          ) preview
+         LEFT JOIN cards card ON $5 AND p.anchor_kind = 'card'
+             AND (card.organization_id, card.workspace_id, card.id) = ($1, $2, p.anchor_id)
          ORDER BY p.latest DESC, p.latest_id DESC"
     );
     let rows = sqlx::query_as::<_, GroupRow>(AssertSqlSafe(sql))
@@ -452,6 +460,8 @@ pub(crate) async fn groups(
                 done: filter.done,
                 notices,
                 has_more_notices,
+                card_number: row.card_number.map(i64::cast_unsigned),
+                card_title: row.card_title,
             };
             (
                 group,
@@ -464,11 +474,103 @@ pub(crate) async fn groups(
         .collect())
 }
 
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SectionFilter {
+    pub category: Option<NotificationCategory>,
+    pub unread_only: bool,
+    pub position: Option<Position>,
+    pub limit: Option<i64>,
+}
+
+#[derive(sqlx::FromRow)]
+pub(crate) struct SectionPage {
+    pub category: sqlx::types::Json<NotificationCategory>,
+    pub total_groups: i64,
+    pub unread_groups: i64,
+    pub unread_group_count: i64,
+    pub page_limit: i64,
+    pub groups: sqlx::types::Json<Vec<(InboxSectionGroup, Position)>>,
+}
+
+pub(crate) async fn sections(
+    db: &mut PgConnection,
+    scope: WorkspaceScope,
+    reader: Reader,
+    filter: SectionFilter,
+) -> sqlx::Result<Vec<SectionPage>> {
+    let visible = visible_workspace_resource("n.anchor_kind", "n.anchor_id", "$3", "$9");
+    // Group and count narrow metadata from the recipient index. The payload and Card joins
+    // run only after each category has selected its own page.
+    let sql = format!(
+        "WITH heads AS MATERIALIZED (
+             SELECT DISTINCT ON (category, anchor_kind, anchor_id)
+                    category, anchor_kind, anchor_id, id, created_at,
+                    count(*) OVER anchor AS total_notices,
+                    count(*) FILTER (WHERE read_at IS NULL) OVER anchor AS unread_notices
+             FROM notifications n
+             WHERE (organization_id, workspace_id, recipient_account_id) = ($1, $2, $3)
+               AND archived_at IS NULL AND resolved_at IS NULL
+               AND (NOT $5 OR read_at IS NULL) AND {visible}
+             WINDOW anchor AS (PARTITION BY category, anchor_kind, anchor_id)
+             ORDER BY category, anchor_kind, anchor_id, created_at DESC, id DESC
+         ), counts AS MATERIALIZED (
+             SELECT category, count(*) AS total_groups,
+                    count(DISTINCT (anchor_kind, anchor_id)) FILTER (WHERE unread_notices > 0) AS unread_groups
+             FROM heads GROUP BY GROUPING SETS ((category), ())
+         ), categories AS (
+             SELECT category, ordinal, coalesce($8::bigint, CASE WHEN $4::text IS NULL THEN initial ELSE 50 END) AS page_limit
+             FROM (VALUES ('needs_action', 1, 4), ('mention', 2, 4), ('system', 3, 3), ('update', 4, 3))
+               AS c(category, ordinal, initial)
+             WHERE $4 IS NULL OR category = $4
+         )
+         SELECT to_jsonb(s.category) AS category, coalesce(c.total_groups, 0) AS total_groups,
+                coalesce(c.unread_groups, 0) AS unread_groups, g.unread_groups AS unread_group_count,
+                s.page_limit, coalesce(page.groups, '[]'::jsonb) AS groups
+         FROM categories s
+         LEFT JOIN counts c ON c.category = s.category
+         CROSS JOIN (SELECT unread_groups FROM counts WHERE category IS NULL) g
+         CROSS JOIN LATERAL (
+             SELECT jsonb_agg(jsonb_build_array(
+                 jsonb_build_object('category', p.category, 'anchor_kind', p.anchor_kind, 'anchor_id', p.anchor_id,
+                     'total_notices', p.total_notices, 'unread_notices', p.unread_notices,
+                     'latest_notice', to_jsonb(head), 'card_number', card.card_number, 'card_title', card.title),
+                 jsonb_build_object('id', p.id, 'created_at', p.created_at)
+             ) ORDER BY p.created_at DESC, p.id DESC) AS groups
+             FROM (SELECT * FROM heads WHERE category = s.category
+                     AND ($6::timestamptz IS NULL OR (created_at, id) < ($6, $7))
+                   ORDER BY created_at DESC, id DESC LIMIT s.page_limit + 1) p
+             CROSS JOIN LATERAL (SELECT {NOTICE_COLUMNS} FROM notifications
+                 WHERE (organization_id, workspace_id, recipient_account_id, id) = ($1, $2, $3, p.id)) head
+             LEFT JOIN cards card ON p.anchor_kind = 'card'
+                 AND (card.organization_id, card.workspace_id, card.id) = ($1, $2, p.anchor_id)
+         ) page
+         ORDER BY s.ordinal"
+    );
+    sqlx::query_as(AssertSqlSafe(sql))
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(reader.id)
+        .bind(filter.category.map(category_name))
+        .bind(filter.unread_only)
+        .bind(filter.position.map(|p| p.created_at))
+        .bind(filter.position.map(|p| p.id))
+        .bind(filter.limit)
+        .bind(reader.kind)
+        .fetch_all(db)
+        .await
+}
+
 #[derive(sqlx::FromRow)]
 struct NoticeRow {
     id: Uuid,
     created_at: OffsetDateTime,
     notice: sqlx::types::Json<InboxNotice>,
+}
+
+pub(crate) struct NoticePage {
+    pub position: Option<Position>,
+    pub limit: i64,
+    pub unread_only: bool,
 }
 
 pub(crate) async fn notices(
@@ -477,14 +579,14 @@ pub(crate) async fn notices(
     reader: Reader,
     filter: Filter,
     anchor: (&str, Uuid),
-    position: Option<Position>,
-    limit: i64,
+    page: NoticePage,
 ) -> Result<Vec<(InboxNotice, Position)>, sqlx::Error> {
     let matching = matching_sql("$11");
     let sql = format!(
         "SELECT n.id, n.created_at, to_jsonb(n) AS notice FROM ({matching}) n
          WHERE (anchor_kind, anchor_id) = ($6, $7)
            AND ($8::timestamptz IS NULL OR (created_at, id) < ($8, $9))
+           AND (NOT $12 OR read_at IS NULL)
          ORDER BY created_at DESC, id DESC LIMIT $10"
     );
     let rows = sqlx::query_as::<_, NoticeRow>(AssertSqlSafe(sql))
@@ -495,10 +597,11 @@ pub(crate) async fn notices(
         .bind(filter.done)
         .bind(anchor.0)
         .bind(anchor.1)
-        .bind(position.map(|p| p.created_at))
-        .bind(position.map(|p| p.id))
-        .bind(limit)
+        .bind(page.position.map(|p| p.created_at))
+        .bind(page.position.map(|p| p.id))
+        .bind(page.limit)
         .bind(reader.kind)
+        .bind(page.unread_only)
         .fetch_all(db)
         .await?;
     Ok(rows

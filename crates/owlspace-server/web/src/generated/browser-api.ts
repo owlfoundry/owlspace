@@ -2580,6 +2580,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/inbox/sections": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["inbox_sections"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/instructions": {
         parameters: {
             query?: never;
@@ -5220,6 +5236,9 @@ export interface components {
             /** Format: uuid */
             anchor_id: string;
             anchor_kind: string;
+            /** Format: int64 */
+            card_number?: number | null;
+            card_title?: string | null;
             category: components["schemas"]["NotificationCategory"];
             done: boolean;
             has_more_notices: boolean;
@@ -5260,6 +5279,34 @@ export interface components {
         InboxResponse: {
             groups: components["schemas"]["InboxGroup"][];
             next_cursor?: string | null;
+            /** Format: int64 */
+            unread_group_count: number;
+        };
+        InboxSection: {
+            category: components["schemas"]["NotificationCategory"];
+            groups: components["schemas"]["InboxSectionGroup"][];
+            next_cursor?: string | null;
+            /** Format: int64 */
+            total_groups: number;
+            /** Format: int64 */
+            unread_groups: number;
+        };
+        InboxSectionGroup: {
+            /** Format: uuid */
+            anchor_id: string;
+            anchor_kind: string;
+            /** Format: int64 */
+            card_number?: number | null;
+            card_title?: string | null;
+            category: components["schemas"]["NotificationCategory"];
+            latest_notice: components["schemas"]["InboxNotice"];
+            /** Format: int64 */
+            total_notices: number;
+            /** Format: int64 */
+            unread_notices: number;
+        };
+        InboxSectionsResponse: {
+            sections: components["schemas"]["InboxSection"][];
             /** Format: int64 */
             unread_group_count: number;
         };
@@ -15826,6 +15873,7 @@ export interface operations {
                 cursor?: string;
                 done?: boolean;
                 limit?: number;
+                unread_only?: boolean;
             };
             header?: never;
             path: {
@@ -15939,6 +15987,58 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    inbox_sections: {
+        parameters: {
+            query?: {
+                category?: components["schemas"]["NotificationCategory"];
+                /** @description Requires a category */
+                cursor?: string;
+                limit?: number;
+                unread_only?: boolean;
+            };
+            header?: never;
+            path: {
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InboxSectionsResponse"];
+                };
             };
             400: {
                 headers: {

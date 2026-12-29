@@ -11,10 +11,10 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use owlspace_types::{
-    HumanPresence, InboxNoticesResponse, InboxResponse, NotificationCategory,
-    NotificationIdsRequest, NotificationPreferences, NotificationPreferencesPatch,
-    PushSubscriptionReceipt, PushSubscriptionRequest, PushSubscriptionsResponse,
-    WorkspaceEventsResponse, WorkspaceHuman, WorkspaceHumanRoster,
+    HumanPresence, InboxNoticesResponse, InboxResponse, InboxSection, InboxSectionsResponse,
+    NotificationCategory, NotificationIdsRequest, NotificationPreferences,
+    NotificationPreferencesPatch, PushSubscriptionReceipt, PushSubscriptionRequest,
+    PushSubscriptionsResponse, WorkspaceEventsResponse, WorkspaceHuman, WorkspaceHumanRoster,
 };
 use ring::hmac;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
@@ -52,6 +52,10 @@ pub(super) fn routes() -> Router<AuthService> {
         .route(
             "/organizations/{org}/workspaces/{workspace}/events",
             get(replay),
+        )
+        .route(
+            "/organizations/{org}/workspaces/{workspace}/inbox/sections",
+            get(list_inbox_sections),
         )
         .merge(inbox_routes(Surface::Browser))
         .route(
@@ -477,12 +481,91 @@ pub(crate) async fn read_inbox(
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
+struct InboxSectionsQuery {
+    category: Option<NotificationCategory>,
+    cursor: Option<String>,
+    limit: Option<u16>,
+    #[serde(default)]
+    unread_only: bool,
+}
+
+async fn list_inbox_sections(
+    State(service): State<AuthService>,
+    Extension(feed): Extension<Feed>,
+    session: VerifiedSession,
+    Path(path): Path<FeedPath>,
+    Query(query): Query<InboxSectionsQuery>,
+) -> Result<Json<InboxSectionsResponse>> {
+    let scope = path.scope();
+    let limit = query
+        .limit
+        .map(|limit| page_limit(Some(limit)))
+        .transpose()?;
+    let caller = Caller::Session(&session);
+    let mut tx = service.begin_read().await?;
+    let (account, admission) = personal_admission(&service, &mut tx, caller, scope).await?;
+    let credential = personal_credential(caller)?;
+    let section_binding = |category| {
+        binding(
+            scope,
+            account,
+            admission,
+            &("inbox-sections", category, query.unread_only, credential),
+        )
+    };
+    let position = if let Some(cursor) = &query.cursor {
+        let category = query.category.ok_or(AuthError::Invalid)?;
+        Some(feed.verify(&section_binding(category)?, cursor)?)
+    } else {
+        None
+    };
+    let pages = inbox::sections(
+        &mut tx,
+        scope,
+        Reader::human(account, admission),
+        inbox::SectionFilter {
+            category: query.category,
+            unread_only: query.unread_only,
+            position,
+            limit,
+        },
+    )
+    .await?;
+    tx.commit().await?;
+    let unread_group_count = pages
+        .first()
+        .map_or(0, |page| page.unread_group_count.cast_unsigned());
+    let sections = pages
+        .into_iter()
+        .map(|page| {
+            let category = page.category.0;
+            let (groups, next_cursor) =
+                feed.finish_page(&section_binding(category)?, page.groups.0, page.page_limit)?;
+            Ok(InboxSection {
+                category,
+                total_groups: page.total_groups.cast_unsigned(),
+                unread_groups: page.unread_groups.cast_unsigned(),
+                groups,
+                next_cursor,
+            })
+        })
+        .collect::<Result<Vec<_>>>()?;
+    Ok(Json(InboxSectionsResponse {
+        unread_group_count,
+        sections,
+    }))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct InboxNoticesQuery {
     anchor_kind: String,
     anchor_id: Uuid,
     category: Option<NotificationCategory>,
     #[serde(default)]
     done: bool,
+    #[serde(default)]
+    unread_only: bool,
     cursor: Option<String>,
     limit: Option<u16>,
 }
@@ -521,17 +604,16 @@ pub(crate) async fn read_inbox_notices(
     let mut tx = service.begin_read().await?;
     let (account, admission) = personal_admission(service, &mut tx, caller, scope).await?;
     let credential = personal_credential(caller)?;
+    let purpose = if query.unread_only {
+        "inbox-notices-unread"
+    } else {
+        "inbox-notices"
+    };
     let binding = binding(
         scope,
         account,
         admission,
-        &(
-            "inbox-notices",
-            anchor,
-            query.category,
-            query.done,
-            credential,
-        ),
+        &(purpose, anchor, query.category, query.done, credential),
     )?;
     let position = query
         .cursor
@@ -547,8 +629,11 @@ pub(crate) async fn read_inbox_notices(
             done: query.done,
         },
         anchor,
-        position,
-        limit + 1,
+        inbox::NoticePage {
+            position,
+            limit: limit + 1,
+            unread_only: query.unread_only,
+        },
     )
     .await?;
     let (notices, next_cursor) = feed.finish_page(&binding, notices, limit)?;

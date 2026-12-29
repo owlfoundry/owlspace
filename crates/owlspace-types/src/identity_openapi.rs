@@ -55,7 +55,7 @@ pub(crate) fn inbox() {}
         get,
         path = "/api/machine/organizations/{org}/workspaces/{workspace}/inbox/notices",
         tag = "Inbox",
-        params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("anchor_kind" = String, Query), ("anchor_id" = Uuid, Query), ("cursor" = Option<String>, Query), ("done" = Option<bool>, Query), ("category" = Option<NotificationCategory>, Query), ("limit" = Option<u32>, Query)),
+        params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("anchor_kind" = String, Query), ("anchor_id" = Uuid, Query), ("cursor" = Option<String>, Query), ("done" = Option<bool>, Query), ("category" = Option<NotificationCategory>, Query), ("limit" = Option<u32>, Query), ("unread_only" = Option<bool>, Query)),
         security(("scoped_pat" = [])),
         responses((status = 200, body = InboxNoticesResponse), (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure))
     )]
