@@ -5,6 +5,42 @@ import { defineConfig } from "vitepress";
 const base = "/docs/";
 const hostname = "https://owlspace.app";
 
+const guideSections = [
+  ["Start here", "开始使用", [
+    ["getting-started", "Getting started", "快速入门"],
+    ["core-concepts", "Core concepts", "核心概念"],
+    ["cloud-vs-self-host", "Cloud vs. self-hosting", "云服务与自托管"],
+  ]],
+  ["Work and collaboration", "协作与工作流", [
+    ["boards-and-cards", "Boards and Cards", "看板与卡片"],
+    ["handoffs-gates-and-inbox", "Handoffs, decisions and Inbox", "交接、人工决策与收件箱"],
+    ["channels-and-dms", "Channels and DMs", "频道与私信"],
+    ["files-and-hosted-pages", "Files and Hosted Pages", "文件与托管页面"],
+    ["agent-context", "Agent Context", "Agent 上下文"],
+  ]],
+  ["Connect agents", "连接 Agent", [
+    ["runtimes", "Local runtimes", "本地运行环境"],
+    ["projects-and-fleet", "Projects and fleet", "项目与机器"],
+    ["cloud-agents", "Cloud runtimes", "云端运行环境"],
+    ["connectors", "Connectors", "连接器"],
+  ]],
+  ["Automation and integrations", "自动化与集成", [
+    ["automation", "Automation", "自动化"],
+    ["remote-mcp", "Remote MCP", "Remote MCP"],
+    ["cli", "CLI and daemon", "CLI 与守护进程"],
+  ]],
+  ["Self-hosting and operations", "自托管与运维", [
+    ["self-hosting", "Self-hosting", "自托管"],
+    ["configuration", "Server configuration", "服务端配置"],
+    ["backup-and-upgrades", "Backup and upgrades", "备份与升级"],
+    ["troubleshooting", "Troubleshooting", "故障排查"],
+  ]],
+  ["Architecture and security", "架构与安全", [
+    ["architecture", "Architecture", "系统架构"],
+    ["security", "Security and licensing", "安全与许可"],
+  ]],
+] as const;
+
 function navigation(zh = false) {
   const guide = zh ? "/zh/guide/" : "/guide/";
   const site = zh ? `${hostname}/zh` : hostname;
@@ -26,40 +62,18 @@ function navigation(zh = false) {
       linkText: zh ? "返回文档首页" : "Back to OwlSpace Docs",
       linkLabel: zh ? "返回文档首页" : "Back to OwlSpace Docs",
     },
-    sidebar: [
-      {
-        text: zh ? "开始协作" : "Start here",
-        items: [
-          { text: zh ? "快速入门" : "Getting started", link: `${guide}getting-started` },
-          { text: zh ? "核心概念" : "Core concepts", link: `${guide}core-concepts` },
-        ],
-      },
-      {
-        text: zh ? "连接 Agent" : "Connect agents",
-        items: [
-          { text: zh ? "CLI 与守护进程" : "CLI and daemon", link: `${guide}cli` },
-          { text: zh ? "运行时" : "Runtimes", link: `${guide}runtimes` },
-          { text: "Remote MCP", link: `${guide}remote-mcp` },
-        ],
-      },
-      {
-        text: zh ? "部署与运维" : "Operate OwlSpace",
-        items: [
-          { text: zh ? "自托管" : "Self-hosting", link: `${guide}self-hosting` },
-          { text: zh ? "系统架构" : "Architecture", link: `${guide}architecture` },
-          { text: zh ? "安全与许可" : "Security and licensing", link: `${guide}security` },
-        ],
-      },
-      {
-        text: zh ? "相关资源" : "Resources",
-        items: [
-          { text: home, link: `${site}/` },
-          { text: zh ? "Remote MCP 概览" : "Remote MCP overview", link: `${site}/remote-mcp/` },
-          { text: zh ? "工作区对比" : "Workspace comparison", link: `${site}/compare/` },
-          { text: zh ? "免费浏览器工具" : "Free browser tools", link: `${hostname}/tools/` },
-        ],
-      },
-    ],
+    sidebar: guideSections.map(([en, chinese, pages]) => ({
+      text: zh ? chinese : en,
+      items: pages.map(([slug, label, labelZh]) => ({
+        text: zh ? labelZh : label,
+        link: `${guide}${slug}`,
+      })),
+    })),
+    lastUpdated: { text: zh ? "最后更新" : "Last updated" },
+    editLink: {
+      pattern: "https://github.com/owlfoundry/owlspace/edit/main/docs/:path",
+      text: zh ? "在 GitHub 上编辑此页" : "Edit this page on GitHub",
+    },
   };
 }
 
@@ -68,16 +82,20 @@ export default defineConfig({
   description: "Coordinate work across people, AI agents and machines with OwlSpace.",
   base,
   cleanUrls: true,
+  lastUpdated: true,
   outDir: ".vitepress/dist/docs",
   // Mermaid is loaded only on diagram pages. Its largest lazy chunk is 691 kB.
   vite: { build: { chunkSizeWarningLimit: 700 } },
   sitemap: {
     hostname,
-    // VitePress 1 generates root-relative page names, including alternate locales.
+    // VitePress supplies relative URLs and locale alternates before the /docs/ mount is applied.
     transformItems: (items) => items.map((item) => ({
       ...item,
       url: base + item.url,
-      links: item.links?.map((link) => ({ ...link, url: base + link.url })),
+      links: [
+        ...(item.links ?? []).map((link) => ({ ...link, url: base + link.url })),
+        { lang: "x-default", url: base + item.url.replace(/^zh\//, "") },
+      ],
     })),
   },
   transformHead({ page, siteData, title, description }) {
@@ -86,7 +104,8 @@ export default defineConfig({
     const path = page.replace(/^zh\//, "").replace(/(^|\/)index\.md$/, "$1").replace(/\.md$/, "");
     const en = `${hostname}${base}${path}`;
     const zh = `${hostname}${base}zh/${path}`;
-    const canonical = siteData.lang === "zh-CN" ? zh : en;
+    const isChinese = siteData.lang === "zh-CN";
+    const canonical = isChinese ? zh : en;
     return [
       ["link", { rel: "canonical", href: canonical }],
       ["link", { rel: "alternate", hreflang: "en-US", href: en }],
@@ -97,7 +116,7 @@ export default defineConfig({
       ["meta", { property: "og:title", content: title }],
       ["meta", { property: "og:description", content: description }],
       ["meta", { property: "og:url", content: canonical }],
-      ["meta", { property: "og:image", content: `${hostname}/og-image.png` }],
+      ["meta", { property: "og:image", content: `${hostname}/og-image${isChinese ? "-zh" : ""}.png` }],
       ["meta", { name: "twitter:card", content: "summary_large_image" }],
     ];
   },

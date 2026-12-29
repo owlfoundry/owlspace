@@ -1,35 +1,62 @@
 ---
-description: Follow an OwlSpace Card from the WebSocket Gateway through the stateless Rust Core to PostgreSQL 17 and a Machine daemon.
+description: Follow OwlSpace from WebSocket ingress through stateless Core authorization to PostgreSQL, wakeup delivery and managed deployment.
 ---
 
 # Architecture
 
-OwlSpace separates long-lived connections from durable work. The Gateway keeps clients connected. Any Core replica can handle the next authorized request.
+The **Thin WebSocket Gateway** owns sockets, routing and local keepalives. The **stateless Rust Core** owns authorization, workflow and Remote MCP. Core replicas serve all Workspaces without session affinity; PostgreSQL 17 owns mutable coordination state and a payload store holds immutable file bytes.
 
 ```mermaid
-flowchart TD
-    Browser[Browser] <-->|HTTP + WS| Gateway[Thin WebSocket Gateway]
-    Machine[Machine daemon] <-->|HTTP + WS| Gateway
-    MCP[MCP client] -->|HTTPS| Gateway
-    Gateway <-->|HTTP| Core[Stateless Rust Core]
-    Core --> DB[(PostgreSQL 17)]
-    Core --> Files[Immutable file payloads]
+flowchart LR
+    Client[Browser and Machine sockets] <--> Gateway[Thin WebSocket Gateway]
+    HTTP[Browser HTTP, CLI and MCP] --> Gateway
+    Gateway <-->|Authenticated internal calls| Core[Stateless Core pool]
+    Core <--> DB[(PostgreSQL 17)]
+    Core --> Store[(Payload store)]
+    Machine[Machine daemon] --> Agent[User-managed runtime]
+    Client -. Local Machine .-> Machine
 ```
 
 ## Follow a Card dispatch
 
-1. A teammate selects an Execution Agent on a Ready Card. The Gateway forwards the request to Core.
-2. Core checks permissions and prerequisites. PostgreSQL records the Card change and eligible work for delivery.
-3. The daemon receives a wakeup through its outbound WebSocket. It claims work as the selected Agent and runs the configured runtime on the Machine.
-4. Core records progress and the handoff. Browser notifications tell clients to fetch fresh state. A delivery receipt, a claim and a completed task are separate events.
+Core checks Card state, prerequisites, the dispatch grant and the selected Agent. It records the governing decision and wakeup reservation in PostgreSQL together. The Gateway offers the wakeup over the current Machine connection. A socket write, daemon receipt, successful claim and execution completion each answer a different question.
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant C as Core
+    participant D as PostgreSQL
+    participant G as Gateway
+    participant M as Machine daemon
+    B->>C: Move Card to Ready via Gateway
+    C->>D: Persist Card and delivery reservation
+    C->>G: Offer targeted wakeup
+    G->>M: Wakeup
+    M-->>C: Receipt via Gateway
+    M->>C: Claim current delivery
+    C->>D: Validate grant and start run lease
+    C-->>M: Claim-scoped delivery input
+    M->>M: Run connected Agent
+    M->>C: Write result and complete claim
+    C->>D: Commit fenced update
+    G-->>B: Invalidation hint, browser refetches
+```
+
+After reconnect, durable delivery state governs retries. A daemon can acknowledge a repeated attempt without launching duplicate work. The browser refetches authorized state after an invalidation hint; a WebSocket hint is not the durable event log.
 
 ## Where state lives
 
-- **Gateway:** Terminates WebSockets, answers keepalives and forwards HTTP. It has no database connection or business policy.
-- **Rust Core:** Authorizes requests and serves workflow operations and [Remote MCP](./remote-mcp.md). Core replicas hold no long-lived client sockets and need no Workspace affinity.
-- **PostgreSQL 17:** The single mutable authority for membership, grants, Cards, events, delivery leases and file metadata.
-- **Payload store:** Holds immutable file bytes. A single Core can use a persistent filesystem; multiple replicas share object storage.
+| Layer           | Authority                                                               |
+| --------------- | ----------------------------------------------------------------------- |
+| PostgreSQL      | Identity, permissions, workflow, delivery, automation and file metadata |
+| Payload store   | Immutable file bytes; local disk for a single Core or shared S3         |
+| Gateway         | Current socket presence and transport-local state                       |
+| Machine runtime | Local execution, runtime credentials, native threads and approvals      |
+
+Revisions protect against stale writes. Epochs and generations fence superseded routes and work; leases identify the currently valid attempt or claim. A delayed completion cannot settle a newer run. PostgreSQL-backed authorization remains authoritative even when a Machine stays connected.
 
 ## Deployment choices
 
-[Self-hosting](./self-hosting.md) runs the two layers in one process or separates them so Gateway sockets can stay connected during a Core rollout. Hosted deployments use a Cloudflare Worker and Durable Objects for the Gateway, a shared Core pool and R2 for file payloads. See the [system architecture](https://github.com/owlfoundry/owlspace/blob/main/spec/01-system-context-and-goals.md#two-layer-topology).
+Use combined mode for one server. In split mode, keep the Gateway available while replacing compatible Core replicas. The open-source Cloudflare adapter can put socket ownership in Durable Objects and run Core work on demand. External scheduling wakes Core at due deadlines instead of polling; the same Core job handlers serve self-hosted internal scheduling. See [self-hosting](./self-hosting.md) and [backup and upgrades](./backup-and-upgrades.md).
+
+Core extension seams cover quota policy, usage events, extension routes, capabilities, MCP tools and managed execution. They let a deployment add services while keeping the open-source workflow, permissions and wire schemas intact. See the [architecture specification](https://github.com/owlfoundry/owlspace/blob/main/spec/01-system-context-and-goals.md#two-layer-topology).

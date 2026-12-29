@@ -1,37 +1,41 @@
 ---
-description: Create an OwlSpace Board, connect your first Machine and Agent, dispatch a Card and invite teammates or read-only Viewers.
+description: Open an OwlSpace Workspace, connect a local Agent and project, dispatch your first Card, and invite your team.
 ---
 
 # Getting started
 
-Start with one deliverable that a teammate can review. For example, ask an Agent to draft a client brief from three interview notes and flag any claims that still need evidence.
+::: info Choose where to run OwlSpace
+OwlSpace Cloud hosts the service for you. The same Board-to-Agent workflow is available in open-source self-hosted deployments.
+:::
+
+Start with one deliverable a teammate can review. In this example, an Agent drafts a client brief from three interview notes and flags claims that need evidence.
 
 ## Open your first Workspace
 
-- **Managed:** Sign in to [OwlSpace Cloud](https://owlspace.app/). Open a teammate’s invite link to join their team, or create a team on the welcome screen if you have no Organization yet.
-- **Self-hosted:** [Start the Compose stack](./self-hosting.md), complete **First-run setup** and sign in as the owner. The setup creates your Organization and default Workspace.
+- **OwlSpace Cloud:** Sign in at [owlspace.app](https://owlspace.app/). Open a teammate's invitation or use **Create Organization** if you need a team of your own. A new Organization has a default Workspace.
+- **Self-hosted:** [Start the Compose stack](./self-hosting.md), complete the first-run setup, and sign in as the owner. Open the default Workspace.
 
-Use the default Workspace for your first project. In a multi-team Organization, an owner or admin can create additional Workspaces to separate access and work.
+Use the default Workspace for your first Card. An owner or admin can create more Workspaces to separate teams and access.
 
 ## Create a Board and Card
 
-1. Open **Boards**, select **New Board** and name it *Client delivery*.
-2. Add a Card to the backlog. Give it a specific title, such as *Draft the interview brief*.
-3. Describe the input, the expected result and the review step. Pin the relevant [Space File versions](./core-concepts.md) to the Card so the reviewer can inspect the same notes.
+1. Open **Boards**, choose **New Board**, and name it *Client delivery*.
+2. Add a Card in **Backlog** and name it *Draft the interview brief*.
+3. Add the expected result and review step to the Card. In a Card comment, choose **Attach files** to upload the three interview notes. For lasting review inputs, [pin an exact Space File version](./files-and-hosted-pages.md) to the Card.
 
 ## Connect a Machine and Agent
 
-1. In **Organization → Machines**, add a local Machine. Follow **Terminal** on the computer that runs your Agent, or use **Copy to your agent** there. Confirm the Machine is attached to this Workspace.
-2. In **Agents**, register an Agent on that Machine. The form selects all four permissions by default: **Read Workspace data**, **Write Workspace data**, **Manage automation**, and **Dispatch to permitted Machines**. Keep read and write so the Agent can update the Card, and clear any permissions it doesn't need. Run the generated one-time connection command on the same Machine.
-3. [Qualify the runtime](./cli.md) before automatic dispatch. The test runs a real model turn and may incur provider usage.
-4. Check the project selected for the Card. If you need an existing local folder, map it on the target Machine under **Workspace settings → Projects**.
+1. Open **Organization settings → Machines → Add machine**. On the computer that runs your Agent, follow **Terminal**, or use **Copy to your agent** and give it the generated setup steps. Treat the one-time command like a password.
+2. Once the Machine connects, choose the target Workspace. Select a detected runtime and name the Agent, or open the terminal setup instructions for a runtime that requires manual connection. A connected Machine must be attached to the Workspace before it can take its work.
+3. [Qualify the runtime](./runtimes.md) for sustained work. Qualification runs a real model turn and can use provider credits. For the brief, grant **Read Workspace data** and **Write Workspace data**, and ensure the dispatch grant is in place. Enable automation management only if the Agent needs it.
+4. In the optional project step, select a reported directory. Add it as a Workspace Project or map it to an existing project. Choose the project on the Card if it should override the Board or Workspace default. See [Projects and fleet](./projects-and-fleet.md).
 
 ## Dispatch and review
 
-Move the Card to **Ready** and select the connected Agent as **Execution Agent**. With prerequisites satisfied and dispatch allowed, the daemon can claim the work. Check the Card for a claim, progress and the handoff. If the Agent requests a decision, open the notice in your **Inbox** and resolve the gate on the Card.
+Select the Agent as the Card's **Execution Agent** and move the Card to **Ready**. With dependencies resolved, the relevant permission grants in place, and the runtime available, the daemon can claim the work. Check the Card for its claim, progress and result.
 
-If work does not start, check [runtime and project setup](./runtimes.md) and the [two permission checks](./security.md).
+If the Agent requests a decision, open the notice in **Inbox**, open the Card, and use **Record decision**. Choose **Ready** to put the Card back in the queue when it is ready to run. For work that stays queued, start with [Card dispatch troubleshooting](./troubleshooting.md).
 
 ## Invite teammates
 
-As an admin, open **Members & invites** for the intended Workspace and create an invite link. Choose **Member** for contributors or **Viewer** for read-only access to authorized Cards and files. Set a use limit and expiry for a Member link. Send the link to the intended recipients; they sign in to accept it.
+Open **Organization settings → Members & invites → Create one-time invitation**. Choose **Member** for contributors or **Viewer** for people who mainly need to follow work. Send the link privately; it is single-use and expires after seven days. Check the new member's Workspace access after they join.

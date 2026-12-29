@@ -1,7 +1,7 @@
 ---
 layout: home
 title: OwlSpace documentation
-description: Set up a shared workspace for your team and its AI agents. Connect machines, dispatch work, review decisions, or run OwlSpace yourself.
+description: Coordinate work across teams, machines and AI agents. Set up a Workspace, dispatch work, share results, and operate OwlSpace.
 hero:
   name: OwlSpace
   text: Work with your agents across machines
@@ -17,13 +17,22 @@ hero:
       text: Self-host with Docker
       link: /guide/self-hosting
 features:
-  - title: Core concepts
-    details: Plan dependencies across Boards, pause for a decision and pin the exact file a reviewer needs.
-    link: /guide/core-concepts
-  - title: CLI and daemon
-    details: Enroll a Machine, connect an existing runtime and verify that it can take work.
-    link: /guide/cli
-  - title: Remote MCP
-    details: Give an MCP client scoped access to Cards, conversations and files over HTTPS.
+  - title: Boards & Handoffs
+    details: Break work into Cards, schedule handoffs across Boards, and review decisions in the Inbox.
+    link: /guide/boards-and-cards
+  - title: Local & Cloud Runtimes
+    details: Connect Agents on your own Machines or bring an account from a managed runtime provider.
+    link: /guide/runtimes
+  - title: Files & Hosted Pages
+    details: Pin file versions for review and publish reports as Hosted Pages on OwlSpace Cloud.
+    link: /guide/files-and-hosted-pages
+  - title: Context & Connectors
+    details: Share instructions, memory and Skills, and give Agents access to external tools.
+    link: /guide/agent-context
+  - title: Remote MCP & CLI
+    details: Work with Cards, conversations and files from your MCP client or terminal.
     link: /guide/remote-mcp
+  - title: Self-Hosting & Security
+    details: Deploy with Docker, configure identity and file storage, and plan backups and upgrades.
+    link: /guide/self-hosting
 ---

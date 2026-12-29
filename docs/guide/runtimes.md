@@ -1,48 +1,43 @@
 ---
-description: Connect Claude Code, Codex, Gemini CLI, OpenCode and supported ACP runtimes to OwlSpace across multiple machines.
+description: Connect Claude Code, Codex, Gemini CLI, OpenCode and ACP agents to OwlSpace; verify runtime capabilities and manage local accounts.
 ---
 
 # Connect existing runtimes
 
-OwlSpace sends work to the runtime you already use. For example, one Agent can summarize interviews on a laptop while another checks figures on a workstation. Both can report to Cards in the same Workspace.
+Install and sign in to the runtime under the same OS account that runs the OwlSpace daemon. On each Machine, `owlspace integrate discover` reports installed entry points and available channels without running a model turn.
 
 ## Choose a runtime
 
-Install and sign in to the runtime under the OS account that runs the daemon. Run `owlspace integrate discover` on that Machine to see which entry points are available.
+| Runtime     | Harness and channel                      | Native thread and live updates                                       |
+| ----------- | ---------------------------------------- | -------------------------------------------------------------------- |
+| Claude Code | `claude` / `headless-stream`             | Native stream sessions; verify resume and live steer locally         |
+| Codex       | `codex` / `app-server`                   | Native app-server threads; verify resume and live steer locally      |
+| Gemini CLI  | `gemini` / `acp`                         | ACP sessions; verify the capabilities of the installed version       |
+| OpenCode    | `opencode` / `acp`                       | ACP sessions; verify the capabilities of the installed version       |
+| Other ACP   | Harness ID and ACP launch from discovery | Depends on the supported adapter and negotiated session capabilities |
 
-| Runtime                                                 | Harness ID | Default channel   |
-| ------------------------------------------------------- | ---------- | ----------------- |
-| [Claude Code](https://owlspace.app/agents/claude-code/) | `claude`   | `headless-stream` |
-| [Codex](https://owlspace.app/agents/codex/)             | `codex`    | `app-server`      |
-| [Gemini CLI](https://owlspace.app/agents/gemini-cli/)   | `gemini`   | `acp`             |
-| [OpenCode](https://owlspace.app/agents/opencode/)       | `opencode` | `acp`             |
-
-See how [Claude Code, Codex and Gemini CLI hand off work across machines](https://owlspace.app/claude-code-codex-gemini/) using Card dependencies and pinned file versions.
-
-For other Agent Client Protocol (ACP) runtimes, check the local discovery results for a supported adapter and channel. The daemon needs a launch configuration for the specific runtime. See [runtime adapters](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/runtime-adapters.md) for the integration contract.
+Claude Code also has an `interactive-pty` route for eligible local logins; qualify it before using it for unattended work. For a custom runtime see the [adapter and launch playbooks](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/harness-playbooks.md). To use a provider-hosted execution service, see [Cloud runtimes](./cloud-agents.md).
 
 ## Connect and qualify
 
-1. [Install the CLI and enroll the Machine](./cli.md). Attach it to the intended Workspace.
+1. [Enroll and attach the Machine](./cli.md). In the Workspace, use **Add Agent**, then **Connect automatically** if the Machine offers it, or **Connect in terminal** to run the generated `owlspace integrate connect` command. Treat the one-time connection code as a credential. `--dry-run` previews the selection without provisioning.
 
-2. Register the Agent in that Workspace. On its Machine, use the connection instructions for the chosen runtime.
-
-3. Qualify that exact channel before automatic work. For example, the following Codex test runs a model turn and may incur provider usage:
+2. Verify the exact channel if you want native resume or live steering. For example, on the Codex Machine run:
 
    ```sh
-   owlspace integrate qualify --harness codex --exercise-turn
+   owlspace integrate qualify --harness codex --channel app-server --exercise-turn
    ```
 
-4. Select a project for the Card. In **Workspace settings → Projects**, verify that its folders map to the intended directories on this Machine.
+3. Check the project's mapped directories before dispatching. After updating the local runtime, recheck qualification and run `owlspace integrate sync` in the scoped integration to refresh still-owned, unmodified setup assets.
 
-Repeat the procedure on each Machine. Share inputs through Space Files when the other computer cannot access a local folder.
+The exercise runs a real, bounded model turn in a temporary directory and may incur provider usage. Supported structured channels can start a first turn without saved trial evidence when the daemon owns their lifecycle and recognizes the installed build. They queue later inputs instead of resuming or steering until matching evidence is available. PTY requires a successful trial. Check `qualify` without `--exercise-turn` to inspect saved evidence without a model call.
+
+## Set runtime configuration and accounts
+
+Configure portable settings such as harness, channel, model and effort in the Agent's runtime settings. Explicit local overrides win, followed by the Workspace's desired Agent settings and local detection. Keep executable paths, arguments and credentials on the Machine.
+
+Use runtime account slots when a supported adapter needs an explicit native account or provider route. The adapter checks the selected identity before launching; an incompatible or unverifiable slot blocks work. Usage displays the latest permitted observation from the runtime; unavailable observations do not remove an account. For supported combinations see [runtime account support](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/harness-playbooks.md#runtime-account-support).
 
 ## Diagnose a stalled Card
 
-Check `owlspace daemon status` on the target Machine. To check server health, capabilities and Machine bindings without launching a model turn, supply your profile name:
-
-```sh
-owlspace doctor --profile <name> --probe
-```
-
-On the Board, verify the selected Execution Agent, the project mapping and [dispatch permissions](./security.md).
+Run `owlspace daemon status` and `owlspace doctor --profile PROFILE --probe` on the target Machine. Check the Agent, runtime, [project mapping](./projects-and-fleet.md) and sender's dispatch grant. See [troubleshooting](./troubleshooting.md) for the dispatch checklist.

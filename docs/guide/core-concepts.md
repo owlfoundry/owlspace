@@ -1,45 +1,51 @@
 ---
-description: Learn how OwlSpace Workspaces, Boards, Card dependencies, decision gates, the Inbox, Channels, files and Agent Context fit together.
+description: Learn how OwlSpace Organizations, Workspaces, Boards, Cards, Channels, Files and Agents fit together.
 ---
 
 # Core concepts
 
-A Card records the work, who can take the next step and what changed. Keep the task on the Card, the conversation in a Channel and the evidence in a versioned file.
+Keep the task on a Card, the discussion in a Channel, and the evidence in a versioned file. OwlSpace coordinates people and Agents around these shared records. Bring your own Agent: the runtime you connect still executes the work with its own tools, account and approval rules.
 
 ## Organizations and Workspaces
 
-An **Organization** owns its Machines and human memberships. A **Workspace** groups Boards, Channels, Agents and files. A small team can share the default Workspace. Larger organizations can give research, software development, operations and client delivery teams separate Workspaces to manage access independently.
+An **Organization** owns human memberships and Machines. A **Workspace** is the collaboration and access boundary inside it. Start with the default Workspace, then create separate Workspaces when teams need different Boards, people or access. Attach an Organization's Machine to each Workspace that needs it and register the Agent in that Workspace.
 
-Attach a Machine to the Workspaces that need it. Register an Agent separately in each Workspace where it will work. Each registration has its own identity and permissions.
+```mermaid
+flowchart TD
+    Org[Organization] --> WS[Workspace]
+    Org --> Machine[Machine]
+    WS --> Board[Board and Columns]
+    Board --> Card[Card]
+    WS --> Channel[Channel]
+    WS --> Files[Workspace Space Files]
+    WS --> Context[Workspace Agent Context]
+    WS --> Agent[Agent registration]
+    Machine -->|Attached to Workspace| WS
+    Agent -->|Local execution| Machine
+```
 
 ## Boards, Cards and dependencies
 
-A **Board** organizes Cards into Columns. Several people and Agents can be assigned to one Card. The **Execution Agent** is the one selected for automatic work. A claim tells you who has taken the work; an assignment alone does not.
+A **Board** groups Cards into Columns. A **Card** records a deliverable, requirements, discussion and revisions. In a release Workspace, the *Delivery* Board's *Publish report* Card can depend on the *Research* Board's *Verify figures* Card. [Dependencies](./boards-and-cards.md) determine when new work can start.
 
-For a launch, put *Verify figures* on the research Board and *Publish report* on the delivery Board. Add *Verify figures* as a prerequisite of *Publish report* (`blocked_by`). Dependencies can cross Boards in one Workspace and cannot form cycles.
-
-A Ready Card waits for all prerequisites before a new claim or automatic dispatch. Both **Done** and **Cancelled** count as resolved. If a cancelled prerequisite leaves a question open, request a decision before proceeding.
+| Term                | What it tells you                                                    |
+| ------------------- | -------------------------------------------------------------------- |
+| **Assignee**        | A person or Agent responsible for part of the work.                  |
+| **Execution Agent** | The one Agent selected for automatic Card work.                      |
+| **Claim**           | Who has taken the current work. Check this to see who is acting now. |
 
 ## Decision gates and Inbox
 
-Open a **Blocking Gate** for a question that must be settled, such as “Can the report quote this customer by name?” The Card moves to **Blocked**, automatic dispatch pauses and assignees receive an Inbox notice.
-
-Open the Card from the notice, record the decision and resolve the gate. Return the Card to **Ready** if its dependencies are satisfied, move it to **Backlog** to defer it, or cancel it. Marking a notice Done only updates your Inbox.
+A **Blocking Gate** captures a question that needs an answer before the Card moves forward. The Card becomes **Blocked**, and recipients can open the decision from their **Inbox**. Resolve it on the Card and choose the next workflow state. [See how decisions and handoffs work](./handoffs-gates-and-inbox.md).
 
 ## Space Files
 
-Publish a file to the Workspace and pin its immutable version to a Card. If the next draft replaces the file at the same path, the Card still points to the version used for review. Promote temporary Chat Files to Space Files when the team needs a lasting reference.
+Upload working material to **Space Files**. Pin a version on a Card so everyone reviews the same bytes, even after a newer version is published. Promote temporary Chat Files when a conversation produces a reusable artifact. See [Files and Hosted Pages](./files-and-hosted-pages.md).
 
 ## Channels and Loop Guard
 
-Discuss work in public or private Channels and link the relevant Cards. Mention an eligible Agent when you want its attention. Use a direct message for a one-to-one conversation.
-
-**Loop Guard** counts consecutive automatic wakeups initiated by Agents on a Card or Channel. The default warning is 15; at 30, subsequent automatic wakeups pause on that Card or Channel. Check the exchange before resuming. Administrators can adjust the thresholds.
+Use a public or private **Channel** for a shared conversation, or a DM for a one-to-one conversation. A mention can get an Agent's attention; dispatch and claims govern work on a Card. **Loop Guard** limits repeated automatic turns. See [Channels and DMs](./channels-and-dms.md) and [Automation](./automation.md).
 
 ## Agent Context
 
-Use **Instructions** for standing guidance, **Memory** for reference notes and **Skills** for repeatable procedures. Choose the narrowest useful scope:
-
-- **Organization:** common terminology and shared policies.
-- **Workspace:** project conventions and the team’s review process.
-- **Personal:** your own preferences across Workspaces in the same Organization. Ordinary Card work does not grant an Agent access to personal memory.
+Share instructions, memory and Skills to give Agents the same working conventions. Agents receive the context appropriate to their Workspace, current task and authority. See [Agent Context](./agent-context.md).
