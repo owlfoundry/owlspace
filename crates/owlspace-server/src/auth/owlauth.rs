@@ -925,7 +925,7 @@ impl AuthService {
         &self,
         login: ValidatedLogin,
         prior: Option<PriorSession>,
-    ) -> Result<(Secret, OffsetDateTime, String)> {
+    ) -> Result<(Secret, Uuid, OffsetDateTime, String)> {
         let provider = self.provider()?;
         let (checked, profile) = provider.finish(&login).await?;
         let subject = checked.claims.sub;
@@ -1017,14 +1017,11 @@ impl AuthService {
         if let Some(org) = created_org {
             self.publish_organization_created(org).await;
         }
-        Ok((
-            secret,
-            expires_at,
-            login
-                .return_to
-                .and_then(|path| self.owlauth_return_to(&path))
-                .unwrap_or_else(|| self.base_path.to_string()),
-        ))
+        let return_to = login
+            .return_to
+            .and_then(|path| self.owlauth_return_to(&path))
+            .unwrap_or_else(|| self.base_path.to_string());
+        Ok((secret, account, expires_at, return_to))
     }
 
     pub(super) async fn introspect(

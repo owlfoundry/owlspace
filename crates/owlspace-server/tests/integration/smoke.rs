@@ -1300,12 +1300,17 @@ impl CapabilitiesProvider for ExtensionCapabilities {
         Box::pin(async move {
             assert_eq!(
                 sqlx::query_scalar::<_, String>("SHOW transaction_read_only")
-                    .fetch_one(db)
+                    .fetch_one(&mut *db)
                     .await
                     .unwrap(),
                 "on"
             );
             if caller.is_some_and(|caller| !caller.must_change_password) {
+                let organization_id =
+                    sqlx::query_scalar("SELECT id FROM organizations WHERE kind = 'fixed'")
+                        .fetch_one(db)
+                        .await
+                        .unwrap();
                 BrowserCapabilities {
                     surfaces: vec![ExtensionSurface {
                         surface_id: "example".into(),
@@ -1324,42 +1329,26 @@ impl CapabilitiesProvider for ExtensionCapabilities {
                         href: None,
                         dismissible: true,
                     }]),
+                    organization_badges: vec![
+                        OrganizationBadge {
+                            organization_id,
+                            label: "Example status".into(),
+                            tone: Some("accent".into()),
+                            action_label: Some("Details".into()),
+                            action_href: Some("/example".into()),
+                        },
+                        OrganizationBadge {
+                            organization_id,
+                            label: "Read only".into(),
+                            tone: None,
+                            action_label: Some("Unsafe".into()),
+                            action_href: Some("//outside.example/path".into()),
+                        },
+                    ],
                 }
             } else {
                 BrowserCapabilities::default()
             }
-        })
-    }
-
-    fn organization_badges<'a>(
-        &'a self,
-        caller: BrowserCapabilityCaller,
-        _locale: Option<&'a str>,
-        db: &'a mut PgConnection,
-    ) -> Pin<Box<dyn Future<Output = Vec<OrganizationBadge>> + Send + 'a>> {
-        Box::pin(async move {
-            assert!(!caller.must_change_password);
-            let organization_id =
-                sqlx::query_scalar("SELECT id FROM organizations WHERE kind = 'fixed'")
-                    .fetch_one(db)
-                    .await
-                    .unwrap();
-            vec![
-                OrganizationBadge {
-                    organization_id,
-                    label: "Example status".into(),
-                    tone: Some("accent".into()),
-                    action_label: Some("Details".into()),
-                    action_href: Some("/example".into()),
-                },
-                OrganizationBadge {
-                    organization_id,
-                    label: "Read only".into(),
-                    tone: None,
-                    action_label: Some("Unsafe".into()),
-                    action_href: Some("//outside.example/path".into()),
-                },
-            ]
         })
     }
 }

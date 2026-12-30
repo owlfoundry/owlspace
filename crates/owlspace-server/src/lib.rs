@@ -115,6 +115,8 @@ pub struct BrowserCapabilities {
     pub surfaces: Vec<ExtensionSurface>,
     /// Active notices visible to this caller.
     pub notices: Option<Vec<DeploymentNotice>>,
+    /// Organization labels for the eligible caller.
+    pub organization_badges: Vec<OrganizationBadge>,
 }
 
 /// An active account authenticated by Core on the capability snapshot.
@@ -137,7 +139,8 @@ pub trait CapabilitiesProvider: Send + Sync + 'static {
         None
     }
 
-    /// Resolve UI descriptors on Core's repeatable-read, read-only snapshot.
+    /// Project UI descriptors and Organization labels together on Core's repeatable-read,
+    /// read-only snapshot.
     /// Return scoped data only for an eligible caller. Core authenticates the
     /// session once and supplies an optional language tag, without credentials
     /// or raw request headers. The language tag is also available to anonymous callers.
@@ -148,16 +151,6 @@ pub trait CapabilitiesProvider: Send + Sync + 'static {
         _db: &'a mut PgConnection,
     ) -> Pin<Box<dyn Future<Output = BrowserCapabilities> + Send + 'a>> {
         Box::pin(std::future::ready(BrowserCapabilities::default()))
-    }
-
-    /// Resolve Organization labels for an eligible caller on the same snapshot and locale.
-    fn organization_badges<'a>(
-        &'a self,
-        _caller: BrowserCapabilityCaller,
-        _locale: Option<&'a str>,
-        _db: &'a mut PgConnection,
-    ) -> Pin<Box<dyn Future<Output = Vec<OrganizationBadge>> + Send + 'a>> {
-        Box::pin(std::future::ready(Vec::new()))
     }
 }
 
@@ -893,9 +886,8 @@ impl BrowserDiscovery {
                 .await;
             response.surfaces = extensions.surfaces;
             response.notices = extensions.notices;
-            if let Some(caller) = caller.filter(|caller| !caller.must_change_password) {
-                response.organization_badges =
-                    provider.organization_badges(caller, locale, snapshot).await;
+            if caller.is_some_and(|caller| !caller.must_change_password) {
+                response.organization_badges = extensions.organization_badges;
                 for badge in &mut response.organization_badges {
                     if badge
                         .action_href

@@ -373,7 +373,10 @@ impl SpaceVersion {
 /// Current Space Files to resolve inside a locked Workspace.
 /// Paths accept `space://` URIs or namespace-relative paths.
 pub enum WorkspaceSource<'a> {
+    /// Every selected path must have a current version.
     Paths(&'a [String]),
+    /// Resolve only candidates with a current version. The limit applies to matches.
+    ExistingPaths(&'a [String]),
     Tree(&'a str),
 }
 
@@ -1913,29 +1916,35 @@ impl SpaceFiles {
                 }
                 matches
             }
-            WorkspaceSource::Paths(inputs) => {
-                if inputs.is_empty() || inputs.len() > limit as usize {
+            WorkspaceSource::Paths(inputs) | WorkspaceSource::ExistingPaths(inputs) => {
+                let strict = matches!(source, WorkspaceSource::Paths(_));
+                if strict && (inputs.is_empty() || inputs.len() > limit as usize) {
                     return Err(FileError::Invalid("workspace source path count"));
                 }
                 let paths = inputs
                     .iter()
                     .map(|path| canonical_input(scope.into(), path))
                     .collect::<Result<BTreeSet<_>>>()?;
-                if paths.len() != inputs.len() {
+                if strict && paths.len() != inputs.len() {
                     return Err(FileError::Invalid("duplicate workspace source path"));
                 }
                 let paths: Vec<_> = paths.into_iter().collect();
                 let matched = sqlx::query_as(
                     "SELECT * FROM space_paths WHERE (organization_id, scope, ns_id) = ($1, 'workspace', $2)
-                     AND canonical_path = ANY($3) AND current_version_id IS NOT NULL ORDER BY canonical_path",
+                     AND canonical_path = ANY($3) AND current_version_id IS NOT NULL
+                     ORDER BY canonical_path LIMIT $4",
                 )
                 .bind(scope.organization_id)
                 .bind(scope.workspace_id)
                 .bind(paths)
+                .bind(i64::from(limit) + 1)
                 .fetch_all(&mut *db)
                 .await?;
-                if matched.len() != inputs.len() {
+                if strict && matched.len() != inputs.len() {
                     return Err(FileError::NotFound);
+                }
+                if matched.len() > limit as usize {
+                    return Err(FileError::Invalid("workspace source exceeds file limit"));
                 }
                 matched
             }

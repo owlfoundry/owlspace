@@ -22,6 +22,29 @@ pub(super) const COOKIE: &str = "__Host-owlspace-session";
 pub(super) const SESSION_BINDING_COOKIE: &str = "__Host-owlspace-session-binding";
 pub(super) const CSRF_HEADER: &str = "x-owlspace-csrf";
 
+/// Authentication method that established a Browser session.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SessionAuthMethod {
+    Password,
+    OwlAuth,
+}
+
+/// In-process HTTP response extension describing a change to the Browser session cookie.
+/// It contains presentation/analytics facts, not a credential or proof of live authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrowserSessionCookie {
+    Issued {
+        account_id: Uuid,
+        max_age_secs: u32,
+        method: SessionAuthMethod,
+    },
+    Renewed {
+        account_id: Uuid,
+        max_age_secs: u32,
+    },
+    Cleared,
+}
+
 #[derive(Clone, Copy)]
 enum IdleRenewalSource {
     Fixed,
@@ -326,17 +349,7 @@ impl AuthService {
             .check_write_access(tx, scope.organization_id)
             .await;
         let locked = lock_workspace(tx, scope).await;
-        let row = self.check_session(tx, session, false).await?;
-        if row.password_version.is_none()
-            && session
-                .provider_verified_until
-                .is_none_or(|until| Instant::now() >= until)
-        {
-            return Err(AuthError::ProviderUnavailable);
-        }
-        let caller = HumanCaller {
-            account_id: row.account_id,
-        };
+        let caller = self.workspace_write_session(tx, session).await?;
         let admission = self
             .authority
             .authorizer()
@@ -347,6 +360,26 @@ impl AuthService {
         locked?;
         write_access?;
         Ok(writer)
+    }
+
+    // Validate the Browser session and provider proof after the caller's account and
+    // Workspace write fences are held.
+    pub(crate) async fn workspace_write_session(
+        &self,
+        db: &mut PgConnection,
+        session: &VerifiedSession,
+    ) -> Result<HumanCaller> {
+        let row = self.check_session(db, session, false).await?;
+        if row.password_version.is_none()
+            && session
+                .provider_verified_until
+                .is_none_or(|until| Instant::now() >= until)
+        {
+            return Err(AuthError::ProviderUnavailable);
+        }
+        Ok(HumanCaller {
+            account_id: row.account_id,
+        })
     }
 
     pub(crate) async fn recheck_caller(

@@ -31,8 +31,11 @@ pub(crate) use workspace_authority_sql;
 
 // Single-target dispatch and snapshot projections agree on attachment and credential liveness.
 macro_rules! dispatch_targets_sql {
-    ($target:literal, $filter:literal) => {
-        concat!("SELECT a.id, a.machine_id, a.owner_account_id, a.permissions FROM workspace_machines b
+    ($target:expr, $filter:literal) => {
+        dispatch_targets_sql!(@select "a.id, a.machine_id, a.owner_account_id, a.permissions", $target, $filter)
+    };
+    (@select $columns:literal, $target:expr, $filter:literal) => {
+        concat!("SELECT ", $columns, " FROM workspace_machines b
             JOIN agents a USING (organization_id, workspace_id, machine_id)
             JOIN machines m ON (m.organization_id, m.id) = (b.organization_id, b.machine_id)
             WHERE (b.organization_id, b.workspace_id) = ($1, $2)
@@ -162,6 +165,43 @@ impl Authorizer {
         self.workspace_admission(tx, caller, scope)
             .await?
             .authorize(caller.account_id, action)
+    }
+
+    /// Discover active Workspaces where the caller can manage policy. This uses the
+    /// same membership facts and evaluator as [`Self::workspace`].
+    ///
+    /// # Errors
+    /// Returns a database error if the Workspace choices cannot be read.
+    pub async fn manageable_workspaces(
+        &self,
+        db: &mut PgConnection,
+        caller: HumanCaller,
+    ) -> Result<Vec<ManageableWorkspace>> {
+        #[derive(sqlx::FromRow)]
+        struct Choice {
+            #[sqlx(flatten)]
+            workspace: ManageableWorkspace,
+            #[sqlx(flatten)]
+            admission: WorkspaceAdmission,
+        }
+
+        let rows: Vec<Choice> = sqlx::query_as(workspace_authority_sql!(@select
+            "$1", "$2", ", o.id AS organization_id, w.id AS workspace_id, o.name AS organization, w.name AS workspace",
+            " AND w.status = 'active' ORDER BY o.name,o.id,w.name,w.id"
+        ))
+        .bind(caller.account_id)
+        .bind(self.single_organization())
+        .fetch_all(db)
+        .await?;
+        Ok(rows
+            .into_iter()
+            .filter_map(|row| {
+                row.admission
+                    .authorize(caller.account_id, WorkspaceAction::ManagePolicy)
+                    .ok()?;
+                Some(row.workspace)
+            })
+            .collect())
     }
 
     pub(crate) async fn workspace_admission(
@@ -394,6 +434,24 @@ pub(crate) struct DispatchTarget {
     pub permissions: Vec<String>,
 }
 
+/// An active Workspace with a live policy-management grant for the caller.
+#[derive(Debug, sqlx::FromRow)]
+pub struct ManageableWorkspace {
+    pub organization_id: Uuid,
+    pub workspace_id: Uuid,
+    pub organization: String,
+    pub workspace: String,
+}
+
+/// Owner-bound Agent available for Attention or Automation dispatch selection.
+#[derive(Debug, sqlx::FromRow)]
+pub struct ByoDispatchCandidate {
+    pub id: Uuid,
+    pub name: String,
+    pub machine_id: Uuid,
+    pub owner_account_id: Uuid,
+}
+
 #[derive(Clone, Copy, sqlx::FromRow)]
 pub(crate) struct WorkspaceAdmission {
     pub principal_id: Option<Uuid>,
@@ -541,6 +599,56 @@ macro_rules! group_machine_grant_sql {
           AND ((gp.principal_id IS NOT NULL AND (NOT gm.automatic OR w.default_access = 'write'))
             OR (", $principal, "::uuid IS NULL AND w.default_access = 'write' AND g.name = 'default'))")
     };
+}
+
+impl Authorizer {
+    /// List live owner-bound targets for a Workspace policy editor using Core's
+    /// dispatch Group grants and the Agent owner's Write ceiling. A mutation must
+    /// recheck the selected target and owner under the write fences before saving it.
+    ///
+    /// # Errors
+    /// Rejects absent policy-management authority or a database error.
+    pub async fn byo_dispatch_candidates(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        caller: HumanCaller,
+        scope: WorkspaceScope,
+    ) -> Result<Vec<ByoDispatchCandidate>> {
+        let actor = self
+            .workspace(tx, caller, scope, WorkspaceAction::ManagePolicy)
+            .await?;
+        let candidates: Vec<ByoDispatchCandidate> = sqlx::query_as(dispatch_targets_sql!(
+            @select "a.id, a.name, a.machine_id, a.owner_account_id",
+            concat!("EXISTS (", group_machine_grant_sql!("a.machine_id", "$3"), ")"),
+            " AND a.ownership_mode='owner_bound'
+              AND a.delivery_purposes && ARRAY['attention','automation']::text[]
+              ORDER BY lower(a.name),a.id"
+        ))
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(actor.principal_id)
+        .fetch_all(&mut **tx)
+        .await?;
+        let mut owners: Vec<_> = candidates
+            .iter()
+            .map(|agent| agent.owner_account_id)
+            .collect();
+        owners.sort_unstable();
+        owners.dedup();
+        let admissions = self.workspace_admissions(tx, scope, &owners).await?;
+        Ok(candidates
+            .into_iter()
+            .filter(|agent| {
+                admissions
+                    .get(&agent.owner_account_id)
+                    .is_some_and(|owner| {
+                        owner
+                            .authorize_agent_owner(agent.owner_account_id, WorkspaceAction::Write)
+                            .is_ok()
+                    })
+            })
+            .collect())
+    }
 }
 
 pub(crate) async fn group_machine_grant(

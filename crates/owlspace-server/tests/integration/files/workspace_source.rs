@@ -179,6 +179,10 @@ async fn workspace_source_checks_full_tree_explicit_paths_and_pins() {
 }
 
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one source snapshot across changes to its selected paths"
+)]
 async fn workspace_source_finalize_reads_added_removed_and_replaced_versions() {
     let Some((_pg, url, pool)) = common::postgres_migrated().await else {
         return;
@@ -196,6 +200,12 @@ async fn workspace_source_finalize_reads_added_removed_and_replaced_versions() {
     let files = built.files.unwrap();
     let first = publish_local(&files, &f, root.path(), "site/index.html", b"first").await;
     let scope = f.scope;
+    let candidates = [
+        "site/style.css".into(),
+        "site/index.html".into(),
+        uri(scope, "site/index.html"),
+        "site/missing.html".into(),
+    ];
     let resolve = || async {
         let mut tx = pool.begin().await.unwrap();
         sqlx::query("SELECT 1 FROM workspaces WHERE (organization_id,id)=($1,$2) FOR UPDATE")
@@ -205,9 +215,42 @@ async fn workspace_source_finalize_reads_added_removed_and_replaced_versions() {
             .await
             .unwrap();
         let paths = files
-            .workspace_source_in(&mut tx, scope, WorkspaceSource::Tree("site"), 1000, None)
+            .workspace_source_in(
+                &mut tx,
+                scope,
+                WorkspaceSource::ExistingPaths(&candidates),
+                2,
+                None,
+            )
             .await
             .unwrap();
+        assert!(
+            files
+                .workspace_source_in(
+                    &mut tx,
+                    scope,
+                    WorkspaceSource::ExistingPaths(&["missing".into()]),
+                    1,
+                    None,
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        if paths.len() == 2 {
+            assert!(matches!(
+                files
+                    .workspace_source_in(
+                        &mut tx,
+                        scope,
+                        WorkspaceSource::ExistingPaths(&candidates),
+                        1,
+                        None,
+                    )
+                    .await,
+                Err(FileError::Invalid(_))
+            ));
+        }
         tx.commit().await.unwrap();
         paths
             .into_iter()

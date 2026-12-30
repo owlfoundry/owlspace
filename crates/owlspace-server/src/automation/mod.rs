@@ -704,10 +704,10 @@ struct Write<'a, C: Config> {
 async fn load_current<C: Config>(
     db: &mut PgConnection,
     scope: WorkspaceScope,
-    fence: Option<Revision>,
+    id: Option<Uuid>,
 ) -> Result<Option<C::Row>> {
-    if let Some(fence) = fence {
-        C::load(db, scope, fence.id).await
+    if let Some(id) = id {
+        C::load(db, scope, id).await
     } else {
         Ok(None)
     }
@@ -757,6 +757,20 @@ async fn lock_owners(
     Ok(accounts)
 }
 
+struct MutationLocks<'a> {
+    id: Option<Uuid>,
+    change: Change,
+    requested_agents: &'a [Uuid],
+    extra_accounts: &'a [Uuid],
+}
+
+struct LockedConfig<T> {
+    actor: Actor,
+    old: Option<T>,
+    admission: std::result::Result<(), AuthorityError>,
+    replay_ttl: Duration,
+}
+
 // Acquire locks in account → Organization → Workspace order. A concurrent edit
 // can introduce a new authorizer or target owner during the wait; retry the lock
 // phase through a savepoint rather than inverting the lock order.
@@ -765,15 +779,9 @@ async fn lock_mutation<C: Config>(
     tx: &mut Tx<'_>,
     scope: WorkspaceScope,
     caller: Caller<'_>,
-    mutation: &Mutation<'_, C>,
-    requested_agents: &[Uuid],
-) -> Result<(
-    Actor,
-    Option<C::Row>,
-    std::result::Result<(), AuthorityError>,
-    Duration,
-)> {
-    let caller_accounts = if let Caller::Managed(managed) = caller {
+    plan: MutationLocks<'_>,
+) -> Result<LockedConfig<C::Row>> {
+    let mut caller_accounts = if let Caller::Managed(managed) = caller {
         managed.account_locks(tx, scope).await?
     } else {
         authorize(auth, tx, scope, caller, WorkspaceAction::AutomationWrite)
@@ -782,19 +790,20 @@ async fn lock_mutation<C: Config>(
             .into_iter()
             .collect()
     };
+    caller_accounts.extend_from_slice(plan.extra_accounts);
     loop {
         let mut locks = tx.begin().await?;
-        let before = load_current::<C>(&mut locks, scope, mutation.fence).await?;
+        let before = load_current::<C>(&mut locks, scope, plan.id).await?;
         let accounts = lock_owners(
             &mut locks,
             scope,
             &caller_accounts,
             before.as_ref().map(C::current),
-            requested_agents,
+            plan.requested_agents,
         )
         .await?;
         lock_accounts(&mut locks, &accounts).await?;
-        let admission = if mutation.change == Change::Delete {
+        let admission = if plan.change == Change::Delete {
             Ok(())
         } else {
             auth.authority()
@@ -817,7 +826,7 @@ async fn lock_mutation<C: Config>(
             WorkspaceAction::AutomationWrite,
         )
         .await?;
-        let old = load_current::<C>(&mut locks, scope, mutation.fence).await?;
+        let old = load_current::<C>(&mut locks, scope, plan.id).await?;
         let current_accounts = if let Caller::Managed(managed) = caller {
             managed.account_locks(&mut locks, scope).await?
         } else {
@@ -828,7 +837,7 @@ async fn lock_mutation<C: Config>(
             scope,
             &current_accounts,
             old.as_ref().map(C::current),
-            requested_agents,
+            plan.requested_agents,
         )
         .await?
         .iter()
@@ -838,7 +847,12 @@ async fn lock_mutation<C: Config>(
             continue;
         }
         locks.commit().await?;
-        return Ok((actor, old, admission, replay_ttl));
+        return Ok(LockedConfig {
+            actor,
+            old,
+            admission,
+            replay_ttl,
+        });
     }
 }
 
@@ -1014,10 +1028,6 @@ async fn mutate<C: Config>(
     }
 }
 
-#[expect(
-    clippy::too_many_lines,
-    reason = "keep mutation fences, audit and replay together"
-)]
 async fn mutate_in<C: Config>(
     auth: &AuthService,
     tx: &mut Tx<'_>,
@@ -1025,16 +1035,41 @@ async fn mutate_in<C: Config>(
     caller: Caller<'_>,
     mutation: Mutation<'_, C>,
 ) -> Result<MutationResult> {
-    let request = mutation.fields.map(C::requested);
-    let (actor, old, admission, replay_ttl) = lock_mutation(
+    let locked = lock_mutation::<C>(
         auth,
         tx,
         scope,
         caller,
-        &mutation,
-        request.map_or(&[], |(_, ids)| ids),
+        MutationLocks {
+            id: mutation.fence.map(|fence| fence.id),
+            change: mutation.change,
+            requested_agents: mutation.fields.map_or(&[], |fields| C::requested(fields).1),
+            extra_accounts: &[],
+        },
     )
     .await?;
+    mutate_locked(auth, tx, scope, caller, mutation, locked).await
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "keep mutation fences, audit and replay together"
+)]
+async fn mutate_locked<C: Config>(
+    auth: &AuthService,
+    tx: &mut Tx<'_>,
+    scope: WorkspaceScope,
+    caller: Caller<'_>,
+    mutation: Mutation<'_, C>,
+    locked: LockedConfig<C::Row>,
+) -> Result<MutationResult> {
+    let LockedConfig {
+        actor,
+        old,
+        admission,
+        replay_ttl,
+    } = locked;
+    let request = mutation.fields.map(C::requested);
     let resource = C::RESOURCE;
     let op = resource.operation(mutation.change);
     let current = old.as_ref().map(C::current);

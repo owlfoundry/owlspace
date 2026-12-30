@@ -4,14 +4,15 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use crate::{
-    auth::AuthService,
-    authority::{AutomationLimits, WorkspaceAction, WorkspaceScope},
+    auth::{AuthService, VerifiedSession},
+    authority::{AuthorizedHuman, AutomationLimits, WorkspaceAction, WorkspaceScope},
 };
 
 use super::calendar::{Calendar, Timing, utc_micros};
 use super::{
-    Anchor, AutomationError, Caller, Change, Config, Current, Mutation, MutationResult, Resource,
-    Result, Revision, State, Write, authorize, mutate, mutate_in,
+    Anchor, AutomationError, Caller, Change, Config, Current, LockedConfig, Mutation,
+    MutationLocks, MutationResult, Resource, Result, Revision, State, Write, authorize,
+    lock_mutation, mutate, mutate_in, mutate_locked,
 };
 
 #[derive(Debug, Clone, Serialize)]
@@ -122,6 +123,86 @@ impl SchedulePause {
     }
 }
 
+/// The locked Schedule fields a Workspace policy change can use to decide whether to pause.
+#[derive(Debug)]
+pub struct ScheduleBinding<'a> {
+    pub revision: Revision,
+    pub state: State,
+    pub target_agent_ids: &'a [Uuid],
+}
+
+/// The canonical account, Organization, and Workspace write fences for one composed change.
+/// This guard borrows the transaction that acquired them.
+pub struct LockedScheduleChange<'a, 'tx, 'db> {
+    auth: &'a AuthService,
+    session: &'a VerifiedSession,
+    tx: &'tx mut Transaction<'db, Postgres>,
+    scope: WorkspaceScope,
+    actor: AuthorizedHuman,
+    locked: LockedConfig<Schedule>,
+}
+
+impl<'db> LockedScheduleChange<'_, '_, 'db> {
+    #[must_use]
+    pub const fn actor(&self) -> AuthorizedHuman {
+        self.actor
+    }
+
+    #[must_use]
+    pub fn schedule(&self) -> Option<ScheduleBinding<'_>> {
+        self.locked.old.as_ref().map(|old| ScheduleBinding {
+            revision: Revision {
+                id: old.id,
+                revision: old.revision,
+            },
+            state: old.state,
+            target_agent_ids: &old.target_agent_ids,
+        })
+    }
+
+    /// Use the same transaction for downstream checks and writes. Revalidate sampled
+    /// bindings before using them, and do not acquire additional account locks.
+    pub fn transaction(&mut self) -> &mut Transaction<'db, Postgres> {
+        self.tx
+    }
+
+    /// Pause the locked Schedule with Core's audit and pending-run supersession.
+    ///
+    /// # Errors
+    /// Rejects a missing Schedule, invalid state transition, or denied authority.
+    /// Roll back the composed change on error.
+    pub async fn pause(self, expected: Revision, key: &str) -> Result<SchedulePause> {
+        if self
+            .locked
+            .old
+            .as_ref()
+            .is_none_or(|old| old.id != expected.id)
+        {
+            return Err(AutomationError::NotFound);
+        }
+        // No earlier locks are taken here. The existing write path still checks the
+        // anchor, revision, transition, quota, replay, audit and pending runs.
+        let result = mutate_locked::<Schedules<'_>>(
+            self.auth,
+            self.tx,
+            self.scope,
+            Caller::Session(self.session),
+            Mutation {
+                change: Change::Pause,
+                fence: Some(expected),
+                fields: None,
+                key,
+            },
+            self.locked,
+        )
+        .await?;
+        Ok(SchedulePause {
+            scope: self.scope,
+            result,
+        })
+    }
+}
+
 impl<'a> Schedules<'a> {
     #[must_use]
     pub const fn new(auth: &'a AuthService) -> Self {
@@ -134,8 +215,21 @@ impl<'a> Schedules<'a> {
     /// Returns an authorization or database error.
     pub async fn list(&self, scope: WorkspaceScope, caller: Caller<'_>) -> Result<Vec<Schedule>> {
         let mut tx = self.0.begin_read().await?;
-        authorize(self.0, &mut tx, scope, caller, WorkspaceAction::Read).await?;
-        Self::list_snapshot(&mut tx, scope).await
+        self.list_in(&mut tx, scope, caller).await
+    }
+
+    /// List visible, non-deleted schedules in the caller's transaction, including its writes.
+    ///
+    /// # Errors
+    /// Returns an authorization or database error.
+    pub async fn list_in(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        scope: WorkspaceScope,
+        caller: Caller<'_>,
+    ) -> Result<Vec<Schedule>> {
+        authorize(self.0, tx, scope, caller, WorkspaceAction::Read).await?;
+        Self::list_snapshot(tx, scope).await
     }
 
     pub(crate) async fn list_snapshot(
@@ -234,6 +328,66 @@ impl<'a> Schedules<'a> {
     ) -> Result<Revision> {
         self.transition(scope, caller, expected, key, Change::Pause)
             .await
+    }
+
+    /// Plan a Workspace policy write that may pause one Schedule, acquiring all
+    /// relevant account locks (including `extra_accounts`) before Organization and
+    /// Workspace locks. `None` plans only the Workspace and account fences.
+    /// Call before taking any authority locks, after verifying the mutation's Browser
+    /// proof and [`AuthService::verify_provider_session`]. The Schedule projection
+    /// reflects the row under the Workspace fence, so the caller does not need to
+    /// pre-read Schedule authorizers or target owners.
+    ///
+    /// # Errors
+    /// Rejects a stale session, stopped Organization, or missing `ManagePolicy` grant.
+    /// Roll back the caller-owned transaction on error.
+    pub async fn lock_workspace_change<'tx, 'db>(
+        &self,
+        tx: &'tx mut Transaction<'db, Postgres>,
+        scope: WorkspaceScope,
+        session: &'a VerifiedSession,
+        schedule: Option<Uuid>,
+        extra_accounts: &[Uuid],
+    ) -> Result<LockedScheduleChange<'a, 'tx, 'db>> {
+        let LockedConfig {
+            actor,
+            old,
+            admission,
+            replay_ttl,
+        } = lock_mutation::<Self>(
+            self.0,
+            tx,
+            scope,
+            Caller::Session(session),
+            MutationLocks {
+                id: schedule,
+                change: Change::Pause,
+                requested_agents: &[],
+                extra_accounts,
+            },
+        )
+        .await?;
+        let caller = self.0.workspace_write_session(tx, session).await?;
+        let administrator = self
+            .0
+            .authority()
+            .authorizer()
+            .workspace(tx, caller, scope, WorkspaceAction::ManagePolicy)
+            .await?;
+        admission?;
+        Ok(LockedScheduleChange {
+            auth: self.0,
+            session,
+            tx,
+            scope,
+            actor: administrator,
+            locked: LockedConfig {
+                actor,
+                old,
+                admission: Ok(()),
+                replay_ttl,
+            },
+        })
     }
 
     /// Pause in a caller-owned transaction, with the same authority, audit, revision,

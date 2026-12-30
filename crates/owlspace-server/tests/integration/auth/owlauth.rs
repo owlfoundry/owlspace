@@ -805,6 +805,8 @@ async fn pinned_login_uses_the_hosted_locale_and_logout_revokes_the_application_
 
 #[tokio::test]
 async fn owlauth_cookie_age_follows_persisted_expiry_and_seven_day_cap() {
+    use owlspace_server::auth::{BrowserSessionCookie, SessionAuthMethod};
+
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -828,10 +830,19 @@ async fn owlauth_cookie_age_follows_persisted_expiry_and_seven_day_cap() {
             .expect("session Max-Age")
             .parse()
             .unwrap();
+        let change = callback.extensions().get::<BrowserSessionCookie>().copied();
         expect(callback, S::SEE_OTHER).await;
-        let (session_expiry, access_expiry): (OffsetDateTime, OffsetDateTime) = sqlx::query_as(
-            "SELECT expires_at, provider_access_expires_at FROM bff_sessions WHERE provider_session_id=$1",
+        let (account_id, session_expiry, access_expiry): (Uuid, OffsetDateTime, OffsetDateTime) = sqlx::query_as(
+            "SELECT account_id, expires_at, provider_access_expires_at FROM bff_sessions WHERE provider_session_id=$1",
         ).bind(provider.sid).fetch_one(&pool).await.unwrap();
+        assert_eq!(
+            change,
+            Some(BrowserSessionCookie::Issued {
+                account_id,
+                max_age_secs: u32::try_from(age).unwrap(),
+                method: SessionAuthMethod::OwlAuth,
+            })
+        );
         let cap = upstream.min(Duration::days(7));
         assert!((before_callback + cap..=after_callback + cap).contains(&session_expiry));
         assert!(

@@ -65,7 +65,7 @@ pub(crate) use kanban::parse_card_id;
 pub(crate) use kanban::read::{board_rows, card_snapshot, cards_with_tasks, column_rows};
 pub(crate) use oauth::MCP_PATH;
 pub use owlauth::OwnerSelector;
-pub use session::VerifiedSession;
+pub use session::{BrowserSessionCookie, SessionAuthMethod, VerifiedSession};
 
 #[derive(Clone, Copy)]
 pub enum Caller<'a> {

@@ -13,7 +13,7 @@ use browser::{
 };
 use owlspace_server::{
     ServerConfig,
-    auth::{AuthError, AuthService, BearerSurface},
+    auth::{AuthError, AuthService, BearerSurface, BrowserSessionCookie},
     authority::{
         AuthorityError, DefaultAccess, HumanCaller, InviteBounds, InviteMint, InviteScope, OrgRole,
         WorkspaceAction, WorkspaceRole, WorkspaceScope,
@@ -381,14 +381,19 @@ async fn setup_invite_and_password_lifecycle() {
         S::UNAUTHORIZED,
     )
     .await;
-    post(
+    let changed = call(
         &app,
-        "/auth/change-password",
+        Method::POST,
+        &format!("{BROWSER}/auth/change-password"),
         json!({"current_password":PASSWORD,"new_password":new_password}),
-        &temporary,
-        S::NO_CONTENT,
+        Some(&temporary),
     )
     .await;
+    assert_eq!(
+        changed.extensions().get::<BrowserSessionCookie>(),
+        Some(&BrowserSessionCookie::Cleared)
+    );
+    expect(changed, S::NO_CONTENT).await;
     expect(
         call(
             &app,
