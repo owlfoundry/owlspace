@@ -805,6 +805,7 @@ impl AuthService {
         subject: Uuid,
     ) -> Result<ProviderReactivation> {
         let provider = self
+            .state
             .owlauth
             .as_deref()
             .filter(|provider| provider.project_public_id == project)
@@ -836,6 +837,7 @@ impl AuthService {
         proof: &ProviderReactivation,
     ) -> Result<()> {
         let provider = self
+            .state
             .owlauth
             .as_deref()
             .filter(|provider| {
@@ -849,7 +851,7 @@ impl AuthService {
     }
 
     fn provider(&self) -> Result<&OwlAuth> {
-        self.owlauth.as_deref().ok_or(AuthError::NotFound)
+        self.state.owlauth.as_deref().ok_or(AuthError::NotFound)
     }
 
     fn owlauth_return_to(&self, target: &str) -> Option<String> {
@@ -861,7 +863,7 @@ impl AuthService {
         {
             return None;
         }
-        let relative = target.strip_prefix(self.base_path.as_ref())?;
+        let relative = target.strip_prefix(self.state.base_path.as_ref())?;
         let validated = if relative
             .strip_prefix("invite/")
             .is_some_and(|token| token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()))
@@ -884,7 +886,7 @@ impl AuthService {
     ) -> Result<(String, String)> {
         self.provider()?
             .start(
-                &format!("{}{CALLBACK}", self.origin),
+                &format!("{}{CALLBACK}", self.state.origin),
                 input
                     .return_to
                     .as_deref()
@@ -902,7 +904,7 @@ impl AuthService {
         session: &VerifiedSession,
         row: SessionLive,
     ) {
-        let (Some(provider), Some(sealed)) = (&self.owlauth, row.provider_tokens) else {
+        let (Some(provider), Some(sealed)) = (&self.state.owlauth, row.provider_tokens) else {
             return;
         };
         // Local revocation is already committed; upstream availability cannot prevent logout.
@@ -918,7 +920,7 @@ impl AuthService {
     ) -> std::result::Result<ValidatedLogin, CallbackFailure> {
         self.provider()
             .map_err(|_| CallbackFailure::Unrelated)?
-            .validate_login(&format!("{}{CALLBACK}", self.origin), pending, query)
+            .validate_login(&format!("{}{CALLBACK}", self.state.origin), pending, query)
     }
 
     pub(super) async fn finish_owlauth(
@@ -957,7 +959,7 @@ impl AuthService {
                 // The account created below is private to this transaction.
                 lock_accounts(&mut tx, &[prior_account]).await?;
             }
-            if self.local_password.enabled() {
+            if self.state.local_password.enabled() {
                 advisory(&mut tx, BOOTSTRAP_LOCK).await?;
             }
             let (email, name) = attributes(&profile.fields);
@@ -970,7 +972,7 @@ impl AuthService {
             .bind(account)
             .execute(&mut *tx)
             .await?;
-            let org = if self.tenancy == TenancyMode::MultiOrganization {
+            let org = if self.state.tenancy == TenancyMode::MultiOrganization {
                 match self
                     .authority
                     .create_organization(
@@ -1020,7 +1022,7 @@ impl AuthService {
         let return_to = login
             .return_to
             .and_then(|path| self.owlauth_return_to(&path))
-            .unwrap_or_else(|| self.base_path.to_string());
+            .unwrap_or_else(|| self.state.base_path.to_string());
         Ok((secret, account, expires_at, return_to))
     }
 
@@ -1073,7 +1075,7 @@ impl AuthService {
         mode: RotationMode,
     ) -> Result<RotationOutcome> {
         let provider = self.provider()?;
-        let mut tx = crate::migrations::begin_measured(&self.pool, ISOLATION).await?;
+        let mut tx = crate::migrations::begin_measured(&self.state.pool, ISOLATION).await?;
         lock_accounts(&mut tx, &[session.account_id()]).await?;
         let row = self.check_session(&mut tx, session, false).await?;
         if mode == RotationMode::Renew {
@@ -1163,7 +1165,7 @@ impl AuthService {
             };
             let (result, wake) =
                 collect_committed_wake(tokio::time::timeout(Duration::from_secs(30), work)).await;
-            if let (Some(scheduler), Some(deadline)) = (&auth.scheduler_wake, wake) {
+            if let (Some(scheduler), Some(deadline)) = (&auth.state.scheduler_wake, wake) {
                 scheduler.arm_earlier(deadline);
             }
             (result.unwrap_or(Err(AuthError::ProviderUnavailable)), wake)
@@ -1186,7 +1188,7 @@ impl AuthService {
         claim.tx.commit().await?;
         record_committed_wake(claim.deadline);
         if mode == RotationMode::Renew
-            && let Some(wake) = &self.scheduler_wake
+            && let Some(wake) = &self.state.scheduler_wake
         {
             wake.arm_earlier(claim.deadline);
         }
@@ -1346,7 +1348,7 @@ impl AuthService {
             {
                 lock_accounts(&mut tx, &[account]).await?;
                 if disabled {
-                    if self.tenancy == TenancyMode::SingleOrganization
+                    if self.state.tenancy == TenancyMode::SingleOrganization
                         && let Some(org) = self.authority.fixed_organization(&mut tx).await?
                     {
                         self.authority
@@ -1382,7 +1384,7 @@ impl AuthService {
     /// Rejects invalid mode, missing/ambiguous selectors, or a still-disabled upstream user.
     pub async fn grant_owner(&self, selector: OwnerSelector) -> Result<Uuid> {
         let provider = self.provider()?;
-        if self.tenancy != TenancyMode::SingleOrganization {
+        if self.state.tenancy != TenancyMode::SingleOrganization {
             return Err(AuthorityError::Tenancy.into());
         }
         let selector = match selector {
@@ -1390,7 +1392,7 @@ impl AuthService {
             selector => selector,
         };
         let (account, subject, disabled) =
-            select_owner(&mut *self.pool.acquire().await?, provider, &selector).await?;
+            select_owner(&mut *self.state.pool.acquire().await?, provider, &selector).await?;
         let recovered = if disabled {
             Some(self.prepare_reactivation(account).await?)
         } else {

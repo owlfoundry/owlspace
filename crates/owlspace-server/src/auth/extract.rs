@@ -7,8 +7,8 @@ use axum::{
 use owlspace_types::auth::AuthFailure;
 use serde::de::DeserializeOwned;
 
-pub(super) struct ApiJson<T>(pub T);
-pub(super) struct ApiQuery<T>(pub T);
+pub(crate) struct ApiJson<T>(pub T);
+pub(crate) struct ApiQuery<T>(pub T);
 
 impl<S: Send + Sync, T: DeserializeOwned> FromRequest<S> for ApiJson<T> {
     type Rejection = Response;
@@ -32,7 +32,7 @@ impl<S: Send + Sync, T: DeserializeOwned> FromRequestParts<S> for ApiQuery<T> {
     }
 }
 
-pub(super) fn invalid_request(status: StatusCode, message: String) -> Response {
+pub(crate) fn invalid_request(status: StatusCode, message: String) -> Response {
     (
         status,
         Json(AuthFailure::new("invalid_request", Some(message))),

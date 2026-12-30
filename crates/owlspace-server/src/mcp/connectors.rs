@@ -377,9 +377,8 @@ impl Server {
             };
             access.tx.commit().await.map_err(read::database)?;
             let composio = config.driver_kind == ConnectorDriverKind::Composio;
-            let mut result = self
-                .auth
-                .connectors
+            let connectors = &self.auth.state.connectors;
+            let mut result = connectors
                 .call(
                     &self.auth,
                     (access.scope, access.actor),

@@ -671,7 +671,7 @@ async fn preview_invite(
     source: Source,
     token: std::result::Result<Path<String>, axum::extract::rejection::PathRejection>,
 ) -> Result<Response> {
-    auth.limiter.check("invite-preview", source.0, 60)?;
+    auth.state.limiter.check("invite-preview", source.0, 60)?;
     let Path(token) = token.map_err(|_| AuthError::NotFound)?;
     let mut tx = auth.begin_read().await?;
     let (organization_name, workspace_name, role) = auth
@@ -681,10 +681,14 @@ async fn preview_invite(
         .ok_or(AuthError::NotFound)?;
     tx.commit().await?;
     let auth_providers = [
-        auth.local_password
+        auth.state
+            .local_password
             .enabled()
             .then_some(dto::AuthProvider::LocalPassword),
-        auth.owlauth.is_some().then_some(dto::AuthProvider::OwlAuth),
+        auth.state
+            .owlauth
+            .is_some()
+            .then_some(dto::AuthProvider::OwlAuth),
     ]
     .into_iter()
     .flatten()

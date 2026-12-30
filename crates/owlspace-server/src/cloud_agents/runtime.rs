@@ -96,7 +96,7 @@ impl CloudAgentRuntime {
         let Ok((conn, configuration_revision)) = conn else {
             return self.no_driver(run).await;
         };
-        let Some(driver) = auth.cloud_drivers.get(conn.provider_kind) else {
+        let Some(driver) = auth.state.cloud_drivers.get(conn.provider_kind) else {
             return self.no_driver(run).await;
         };
         let provider = Provider {
@@ -625,7 +625,7 @@ impl CloudAgentRuntime {
 impl ManagedAgentExecutor for CloudAgentRuntime {
     fn handles_machine(&self, _: WorkspaceScope, _: Uuid) -> bool {
         // Core selects this executor only for a BYO connection.
-        self.dispatch.auth.cloud_key.is_some()
+        self.dispatch.auth.state.cloud_key.is_some()
     }
 
     fn check_availability(&self, target: ExecutionTarget) -> ExecutorFuture<'_, Availability> {
@@ -644,7 +644,7 @@ impl ManagedAgentExecutor for CloudAgentRuntime {
             else {
                 return OFFLINE;
             };
-            let Some(driver) = auth.cloud_drivers.get(conn.provider_kind) else {
+            let Some(driver) = auth.state.cloud_drivers.get(conn.provider_kind) else {
                 return OFFLINE;
             };
             driver.check_health(&conn).await

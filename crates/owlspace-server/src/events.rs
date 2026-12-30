@@ -59,7 +59,7 @@ impl ReplayEffects {
 
     // Managed Agent handles can finish a claim outside the request or drain task.
     pub(crate) fn publish_detached(self, scope: WorkspaceScope, auth: &crate::auth::AuthService) {
-        if !self.seqs.is_empty() && auth.carrier_gateway.is_some() {
+        if !self.seqs.is_empty() && auth.state.carrier_gateway.is_some() {
             let auth = auth.clone();
             tokio::spawn(async move { self.publish(scope, &auth).await });
         }

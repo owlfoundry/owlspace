@@ -242,14 +242,14 @@ pub(super) async fn decide(
         tx.commit().await?;
         ("code", code.encode(CODE_PREFIX))
     } else {
-        auth.check_session(&mut *auth.pool.acquire().await?, &session, false)
+        auth.check_session(&mut *auth.state.pool.acquire().await?, &session, false)
             .await?;
         ("error", "access_denied".to_owned())
     };
     Ok(Json(OAuthConsentRedirect {
         redirect_url: redirect(
             &request.redirect_uri,
-            &auth.origin,
+            &auth.state.origin,
             request.state.as_deref(),
             name,
             &value,

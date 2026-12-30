@@ -183,7 +183,7 @@ impl Kanban<'_> {
         tx.commit().await?;
         if let Some(wake) = batch.next_wake_at {
             crate::jobs::record_committed_wake(wake);
-            self.auth.dispatch_wake.arm_earlier(wake);
+            self.auth.state.dispatch_wake.arm_earlier(wake);
         }
         Ok(NotifyResult {
             id,

@@ -400,7 +400,7 @@ pub(super) async fn provided_instructions(
     key: Key,
     delivery: &Delivery,
 ) -> Result<Option<String>> {
-    let Some(provider) = &auth.delivery_instructions else {
+    let Some(provider) = &auth.state.delivery_instructions else {
         return Ok(None);
     };
     let purpose = match delivery.purpose.as_str() {

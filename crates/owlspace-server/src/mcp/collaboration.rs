@@ -16,7 +16,29 @@ use tower::ServiceExt as _;
 use uuid::Uuid;
 
 use super::{MAX_RESPONSE, Server, groups::invalid, managed::InvocationCaller, read, write};
-use crate::auth::{files::McpBearer, kanban::McpManaged};
+use crate::{files::http::McpBearer, kanban::http::McpManaged};
+
+/// Bind the shared collaboration adapters for the in-process MCP registry.
+pub(super) fn routes(
+    auth: &crate::auth::AuthService,
+    files: Option<&crate::files::SpaceFiles>,
+    signer: &crate::files::download::DownloadSigner,
+    feed: crate::feed::Feed,
+) -> axum::Router {
+    use crate::{channels::http as channels, files::http::Surface, kanban::http as kanban};
+    axum::Router::new()
+        .merge(crate::feed::machine_routes())
+        .merge(crate::fleet::directory::routes())
+        .merge(channels::routes(Surface::Machine, files))
+        .merge(kanban::routes(Surface::Machine, files))
+        .merge(kanban::chat_attachments::routes(
+            Surface::Machine,
+            files,
+            signer,
+        ))
+        .layer(axum::Extension(feed))
+        .with_state(auth.clone())
+}
 
 const ROOT: &str = "/api/machine/organizations/{org}/workspaces/{workspace}";
 static CONTRACT: LazyLock<Value> = LazyLock::new(owlspace_types::machine_openapi_json);

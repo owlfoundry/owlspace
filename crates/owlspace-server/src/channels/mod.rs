@@ -1,5 +1,8 @@
 //! Transactional Channel and Agent DM services. Channel history is separate from replay.
 
+pub(crate) mod http;
+pub(crate) mod projection;
+
 use std::{future::Future, pin::Pin};
 
 use sqlx::{
@@ -891,7 +894,7 @@ impl<'a> Channels<'a> {
         } else {
             None
         };
-        if let Some(limit) = self.auth.viewer_posting_rate_limit
+        if let Some(limit) = self.auth.state.viewer_posting_rate_limit
             && actor.is_viewer()
             && command.message_input().is_some()
         {
@@ -1101,7 +1104,7 @@ impl<'a> Channels<'a> {
         let slice = self
             .snapshot_history(&mut tx, scope, caller, channel_id, window, limit)
             .await?;
-        let page = crate::auth::history_page(slice, crate::discussion::LIST_BYTES)?;
+        let page = projection::history_page(slice, crate::discussion::LIST_BYTES)?;
         tx.commit().await?;
         Ok(page)
     }

@@ -2,27 +2,20 @@
 
 mod account_change;
 mod administration;
-pub(crate) mod attachments;
 pub(crate) mod avatar;
-pub(crate) mod channels;
-mod delegated;
-pub(crate) mod directory;
+pub(crate) mod delegated;
 pub(crate) mod dispatch;
-mod extract;
-pub(crate) mod feed;
+pub(crate) mod extract;
 #[cfg(test)]
-pub(crate) use feed::put_push_subscription;
-pub(crate) mod files;
-mod fleet;
-mod http;
+pub(crate) use crate::feed::put_push_subscription;
+pub(crate) mod http;
 pub(crate) mod identity;
-pub(crate) mod kanban;
 mod local;
 pub(crate) use local::is_password_reset_token;
 mod oauth;
 mod owlauth;
 mod pat;
-mod rate_limit;
+pub(crate) mod rate_limit;
 mod session;
 mod webhooks;
 pub(crate) mod ws;
@@ -51,18 +44,13 @@ use crate::{
     jobs::WakeCoordinator,
 };
 
-pub use account_change::{AccountChange, AccountChangeResult, AccountChangeTx, ReactivationProof};
-pub(crate) use channels::read::{channel_dto, history_page};
-pub use delegated::BearerSurface;
-pub(crate) use delegated::{McpCaller, McpPrincipal, VisibleWorkspace};
-pub(crate) use feed::CursorCodec;
-pub(crate) use fleet::http::bearer as parse_bearer;
-pub use fleet::{
+pub use crate::fleet::{
     AgentAuthority, FleetEffects, ManagedAgentRegistration, ManagedMachineRegistration,
 };
+pub use account_change::{AccountChange, AccountChangeResult, AccountChangeTx, ReactivationProof};
+pub use delegated::BearerSurface;
+pub(crate) use delegated::{McpCaller, McpPrincipal, VisibleWorkspace};
 pub use http::{BrowserMutation, ExactOrigin};
-pub(crate) use kanban::parse_card_id;
-pub(crate) use kanban::read::{board_rows, card_snapshot, cards_with_tasks, column_rows};
 pub(crate) use oauth::MCP_PATH;
 pub use owlauth::OwnerSelector;
 pub use session::{BrowserSessionCookie, SessionAuthMethod, VerifiedSession};
@@ -226,9 +214,15 @@ impl LocalPasswordAuth {
 /// Downstream routers can use it as state or implement `FromRef` for it.
 #[derive(Clone)]
 pub struct AuthService {
-    pool: PgPool,
-    authority: Authority,
-    tenancy: TenancyMode,
+    // Keep the public const authority accessor independent of Arc dereferencing.
+    pub(crate) authority: Authority,
+    pub(crate) state: Arc<AuthState>,
+}
+
+#[derive(Clone)]
+pub(crate) struct AuthState {
+    pub(crate) pool: PgPool,
+    pub(crate) tenancy: TenancyMode,
     pub(crate) origin: Arc<str>,
     pub(crate) base_path: Arc<str>,
     local_password: LocalPasswordAuth,
@@ -239,7 +233,7 @@ pub struct AuthService {
     // Short background claims for the same Workspace should not race their own replica.
     worker_lanes: Arc<[tokio::sync::Mutex<()>; 128]>,
     password_workers: Arc<Semaphore>,
-    limiter: Arc<rate_limit::Limiter>,
+    pub(crate) limiter: Arc<rate_limit::Limiter>,
     owlauth: Option<Arc<owlauth::OwlAuth>>,
     pub(crate) managed_executor: Option<Arc<dyn ManagedAgentExecutor>>,
     pub(crate) cloud_executor: Option<Arc<dyn ManagedAgentExecutor>>,
@@ -253,12 +247,17 @@ pub struct AuthService {
 }
 
 impl AuthService {
+    /// Configure startup snapshots without mutating any handle already handed to an adapter.
+    pub(crate) fn configure(&mut self) -> &mut AuthState {
+        Arc::make_mut(&mut self.state)
+    }
+
     pub(crate) async fn admit_workspace_worker(
         &self,
         scope: crate::authority::WorkspaceScope,
     ) -> tokio::sync::MutexGuard<'_, ()> {
-        let lane = usize::from(scope.workspace_id.as_bytes()[15]) % self.worker_lanes.len();
-        self.worker_lanes[lane].lock().await
+        let lane = usize::from(scope.workspace_id.as_bytes()[15]) % self.state.worker_lanes.len();
+        self.state.worker_lanes[lane].lock().await
     }
 
     pub(crate) fn executor_for(
@@ -269,9 +268,9 @@ impl AuthService {
         byo: bool,
     ) -> Option<&dyn ManagedAgentExecutor> {
         let candidate = if byo {
-            self.cloud_executor.as_deref()
+            self.state.cloud_executor.as_deref()
         } else if managed {
-            self.managed_executor.as_deref()
+            self.state.managed_executor.as_deref()
         } else {
             None
         };
@@ -339,47 +338,49 @@ impl AuthService {
         let origin = parse_origin(&config.public_origin, "OWLSPACE_PUBLIC_ORIGIN")?;
         let outbound_key = config.outbound_webhook_key()?;
         Ok(Self {
-            pool,
             authority,
-            tenancy,
-            origin: origin.origin().ascii_serialization().into(),
-            base_path: crate::config::normalize_pwa_base_path(&config.pwa_base_path)?.into(),
-            local_password: if !config.auth_local_password_enabled {
-                LocalPasswordAuth::Disabled
-            } else if config.auth_local_session_renewal_enabled {
-                LocalPasswordAuth::Renewable
-            } else {
-                LocalPasswordAuth::Fixed
-            },
-            signup_enabled: config.auth_local_signup_enabled,
-            web_push_enabled: false,
-            webhook_key: None,
-            connectors: crate::connectors::Connectors::new(
-                config.connector_allow_private_http,
-                outbound_key,
-            )?,
-            worker_lanes: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
-            password_workers: Arc::new(Semaphore::new(4)),
-            limiter: Arc::default(),
-            managed_executor: None,
-            cloud_executor: None,
-            cloud_drivers: crate::cloud_agents::CloudDriverRegistry::default(),
-            cloud_key: outbound_key
-                .map(crate::cloud_agents::EncryptionKey::derive)
-                .map(Arc::new),
-            carrier_gateway: None,
-            viewer_posting_rate_limit: None,
-            delivery_instructions: None,
-            scheduler_wake: None,
-            dispatch_wake: match config.scheduler {
-                crate::SchedulerMode::Internal => WakeCoordinator::default(),
-                crate::SchedulerMode::External => WakeCoordinator::immediate_only(),
-            },
-            owlauth: config
-                .auth_owlauth_enabled
-                .then(|| owlauth::OwlAuth::new(config))
-                .transpose()?
-                .map(Arc::new),
+            state: Arc::new(AuthState {
+                pool,
+                tenancy,
+                origin: origin.origin().ascii_serialization().into(),
+                base_path: crate::config::normalize_pwa_base_path(&config.pwa_base_path)?.into(),
+                local_password: if !config.auth_local_password_enabled {
+                    LocalPasswordAuth::Disabled
+                } else if config.auth_local_session_renewal_enabled {
+                    LocalPasswordAuth::Renewable
+                } else {
+                    LocalPasswordAuth::Fixed
+                },
+                signup_enabled: config.auth_local_signup_enabled,
+                web_push_enabled: false,
+                webhook_key: None,
+                connectors: crate::connectors::Connectors::new(
+                    config.connector_allow_private_http,
+                    outbound_key,
+                )?,
+                worker_lanes: Arc::new(std::array::from_fn(|_| tokio::sync::Mutex::new(()))),
+                password_workers: Arc::new(Semaphore::new(4)),
+                limiter: Arc::default(),
+                managed_executor: None,
+                cloud_executor: None,
+                cloud_drivers: crate::cloud_agents::CloudDriverRegistry::default(),
+                cloud_key: outbound_key
+                    .map(crate::cloud_agents::EncryptionKey::derive)
+                    .map(Arc::new),
+                carrier_gateway: None,
+                viewer_posting_rate_limit: None,
+                delivery_instructions: None,
+                scheduler_wake: None,
+                dispatch_wake: match config.scheduler {
+                    crate::SchedulerMode::Internal => WakeCoordinator::default(),
+                    crate::SchedulerMode::External => WakeCoordinator::immediate_only(),
+                },
+                owlauth: config
+                    .auth_owlauth_enabled
+                    .then(|| owlauth::OwlAuth::new(config))
+                    .transpose()?
+                    .map(Arc::new),
+            }),
         })
     }
 
@@ -388,7 +389,7 @@ impl AuthService {
         scope: crate::authority::WorkspaceScope,
         hint: owlspace_types::BrowserWsHint,
     ) -> Result<()> {
-        if let Some(gateway) = &self.carrier_gateway {
+        if let Some(gateway) = &self.state.carrier_gateway {
             let carriers = self
                 .authorized_browser_carriers(scope, None, &[])
                 .await?
@@ -405,11 +406,11 @@ impl AuthService {
         scope: crate::authority::WorkspaceScope,
         recipients: impl IntoIterator<Item = uuid::Uuid>,
     ) {
-        if let Some(gateway) = &self.carrier_gateway {
+        if let Some(gateway) = &self.state.carrier_gateway {
             let recipients: Vec<_> = recipients.into_iter().collect();
             if let Err(error) = gateway
                 .invalidate_accounts(
-                    &self.pool,
+                    &self.state.pool,
                     scope,
                     &recipients,
                     owlspace_types::BrowserWsHint {
@@ -428,7 +429,7 @@ impl AuthService {
     /// # Errors
     /// Returns a redacted database failure.
     pub async fn begin(&self) -> Result<Transaction<'_, Postgres>> {
-        Ok(crate::migrations::begin_measured(&self.pool, ISOLATION).await?)
+        Ok(crate::migrations::begin_measured(&self.state.pool, ISOLATION).await?)
     }
 
     /// Read authority and response data from one snapshot without taking row locks.
@@ -436,7 +437,7 @@ impl AuthService {
     /// Returns a redacted database failure.
     pub async fn begin_read(&self) -> Result<Transaction<'_, Postgres>> {
         Ok(crate::migrations::begin_measured(
-            &self.pool,
+            &self.state.pool,
             "BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY",
         )
         .await?)
@@ -457,7 +458,20 @@ async fn advisory(tx: &mut Transaction<'_, Postgres>, key: i64) -> Result<()> {
     Ok(())
 }
 
-fn hash(input: &[u8]) -> [u8; 32] {
+pub(crate) fn parse_bearer(headers: &axum::http::HeaderMap) -> Result<&str> {
+    let mut headers = headers.get_all(header::AUTHORIZATION).iter();
+    let (scheme, value) = headers
+        .next()
+        .and_then(|part| part.to_str().ok())
+        .and_then(|part| part.split_once(' '))
+        .ok_or(AuthError::Unauthorized)?;
+    if !scheme.eq_ignore_ascii_case("bearer") || value.is_empty() || headers.next().is_some() {
+        return Err(AuthError::Unauthorized);
+    }
+    Ok(value)
+}
+
+pub(crate) fn hash(input: &[u8]) -> [u8; 32] {
     Sha256::digest(input).into()
 }
 fn random<const N: usize>() -> Result<[u8; N]> {
@@ -465,23 +479,23 @@ fn random<const N: usize>() -> Result<[u8; N]> {
     getrandom::fill(&mut bytes).map_err(|_| AuthError::Internal)?;
     Ok(bytes)
 }
-fn matches_digest(left: &[u8], right: &[u8]) -> bool {
+pub(crate) fn matches_digest(left: &[u8], right: &[u8]) -> bool {
     bool::from(left.ct_eq(right))
 }
 
-struct Secret {
-    id: Uuid,
+pub(crate) struct Secret {
+    pub(crate) id: Uuid,
     entropy: [u8; 32],
 }
 
 impl Secret {
-    fn mint() -> Result<Self> {
+    pub(crate) fn mint() -> Result<Self> {
         Ok(Self {
             id: Uuid::new_v4(),
             entropy: random()?,
         })
     }
-    fn parse(value: &str, prefix: &str) -> Result<Self> {
+    pub(crate) fn parse(value: &str, prefix: &str) -> Result<Self> {
         let value = value.strip_prefix(prefix).ok_or(AuthError::Unauthorized)?;
         // The fixed length also bounds decoding on all admission paths.
         if value.len() != 80 {
@@ -496,10 +510,10 @@ impl Secret {
             .map_err(|_| AuthError::Unauthorized)?;
         Ok(Self { id, entropy })
     }
-    fn encode(&self, prefix: &str) -> String {
+    pub(crate) fn encode(&self, prefix: &str) -> String {
         format!("{prefix}{}.{}", self.id, B64.encode(self.entropy))
     }
-    fn verifier(&self) -> [u8; 32] {
+    pub(crate) fn verifier(&self) -> [u8; 32] {
         hash(&self.entropy)
     }
 }
@@ -518,26 +532,6 @@ fn parse_origin(value: &str, field: &'static str) -> Result<Url> {
         return Err(ConfigError::InvalidEnv(field).into());
     }
     Ok(url)
-}
-
-impl AuthService {
-    /// Bind the shared collaboration adapters for invocation by the in-process MCP registry.
-    pub(crate) fn collaboration_routes(
-        &self,
-        files: Option<&crate::files::SpaceFiles>,
-        signer: &files::DownloadSigner,
-        feed: feed::Feed,
-    ) -> axum::Router {
-        use files::Surface;
-        axum::Router::new()
-            .merge(feed::machine_routes())
-            .merge(directory::routes())
-            .merge(channels::routes(Surface::Machine, files))
-            .merge(kanban::routes(Surface::Machine, files))
-            .merge(attachments::routes(Surface::Machine, files, signer))
-            .layer(axum::Extension(feed))
-            .with_state(self.clone())
-    }
 }
 
 #[cfg(test)]

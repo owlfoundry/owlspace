@@ -15,11 +15,8 @@ use sqlx::{PgConnection, Postgres, Transaction};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{
-    AuthError, AuthService, BrowserMutation, Result, VerifiedSession,
-    extract::ApiQuery,
-    feed::{self, Feed},
-};
+use super::{AuthError, AuthService, BrowserMutation, Result, VerifiedSession, extract::ApiQuery};
+use crate::feed::{self, Feed};
 use crate::{
     authority::{
         AuthorityError, AuthorityLimits, DefaultAccess, HumanCaller, OrgAction, OrgRole,
@@ -227,6 +224,7 @@ fn validate_events(mut events: Vec<String>) -> Result<Vec<String>> {
 
 fn wrap(auth: &AuthService, scope: Scope, hook: Uuid, secret: &str) -> Result<[u8; 61]> {
     let key = auth
+        .state
         .webhook_key
         .as_ref()
         .ok_or(AuthError::WebhooksUnconfigured)?;

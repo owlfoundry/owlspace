@@ -17,11 +17,9 @@ use serde::Deserialize;
 use sqlx::{Postgres, Transaction, types::Json as SqlJson};
 use uuid::Uuid;
 
-use super::{
-    AuthError, AuthService, BearerSurface, CursorCodec, McpCaller, Result, extract::ApiQuery,
-    feed::Feed,
-};
+use super::{AuthError, AuthService, BearerSurface, McpCaller, Result, extract::ApiQuery};
 use crate::authority::{AuthorityError, HumanCaller, OrgAction, WorkspaceAction, WorkspaceScope};
+use crate::feed::{CursorCodec, Feed};
 
 #[derive(Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -197,7 +195,7 @@ impl AuthService {
             .map(|at| cursor.verify(&binding, at))
             .transpose()?;
         let limit =
-            usize::try_from(super::feed::page_limit(query.limit)?).expect("bounded page size");
+            usize::try_from(crate::feed::page_limit(query.limit)?).expect("bounded page size");
         let mut page: Vec<_> = available
             .into_iter()
             .filter(|row| after.is_none_or(|after| row.scope.workspace_id > after))
@@ -277,7 +275,7 @@ impl AuthService {
     }
 }
 
-pub(super) async fn write_allowed(
+pub(crate) async fn write_allowed(
     auth: &AuthService,
     tx: &mut Transaction<'_, Postgres>,
     org: Uuid,

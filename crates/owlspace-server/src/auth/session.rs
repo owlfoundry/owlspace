@@ -143,8 +143,8 @@ impl NewSession {
 }
 
 impl AuthService {
-    pub(super) async fn authenticate(&self, headers: &HeaderMap) -> Result<VerifiedSession> {
-        self.authenticate_on(&mut *self.pool.acquire().await?, headers)
+    pub(crate) async fn authenticate(&self, headers: &HeaderMap) -> Result<VerifiedSession> {
+        self.authenticate_on(&mut *self.state.pool.acquire().await?, headers)
             .await
     }
 
@@ -190,7 +190,7 @@ impl AuthService {
             must_change_password: row.must_change_password,
             idle_renewal: if row.provider_renew_after.is_some() {
                 IdleRenewalSource::OwlAuth
-            } else if self.local_password.renewable()
+            } else if self.state.local_password.renewable()
                 && row.password_version.is_some()
                 && !row.must_change_password
             {
@@ -260,10 +260,11 @@ impl AuthService {
             AND (s.password_version IS NULL OR s.password_version = c.password_version)")
             .bind(id).fetch_optional(db).await?.ok_or(AuthError::Unauthorized)?;
         if row.password_version.is_some() {
-            if !self.local_password.enabled() {
+            if !self.state.local_password.enabled() {
                 return Err(AuthError::Unauthorized);
             }
         } else if !self
+            .state
             .owlauth
             .as_ref()
             .is_some_and(|provider| provider.matches_session(&row))
@@ -290,6 +291,19 @@ impl AuthService {
         Ok(row)
     }
 
+    /// Recheck push enrollment after the caller has locked the affected accounts.
+    pub(crate) async fn recheck_push_enrollment(
+        &self,
+        db: &mut PgConnection,
+        session: &VerifiedSession,
+    ) -> Result<()> {
+        let live = self.check_session(db, session, false).await?;
+        if live.push_enrollment_generation != session.push_enrollment_generation {
+            return Err(AuthError::Conflict);
+        }
+        Ok(())
+    }
+
     /// Check that OwlAuth still accepts the upstream session before a sensitive BFF write.
     /// An extension mutation obtains `session` through [`super::BrowserMutation`] for
     /// Origin and CSRF admission. Run this check before starting the write transaction:
@@ -303,9 +317,9 @@ impl AuthService {
         &self,
         mut session: VerifiedSession,
     ) -> Result<VerifiedSession> {
-        if self.owlauth.is_some() {
+        if self.state.owlauth.is_some() {
             let row = self
-                .check_session(&mut *self.pool.acquire().await?, &session, false)
+                .check_session(&mut *self.state.pool.acquire().await?, &session, false)
                 .await?;
             if row.password_version.is_none() {
                 self.introspect(&session, row).await?;
@@ -450,7 +464,7 @@ impl AuthService {
         let row = self.check_session(&mut tx, session, false).await?;
         let Some(version) = row
             .password_version
-            .filter(|_| self.local_password.renewable())
+            .filter(|_| self.state.local_password.renewable())
         else {
             return Ok(IdleRenewal::default());
         };

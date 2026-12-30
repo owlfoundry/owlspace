@@ -143,13 +143,13 @@ pub(super) async fn register(
     Source(source): Source,
     body: Result<Json<Metadata>, axum::extract::rejection::JsonRejection>,
 ) -> OAuthResult<impl IntoResponse> {
-    auth.limiter.check("oauth-register", source, 10)?;
+    auth.state.limiter.check("oauth-register", source, 10)?;
     let Json(body) = body.map_err(|_| OAuthError::Bad("invalid_client_metadata"))?;
     let client = body.validate(OAuthRegistrationMethod::Dcr)?;
     let id = format!("owls_dcr_{}", Uuid::new_v4());
     sqlx::query("INSERT INTO oauth_clients (client_id, registration_method, token_endpoint_auth_method, client_name, redirect_uris, grant_types)
         VALUES ($1, 'dcr', 'none', $2, $3, $4)")
-        .bind(&id).bind(&client.client_name).bind(&client.redirect_uris).bind(&client.grant_types).execute(&auth.pool).await?;
+        .bind(&id).bind(&client.client_name).bind(&client.redirect_uris).bind(&client.grant_types).execute(&auth.state.pool).await?;
     Ok((
         StatusCode::CREATED,
         Json(json!({
@@ -167,7 +167,7 @@ pub(super) async fn resolve(
     if id.starts_with("owls_dcr_") && id.len() == "owls_dcr_".len() + 36 {
         let client = sqlx::query_as("SELECT client_name, redirect_uris, grant_types FROM oauth_clients
             WHERE client_id = $1 AND registration_method = 'dcr' AND token_endpoint_auth_method = 'none'")
-            .bind(id).fetch_optional(&auth.pool).await?.ok_or(OAuthError::Bad("invalid_client"))?;
+            .bind(id).fetch_optional(&auth.state.pool).await?.ok_or(OAuthError::Bad("invalid_client"))?;
         Ok((client, OAuthRegistrationMethod::Dcr))
     } else {
         let url = metadata_url(id).ok_or(OAuthError::Bad("invalid_client"))?;

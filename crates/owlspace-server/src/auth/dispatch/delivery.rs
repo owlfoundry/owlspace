@@ -11,15 +11,15 @@ use super::{AGENT_PREFIX, AuthError, AuthService, Credential, dto, error};
 use crate::{
     auth::{
         BearerSurface,
-        channels::read::message_dto,
         extract::{ApiJson, ApiQuery, invalid_request},
-        feed::Feed,
-        kanban::read::category_dto,
     },
     authority::WorkspaceScope,
+    channels::projection::message_dto,
     dispatch::{
         self, AttemptFence, ClaimFence, CompletionOutcome, DeliveryError, Dispatch, HeldClaim,
     },
+    feed::Feed,
+    kanban::projection::category_dto,
 };
 
 #[derive(Deserialize)]

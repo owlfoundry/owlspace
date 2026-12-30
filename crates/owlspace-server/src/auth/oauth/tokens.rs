@@ -270,7 +270,7 @@ async fn exchange_credential(
     let invalid = match raw.map(|value| Secret::parse(value, kind.prefix())) {
         Some(Ok(secret)) => {
             if let Some(row) = credential(
-                &mut *auth.pool.acquire().await?,
+                &mut *auth.state.pool.acquire().await?,
                 kind,
                 &secret,
                 client,
@@ -295,7 +295,7 @@ async fn exchange_credential(
         )
         .bind(client)
         .bind(REFRESH_GRANT)
-        .fetch_optional(&auth.pool)
+        .fetch_optional(&auth.state.pool)
         .await?
             == Some(false)
     {
@@ -401,7 +401,7 @@ pub(super) async fn revoke(
         return Ok(StatusCode::OK);
     };
     let Some(row) = credential(
-        &mut *auth.pool.acquire().await?,
+        &mut *auth.state.pool.acquire().await?,
         kind,
         &secret,
         &client,
