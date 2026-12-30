@@ -1,14 +1,20 @@
 use owlspace_types::instructions::{CreateInstructionItem, InstructionItem};
-use rmcp::model::{CallToolResult, ErrorData};
+use rmcp::{
+    model::{CallToolResult, ErrorData},
+    schemars::{self, JsonSchema},
+};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::super::read::{database, failure, hidden, load_board, workspace_caller};
+use super::super::{
+    read::{database, failure, hidden, load_board, workspace_caller},
+    schema,
+};
 use super::{
-    Access, Server, ToolResponseBudget, caller_scope, claimed_error, invalid, observation_limit,
-    parse, read_conflict,
+    Access, DELIVERY_DESCRIPTION, Server, ToolResponseBudget, caller_scope, claimed_error, invalid,
+    observation_limit, parse, read_conflict,
 };
 use crate::{
     auth::{AuthError, McpCaller, McpPrincipal},
@@ -22,19 +28,27 @@ use crate::{
     instructions::{self, Error, Namespace, Patch},
 };
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 #[expect(
     clippy::struct_field_names,
     reason = "entity selector IDs in the public schema"
 )]
 pub(super) struct Instructions {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "Option<schema::Uuid>", extend("description" = DELIVERY_DESCRIPTION))]
     delivery_id: Option<Uuid>,
+    #[schemars(with = "Option<schema::Uuid>")]
     board_id: Option<Uuid>,
+    #[schemars(with = "Option<schema::Uuid>")]
     column_id: Option<Uuid>,
+    #[schemars(with = "Option<schema::Uuid>")]
     channel_id: Option<Uuid>,
+    #[schemars(with = "Option<schema::Uuid>")]
     machine_id: Option<Uuid>,
+    #[schemars(with = "Option<schema::Uuid>")]
     agent_id: Option<Uuid>,
 }
 
@@ -242,41 +256,50 @@ impl Server {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
-struct Create {
+pub(super) struct Create {
     title: String,
     body: String,
     enabled: Option<bool>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
-struct Edit {
+pub(super) struct Edit {
+    #[schemars(with = "schema::Uuid")]
     id: Uuid,
     old_string: String,
     new_string: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
-struct Update {
+pub(super) struct Update {
+    #[schemars(with = "schema::Uuid")]
     id: Uuid,
     title: Option<String>,
     body: Option<String>,
     enabled: Option<bool>,
+    #[schemars(range(min = i32::MIN, max = i32::MAX))]
     position: Option<i32>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
-struct Delete {
+pub(super) struct Delete {
+    #[schemars(with = "schema::Uuid")]
     id: Uuid,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
-struct List {}
+pub(super) struct List {}
 
 enum Mutation {
     Create(Create),

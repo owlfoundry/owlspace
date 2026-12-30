@@ -1,5 +1,8 @@
 use owlspace_types::memory::{MemoryFile, MemoryFileList, MemoryScope};
-use rmcp::model::{CallToolRequestParams, CallToolResult, ErrorData, Tool, ToolAnnotations};
+use rmcp::{
+    model::{CallToolRequestParams, CallToolResult, ErrorData, Tool, ToolAnnotations},
+    schemars::{self, JsonSchema},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use sqlx::{Postgres, Transaction};
@@ -9,6 +12,7 @@ use uuid::Uuid;
 use super::{
     Server, ToolResponseBudget,
     read::{database, failure, hidden},
+    schema,
 };
 use crate::{
     auth::{AuthError, McpCaller, McpPrincipal},
@@ -36,110 +40,62 @@ pub(super) fn edit_requires_read(name: &str) -> bool {
     matches!(name, "memory_file_edit" | "instruction_edit")
 }
 
-fn tool_metadata(name: &str) -> Option<(&'static str, &'static str, bool)> {
-    Some(match name {
+const DELIVERY_DESCRIPTION: &str = "Supply the active claimed delivery for Personal Context and to keep version observations across related reads and writes.";
+
+pub(super) fn tool(name: &str) -> Option<Tool> {
+    let (description, schema) = match name {
         "get_instructions" => (
             "Read authorized Instructions. Agents can read shared and own Machine and Agent layers without a delivery; supply an active delivery_id for claim-specific layers.",
-            "board_id:u? column_id:u? channel_id:u? machine_id:u? agent_id:u?",
-            true,
+            schema::object::<items::Instructions>(),
         ),
         "instruction_list" => (
             "List Instruction items in a namespace, including disabled items.",
-            "",
-            true,
+            selected_schema::<items::List>(),
         ),
         "instruction_create" => (
             "Create an Instruction item. Agents can write Workspace or owner-exclusive Personal Instructions.",
-            "title:s body:s enabled:b?",
-            false,
+            selected_schema::<items::Create>(),
         ),
         "instruction_edit" => (
             "Replace a unique literal in an Instruction body. Requires both read and write access.",
-            "id:u old_string:s new_string:s",
-            false,
+            selected_schema::<items::Edit>(),
         ),
         "instruction_update" => (
             "Update one or more Instruction fields.",
-            "id:u title:s? body:s? enabled:b? position:p?",
-            false,
+            selected_schema::<items::Update>(),
         ),
-        "instruction_delete" => ("Delete an Instruction item by ID.", "id:u", false),
+        "instruction_delete" => (
+            "Delete an Instruction item by ID.",
+            selected_schema::<items::Delete>(),
+        ),
         "memory_file_view" => (
             "List Memory files or read a file and its revision. Line bounds are inclusive and 1-based.",
-            "path:s? start_line:i? end_line:i?",
-            true,
+            selected_schema::<View>(),
         ),
         "memory_file_grep" => (
             "Search Memory for a case-insensitive literal in bounded lines.",
-            "query:s path_prefix:s? limit:i?",
-            true,
+            selected_schema::<Grep>(),
         ),
         "memory_file_create" => (
             "Create a Memory file at an unused path.",
-            "path:s content:s",
-            false,
+            selected_schema::<Content>(),
         ),
         "memory_file_edit" => (
             "Replace an exact, unique, nonempty substring in a Memory file. Requires both read and write access.",
-            "path:s old_string:s new_string:s",
-            false,
+            selected_schema::<Edit>(),
         ),
         "memory_file_append" => (
             "Append text starting on a new line, or create a Memory file.",
-            "path:s content:s",
-            false,
+            selected_schema::<Content>(),
         ),
         "memory_file_move" => (
             "Rename a Memory file to an unused path.",
-            "from_path:s to_path:s",
-            false,
+            selected_schema::<Move>(),
         ),
-        "memory_file_delete" => ("Delete a Memory file by path.", "path:s", false),
+        "memory_file_delete" => ("Delete a Memory file by path.", selected_schema::<Delete>()),
         _ => return None,
-    })
-}
-
-pub(super) fn tool(name: &str) -> Option<Tool> {
-    let (description, fields, read_only) = tool_metadata(name)?;
-    let mut properties = Map::from_iter([
-        (
-            "workspace_id".into(),
-            json!({"type":"string","format":"uuid","x-mcp-header":"Workspace-Id"}),
-        ),
-        (
-            "delivery_id".into(),
-            json!({"type":"string","format":"uuid","description":"Supply the active claimed delivery for Personal Context and to keep version observations across related reads and writes."}),
-        ),
-    ]);
-    let mut required = vec!["workspace_id"];
-    if name != "get_instructions" {
-        properties.insert(
-            "scope".into(),
-            json!({"type":"string","enum":["organization", "workspace", "personal"]}),
-        );
-        required.push("scope");
-    }
-    for field in fields.split_whitespace() {
-        let (field, kind) = field.split_once(':').expect("field and type");
-        if !kind.ends_with('?') {
-            required.push(field);
-        }
-        let schema = match (field, kind.trim_end_matches('?')) {
-            ("limit", _) => json!({"type":"integer","minimum":1,"maximum":100,"default":20}),
-            (_, "i") => json!({"type":"integer","minimum":1}),
-            (_, "p") => json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX}),
-            (_, "b") => json!({"type":"boolean"}),
-            (_, "u") => json!({"type":"string","format":"uuid"}),
-            _ => json!({"type":"string"}),
-        };
-        properties.insert(field.into(), schema);
-    }
-    let schema = Map::from_iter([
-        ("type".into(), json!("object")),
-        ("properties".into(), json!(properties)),
-        ("required".into(), json!(required)),
-        ("additionalProperties".into(), json!(false)),
-    ]);
+    };
+    let read_only = action(name) == Some(WorkspaceAction::Read);
     Some(
         Tool::new(name.to_owned(), description, schema).with_annotations(
             ToolAnnotations::new()
@@ -149,6 +105,12 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
                 .open_world(false),
         ),
     )
+}
+
+fn selected_schema<T: JsonSchema>() -> Map<String, Value> {
+    let mut input = schema::object::<Selection>();
+    schema::merge(&mut input, schema::object::<T>());
+    input
 }
 
 fn invalid(message: &'static str) -> ErrorData {
@@ -174,37 +136,58 @@ fn caller_scope(caller: &McpCaller, workspace_id: Uuid) -> Result<WorkspaceScope
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 struct Selection {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[serde(with = "SelectionScope")]
+    #[schemars(with = "SelectionScope")]
     scope: MemoryScope,
+    #[schemars(with = "Option<schema::Uuid>", extend("description" = DELIVERY_DESCRIPTION))]
     delivery_id: Option<Uuid>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
+#[serde(remote = "MemoryScope", rename_all = "snake_case")]
+enum SelectionScope {
+    Organization,
+    Workspace,
+    Personal,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct View {
     path: Option<String>,
+    #[schemars(range(min = 1))]
     start_line: Option<usize>,
+    #[schemars(range(min = 1))]
     end_line: Option<usize>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Grep {
     query: String,
     path_prefix: Option<String>,
+    #[schemars(range(min = 1, max = 100), extend("x-mcp-default" = 20))]
     limit: Option<usize>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Content {
     path: String,
     content: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Edit {
     path: String,
@@ -212,14 +195,16 @@ struct Edit {
     new_string: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Move {
     from_path: String,
     to_path: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Delete {
     path: String,

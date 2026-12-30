@@ -7,6 +7,7 @@ mod context;
 mod groups;
 mod managed;
 mod read;
+mod schema;
 mod skills;
 mod write;
 
