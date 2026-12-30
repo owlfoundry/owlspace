@@ -57,8 +57,9 @@ use tower::ServiceExt as _;
 use url::{Position, Url};
 
 use crate::{
-    auth::{AuthError, AuthService, CursorCodec, MCP_PATH, McpCaller, parse_bearer},
+    auth::{AuthError, AuthService, MCP_PATH, McpCaller, parse_bearer},
     config::SecretValue,
+    feed::CursorCodec,
     files::SpaceFiles,
     jobs::{JobRunner, WakeCoordinator, collect_committed_wake, record_committed_wake},
     presence::with_request_jobs,
@@ -89,7 +90,7 @@ struct Server {
     jobs: JobRunner,
     collaboration: axum::Router,
     files: Option<SpaceFiles>,
-    downloads: crate::auth::files::DownloadSigner,
+    downloads: crate::files::download::DownloadSigner,
     cursor: CursorCodec,
     catalog: Arc<catalog::Catalog>,
     wake: Option<WakeCoordinator>,
@@ -539,9 +540,9 @@ impl AgentMcp {
         signing_secret: &SecretValue,
         provider: Option<Arc<dyn catalog::McpExtensionProvider>>,
     ) -> Result<Self, crate::migrations::MigrationError> {
-        let downloads = crate::auth::files::DownloadSigner::new(signing_secret);
-        let feed = crate::auth::feed::Feed::new(signing_secret, jobs.clone());
-        let collaboration = jobs.auth().collaboration_routes(files, &downloads, feed);
+        let downloads = crate::files::download::DownloadSigner::new(signing_secret);
+        let feed = crate::feed::Feed::new(signing_secret, jobs.clone());
+        let collaboration = collaboration::routes(jobs.auth(), files, &downloads, feed);
         Ok(Self {
             server: Arc::new(Server {
                 auth: jobs.auth().clone(),

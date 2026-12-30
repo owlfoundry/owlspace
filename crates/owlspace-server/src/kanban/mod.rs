@@ -1,6 +1,9 @@
 //! Transactional Kanban workflow. HTTP adapters authenticate human callers and send
 //! the returned Inbox hints after commit; Agents present a live credential here.
 
+pub(crate) mod http;
+pub(crate) mod projection;
+
 use std::{collections::BTreeSet, future::Future, pin::Pin};
 
 use sqlx::{Acquire, PgConnection, Postgres, Transaction};

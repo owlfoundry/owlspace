@@ -234,7 +234,7 @@ pub(super) async fn get(
                   WHERE (target_member.organization_id, target_member.workspace_id, target_member.account_id)
                     = (access.organization_id, access.id, $1) AND target_member.active))))"
     ), crate::authority::human_reader_sql("access"))))
-        .bind(account).bind(actor).bind(service.tenancy == owlspace_types::TenancyMode::SingleOrganization)
+        .bind(account).bind(actor).bind(service.state.tenancy == owlspace_types::TenancyMode::SingleOrganization)
         .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
     tx.commit().await?;
 

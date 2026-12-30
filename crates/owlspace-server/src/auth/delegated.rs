@@ -448,7 +448,7 @@ impl McpCaller {
 
 impl AuthService {
     pub(crate) async fn authenticate_agent_mcp(&self, token: &str) -> Result<McpCaller> {
-        if !token.starts_with(super::fleet::agents::AGENT_PREFIX) {
+        if !token.starts_with(crate::fleet::agents::AGENT_PREFIX) {
             return Err(AuthError::Unauthorized);
         }
         self.authenticate_mcp(token).await
@@ -463,14 +463,14 @@ impl AuthService {
         Ok(caller)
     }
 
-    pub(super) async fn authenticate_bearer_snapshot(
+    pub(crate) async fn authenticate_bearer_snapshot(
         &self,
         tx: &mut Transaction<'_, Postgres>,
         token: &str,
         surface: BearerSurface,
     ) -> Result<McpCaller> {
-        if token.starts_with(super::fleet::agents::AGENT_PREFIX) {
-            let secret = Secret::parse(token, super::fleet::agents::AGENT_PREFIX)?;
+        if token.starts_with(crate::fleet::agents::AGENT_PREFIX) {
+            let secret = Secret::parse(token, crate::fleet::agents::AGENT_PREFIX)?;
             let scope = self.agent_credential_scope(tx, &secret).await?;
             return Ok(McpCaller {
                 credential_id: secret.id,

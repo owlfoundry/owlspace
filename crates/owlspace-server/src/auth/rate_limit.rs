@@ -14,7 +14,7 @@ const WINDOW: Duration = Duration::from_mins(1);
 const MAX_BUCKETS: usize = 16_384;
 
 #[derive(Clone, Copy, Hash, PartialEq, Eq)]
-pub(super) enum Key {
+pub(crate) enum Key {
     Source(Option<IpAddr>),
     Account(Uuid),
 }
@@ -26,7 +26,7 @@ impl From<Uuid> for Key {
 }
 
 #[derive(Default)]
-pub(super) struct Limiter(Mutex<Buckets>);
+pub(crate) struct Limiter(Mutex<Buckets>);
 
 #[derive(Default)]
 struct Buckets {
@@ -43,7 +43,7 @@ struct DownloadBudget {
 }
 
 impl Limiter {
-    pub(super) fn space_download_batch(
+    pub(crate) fn space_download_batch(
         &self,
         actor: FileActor,
         objects: u32,
@@ -55,7 +55,7 @@ impl Limiter {
             .space_download(Instant::now(), actor, objects, bytes)
     }
 
-    pub(super) fn check(
+    pub(crate) fn check(
         &self,
         operation: &'static str,
         key: impl Into<Key>,

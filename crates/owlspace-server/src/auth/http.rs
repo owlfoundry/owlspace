@@ -58,7 +58,7 @@ where
         std::future::ready(
             if origins
                 .next()
-                .is_some_and(|origin| origin.as_bytes() == service.origin.as_bytes())
+                .is_some_and(|origin| origin.as_bytes() == service.state.origin.as_bytes())
                 && origins.next().is_none()
             {
                 Ok(Self)
@@ -121,7 +121,7 @@ impl FromRequestParts<AuthService> for SetupPending {
 
 // The socket address comes from Axum's listener, not forwarding headers.
 // In-process routers have a deterministic fallback local to this service.
-pub(super) struct Source(pub(super) super::rate_limit::Key);
+pub(crate) struct Source(pub(crate) super::rate_limit::Key);
 
 impl<S: Send + Sync> FromRequestParts<S> for Source {
     type Rejection = std::convert::Infallible;
@@ -146,7 +146,10 @@ impl AuthService {
         files: Option<&crate::files::SpaceFiles>,
         discovery: crate::BrowserDiscovery,
     ) -> Result<Router> {
-        use super::files::{self as file_http, DownloadSigner, Surface};
+        use crate::files::{
+            download::DownloadSigner,
+            http::{self as file_http, Surface},
+        };
         let download_signer = DownloadSigner::new(secret);
         let mut browser = super::oauth::browser_routes()
             .route("/auth/owlauth/config", get(owlauth_config))
@@ -158,7 +161,7 @@ impl AuthService {
             )
             .route("/auth/session/renew", post(renew_session))
             .route("/accounts/{account}/avatar", get(super::avatar::get))
-            .merge(super::administration::routes(self.tenancy))
+            .merge(super::administration::routes(self.state.tenancy))
             .route("/auth/invite", post(accept_invite))
             .route(
                 "/organizations/{org}/pat-credentials",
@@ -172,37 +175,40 @@ impl AuthService {
             .route("/pats", post(mint_pat))
             .route("/pat-exchange-codes", post(mint_code))
             .merge(Self::browser_fleet_routes())
-            .merge(super::fleet::cloud_http::browser_routes())
-            .merge(super::feed::routes())
+            .merge(crate::fleet::cloud_http::browser_routes())
+            .merge(crate::feed::routes())
             .merge(super::webhooks::routes())
             .merge(super::dispatch::routes(Surface::Browser))
-            .merge(super::channels::routes(Surface::Browser, files))
-            .merge(super::kanban::routes(Surface::Browser, files))
-            .merge(super::attachments::routes(
+            .merge(crate::channels::http::routes(Surface::Browser, files))
+            .merge(crate::kanban::http::routes(Surface::Browser, files))
+            .merge(crate::kanban::http::chat_attachments::routes(
                 Surface::Browser,
                 files,
                 &download_signer,
             ))
             .merge(file_http::routes(Surface::Browser, files, &download_signer));
         let mut routes = Self::machine_fleet_routes()
-            .merge(super::oauth::routes(&self.base_path))
+            .merge(super::oauth::routes(&self.state.base_path))
             .merge(super::dispatch::routes(Surface::Machine))
             .route("/api/machine/pat-exchange", post(exchange_pat))
             .route("/api/machine/whoami", get(super::identity::http))
-            .merge(super::directory::routes())
-            .merge(super::feed::machine_routes())
+            .merge(crate::fleet::directory::routes())
+            .merge(crate::feed::machine_routes())
             .merge(file_http::routes(Surface::Machine, files, &download_signer))
-            .merge(super::channels::routes(Surface::Machine, files))
-            .merge(super::kanban::routes(Surface::Machine, files))
-            .merge(super::attachments::routes(
+            .merge(crate::channels::http::routes(Surface::Machine, files))
+            .merge(crate::kanban::http::routes(Surface::Machine, files))
+            .merge(crate::kanban::http::chat_attachments::routes(
                 Surface::Machine,
                 files,
                 &download_signer,
             ));
         if let Some(files) = files {
-            routes = routes.merge(file_http::local_downloads(files, download_signer));
+            routes = routes.merge(crate::files::download::local_downloads(
+                files,
+                download_signer,
+            ));
         }
-        if self.local_password.enabled() {
+        if self.state.local_password.enabled() {
             browser = browser
                 .route("/setup", get(setup_available).post(setup))
                 .route("/auth/login", post(login))
@@ -213,7 +219,7 @@ impl AuthService {
                 .route("/accounts", post(owner_create))
                 .route("/accounts/{account}/password-reset", post(issue_reset));
         }
-        if self.tenancy == TenancyMode::SingleOrganization {
+        if self.state.tenancy == TenancyMode::SingleOrganization {
             browser = browser
                 .route("/accounts", get(list_accounts))
                 .route("/accounts/{account}/disable", post(disable))
@@ -223,24 +229,24 @@ impl AuthService {
                     post(revoke_all_sessions),
                 );
         }
-        if self.owlauth.is_some() {
+        if self.state.owlauth.is_some() {
             browser = browser.route("/auth/owlauth/login", post(start_owlauth));
             routes = routes
                 .route(CALLBACK, get(owlauth_callback))
                 .route("/api/webhooks/owlauth", post(webhook));
         }
         Ok(routes
-            .merge(super::fleet::cloud_http::public_routes())
+            .merge(crate::fleet::cloud_http::public_routes())
             .nest("/api/browser", browser)
             .layer(Extension(super::oauth::OAuth::new(secret)?))
-            .layer(Extension(super::feed::Feed::new(secret, jobs)))
+            .layer(Extension(crate::feed::Feed::new(secret, jobs)))
             .layer(DefaultBodyLimit::max(64 * 1024))
             .layer(middleware::from_fn(no_store))
             .with_state(self.clone()))
     }
 }
 
-pub(super) const CONTENT_JSON_LIMIT: DefaultBodyLimit = DefaultBodyLimit::max(2 * 1024 * 1024);
+pub(crate) const CONTENT_JSON_LIMIT: DefaultBodyLimit = DefaultBodyLimit::max(2 * 1024 * 1024);
 
 async fn no_store(request: Request, next: Next) -> Response {
     let mut response = next.run(request).await;
@@ -328,7 +334,7 @@ async fn setup(
     source: Source,
     Json(input): Json<LocalSetup>,
 ) -> Result<impl IntoResponse> {
-    service.limiter.check("setup", source.0, 10)?;
+    service.state.limiter.check("setup", source.0, 10)?;
     let account_id = service.bootstrap(input).await?;
     Ok((StatusCode::CREATED, Json(HumanAccount { account_id })))
 }
@@ -354,7 +360,7 @@ async fn login(
     headers: HeaderMap,
     Json(input): Json<PasswordLogin>,
 ) -> Result<impl IntoResponse> {
-    service.limiter.check("login", source.0, 10)?;
+    service.state.limiter.check("login", source.0, 10)?;
     let prior = service.replaced_session(&headers).await?;
     let session = service.login(input, prior).await?;
     establish(session)
@@ -367,7 +373,7 @@ async fn signup(
     headers: HeaderMap,
     Json(input): Json<LocalRegistration>,
 ) -> Result<impl IntoResponse> {
-    service.limiter.check("signup", source.0, 5)?;
+    service.state.limiter.check("signup", source.0, 5)?;
     let prior = service.replaced_session(&headers).await?;
     let session = service.signup(input, None, prior).await?;
     establish(session)
@@ -380,7 +386,10 @@ async fn invite_registration(
     headers: HeaderMap,
     Json(input): Json<InviteRegistration>,
 ) -> Result<impl IntoResponse> {
-    service.limiter.check("invite-registration", source.0, 30)?;
+    service
+        .state
+        .limiter
+        .check("invite-registration", source.0, 30)?;
     let prior = service.replaced_session(&headers).await?;
     let session = service
         .signup(input.registration, Some(&input.token), prior)
@@ -555,6 +564,7 @@ async fn change_account(
     expected_revision: i64,
 ) -> Result<StatusCode> {
     service
+        .state
         .limiter
         .check("account-change", session.account_id(), 10)?;
     // Reject non-owners before contacting the upstream identity or exposing target state.
@@ -640,7 +650,10 @@ async fn complete_reset(
     source: Source,
     Json(input): Json<PasswordResetCompletion>,
 ) -> Result<Response> {
-    service.limiter.check("reset-complete", source.0, 30)?;
+    service
+        .state
+        .limiter
+        .check("reset-complete", source.0, 30)?;
     service
         .complete_reset(&input.token, input.new_password)
         .await?;
@@ -700,7 +713,7 @@ async fn exchange_pat(
     source: Source,
     Json(input): Json<PatExchange>,
 ) -> Result<impl IntoResponse> {
-    service.limiter.check("pat-exchange", source.0, 60)?;
+    service.state.limiter.check("pat-exchange", source.0, 60)?;
     Ok(Json(service.exchange_pat(&input.code).await?))
 }
 
@@ -708,7 +721,10 @@ async fn owlauth_config(
     State(service): State<AuthService>,
     source: Source,
 ) -> Result<Json<OwlAuthPublicConfig>> {
-    service.limiter.check("owlauth-config", source.0, 60)?;
+    service
+        .state
+        .limiter
+        .check("owlauth-config", source.0, 60)?;
     Ok(Json(service.owlauth_config().await?))
 }
 
@@ -718,7 +734,7 @@ async fn start_owlauth(
     source: Source,
     input: Option<Json<OwlAuthLoginRequest>>,
 ) -> Result<impl IntoResponse> {
-    service.limiter.check("owlauth-start", source.0, 30)?;
+    service.state.limiter.check("owlauth-start", source.0, 30)?;
     let input = input.map_or_default(|Json(input)| input);
     if input.provider_key.as_ref().is_some_and(|key| {
         !(1..=64).contains(&key.len())
@@ -750,7 +766,10 @@ async fn owlauth_callback(
     source: Source,
     RawQuery(query): RawQuery,
 ) -> Response {
-    let admission = service.limiter.check("owlauth-callback", source.0, 60);
+    let admission = service
+        .state
+        .limiter
+        .check("owlauth-callback", source.0, 60);
     if let Err(error @ AuthError::RateLimited) = admission {
         return error.into_response();
     }
@@ -779,7 +798,7 @@ async fn owlauth_callback(
         Err(failure) => (
             Redirect::to(&format!(
                 "{}login?auth_error={}",
-                service.base_path,
+                service.state.base_path,
                 failure.code()
             ))
             .into_response(),

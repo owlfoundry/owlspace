@@ -571,7 +571,11 @@ async fn slice(
     let Some(mut pass) = Pass::claim(
         pool,
         start_window,
-        jobs.dispatch().auth.viewer_posting_rate_limit.is_some(),
+        jobs.dispatch()
+            .auth
+            .state
+            .viewer_posting_rate_limit
+            .is_some(),
     )
     .await?
     else {

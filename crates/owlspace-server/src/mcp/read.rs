@@ -14,16 +14,19 @@ use uuid::Uuid;
 
 use super::{Server, collaboration, managed::InvocationCaller};
 use crate::{
-    auth::{
-        AuthError, BearerSurface, McpCaller, McpPrincipal, VisibleWorkspace, board_rows,
-        card_snapshot, cards_with_tasks, channel_dto, column_rows, history_page, parse_card_id,
-    },
+    auth::{AuthError, BearerSurface, McpCaller, McpPrincipal, VisibleWorkspace},
     authority::{HumanCaller, WorkspaceAction, WorkspaceScope},
     automation::{schedules::Schedules, triggers::EventTriggers},
-    channels,
+    channels::{
+        self,
+        projection::{channel_dto, history_page},
+    },
     discussion::fragment,
     files::{self, FileCaller, FileRequestScope, PathLookup, VersionRef},
-    kanban,
+    kanban::{
+        self,
+        projection::{board_rows, card_snapshot, cards_with_tasks, column_rows, parse_card_id},
+    },
 };
 
 pub(super) const LIMIT: i64 = 50;
@@ -801,7 +804,7 @@ impl Server {
                             *value = Value::String(collaboration::query_string(value)?);
                         }
                     }
-                    let query: crate::auth::kanban::CardQuery =
+                    let query: crate::kanban::projection::CardQuery =
                         serde_json::from_value(Value::Object(filters))
                             .map_err(|_| invalid("Invalid Card list filters"))?;
                     let rows = kanban::Kanban::new(&self.auth)

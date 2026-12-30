@@ -9,16 +9,14 @@ use axum::{
 use owlspace_types::{auth::AuthFailure, dispatch as dto};
 use uuid::Uuid;
 
-use super::{
-    AuthError, AuthService,
-    files::{Credential, Surface},
-};
+use super::{AuthError, AuthService};
 use crate::{
     dispatch::{EffectiveGuard, GuardOverrides, PolicyError, Threshold, ThresholdSource},
+    files::http::{Credential, Surface},
     kanban::Caller,
 };
 
-use super::fleet::agents::AGENT_PREFIX;
+use crate::fleet::agents::AGENT_PREFIX;
 
 mod delivery;
 pub(crate) use delivery::{channel_message_dto, input_dto};
@@ -65,14 +63,14 @@ pub(super) fn routes(surface: Surface) -> Router<AuthService> {
     routes.layer(Extension(surface))
 }
 
-pub(super) fn human_caller(credential: &Credential) -> Result<Caller<'_>, AuthError> {
+pub(crate) fn human_caller(credential: &Credential) -> Result<Caller<'_>, AuthError> {
     match credential.actor() {
         Caller::Agent(_) => Err(crate::authority::AuthorityError::Denied.into()),
         caller => Ok(caller),
     }
 }
 
-pub(super) fn resume_key(headers: &HeaderMap) -> Result<String, AuthError> {
+pub(crate) fn resume_key(headers: &HeaderMap) -> Result<String, AuthError> {
     headers.get("idempotency-key").map_or_else(
         || Ok(Uuid::new_v4().to_string()),
         |value| {
@@ -120,7 +118,7 @@ const fn policy_dto(value: GuardOverrides) -> dto::LoopGuardPolicy {
     }
 }
 
-pub(super) fn effective_guard(
+pub(crate) fn effective_guard(
     value: EffectiveGuard,
     anchor: dto::LoopGuardSource,
 ) -> dto::EffectiveLoopGuard {
@@ -139,7 +137,7 @@ pub(super) fn effective_guard(
     }
 }
 
-pub(super) const fn task_dto(task: crate::dispatch::TaskObservation) -> dto::TaskObservation {
+pub(crate) const fn task_dto(task: crate::dispatch::TaskObservation) -> dto::TaskObservation {
     use crate::dispatch::TaskStatus;
     dto::TaskObservation {
         delivery_id: task.delivery_id,

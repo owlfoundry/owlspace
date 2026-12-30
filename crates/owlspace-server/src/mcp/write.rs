@@ -15,15 +15,15 @@ use super::{
     schema,
 };
 use crate::{
-    auth::{
-        McpCaller,
-        channels::write::message_mutation,
-        kanban::write::{card_fields, category, committed_card, location},
-    },
+    auth::McpCaller,
     authority::WorkspaceScope,
     automation::{self, schedules::Schedules, triggers::EventTriggers},
-    channels::{self, Channels},
-    kanban::{self, CardAction, CardChange, Command, Kanban, Revision, links::CardLinkScope},
+    channels::{self, Channels, http::write::message_mutation},
+    kanban::{
+        self, CardAction, CardChange, Command, Kanban, Revision,
+        http::write::{card_fields, category, committed_card, location},
+        links::CardLinkScope,
+    },
 };
 
 mod arguments;
@@ -441,7 +441,8 @@ impl Write<'_> {
             linked_card_ids: body.card_ids.unwrap_or_default(),
             card_numbers: body.card_numbers.unwrap_or_default(),
         };
-        let origin = url::Url::parse(&self.server.auth.origin).expect("validated public origin");
+        let origin =
+            url::Url::parse(&self.server.auth.state.origin).expect("validated public origin");
         let org = self.scope.organization_id.to_string();
         let workspace = self.scope.workspace_id.to_string();
         let committed = Kanban::new(&self.server.auth)
@@ -486,7 +487,7 @@ impl Write<'_> {
     ) -> CardLinkScope<'a> {
         CardLinkScope {
             origin,
-            base_path: self.server.auth.base_path.trim_end_matches('/'),
+            base_path: self.server.auth.state.base_path.trim_end_matches('/'),
             organization: (!self
                 .server
                 .auth
@@ -513,7 +514,8 @@ impl Write<'_> {
         &self,
         args: SendDm,
     ) -> Result<owlspace_types::channels::MessageMutation, ErrorData> {
-        let origin = url::Url::parse(&self.server.auth.origin).expect("validated public origin");
+        let origin =
+            url::Url::parse(&self.server.auth.state.origin).expect("validated public origin");
         let org = self.scope.organization_id.to_string();
         let workspace = self.scope.workspace_id.to_string();
         let result = Channels::new(&self.server.auth)
@@ -571,7 +573,8 @@ impl Write<'_> {
         command: channels::Command,
         key: Option<&str>,
     ) -> Result<owlspace_types::channels::MessageMutation, ErrorData> {
-        let origin = url::Url::parse(&self.server.auth.origin).expect("validated public origin");
+        let origin =
+            url::Url::parse(&self.server.auth.state.origin).expect("validated public origin");
         let org = self.scope.organization_id.to_string();
         let workspace = self.scope.workspace_id.to_string();
         let result = Channels::new(&self.server.auth)
@@ -818,7 +821,7 @@ impl Write<'_> {
         mut download: owlspace_types::files::SpaceFileDownload,
     ) -> owlspace_types::files::SpaceFileDownload {
         if download.url.starts_with('/') {
-            download.url.insert_str(0, &self.server.auth.origin);
+            download.url.insert_str(0, &self.server.auth.state.origin);
         }
         download
     }
@@ -836,7 +839,7 @@ impl Write<'_> {
         };
         let download = match self.caller {
             InvocationCaller::Managed(caller) => {
-                crate::auth::files::managed_space_download(
+                crate::files::download::managed_space_download(
                     auth,
                     files,
                     signer,
@@ -848,7 +851,7 @@ impl Write<'_> {
                 .await
             }
             InvocationCaller::Bearer(caller) => {
-                crate::auth::files::space_download(
+                crate::files::download::space_download(
                     auth,
                     files,
                     signer,
@@ -900,15 +903,15 @@ impl Write<'_> {
             )
             .await
             .map_err(failure)?;
-        Ok(crate::auth::files::version_dto(version))
+        Ok(crate::files::version_dto(version))
     }
 
     async fn get_attachment_download_url(
         &self,
         args: Attachment,
     ) -> Result<owlspace_types::files::SpaceFileDownload, ErrorData> {
-        use crate::auth::attachments::mcp_managed_download;
         use crate::files::chat::ChatSource;
+        use crate::kanban::http::chat_attachments::mcp_managed_download;
         let source = ChatSource {
             scope: self.scope,
             attachment_id: args.attachment_id,
@@ -947,8 +950,8 @@ impl Write<'_> {
         ),
         ErrorData,
     > {
-        use crate::auth::{attachments::mcp_attachment, files as wire};
         use crate::files::chat::ChatDownload;
+        use crate::{files::download as wire, kanban::http::chat_attachments::mcp_attachment};
         let files = self.files()?;
         let auth = &self.server.auth;
         let meta = mcp_attachment(
@@ -990,8 +993,8 @@ impl Write<'_> {
         &self,
         args: Promote,
     ) -> Result<owlspace_types::files::SpaceFileVersion, ErrorData> {
-        use crate::auth::attachments::{mcp_attachment, mcp_managed_attachment};
         use crate::files::chat::{ChatSource, Promotion};
+        use crate::kanban::http::chat_attachments::{mcp_attachment, mcp_managed_attachment};
         if args.scope != owlspace_types::files::SpaceFileScope::Workspace {
             return Err(invalid("Chat File sources are Workspace-scoped"));
         }
@@ -1056,6 +1059,6 @@ impl Write<'_> {
                 version
             }
         };
-        Ok(crate::auth::files::version_dto(version))
+        Ok(crate::files::version_dto(version))
     }
 }

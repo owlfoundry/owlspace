@@ -91,7 +91,7 @@ impl CoreWs {
         let mut origins = headers.get_all(header::ORIGIN).iter();
         if origins
             .next()
-            .is_none_or(|origin| origin.as_bytes() != self.auth.origin.as_bytes())
+            .is_none_or(|origin| origin.as_bytes() != self.auth.state.origin.as_bytes())
             || origins.next().is_some()
         {
             return Err(AuthError::BrowserProof);
@@ -500,6 +500,7 @@ impl AuthService {
         let visible = crate::channels::read_sql("c", "reader.account_id", "reader.kind");
         let reader = crate::authority::human_reader_sql("facts");
         let provider = self
+            .state
             .owlauth
             .as_ref()
             .map(|provider| provider.session_issuer());
@@ -526,9 +527,9 @@ impl AuthService {
                      SELECT 1 FROM channels c WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND {visible}))"
         )))
         .bind(scope.organization_id).bind(scope.workspace_id).bind(channel)
-        .bind(self.authority.authorizer().single_organization()).bind(self.local_password.enabled())
+        .bind(self.authority.authorizer().single_organization()).bind(self.state.local_password.enabled())
         .bind(provider.map(|(project, _)| project)).bind(provider.map(|(_, app)| app))
-        .bind(inbox).fetch_all(&self.pool).await?;
+        .bind(inbox).fetch_all(&self.state.pool).await?;
         Ok(carriers)
     }
 }

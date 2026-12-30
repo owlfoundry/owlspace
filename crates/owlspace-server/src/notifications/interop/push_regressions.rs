@@ -95,7 +95,7 @@ pub(super) async fn switch_and_invite(f: &Fixture, v: &Verifier, owner: &Browser
         },
     )
     .unwrap();
-    auth.web_push_enabled = true;
+    auth.configure().web_push_enabled = true;
     // Run the production extractor before the switch, then resume the production PUT handler.
     let (mut parts, ()) = Request::builder()
         .header("origin", ORIGIN)

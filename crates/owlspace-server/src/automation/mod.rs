@@ -1006,7 +1006,7 @@ impl MutationResult {
         }
         if let Some(deadline) = self.deadline {
             crate::jobs::record_committed_wake(deadline);
-            auth.dispatch_wake.arm_earlier(deadline);
+            auth.state.dispatch_wake.arm_earlier(deadline);
         }
         self.revision
     }

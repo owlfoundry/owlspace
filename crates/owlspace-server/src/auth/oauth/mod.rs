@@ -95,7 +95,7 @@ pub(super) fn browser_routes() -> Router<AuthService> {
 
 impl AuthService {
     pub(crate) fn mcp_resource(&self) -> String {
-        format!("{}{MCP_PATH}", self.origin)
+        format!("{}{MCP_PATH}", self.state.origin)
     }
 }
 
@@ -107,18 +107,18 @@ fn resource_metadata(resource: &str, origin: &str) -> Json<serde_json::Value> {
 }
 
 async fn exact_resource(State(auth): State<AuthService>) -> Json<serde_json::Value> {
-    resource_metadata(&auth.mcp_resource(), &auth.origin)
+    resource_metadata(&auth.mcp_resource(), &auth.state.origin)
 }
 
 async fn origin_resource(State(auth): State<AuthService>) -> Json<serde_json::Value> {
-    resource_metadata(&auth.origin, &auth.origin)
+    resource_metadata(&auth.state.origin, &auth.state.origin)
 }
 
 async fn discovery(State(auth): State<AuthService>) -> Json<serde_json::Value> {
-    let issuer = auth.origin.as_ref();
+    let issuer = auth.state.origin.as_ref();
     Json(json!({
         "issuer": issuer,
-        "authorization_endpoint": format!("{issuer}{}oauth/authorize", auth.base_path),
+        "authorization_endpoint": format!("{issuer}{}oauth/authorize", auth.state.base_path),
         "token_endpoint": format!("{issuer}/api/oauth/token"),
         "revocation_endpoint": format!("{issuer}/api/oauth/revoke"),
         "registration_endpoint": format!("{issuer}/api/oauth/register"),
@@ -330,7 +330,7 @@ fn consent_location(auth: &AuthService, query: OAuthAuthorizationQuery) -> Strin
         .into_iter()
         .filter_map(|(key, value)| value.map(|v| (key, v))),
     );
-    format!("{}{SPA_CONSENT}?{}", auth.base_path, encoded.finish())
+    format!("{}{SPA_CONSENT}?{}", auth.state.base_path, encoded.finish())
 }
 
 pub(super) fn consent_return_to(auth: &AuthService, path: &str) -> Option<String> {
@@ -363,7 +363,7 @@ async fn authorize(
         Ok(_) => Ok(Redirect::to(&consent_location(&auth, query)).into_response()),
         Err(OAuthError::Bad(code)) => Ok(Redirect::to(&redirect(
             &query.redirect_uri,
-            &auth.origin,
+            &auth.state.origin,
             query.state.as_deref(),
             "error",
             code,

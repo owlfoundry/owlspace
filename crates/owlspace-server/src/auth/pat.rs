@@ -158,7 +158,9 @@ impl AuthService {
         session: &VerifiedSession,
         input: PatRequest,
     ) -> Result<IssuedPat> {
-        self.limiter.check("pat-issue", session.account_id(), 30)?;
+        self.state
+            .limiter
+            .check("pat-issue", session.account_id(), 30)?;
         let grant = Grant::from_request(input)?;
         let session = &self.verify_provider_session(session.clone()).await?;
         let mut tx = self.begin().await?;
@@ -174,7 +176,9 @@ impl AuthService {
         session: &VerifiedSession,
         input: PatRequest,
     ) -> Result<IssuedExchangeCode> {
-        self.limiter.check("code-issue", session.account_id(), 30)?;
+        self.state
+            .limiter
+            .check("code-issue", session.account_id(), 30)?;
         let grant = Grant::from_request(input)?;
         let session = &self.verify_provider_session(session.clone()).await?;
         let mut tx = self.begin().await?;
@@ -349,7 +353,8 @@ impl AuthService {
         id: Uuid,
         exchange: bool,
     ) -> Result<()> {
-        self.limiter
+        self.state
+            .limiter
             .check("credential-revoke", session.account_id(), 30)?;
         let mut tx = self.begin().await?;
         // Revocation is allowed even after Organization membership was removed.

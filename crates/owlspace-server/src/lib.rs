@@ -12,7 +12,9 @@ mod context_observations;
 mod discussion;
 pub mod dispatch;
 pub mod events;
+mod feed;
 pub mod files;
+mod fleet;
 mod gateway;
 mod idempotency;
 pub mod inbox;
@@ -492,7 +494,7 @@ impl ServerBuilder {
             self.tenancy_mode,
             &self.config,
         )?;
-        auth.carrier_gateway = callback.clone();
+        auth.configure().carrier_gateway.clone_from(&callback);
         let browser_only = matches!(operation, HostAccountChange::RevokeSessions);
         let change = match operation {
             HostAccountChange::Suspend => AccountChange::Suspend,
@@ -593,19 +595,20 @@ impl ServerBuilder {
         let files = configured_files(&config, &pool, &self.authority).await?;
         state.browser.base.space_files_enabled = files.is_some();
         let mut auth = AuthService::new(pool.clone(), self.authority, self.tenancy_mode, &config)?;
+        let auth_state = auth.configure();
         if let Some(endpoints) = self.test_composio {
-            auth.connectors.composio = endpoints;
+            auth_state.connectors.composio = endpoints;
         }
-        auth.managed_executor = self.managed_executor;
-        auth.viewer_posting_rate_limit = self.viewer_posting_rate_limit;
-        auth.delivery_instructions = self.delivery_instructions;
-        auth.cloud_drivers = self.cloud_drivers;
-        auth.web_push_enabled = notifications.push.is_some();
-        auth.webhook_key = state.webhook_key.clone();
-        auth.carrier_gateway = callbacks.clone();
+        auth_state.managed_executor = self.managed_executor;
+        auth_state.viewer_posting_rate_limit = self.viewer_posting_rate_limit;
+        auth_state.delivery_instructions = self.delivery_instructions;
+        auth_state.cloud_drivers = self.cloud_drivers;
+        auth_state.web_push_enabled = notifications.push.is_some();
+        auth_state.webhook_key.clone_from(&state.webhook_key);
+        auth_state.carrier_gateway.clone_from(&callbacks);
         let scheduler_wake = jobs::WakeCoordinator::default();
         if config.scheduler == SchedulerMode::Internal {
-            auth.scheduler_wake = Some(scheduler_wake.clone());
+            auth_state.scheduler_wake = Some(scheduler_wake.clone());
         }
         let extension_services = |auth: &AuthService| ExtensionContext {
             pool: pool.clone(),
@@ -636,7 +639,7 @@ impl ServerBuilder {
             scheduler_wake.clone(),
         ));
         due_hooks.insert(0, runtime.clone());
-        auth.cloud_executor = Some(runtime);
+        auth.configure().cloud_executor = Some(runtime);
         let jobs = JobRunner::new(
             pool.clone(),
             dispatch::Dispatch::new(auth.clone()),

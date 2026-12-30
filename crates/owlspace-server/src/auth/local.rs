@@ -36,7 +36,7 @@ struct Credential {
 
 impl AuthService {
     fn require_local(&self) -> Result<()> {
-        if self.local_password.enabled() {
+        if self.state.local_password.enabled() {
             Ok(())
         } else {
             Err(AuthError::NotFound)
@@ -47,13 +47,13 @@ impl AuthService {
         self.require_local()?;
         Ok(
             sqlx::query_scalar("SELECT NOT EXISTS (SELECT 1 FROM accounts)")
-                .fetch_one(&self.pool)
+                .fetch_one(&self.state.pool)
                 .await?,
         )
     }
 
     pub(crate) async fn bootstrap_env(&self, config: &ServerConfig) -> Result<()> {
-        if !self.local_password.enabled() || !self.setup_pending().await? {
+        if !self.state.local_password.enabled() || !self.setup_pending().await? {
             return Ok(());
         }
         let (email, password) = match (&config.bootstrap_admin_email, &config.bootstrap_admin_password) {
@@ -123,7 +123,7 @@ impl AuthService {
         self.require_local()?;
         let email = normalize_email(&input.email).map_err(|_| AuthError::Unauthorized)?;
         let credential: Option<Credential> = sqlx::query_as("SELECT account_id, password_hash, password_version, must_change_password FROM local_credentials WHERE email = $1")
-            .bind(&email).fetch_optional(&self.pool).await?;
+            .bind(&email).fetch_optional(&self.state.pool).await?;
         let hash = credential
             .as_ref()
             .map_or(DUMMY_HASH, |row| row.password_hash.as_str());
@@ -161,7 +161,7 @@ impl AuthService {
         prior: Option<PriorSession>,
     ) -> Result<NewSession> {
         self.require_local()?;
-        if invite.is_none() && !self.signup_enabled {
+        if invite.is_none() && !self.state.signup_enabled {
             return Err(AuthError::NotFound);
         }
         let email = normalize_email(&input.email)?;
@@ -208,7 +208,8 @@ impl AuthService {
     }
 
     pub(super) async fn accept_invite(&self, session: &VerifiedSession, token: &str) -> Result<()> {
-        self.limiter
+        self.state
+            .limiter
             .check("invite-accept", session.account_id(), 10)?;
         let mut tx = self.begin().await?;
         let caller = self.fence_session(&mut tx, session).await?;
@@ -239,7 +240,8 @@ impl AuthService {
         session: &VerifiedSession,
         input: LocalRegistration,
     ) -> Result<Uuid> {
-        self.limiter
+        self.state
+            .limiter
             .check("account-create", session.account_id(), 10)?;
         self.require_local()?;
         // Take the expensive password hash only after an initial owner check.
@@ -295,7 +297,8 @@ impl AuthService {
         session: &VerifiedSession,
         input: PasswordChange,
     ) -> Result<()> {
-        self.limiter
+        self.state
+            .limiter
             .check("password-change", session.account_id(), 10)?;
         let version = self
             .verify_current_password(session, input.current_password)
@@ -322,14 +325,15 @@ impl AuthService {
         session: &VerifiedSession,
         password: String,
     ) -> Result<i64> {
-        self.limiter
+        self.state
+            .limiter
             .check("password-verify", session.account_id(), 10)?;
         self.require_local()?;
         let (hash, version): (String, i64) = sqlx::query_as(
             "SELECT password_hash, password_version FROM local_credentials WHERE account_id = $1",
         )
         .bind(session.account_id())
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.state.pool)
         .await?
         .ok_or(AuthError::Unauthorized)?;
         if !self.verify_password(password, hash).await? {
@@ -343,7 +347,8 @@ impl AuthService {
         session: &VerifiedSession,
         account: Uuid,
     ) -> Result<PasswordResetIssued> {
-        self.limiter
+        self.state
+            .limiter
             .check("reset-issue", session.account_id(), 10)?;
         self.require_local()?;
         let session = &self.verify_provider_session(session.clone()).await?;
@@ -361,7 +366,7 @@ impl AuthService {
         Ok(PasswordResetIssued {
             reset_path: format!(
                 "{}reset-password/{}",
-                self.base_path,
+                self.state.base_path,
                 secret.encode(RESET_PREFIX)
             ),
         })
@@ -375,7 +380,7 @@ impl AuthService {
             WHERE id = $1 AND consumed_at IS NULL AND expires_at > clock_timestamp()",
         )
         .bind(secret.id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(&self.state.pool)
         .await?
         .ok_or(AuthError::Unauthorized)?;
         if !matches_digest(&verifier, &secret.verifier()) {
@@ -417,6 +422,7 @@ impl AuthService {
             return Err(AuthError::Invalid);
         }
         let slot = self
+            .state
             .password_workers
             .clone()
             .try_acquire_owned()
@@ -438,6 +444,7 @@ impl AuthService {
             return Ok(false);
         }
         let slot = self
+            .state
             .password_workers
             .clone()
             .try_acquire_owned()
