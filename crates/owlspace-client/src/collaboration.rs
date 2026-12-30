@@ -1,7 +1,8 @@
 use owlspace_types::{
     InboxNoticesResponse, InboxResponse, NotificationCategory, NotificationIdsRequest,
+    discussion::{AttachmentOwnerKind, AttachmentPage},
     identity::{DirectoryAgents, DirectoryMembers, WhoAmI},
-    kanban::{AttachmentOwnerKind, AttachmentPage, CardFollow},
+    kanban::CardFollow,
 };
 use reqwest::{Method, header::AUTHORIZATION};
 use serde::Serialize;

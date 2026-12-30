@@ -141,6 +141,8 @@ impl AuthService {
         headers: &HeaderMap,
     ) -> Result<(VerifiedSession, SessionLive)> {
         let secret = Secret::parse(cookie(headers, COOKIE).ok_or(AuthError::Unauthorized)?, "")?;
+        // Active sessions can outlive the 14-day replacement-login guard. Renewal
+        // must not reissue the binding, because a delayed renewal could replace it.
         if let Some(binding) = unique_cookie(headers, SESSION_BINDING_COOKIE)?
             && binding
                 != secret

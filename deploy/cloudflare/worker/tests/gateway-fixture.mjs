@@ -59,6 +59,7 @@ async function coreFixture(t) {
   const state = {
     auth: [],
     events: [],
+    eventJson: [],
     requests: [],
     epoch: 0,
     holdOpen: null,
@@ -84,7 +85,8 @@ async function coreFixture(t) {
     if (path === "/internal/ws/auth" || path === "/internal/ws/event") {
       const chunks = [];
       for await (const chunk of req) chunks.push(chunk);
-      const body = JSON.parse(Buffer.concat(chunks));
+      const json = Buffer.concat(chunks).toString();
+      const body = JSON.parse(json);
       if (path.endsWith("/auth")) {
         state.auth.push(body.kind);
         if (body.workspace_id !== workspace) return respond(res, 403);
@@ -115,6 +117,7 @@ async function coreFixture(t) {
         return respond(res, 200, carrier);
       }
       state.events.push(body);
+      state.eventJson.push(json);
       if (body.event.type === "ws_open" && state.holdOpen) {
         const gate = state.holdOpen;
         state.holdOpen = null;

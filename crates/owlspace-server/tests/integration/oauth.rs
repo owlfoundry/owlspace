@@ -1169,7 +1169,7 @@ async fn browser_grants_and_membership_changes_are_account_workspace_and_role_sc
             &f.app,
             Method::POST,
             &format!("{BROWSER}/accounts/{member_id}/disable"),
-            Value::Null,
+            json!({"expected_revision":1}),
             Some(&f.owner),
         )
         .await,

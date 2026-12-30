@@ -10,8 +10,8 @@ use axum::{
 };
 use futures_util::TryStreamExt as _;
 use owlspace_types::{
+    discussion::{Attachment, AttachmentOwner},
     files::SpaceFileUploadIntent,
-    kanban::{Attachment, AttachmentOwner},
 };
 
 use super::{

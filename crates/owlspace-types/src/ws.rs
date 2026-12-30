@@ -81,9 +81,6 @@ pub enum MachineWsFrame {
         attempt_generation: i64,
         folders_revision: i64,
         reason: WakeupRefusalReason,
-        /// The daemon has ruled out a transient preparation race.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        confirmed_incompatible: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
         blocker_delivery_id: Option<Uuid>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -196,6 +193,16 @@ pub enum GatewayUnavailableReason {
 pub struct GatewayUnavailable {
     pub reason: GatewayUnavailableReason,
 }
+
+#[utoipa::path(get, path = "/api/browser/ws", tag = "browser",
+    params(("workspace_id" = Uuid, Query)), security(("browser_session" = [], "origin" = [])),
+    responses((status = 101, description = "Browser workspace invalidation socket"),
+        (status = 400, description = "Invalid workspace query or WebSocket upgrade"),
+        (status = 401, description = "Invalid Browser session cookies"),
+        (status = 403, description = "Origin or Workspace denied"),
+        (status = 503, description = "Gateway or Core unavailable")))]
+#[allow(dead_code)]
+pub(crate) fn browser_socket() {}
 
 #[utoipa::path(get, path = "/api/machine/ws", tag = "fleet",
     params(("workspace_id" = Uuid, Query), ("generation" = Uuid, Query)), security(("machine_bearer" = [])),

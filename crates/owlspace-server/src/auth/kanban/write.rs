@@ -515,7 +515,7 @@ async fn apply_card(
     .await
 }
 
-pub(super) const fn revision(id: Uuid, expected: i64) -> Revision {
+pub(in crate::auth) const fn revision(id: Uuid, expected: i64) -> Revision {
     Revision { id, expected }
 }
 

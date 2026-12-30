@@ -342,7 +342,7 @@ async fn browser_sessions_reserve_local_or_tagged_recipients_and_kick_inline() {
         &f.app,
         Method::POST,
         &format!("{BROWSER}/accounts/{account}/disable"),
-        Value::Null,
+        json!({"expected_revision":1}),
         Some(&f.owner),
     )
     .await;

@@ -65,8 +65,27 @@ export function createInternalCoreClient(options: CoreClientOptions) {
     ) {
       return client.POST("/internal/ws/auth", { body, headers });
     },
-    event(body: components["schemas"]["WsEventRequest"]) {
-      return client.POST("/internal/ws/event", { body, parseAs: "text" });
+    event(body: {
+      carrier: components["schemas"]["WsCarrier"];
+      event:
+        | Exclude<components["schemas"]["WsEvent"], { type: "machine_frame" }>
+        | { type: "machine_frame"; frame: string };
+    }) {
+      const { carrier, event } = body;
+      if (event.type !== "machine_frame") {
+        return client.POST("/internal/ws/event", {
+          body: { carrier, event },
+          parseAs: "text",
+        });
+      }
+      // Keep the validated JSON object verbatim, including integers beyond JS precision.
+      // The serializer embeds it directly; only Core deserializes the business schema.
+      return client.POST("/internal/ws/event", {
+        body: body as unknown as components["schemas"]["WsEventRequest"],
+        bodySerializer: () =>
+          `{"carrier":${JSON.stringify(carrier)},"event":{"type":"machine_frame","frame":${event.frame}}}`,
+        parseAs: "text",
+      });
     },
   };
 }

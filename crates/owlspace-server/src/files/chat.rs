@@ -14,6 +14,17 @@ use super::{
     quota,
 };
 
+mod metadata;
+mod references;
+
+pub(crate) use metadata::{
+    Metadata, live_payload, managed_attachment_reader, managed_metadata, metadata, metadata_page,
+    readable_mcp_metadata, readable_metadata,
+};
+pub(crate) use references::{
+    AttachmentOwner, References, read_comment, remove, retention_cutoff, visible_chat_usage,
+};
+
 /// An attachment's durable payload metadata. Its owner determines visibility and mutability.
 #[derive(Clone, Debug, sqlx::FromRow)]
 pub struct ChatFile {
@@ -105,7 +116,7 @@ pub trait ChatOwner: Send + Sync {
         after: Option<FifoCursor>,
         limit: i64,
     ) -> FileFuture<'a, Vec<ChatVictim>> {
-        Box::pin(crate::kanban::attachments::fifo_page(db, org, after, limit))
+        Box::pin(references::fifo_page(db, org, after, limit))
     }
     /// Tombstone selected rows in their original Workspace and return what changed.
     fn tombstone<'a>(
@@ -115,7 +126,7 @@ pub trait ChatOwner: Send + Sync {
         ids: &'a [Uuid],
         at: OffsetDateTime,
     ) -> FileFuture<'a, Vec<ChatTombstone>> {
-        Box::pin(crate::kanban::attachments::tombstone(db, scope, ids, at))
+        Box::pin(references::tombstone(db, scope, ids, at))
     }
     /// Create or update the owner and associate all published attachments atomically.
     fn attach<'a>(

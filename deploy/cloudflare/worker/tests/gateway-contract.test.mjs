@@ -324,33 +324,7 @@ for (const mode of ["rust", "wrangler"]) {
           }),
         };
         const before = state.events.length;
-        if (inbound.type === "receipt") {
-          first.socket.send(
-            JSON.stringify({ type: "not_accepted", reason: "capacity" }),
-          );
-          first.socket.send(
-            JSON.stringify({
-              ...inbound,
-              type: "not_accepted",
-              reason: "capacity",
-            }),
-          );
-          first.socket.send(
-            JSON.stringify({
-              ...inbound,
-              type: "not_accepted",
-              folders_revision: frame.folders_revision,
-              reason: "deferred",
-            }),
-          );
-        }
-        first.socket.send(
-          JSON.stringify(
-            inbound.type === "receipt"
-              ? { ...inbound, unknown: "must stay at the gateway" }
-              : inbound,
-          ),
-        );
+        first.socket.send(JSON.stringify(inbound));
         assert.deepEqual(
           await until(() => state.events[before], `forwarded ${inbound.type}`),
           {
@@ -359,6 +333,43 @@ for (const mode of ["rust", "wrangler"]) {
           },
         );
       }
+
+      const before = state.events.length;
+      for (const malformed of [
+        "{",
+        "null",
+        "[]",
+        JSON.stringify({}),
+        JSON.stringify({ type: 1 }),
+        JSON.stringify({ type: "receipt" }),
+        JSON.stringify({ type: "receipt", delivery_id: "not-a-uuid" }),
+      ]) {
+        first.socket.send(malformed);
+      }
+      const id = "57000000-0000-4000-8000-000000000007";
+      const deferredWithoutBlocker = {
+        type: "not_accepted",
+        delivery_id: id,
+        reason: "deferred",
+      };
+      first.socket.send(JSON.stringify(deferredWithoutBlocker));
+      assert.deepEqual(
+        await until(
+          () => state.events[before],
+          "transport accepts malformed business fields",
+        ),
+        {
+          carrier: firstCarrier,
+          event: { type: "machine_frame", frame: deferredWithoutBlocker },
+        },
+      );
+      const raw = `{"type":"future_frame","delivery_id":"${id.replaceAll("-", "")}","folders_revision":9223372036854775807,"extension":{"ok":true}}`;
+      first.socket.send(raw);
+      const forwarded = await until(
+        () => state.eventJson[before + 1],
+        "forwarded raw frame",
+      );
+      assert.ok(forwarded.includes(`"frame":${raw}`), forwarded);
 
       const reconnect = await connect(
         t,

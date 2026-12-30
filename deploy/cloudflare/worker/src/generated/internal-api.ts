@@ -209,8 +209,6 @@ export interface components {
             blocker_claim_generation?: string | null;
             /** Format: uuid */
             blocker_delivery_id?: string | null;
-            /** @description The daemon has ruled out a transient preparation race. */
-            confirmed_incompatible?: boolean | null;
             /** Format: uuid */
             delivery_id: string;
             /** Format: int64 */

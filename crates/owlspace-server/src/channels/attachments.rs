@@ -14,12 +14,12 @@ use crate::{
         FileActor, FileCaller, FileError, FileFuture, SpaceFiles, SpaceVersion, Upload,
         UploadIntent, UploadOwner,
         chat::{
-            AttachmentInfo, AttachmentUpload, ChatDownload, ChatFile, ChatOwner, ChatSource,
-            Promotion,
+            AttachmentInfo, AttachmentOwner, AttachmentUpload, ChatDownload, ChatFile, ChatOwner,
+            ChatSource, Promotion,
         },
         store::DownloadTarget,
     },
-    kanban::{Idempotency, attachments::AttachmentOwner, comment_file_error},
+    idempotency::Idempotency,
 };
 
 use super::{
@@ -382,7 +382,7 @@ impl ChatOwner for Owner<'_> {
             };
             let (mut accounts, mut agents) = management::dm_participants(db, scope, channel)
                 .await
-                .map_err(file_error)?;
+                .map_err(FileError::from)?;
             if let Some(edit) = self.edit {
                 accounts.extend(&edit.content.mentioned_account_ids);
                 agents.extend(&edit.content.mentioned_agent_ids);
@@ -390,13 +390,13 @@ impl ChatOwner for Owner<'_> {
                     edit.content
                         .extend_reply_locks(db, scope, channel, &mut accounts, &mut agents)
                         .await
-                        .map_err(file_error)?;
+                        .map_err(FileError::from)?;
                 }
             }
             self.channels
                 .extend_target_accounts(db, scope, &agents, &mut accounts)
                 .await
-                .map_err(file_error)?;
+                .map_err(FileError::from)?;
             Ok(accounts)
         })
     }
@@ -411,11 +411,13 @@ impl ChatOwner for Owner<'_> {
                 let (op, channel, _) = self
                     .writer(tx, scope, channel_id)
                     .await
-                    .map_err(file_error)?;
-                op.require_post(tx, &channel).await.map_err(file_error)?;
+                    .map_err(FileError::from)?;
+                op.require_post(tx, &channel)
+                    .await
+                    .map_err(FileError::from)?;
                 if let Some(edit) = self.edit {
                     op.authorize_mentions(&channel, &edit.content)
-                        .map_err(file_error)?;
+                        .map_err(FileError::from)?;
                 }
             }
             Ok(())
@@ -436,14 +438,16 @@ impl ChatOwner for Owner<'_> {
             let (op, channel, _) = self
                 .writer(tx, scope, channel_id)
                 .await
-                .map_err(file_error)?;
-            op.require_post(tx, &channel).await.map_err(file_error)?;
+                .map_err(FileError::from)?;
+            op.require_post(tx, &channel)
+                .await
+                .map_err(FileError::from)?;
             match target {
                 MessageTarget::Append {
                     expected_thread_epoch,
                 } => {
                     super::timeline::check_epoch(expected_thread_epoch, channel.thread_epoch)
-                        .map_err(file_error)?;
+                        .map_err(FileError::from)?;
                     Ok(0)
                 }
                 MessageTarget::Edit {
@@ -453,12 +457,12 @@ impl ChatOwner for Owner<'_> {
                     let prior = op
                         .editable(tx, &channel, message_id)
                         .await
-                        .map_err(file_error)?;
+                        .map_err(FileError::from)?;
                     if !op.is_author(&prior) {
                         return Err(AuthorityError::Denied.into());
                     }
                     management::check_revision(expected_revision, prior.revision)
-                        .map_err(file_error)?;
+                        .map_err(FileError::from)?;
                     Ok(AttachmentOwner::Message(message_id)
                         .count(tx, scope)
                         .await?)
@@ -482,7 +486,7 @@ impl ChatOwner for Owner<'_> {
             let (op, channel, can_read) = self
                 .writer(tx, scope, edit.channel_id)
                 .await
-                .map_err(file_error)?;
+                .map_err(FileError::from)?;
             let mutation = match edit.target {
                 MessageTarget::Append {
                     expected_thread_epoch,
@@ -504,7 +508,7 @@ impl ChatOwner for Owner<'_> {
                     .await
                 }
             }
-            .map_err(file_error)?;
+            .map_err(FileError::from)?;
             let message = mutation
                 .message
                 .as_ref()
@@ -520,7 +524,7 @@ impl ChatOwner for Owner<'_> {
             request(scope, actor, edit)?
                 .record(tx, message.id)
                 .await
-                .map_err(comment_file_error)?;
+                .map_err(FileError::from)?;
             *self
                 .pending
                 .lock()
@@ -543,21 +547,23 @@ impl ChatOwner for Owner<'_> {
             let (op, channel, can_read) = self
                 .writer(tx, scope, edit.channel_id)
                 .await
-                .map_err(file_error)?;
-            op.require_post(tx, &channel).await.map_err(file_error)?;
+                .map_err(FileError::from)?;
+            op.require_post(tx, &channel)
+                .await
+                .map_err(FileError::from)?;
             op.authorize_mentions(&channel, &edit.content)
-                .map_err(file_error)?;
+                .map_err(FileError::from)?;
             let Some(id) = request(scope, actor, edit)?
                 .replay(tx)
                 .await
-                .map_err(comment_file_error)?
+                .map_err(FileError::from)?
             else {
                 return Ok(false);
             };
             let committed = op
                 .replayed_message(tx, channel, can_read, id, edit.target)
                 .await
-                .map_err(file_error)?;
+                .map_err(FileError::from)?;
             *self
                 .result
                 .lock()
@@ -583,7 +589,7 @@ impl ChatOwner for Owner<'_> {
                 .channels
                 .project(tx, scope, actor, mutation, can_read)
                 .await
-                .map_err(file_error)?;
+                .map_err(FileError::from)?;
             *self
                 .result
                 .lock()
@@ -604,7 +610,7 @@ impl ChatOwner for Owner<'_> {
                 .channels
                 .resolve(tx, scope, self.caller, WorkspaceAction::Read)
                 .await
-                .map_err(file_error)?;
+                .map_err(FileError::from)?;
             let visible = Reader::scoped_sql("ch", "$4", "$5", 6);
             Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT a.id AS attachment_id,a.storage_key,a.size_bytes,a.sha256,a.content_type,a.created_at,true AS visible
                 FROM attachments a JOIN channel_messages m ON (m.organization_id,m.workspace_id,m.id) = (a.organization_id,a.workspace_id,a.message_id)
@@ -686,20 +692,22 @@ pub(super) fn message_request<'a>(
     fingerprint: (Uuid, MessageTarget, &Content, &[AttachmentUpload]),
 ) -> crate::files::Result<Idempotency<'a>> {
     Idempotency::new_for_ids(scope, actor, "channel.message", key, &fingerprint)
-        .map_err(comment_file_error)
+        .map_err(FileError::from)
 }
 
-fn file_error(error: ChannelError) -> FileError {
-    match error {
-        ChannelError::Authority(error) => error.into(),
-        ChannelError::Credential(error) => error.into(),
-        ChannelError::File(error) => error,
-        ChannelError::Database(error) => error.into(),
-        ChannelError::Revision { current } | ChannelError::DetailRevision { current } => {
-            FileError::Revision { current }
+impl From<ChannelError> for FileError {
+    fn from(error: ChannelError) -> Self {
+        match error {
+            ChannelError::Authority(error) => error.into(),
+            ChannelError::Credential(error) => error.into(),
+            ChannelError::File(error) => error,
+            ChannelError::Database(error) => error.into(),
+            ChannelError::Revision { current } | ChannelError::DetailRevision { current } => {
+                FileError::Revision { current }
+            }
+            ChannelError::ThreadEpoch { current } => FileError::ChatThreadEpoch { current },
+            ChannelError::NotFound => FileError::NotFound,
+            ChannelError::Invalid(message) => FileError::Invalid(message),
         }
-        ChannelError::ThreadEpoch { current } => FileError::ChatThreadEpoch { current },
-        ChannelError::NotFound => FileError::NotFound,
-        ChannelError::Invalid(message) => FileError::Invalid(message),
     }
 }

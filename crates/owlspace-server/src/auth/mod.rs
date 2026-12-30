@@ -2,6 +2,7 @@
 
 mod account_change;
 mod administration;
+pub(crate) mod attachments;
 pub(crate) mod avatar;
 pub(crate) mod channels;
 mod delegated;
@@ -532,7 +533,8 @@ impl AuthService {
             .merge(feed::machine_routes())
             .merge(directory::routes())
             .merge(channels::routes(Surface::Machine, files))
-            .merge(kanban::routes(Surface::Machine, files, signer))
+            .merge(kanban::routes(Surface::Machine, files))
+            .merge(attachments::routes(Surface::Machine, files, signer))
             .layer(axum::Extension(feed))
             .with_state(self.clone())
     }

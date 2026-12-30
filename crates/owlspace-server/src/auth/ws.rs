@@ -328,10 +328,9 @@ impl CoreWs {
                 attempt_generation,
                 folders_revision,
                 reason,
-                confirmed_incompatible,
                 blocker_delivery_id,
                 blocker_claim_generation,
-            } => (
+            } if folders_revision >= 0 => (
                 delivery_id,
                 attempt_generation,
                 Some((
@@ -339,13 +338,7 @@ impl CoreWs {
                     match (reason, blocker_delivery_id, blocker_claim_generation) {
                         (WakeupRefusalReason::Capacity, None, None) => Refusal::Capacity,
                         (WakeupRefusalReason::Draining, None, None) => Refusal::Draining,
-                        (WakeupRefusalReason::Incompatible, None, None) => {
-                            if confirmed_incompatible == Some(true) {
-                                Refusal::ConfirmedIncompatible
-                            } else {
-                                Refusal::Incompatible
-                            }
-                        }
+                        (WakeupRefusalReason::Incompatible, None, None) => Refusal::Incompatible,
                         (WakeupRefusalReason::FoldersUnavailable, None, None) => {
                             Refusal::FoldersUnavailable
                         }
@@ -364,6 +357,7 @@ impl CoreWs {
                     },
                 )),
             ),
+            MachineWsFrame::NotAccepted { .. } => return Err(AuthError::Invalid),
             MachineWsFrame::BindingAck { .. } => {
                 unreachable!("binding acknowledgement handled separately")
             }

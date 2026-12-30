@@ -576,28 +576,10 @@ fn ignored(part: &str) -> bool {
 
 fn checked_part(part: &str) -> std::result::Result<String, Failure> {
     let part: String = part.nfc().collect();
-    let alias = part
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
-    let reserved = matches!(
-        alias.as_str(),
-        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-    ) || alias
-        .strip_prefix("COM")
-        .or_else(|| alias.strip_prefix("LPT"))
-        .is_some_and(|n| {
-            matches!(
-                n,
-                "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-            )
-        });
     if part.is_empty()
         || part.len() > 255
         || part.ends_with(['.', ' '])
-        || reserved
+        || owlspace_types::portable_path::is_windows_reserved_device_name(&part)
         || part
             .chars()
             .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))

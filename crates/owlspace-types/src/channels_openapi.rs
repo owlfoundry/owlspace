@@ -6,14 +6,16 @@ use utoipa::{
     },
 };
 
-use crate::{auth::AuthFailure, channels as dto, files::SpaceFileConflict, kanban::KanbanConflict};
+use crate::{
+    auth::AuthFailure, channels as dto, discussion::RevisionConflict, files::SpaceFileConflict,
+};
 
 struct MessageWriteConflict;
 
 impl PartialSchema for MessageWriteConflict {
     fn schema() -> RefOr<Schema> {
         AnyOfBuilder::new()
-            .item(Ref::from_schema_name(KanbanConflict::name()))
+            .item(Ref::from_schema_name(RevisionConflict::name()))
             .item(Ref::from_schema_name(dto::ThreadEpochConflict::name()))
             .item(Ref::from_schema_name(SpaceFileConflict::name()))
             .into()
@@ -23,7 +25,7 @@ impl PartialSchema for MessageWriteConflict {
 impl ToSchema for MessageWriteConflict {
     fn schemas(schemas: &mut Vec<(String, RefOr<Schema>)>) {
         schemas.extend([
-            (KanbanConflict::name().into(), KanbanConflict::schema()),
+            (RevisionConflict::name().into(), RevisionConflict::schema()),
             (
                 dto::ThreadEpochConflict::name().into(),
                 dto::ThreadEpochConflict::schema(),
@@ -57,8 +59,8 @@ macro_rules! endpoint {
 macro_rules! routes {
     ([$($read:tt)*], [$($write:tt)*] $(, [$($extra:ident),+])? $(, cursor [$($cursor:tt)*])?) => {
         use utoipa::OpenApi;
-        use super::{AuthFailure, KanbanConflict, MessageWriteConflict, Payload, SpaceFileConflict, dto};
-        use crate::{files::SpaceFileUploadIntent, kanban::Attachment};
+        use super::{AuthFailure, RevisionConflict, MessageWriteConflict, Payload, SpaceFileConflict, dto};
+        use crate::{files::SpaceFileUploadIntent, discussion::Attachment};
 
         macro_rules! read {
             ($name:ident, $path:literal, $params:tt, $body:ty) => {
@@ -83,14 +85,14 @@ macro_rules! routes {
         endpoint!(get_channel_message, get "/channels/{channel}/messages/{message}", ($($read)*),
             (("channel" = Uuid, Path), ("message" = Uuid, Path), ("expected_revision" = Option<i64>, Query, minimum = 1)),
             ((status = 200, body = dto::Message $(, headers($($cursor)*))?),
-             (status = 409, body = KanbanConflict), (status = "default", body = AuthFailure)));
+             (status = 409, body = RevisionConflict), (status = "default", body = AuthFailure)));
         write!(create_channel_message, post "/channels/{channel}/messages", (("channel" = Uuid, Path),
             ("Idempotency-Key" = Option<String>, Header, description = "Deduplicates message writes; required when consuming upload intents")), 201, dto::MessageMutation, dto::CreateMessage, MessageWriteConflict);
         write!(edit_channel_message, patch "/channels/{channel}/messages/{message}", (("channel" = Uuid, Path), ("message" = Uuid, Path),
             ("Idempotency-Key" = Option<String>, Header, description = "Deduplicates message writes; required when consuming upload intents")), 200, dto::MessageMutation, dto::EditMessage, MessageWriteConflict);
         endpoint!(delete_channel_message, delete "/channels/{channel}/messages/{message}", ($($write)*),
             (("channel" = Uuid, Path), ("message" = Uuid, Path), ("expected_revision" = i64, Query)),
-            ((status = 204, description = "Message deleted"), (status = 409, body = KanbanConflict), (status = "default", body = AuthFailure)));
+            ((status = 204, description = "Message deleted"), (status = 409, body = RevisionConflict), (status = "default", body = AuthFailure)));
         write!(create_message_upload, post "/channels/{channel}/messages/upload-intents", (("channel" = Uuid, Path), ("Idempotency-Key" = String, Header)),
             201, SpaceFileUploadIntent, dto::CreateMessageUpload, MessageWriteConflict);
         endpoint!(put_local_message_upload, put "/channels/{channel}/messages/upload-intents/{intent}/content", ($($write)*),
@@ -123,7 +125,7 @@ macro_rules! human_routes {
     endpoint!(create_channel, post "/channels", ($($security)*), (),
         ((status = 201, body = dto::Channel), (status = "default", body = AuthFailure)), request_body (content = dto::CreateChannel));
     endpoint!(update_channel, patch "/channels/{channel}", ($($security)*), (("channel" = Uuid, Path)),
-        ((status = 200, body = dto::Channel), (status = 409, body = KanbanConflict), (status = "default", body = AuthFailure)), request_body (content = dto::UpdateChannel));
+        ((status = 200, body = dto::Channel), (status = 409, body = RevisionConflict), (status = "default", body = AuthFailure)), request_body (content = dto::UpdateChannel));
     endpoint!(set_channel_member, put "/channels/{channel}/members/{kind}/{id}", ($($security)*), (("channel" = Uuid, Path), ("kind" = dto::ChannelMemberKind, Path), ("id" = Uuid, Path)),
         ((status = 204, description = "Membership saved"), (status = "default", body = AuthFailure)), request_body (content = dto::SetChannelMember));
     endpoint!(remove_channel_member, delete "/channels/{channel}/members/{kind}/{id}", ($($security)*), (("channel" = Uuid, Path), ("kind" = dto::ChannelMemberKind, Path), ("id" = Uuid, Path)),

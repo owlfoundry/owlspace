@@ -20,5 +20,6 @@ mod fleet;
 mod kanban;
 mod oauth;
 mod pwa;
+mod route_parity;
 mod scheduler;
 mod smoke;

@@ -74,7 +74,6 @@ pub(super) struct Delivery {
     pub pending_since: OffsetDateTime,
     pub reason: Option<String>,
     pub transport_refusal_count: i16,
-    pub legacy_incompatible_retried: bool,
 }
 
 impl Delivery {

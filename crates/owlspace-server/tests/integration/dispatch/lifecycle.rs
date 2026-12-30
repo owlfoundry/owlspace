@@ -490,13 +490,9 @@ async fn machine_event(
         .unwrap()
 }
 
-fn refusal_frame(offer: CarrierFence, reason: &str, confirmed: bool) -> Value {
-    let mut frame = json!({"type":"not_accepted","folders_revision":0,"delivery_id":offer.attempt.delivery_id,
-        "attempt_generation":offer.attempt.attempt_generation,"reason":reason});
-    if confirmed {
-        frame["confirmed_incompatible"] = json!(true);
-    }
-    frame
+fn refusal_frame(offer: CarrierFence, reason: &str) -> Value {
+    json!({"type":"not_accepted","folders_revision":0,"delivery_id":offer.attempt.delivery_id,
+        "attempt_generation":offer.attempt.attempt_generation,"reason":reason})
 }
 
 fn event_wake(response: &axum::response::Response) -> OffsetDateTime {
@@ -543,8 +539,7 @@ async fn websocket_admission_backoff_preserves_dirty_generation_and_duplicate_re
     ] {
         let offer = from_offer(&f, id).await;
         let before = now().await.unwrap();
-        let response =
-            machine_event(&built.router, offer, refusal_frame(offer, reason, false)).await;
+        let response = machine_event(&built.router, offer, refusal_frame(offer, reason)).await;
         let after = now().await.unwrap();
         let retry: OffsetDateTime =
             sqlx::query_scalar("SELECT retry_at FROM deliveries WHERE id=$1")
@@ -571,19 +566,14 @@ async fn websocket_admission_backoff_preserves_dirty_generation_and_duplicate_re
         );
         assert_eq!(dirty().await.unwrap(), episode);
     }
-    let rejected = machine_event(
-        &built.router,
-        offer,
-        refusal_frame(offer, "incompatible", true),
-    )
-    .await;
+    let rejected = machine_event(&built.router, offer, refusal_frame(offer, "incompatible")).await;
     assert_eq!(rejected.status(), StatusCode::NO_CONTENT);
     assert_eq!(row(&f, id).await.0, "receipted");
     assert_eq!(dirty().await.unwrap(), episode);
 }
 
 #[tokio::test]
-async fn websocket_incompatible_ends_confirmed_offers_and_two_legacy_refusals() {
+async fn websocket_incompatible_settles_the_first_refusal() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -593,43 +583,36 @@ async fn websocket_incompatible_ends_confirmed_offers_and_two_legacy_refusals() 
     open_carrier(&f, target.agent_id, &gateway, true).await;
     let built = core_with_gateway(url, Some(gateway.url.clone()), std::convert::identity).await;
     let jobs = built.jobs.unwrap();
-    for confirmed in [true, false] {
-        let (card, id) = reserved(&f, target.agent_id).await;
-        jobs.run_due_jobs(None).await.unwrap();
-        if !confirmed {
-            let offer = from_offer(&f, id).await;
-            let wake = event_wake(
-                &machine_event(
-                    &built.router,
-                    offer,
-                    refusal_frame(offer, "incompatible", false),
-                )
-                .await,
-            );
-            assert!(wake > OffsetDateTime::now_utc());
-            assert_eq!(row(&f, id).await.0, "pending");
-            due(&f, id).await;
-            jobs.run_due_jobs(None).await.unwrap();
-        }
-        let offer = from_offer(&f, id).await;
-        let wake = event_wake(
-            &machine_event(
-                &built.router,
-                offer,
-                refusal_frame(offer, "incompatible", confirmed),
-            )
-            .await,
-        );
-        assert!(wake <= OffsetDateTime::now_utc());
-        let settled: (String, String) =
-            sqlx::query_as("SELECT state,reason FROM deliveries WHERE id=$1")
-                .bind(id)
-                .fetch_one(&f.pool)
+    let (card, id) = reserved(&f, target.agent_id).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let offer = from_offer(&f, id).await;
+    let mut negative_revision = refusal_frame(offer, "capacity");
+    negative_revision["folders_revision"] = json!(-1);
+    for invalid in [
+        negative_revision,
+        refusal_frame(offer, "future_reason"),
+        refusal_frame(offer, "deferred"),
+    ] {
+        assert!(
+            machine_event(&built.router, offer, invalid)
                 .await
-                .unwrap();
-        assert_eq!(settled, ("failed".into(), "executor_refused".into()));
-        assert_eq!(f.state(card.id).await.0, Category::Blocked);
+                .status()
+                .is_client_error()
+        );
+        assert_eq!(row(&f, id).await.0, "offered");
     }
+    let wake = event_wake(
+        &machine_event(&built.router, offer, refusal_frame(offer, "incompatible")).await,
+    );
+    assert!(wake <= OffsetDateTime::now_utc());
+    let settled: (String, String) =
+        sqlx::query_as("SELECT state,reason FROM deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(settled, ("failed".into(), "executor_refused".into()));
+    assert_eq!(f.state(card.id).await.0, Category::Blocked);
 
     let (_, racing) = reserved(&f, target.agent_id).await;
     jobs.run_due_jobs(None).await.unwrap();
@@ -637,11 +620,7 @@ async fn websocket_incompatible_ends_confirmed_offers_and_two_legacy_refusals() 
     let receipt = json!({"type":"receipt","delivery_id":racing,"attempt_generation":offer.attempt.attempt_generation});
     let (accepted, refused) = tokio::join!(
         machine_event(&built.router, offer, receipt),
-        machine_event(
-            &built.router,
-            offer,
-            refusal_frame(offer, "incompatible", true)
-        ),
+        machine_event(&built.router, offer, refusal_frame(offer, "incompatible")),
     );
     assert_eq!(refused.status(), StatusCode::NO_CONTENT);
     if accepted.status() == StatusCode::NO_CONTENT {
@@ -680,7 +659,7 @@ async fn ordinary_refusals_keep_the_first_claim_deadline_until_expiry() {
             .fetch_one(&f.pool)
     };
     let initial_pending = pending_since().await.unwrap();
-    for (index, refusal) in [Refusal::Capacity, Refusal::Draining, Refusal::Incompatible]
+    for (index, refusal) in [Refusal::Capacity, Refusal::Draining]
         .into_iter()
         .enumerate()
     {

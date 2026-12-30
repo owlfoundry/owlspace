@@ -169,12 +169,7 @@ impl FromStr for ProfileAlias {
     type Err = StateError;
 
     fn from_str(value: &str) -> StateResult<Self> {
-        let device = matches!(value, "con" | "prn" | "aux" | "nul")
-            || value
-                .strip_prefix("com")
-                .or_else(|| value.strip_prefix("lpt"))
-                .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'1'..=b'9']));
-        if device
+        if owlspace_types::portable_path::is_windows_reserved_device_name(value)
             || value.is_empty()
             || value.len() > 64
             || !value

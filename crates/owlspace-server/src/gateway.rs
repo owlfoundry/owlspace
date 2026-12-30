@@ -23,10 +23,11 @@ use axum::{
 use futures_util::{StreamExt as _, stream};
 use owlspace_types::ws::{
     BROWSER_WS_PATH, CarrierKind, GatewayPushRequest, GatewayPushResponse, GatewayUnavailable,
-    GatewayUnavailableReason, MACHINE_CARRIER_EPOCH_HEADER, MACHINE_WS_PATH, MachineWsFrame,
-    WakeupRefusalReason, WsAuthRequest, WsCarrier, WsEvent, WsEventRequest,
+    GatewayUnavailableReason, MACHINE_CARRIER_EPOCH_HEADER, MACHINE_WS_PATH, WsAuthRequest,
+    WsCarrier,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use tokio::sync::{mpsc, oneshot};
 use tower::ServiceExt as _;
 use url::Url;
@@ -332,6 +333,21 @@ impl Sockets {
     }
 }
 
+// Serialize the same internal event envelope without deserializing Machine business data.
+#[derive(Serialize)]
+struct GatewayEventRequest<'a> {
+    carrier: &'a WsCarrier,
+    event: GatewayEvent<'a>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+enum GatewayEvent<'a> {
+    WsOpen,
+    WsClosed,
+    MachineFrame { frame: &'a RawValue },
+}
+
 #[derive(Clone)]
 struct Gateway {
     core: Option<CoreTarget>,
@@ -544,13 +560,10 @@ impl Gateway {
             .map_err(|_| ())
     }
 
-    async fn event(&self, carrier: &WsCarrier, event: WsEvent) -> StatusCode {
+    async fn event(&self, carrier: &WsCarrier, event: GatewayEvent<'_>) -> StatusCode {
         self.control(
             "/internal/ws/event",
-            &WsEventRequest {
-                carrier: carrier.clone(),
-                event,
-            },
+            &GatewayEventRequest { carrier, event },
             HeaderMap::new(),
         )
         .await
@@ -564,7 +577,7 @@ impl Gateway {
         let opened = tokio::select! {
             biased;
             _ = &mut close => false,
-            status = self.event(&carrier, WsEvent::WsOpen) => status.is_success() && self.sockets.opened(carrier.epoch),
+            status = self.event(&carrier, GatewayEvent::WsOpen) => status.is_success() && self.sockets.opened(carrier.epoch),
         };
         if opened {
             self.exchange(&mut socket, &carrier, &mut writes, &mut close)
@@ -572,7 +585,7 @@ impl Gateway {
         }
         self.sockets.remove(carrier.epoch);
         let _ = tokio::time::timeout(CONTROL_TIMEOUT, socket.send(Message::Close(None))).await;
-        self.event(&carrier, WsEvent::WsClosed).await;
+        self.event(&carrier, GatewayEvent::WsClosed).await;
     }
 
     async fn exchange(
@@ -585,7 +598,7 @@ impl Gateway {
         // Forward one Machine event at a time. Keep local pings and writes live during
         // ordinary bursts; apply TCP backpressure when the bounded frame queue fills.
         let mut event_task: Option<Pin<Box<dyn Future<Output = StatusCode> + Send + '_>>> = None;
-        let mut queued = VecDeque::new();
+        let mut queued: VecDeque<Box<RawValue>> = VecDeque::new();
         loop {
             tokio::select! {
                 biased;
@@ -594,7 +607,7 @@ impl Gateway {
                     if matches!(result, StatusCode::GONE | StatusCode::UNAUTHORIZED) { break; }
                     event_task = queued.pop_front().map(|frame| {
                         let task: Pin<Box<dyn Future<Output = StatusCode> + Send>> =
-                            Box::pin(self.event(carrier, WsEvent::MachineFrame { frame }));
+                            Box::pin(async move { self.event(carrier, GatewayEvent::MachineFrame { frame: &frame }).await });
                         task
                     });
                 }
@@ -613,7 +626,7 @@ impl Gateway {
                         if event_task.is_some() {
                             queued.push_back(frame);
                         } else {
-                            event_task = Some(Box::pin(self.event(carrier, WsEvent::MachineFrame { frame })));
+                            event_task = Some(Box::pin(async move { self.event(carrier, GatewayEvent::MachineFrame { frame: &frame }).await }));
                         }
                     }
                     None | Some(Err(_) | Ok(Message::Close(_))) => break,
@@ -624,25 +637,22 @@ impl Gateway {
     }
 }
 
-fn parse_machine_frame(text: &str) -> Option<MachineWsFrame> {
-    let mut frame = serde_json::from_str::<MachineWsFrame>(text).ok()?;
-    if let MachineWsFrame::NotAccepted {
-        reason,
-        blocker_delivery_id,
-        blocker_claim_generation,
-        ..
-    } = &mut frame
-    {
-        if *reason == WakeupRefusalReason::Deferred {
-            if blocker_delivery_id.is_none() || blocker_claim_generation.is_none() {
-                return None;
-            }
-        } else {
-            *blocker_delivery_id = None;
-            *blocker_claim_generation = None;
-        }
+fn parse_machine_frame(text: &str) -> Option<Box<RawValue>> {
+    #[derive(Deserialize)]
+    struct Envelope {
+        #[serde(rename = "type")]
+        kind: String,
+        delivery_id: Option<Uuid>,
     }
-    Some(frame)
+
+    if text.len() > FRAME_LIMIT || !text.trim_start().starts_with('{') {
+        return None;
+    }
+    let envelope: Envelope = serde_json::from_str(text).ok()?;
+    if envelope.kind != "binding_ack" && envelope.delivery_id.is_none() {
+        return None;
+    }
+    RawValue::from_string(text.to_owned()).ok()
 }
 
 async fn send(socket: &mut WebSocket, message: Message) -> bool {
@@ -785,4 +795,30 @@ async fn proxy(client: &reqwest::Client, origin: &Url, request: Request) -> Resp
 fn set_path(url: &mut Url, uri: &Uri) {
     url.set_path(uri.path());
     url.set_query(uri.query());
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{FRAME_LIMIT, parse_machine_frame};
+
+    #[test]
+    fn machine_frames_are_bounded_transport_envelopes() {
+        for invalid in [
+            "{",
+            "null",
+            "[]",
+            r#"{"type":1}"#,
+            r#"{"type":"receipt"}"#,
+            r#"{"type":"receipt","delivery_id":"invalid"}"#,
+        ] {
+            assert!(parse_machine_frame(invalid).is_none(), "{invalid}");
+        }
+        let raw = r#"{"type":"future_frame","delivery_id":"57000000000040008000000000000007","n":9223372036854775807}"#;
+        assert_eq!(parse_machine_frame(raw).unwrap().get(), raw);
+        assert!(parse_machine_frame(&format!("{raw}{}", " ".repeat(FRAME_LIMIT))).is_none());
+        assert!(
+            parse_machine_frame(r#"{"type":"binding_ack","binding_version":"Core checks this"}"#)
+                .is_some()
+        );
+    }
 }

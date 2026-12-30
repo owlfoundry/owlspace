@@ -692,7 +692,7 @@ async fn workspace_usage(
     let authority = auth.authority.usage_limits(&mut tx, path.org).await?;
     let automation = auth.authority.automation_limits(&mut tx, scope).await?;
     (usage.chat_files_bytes, usage.chat_files_reserved_bytes) =
-        crate::kanban::attachments::visible_chat_usage(
+        crate::files::chat::visible_chat_usage(
             &mut tx,
             auth.authority.authorizer(),
             scope.organization_id,

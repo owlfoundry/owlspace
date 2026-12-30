@@ -363,7 +363,7 @@ struct Promote {
     #[serde(default)]
     scope: owlspace_types::files::SpaceFileScope,
     #[serde(flatten)]
-    body: dto::PromoteAttachment,
+    body: owlspace_types::discussion::PromoteAttachment,
 }
 
 #[derive(Deserialize)]
@@ -1097,7 +1097,7 @@ impl Write<'_> {
         &self,
         args: Attachment,
     ) -> Result<owlspace_types::files::SpaceFileDownload, ErrorData> {
-        use crate::auth::kanban::attachments::mcp_managed_download;
+        use crate::auth::attachments::mcp_managed_download;
         use crate::files::chat::ChatSource;
         let source = ChatSource {
             scope: self.scope,
@@ -1137,7 +1137,7 @@ impl Write<'_> {
         ),
         ErrorData,
     > {
-        use crate::auth::{files as wire, kanban::attachments::mcp_attachment};
+        use crate::auth::{attachments::mcp_attachment, files as wire};
         use crate::files::chat::ChatDownload;
         let files = self.files()?;
         let auth = &self.server.auth;
@@ -1157,14 +1157,21 @@ impl Write<'_> {
             preview_app_origin: None,
         };
         let (target, ttl) = match meta.owner().map_err(failure)? {
-            dto::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
+            owlspace_types::discussion::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
                 .download_comment_attachment(files, self.caller.workspace_caller(), source, request)
                 .await
                 .map_err(failure)?,
-            dto::AttachmentOwner::ChannelMessage { .. } => Channels::new(auth)
-                .download_message_attachment(files, self.caller.workspace_caller(), source, request)
-                .await
-                .map_err(failure)?,
+            owlspace_types::discussion::AttachmentOwner::ChannelMessage { .. } => {
+                Channels::new(auth)
+                    .download_message_attachment(
+                        files,
+                        self.caller.workspace_caller(),
+                        source,
+                        request,
+                    )
+                    .await
+                    .map_err(failure)?
+            }
         };
         Ok((target, ttl, disposition))
     }
@@ -1173,7 +1180,7 @@ impl Write<'_> {
         &self,
         args: Promote,
     ) -> Result<owlspace_types::files::SpaceFileVersion, ErrorData> {
-        use crate::auth::kanban::attachments::{mcp_attachment, mcp_managed_attachment};
+        use crate::auth::attachments::{mcp_attachment, mcp_managed_attachment};
         use crate::files::chat::{ChatSource, Promotion};
         if args.scope != owlspace_types::files::SpaceFileScope::Workspace {
             return Err(invalid("Chat File sources are Workspace-scoped"));
@@ -1212,7 +1219,7 @@ impl Write<'_> {
             operation_id: &args.body.operation_id,
         };
         let version = match meta.owner().map_err(failure)? {
-            dto::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
+            owlspace_types::discussion::AttachmentOwner::CardComment { .. } => Kanban::new(auth)
                 .promote_comment_attachment_relative(
                     files,
                     self.caller.workspace_caller(),
@@ -1222,7 +1229,7 @@ impl Write<'_> {
                 )
                 .await
                 .map_err(failure)?,
-            dto::AttachmentOwner::ChannelMessage { channel_id, .. } => {
+            owlspace_types::discussion::AttachmentOwner::ChannelMessage { channel_id, .. } => {
                 let version = Channels::new(auth)
                     .promote_message_attachment_relative(
                         files,

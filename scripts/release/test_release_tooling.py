@@ -900,6 +900,12 @@ def verify_real_upgrade(old: Path, new: Path) -> None:
     print("real CLI: CDN provenance, mirror 0.1.0 install, checksum and direct replacement rejection, verified 0.1.1 upgrade with state intact")
 
 
+def test_powershell_installer_uses_named_arguments_only() -> None:
+    installer = (SCRIPTS / "install.ps1").read_text(encoding="utf-8")
+    assert "[CmdletBinding(PositionalBinding = $false)]\nparam(" in installer
+    assert "$args" not in installer
+
+
 def verify_windows_path() -> None:
     command = install_command()
     command[-1] = str(SCRIPTS / "test_install_path.ps1")
@@ -933,6 +939,7 @@ def main() -> int:
         test_classify_and_render_release_notes,
         test_initial_release_notes,
         test_final_release_assets,
+        test_powershell_installer_uses_named_arguments_only,
         test_shell_install_and_supervisor_failure,
         test_shell_updates_known_profiles_idempotently,
         test_shell_checks_each_redirect_and_rejects_foreign_hosts,

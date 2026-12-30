@@ -940,6 +940,7 @@ async fn assert_full_history(pool: &PgPool) {
             DM_VISIBILITY_VERSION,
             20_261_229_000_003,
             AGENT_FOLDERS_VERSION,
+            20_261_230_000_002,
         ]
     );
     migrations::verify(pool).await.unwrap();

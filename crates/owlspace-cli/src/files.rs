@@ -5,8 +5,8 @@ use owlspace_client::{
     AttachmentQuery, SpaceFileList, SpaceFileSelection, SpaceFileUpload, WorkspaceClient,
 };
 use owlspace_types::{
+    discussion::{AttachmentOwnerKind, PromoteAttachment},
     files::{PromoteSpaceFile, SpaceFileScope},
-    kanban::{AttachmentOwnerKind, PromoteAttachment},
 };
 use serde_json::json;
 use uuid::Uuid;

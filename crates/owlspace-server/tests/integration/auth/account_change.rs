@@ -157,7 +157,7 @@ async fn account_change_guard_rolls_back_and_serializes_stale_suspend_restore_an
     clippy::too_many_lines,
     reason = "exercise HTTP policy and state changes on the same account"
 )]
-async fn fixed_owner_accounts_are_paginated_and_preserve_bodyless_disable() {
+async fn fixed_owner_accounts_are_paginated_and_require_revisioned_disable() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -201,7 +201,7 @@ async fn fixed_owner_accounts_are_paginated_and_preserve_bodyless_disable() {
     let final_owner = post(
         &app,
         &format!("/accounts/{owner_id}/disable"),
-        Value::Null,
+        json!({"expected_revision":1}),
         &owner,
         S::CONFLICT,
     )
@@ -215,27 +215,33 @@ async fn fixed_owner_accounts_are_paginated_and_preserve_bodyless_disable() {
             AuthError::Authority(AuthorityError::LastOrgOwner)
         ))
     ));
-    expect(
-        app.clone()
-            .oneshot(
-                Request::post(format!("{BROWSER}/accounts/{target}/disable"))
-                    .header(header::ORIGIN, browser::ORIGIN)
-                    .header(header::COOKIE, &owner.cookie)
-                    .header("x-owlspace-csrf", &owner.csrf)
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from("null"))
-                    .unwrap(),
-            )
-            .await
-            .unwrap(),
-        S::BAD_REQUEST,
-    )
-    .await;
+    for invalid in ["", "null", "{}"] {
+        expect(
+            app.clone()
+                .oneshot(
+                    Request::post(format!("{BROWSER}/accounts/{target}/disable"))
+                        .header(header::ORIGIN, browser::ORIGIN)
+                        .header(header::COOKIE, &owner.cookie)
+                        .header("x-owlspace-csrf", &owner.csrf)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(invalid))
+                        .unwrap(),
+                )
+                .await
+                .unwrap(),
+            if invalid.is_empty() {
+                S::BAD_REQUEST
+            } else {
+                S::UNPROCESSABLE_ENTITY
+            },
+        )
+        .await;
+    }
     assert_eq!(state(&pool, target).await, ("active".into(), 1, 1));
     post(
         &app,
         &format!("/accounts/{target}/disable"),
-        Value::Null,
+        json!({"expected_revision":1}),
         &owner,
         S::NO_CONTENT,
     )
