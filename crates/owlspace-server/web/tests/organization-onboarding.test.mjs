@@ -1,3 +1,4 @@
+import { accountKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { URL } from "node:url";
@@ -104,12 +105,15 @@ for (const [locale, copy] of Object.entries(words)) {
         },
       ],
     });
-    client.setQueryData(["session", 0], null);
+    client.setQueryData(accountKey("session", "current", { epoch: 0 }), null);
     client.setQueryData(
-      ["capabilities", 0, false],
+      accountKey("capabilities", "discovery", {
+        epoch: 0,
+        authenticated: false,
+      }),
       capabilities("single_organization"),
     );
-    client.setQueryData(["setup"], true);
+    client.setQueryData(accountKey("setup", "status"), true);
     const setup = render(h(App), "/setup");
     for (const name of ["display_name", "email", "password"])
       assert.match(input(setup, name), /\brequired/);
@@ -117,9 +121,15 @@ for (const [locale, copy] of Object.entries(words)) {
     assert.match(input(setup, "organization_name"), /placeholder="OwlSpace"/);
     assert.match(input(setup, "workspace_name"), /placeholder="OwlSpace"/);
 
-    client.setQueryData(["session", 0], account);
     client.setQueryData(
-      ["capabilities", 0, true],
+      accountKey("session", "current", { epoch: 0 }),
+      account,
+    );
+    client.setQueryData(
+      accountKey("capabilities", "discovery", {
+        epoch: 0,
+        authenticated: true,
+      }),
       capabilities("multi_organization"),
     );
     const welcome = render(h(App), "/workspaces");
@@ -137,7 +147,10 @@ for (const [locale, copy] of Object.entries(words)) {
     );
 
     client.setQueryData(
-      ["capabilities", 0, true],
+      accountKey("capabilities", "discovery", {
+        epoch: 0,
+        authenticated: true,
+      }),
       capabilities("single_organization"),
     );
     const fixed = render(h(App), "/workspaces");
@@ -286,7 +299,9 @@ test("organization creation replaces a pre-commit session read even when it reso
   old.resolve(globalThis.Response.json(empty));
   await stale;
   assert.deepEqual(
-    harness.session.queryClient.getQueryData(["session", 0]),
+    harness.session.queryClient.getQueryData(
+      accountKey("session", "current", { epoch: 0 }),
+    ),
     confirmed,
   );
   assert.deepEqual(harness.posts, [{ name: "Studio" }]);

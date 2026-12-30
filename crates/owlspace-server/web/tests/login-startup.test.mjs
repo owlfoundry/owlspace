@@ -1,3 +1,4 @@
+import { accountKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { onlineManager, QueryClientProvider } from "@tanstack/react-query";
@@ -38,8 +39,13 @@ for (const waitingOn of [
     const initiallyOnline = onlineManager.isOnline();
     onlineManager.setOnline(waitingOn === "slow session");
     if (waitingOn === "paused capabilities") {
-      queryClient.setQueryDefaults(["session"], { refetchOnMount: false });
-      queryClient.setQueryData(["session", 0], null);
+      queryClient.setQueryDefaults(accountKey("session", "current"), {
+        refetchOnMount: false,
+      });
+      queryClient.setQueryData(
+        accountKey("session", "current", { epoch: 0 }),
+        null,
+      );
     }
     const loading = () =>
       dom.findAll(
@@ -66,8 +72,11 @@ for (const waitingOn of [
       } else {
         const key =
           waitingOn === "paused session"
-            ? ["session", 0]
-            : ["capabilities", 0, false];
+            ? accountKey("session", "current", { epoch: 0 })
+            : accountKey("capabilities", "discovery", {
+                epoch: 0,
+                authenticated: false,
+              });
         assert.equal(queryClient.getQueryState(key)?.fetchStatus, "paused");
         assert.equal(
           loading(),

@@ -246,7 +246,9 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
     await act(() => slowClaude.resolve());
     await click(dom, "Retry");
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
+      queryClient.invalidateQueries({
+        predicate: ({ queryKey: [key] }) => key.domain === "machine-binding",
+      }),
     );
     await waitFor(
       () =>
@@ -268,7 +270,9 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
     assert.deepEqual(writes, [preferenceKey("me", path, "claude", "")]);
     codex.presence = "offline";
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
+      queryClient.invalidateQueries({
+        predicate: ({ queryKey: [key] }) => key.domain === "machine-binding",
+      }),
     );
     await waitFor(
       () =>
@@ -291,7 +295,9 @@ test("RegisterAgent reuses the detected-runtime picker, keeps per-Agent settings
     assert.equal(byText(dom, "BUTTON", "Retry"), undefined);
     agents.splice(agents.indexOf(codex), 1);
     await act(() =>
-      queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
+      queryClient.invalidateQueries({
+        predicate: ({ queryKey: [key] }) => key.domain === "machine-binding",
+      }),
     );
     await waitFor(() => /Agent removed/.test(dom.container.textContent));
     assert.equal(byText(dom, "BUTTON", "Retry"), undefined);
@@ -504,7 +510,9 @@ test("a rejected submission can be edited, and removing its unclaimed registrati
     ];
     const readBinding = () =>
       act(() =>
-        queryClient.invalidateQueries({ queryKey: ["machine-binding"] }),
+        queryClient.invalidateQueries({
+          predicate: ({ queryKey: [key] }) => key.domain === "machine-binding",
+        }),
       );
     await readBinding();
     agents = [];

@@ -31,13 +31,10 @@ export const canReplay = ({ failure, startedAt }: OutboxEntry) =>
 // authority boundaries. It is neither persisted nor part of server history.
 export const channelOutbox = (path: DiscussionPath, generation: number) =>
   queryOptions<Outbox>({
-    queryKey: workspaceKey(
-      path,
-      "channels",
-      path.channel,
-      "outbox",
+    queryKey: workspaceKey(path, "channels", "outbox", {
+      ownerId: path.channel,
       generation,
-    ),
+    }),
     queryFn: skipToken,
     // Custom sends are not query fetches. Keep the queue through an attachment
     // upload and through the safe replay window even with no mounted composer.

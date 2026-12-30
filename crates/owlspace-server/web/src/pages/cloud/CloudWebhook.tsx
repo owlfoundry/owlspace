@@ -1,3 +1,4 @@
+import { orgKey } from "../../api/query-keys.ts";
 import { accessLost, readable } from "../../api/workspace";
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useEffect, useState } from "react";
@@ -24,7 +25,9 @@ export const cloudWebhookOptions = (path: {
   machine_id: string;
 }) =>
   queryOptions({
-    queryKey: ["cloud-webhook", path.org, path.machine_id],
+    queryKey: orgKey(path.org, "cloud-webhook", "settings", {
+      machineId: path.machine_id,
+    }),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(

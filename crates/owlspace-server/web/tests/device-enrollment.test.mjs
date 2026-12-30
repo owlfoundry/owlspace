@@ -1,3 +1,4 @@
+import { accountKey, orgKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
@@ -146,7 +147,10 @@ test("the local wizard auto-issues once per opening in StrictMode and discards a
   const { AddMachine } = await vite.ssrLoadModule(
     "/src/pages/fleet/AddMachine.tsx",
   );
-  queryClient.setQueryData(["capabilities", 0, true], capabilities);
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    capabilities,
+  );
   const refresh = t.mock.fn(async () => {});
   function Fixture() {
     const [open, setOpen] = useState(true);
@@ -423,7 +427,10 @@ for (const contextual of [true, false]) {
         dom.reactProps(el).onClick();
         await turn();
       });
-    const registrationKey = ["organization-machines", orgId, false, "operator"];
+    const registrationKey = orgKey(orgId, "organization-machines", "list", {
+      admin: false,
+      accountId: "operator",
+    });
     queryClient.setQueryData(registrationKey, []);
     try {
       await act(() =>
@@ -565,7 +572,10 @@ test("late receipts across account switches and 404 revocation never cross-bind 
   const { AddMachine } = await vite.ssrLoadModule(
     "/src/pages/fleet/AddMachine.tsx",
   );
-  queryClient.setQueryData(["capabilities", 0, true], { auth_owlauth: false });
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    { auth_owlauth: false },
+  );
 
   let setAccountExternal;
   function Fixture() {
@@ -1459,7 +1469,10 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
   const { RegisterAgent } = await vite.ssrLoadModule(
     "/src/pages/fleet/Agents.tsx",
   );
-  queryClient.setQueryData(["capabilities", 0, true], { auth_owlauth: false });
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    { auth_owlauth: false },
+  );
 
   function EmptyReportHost() {
     return h(AddMachine, {
@@ -1701,7 +1714,7 @@ test("AgentsPage AgentNextSteps prefers the freshly confirmed live binding over 
     "/src/shell/WorkspaceProjection.ts",
   );
 
-  queryClient.setQueryData(["cloud-connections", orgId], []);
+  queryClient.setQueryData(orgKey(orgId, "cloud-connections", "list"), []);
   const router = createMemoryRouter(
     [
       {
@@ -2175,11 +2188,14 @@ test("prewarmed shared ['machine-binding', path] credential_active:true cache ne
   const { queryAuthorityScope } = await vite.ssrLoadModule(
     "/src/api/runtime-authority.ts",
   );
-  const { LocalAgentDetails, RegisterAgent, machineBindingOptions } =
-    await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+  const { LocalAgentDetails, RegisterAgent } = await vite.ssrLoadModule(
+    "/src/pages/fleet/Agents.tsx",
+  );
+  const { machineBindingOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
 
   try {
-    // Prewarm shared ["machine-binding", bindingPath] cache with stale credential_active:true (NO invalidateQueries).
+    // Prewarm shared machine binding cache with stale credential_active:true (NO invalidateQueries).
     queryClient.setQueryData(machineBindingOptions(bindingPath).queryKey, {
       machine: machineRow,
       agents: [makeAgent(true)],
@@ -2238,7 +2254,7 @@ test("prewarmed shared ['machine-binding', path] credential_active:true cache ne
         !serialized.includes("owls_aconn_"),
         `queryKey must never contain a secret: ${serialized}`,
       );
-      if (q.queryKey[0] === "machine-binding") {
+      if (q.queryKey[0].domain === "machine-binding") {
         assert.deepEqual(queryAuthorityScope(q.queryKey), {
           org: orgId,
           workspace: wsId,
@@ -2473,7 +2489,7 @@ test("FirstDeviceGuide auto-connect refreshes Fleet and AgentsPage preserves an 
 
   const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
   const { workspaceAgentsOptions } =
-    await vite.ssrLoadModule("/src/api/boards.ts");
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const { FirstDeviceGuide } = await vite.ssrLoadModule(
     "/src/pages/boards/FirstDeviceGuide.tsx",
   );
@@ -2482,8 +2498,11 @@ test("FirstDeviceGuide auto-connect refreshes Fleet and AgentsPage preserves an 
     "/src/shell/WorkspaceProjection.ts",
   );
 
-  queryClient.setQueryData(["capabilities", 0, true], { auth_owlauth: false });
-  queryClient.setQueryData(["cloud-connections", orgId], []);
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    { auth_owlauth: false },
+  );
+  queryClient.setQueryData(orgKey(orgId, "cloud-connections", "list"), []);
   // Seed a stale empty workspace fleet query (simulating AppShell holding an empty projection when WS misses).
   const wsFleetOpts = workspaceAgentsOptions({ org: orgId, workspace: wsId });
   queryClient.setQueryData(wsFleetOpts.queryKey, []);
@@ -2534,7 +2553,10 @@ test("FirstDeviceGuide auto-connect refreshes Fleet and AgentsPage preserves an 
     });
     await act(async () => {
       queryClient.setQueryData(
-        ["organization-machines", orgId, true, "operator"],
+        orgKey(orgId, "organization-machines", "list", {
+          admin: true,
+          accountId: "operator",
+        }),
         orgMachines,
       );
       await delay(25);
@@ -2795,7 +2817,10 @@ test("organization-only enrollment without workspace write access states the req
     { initialEntries: ["/organization/settings/machines?setup=local"] },
   );
   queryClient.setQueryData(
-    ["organization-machines", orgId, false, "member-no-ws-write"],
+    orgKey(orgId, "organization-machines", "list", {
+      admin: false,
+      accountId: "member-no-ws-write",
+    }),
     machines,
   );
   try {
@@ -3006,7 +3031,7 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
     return h(NavigationGuard, { guard }, h(AgentsPage, props));
   };
 
-  queryClient.setQueryData(["cloud-connections", orgId], []);
+  queryClient.setQueryData(orgKey(orgId, "cloud-connections", "list"), []);
   const renderAddWizard = (
     key,
     {

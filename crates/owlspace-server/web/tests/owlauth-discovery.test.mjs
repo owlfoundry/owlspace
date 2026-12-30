@@ -1,3 +1,4 @@
+import { accountKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { URL } from "node:url";
@@ -79,8 +80,9 @@ for (const enabled of [false, true]) {
       assert.equal(requests, 1);
       await act(async () => {
         configResult.resolve(globalThis.Response.json(refreshed));
-        await queryClient.getQueryCache().find({ queryKey: ["owlauth-config"] })
-          .promise;
+        await queryClient
+          .getQueryCache()
+          .find({ queryKey: accountKey("owlauth-config", "config") }).promise;
       });
       assert.deepEqual(readOwlAuthConfig(), refreshed);
     } finally {

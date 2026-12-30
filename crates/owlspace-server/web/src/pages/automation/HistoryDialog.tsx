@@ -43,7 +43,10 @@ export function History({
   const { locale, t } = useLocale();
   const [changes, setChanges] = useState(false);
   const runs = useInfiniteQuery({
-    queryKey: workspaceKey(scope, "automation", kind, entry.id, "runs"),
+    queryKey: workspaceKey(scope, "automation", "runs", {
+      kind,
+      entryId: entry.id,
+    }),
     enabled: !changes,
     initialPageParam: "",
     queryFn: async ({ pageParam, signal }) => {
@@ -65,7 +68,7 @@ export function History({
     getNextPageParam: (page) => page.next_cursor ?? undefined,
   });
   const activity = useInfiniteQuery({
-    queryKey: workspaceKey(scope, "automation", kind, "changes"),
+    queryKey: workspaceKey(scope, "automation", "changes", { kind }),
     enabled: changes,
     initialPageParam: "",
     queryFn: async ({ pageParam, signal }) =>

@@ -1,3 +1,5 @@
+import { contextQueryKey } from "../src/api/agent-context-model.ts";
+import { accountKey, orgKey, workspaceKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createElement } from "react";
@@ -20,6 +22,7 @@ import {
   clearRuntimeAuthorityCache,
   organizationCloudQueries,
   authorityChanges,
+  queryAuthorityScope,
   workspaceCandidates,
 } from "../src/api/runtime-authority.ts";
 
@@ -76,21 +79,16 @@ test("Org admin demotion cancels stale Runtime queries and disables binding read
     ],
   };
   const vite = await applicationModules(t);
-  const { cloudBindingOptions } = await vite.ssrLoadModule(
-    "/src/pages/cloud/CloudAgents.tsx",
-  );
-  const { cloudConnectionsOptions } = await vite.ssrLoadModule(
-    "/src/pages/cloud/Connections.tsx",
-  );
+  const { cloudBindingOptions } = await vite.ssrLoadModule("/src/api/fleet.ts");
+  const { cloudConnectionsOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const { catalogOptions } = await vite.ssrLoadModule(
     "/src/pages/cloud/Catalog.tsx",
   );
-  const { machineBindingOptions } = await vite.ssrLoadModule(
-    "/src/pages/fleet/Agents.tsx",
-  );
-  const { workspaceMachineOptions } = await vite.ssrLoadModule(
-    "/src/api/agent-folders.ts",
-  );
+  const { machineBindingOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
+  const { workspaceMachineOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const { hookKey } = await vite.ssrLoadModule("/src/pages/webhooks/model.ts");
   const { cardsOptions } = await vite.ssrLoadModule("/src/api/boards.ts");
   const { api } = await vite.ssrLoadModule("/src/api/session.ts");
@@ -102,9 +100,9 @@ test("Org admin demotion cancels stale Runtime queries and disables binding read
     catalogOptions({ org: scope.org, machine_id: "machine" }),
     workspaceMachineOptions(scope),
     machineBindingOptions({ ...scope, machine: "machine" }),
-    { queryKey: ["workspace-groups", scope] },
-    { queryKey: ["org-members", scope.org] },
-    { queryKey: hookKey({ org: scope.org }) },
+    { queryKey: workspaceKey(scope, "workspace-groups", "list") },
+    { queryKey: orgKey(scope.org, "org-members", "list") },
+    { queryKey: hookKey({ org: scope.org }, "list") },
   ];
   const publicKey = cardsOptions(scope).queryKey;
   const client = new QueryClient();
@@ -205,9 +203,8 @@ test("Agents offers local setup only after the caller's sources resolve and the 
   const { WorkspaceProjection } = await vite.ssrLoadModule(
     "/src/shell/WorkspaceProjection.ts",
   );
-  const { cloudConnectionsOptions } = await vite.ssrLoadModule(
-    "/src/pages/cloud/Connections.tsx",
-  );
+  const { cloudConnectionsOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const client = new QueryClient();
   t.after(() => client.clear());
   const render = (org, workspace, people = { fleet: [] }, search = "") =>
@@ -321,7 +318,7 @@ test("Cloud Org query is never constructed or mounted after admin demotion", asy
       () => {
         prepared += 1;
         return {
-          queryKey: ["cloud-connections", "design"],
+          queryKey: orgKey("design", "cloud-connections", "list"),
           queryFn: async () => ["private-config"],
         };
       },
@@ -336,18 +333,77 @@ test("Cloud Org query is never constructed or mounted after admin demotion", asy
   assert.equal(client.getQueryData(admin.queryKey), undefined);
 });
 
+test("fixed-org Owner demotion and removal evict both account directories and cancel their reads", async () => {
+  const owner = { ...organization, role: "owner" };
+  const other = { ...organization, organization_id: "other", role: "owner" };
+  const before = { ...administrator, organizations: [owner, other] };
+  for (const remaining of [[organization, other], [other]]) {
+    const client = new QueryClient();
+    const keys = ["active", "disabled"].map((status) =>
+      orgKey(owner.organization_id, "account-directory", "list", { status }),
+    );
+    const unrelated = orgKey(
+      other.organization_id,
+      "account-directory",
+      "list",
+      {
+        status: "active",
+      },
+    );
+    const setup = accountKey("setup", "status");
+    const snapshot = {
+      pages: [{ items: ["directory entry"] }],
+      pageParams: [""],
+    };
+    for (const key of [...keys, unrelated]) client.setQueryData(key, snapshot);
+    client.setQueryData(setup, true);
+
+    const nextPage = Promise.withResolvers();
+    const signals = [];
+    const requests = keys.map((queryKey) =>
+      assert.rejects(
+        client.fetchQuery({
+          queryKey,
+          queryFn: ({ signal }) => {
+            signals.push(signal);
+            return nextPage.promise;
+          },
+        }),
+        { name: "Error", message: "CancelledError" },
+      ),
+    );
+    try {
+      assert.equal(signals.length, 2);
+      clearRuntimeAuthorityCache(
+        client,
+        authorityChanges(before, { ...before, organizations: remaining }),
+      );
+      assert.ok(signals.every((signal) => signal.aborted));
+      nextPage.resolve({ pages: ["late reply"], pageParams: [""] });
+      await Promise.all(requests);
+      for (const key of keys)
+        assert.equal(client.getQueryState(key), undefined);
+      assert.equal(client.getQueryData(unrelated), snapshot);
+      assert.equal(client.getQueryData(setup), true);
+    } finally {
+      client.clear();
+      await Promise.allSettled(requests);
+    }
+  }
+});
+
 test("an Org Admin demoted to Member cannot see the old organization roster in a Workspace Admin picker", () => {
   const orgMember = { ...organization, role: "member" };
   const after = { ...administrator, organizations: [orgMember] };
   const client = new QueryClient();
   const path = { org: "design", workspace: "studio" };
   const managedKeys = [
-    ["org-members", "design"],
-    ["workspace-members", path],
-    ["invites", "organization", path],
-    ["invites", "workspace", path],
+    orgKey("design", "org-members", "list"),
+    workspaceKey(path, "workspace-members", "list"),
+    orgKey(path.org, "invites", "list"),
+    workspaceKey(path, "invites", "list"),
   ];
-  const unrelated = ["org-members", "other"];
+  const unrelated = orgKey("other", "org-members", "list");
   const people = [
     { account_id: "studio-person" },
     { account_id: "outside-studio" },
@@ -423,24 +479,14 @@ test("session changes keep unrelated workbench identity and credential responses
   const generation = authorityGeneration();
   const studioPath = { org: "design", workspace: "studio" };
   const labPath = { org: "design", workspace: "lab" };
-  const studioKey = [
-    "agent-context",
-    "alex",
-    "design",
-    "workspace",
-    "studio",
+  const studioKey = contextQueryKey(
+    { ...studioPath, account: "alex", layer: "workspace" },
     "instructions",
-    null,
-  ];
-  const labKey = [
-    "agent-context",
-    "alex",
-    "design",
-    "workspace",
-    "lab",
+  );
+  const labKey = contextQueryKey(
+    { ...labPath, account: "alex", layer: "workspace" },
     "instructions",
-    null,
-  ];
+  );
   const draft = { current: "unfinished workbench input", remountKey: initial };
   queryClient.setQueryData(studioKey, { revision: 2 });
   queryClient.setQueryData(labKey, { revision: 4 });
@@ -488,21 +534,33 @@ test("session changes keep unrelated workbench identity and credential responses
   assert.throws(proofA, { name: "AbortError" });
   assert.equal(sent, 0);
 
-  queryClient.setQueryData(["unscoped"], "clear on account switch");
+  queryClient.setQueryData(
+    accountKey("setup", "status"),
+    "clear on account switch",
+  );
   authResponse = { ...auth, account_id: "robin", csrf_token: "another-token" };
   await revalidateSession();
   assert.equal(identityEpoch(), initial + 1);
-  assert.equal(queryClient.getQueryData(["unscoped"]), undefined);
-  queryClient.setQueryData(["unscoped"], "clear on logout");
+  assert.equal(
+    queryClient.getQueryData(accountKey("setup", "status")),
+    undefined,
+  );
+  queryClient.setQueryData(accountKey("setup", "status"), "clear on logout");
   clearIdentity();
   assert.equal(identityEpoch(), initial + 2);
   assert.equal(queryClient.getQueryCache().getAll().length, 0);
   await revalidateSession();
-  queryClient.setQueryData(["unscoped"], "clear on session expiry");
+  queryClient.setQueryData(
+    accountKey("setup", "status"),
+    "clear on session expiry",
+  );
   authResponse = null;
   await revalidateSession();
   assert.equal(identityEpoch(), initial + 3);
-  assert.equal(queryClient.getQueryData(["unscoped"]), undefined);
+  assert.equal(
+    queryClient.getQueryData(accountKey("setup", "status")),
+    undefined,
+  );
 });
 
 test("403 and 404 discard data of a previously authorized managed query", async (t) => {
@@ -511,7 +569,7 @@ test("403 and 404 discard data of a previously authorized managed query", async 
     "/src/api/session.ts",
   );
   for (const status of [403, 404]) {
-    const queryKey = ["org-members", "design", status];
+    const queryKey = orgKey("design", "org-members", "list");
     queryClient.setQueryData(queryKey, [{ account_id: "old-secret" }]);
     // TanStack keeps the last successful data on refetch failure unless explicit policy redacts it.
     await assert.rejects(
@@ -553,11 +611,11 @@ test("a delayed 401 from an invalidated Browser session cannot clear the replace
   auth = { ...auth, csrf_token: "replacement-token" };
   await revalidateSession();
   assert.equal(identityEpoch(), epoch + 1);
-  queryClient.setQueryData(["replacement-data"], "keep");
+  queryClient.setQueryData(accountKey("setup", "status"), "keep");
   response.resolve(new globalThis.Response(null, { status: 401 }));
   await stale;
   assert.equal(identityEpoch(), epoch + 1);
-  assert.equal(queryClient.getQueryData(["replacement-data"]), "keep");
+  assert.equal(queryClient.getQueryData(accountKey("setup", "status")), "keep");
   queryClient.clear();
 });
 
@@ -655,7 +713,9 @@ for (const [source, outcome] of [
     const reset = t.mock.fn();
     const stop = onIdentityCleared(reset);
     t.after(stop);
-    queryClient.setQueryData(["org-members", "design"], ["old-private-data"]);
+    queryClient.setQueryData(orgKey("design", "org-members", "list"), [
+      "old-private-data",
+    ]);
     const stale = assert.rejects(revalidateSession(), { name: "AbortError" });
     await beforeHintSent.promise;
     assert.equal(requests.length, 2);
@@ -695,7 +755,12 @@ for (const [source, outcome] of [
     assert.equal(requests.length, 3);
     beforeHint.resolve(globalThis.Response.json(auth));
     await stale;
-    assert.equal(queryClient.getQueryData(["session", epoch + 1]), undefined);
+    assert.equal(
+      queryClient.getQueryData(
+        accountKey("session", "current", { epoch: epoch + 1 }),
+      ),
+      undefined,
+    );
     if (outcome === "network failure") {
       const failed = assert.rejects(current, /offline/);
       afterHint.reject(Error("offline"));
@@ -711,11 +776,13 @@ for (const [source, outcome] of [
       const expected = outcome === "logout" ? null : replacement;
       assert.deepEqual(await current, expected);
       assert.deepEqual(
-        queryClient.getQueryData(["session", epoch + 1]),
+        queryClient.getQueryData(
+          accountKey("session", "current", { epoch: epoch + 1 }),
+        ),
         expected,
       );
       assert.equal(
-        queryClient.getQueryData(["org-members", "design"]),
+        queryClient.getQueryData(orgKey("design", "org-members", "list")),
         undefined,
       );
     }
@@ -771,37 +838,21 @@ test("Connector observers follow workspace authority without invalidating unrela
   const detailB = connectorDetailOptions(b, item);
   const config = composioConfigOptions(org);
   const catalog = composioToolkitOptions(org, 7, "");
-  assert.deepEqual(listA.queryKey, [
-    "connectors",
+  assert.deepEqual(queryAuthorityScope(listA.queryKey), {
     org,
-    "workspace",
-    "studio",
-    "list",
-  ]);
-  assert.deepEqual(detailB.queryKey, [
-    "connectors",
+    workspace: "studio",
+  });
+  assert.deepEqual(queryAuthorityScope(detailB.queryKey), {
     org,
-    "workspace",
-    "lab",
-    "detail",
-    "mcp",
-    1,
-    1,
-  ]);
-  assert.deepEqual(listPersonal.queryKey, [
-    "connectors",
-    org,
-    "personal",
-    null,
-    "list",
-  ]);
-  assert.deepEqual(listOrg.queryKey, [
-    "connectors",
-    org,
-    "organization",
-    null,
-    "list",
-  ]);
+    workspace: "lab",
+  });
+  assert.deepEqual(queryAuthorityScope(listPersonal.queryKey), { org });
+  assert.deepEqual(queryAuthorityScope(listOrg.queryKey), { org });
+  assert.notDeepEqual(listPersonal.queryKey, listOrg.queryKey);
+  assert.notDeepEqual(
+    detailB.queryKey,
+    connectorDetailOptions(b, { ...item, catalog_revision: 2 }).queryKey,
+  );
   await revalidateSession();
   const epoch = identityEpoch();
   const proofA = sessionProof("alex", connectorAuthorityScope(a));
@@ -822,7 +873,9 @@ test("Connector observers follow workspace authority without invalidating unrela
   }
   const unrelated = connectorListOptions({ ...a, org: "somewhere-else" });
   queryClient.setQueryData(unrelated.queryKey, live);
-  queryClient.setQueryData(["connector-presets"], [{ key: "github" }]);
+  queryClient.setQueryData(accountKey("connector-presets", "list"), [
+    { key: "github" },
+  ]);
   const activeA = new QueryObserver(queryClient, listA);
   const activeB = new QueryObserver(queryClient, listB);
   t.after(activeA.subscribe(() => {}));
@@ -886,9 +939,10 @@ test("Connector observers follow workspace authority without invalidating unrela
   for (const options of [listOrg, listPersonal, config, catalog])
     assert.equal(queryClient.getQueryData(options.queryKey), undefined);
   assert.equal(queryClient.getQueryData(unrelated.queryKey), live);
-  assert.deepEqual(queryClient.getQueryData(["connector-presets"]), [
-    { key: "github" },
-  ]);
+  assert.deepEqual(
+    queryClient.getQueryData(accountKey("connector-presets", "list")),
+    [{ key: "github" }],
+  );
 });
 
 test("protected Connector observers do not revive denied list, detail, config, or toolkit data on 5xx", async (t) => {
@@ -1229,7 +1283,12 @@ for (const change of ["workspace downgrade", "organization suspension"]) {
     await revalidateSession();
     const previous = commentAttachmentsOptions(local, authorityGeneration());
     const unrelated = commentAttachmentsOptions(other, authorityGeneration());
-    const cardSnapshot = ["workspace", "design", "studio", "cards", "card"];
+    const cardSnapshot = workspaceKey(
+      { org: "design", workspace: "studio" },
+      "cards",
+      "detail",
+      { ownerId: "card" },
+    );
     queryClient.setQueryData(cardSnapshot, {
       title: "keep the card and its editors",
     });
@@ -1427,11 +1486,11 @@ test("a validated deployment link stays same-origin after path normalization", a
 test("switching to a second Machine loads that editor's data and writes only to its instruction route", async (t) => {
   const vite = await applicationModules(t);
   const { api, queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
-  const {
-    SchedulingInstructions,
-    schedulingInstructionsOptions,
-    updateSchedulingInstructions,
-  } = await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+  const { SchedulingInstructions } = await vite.ssrLoadModule(
+    "/src/pages/fleet/SchedulingInstructions.tsx",
+  );
+  const { schedulingInstructionsOptions, updateSchedulingInstructions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const a = { org: "design", workspace: "studio", machine: "a" };
   const b = { ...a, machine: "b" };
   const get = t.mock.method(api, "GET", (_route, { params: { path } }) => ({
@@ -1472,15 +1531,11 @@ test("a denied runtime read clears instructions, connections, bindings, catalog,
   const vite = await applicationModules(t);
   const { api, queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
   const { readable } = await vite.ssrLoadModule("/src/api/workspace.ts");
-  const { schedulingInstructionsOptions } = await vite.ssrLoadModule(
-    "/src/pages/fleet/Agents.tsx",
-  );
-  const { cloudBindingOptions } = await vite.ssrLoadModule(
-    "/src/pages/cloud/CloudAgents.tsx",
-  );
-  const { cloudConnectionsOptions } = await vite.ssrLoadModule(
-    "/src/pages/cloud/Connections.tsx",
-  );
+  const { schedulingInstructionsOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
+  const { cloudBindingOptions } = await vite.ssrLoadModule("/src/api/fleet.ts");
+  const { cloudConnectionsOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const { cloudWebhookOptions } = await vite.ssrLoadModule(
     "/src/pages/cloud/CloudWebhook.tsx",
   );
@@ -1528,7 +1583,7 @@ test("a denied runtime read clears instructions, connections, bindings, catalog,
 test("workspace machine Agent projections have a shared access-loss key and scoped requests", async (t) => {
   const vite = await applicationModules(t);
   const { machineAgentsOptions, workspaceAgentsOptions } =
-    await vite.ssrLoadModule("/src/api/boards.ts");
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const { api } = await vite.ssrLoadModule("/src/api/session.ts");
   const data = [{ agent_id: "release" }];
   const get = t.mock.method(api, "GET", async () => ({

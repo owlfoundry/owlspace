@@ -1,3 +1,4 @@
+import { accountKey, workspaceKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { setImmediate, setTimeout as delay } from "node:timers/promises";
 import { test } from "node:test";
@@ -1269,7 +1270,11 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
   });
   const scope = { org: oid, workspace: wid, channel: chExistingDm };
   client.setQueryData(
-    ["workspace", oid, wid, "channels", chExistingDm, "history", 0],
+    workspaceKey({ org: oid, workspace: wid }, "channels", "history", {
+      ownerId: chExistingDm,
+      generation: 0,
+      mode: "tail",
+    }),
     {
       messages: [],
       has_earlier: false,
@@ -1277,7 +1282,10 @@ test("Viewer in eligible Human DM keeps text composer active without Agent menti
       requestedAt: globalThis.performance.now(),
     },
   );
-  client.setQueryData(["capabilities", true], { space_files_enabled: true });
+  client.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    { space_files_enabled: true },
+  );
 
   const renderTimeline = (channel = {}, dmVisibility) =>
     act(() =>
@@ -1857,7 +1865,10 @@ test("ConversationDirectory keeps active filter clearable when totalCount drops 
         account: accAlex,
       });
     }
-    queryClient.setQueryData(["workspace", oid, wid, "channels"], []);
+    queryClient.setQueryData(
+      workspaceKey({ org: oid, workspace: wid }, "channels", "list"),
+      [],
+    );
     await act(async () => {
       root.render(
         h(

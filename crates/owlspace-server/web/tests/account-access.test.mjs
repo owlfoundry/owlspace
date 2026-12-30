@@ -1,3 +1,4 @@
+import { orgKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -90,10 +91,13 @@ test("a fixed owner sees active account actions and a separate suspended account
     revision: 2,
   };
   const cache = (status, items) =>
-    client.setQueryData(["account-directory", "org", status], {
-      pages: [{ items, next_cursor: null }],
-      pageParams: [""],
-    });
+    client.setQueryData(
+      orgKey("org", "account-directory", "list", { status }),
+      {
+        pages: [{ items, next_cursor: null }],
+        pageParams: [""],
+      },
+    );
   const sameName = { ...disabled, status: "active", revision: 1 };
   cache("active", [
     active,
@@ -104,7 +108,7 @@ test("a fixed owner sees active account actions and a separate suspended account
     disabled,
     { ...disabled, account_id: "disabled-harbor-2" },
   ]);
-  client.setQueryData(["org-members", "org"], [active]);
+  client.setQueryData(orgKey("org", "org-members", "list"), [active]);
   const render = (props) =>
     renderToStaticMarkup(
       h(

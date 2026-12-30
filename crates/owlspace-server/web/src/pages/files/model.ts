@@ -1,3 +1,4 @@
+import { orgKey } from "../../api/query-keys.ts";
 import { organizationUsageKey } from "../../api/files";
 import { queryClient, type Schema } from "../../api/session";
 import {
@@ -34,7 +35,7 @@ export const refreshSpaceDrive = (drive: SpaceDriveTarget) =>
       : undefined,
     drive.scope === "personal"
       ? queryClient.invalidateQueries({
-          queryKey: ["personal-file-usage", drive.org],
+          queryKey: orgKey(drive.org, "personal-file-usage", "usage"),
         })
       : undefined,
     queryClient.invalidateQueries({

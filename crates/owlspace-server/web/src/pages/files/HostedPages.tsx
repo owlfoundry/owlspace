@@ -50,7 +50,7 @@ export function HostedPages({ scope }: { scope: PagesScope }) {
   const { t, locale } = useLocale();
   const queryClient = useQueryClient();
   const query = useInfiniteQuery({
-    queryKey: pagesKey(scope),
+    queryKey: pagesKey(scope, "list"),
     meta: { clearOnAccessLoss: true },
     initialPageParam: "",
     queryFn: ({ pageParam, signal }) =>

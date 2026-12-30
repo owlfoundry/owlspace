@@ -7,7 +7,9 @@ type MachinePath = Scope & { machine: string };
 
 export function agentFoldersOptions(path: MachinePath) {
   return {
-    queryKey: workspaceKey(path, "agent-folders", path.machine),
+    queryKey: workspaceKey(path, "agent-folders", "machine", {
+      machineId: path.machine,
+    }),
     meta: { clearOnAccessLoss: true },
     staleTime: 0,
     gcTime: 0,
@@ -37,20 +39,6 @@ export async function saveAgentFolders(
   )
     return result.error;
   return required(result);
-}
-
-export function workspaceMachineOptions(scope: Scope) {
-  return {
-    queryKey: ["workspace-machines", scope.org, scope.workspace],
-    meta: { clearOnAccessLoss: true },
-    queryFn: async ({ signal }: { signal: AbortSignal }) =>
-      required(
-        await api.GET(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/machines",
-          { params: { path: scope }, signal },
-        ),
-      ),
-  };
 }
 
 export function folderLimit(

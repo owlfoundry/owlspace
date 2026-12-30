@@ -42,7 +42,11 @@ export async function fetchChannelHistory(
 }
 
 export const channelHistoryKey = (path: DiscussionPath, generation: number) =>
-  workspaceKey(path, "channels", path.channel, "history", generation);
+  workspaceKey(path, "channels", "history", {
+    ownerId: path.channel,
+    generation,
+    mode: "tail",
+  });
 
 export const channelHistoryOptions = (
   path: DiscussionPath,
@@ -66,7 +70,12 @@ export const channelHistoryBlockOptions = (
   enabled: boolean,
 ) =>
   queryOptions({
-    queryKey: [...channelHistoryKey(path, generation), "block", start],
+    queryKey: workspaceKey(path, "channels", "history", {
+      ownerId: path.channel,
+      generation,
+      mode: "block",
+      start,
+    }),
     meta: privateDiscussionRead,
     enabled,
     staleTime: Infinity,
@@ -104,7 +113,12 @@ export const channelBrowseOptions = (
   cursor: HistoryCursor,
 ) =>
   queryOptions({
-    queryKey: [...channelHistoryKey(path, generation), "browse", cursor],
+    queryKey: workspaceKey(path, "channels", "history", {
+      ownerId: path.channel,
+      generation,
+      mode: "browse",
+      cursor,
+    }),
     ...("around_message_id" in cursor ? {} : { meta: privateDiscussionRead }),
     queryFn: async ({ client, signal }) => {
       try {
@@ -131,13 +145,10 @@ export const channelAcknowledgments = (
   generation: number,
 ) =>
   queryOptions<Schema<"MessageSummary">[]>({
-    queryKey: workspaceKey(
-      path,
-      "channels",
-      path.channel,
-      "acknowledgments",
+    queryKey: workspaceKey(path, "channels", "acknowledgments", {
+      ownerId: path.channel,
       generation,
-    ),
+    }),
     queryFn: skipToken,
   });
 
@@ -174,13 +185,11 @@ export async function applyChannelMessageEdit(
   if (message?.id !== path.message || message.channel_id !== path.channel)
     return;
   checkAuthority();
-  const key = channelHistoryKey(path, generation);
   const filters = {
-    queryKey: key,
-    predicate: ({ queryKey }: { queryKey: readonly unknown[] }) =>
-      queryKey.length === key.length ||
-      queryKey[key.length] === "block" ||
-      queryKey[key.length] === "browse",
+    queryKey: workspaceKey(path, "channels", "history", {
+      ownerId: path.channel,
+      generation,
+    }),
   };
   await client.cancelQueries(filters);
   checkAuthority();
@@ -210,7 +219,10 @@ export async function applyChannelMessageEdit(
 
 export const cardCommentsOptions = (path: CardPath, generation: number) =>
   infiniteQueryOptions({
-    queryKey: workspaceKey(path, "cards", path.card, "comments", generation),
+    queryKey: workspaceKey(path, "cards", "comments", {
+      ownerId: path.card,
+      generation,
+    }),
     meta: privateDiscussionRead,
     initialPageParam: "",
     queryFn: async ({ pageParam, signal }) =>
@@ -228,14 +240,11 @@ export const messageAttachmentsOptions = (
   generation: number,
 ) =>
   queryOptions({
-    queryKey: workspaceKey(
-      path,
-      "channels",
-      path.channel,
-      "attachments",
-      path.message,
+    queryKey: workspaceKey(path, "channels", "attachments", {
+      ownerId: path.channel,
+      entryId: path.message,
       generation,
-    ),
+    }),
     meta: privateDiscussionRead,
     queryFn: async ({ signal }) =>
       required(
@@ -251,14 +260,11 @@ export const commentAttachmentsOptions = (
   generation: number,
 ) =>
   queryOptions({
-    queryKey: workspaceKey(
-      path,
-      "cards",
-      path.card,
-      "attachments",
-      path.comment,
+    queryKey: workspaceKey(path, "cards", "attachments", {
+      ownerId: path.card,
+      entryId: path.comment,
       generation,
-    ),
+    }),
     meta: privateDiscussionRead,
     queryFn: async ({ signal }) =>
       required(

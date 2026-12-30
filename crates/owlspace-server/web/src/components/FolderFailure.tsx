@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router";
-import { workspaceMachineOptions } from "../api/agent-folders";
+import { workspaceMachineOptions } from "../api/fleet";
 import { useCapabilities } from "../api/session";
 import { readable } from "../api/workspace";
 import type { Scope } from "../api/workspace-cache";

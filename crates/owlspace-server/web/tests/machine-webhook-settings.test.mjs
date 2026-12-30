@@ -1,3 +1,4 @@
+import { orgKey, workspaceKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -358,8 +359,17 @@ test("Local Daemon retirement enforces authority, separates revoke/cloud/managed
     assert.equal(retireCalls[0].body, "");
 
     // Successful DELETE (204) removes device, invalidates fleet/usage, and navigates back to directory.
-    queryClient.setQueryData(["organization-usage", orgAId], { seeded: true });
-    queryClient.setQueryData(["workspace", orgAId, ws1Id, "roster"], []);
+    queryClient.setQueryData(orgKey(orgAId, "organization-usage", "usage"), {
+      seeded: true,
+    });
+    queryClient.setQueryData(
+      workspaceKey(
+        { org: orgAId, workspace: ws1Id },
+        "roster",
+        "mention-candidates",
+      ),
+      [],
+    );
     retireStatus = 204;
     await act(async () => {
       dom.reactProps(retireSubmitBtn()).onClick();
@@ -375,12 +385,18 @@ test("Local Daemon retirement enforces authority, separates revoke/cloud/managed
     assert.equal(retireCalls.length, 2);
     assert.match(dom.container.textContent, /Deleted “Workstation-A”/);
     assert.equal(
-      queryClient.getQueryState(["organization-usage", orgAId])?.isInvalidated,
+      queryClient.getQueryState(orgKey(orgAId, "organization-usage", "usage"))
+        ?.isInvalidated,
       true,
     );
     assert.equal(
-      queryClient.getQueryState(["workspace", orgAId, ws1Id, "roster"])
-        ?.isInvalidated,
+      queryClient.getQueryState(
+        workspaceKey(
+          { org: orgAId, workspace: ws1Id },
+          "roster",
+          "mention-candidates",
+        ),
+      )?.isInvalidated,
       true,
     );
     // Workspace-owned managed_service is never listed as a Local Daemon.
@@ -670,7 +686,8 @@ test("Revoked Local Daemon recovery issues one-time code only for active-org own
       currentOrg = makeOrg(orgAId, "Alpha Team", "member", [ws1], true);
       setOrg(currentOrg);
       await queryClient.invalidateQueries({
-        queryKey: ["organization-machines"],
+        predicate: ({ queryKey: [key] }) =>
+          key.domain === "organization-machines",
       });
     });
     await waitFor(

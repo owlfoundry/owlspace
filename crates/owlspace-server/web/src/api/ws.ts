@@ -48,9 +48,13 @@ export function useStandaloneForegroundRecovery() {
         .then(async () => {
           await queryClient.invalidateQueries({
             refetchType: "active",
-            predicate: (query) =>
-              (query.isStale() || isTransientRefreshError(query.state.error)) &&
-              query.queryKey[0] !== "session",
+            predicate: (query) => {
+              const [key] = query.queryKey;
+              return (
+                key.domain !== "session" &&
+                (query.isStale() || isTransientRefreshError(query.state.error))
+              );
+            },
           });
           if (hasActiveTransientError()) {
             lastFailed.current = true;

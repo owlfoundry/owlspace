@@ -178,7 +178,7 @@ export function PublishPageDialog({
 }) {
   const { t } = useLocale();
   const query = useQuery({
-    queryKey: [...pagesKey(scope), "limits"],
+    queryKey: pagesKey(scope, "limits"),
     meta: { clearOnAccessLoss: true },
     queryFn: ({ signal }) => listPages(scope, undefined, signal, 1),
   });

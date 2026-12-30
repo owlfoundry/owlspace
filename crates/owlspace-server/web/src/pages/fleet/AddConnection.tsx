@@ -1,6 +1,6 @@
 import { useId, useState, type ReactNode } from "react";
 import { Button, ErrorState, Icon } from "../../components/ui";
-import { updateCloudConnection } from "../cloud/Connections";
+import { updateCloudConnection } from "../../api/fleet";
 import { ProviderIcon, ProviderLabel } from "../cloud/providers";
 import { ConnectionFields } from "../cloud/ConnectionForms";
 import { type Schema } from "../../api/session";

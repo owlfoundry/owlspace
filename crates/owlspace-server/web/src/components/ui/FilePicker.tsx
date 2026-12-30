@@ -1,3 +1,4 @@
+import { isFileDrag, leftDropTarget } from "./file-drop";
 import { Tooltip } from "./Tooltip";
 import { useLocale } from "../../i18n/provider";
 import { useEffect, useRef, useState } from "react";
@@ -46,20 +47,16 @@ export function FileDropzone({
       data-dragging={dragging}
       data-selected={Boolean(file)}
       onDragOver={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
+        if (!isFileDrag(event)) return;
         event.preventDefault();
         if (!disabled && !input.current?.matches(":disabled"))
           setDragging(true);
       }}
       onDragLeave={(event) => {
-        if (!(
-          event.relatedTarget instanceof Node &&
-          event.currentTarget.contains(event.relatedTarget)
-        ))
-          setDragging(false);
+        if (leftDropTarget(event)) setDragging(false);
       }}
       onDrop={(event) => {
-        if (!event.dataTransfer.types.includes("Files")) return;
+        if (!isFileDrag(event)) return;
         event.preventDefault();
         setDragging(false);
         if (disabled || !input.current || input.current.matches(":disabled"))

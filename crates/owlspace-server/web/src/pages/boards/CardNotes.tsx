@@ -1,9 +1,10 @@
 import {
-  useComposerMentions,
-  type MentionChoice,
-} from "../../components/ui/ComposerMentions";
+  agentMentionChoice,
+  humanMentionChoice,
+} from "../discussions/mention-choices";
+import { useComposerMentions } from "../../components/ui/ComposerMentions";
 import type { MentionAnchor } from "../../components/ui/mention-text";
-import { agentRuntimeIcon } from "../fleet/Runtime";
+import { isFileDrag, leftDropTarget } from "../../components/ui/file-drop";
 import type { ReturnContext } from "./cardNavigation";
 import {
   discussionAuthor,
@@ -483,27 +484,21 @@ function useCommentFileDrop(
   accept: (_files: File[]) => void,
 ) {
   const [active, setActive] = useState(false);
-  const isFile = (event: DragEvent) =>
-    event.dataTransfer.types.includes("Files");
   return {
     active,
     handlers: {
       onDragOver(event: DragEvent) {
-        if (!enabled || !isFile(event)) return;
+        if (!enabled || !isFileDrag(event)) return;
         event.stopPropagation();
         event.preventDefault();
         event.dataTransfer.dropEffect = "copy";
         setActive(true);
       },
       onDragLeave(event: DragEvent) {
-        if (
-          !(event.relatedTarget instanceof Node) ||
-          !event.currentTarget.contains(event.relatedTarget)
-        )
-          setActive(false);
+        if (leftDropTarget(event)) setActive(false);
       },
       onDrop(event: DragEvent) {
-        if (!enabled || !isFile(event)) return;
+        if (!enabled || !isFileDrag(event)) return;
         event.preventDefault();
         event.stopPropagation();
         setActive(false);
@@ -589,27 +584,11 @@ export function CommentComposer({
     if (!body && !files.length) setBase(card.revision);
     setBody(next);
   }
-  const choices: MentionChoice[] = [
+  const choices = [
     ...people.roster
       .filter(({ account_id }) => account_id !== account)
-      .map((person): MentionChoice => ({
-        kind: "human",
-        id: person.account_id,
-        label: person.display_name,
-        icon: <Avatar name={person.display_name} src={person.avatar_url} />,
-      })),
-    ...people.agents.map((agent): MentionChoice => ({
-      kind: "agent",
-      id: agent.agent_id,
-      label: agent.name,
-      icon: (
-        <AgentBadge
-          name={agent.name}
-          status={agent.presence}
-          {...agentRuntimeIcon(agent.observed_runtime_state?.effective.harness)}
-        />
-      ),
-    })),
+      .map(humanMentionChoice),
+    ...people.agents.map(agentMentionChoice),
   ];
   const mention = useComposerMentions({
     field,
@@ -950,7 +929,10 @@ function PinnedVersion({
   const { t } = useLocale();
   const { path_id, version_id } = artifact.target;
   const version = useQuery({
-    queryKey: workspaceKey(scope, "files", "version", path_id, version_id),
+    queryKey: workspaceKey(scope, "files", "version", {
+      pathId: path_id,
+      versionId: version_id,
+    }),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${spaceFilesApi}/{path_id}/versions/{version_id}`, {
@@ -1008,7 +990,7 @@ export function CardAttachments({
   const { cap, enabled } = useCommentAttachmentCap(scope);
   const [tooManyFiles, setTooManyFiles] = useState(false);
   const artifacts = useQuery({
-    queryKey: workspaceKey(scope, "cards", card.id, "artifacts"),
+    queryKey: workspaceKey(scope, "cards", "artifacts", { ownerId: card.id }),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${cardApi}/artifacts`, { params: { path }, signal }),
@@ -1262,7 +1244,7 @@ export function CardDiscussion({
   }, [anchor, anchored]);
   const [showActivity, setShowActivity] = useState(false);
   const activity = useQuery({
-    queryKey: workspaceKey(scope, "cards", card.id, "activity"),
+    queryKey: workspaceKey(scope, "cards", "activity", { ownerId: card.id }),
     enabled: showActivity,
     queryFn: async ({ signal }) =>
       required(

@@ -1,20 +1,9 @@
-import { useQuery } from "@tanstack/react-query";
 import { lazy, Suspense, useState } from "react";
 import { Navigate, useLocation } from "react-router";
 import type { Schema } from "../api/session";
 import { SurfaceSkeleton } from "../components/ui/Loading";
-import { workspaceMachineOptions } from "../api/agent-folders";
-import { readable } from "../api/workspace";
 import { SettingsShell } from "../shell/SettingsShell";
-import {
-  settingsWorkspace,
-  workspacePath,
-  uuid,
-  type resolveSettings,
-  type Org,
-  type Tenancy,
-  type Workspace,
-} from "../routes";
+import { settingsWorkspace, type resolveSettings } from "../routes";
 import {
   Account,
   OrganizationGeneral,
@@ -80,26 +69,6 @@ export function SettingsExperience({
     where.state,
   );
   const inherited = contextWorkspace.workspace;
-  const legacy = resolution.legacyMachineWorkspace;
-  const query = new URLSearchParams(where.search);
-  const oldMachine = [query.get("machine"), query.get("connection")].find(
-    (id): id is string => !!id && uuid.test(id),
-  );
-  if (
-    redirect &&
-    legacy &&
-    org?.role === "viewer" &&
-    legacy.effective_role !== "viewer" &&
-    oldMachine
-  ) {
-    return (
-      <LegacyMachineRedirect
-        {...{ org, tenancy, redirect }}
-        workspace={legacy}
-        machine={oldMachine}
-      />
-    );
-  }
   if (redirect)
     return (
       <Navigate
@@ -243,34 +212,4 @@ export function SettingsExperience({
       )}
     </SettingsShell>
   );
-}
-
-function LegacyMachineRedirect({
-  org,
-  workspace,
-  tenancy,
-  redirect,
-  machine,
-}: {
-  org: Org;
-  workspace: Workspace;
-  tenancy: Tenancy;
-  redirect: string;
-  machine: string;
-}) {
-  const where = useLocation();
-  const query = useQuery(
-    workspaceMachineOptions({
-      org: org.organization_id,
-      workspace: workspace.workspace_id,
-    }),
-  );
-  if (query.isPending) return <SurfaceSkeleton kind="settings" />;
-  const projected = readable(query)?.some(
-    (row) => row.machine_id === machine && !row.owned_by_me,
-  );
-  const path = projected
-    ? `${workspacePath(tenancy, org, workspace, "agents")}?machine=${machine}`
-    : redirect;
-  return <Navigate to={path + where.hash} replace state={where.state} />;
 }

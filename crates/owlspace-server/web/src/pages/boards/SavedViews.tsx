@@ -33,12 +33,14 @@ const viewsApi = `${workspaceApi}/saved-views` as const;
 const defaultsApi = `${workspaceApi}/saved-view-defaults` as const;
 export function useViews(scope: Scope, board: string | null) {
   const views = useQuery({
-    queryKey: workspaceKey(scope, "saved-views"),
+    queryKey: workspaceKey(scope, "saved-views", "list"),
     queryFn: async ({ signal }) =>
       required(await api.GET(viewsApi, { params: { path: scope }, signal })),
   });
   const effective = useQuery({
-    queryKey: workspaceKey(scope, "saved-view-default", board),
+    queryKey: workspaceKey(scope, "saved-view-default", "default", {
+      boardId: board,
+    }),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(defaultsApi, {

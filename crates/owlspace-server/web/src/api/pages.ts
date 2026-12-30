@@ -1,3 +1,4 @@
+import { workspaceKey } from "./query-keys.ts";
 import { pageApiPath } from "./page-paths";
 import { ApiError, checkApiResult, sessionProof, type Schema } from "./session";
 
@@ -21,8 +22,8 @@ export type ConfigureInput = Omit<
   "organization_id" | "workspace_id"
 >;
 
-export const pagesKey = ({ org, workspace, basePath }: PagesScope) =>
-  ["workspace", org, workspace, "hosted-pages", basePath] as const;
+export const pagesKey = (scope: PagesScope, resource?: "list" | "limits") =>
+  workspaceKey(scope, "hosted-pages", resource, { basePath: scope.basePath });
 
 export function hostedPagesPath(
   capabilities: readonly Schema<"ApiCapability">[] = [],

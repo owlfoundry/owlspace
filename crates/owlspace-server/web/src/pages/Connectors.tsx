@@ -10,7 +10,6 @@ import {
   connectorDetailOptions,
   connectorDetailsKey,
   connectorListOptions,
-  connectorScopeKey,
   deleteConnector,
   disconnectConnector,
   refreshConnector,
@@ -125,17 +124,16 @@ function ConnectorScopeView({
     enabled: () => !oauthStarting.current,
   });
   const denied = isReadDenied(items.error);
-  const scopeKey = JSON.stringify(connectorScopeKey(location));
+  const { org, workspace, scope } = location;
   useLayoutEffect(() => {
     if (!denied) return;
     queryClient.removeQueries({
-      queryKey: [
-        ...(JSON.parse(scopeKey) as ReturnType<typeof connectorScopeKey>),
-        "detail",
-      ],
+      queryKey: connectorDetailsKey(
+        scope === "workspace" ? { scope, org, workspace } : { scope, org },
+      ),
     });
     void revalidateSession().catch(() => {});
-  }, [denied, scopeKey]);
+  }, [denied, org, workspace, scope]);
   const data = readable(items);
   return (
     <div className="collab-surface">

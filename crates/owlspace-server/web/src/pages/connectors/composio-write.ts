@@ -1,6 +1,5 @@
 import {
   composioConfigOptions,
-  connectorsKey,
   deleteComposioKey,
   setComposioKey,
 } from "../../api/connectors";
@@ -51,7 +50,12 @@ export async function writeComposioKey(
   await Promise.all([
     queryClient.invalidateQueries(filter),
     change.kind === "remove" &&
-      queryClient.invalidateQueries({ queryKey: connectorsKey(org) }),
+      queryClient.invalidateQueries({
+        predicate: ({ queryKey: [key] }) =>
+          key.scope !== "account" &&
+          key.orgId === org &&
+          key.domain === "connectors",
+      }),
   ]);
   prove();
 }

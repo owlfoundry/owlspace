@@ -26,14 +26,6 @@ export const sections = [
 export type Section = (typeof sections)[number];
 
 export const uuid = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/;
-const legacyWorkspacePages = new Set([
-  "account",
-  "credentials",
-  "organization",
-  "org-agent-context",
-  "machines",
-  "agents",
-]);
 const invite = /^\/invite\/[0-9a-f]{64}$/;
 function workspaceRoute(path: string, multi: boolean) {
   const parts = path.slice(1).split("/");
@@ -49,8 +41,7 @@ function workspaceRoute(path: string, multi: boolean) {
   if (
     section === "settings" &&
     tail.length === 1 &&
-    (isSettingPage("workspace", tail[0] ?? "") ||
-      legacyWorkspacePages.has(tail[0] ?? ""))
+    isSettingPage("workspace", tail[0] ?? "")
   )
     reference = tail[0];
   else if (
@@ -281,12 +272,8 @@ export function agentsRedirect(
   tenancy: Tenancy,
   scope: NonNullable<ReturnType<typeof resolveWorkspace>>,
 ) {
-  const { org, workspace, section, reference } = scope;
-  const legacy =
-    section === "settings" &&
-    reference === "agents" &&
-    new URLSearchParams(location.search).get("tab") !== "groups";
-  if (!legacy && section !== "agents") return null;
+  const { org, workspace, section } = scope;
+  if (section !== "agents") return null;
   if (!runtimeReader(scope))
     return workspacePath(tenancy, org, workspace, "boards");
   const path = workspacePath(tenancy, org, workspace, "agents");
@@ -357,7 +344,6 @@ export function resolveSettings(
 ): {
   target: SettingsTarget;
   redirect: string | null;
-  legacyMachineWorkspace?: Workspace;
 } | null {
   const multi = tenancy === "multi_organization";
   const personal = personalRoute(pathname, multi);
@@ -371,7 +357,6 @@ export function resolveSettings(
   let target: SettingsTarget;
   let requested: string | undefined;
   const original = pathname + search;
-  let legacyMachineWorkspace: Workspace | undefined;
   if (personal) {
     const org = personal.org
       ? organizations.find((entry) => entry.organization_id === personal.org)
@@ -400,53 +385,22 @@ export function resolveSettings(
     const params = new URLSearchParams(search);
     const page = work.section === "for-agents" ? "for-agents" : work.reference;
     requested = page;
-    if (page === "agents" && params.get("tab") !== "groups") return null;
     if (
-      page === "account" ||
-      page === "credentials" ||
       page === "for-agents" ||
       (page === "connectors" && params.get("scope") === "personal")
     ) {
-      target = {
-        scope: "personal",
-        org,
-        page: page === "account" ? "profile" : page,
-      };
+      target = { scope: "personal", org, page };
     } else if (
-      page === "organization" ||
-      page === "org-agent-context" ||
-      page === "machines" ||
-      ((page === "connectors" || page === "webhooks") &&
-        params.get("scope") === "organization")
+      (page === "connectors" || page === "webhooks") &&
+      params.get("scope") === "organization"
     ) {
-      target = {
-        scope: "organization",
-        org,
-        page:
-          page === "organization"
-            ? "general"
-            : page === "org-agent-context"
-              ? "agent-context"
-              : page,
-      };
-      if (page === "machines") {
-        legacyMachineWorkspace = workspace;
-        params.set("workspace", workspace.workspace_id);
-        search = queryString(params);
-      }
+      target = { scope: "organization", org, page };
     } else {
-      const selected =
-        page === "agents" && params.get("tab") === "groups"
-          ? "dispatch-groups"
-          : page;
       target = {
         scope: "workspace",
         org,
         workspace,
-        page:
-          selected && isSettingPage("workspace", selected)
-            ? selected
-            : "general",
+        page: page && isSettingPage("workspace", page) ? page : "general",
       };
     }
   } else return null;
@@ -472,7 +426,6 @@ export function resolveSettings(
   return {
     target,
     redirect: canonical === original ? null : canonical,
-    ...(legacyMachineWorkspace ? { legacyMachineWorkspace } : {}),
   };
 }
 

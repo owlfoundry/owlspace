@@ -1,3 +1,4 @@
+import { workspaceKey } from "../../api/query-keys.ts";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 import {
@@ -153,7 +154,11 @@ export function AgentOptionEditor({
   const [busy, setBusy] = useState(false);
   const action = useAction();
   const query = useQuery<Schema<"RuntimeOptionCatalog">>({
-    queryKey: ["runtime-preview", params, generation],
+    queryKey: workspaceKey(params, "runtime-preview", "catalog", {
+      machineId: params.machine,
+      harness: params.harness,
+      generation,
+    }),
     enabled: supported,
     meta: { clearOnAccessLoss: true },
     gcTime: 0,

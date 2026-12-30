@@ -62,8 +62,10 @@ test("Board and Card guidance follows write access, confirmed emptiness and the 
   assert.match(reader, /colleague/);
   assert.doesNotMatch(reader, /Create Board|Add a Card/);
 
-  const defaults = workspaceKey(scope, "saved-view-default", null);
-  client.setQueryData(workspaceKey(scope, "saved-views"), []);
+  const defaults = workspaceKey(scope, "saved-view-default", "default", {
+    boardId: null,
+  });
+  client.setQueryData(workspaceKey(scope, "saved-views", "list"), []);
   client.setQueryData(
     cardListOptions(scope, null, { view_id: "default" }).queryKey,
     [],

@@ -57,14 +57,11 @@ export function AgentRuntimeAccounts({
   const pollInterval = useInteractivePollInterval(RUNTIME_ACCOUNT_POLL_MS);
   const pollActive = pollInterval !== false;
   const usage = useQuery({
-    queryKey: workspaceKey(
-      path,
-      "fleet",
-      "runtime-usage",
-      path.machine,
-      path.agent,
-      account,
-    ),
+    queryKey: workspaceKey(path, "fleet", "runtime-usage", {
+      machineId: path.machine,
+      agentId: path.agent,
+      accountId: account,
+    }),
     queryFn: async ({ signal }) =>
       required(await api.GET(usageRoute, { params: { path }, signal })),
     meta: { clearOnAccessLoss: true },

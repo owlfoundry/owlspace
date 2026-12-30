@@ -35,7 +35,7 @@ export function Automation({ org, workspace, tenancy }: WorkspaceProps) {
   const isSchedule = kind === "schedule";
   const { agents, agentsReady } = usePeople(scope);
   const query = useQuery({
-    queryKey: workspaceKey(scope, "automation", kind),
+    queryKey: workspaceKey(scope, "automation", "list", { kind }),
     queryFn: async ({ signal }): Promise<Config[]> =>
       required<Config[]>(
         isSchedule

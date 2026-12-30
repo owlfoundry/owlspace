@@ -11,12 +11,10 @@ export type Notice = Schema<"InboxNotice">;
 export type InboxAction = "read" | "done" | "reopen";
 
 export function inboxView(params: URLSearchParams) {
-  const tab = params.get("tab");
-  const archived = tab === "done";
+  const archived = params.get("tab") === "done";
   return {
     archived,
     unreadOnly: !archived && params.get("unread") === "1",
-    legacySection: inboxCategories.find((category) => category === tab),
   };
 }
 

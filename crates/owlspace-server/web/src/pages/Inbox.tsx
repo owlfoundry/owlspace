@@ -125,14 +125,11 @@ function InboxSectionView({
   }, [restoringTail]);
   const firstCursor = section.next_cursor ?? null;
   const tail = useInfiniteQuery({
-    queryKey: workspaceKey(
-      scope,
-      "inbox",
-      "section-pages",
+    queryKey: workspaceKey(scope, "inbox", "section-pages", {
       category,
       unreadOnly,
-      firstCursor,
-    ),
+      cursor: firstCursor,
+    }),
     initialPageParam: firstCursor,
     queryFn: async ({ pageParam, signal }) => {
       const response = required(
@@ -370,7 +367,7 @@ export function Inbox(props: Props) {
 function InboxView({ org, workspace, tenancy, account, vapid }: Props) {
   const { t } = useLocale();
   const [params, setParams] = useSearchParams();
-  const { archived, unreadOnly, legacySection } = inboxView(params);
+  const { archived, unreadOnly } = inboxView(params);
   const [restoredGroups, setRestoredGroups] = useState<string[]>([]);
   const expanded = [...params.getAll("expanded"), ...restoredGroups];
   const [overrides, setOverrides] = useState<
@@ -422,7 +419,7 @@ function InboxView({ org, workspace, tenancy, account, vapid }: Props) {
   const action = useAction();
 
   const active = useQuery({
-    queryKey: workspaceKey(scope, "inbox", "sections", unreadOnly),
+    queryKey: workspaceKey(scope, "inbox", "sections", { unreadOnly }),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${inboxApi}/sections`, {
@@ -433,7 +430,7 @@ function InboxView({ org, workspace, tenancy, account, vapid }: Props) {
     enabled: !archived,
   });
   const archive = useInfiniteQuery({
-    queryKey: workspaceKey(scope, "inbox", "groups", "done"),
+    queryKey: workspaceKey(scope, "inbox", "done"),
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }) =>
       required(
@@ -453,15 +450,12 @@ function InboxView({ org, workspace, tenancy, account, vapid }: Props) {
   // Keep its spot, but recheck anchor visibility against the unfiltered feed on every invalidation.
   const readAnchor = reading?.notice;
   const readingAccess = useQuery({
-    queryKey: workspaceKey(
-      scope,
-      "inbox",
-      "inline-access",
-      readAnchor?.anchor_kind ?? null,
-      readAnchor?.anchor_id ?? null,
-      readAnchor?.category ?? null,
+    queryKey: workspaceKey(scope, "inbox", "inline-access", {
+      anchorKind: readAnchor?.anchor_kind ?? null,
+      anchorId: readAnchor?.anchor_id ?? null,
+      category: readAnchor?.category ?? null,
       archived,
-    ),
+    }),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${inboxApi}/notices`, {
@@ -750,21 +744,6 @@ function InboxView({ org, workspace, tenancy, account, vapid }: Props) {
     target?.focus({ preventScroll: true });
     target?.scrollIntoView({ block: "nearest", inline: "nearest" });
   });
-  const legacyPlaced = useRef<Category | undefined>(undefined);
-  useLayoutEffect(() => {
-    if (!legacySection || restore || legacyPlaced.current === legacySection)
-      return;
-    const heading = document.getElementById(sectionTitleId(legacySection));
-    if (heading) {
-      legacyPlaced.current = legacySection;
-      setOverrides((current) => ({
-        ...current,
-        [legacySection]: current[legacySection] ?? true,
-      }));
-      heading.focus({ preventScroll: true });
-      heading.scrollIntoView({ block: "nearest", inline: "nearest" });
-    }
-  }, [legacySection, restore, sectionList.length]);
   function reset() {
     setReading(null);
     setFailure(null);
@@ -817,17 +796,13 @@ function InboxView({ org, workspace, tenancy, account, vapid }: Props) {
     (archived ? archivedEntries.length === 0 : sectionList.length === 0);
   const renderSection = (section: Section) => {
     const focusRestore = restoreCategory === section.category;
-    const force =
-      focusRestore ||
-      (legacySection === section.category &&
-        legacyPlaced.current !== section.category);
     return (
       <InboxSectionView
         key={section.category}
         section={section}
         wide={room && both}
         first={sectionList[0] === section}
-        override={force ? true : overrides[section.category]}
+        override={focusRestore ? true : overrides[section.category]}
         toggle={(open) => {
           if (focusRestore) setRestored(where.key);
           setOverrides((current) => ({ ...current, [section.category]: open }));

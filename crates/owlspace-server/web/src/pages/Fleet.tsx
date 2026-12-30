@@ -1,5 +1,15 @@
-import { useOrganizationMachines } from "./fleet/local-enrollment";
-import { useQueries } from "@tanstack/react-query";
+import {
+  cloudBindingOptions,
+  fleetPath,
+  machineAgentsOptions,
+  refreshRuntime,
+  useCloudConnections,
+  workspaceAgentsOptions,
+} from "../api/fleet";
+import {
+  InheritedMachineInstructionsSummary,
+  SchedulingInstructions,
+} from "./fleet/SchedulingInstructions";
 import {
   useCallback,
   useEffect,
@@ -13,14 +23,8 @@ import {
   cloudAgentCapabilities,
   workspaceCapabilities,
 } from "../api/capabilities";
-import {
-  isFleetAuthorityQuery,
-  organizationCloudQueries,
-  queryAuthorityScope,
-} from "../api/runtime-authority";
 import { queryClient, type Schema } from "../api/session";
 import { readable } from "../api/workspace";
-import { machineAgentsOptions, workspaceAgentsOptions } from "../api/boards";
 import { useWorkspaceProjection } from "../shell/WorkspaceProjection";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import { useSettingsEntry } from "../shell/SettingsNav";
@@ -44,21 +48,10 @@ import {
 } from "../components/ui";
 import { codeLabel } from "../i18n/labels";
 import { useLocale } from "../i18n/provider";
-import {
-  agentsQuery,
-  organizationSettingsPath,
-  settingsPath,
-  workspacePath,
-} from "../routes";
-import { CloudAgentSetup, cloudBindingOptions } from "./cloud/CloudAgents";
-import { cloudConnectionsOptions } from "./cloud/Connections";
+import { agentsQuery, workspacePath } from "../routes";
+import { CloudAgentSetup } from "./cloud/CloudAgents";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
-import {
-  InheritedMachineInstructionsSummary,
-  LocalAgentDetails,
-  RegisterAgent,
-  SchedulingInstructions,
-} from "./fleet/Agents";
+import { LocalAgentDetails, RegisterAgent } from "./fleet/Agents";
 import { DispatchGroups } from "./fleet/Groups";
 import {
   AgentIdentity,
@@ -70,78 +63,12 @@ import { AgentRuntimeAccounts } from "./fleet/AgentRuntimeAccounts";
 import { WorkspaceHeading, type WorkspaceProps } from "./Workspace";
 
 export type FleetProps = WorkspaceProps & { account: string };
-export type OrganizationFleetProps = Pick<
-  FleetProps,
-  "org" | "tenancy" | "account"
->;
 type Machine = Schema<"MachineRegistration">;
 type Connection = Schema<"CloudConnection">;
 type Agent = Schema<"AgentRegistration">;
 type RuntimeConnection =
   | { id: string; name: string; source: "local"; machine: Machine }
   | { id: string; name: string; source: "cloud"; connection: Connection };
-
-export function buildPath(
-  { tenancy, org, workspace }: WorkspaceProps,
-  page: "machines" | "agents" | "dispatch-groups",
-  filter: Record<string, string> = {},
-) {
-  const path =
-    page === "machines"
-      ? organizationSettingsPath(tenancy, org, "machines")
-      : page === "agents"
-        ? workspacePath(tenancy, org, workspace, "agents")
-        : settingsPath(tenancy, org, workspace, page);
-  const params = new URLSearchParams(
-    page === "machines"
-      ? { workspace: workspace.workspace_id, ...filter }
-      : filter,
-  );
-  return page === "agents"
-    ? path + agentsQuery(params.toString())
-    : params.size
-      ? `${path}?${params}`
-      : path;
-}
-
-export function refreshRuntime(org: string, workspace?: string) {
-  return queryClient.invalidateQueries({
-    predicate: ({ queryKey }) => {
-      const path = queryAuthorityScope(queryKey);
-      return (
-        path?.org === org &&
-        (!workspace || !path.workspace || path.workspace === workspace) &&
-        (isFleetAuthorityQuery(queryKey) ||
-          (queryKey[0] === "workspace" &&
-            (queryKey[3] === "fleet" || queryKey[3] === "agent-folders")))
-      );
-    },
-  });
-}
-
-export function useOrganizationFleet(
-  props: OrganizationFleetProps,
-  includeLocal: boolean,
-) {
-  const { org } = props;
-  const admin = org.role === "owner" || org.role === "admin";
-  const registrations = useOrganizationMachines(props, includeLocal);
-  const cloud = useCloudConnections(org.organization_id, admin);
-  return {
-    registrations,
-    cloud,
-    refresh: () => refreshRuntime(org.organization_id),
-  };
-}
-
-function useCloudConnections(org: string, admin: boolean) {
-  const [cloud] = useQueries({
-    queries: organizationCloudQueries(admin, () =>
-      cloudConnectionsOptions(org),
-    ),
-  });
-  return cloud;
-}
 
 function useRuntime(props: FleetProps) {
   const { org, workspace } = props;
@@ -369,7 +296,7 @@ function AddAgent({
         path={{ ...scope, machine: choice.id }}
         autoConnect={{
           owned: choice.machine.owned_by_me && choice.machine.credential_active,
-          agentManagementHref: (agent) => buildPath(props, "agents", { agent }),
+          agentManagementHref: (agent) => fleetPath(props, "agents", { agent }),
           onConversation: (channel) => {
             close();
             void navigate(
@@ -460,7 +387,7 @@ function AddAgent({
               ))}
               {!items.length && (
                 <Link
-                  to={buildPath(props, "machines", {
+                  to={fleetPath(props, "machines", {
                     setup: kind,
                     return: "agents",
                   })}
@@ -523,7 +450,7 @@ function AgentNextSteps({
       {workspace.effective_role === "admin" && (
         <Link
           state={entry}
-          to={buildPath(props, "dispatch-groups", machine ? { machine } : {})}
+          to={fleetPath(props, "dispatch-groups", machine ? { machine } : {})}
         >
           {t("runtime.inspectGroups")}
         </Link>
@@ -546,7 +473,7 @@ export function DispatchGroupsPage(props: FleetProps) {
       scope={scope}
       editable={workspaceCapabilities(org, workspace).workspaceManage}
       defaultAccess={workspace.default_access}
-      agentsPath={(machine) => buildPath(props, "agents", { machine })}
+      agentsPath={(machine) => fleetPath(props, "agents", { machine })}
       refresh={() => refreshRuntime(scope.org, scope.workspace)}
     />
   );
@@ -652,7 +579,7 @@ export function AgentsPage(props: FleetProps) {
   const empty = !busy && !error && !roster.length;
   const needsMachine =
     empty && !selected && eligible && sourcesReady && !choices.length;
-  const attach = buildPath(props, "machines", { return: "agents" });
+  const attach = fleetPath(props, "machines", { return: "agents" });
   const machineAction = canManageMachines && (
     <Link
       className={
@@ -1110,7 +1037,7 @@ function AgentInspectorDrawer({
                 (machine.owned_by_me || authority.organizationAdmin) && (
                   <Link
                     className="button button--quiet button--sm"
-                    to={buildPath(props, "machines", {
+                    to={fleetPath(props, "machines", {
                       machine: machine.machine_id,
                       return: "agents",
                     })}
@@ -1125,7 +1052,7 @@ function AgentInspectorDrawer({
                 <span className="muted">{t("settings.dispatchGroups")}</span>
                 <Link
                   className="button button--quiet button--sm"
-                  to={buildPath(props, "dispatch-groups", {
+                  to={fleetPath(props, "dispatch-groups", {
                     machine: machine.machine_id,
                   })}
                   state={entry}

@@ -1,3 +1,4 @@
+import { accountKey } from "../api/query-keys.ts";
 import { useQuery } from "@tanstack/react-query";
 import { inboxCategories, pushState } from "../api/inbox-view";
 import { changePush, hasPush, pushSupported } from "../api/push";
@@ -16,10 +17,8 @@ import { useLocale } from "../i18n/provider";
 import { isAppleMobile } from "../platform/platform";
 import { useStandalone } from "../platform/window-mode";
 
-const preferencesKey = (account: string) => [
-  "notification-preferences",
-  account,
-];
+const preferencesKey = (account: string) =>
+  accountKey("notification-preferences", "preferences", { accountId: account });
 
 export function InboxPreferences({
   account,
@@ -35,7 +34,7 @@ export function InboxPreferences({
   const needsHomeScreen = isAppleMobile() && !standalone;
   const supported = pushSupported();
   const status = useQuery({
-    queryKey: ["push", account],
+    queryKey: accountKey("push", "subscription", { accountId: account }),
     queryFn: () => hasPush(account),
     enabled: !!vapid && supported && !needsHomeScreen,
   });

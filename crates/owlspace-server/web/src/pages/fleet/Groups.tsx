@@ -1,3 +1,4 @@
+import { workspaceKey } from "../../api/query-keys.ts";
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useLocale } from "../../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
@@ -6,7 +7,7 @@ import { useState } from "react";
 import { api, ensureOk, required, type Schema } from "../../api/session";
 import { readable } from "../../api/workspace";
 import { WorkspaceHeading } from "../Workspace";
-import { workspaceAgentsOptions } from "../../api/boards";
+import { workspaceAgentsOptions } from "../../api/fleet";
 import type { Scope as ProjectScope } from "../../api/workspace-cache";
 import { ConfirmAction } from "../../components/ui/Operations";
 import {
@@ -132,7 +133,7 @@ function GroupControls({
   } | null>(null);
   const action = useAction();
   const memberships = useQuery({
-    queryKey: ["fleet-group-memberships", scope],
+    queryKey: workspaceKey(scope, "fleet-group-memberships", "list"),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
@@ -541,7 +542,7 @@ export function DispatchGroups({
   const fleet = readable(projection);
   const machines = fleet?.map(({ machine }) => machine);
   const groups = useQuery({
-    queryKey: ["workspace-groups", scope],
+    queryKey: workspaceKey(scope, "workspace-groups", "list"),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(

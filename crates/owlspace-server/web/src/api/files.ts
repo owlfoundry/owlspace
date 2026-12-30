@@ -1,3 +1,4 @@
+import { orgKey } from "./query-keys.ts";
 import { queryOptions } from "@tanstack/react-query";
 import {
   downloadTicket,
@@ -465,7 +466,7 @@ export async function promoteSpaceFile(
 
 export const personalFileUsageOptions = (org: string) =>
   queryOptions({
-    queryKey: ["personal-file-usage", org] as const,
+    queryKey: orgKey(org, "personal-file-usage", "usage"),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
@@ -477,7 +478,7 @@ export const personalFileUsageOptions = (org: string) =>
   });
 
 export const organizationUsageKey = (org: string) =>
-  ["organization-usage", org] as const;
+  orgKey(org, "organization-usage", "usage");
 
 export async function fetchOrganizationUsage(
   org: string,

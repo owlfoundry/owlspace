@@ -1,3 +1,4 @@
+import { workspaceAgentsOptions } from "./fleet";
 import { cardListQuerySerializer } from "./card-views";
 import { queryOptions, useQuery } from "@tanstack/react-query";
 import { api, ApiError, required, type Schema } from "./session";
@@ -12,7 +13,7 @@ import {
 
 export const boardsOptions = (scope: Scope) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "boards"),
+    queryKey: workspaceKey(scope, "boards", "list"),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${workspaceApi}/boards`, {
@@ -23,7 +24,7 @@ export const boardsOptions = (scope: Scope) =>
   });
 export const cardsOptions = (scope: Scope, includeArchived = false) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "cards", "all", includeArchived),
+    queryKey: workspaceKey(scope, "cards", "all", { includeArchived }),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${workspaceApi}/cards`, {
@@ -33,10 +34,19 @@ export const cardsOptions = (scope: Scope, includeArchived = false) =>
       ),
   });
 // Keep unfiltered picker queries distinct from views and their effective defaults.
-export const cardListKey = (scope: Scope, board: string | null) =>
+export const cardListKey = (
+  scope: Scope,
+  board: string | null,
+  filter?: CardListQuery,
+) =>
   board
-    ? workspaceKey(scope, "board", board, "cards")
-    : workspaceKey(scope, "cards", "views");
+    ? workspaceKey(
+        scope,
+        "board",
+        "cards",
+        filter ? { boardId: board, filter } : { boardId: board },
+      )
+    : workspaceKey(scope, "cards", "views", filter ? { filter } : undefined);
 
 type CardListQuery = NonNullable<
   import("../generated/browser-api").operations["list_cards"]["parameters"]["query"]
@@ -48,7 +58,7 @@ export const cardListOptions = (
   query: CardListQuery,
 ) =>
   queryOptions({
-    queryKey: [...cardListKey(scope, board), query],
+    queryKey: cardListKey(scope, board, query),
     queryFn: async ({ signal }) => {
       // Card lists accept one comma-separated value for each of their five array filters.
       const options = {
@@ -71,7 +81,7 @@ export const cardListOptions = (
 
 export const cardOptions = (scope: Scope, card: string) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "cards", card),
+    queryKey: workspaceKey(scope, "cards", "detail", { ownerId: card }),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
@@ -86,7 +96,7 @@ export const cardOptions = (scope: Scope, card: string) =>
   });
 export const boardOptions = (scope: Scope, board: string) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "board", board, "settings"),
+    queryKey: workspaceKey(scope, "board", "settings", { boardId: board }),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(boardApi, {
@@ -97,7 +107,7 @@ export const boardOptions = (scope: Scope, board: string) =>
   });
 export const columnsOptions = (scope: Scope, board: string) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "board", board, "columns"),
+    queryKey: workspaceKey(scope, "board", "columns", { boardId: board }),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${boardApi}/columns`, {
@@ -108,7 +118,7 @@ export const columnsOptions = (scope: Scope, board: string) =>
   });
 export const labelsOptions = (scope: Scope) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "labels"),
+    queryKey: workspaceKey(scope, "labels", "list"),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${workspaceApi}/labels`, {
@@ -119,7 +129,7 @@ export const labelsOptions = (scope: Scope) =>
   });
 export const milestonesOptions = (scope: Scope) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "milestones"),
+    queryKey: workspaceKey(scope, "milestones", "list"),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${workspaceApi}/milestones`, {
@@ -128,35 +138,9 @@ export const milestonesOptions = (scope: Scope) =>
         }),
       ),
   });
-export const workspaceAgentsOptions = (scope: Scope) =>
-  queryOptions({
-    queryKey: workspaceKey(scope, "fleet", "agents"),
-    meta: { clearOnAccessLoss: true },
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(`${workspaceApi}/agents`, {
-          params: { path: scope },
-          signal,
-        }),
-      ),
-  });
-
-export const machineAgentsOptions = (scope: Scope, machine: string) =>
-  queryOptions({
-    queryKey: workspaceKey(scope, "fleet", machine, "agents"),
-    meta: { clearOnAccessLoss: true },
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(`${workspaceApi}/machines/{machine}/agents`, {
-          params: { path: { ...scope, machine } },
-          signal,
-        }),
-      ),
-  });
-
 export function usePeople(scope: Scope) {
   const roster = useQuery({
-    queryKey: workspaceKey(scope, "roster"),
+    queryKey: workspaceKey(scope, "roster", "mention-candidates"),
     queryFn: async ({ signal }) => {
       const members: Schema<"WorkspaceHuman">[] = [];
       let cursor: string | undefined;

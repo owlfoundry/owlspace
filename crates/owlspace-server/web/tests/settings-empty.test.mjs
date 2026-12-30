@@ -1,3 +1,4 @@
+import { orgKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -40,12 +41,18 @@ test("Automation guides require an eligible target; unavailable targets keep the
   const { client, render, load } = await settings(t);
   const { Automation } = await load("pages/Automation.tsx");
   const { workspaceKey } = await load("api/workspace.ts");
-  const { workspaceAgentsOptions } = await load("api/boards.ts");
+  const { workspaceAgentsOptions } = await load("api/fleet.ts");
   const props = { org, workspace, tenancy: "single_organization" };
   const fleetKey = workspaceAgentsOptions(scope).queryKey;
   const localMachine = { machine_id: "local" };
-  client.setQueryData(workspaceKey(scope, "automation", "schedule"), []);
-  client.setQueryData(workspaceKey(scope, "automation", "event_trigger"), []);
+  client.setQueryData(
+    workspaceKey(scope, "automation", "list", { kind: "schedule" }),
+    [],
+  );
+  client.setQueryData(
+    workspaceKey(scope, "automation", "list", { kind: "event_trigger" }),
+    [],
+  );
   const target = {
     dispatch_eligible: true,
     credential_active: true,
@@ -96,12 +103,12 @@ test("Connection and access guides follow the current scope's create action", as
     connectorListOptions({ org: scope.org, scope: "personal" }).queryKey,
     { connectors: [] },
   );
-  client.setQueryData(hookKey({ org: scope.org }), {
+  client.setQueryData(hookKey({ org: scope.org }, "list"), {
     webhooks: [],
     event_types: [],
   });
-  client.setQueryData(["oauth-grants", scope.org], []);
-  client.setQueryData(["pat-credentials", scope.org], {
+  client.setQueryData(orgKey(scope.org, "oauth-grants", "list"), []);
+  client.setQueryData(orgKey(scope.org, "pat-credentials", "list"), {
     pats: [],
     pending_codes: [],
   });

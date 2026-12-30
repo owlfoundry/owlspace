@@ -1,3 +1,4 @@
+import { accountKey, orgKey, workspaceKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -180,6 +181,66 @@ function installBrowserShims(dom) {
     matches: false,
     addEventListener() {},
     removeEventListener() {},
+  });
+}
+
+for (const change of ["first page changes", "reset is called"]) {
+  test(`storage pagination ignores a stale rejection when ${change}`, async (t) => {
+    const { vite, root } = await lifecycleHarness(t);
+    const { useSignaturePagedRows } = await vite.ssrLoadModule(
+      "/src/pages/files/useSignaturePagedRows.ts",
+    );
+    const oldPage = Promise.withResolvers();
+    const newPage = Promise.withResolvers();
+    const loadPage = t.mock.fn(() => newPage.promise);
+    loadPage.mock.mockImplementationOnce(() => oldPage.promise);
+    let pager;
+    function Probe({ head }) {
+      pager = useSignaturePagedRows({
+        scope: orgAId,
+        first: { rows: [head], nextAfter: head },
+        rowId: (row) => row,
+        loadPage,
+      });
+      return null;
+    }
+    const render = (head) => act(async () => root.render(h(Probe, { head })));
+    try {
+      await render("first");
+      await act(async () => void pager.loadMore());
+      assert.equal(pager.pending, true);
+      const head = change === "reset is called" ? "first" : "changed";
+      if (head === "first") await act(async () => pager.reset());
+      else await render(head);
+      assert.equal(pager.pending, false);
+      assert.equal(pager.error, null);
+
+      await act(async () => void pager.loadMore());
+      assert.equal(loadPage.mock.callCount(), 2);
+      assert.deepEqual(loadPage.mock.calls[1].arguments, [head]);
+      assert.equal(pager.pending, true);
+      await act(async () => oldPage.reject(new Error("stale request")));
+      assert.equal(pager.pending, true);
+      assert.equal(pager.error, null);
+      assert.deepEqual(pager.rows, [head]);
+
+      await act(async () =>
+        newPage.resolve({ rows: ["next"], nextAfter: "next" }),
+      );
+      assert.equal(pager.pending, false);
+      assert.equal(pager.error, null);
+      assert.deepEqual(pager.rows, [head, "next"]);
+
+      const currentError = new Error("current request");
+      loadPage.mock.mockImplementation(() => Promise.reject(currentError));
+      await act(async () => void pager.loadMore());
+      assert.equal(pager.error, currentError);
+      await act(async () => pager.reset());
+      assert.equal(pager.error, null);
+      assert.deepEqual(pager.rows, [head]);
+    } finally {
+      await act(async () => root.unmount());
+    }
   });
 }
 
@@ -840,7 +901,7 @@ test("Organization General keeps the management action secondary and displays on
     assertAction();
     await act(() =>
       queryClient.setQueriesData(
-        { queryKey: ["capabilities"] },
+        { queryKey: accountKey("capabilities", "discovery") },
         {
           ...caps,
           surfaces: [
@@ -1219,12 +1280,14 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
   const { api, queryClient, required, revalidateSession } =
     await vite.ssrLoadModule("/src/api/session.ts");
   await revalidateSession();
-  const {
-    OrganizationResourceUsage,
-    OrganizationStorageQuotas,
-    WorkspaceUsageSummary,
-  } = await vite.ssrLoadModule(
+  const { OrganizationResourceUsage } = await vite.ssrLoadModule(
+    "/src/pages/files/OrganizationResourceUsage.tsx",
+  );
+  const { OrganizationStorageQuotas } = await vite.ssrLoadModule(
     "/src/pages/files/OrganizationStorageQuotas.tsx",
+  );
+  const { WorkspaceUsageSummary } = await vite.ssrLoadModule(
+    "/src/pages/files/WorkspaceUsageSummary.tsx",
   );
   const { GuardPolicy } = await vite.ssrLoadModule(
     "/src/components/LoopGuard.tsx",
@@ -1618,31 +1681,69 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     // Seed dependent board/channel queries (same org, second workspace, and another org) to verify scoped invalidation.
     const ws2Id = "0194f320-2002-7000-8000-000000000000";
     const depKeys = {
-      ws1Boards: ["workspace", orgAId, ws1Id, "boards"],
-      ws1BoardSettings: ["workspace", orgAId, ws1Id, "board", "b1", "settings"],
-      ws1BoardColumns: ["workspace", orgAId, ws1Id, "board", "b1", "columns"],
-      ws1BoardCards: ["workspace", orgAId, ws1Id, "board", "b1", "cards", {}],
-      ws1Channels: ["workspace", orgAId, ws1Id, "channels"],
-      ws1ChannelDetail: ["workspace", orgAId, ws1Id, "channels", "c1"],
-      ws1ChannelHistory: [
-        "workspace",
-        orgAId,
-        ws1Id,
-        "channels",
-        "c1",
-        "history",
-      ],
-      ws2BoardSettings: ["workspace", orgAId, ws2Id, "board", "b2", "settings"],
-      orgBBoards: ["workspace", orgBId, "ws-b", "boards"],
-      orgBBoardSettings: [
-        "workspace",
-        orgBId,
-        "ws-b",
+      ws1Boards: workspaceKey(
+        { org: orgAId, workspace: ws1Id },
+        "boards",
+        "list",
+      ),
+      ws1BoardSettings: workspaceKey(
+        { org: orgAId, workspace: ws1Id },
         "board",
-        "b-other",
         "settings",
-      ],
-      orgBChannelDetail: ["workspace", orgBId, "ws-b", "channels", "c-other"],
+        { boardId: "b1" },
+      ),
+      ws1BoardColumns: workspaceKey(
+        { org: orgAId, workspace: ws1Id },
+        "board",
+        "columns",
+        { boardId: "b1" },
+      ),
+      ws1BoardCards: workspaceKey(
+        { org: orgAId, workspace: ws1Id },
+        "board",
+        "cards",
+        { boardId: "b1", filter: {} },
+      ),
+      ws1Channels: workspaceKey(
+        { org: orgAId, workspace: ws1Id },
+        "channels",
+        "list",
+      ),
+      ws1ChannelDetail: workspaceKey(
+        { org: orgAId, workspace: ws1Id },
+        "channels",
+        "detail",
+        { ownerId: "c1" },
+      ),
+      ws1ChannelHistory: workspaceKey(
+        { org: orgAId, workspace: ws1Id },
+        "channels",
+        "history",
+        { ownerId: "c1", generation: 0, mode: "tail" },
+      ),
+      ws2BoardSettings: workspaceKey(
+        { org: orgAId, workspace: ws2Id },
+        "board",
+        "settings",
+        { boardId: "b2" },
+      ),
+      orgBBoards: workspaceKey(
+        { org: orgBId, workspace: "ws-b" },
+        "boards",
+        "list",
+      ),
+      orgBBoardSettings: workspaceKey(
+        { org: orgBId, workspace: "ws-b" },
+        "board",
+        "settings",
+        { boardId: "b-other" },
+      ),
+      orgBChannelDetail: workspaceKey(
+        { org: orgBId, workspace: "ws-b" },
+        "channels",
+        "detail",
+        { ownerId: "c-other" },
+      ),
     };
     const seedDepQueries = () => {
       for (const key of Object.values(depKeys)) {
@@ -1658,7 +1759,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     const staleGetStarted = guardGetStarted.promise;
     const staleGetHold = guardGetHold;
     void queryClient.invalidateQueries({
-      queryKey: ["organization-guard", orgAId],
+      queryKey: orgKey(orgAId, "organization-guard", "policy"),
     });
     await staleGetStarted;
     const guardGetsBeforeSave = guardGetCount;
@@ -1684,10 +1785,13 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     // Release the delayed stale 20/40 GET after 25/40 is displayed; cache and input must stay at 25/40.
     staleGetHold.resolve();
     await flush(4);
-    assert.deepEqual(queryClient.getQueryData(["organization-guard", orgAId]), {
-      warning: 25,
-      hard_stop: 30,
-    });
+    assert.deepEqual(
+      queryClient.getQueryData(orgKey(orgAId, "organization-guard", "policy")),
+      {
+        warning: 25,
+        hard_stop: 30,
+      },
+    );
     assert.equal(warningInput().value, "25");
 
     // Org LoopGuard save invalidates inherited boards/board-settings/channels across orgA only, not columns/cards/history or orgB.
@@ -1740,7 +1844,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     guardGetFail = true;
     await act(async () => {
       await queryClient.invalidateQueries({
-        queryKey: ["organization-guard", orgAId],
+        queryKey: orgKey(orgAId, "organization-guard", "policy"),
       });
     });
     assert.equal(guardGetCount, guardGetsBeforeSave + 1);
@@ -1753,7 +1857,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     serverGuard = { warning: 35, hard_stop: 50 };
     await act(async () => {
       await queryClient.invalidateQueries({
-        queryKey: ["organization-guard", orgAId],
+        queryKey: orgKey(orgAId, "organization-guard", "policy"),
       });
     });
     await waitFor(
@@ -1951,9 +2055,9 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       setView({ org: orgA, editable: true, mode: "signed-out" });
       await revalidateSession();
     });
-    // Account 2 loads ["organization-guard", orgAId] as warning=14, then starts a refresh GET on the same key.
+    // Account 2 loads orgKey(orgAId, "organization-guard", "policy") as warning=14, then starts a refresh GET on the same key.
     await queryClient.fetchQuery({
-      queryKey: ["organization-guard", orgAId],
+      queryKey: orgKey(orgAId, "organization-guard", "policy"),
       queryFn: async () => ({ warning: 14, hard_stop: 30 }),
     });
     guardGetStarted = Promise.withResolvers();
@@ -1961,7 +2065,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     const acct2GetStarted = guardGetStarted.promise;
     const acct2GetHold = guardGetHold;
     const acct2Refresh = queryClient.fetchQuery({
-      queryKey: ["organization-guard", orgAId],
+      queryKey: orgKey(orgAId, "organization-guard", "policy"),
       staleTime: 0,
       queryFn: async ({ signal }) =>
         required(
@@ -1985,12 +2089,12 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
       "Account 1's late PUT body must not cancel Account 2's in-flight GET",
     );
     assert.deepEqual(
-      queryClient.getQueryData(["organization-guard", orgAId]),
+      queryClient.getQueryData(orgKey(orgAId, "organization-guard", "policy")),
       { warning: 14, hard_stop: 30 },
       "Account 1's late PUT body (55) must not overwrite Account 2's cache (14)",
     );
     assert.equal(
-      queryClient.getQueryData(["organization-usage", orgAId]),
+      queryClient.getQueryData(orgKey(orgAId, "organization-usage", "usage")),
       undefined,
       "Account 1's late default-quota PUT must not recreate evicted organization-usage cache",
     );

@@ -1,3 +1,4 @@
+import { orgKey, workspaceKey } from "./query-keys.ts";
 import {
   workspaceCapabilities,
   type OrgAuthority,
@@ -71,19 +72,16 @@ export const contextRoutes = {
 export const contextBase = (layer: ContextLayer) =>
   layer === "workspace" ? "workspace" : "organization";
 export const contextQueryKey = (
-  { org, account, workspace, layer }: ContextTarget,
+  target: ContextTarget,
   resource: ContextTab,
   id?: string,
-) =>
-  [
-    "agent-context",
-    account,
-    org,
-    layer,
-    layer === "workspace" ? workspace : null,
-    resource,
-    id ?? null,
-  ] as const;
+) => {
+  const { org, account, layer } = target;
+  const params = { accountId: account, layer, ...(id !== undefined && { id }) };
+  return layer === "workspace"
+    ? workspaceKey(target, "agent-context", resource, params)
+    : orgKey(org, "agent-context", resource, params);
+};
 
 const layers = ["organization", "workspace", "personal"] as const;
 export const inheritedLayers = (layer: ContextLayer) =>
