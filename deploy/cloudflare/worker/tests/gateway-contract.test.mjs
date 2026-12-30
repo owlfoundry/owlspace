@@ -258,16 +258,14 @@ for (const mode of ["rust", "wrangler"]) {
           },
           { type: "not_accepted", reason: "capacity" },
         ],
-        ...["project_roots_unavailable", "multi_root_unsupported"].map(
-          (reason) => [
-            "work",
-            {
-              card_id: "57000000-0000-4000-8000-000000000001",
-              board_id: "57000000-0000-4000-8000-000000000002",
-            },
-            { type: "not_accepted", reason },
-          ],
-        ),
+        ...["folders_unavailable", "multi_root_unsupported"].map((reason) => [
+          "work",
+          {
+            card_id: "57000000-0000-4000-8000-000000000001",
+            board_id: "57000000-0000-4000-8000-000000000002",
+          },
+          { type: "not_accepted", reason },
+        ]),
         [
           "attention",
           {
@@ -283,12 +281,16 @@ for (const mode of ["rust", "wrangler"]) {
         ],
       ]) {
         const multi = [
-          "project_roots_unavailable",
+          "folders_unavailable",
           "multi_root_unsupported",
         ].includes(response.reason);
+        const local =
+          multi ||
+          response.type === "receipt" ||
+          response.reason === "deferred";
         const frame = {
           type: "wakeup",
-          wire_version: 2,
+          wire_version: 3,
           delivery_id: "57000000-0000-4000-8000-000000000007",
           attempt_generation: 4,
           workspace_id: firstCarrier.workspace_id,
@@ -296,14 +298,9 @@ for (const mode of ["rust", "wrangler"]) {
           target_agent_id: "57000000-0000-4000-8000-000000000010",
           purpose,
           claim_by: "2027-01-01T00:00:00Z",
-          route:
-            multi || response.type === "receipt"
-              ? {
-                  mode: "project",
-                  project_id: "57000000-0000-4000-8000-000000000011",
-                  binding_version: 15,
-                }
-              : { mode: "greenfield" },
+          folders_revision: local ? 15 : 0,
+          folder_keys: multi ? ["a".repeat(64), "b".repeat(64)] : [],
+          route: { mode: local ? "local" : "managed" },
           ...anchors,
         };
         await result(
@@ -322,6 +319,9 @@ for (const mode of ["rust", "wrangler"]) {
           ...response,
           delivery_id: frame.delivery_id,
           attempt_generation: frame.attempt_generation,
+          ...(response.type === "not_accepted" && {
+            folders_revision: frame.folders_revision,
+          }),
         };
         const before = state.events.length;
         if (inbound.type === "receipt") {
@@ -332,6 +332,14 @@ for (const mode of ["rust", "wrangler"]) {
             JSON.stringify({
               ...inbound,
               type: "not_accepted",
+              reason: "capacity",
+            }),
+          );
+          first.socket.send(
+            JSON.stringify({
+              ...inbound,
+              type: "not_accepted",
+              folders_revision: frame.folders_revision,
               reason: "deferred",
             }),
           );

@@ -24,8 +24,6 @@ mod multi_root;
 
 #[tokio::test]
 async fn acp_options_are_ordered_and_rejected_resets_never_prompt() {
-    use owlspace_types::fleet::WorkspaceDirectoryMode;
-
     for reset in [false, true] {
         let root = tempfile::tempdir().unwrap();
         let mode = if reset {
@@ -38,15 +36,12 @@ async fn acp_options_are_ordered_and_rejected_resets_never_prompt() {
         adapter.0.model = Some("next".into());
         adapter.0.effort = Some("high".into());
         let defaults = adapter.0.identity().unwrap();
-        adapter.0.workspace_directory_mode = Some(WorkspaceDirectoryMode::Isolated);
-        let isolated = adapter.0.identity().unwrap();
-        assert_ne!(defaults, isolated);
         adapter.0.acp_config_options = [
             ("fast".into(), "on".into()),
             ("reasoning_mode".into(), "pro".into()),
         ]
         .into();
-        assert_ne!(adapter.0.identity().unwrap(), isolated);
+        assert_ne!(adapter.0.identity().unwrap(), defaults);
 
         let mut active = adapter.start(turn(&adapter, root.path(), None)).unwrap();
         if reset {
@@ -110,7 +105,6 @@ fn fixture_launch(mode: &str, channel: &'static harnesses::ChannelSpec) -> Launc
         args: vec![mode.to_owned()],
         model: None,
         effort: None,
-        workspace_directory_mode: None,
         acp_config_options: std::collections::BTreeMap::new(),
     }
 }

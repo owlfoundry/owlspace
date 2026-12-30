@@ -1,7 +1,7 @@
 use std::fs;
 
 use owlspace_client::MachineClient;
-use owlspace_types::fleet::{ProjectDirectories, ProjectDirectory};
+use owlspace_types::fleet::{DiscoveredFolder, FolderInventory};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -23,8 +23,8 @@ const PROFILE_DATA: &[&str] = &[
     "enrollment.json",
 ];
 
-/// Maximum number of project directories in one Machine report.
-pub use owlspace_types::fleet::MAX_PROJECT_DIRECTORIES;
+/// Maximum number of discovered folders in one Machine report.
+pub use owlspace_types::fleet::MAX_MACHINE_FOLDERS;
 
 #[derive(Deserialize, Serialize)]
 struct RemovalMarker {
@@ -33,15 +33,16 @@ struct RemovalMarker {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
-pub struct LocalProject {
-    pub workspace_id: Option<Uuid>,
+pub struct LocalFolder {
     #[serde(flatten)]
-    pub directory: ProjectDirectory,
+    pub directory: DiscoveredFolder,
 }
 
 #[derive(Default, Deserialize, Serialize)]
-struct ProjectIndex {
-    projects: Vec<LocalProject>,
+struct FolderIndex {
+    // The original index is retained so manual discovery entries survive the upgrade.
+    #[serde(rename = "projects")]
+    folders: Vec<LocalFolder>,
 }
 
 impl StateHome {
@@ -143,7 +144,7 @@ impl DaemonStartupGuard {
             let state = home.profile_path(&alias);
             let inspected = (|| {
                 let enrollment = state.try_lock_enrollment()?;
-                let project_report = state.try_lock_project_report()?;
+                let project_report = state.try_lock_folder_report()?;
                 let lock = state.try_lock()?;
                 if let Some(profile) = home.purge_pending_enrollment(&alias)? {
                     return Err(StateError::PendingEnrollment {
@@ -246,7 +247,7 @@ impl StateHome {
         let _root_lock = self.try_lock()?;
         let state = self.profile(alias)?;
         let _enrollment = state.try_lock_enrollment()?;
-        let _project_report = state.try_lock_project_report()?;
+        let _project_report = state.try_lock_folder_report()?;
         let _profile_lock = state.try_lock()?;
         let profile = state.profile()?;
         if profile.installation_id != installation_id
@@ -327,14 +328,13 @@ fn purge_profile_error(alias: &ProfileAlias, source: StateError) -> StateError {
 
 impl ProfileState {
     fn check_removal_ledger(&self) -> StateResult<()> {
-        if self
-            .ledger()
-            .map_err(|_| StateError::ProfileLedgerUnreadable)?
-            .has_pending_recovery()
-        {
-            return Err(StateError::ProfileRecoveryPending);
+        match self.ledger() {
+            Ok(ledger) if !ledger.has_pending_recovery() => Ok(()),
+            Ok(_) | Err(StateError::ExecutionUpgradePending) => {
+                Err(StateError::ProfileRecoveryPending)
+            }
+            Err(_) => Err(StateError::ProfileLedgerUnreadable),
         }
-        Ok(())
     }
 
     fn check_retired_profile(&self) -> StateResult<()> {
@@ -389,79 +389,89 @@ impl ProfileState {
         }
     }
 
-    /// Read manually registered projects on this Machine.
+    /// Read manually registered folders on this Machine.
     /// # Errors
     /// Rejects invalid or unsafe state.
-    pub fn projects(&self) -> StateResult<Vec<LocalProject>> {
+    pub fn folders(&self) -> StateResult<Vec<LocalFolder>> {
         Ok(
-            storage::load::<ProjectIndex>(&self.dir.join(PROJECTS), Format::Json)?
+            storage::load::<FolderIndex>(&self.dir.join(PROJECTS), Format::Json)?
                 .unwrap_or_default()
-                .projects,
+                .folders,
         )
     }
 
-    /// Apply and publish a complete local Machine project directory report, without dropping concurrent edits.
+    /// Read the same discovered inventory that the daemon publishes.
+    /// # Errors
+    /// Rejects invalid or unsafe profile and discovery configuration.
+    pub async fn discover_folders(&self) -> StateResult<FolderInventory> {
+        self.scan_folders(self.folders()?).await
+    }
+
+    async fn scan_folders(&self, manual: Vec<LocalFolder>) -> StateResult<FolderInventory> {
+        let root = self.state_root().ok_or(StateError::UnsafePath)?;
+        let roots = StateHome::read_only(root.to_owned())?.config()?.scan_roots;
+        Ok(
+            crate::daemon::folders::discover(manual, roots, root.join("workspaces"))
+                .await
+                .content,
+        )
+    }
+
+    /// Apply and publish a complete local Machine folder inventory, without dropping concurrent edits.
     /// # Errors
     /// Returns errors from selection, storage and Core. Uncertain updates require reconciliation.
-    pub async fn update_projects<T>(
+    pub async fn update_folders<T>(
         &self,
         machine: &MachineClient,
         installation_id: Uuid,
-        change: impl FnOnce(&mut Vec<LocalProject>) -> Result<T, StateError>,
+        change: impl FnOnce(&mut Vec<LocalFolder>) -> Result<T, StateError>,
     ) -> StateResult<T> {
-        self.edit_projects(Some(machine), installation_id, change)
+        self.edit_folders(Some(machine), installation_id, change)
             .await
     }
 
-    /// Save a manual mapping when the running daemon owns publication of the full directory set.
+    /// Save a manual discovery entry when the running daemon owns publication of the full directory set.
     /// # Errors
     /// Rejects stale installation identity, lock contention, and invalid local state.
-    pub async fn stage_projects<T>(
+    pub async fn stage_folders<T>(
         &self,
         installation_id: Uuid,
-        change: impl FnOnce(&mut Vec<LocalProject>) -> Result<T, StateError>,
+        change: impl FnOnce(&mut Vec<LocalFolder>) -> Result<T, StateError>,
     ) -> StateResult<T> {
-        self.edit_projects(None, installation_id, change).await
+        self.edit_folders(None, installation_id, change).await
     }
 
-    async fn edit_projects<T>(
+    async fn edit_folders<T>(
         &self,
         machine: Option<&MachineClient>,
         installation_id: Uuid,
-        change: impl FnOnce(&mut Vec<LocalProject>) -> Result<T, StateError>,
+        change: impl FnOnce(&mut Vec<LocalFolder>) -> Result<T, StateError>,
     ) -> StateResult<T> {
         // Both edit paths take the fail-fast report lock before profile state.
         // Keep edits and removal serialized while allowing unrelated state writes
         // during the complete inventory PUT.
-        let _report = self.try_lock_project_report()?;
+        let _report = self.try_lock_folder_report()?;
         let lock = self.lock()?;
         if self.profile()?.installation_id != installation_id {
             return Err(StateError::InvalidState);
         }
-        let mut projects = self.projects()?;
-        let previous = machine.map(|_| projects.clone());
-        let output = change(&mut projects)?;
+        let mut folders = self.folders()?;
+        let previous = machine.map(|_| folders.clone());
+        let output = change(&mut folders)?;
         let _lock = if let Some((machine, previous)) = machine.zip(previous) {
             drop(lock);
-            let directories = projects
-                .iter()
-                .map(|project| project.directory.clone())
-                .collect();
-            machine
-                .put_project_directories(&ProjectDirectories { directories })
-                .await?;
-            let lock = self
-                .lock()
-                .map_err(|_| StateError::ProjectReportCommitted)?;
+            let report = self.scan_folders(folders.clone()).await?;
+            machine.put_folder_inventory(&report).await?;
+            let lock = self.lock().map_err(|_| StateError::FolderReportCommitted)?;
             // Older CLIs may edit the index without the report lock. Do not
             // overwrite their committed local change with this older snapshot.
             if self.profile().map(|profile| profile.installation_id).ok() != Some(installation_id)
                 || self
-                    .projects()
-                    .map_err(|_| StateError::ProjectReportCommitted)?
+                    .folders()
+                    .map_err(|_| StateError::FolderReportCommitted)?
                     != previous
             {
-                return Err(StateError::ProjectReportCommitted);
+                return Err(StateError::FolderReportCommitted);
             }
             lock
         } else {
@@ -470,12 +480,12 @@ impl ProfileState {
         storage::save(
             &self.dir.join(PROJECTS),
             Format::Json,
-            &ProjectIndex { projects },
+            &FolderIndex { folders },
             true,
         )
         .map_err(|error| {
             if machine.is_some() {
-                StateError::ProjectReportCommitted
+                StateError::FolderReportCommitted
             } else {
                 error
             }
@@ -483,7 +493,7 @@ impl ProfileState {
         Ok(output)
     }
 
-    fn try_lock_project_report(&self) -> StateResult<Lock> {
+    fn try_lock_folder_report(&self) -> StateResult<Lock> {
         storage::lock(&self.dir.join("project-report.lock"))
     }
 }

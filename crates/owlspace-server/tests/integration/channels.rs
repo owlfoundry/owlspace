@@ -712,18 +712,6 @@ async fn agent_dm_retained_history_obeys_current_authority() {
         .is_err()
     );
     assert!(
-        f.mutate(
-            user,
-            dm.id,
-            Command::SetProject {
-                expected_revision: 1,
-                project_id: None
-            }
-        )
-        .await
-        .is_err()
-    );
-    assert!(
         service
             .history(f.scope, agent_caller, dm.id, 0, 10)
             .await
@@ -1358,7 +1346,6 @@ impl Fixture {
                     fields: CardFields {
                         title: title.into(),
                         description: String::new(),
-                        project_id: None,
                     },
                     source_channel_id: source.0,
                     source_message_id: source.1,

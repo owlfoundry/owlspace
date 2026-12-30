@@ -54,7 +54,6 @@ async fn channel(f: &Fixture, kind: Kind, name: &str) -> Channel {
                 name: name.into(),
                 topic: String::new(),
                 instructions: String::new(),
-                project_id: None,
                 posting_policy: PostingPolicy::AllMembers,
                 loop_guard_warning_override: None,
                 loop_guard_hard_stop_override: None,
@@ -930,79 +929,6 @@ async fn work_and_attention_reservations_wait_for_the_organization_fence() {
     assert_eq!(count(&f, moved.id).await, 1);
     assert!(message.next_wake_at.is_some());
     assert_eq!(counter(&f, ch.id).await, Some((1, false, false)));
-}
-
-#[tokio::test]
-async fn local_route_keeps_the_selected_project_when_its_directory_is_unavailable() {
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let f = fixture(url, pool).await;
-    let board = f.board("Routing").await;
-    let target = agent(&f, DeliveryPurpose::Work).await;
-    let machine: Uuid = sqlx::query_scalar("UPDATE machines SET kind='local_daemon' WHERE id=(SELECT machine_id FROM agents WHERE id=$1) RETURNING id")
-        .bind(target.agent_id).fetch_one(&f.pool).await.unwrap();
-    let (available, unavailable) = (Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,'Available', $3),($1,$2,$4,'Unavailable', $4) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
-        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(available).bind(unavailable).execute(&f.pool).await.unwrap();
-    sqlx::query("INSERT INTO machine_project_directories (organization_id,machine_id,name,path,slot) VALUES ($1,$2,'Available','/workspace/available',1)")
-        .bind(f.scope.organization_id).bind(machine).execute(&f.pool).await.unwrap();
-    sqlx::query("UPDATE workspaces SET default_project_id=$2 WHERE id=$1")
-        .bind(f.scope.workspace_id)
-        .bind(available)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let card = f.create(human(f.owner), board, "Project selection").await;
-    let card = assign(&f, &card, target.agent_id).await;
-    let ready = f.move_default(&card, Category::Ready).await;
-    let first: (Uuid, String, Option<Uuid>) = sqlx::query_as(
-        "SELECT id,route_mode,project_id FROM deliveries WHERE card_id=$1 AND state='pending'",
-    )
-    .bind(ready.id)
-    .fetch_one(&f.pool)
-    .await
-    .unwrap();
-    assert_eq!((first.1.as_str(), first.2), ("project", Some(available)));
-    let edited = f
-        .action(
-            human(f.owner),
-            &ready,
-            CardAction::Update(owlspace_server::kanban::CardUpdate {
-                project_id: Some(Some(unavailable)),
-                ..Default::default()
-            }),
-        )
-        .await
-        .unwrap()
-        .card
-        .unwrap();
-    let old_state: String = sqlx::query_scalar("SELECT state FROM deliveries WHERE id=$1")
-        .bind(first.0)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(old_state, "superseded");
-    let next = f
-        .kanban()
-        .dispatch_card(
-            f.scope,
-            human(f.owner),
-            rev(edited.id, edited.revision),
-            target.agent_id,
-            "reroute",
-        )
-        .await
-        .unwrap()
-        .delivery_id
-        .unwrap();
-    let (mode, project): (String, Option<Uuid>) =
-        sqlx::query_as("SELECT route_mode,project_id FROM deliveries WHERE id=$1")
-            .bind(next)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-    assert_eq!((mode.as_str(), project), ("project", Some(unavailable)));
 }
 
 #[tokio::test]

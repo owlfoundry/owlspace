@@ -118,7 +118,7 @@ async fn gateway_automation_once_survives_refusal_and_supports_http_recovery_and
     assert_eq!(first["card_id"], json!(card.id));
     send_frame(
         &mut socket,
-        json!({"type":"not_accepted","reason":"capacity","delivery_id":delivery,
+        json!({"type":"not_accepted","folders_revision":0,"reason":"capacity","delivery_id":delivery,
         "attempt_generation":first["attempt_generation"]}),
     )
     .await;
@@ -745,11 +745,7 @@ async fn superseded_trigger(f: &Fixture, delivery: Uuid, reason: &str) {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one gateway fixture covers notification and both revocation paths"
-)]
-async fn trigger_http_notify_and_route_and_grant_supersession() {
+async fn trigger_http_notify_and_grant_supersession() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -783,49 +779,6 @@ async fn trigger_http_notify_and_route_and_grant_supersession() {
         Some("trigger note")).await,S::OK).await;
     assert!(sqlx::query_scalar::<_, bool>("SELECT EXISTS(SELECT 1 FROM notifications WHERE anchor_kind='trigger_run' AND anchor_id=$1 AND source_id=$2 AND category='update')")
         .bind(run).bind(uid(&notified["id"])).fetch_one(&f.pool).await.unwrap());
-
-    let destination = f.board("Same logical project").await;
-    let (original, project) = (Uuid::new_v4(), Uuid::new_v4());
-    for (id, name, path, slot) in [
-        (original, "Alpha", "/alpha", 1_i32),
-        (project, "Beta", "/beta", 2),
-    ] {
-        sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,$4, $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
-            .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(id).bind(name).execute(&f.pool).await.unwrap();
-        sqlx::query("INSERT INTO machine_project_directories (organization_id,machine_id,name,path,slot) VALUES ($1,$2,$3,$4,$5)")
-            .bind(f.scope.organization_id).bind(machine).bind(name).bind(path).bind(slot).execute(&f.pool).await.unwrap();
-    }
-    sqlx::query("UPDATE boards SET project_id=$2 WHERE id IN ($1,$3)")
-        .bind(board)
-        .bind(original)
-        .bind(destination)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let card = f.create(actor, board, "Change the route").await;
-    gateway.jobs.run_due_jobs(None).await.unwrap();
-    let routed = uid(&offer(&mut socket).await["delivery_id"]);
-    let card = f
-        .move_to(&card, f.location(destination, Category::Backlog).await)
-        .await;
-    let frozen: (String, Uuid) =
-        sqlx::query_as("SELECT state,project_id FROM deliveries WHERE id=$1")
-            .bind(routed)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-    assert_eq!(frozen, ("offered".into(), original));
-    f.action(
-        actor,
-        &card,
-        owlspace_server::kanban::CardAction::Update(owlspace_server::kanban::CardUpdate {
-            project_id: Some(Some(project)),
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap();
-    superseded_trigger(&f, routed, "project_route_changed").await;
 
     f.create(actor, board, "Revoke dispatch permission").await;
     gateway.jobs.run_due_jobs(None).await.unwrap();

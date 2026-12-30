@@ -23,7 +23,6 @@ import {
   guardDraftValue,
   parseGuardDraft,
 } from "../../components/LoopGuard";
-import { ProjectPicker } from "../../components/ProjectPicker";
 import {
   Button,
   ErrorState,
@@ -607,24 +606,6 @@ export function BoardSettings({
         )}
         <ErrorState error={policy.error} />
       </SettingsCard>
-      <details className="product-settings">
-        <summary>{t("boardSettings.boardProject")}</summary>
-        <ProjectPicker
-          scope={scope}
-          label={t("boardSettings.boardProject")}
-          emptyLabel={t("boardSettings.inheritWorkspaceDefault")}
-          selection={board.project_id ?? null}
-          canSelect={canWrite}
-          canManageProjects={canWrite}
-          onSelect={async (id) => {
-            try {
-              await patchBoard(scope, board, { project_id: id });
-            } finally {
-              await refresh();
-            }
-          }}
-        />
-      </details>
       <details className="product-settings">
         <summary>{t("board.columns")}</summary>
         {columns.map((column) =>

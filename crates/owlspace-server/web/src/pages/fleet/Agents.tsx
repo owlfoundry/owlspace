@@ -45,8 +45,8 @@ import {
   Option,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
+import { AgentFoldersSettings } from "./AgentFoldersSettings";
 import {
-  AgentDefaultProject,
   AgentRuntime,
   ObservedHarnesses,
   RuntimeLocalGuidance,
@@ -1860,6 +1860,7 @@ export function LocalAgentDetails({
   agent,
   observedMachine,
   edit,
+  foldersOwner,
   editLane,
   cleanup,
   reconnect,
@@ -1874,6 +1875,7 @@ export function LocalAgentDetails({
   observedMachine?:
     Schema<"ObservedMachineRuntimeCapabilities"> | null | undefined;
   edit: boolean;
+  foldersOwner: boolean;
   editLane: boolean;
   floatingSaveBar?: boolean;
   includeInstructions?: boolean;
@@ -1906,14 +1908,9 @@ export function LocalAgentDetails({
             floatingSaveBar={floatingSaveBar}
           />
         )}
-        <AgentDefaultProject
-          key={`project:${agent.agent_id}`}
-          path={path}
-          agent={agent}
-          edit={edit}
-          owner={editLane}
-          refresh={refresh}
-        />
+        {foldersOwner && (
+          <AgentFoldersSettings path={path} agent={agent} edit={edit} />
+        )}
         <AgentRuntime
           key={agent.agent_id}
           path={path}

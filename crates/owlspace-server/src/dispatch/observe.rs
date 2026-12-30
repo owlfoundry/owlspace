@@ -41,7 +41,6 @@ struct CardAnchor {
     revision: i64,
     category: String,
     archived: bool,
-    project_id: Option<Uuid>,
     eligibility_generation: i64,
     execution_agent_id: Option<Uuid>,
     execution_authorizer_account_id: Option<Uuid>,
@@ -58,12 +57,11 @@ impl CardAnchor {
     ) -> Result<Self, sqlx::Error> {
         let prerequisites = kanban::UNSATISFIED_PREREQUISITES;
         let query = format!("SELECT c.board_id, c.revision, k.category, (c.archived_at IS NOT NULL OR b.archived_at IS NOT NULL) AS archived,
-            COALESCE(c.project_id,b.project_id,w.default_project_id) AS project_id, c.eligibility_generation,
+            c.eligibility_generation,
             c.execution_agent_id, c.execution_authorizer_account_id, c.execution_authorizer_principal_id,
             b.assigned_agent_attention='all' AS ambient,
             k.category='ready' AND NOT EXISTS ({prerequisites} AND (d.organization_id,d.workspace_id,d.card_id)=($1,$2,$3)) AS ready
             FROM cards c JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(c.organization_id,c.workspace_id,c.board_id)
-            JOIN workspaces w ON (w.organization_id,w.id)=(c.organization_id,c.workspace_id)
             JOIN columns k ON (k.organization_id,k.workspace_id,k.board_id,k.id)=(c.organization_id,c.workspace_id,c.board_id,c.column_id)
             WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3)");
         sqlx::query_as(AssertSqlSafe(query))
@@ -123,19 +121,6 @@ impl DispatchObserver {
         for event in changes.events {
             if event.event_type == "board.updated" {
                 guard::clear_disabled(tx, scope, Some(event.resource_id), None).await?;
-                if super::route::supersede_routes(
-                    tx,
-                    scope,
-                    super::RouteChange::Board(event.resource_id),
-                )
-                .await?
-                {
-                    effects.wake(
-                        sqlx::query_scalar("SELECT clock_timestamp()")
-                            .fetch_one(&mut **tx)
-                            .await?,
-                    );
-                }
             }
         }
         let card_ids: BTreeSet<_> = changes
@@ -180,7 +165,6 @@ impl DispatchObserver {
                         authorizer: card.authorizer(),
                         correlation: changes.source_id,
                         causation: Some(eligible.event_id),
-                        project: card.project_id,
                     },
                     &mut effects,
                 )
@@ -223,7 +207,6 @@ impl DispatchObserver {
                     authorizer: changes.actor.authority(),
                     correlation: changes.source_id,
                     causation: Some(mention.event_id),
-                    project: card.project_id,
                 },
                 effects,
             )
@@ -258,7 +241,6 @@ impl DispatchObserver {
                     authorizer: changes.actor.authority(),
                     correlation: changes.source_id,
                     causation: Some(event_id),
-                    project: card.project_id,
                 },
                 effects,
             )
@@ -322,7 +304,6 @@ impl DispatchObserver {
         if targets.is_empty() {
             return Ok(effects);
         }
-        let (project, _) = super::route::channel_project(tx, scope, channel.id).await?;
         let anchor = Anchor::Channel {
             id: channel.id,
             epoch: channel.thread_epoch,
@@ -360,7 +341,6 @@ impl DispatchObserver {
                     authorizer: actor.authority(),
                     correlation: delta.source_id,
                     causation: None,
-                    project,
                 },
                 &mut effects,
             )
@@ -394,7 +374,6 @@ impl DispatchObserver {
             guard::lock_cards(tx, scope, &[card_id]).await?;
         }
         supersede_card(tx, scope, card_id, &card, false).await?;
-        super::route::supersede_routes(tx, scope, super::RouteChange::Card(card_id)).await?;
         let mut effects = ObserverEffects::default();
         let result = self
             .reserve(
@@ -414,7 +393,6 @@ impl DispatchObserver {
                     authorizer: card.authorizer(),
                     correlation: source,
                     causation: None,
-                    project: card.project_id,
                 },
                 &mut effects,
             )
@@ -484,10 +462,7 @@ async fn supersede_card_changes(
         false
     };
     let superseded = supersede_card(tx, changes.scope, id, card, exited_active).await?;
-    let route = changes.card_route_changed
-        && changes.direct_card == Some(id)
-        && super::route::supersede_routes(tx, changes.scope, super::RouteChange::Card(id)).await?;
-    Ok(settled || superseded || route)
+    Ok(settled || superseded)
 }
 
 async fn supersede_card(
@@ -614,9 +589,7 @@ async fn supersede_channel(
                 .bind(channel.archived_at.is_some()).bind(channel.kind == Kind::Private).bind(revoked).fetch_all(&mut **tx).await?;
     crate::cloud_agents::stop_deliveries(tx, scope, &stopped).await?;
     super::unpark(tx, scope).await?;
-    let rerouted =
-        super::route::supersede_routes(tx, scope, super::RouteChange::Channel(channel.id)).await?;
-    if !stopped.is_empty() || rerouted {
+    if !stopped.is_empty() {
         effects.wake(
             sqlx::query_scalar("SELECT clock_timestamp()")
                 .fetch_one(&mut **tx)

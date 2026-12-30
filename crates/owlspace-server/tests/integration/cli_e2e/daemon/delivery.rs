@@ -349,38 +349,47 @@ impl Harness {
         self.f.jobs.run_due_jobs(None).await.unwrap();
     }
 
-    async fn project_fallback(&self) -> PathBuf {
-        let path = self.sandbox.join("fixture-project");
-        fs::create_dir(&path).unwrap();
+    async fn folder(&self, relative: &str) -> PathBuf {
+        let directory = self.sandbox.join(relative);
+        fs::create_dir_all(&directory).unwrap();
         self.cli
-            .scoped(
-                &[
-                    "project",
-                    "add",
-                    path.to_str().unwrap(),
-                    "--name",
-                    "fixture-project",
-                ],
-                None,
-                0,
-            )
+            .machine_scoped(&["folder", "add", directory.to_str().unwrap()], 0)
             .await;
-        let project = self
-            .browser(
-                Method::POST,
-                "/projects",
-                json!({"name":"fixture-project"}),
-                StatusCode::CREATED,
-            )
+        directory.canonicalize().unwrap()
+    }
+
+    async fn set_folders(&self, directories: &[&Path]) {
+        let machine = self.machine.get_bindings().await.unwrap().machine_id;
+        let endpoint = format!("/machines/{machine}/agent-folders");
+        let view = self
+            .browser(Method::GET, &endpoint, Value::Null, StatusCode::OK)
             .await;
-        self.browser(
-            Method::PUT,
-            "/default-project",
-            json!({"default_project_id":project["project_id"]}),
-            StatusCode::NO_CONTENT,
-        )
-        .await;
-        path
+        let agent = view["agents"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["agent_id"] == json!(self.agent))
+            .unwrap();
+        self.browser(Method::PUT, &endpoint,
+            json!({"folders":directories,"targets":[{"agent_id":self.agent,"expected_folders_revision":agent["folders_revision"]}]}), StatusCode::OK).await;
+    }
+
+    async fn single_folder(&self) -> PathBuf {
+        // The native account fixtures also use this stable fixture path.
+        let folder = self.folder("fixture-project").await;
+        self.set_folders(&[&folder]).await;
+        folder
+    }
+
+    async fn builtin_workspace(&self) -> PathBuf {
+        let machine = self.machine.get_bindings().await.unwrap().machine_id;
+        self.cli
+            .home
+            .join("workspaces")
+            .join(machine.to_string())
+            .join(self.cli.workspace.to_string())
+            .join(self.agent.to_string())
+            .join("work")
     }
 
     async fn card(&self) -> Uuid {
@@ -489,11 +498,17 @@ impl Harness {
         .clone()
     }
 
-    async fn running(&self, delivery: Uuid) -> (Uuid, String, Option<String>, i64) {
-        eventually(async || {
+    async fn running(&self, delivery: Uuid) -> (Uuid, String, i64, i64) {
+        eventually_state("running daemon claim", async || {
             self.run_jobs().await;
-            sqlx::query_as::<_, (Uuid, String, Option<String>, i64)>("SELECT claim_generation,lease_until::text,route_resolution,attempt_generation FROM deliveries WHERE id=$1 AND state='claimed' AND task_status='running'")
-                .bind(delivery).fetch_optional(&self.f.pool).await.unwrap()
+            let (state, reason, task, claim, lease, revision, generation): (_, _, _, Option<_>, Option<_>, Option<_>, _) =
+                sqlx::query_as::<_, (String, Option<String>, Option<String>, Option<Uuid>, Option<String>, Option<i64>, i64)>(
+                    "SELECT state,reason,task_status,claim_generation,lease_until::text,offered_folders_revision,attempt_generation FROM deliveries WHERE id=$1",
+                ).bind(delivery).fetch_one(&self.f.pool).await.unwrap();
+            match (state.as_str(), task.as_deref(), claim, lease, revision) {
+                ("claimed", Some("running"), Some(claim), Some(lease), Some(revision)) => Ok((claim, lease, revision, generation)),
+                _ => Err((state, reason, task, generation)),
+            }
         }).await
     }
 
@@ -552,22 +567,13 @@ async fn pg17_cli_daemon_card_work_renews_and_steers_exact_attention_input() {
     let Some(h) = Harness::load(true).await else {
         return;
     };
-    let project_dir = h.project_fallback().await;
     let card = h.card().await;
     let (daemon, _) = h.start(0).await;
-    fs::remove_dir(project_dir).unwrap();
     let work = h.dispatch(card, "live-steer-work").await;
     let launch = h.entry("turn", work, 0).await;
-    let (claim, until, route, _) = h.running(work).await;
-    assert_eq!(route.as_deref(), Some("greenfield_fallback"));
-    assert_eq!(
-        launch["cwd"],
-        json!(
-            h.sandbox
-                .join("opt/owlspace")
-                .join(h.cli.workspace.to_string())
-        )
-    );
+    let (claim, until, revision, _) = h.running(work).await;
+    assert_eq!(revision, 0);
+    assert_eq!(launch["cwd"], json!(h.builtin_workspace().await));
     assert_eq!(launch["inherited_owlspace"], json!(["OWLSPACE_HOME"]));
     assert!(launch["turn"]["input"]["description_preview"].is_string());
     let receipt = h.attempt(work, 1);
@@ -606,7 +612,7 @@ async fn pg17_cli_daemon_card_attention_stops_and_resumes_same_work_fence() {
     let Some(h) = Harness::load(false).await else {
         return;
     };
-    let directory = h.project_fallback().await;
+    let directory = h.single_folder().await;
     let card = h.card().await;
     let (daemon, _) = h.start(0).await;
     let work = h.dispatch(card, "interrupted-work").await;
@@ -615,22 +621,10 @@ async fn pg17_cli_daemon_card_attention_stops_and_resumes_same_work_fence() {
     assert_eq!(first["cwd"], json!(directory));
     let snapshot = |s| serde_json::to_value(s).unwrap();
     let before = snapshot(h.machine.get_bindings().await.unwrap());
-    let project = &before["bindings"][0]["projects"][0];
-    let project_id = uuid(&project["project_id"]);
-    assert_eq!(
-        before["bindings"][0]["default_project_id"],
-        json!(project_id)
-    );
-    let renamed = h
-        .browser(
-            Method::PUT,
-            &format!("/projects/{project_id}"),
-            json!({"name": "Renamed default", "expected_revision": 1,
-                "roots": [{"root_id": project["primary_root_id"], "primary": true}]}),
-            StatusCode::OK,
-        )
-        .await;
-    assert_eq!(renamed["name"], "Renamed default");
+    h.set_folders(&[]).await;
+    assert_eq!(h.running(work).await.0, claim);
+    assert_eq!(h.entries("stop", work), Vec::<Value>::new());
+    h.set_folders(&[&directory]).await;
     assert_eq!(snapshot(h.machine.get_bindings().await.unwrap()), before);
     let attention = h.attention(card).await;
     let resumed = h.entry("turn", work, 1).await;
@@ -776,12 +770,7 @@ async fn pg17_cli_daemon_unanchored_automation_pins_the_schedule_run() {
     })
     .await;
     let entry = h.entry("turn", delivery, 0).await;
-    let cwd = h
-        .sandbox
-        .join("opt/owlspace")
-        .join(h.cli.workspace.to_string())
-        .join("runs")
-        .join(run.to_string());
+    let cwd = h.builtin_workspace().await;
     assert_eq!(entry["cwd"], json!(cwd));
     assert_eq!(entry["turn"]["input"]["schedule_run_id"], json!(run));
     assert_eq!(h.attempt(delivery, 1)["plan"]["pin"]["cwd"], entry["cwd"]);
@@ -838,129 +827,43 @@ async fn pg17_cli_daemon_reconciles_receipt_and_replays_terminal_operation_after
 }
 
 #[tokio::test]
-async fn pg17_cli_daemon_reoffers_a_single_root_receipt_after_restart_when_the_folder_disappears() {
+async fn pg17_cli_folder_list_includes_native_discovery_and_omits_stale_and_private_paths() {
     let Some(h) = Harness::load(false).await else {
         return;
     };
-    let directory = h.project_fallback().await;
-    h.traffic.pause_claim.store(true, Ordering::Relaxed);
-    let (mut first, epoch) = h.start(0).await;
-    let delivery = h
-        .dispatch(h.card().await, "single-root-changed-after-receipt")
-        .await;
-    eventually(async || {
-        h.run_jobs().await;
-        let receipted: bool = sqlx::query_scalar(
-            "SELECT state='receipted' AND claim_generation IS NULL FROM deliveries WHERE id=$1",
-        )
-        .bind(delivery)
-        .fetch_one(&h.f.pool)
-        .await
-        .unwrap();
-        (receipted && h.traffic.claims.load(Ordering::Relaxed) > 0).then_some(())
-    })
-    .await;
-    let first_attempt = h.attempt(delivery, 1);
-    let deadline = first_attempt["claim_by"].as_str().unwrap();
-    let first_pin = &first_attempt["plan"]["pin"];
-    assert_eq!(first_pin["cwd"], json!(directory));
-    assert_eq!(first_pin["project"]["roots"].as_object().unwrap().len(), 1);
-    first.kill().await.unwrap();
-    fs::remove_dir(&directory).unwrap();
-    h.traffic.pause_claim.store(false, Ordering::Relaxed);
-    let (daemon, _) = h.start(epoch).await;
-    let turn = h.entry("turn", delivery, 0).await;
-    let attempt: i64 = sqlx::query_scalar(
-        "SELECT attempt_generation FROM deliveries WHERE id=$1 AND state='claimed'",
+    let gone = h.folder("stale-manual").await;
+    fs::remove_dir(&gone).unwrap();
+    let native = h.sandbox.join("native-only");
+    let private = h.cli.home.join("workspaces/private");
+    fs::create_dir_all(&native).unwrap();
+    fs::create_dir_all(&private).unwrap();
+    fs::write(
+        h.sandbox.join(".claude.json"),
+        json!({"projects": { (native.to_str().unwrap()): {}, (private.to_str().unwrap()): {} }})
+            .to_string(),
     )
-    .bind(delivery)
-    .fetch_one(&h.f.pool)
-    .await
     .unwrap();
-    assert_eq!(attempt, 2);
-    let new_attempt = h.attempt(delivery, attempt);
-    assert_eq!(new_attempt["claim_by"], deadline);
-    let new_pin = &new_attempt["plan"]["pin"];
-    for id in ["project_id", "primary_root_id"] {
-        assert_eq!(new_pin["project"][id], first_pin["project"][id]);
-    }
-    assert_eq!(new_pin["project"]["roots"], json!({}));
-    assert_eq!(
-        turn["cwd"],
-        json!(
-            h.sandbox
-                .join("opt/owlspace")
-                .join(h.cli.workspace.to_string())
-        )
+    fs::create_dir(h.sandbox.join("fixture-bin")).unwrap();
+    let listed = h.cli.machine_scoped(&["folder", "list"], 0).await;
+    let paths = listed["data"].as_array().unwrap();
+    assert!(paths.iter().any(|row| row["path"] == json!(native)));
+    assert!(
+        paths
+            .iter()
+            .all(|row| row["path"] != json!(gone) && row["path"] != json!(private))
     );
-    assert_eq!(turn["cwd"], new_pin["cwd"]);
-    assert_eq!(
-        h.running(delivery).await.2.as_deref(),
-        Some("greenfield_fallback")
-    );
-    assert_eq!(&h.attempt(delivery, 1)["plan"]["pin"], first_pin);
-    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
-    h.release(delivery);
-    h.succeeded(delivery).await;
-    h.stop(daemon).await;
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "follow the same fenced attempt across three daemon processes"
-)]
-async fn pg17_cli_daemon_reports_removed_additional_root_from_a_restarted_receipt() {
-    let Some(h) = Harness::load_with(false, Some(native::CODEX)).await else {
+async fn pg17_cli_daemon_refuses_missing_folder_after_a_receipt_and_restart() {
+    let Some(h) = Harness::load(false).await else {
         return;
     };
-    let primary = h.sandbox.join("frontend");
-    let additional = h.sandbox.join("backend");
-    for directory in [&primary, &additional] {
-        fs::create_dir(directory).unwrap();
-        h.cli
-            .scoped(&["project", "add", directory.to_str().unwrap()], None, 0)
-            .await;
-    }
-    let machine = h.machine.get_bindings().await.unwrap().machine_id;
+    let directory = h.single_folder().await;
     h.traffic.pause_claim.store(true, Ordering::Relaxed);
     let (mut first, epoch) = h.start(0).await;
-    eventually(async || {
-        let count = h
-            .browser(
-                Method::GET,
-                &format!("/machines/{machine}/project-directories"),
-                Value::Null,
-                StatusCode::OK,
-            )
-            .await["directories"]
-            .as_array()
-            .unwrap()
-            .len();
-        (count >= 2).then_some(())
-    })
-    .await;
-    let project = h
-        .browser(
-            Method::POST,
-            "/projects",
-            json!({
-                "name": "Restart fixture", "machine_id": machine, "roots": [
-                    {"path": primary, "primary": true}, {"path": additional, "primary": false}
-                ]
-            }),
-            StatusCode::CREATED,
-        )
-        .await;
-    h.browser(
-        Method::PUT,
-        "/default-project",
-        json!({"default_project_id": project["project_id"]}),
-        StatusCode::NO_CONTENT,
-    )
-    .await;
     let card = h.card().await;
-    let delivery = h.dispatch(card, "remove-extra-after-receipt").await;
+    let delivery = h.dispatch(card, "single-folder-lost-after-receipt").await;
     eventually(async || {
         h.run_jobs().await;
         let receipt: bool = sqlx::query_scalar(
@@ -973,55 +876,34 @@ async fn pg17_cli_daemon_reports_removed_additional_root_from_a_restarted_receip
         (receipt && h.traffic.claims.load(Ordering::Relaxed) > 0).then_some(())
     })
     .await;
-    let pinned = h.attempt(delivery, 1);
-    assert_eq!(pinned["plan"]["pin"]["cwd"], json!(primary));
     assert_eq!(
-        pinned["plan"]["pin"]["project"]["roots"]
-            .as_object()
-            .unwrap()
-            .len(),
-        2
+        h.attempt(delivery, 1)["plan"]["pin"]["cwd"],
+        json!(directory)
     );
     first.kill().await.unwrap();
-    fs::remove_dir(&additional).unwrap();
+    fs::remove_dir(directory).unwrap();
     h.traffic.pause_claim.store(false, Ordering::Relaxed);
-    h.traffic.pause_complete.store(true, Ordering::Relaxed);
-    let (mut second, epoch) = h.start(epoch).await;
-    let operation = eventually(async || {
-        let attempt = h.attempt(delivery, 1);
-        (attempt["pending_outcome"]["outcome"] == "project_roots_unavailable"
-            && h.traffic.completions.load(Ordering::Relaxed) > 0)
-            .then(|| uuid(&attempt["pending_outcome"]["operation_id"]))
-    })
-    .await;
-    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
-    second.kill().await.unwrap();
-    // Restoring the directory does not convert the fenced failure into a turn.
-    fs::create_dir(&additional).unwrap();
-    h.traffic.pause_complete.store(false, Ordering::Relaxed);
-    let (third, _) = h.start(epoch).await;
+    let (daemon, _) = h.start(epoch).await;
     eventually(async || {
         h.run_jobs().await;
-        let observed: (String, Option<String>, Option<Uuid>, Option<Uuid>) = sqlx::query_as(
-            "SELECT state,reason,claim_generation,terminal_operation_id FROM deliveries WHERE id=$1",
-        ).bind(delivery).fetch_one(&h.f.pool).await.unwrap();
-        (observed.0 == "failed").then(|| {
-            assert_eq!(observed.1.as_deref(), Some("project_roots_unavailable"));
-            assert!(observed.2.is_some());
-            assert_eq!(observed.3, Some(operation));
+        let row: (String, Option<String>, Option<Uuid>) =
+            sqlx::query_as("SELECT state,reason,claim_generation FROM deliveries WHERE id=$1")
+                .bind(delivery)
+                .fetch_one(&h.f.pool)
+                .await
+                .unwrap();
+        (row.0 == "failed").then(|| {
+            assert_eq!(row.1.as_deref(), Some("folders_unavailable"));
+            assert!(row.2.is_none());
         })
-    }).await;
+    })
+    .await;
+    assert_eq!(h.entries("turn", delivery), Vec::<Value>::new());
+    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
     let card =
         serde_json::to_value(h.pat.get_card(&card.to_string(), None).await.unwrap()).unwrap();
-    assert_eq!(card["blocking_gate"]["reason"], "project_roots_unavailable");
-    assert_eq!(card["blocking_gate"]["system_opened"], false);
-    assert_eq!(
-        card["blocking_gate"]["opened_by_principal_id"],
-        json!(h.agent)
-    );
-    assert!(h.attempt(delivery, 1)["invocation_ref"].is_null());
-    assert!(!h.profile_dir().join("threads.json").exists());
-    h.stop(third).await;
+    assert_eq!(card["blocking_gate"]["reason"], "folders_unavailable");
+    h.stop(daemon).await;
 }
 
 #[tokio::test]
@@ -1193,7 +1075,7 @@ async fn pg17_cli_daemon_refuses_receipt_at_durable_ledger_capacity() {
         .collect();
     let path = h.profile_dir().join("ledger.json");
     let bytes = serde_json::to_vec(
-        &json!({"schema_version":2,"workspaces":{other_workspace.to_string(): receipts}}),
+        &json!({"schema_version":3,"workspaces":{other_workspace.to_string(): receipts}}),
     )
     .unwrap();
     fs::OpenOptions::new()

@@ -178,7 +178,7 @@ async fn dm_lifecycle(channel: Channel, reset_context: bool) {
     let Some(h) = Harness::load_with(false, Some(channel)).await else {
         return;
     };
-    let project = h.project_fallback().await;
+    let project = h.single_folder().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();
     let (daemon, _) = h.start(0).await;
     channel.check_projection(&h).await;
@@ -212,6 +212,47 @@ async fn pg17_cli_daemon_native_claude_resumes_and_resets_context() {
 #[tokio::test]
 async fn pg17_cli_daemon_native_codex_resumes_context() {
     Box::pin(dm_lifecycle(CODEX, false)).await;
+}
+
+#[tokio::test]
+async fn pg17_cli_daemon_native_codex_pins_all_folders_and_resumes_only_the_same_set() {
+    use std::os::unix::fs::DirBuilderExt as _;
+
+    let Some(h) = Harness::load_with(false, Some(CODEX)).await else {
+        return;
+    };
+    let first = h.folder("first/repo").await;
+    let second = h.folder("second/repo").await;
+    let third = h.folder("third/repo").await;
+    let builtin = h.builtin_workspace().await;
+    fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&builtin)
+        .unwrap();
+    let builtin = builtin.canonicalize().unwrap();
+    fs::write(builtin.join(".fixture-hold"), "").unwrap();
+    let (daemon, _) = h.start(0).await;
+    CODEX.check_projection(&h).await;
+    h.set_folders(&[&second, &first, &third]).await;
+    let dm = h.dm().await;
+    let (one, thread) = finish_dm(&h, &builtin, dm, 1, &[]).await;
+    let roots = || -> Value {
+        serde_json::from_slice(&fs::read(builtin.join(".fixture-codex-roots")).unwrap()).unwrap()
+    };
+    assert_eq!(roots(), json!([builtin, first, second, third]));
+    assert_eq!(
+        h.attempt(one, 1)["plan"]["pin"]["additional_dirs"],
+        json!([first, second, third])
+    );
+    h.set_folders(&[&third, &second, &first]).await;
+    let (two, resumed) = finish_dm(&h, &builtin, dm, 1, &[one]).await;
+    assert_eq!(resumed, thread);
+    h.set_folders(&[&second, &first]).await;
+    let (_, fresh) = finish_dm(&h, &builtin, dm, 1, &[one, two]).await;
+    assert_ne!(fresh, thread);
+    assert_eq!(roots(), json!([builtin, first, second]));
+    h.stop(daemon).await;
 }
 
 #[tokio::test]
@@ -265,7 +306,7 @@ async fn pg17_cli_daemon_native_reports_full_catalog_and_delivers_through_new_ac
             .await;
         assert_eq!(result["data"]["status"], "qualified", "{harness}: {result}");
     }
-    let project = h.project_fallback().await;
+    let project = h.single_folder().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();
     let (daemon, _) = h.start(0).await;
     let reported = QWEN.check_projection(&h).await;
@@ -406,7 +447,7 @@ async fn pg17_cli_daemon_qualified_accounts_reach_browser_and_pin_new_work() {
             0,
         )
         .await;
-    let project = h.project_fallback().await;
+    let project = h.single_folder().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();
     let configure = |command: &mut tokio::process::Command| {
         for key in [
@@ -1001,7 +1042,7 @@ async fn pg17_cli_daemon_kimi_device_account_authorizes_only_official_page_and_p
         },
     )
     .await;
-    let project = h.project_fallback().await;
+    let project = h.single_folder().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();
     let dm = h.dm().await;
     let (delivery, _) = finish_dm(&h, &project, dm, 1, &[]).await;
@@ -1044,7 +1085,7 @@ async fn exact_attention_steer(channel: Channel) {
     let Some(h) = Harness::load_with(false, Some(channel)).await else {
         return;
     };
-    let project = h.project_fallback().await;
+    let project = h.single_folder().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();
     fs::write(project.join(".fixture-steer"), "").unwrap();
     let (daemon, _) = h.start(0).await;
@@ -1074,7 +1115,7 @@ async fn pg17_cli_daemon_native_pty_adopts_real_fenced_fetch() {
     let Some(h) = Harness::load_with(false, Some(PTY)).await else {
         return;
     };
-    let project = h.project_fallback().await;
+    let project = h.single_folder().await;
     fs::write(project.join(".fixture-hold"), "").unwrap();
     let (daemon, _) = h.start(0).await;
     let dm = h.dm().await;

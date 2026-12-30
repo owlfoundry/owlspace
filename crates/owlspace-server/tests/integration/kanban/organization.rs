@@ -332,7 +332,6 @@ async fn organization_definitions_preserve_archived_links_and_guard_mutations() 
                 fields: CardFields {
                     title: "From discussion".into(),
                     description: String::new(),
-                    project_id: None,
                 },
                 organization: CardOrganization {
                     priority: Priority::High,

@@ -6,11 +6,10 @@ use std::{
 };
 
 use owlspace_types::fleet::{
-    MAX_PROJECT_PATH_BYTES, MAX_PROJECT_SUGGESTION_ROOTS, MAX_PROJECT_SUGGESTIONS,
-    ProjectDirectoriesV2, ProjectDirectory, ProjectSuggestion,
+    DiscoveredFolder, FolderInventory, FolderSuggestion, MAX_AGENT_FOLDERS, MAX_FOLDER_PATH_BYTES,
 };
 
-use crate::state::{LocalProject, MAX_PROJECT_DIRECTORIES};
+use crate::state::{LocalFolder, MAX_MACHINE_FOLDERS};
 
 const MAX_ENTRIES: usize = 16_384;
 const MAX_DEPTH: usize = 8;
@@ -20,17 +19,15 @@ mod indexes;
 mod sqlite;
 
 #[derive(Clone, Default)]
-pub(super) struct DirectoryInventory {
-    pub(super) content: ProjectDirectoriesV2,
-    pub(super) generation: uuid::Uuid,
+pub(crate) struct DirectoryInventory {
+    pub(crate) content: FolderInventory,
 }
 
-pub(super) async fn discover(
-    manual: Vec<LocalProject>,
+pub(crate) async fn discover(
+    manual: Vec<LocalFolder>,
     scan_roots: Vec<PathBuf>,
     owlspace_workspaces: PathBuf,
 ) -> DirectoryInventory {
-    let generation = uuid::Uuid::new_v4();
     let content = tokio::task::spawn_blocking(move || {
         let home =
             std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from);
@@ -51,19 +48,16 @@ pub(super) async fn discover(
     })
     .await
     .unwrap_or_default();
-    DirectoryInventory {
-        content,
-        generation,
-    }
+    DirectoryInventory { content }
 }
 
 fn collect(
-    manual: &[LocalProject],
+    manual: &[LocalFolder],
     scan_roots: &[PathBuf],
     home: Option<&Path>,
     data: Option<&Path>,
     excluded: Option<&Path>,
-) -> ProjectDirectoriesV2 {
+) -> FolderInventory {
     let mut scan = Scan {
         budget: MAX_ENTRIES,
         source_entries: MAX_ENTRIES,
@@ -98,7 +92,7 @@ struct Scan {
     budget: usize,
     source_entries: usize,
     root_budget: usize,
-    directories: BTreeMap<PathBuf, ProjectDirectory>,
+    directories: BTreeMap<PathBuf, DiscoveredFolder>,
     suggestions: BTreeSet<Suggestion>,
     excluded: Option<PathBuf>,
 }
@@ -112,7 +106,7 @@ impl Scan {
     fn take(&mut self) -> bool {
         if self.budget == 0
             || self.source_entries == 0
-            || self.directories.len() == MAX_PROJECT_DIRECTORIES
+            || self.directories.len() == MAX_MACHINE_FOLDERS
         {
             return false;
         }
@@ -122,7 +116,7 @@ impl Scan {
     }
 
     fn add(&mut self, path: &Path, name: Option<&str>) -> Option<PathBuf> {
-        if path.as_os_str().len() > MAX_PROJECT_PATH_BYTES
+        if path.as_os_str().len() > MAX_FOLDER_PATH_BYTES
             || !plain(path).is_some_and(|m| m.is_dir())
         {
             return None;
@@ -139,16 +133,16 @@ impl Scan {
             return None;
         }
         let value = path.to_str()?;
-        if value.len() > MAX_PROJECT_PATH_BYTES || value.chars().any(char::is_control) {
+        if value.len() > MAX_FOLDER_PATH_BYTES || value.chars().any(char::is_control) {
             return None;
         }
         if !self.directories.contains_key(&path) {
-            if self.directories.len() >= MAX_PROJECT_DIRECTORIES {
+            if self.directories.len() >= MAX_MACHINE_FOLDERS {
                 return None;
             }
             self.directories.insert(
                 path.clone(),
-                ProjectDirectory {
+                DiscoveredFolder {
                     name: name.to_owned(),
                     path: value.to_owned(),
                 },
@@ -165,9 +159,8 @@ impl Scan {
     ) {
         let mut roots = Vec::new();
         let mut complete = true;
-        for root in paths.into_iter().take(MAX_PROJECT_SUGGESTION_ROOTS + 1) {
-            if self.root_budget == 0 || !self.take() || roots.len() == MAX_PROJECT_SUGGESTION_ROOTS
-            {
+        for root in paths.into_iter().take(MAX_AGENT_FOLDERS + 1) {
+            if self.root_budget == 0 || !self.take() || roots.len() == MAX_AGENT_FOLDERS {
                 complete = false;
                 break;
             }
@@ -190,7 +183,7 @@ impl Scan {
         }
     }
 
-    fn finish(self) -> ProjectDirectoriesV2 {
+    fn finish(self) -> FolderInventory {
         let indices = self
             .directories
             .keys()
@@ -200,20 +193,20 @@ impl Scan {
         let suggestions = self
             .suggestions
             .into_iter()
-            .take(MAX_PROJECT_SUGGESTIONS)
+            .take(MAX_MACHINE_FOLDERS)
             .filter_map(|(harness, name, paths)| {
                 let roots = paths
                     .iter()
                     .map(|path| indices.get(path).copied())
                     .collect::<Option<Vec<_>>>()?;
-                Some(ProjectSuggestion {
+                Some(FolderSuggestion {
                     harness: harness.into(),
                     name,
                     roots,
                 })
             })
             .collect();
-        ProjectDirectoriesV2 {
+        FolderInventory {
             directories: self.directories.into_values().collect(),
             suggestions,
         }
@@ -417,9 +410,8 @@ mod tests {
             json!({"worktree":hidden}).to_string(),
         )
         .unwrap();
-        let manual = LocalProject {
-            workspace_id: None,
-            directory: ProjectDirectory {
+        let manual = LocalFolder {
+            directory: DiscoveredFolder {
                 name: "Manual label".into(),
                 path: manual.to_str().unwrap().into(),
             },
@@ -450,11 +442,11 @@ mod tests {
             root_budget: MAX_ENTRIES,
             suggestions: BTreeSet::new(),
             excluded: None,
-            directories: (0..MAX_PROJECT_DIRECTORIES - 1)
+            directories: (0..MAX_MACHINE_FOLDERS - 1)
                 .map(|index| {
                     let name = format!("existing-{index}");
                     let path = root.join(&name);
-                    let entry = ProjectDirectory {
+                    let entry = DiscoveredFolder {
                         name,
                         path: path.to_str().unwrap().into(),
                     };
@@ -465,7 +457,7 @@ mod tests {
         let last = create_project(&root, "last");
         scan.add(&last, None);
         assert!(scan.directories.contains_key(&last));
-        assert_eq!(scan.directories.len(), MAX_PROJECT_DIRECTORIES);
+        assert_eq!(scan.directories.len(), MAX_MACHINE_FOLDERS);
         assert!(!scan.take());
         let excess = create_project(&root, "excess");
         scan.add(&excess, None);

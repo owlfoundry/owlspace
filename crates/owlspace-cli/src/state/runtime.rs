@@ -1,9 +1,7 @@
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, path::Path};
 
-use owlspace_types::fleet::{
-    AgentRuntimeConfig, BoundProject, MachineBindingSnapshot, RuntimeConfigSource,
-};
-use serde::{Deserialize, Serialize};
+use owlspace_types::fleet::{AgentRuntimeConfig, MachineBindingSnapshot, RuntimeConfigSource};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
@@ -49,8 +47,6 @@ pub struct BindingConfig {
     pub binding_version: i64,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub workspace_names: BTreeMap<Uuid, String>,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pub workspace_routes: BTreeMap<Uuid, WorkspaceRoute>,
     #[serde(flatten)]
     pub configs: AgentConfigs,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -74,14 +70,6 @@ impl BindingConfig {
             .copied()
             .unwrap_or_default()
     }
-}
-
-/// Workspace defaults and explicit project assignments from the same binding read.
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
-pub struct WorkspaceRoute {
-    pub default_agent_id: Option<Uuid>,
-    pub default_project_id: Option<Uuid>,
-    pub projects: Vec<BoundProject>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -118,7 +106,6 @@ pub fn merge_runtime_config(
         channel: field!(channel),
         model: field!(model),
         reasoning_effort: field!(reasoning_effort),
-        workspace_directory_mode: field!(workspace_directory_mode),
         acp_config_options: {
             let extras = |config: Option<&AgentRuntimeConfig>| {
                 config
@@ -154,19 +141,44 @@ pub fn merge_runtime_config(
     EffectiveRuntimeConfig { config, source }
 }
 
+// The retired v0.15 directory mode can survive in an on-disk runtime cache or override.
+fn load_local_runtime<T: DeserializeOwned>(path: &Path) -> StateResult<Option<T>> {
+    storage::load::<toml::Table>(path, Format::Toml)?
+        .map(|mut document| {
+            if let Some(workspaces) = document
+                .get_mut("workspaces")
+                .and_then(toml::Value::as_table_mut)
+            {
+                for agents in workspaces
+                    .iter_mut()
+                    .filter_map(|(_, value)| value.as_table_mut())
+                {
+                    for config in agents
+                        .iter_mut()
+                        .filter_map(|(_, value)| value.as_table_mut())
+                    {
+                        config.remove("workspace_directory_mode");
+                    }
+                }
+            }
+            document.try_into().map_err(|_| StateError::InvalidState)
+        })
+        .transpose()
+}
+
 impl ProfileState {
     /// Load daemon-managed desired runtime configuration, if present.
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn synced_agents(&self) -> StateResult<Option<BindingConfig>> {
-        storage::load(&self.dir.join(SYNCED), Format::Toml)
+        load_local_runtime(&self.dir.join(SYNCED))
     }
 
     /// Load user-owned runtime overrides, if present.
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn local_agents(&self) -> StateResult<Option<AgentConfigs>> {
-        storage::load(&self.dir.join(LOCAL), Format::Toml)
+        load_local_runtime(&self.dir.join(LOCAL))
     }
 
     /// Apply desired config from a newer binding snapshot; never write the user-owned file.
@@ -200,17 +212,8 @@ impl ProfileState {
         let mut accounts = BTreeMap::new();
         let mut auto_connect_deadlines = BTreeMap::<_, BTreeMap<_, _>>::new();
         let mut workspace_names = BTreeMap::new();
-        let mut workspace_routes = BTreeMap::new();
         for binding in &snapshot.bindings {
             workspace_names.insert(binding.workspace_id, binding.workspace_name.clone());
-            workspace_routes.insert(
-                binding.workspace_id,
-                WorkspaceRoute {
-                    default_agent_id: binding.default_agent_id,
-                    default_project_id: binding.default_project_id,
-                    projects: binding.projects.clone(),
-                },
-            );
             let agents = configs.workspaces.entry(binding.workspace_id).or_default();
             for agent in &binding.agents {
                 if agent.auto_connect_request_id.is_some()
@@ -239,7 +242,10 @@ impl ProfileState {
                             },
                         );
                 }
-                agents.insert(agent.agent_id, agent.runtime_config().unwrap_or_default());
+                agents.insert(
+                    agent.agent_id,
+                    agent.desired_runtime_config.clone().unwrap_or_default(),
+                );
             }
         }
         storage::save(
@@ -248,7 +254,6 @@ impl ProfileState {
             &BindingConfig {
                 binding_version: snapshot.binding_version,
                 workspace_names,
-                workspace_routes,
                 configs,
                 accounts,
                 auto_connect_deadlines,

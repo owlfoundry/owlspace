@@ -1,18 +1,16 @@
 use axum::{
-    Extension, Json, Router,
+    Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
     routing::{delete, get, post, put},
 };
 use owlspace_types::fleet::{
     AgentAutoConnect, AgentConnectClaim, AgentConnectExchange, AgentRegistration,
-    AgentRegistrationRequest, CreateWorkspaceProject, DefaultAgentSelection,
-    DefaultProjectSelection, EnrollmentInspection, EnrollmentRedemption, EnrollmentRequest,
-    Instructions, ProjectDirectories, ProjectDirectoriesV2, ProjectRootMappings,
-    RUNTIME_STATE_BINDING_VERSION, ReportRuntimeOptionCatalog, ReportRuntimeState,
-    RuntimeCatalogHarness, SetAgentDefaultProject, SetAgentRuntimeConfig, UpdateWorkspaceProject,
-    WorkspaceMachineAgents, WorkspaceProjectName,
+    AgentRegistrationRequest, DefaultAgentSelection, EnrollmentInspection, EnrollmentRedemption,
+    EnrollmentRequest, FolderInventory, Instructions, RUNTIME_STATE_BINDING_VERSION,
+    ReportRuntimeOptionCatalog, ReportRuntimeState, RuntimeCatalogHarness, SetAgentFolders,
+    SetAgentRuntimeConfig, WorkspaceMachineAgents,
 };
 use owlspace_types::runtime_accounts::{
     ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginUpdate,
@@ -24,12 +22,7 @@ use uuid::Uuid;
 
 use super::{Machine, bindings::InstructionTarget, device_login::BrowserLoginAction};
 use crate::{
-    auth::{
-        AuthError, AuthService, BrowserMutation, Result, VerifiedSession,
-        feed::Feed,
-        files::{Credential, Surface},
-        http::Source,
-    },
+    auth::{AuthError, AuthService, BrowserMutation, Result, VerifiedSession, http::Source},
     authority::WorkspaceScope,
     record_next_wake_at,
 };
@@ -86,9 +79,6 @@ impl Binding {
     }
 }
 
-// 2,048 roots with 2,048-byte paths, names, IDs, and JSON escaping.
-const PROJECT_JSON_LIMIT: DefaultBodyLimit = DefaultBodyLimit::max(32 * 1024 * 1024);
-
 fn browser_context_routes() -> Router<AuthService> {
     super::instructions::routes()
         .merge(super::connectors::global_routes())
@@ -131,10 +121,6 @@ fn organization_enrollment_routes() -> Router<AuthService> {
 }
 
 impl AuthService {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "keep related Fleet route declarations together"
-    )]
     pub(in crate::auth) fn browser_fleet_routes() -> Router<Self> {
         let binding_routes = Router::new()
             .route("/", get(get_binding).put(attach).delete(detach))
@@ -147,10 +133,6 @@ impl AuthService {
                 post(replace_agent_connect_code),
             )
             .route("/agents/{agent}", get(get_agent).delete(remove_agent))
-            .route(
-                "/agents/{agent}/default-project",
-                put(set_agent_default_project),
-            )
             .route(
                 "/agents/{agent}/credential",
                 post(replace_agent).delete(revoke_agent),
@@ -171,7 +153,10 @@ impl AuthService {
                     .put(set_machine_instructions)
                     .layer(crate::auth::http::CONTENT_JSON_LIMIT),
             )
-            .route("/project-directories", get(project_directories))
+            .route(
+                "/agent-folders",
+                get(machine_agent_folders).put(set_agent_folders),
+            )
             .route(
                 "/runtime-options/{harness}",
                 get(runtime_option_catalog).post(refresh_runtime_option_catalog),
@@ -221,33 +206,6 @@ impl AuthService {
                 put(grant_group_machine).delete(remove_group_machine),
             )
             .merge(browser_context_routes())
-            .route(
-                "/organizations/{org}/workspaces/{workspace}/projects",
-                get(workspace_projects)
-                    .post(create_project)
-                    .layer(PROJECT_JSON_LIMIT),
-            )
-            .route(
-                "/organizations/{org}/workspaces/{workspace}/projects/{project}",
-                put(update_project).layer(PROJECT_JSON_LIMIT),
-            )
-            .route(
-                "/organizations/{org}/workspaces/{workspace}/default-project",
-                put(set_default_project),
-            )
-            .route(
-                "/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}",
-                put(set_mapping).layer(PROJECT_JSON_LIMIT),
-            )
-    }
-
-    pub(in crate::auth) fn machine_project_routes() -> Router<Self> {
-        Router::new()
-            .route(
-                "/api/machine/organizations/{org}/workspaces/{workspace}/projects",
-                get(machine_projects).post(create_machine_project),
-            )
-            .layer(Extension(Surface::Machine))
     }
 
     pub(in crate::auth) fn machine_fleet_routes() -> Router<Self> {
@@ -270,12 +228,8 @@ impl AuthService {
                 put(report_runtime_state).layer(DefaultBodyLimit::max(2 * 1024 * 1024)),
             )
             .route(
-                "/api/machine/project-directories",
-                put(publish_directories).layer(DefaultBodyLimit::max(owlspace_types::fleet::MAX_PROJECT_REPORT_BYTES)),
-            )
-            .route(
-                "/api/machine/project-directories/v2",
-                put(publish_directories_v2).layer(DefaultBodyLimit::max(owlspace_types::fleet::MAX_PROJECT_REPORT_BYTES)),
+                "/api/machine/folders/v2",
+                put(publish_folder_inventory).layer(DefaultBodyLimit::max(owlspace_types::fleet::MAX_FOLDER_REPORT_BYTES)),
             )
             .route(
                 "/api/machine/organizations/{org}/workspaces/{workspace}/instructions",
@@ -805,25 +759,6 @@ async fn set_agent_instructions(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn set_agent_default_project(
-    State(service): State<AuthService>,
-    BrowserMutation(session): BrowserMutation,
-    Path((org, workspace, machine, agent)): Path<(Uuid, Uuid, Uuid, Uuid)>,
-    input: std::result::Result<Json<SetAgentDefaultProject>, JsonRejection>,
-) -> Result<Response> {
-    let Json(input) = input.map_err(|_| AuthError::Invalid)?;
-    let wake = service
-        .set_agent_default_project(
-            &session,
-            Workspace { org, workspace }.scope(),
-            machine,
-            agent,
-            input,
-        )
-        .await?;
-    Ok(response(StatusCode::NO_CONTENT, wake))
-}
-
 async fn set_agent_runtime_config(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
@@ -890,24 +825,13 @@ async fn binding_page(
     ))
 }
 
-async fn publish_directories(
+async fn publish_folder_inventory(
     State(service): State<AuthService>,
     headers: HeaderMap,
-    Json(input): Json<ProjectDirectories>,
+    Json(input): Json<FolderInventory>,
 ) -> Result<StatusCode> {
     service
-        .publish_directories(bearer(&headers)?, input)
-        .await?;
-    Ok(StatusCode::NO_CONTENT)
-}
-
-async fn publish_directories_v2(
-    State(service): State<AuthService>,
-    headers: HeaderMap,
-    Json(input): Json<ProjectDirectoriesV2>,
-) -> Result<StatusCode> {
-    service
-        .publish_directories_v2(bearer(&headers)?, input)
+        .publish_folder_inventory(bearer(&headers)?, input)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -959,129 +883,39 @@ async fn report_runtime_option_catalog(
     Ok(StatusCode::NO_CONTENT)
 }
 
-async fn project_directories(
+async fn machine_agent_folders(
     State(service): State<AuthService>,
-    Extension(replay): Extension<Feed>,
     session: VerifiedSession,
     Path(path): Path<Binding>,
 ) -> Result<impl IntoResponse> {
-    let (directories, cursor) = service
-        .project_directories(&replay, &session, path.scope(), path.machine)
-        .await?;
-    let cursor = HeaderValue::from_str(&cursor).map_err(|_| AuthError::Internal)?;
-    Ok(([("x-owlspace-replay-cursor", cursor)], Json(directories)))
-}
-
-async fn workspace_projects(
-    State(service): State<AuthService>,
-    Extension(replay): Extension<Feed>,
-    session: VerifiedSession,
-    Path(path): Path<Workspace>,
-) -> Result<impl IntoResponse> {
-    let (projects, cursor) = service
-        .workspace_projects(&replay, &session, path.scope())
-        .await?;
-    let cursor = HeaderValue::from_str(&cursor).map_err(|_| AuthError::Internal)?;
-    Ok(([("x-owlspace-replay-cursor", cursor)], Json(projects)))
-}
-
-async fn create_project(
-    State(service): State<AuthService>,
-    BrowserMutation(session): BrowserMutation,
-    Path(path): Path<Workspace>,
-    Json(input): Json<CreateWorkspaceProject>,
-) -> Result<impl IntoResponse> {
-    let project = service
-        .create_project(crate::auth::Caller::Session(&session), path.scope(), input)
-        .await?;
-    Ok((StatusCode::CREATED, Json(project)))
-}
-
-async fn update_project(
-    State(service): State<AuthService>,
-    BrowserMutation(session): BrowserMutation,
-    Path((org, workspace, id)): Path<(Uuid, Uuid, Uuid)>,
-    Json(input): Json<UpdateWorkspaceProject>,
-) -> Result<Response> {
-    let scope = WorkspaceScope {
-        organization_id: org,
-        workspace_id: workspace,
-    };
-    let (project, wake) = service.update_project(&session, scope, id, input).await?;
-    Ok(response(Json(project), wake))
-}
-
-async fn machine_projects(
-    State(service): State<AuthService>,
-    credential: Credential,
-    Path(path): Path<Workspace>,
-) -> std::result::Result<impl IntoResponse, crate::files::FileError> {
-    let mut tx = service.begin_read().await?;
-    let scope = path.scope();
-    credential
-        .caller(&service)
-        .authorize(
-            service.authority(),
-            &mut tx,
-            scope,
-            crate::authority::WorkspaceAction::Read,
-        )
-        .await?;
-    let projects = AuthService::project_rows(&mut tx, scope).await?;
-    tx.commit().await.map_err(AuthError::from)?;
-    Ok(Json(projects))
-}
-
-async fn create_machine_project(
-    State(service): State<AuthService>,
-    credential: Credential,
-    Path(path): Path<Workspace>,
-    Json(input): Json<WorkspaceProjectName>,
-) -> Result<impl IntoResponse> {
-    let project = service
-        .create_project(
-            credential.actor(),
-            path.scope(),
-            CreateWorkspaceProject {
-                name: input.name,
-                machine_id: None,
-                roots: None,
-            },
-        )
-        .await?;
-    Ok((StatusCode::CREATED, Json(project)))
-}
-
-async fn set_default_project(
-    State(service): State<AuthService>,
-    BrowserMutation(session): BrowserMutation,
-    Path(path): Path<Workspace>,
-    Json(input): Json<DefaultProjectSelection>,
-) -> Result<Response> {
-    Ok(response(
-        StatusCode::NO_CONTENT,
-        service
-            .set_default_project(&session, path.scope(), input.default_project_id)
-            .await?,
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(
+            service
+                .machine_agent_folders(&session, path.scope(), path.machine)
+                .await?,
+        ),
     ))
 }
 
-async fn set_mapping(
+async fn set_agent_folders(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
-    Path((org, workspace, project, machine)): Path<(Uuid, Uuid, Uuid, Uuid)>,
-    Json(input): Json<ProjectRootMappings>,
+    Path(path): Path<Binding>,
+    input: std::result::Result<Json<SetAgentFolders>, JsonRejection>,
 ) -> Result<Response> {
-    let path = Binding {
-        org,
-        workspace,
-        machine,
+    let Json(input) = input.map_err(|_| AuthError::Invalid)?;
+    let (outcome, wake) = service
+        .set_agent_folders(&session, path.scope(), path.machine, input)
+        .await?;
+    let status = if outcome.applied {
+        StatusCode::OK
+    } else {
+        StatusCode::CONFLICT
     };
     Ok(response(
-        StatusCode::NO_CONTENT,
-        service
-            .set_mapping(&session, path.scope(), path.machine(), project, input)
-            .await?,
+        (status, [(header::CACHE_CONTROL, "no-store")], Json(outcome)),
+        wake,
     ))
 }
 

@@ -1,6 +1,6 @@
 # Installation and upgrades
 
-Install one SHA-256 verified `owlspace` binary and optionally run it as a per-user service. Upgrades replace that binary after draining work and migrate local state forward; profiles, project files, and the receipt ledger stay in place.
+Install one SHA-256 verified `owlspace` binary and optionally run it as a per-user service. Upgrades replace that binary after draining work and migrate local state forward; profiles, local directories, and the receipt ledger stay in place.
 
 | Action  | What success means                                                                     |
 | ------- | -------------------------------------------------------------------------------------- |

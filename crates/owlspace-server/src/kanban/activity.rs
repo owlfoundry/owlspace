@@ -428,7 +428,6 @@ impl Operation<'_, '_> {
                         authorizer: self.authz,
                         direct_card: self.direct_card,
                         substantive_input: self.substantive_input,
-                        card_route_changed: self.card_route_changed,
                     },
                 )
                 .await?

@@ -24,7 +24,7 @@ use super::{
     CarrierStatus, ProfileCondition, ProfileStatus,
     auto_connect::Reconciler,
     carrier::{Carrier, unauthorized},
-    orchestrator, projects,
+    folders, orchestrator,
     report::{self, Report, Settings},
     runtime::qualification::{Inventory, InventoryState},
 };
@@ -102,8 +102,8 @@ impl Prepared {
             .machine(MachineCredential::new(secret.expose())?);
         let settings = Settings {
             overrides: state.local_agents()?.unwrap_or_default(),
-            directories: projects::discover(
-                state.projects()?,
+            directories: folders::discover(
+                state.folders()?,
                 roots.to_vec(),
                 home.root().join("workspaces"),
             )
@@ -144,11 +144,11 @@ impl Drop for Task {
 
 struct Worker {
     task: Task,
-    epoch: watch::Receiver<Option<i64>>,
+    epoch: watch::Receiver<Option<super::carrier::CarrierLink>>,
 }
 
 type Workers = BTreeMap<Uuid, Worker>;
-pub(super) type Epochs = BTreeMap<Uuid, watch::Receiver<Option<i64>>>;
+pub(super) type Epochs = BTreeMap<Uuid, watch::Receiver<Option<super::carrier::CarrierLink>>>;
 
 pub(super) struct Running {
     pub installation_id: Uuid,
@@ -183,7 +183,12 @@ impl Running {
                 .epochs
                 .borrow()
                 .get(&fetch.workspace_id)
-                .is_some_and(|epoch| *epoch.borrow() == Some(fetch.carrier_epoch))
+                .is_some_and(|epoch| {
+                    epoch
+                        .borrow()
+                        .as_ref()
+                        .is_some_and(|link| link.epoch == fetch.carrier_epoch)
+                })
     }
 
     pub(super) fn start(alias: ProfileAlias, generation: Uuid, prepared: Prepared) -> Self {
@@ -297,7 +302,7 @@ impl Running {
             .iter()
             .map(|(&workspace_id, epoch)| CarrierStatus {
                 workspace_id,
-                epoch: *epoch.borrow(),
+                epoch: epoch.borrow().as_ref().map(|link| link.epoch),
             })
             .collect();
         if self.draining.lock().map_or(true, |draining| *draining) {

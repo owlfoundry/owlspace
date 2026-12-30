@@ -213,6 +213,8 @@ export interface components {
             confirmed_incompatible?: boolean | null;
             /** Format: uuid */
             delivery_id: string;
+            /** Format: int64 */
+            folders_revision: number;
             reason: components["schemas"]["WakeupRefusalReason"];
             /** @enum {string} */
             type: "not_accepted";
@@ -233,11 +235,12 @@ export interface components {
             claim_by: string;
             /** Format: uuid */
             delivery_id: string;
+            folder_keys: string[];
+            /** Format: int64 */
+            folders_revision: number;
             /** Format: uuid */
             machine_id: string;
             purpose: components["schemas"]["DeliveryPurpose"];
-            /** @description A local Agent DM must run in the selected project's real Primary directory. */
-            require_project_root?: boolean | null;
             route: components["schemas"]["WakeupRoute"];
             /** Format: uuid */
             target_agent_id: string;
@@ -249,23 +252,13 @@ export interface components {
             workspace_id: string;
         };
         /** @enum {string} */
-        WakeupRefusalReason: "capacity" | "draining" | "incompatible" | "project_roots_unavailable" | "multi_root_unsupported" | "deferred";
+        WakeupRefusalReason: "capacity" | "draining" | "incompatible" | "folders_unavailable" | "multi_root_unsupported" | "deferred";
         WakeupRoute: {
             /** @enum {string} */
             mode: "managed";
         } | {
             /** @enum {string} */
-            mode: "greenfield";
-        } | {
-            /**
-             * Format: int64
-             * @description Minimum Machine binding version required to resolve the complete root set.
-             */
-            binding_version: number;
-            /** @enum {string} */
-            mode: "project";
-            /** Format: uuid */
-            project_id: string;
+            mode: "local";
         };
         /** @description Private carrier admission input. Forward the original Browser Cookie and Origin as headers. */
         WsAuthRequest: {

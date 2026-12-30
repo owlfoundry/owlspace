@@ -106,14 +106,6 @@ pub struct TaskObservation {
         skip_serializing_if = "Option::is_none"
     )]
     pub observed_at: Option<OffsetDateTime>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub route_resolution: Option<RouteResolution>,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum RouteResolution {
-    GreenfieldFallback,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -122,9 +114,7 @@ pub struct ClaimDelivery {
     pub attempt_generation: i64,
     pub carrier_epoch: i64,
     pub applied_binding_version: i64,
-    /// Re-offer a single-root Project delivery whose local pin changed before claim.
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub project_pin_changed: bool,
+    pub folders_revision: i64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_account_slot: Option<Uuid>,
     /// When present, confirms the executor enforces managed account selection.
@@ -159,8 +149,6 @@ pub struct ReadDeliveryInput {
 pub struct DeliveryReportRequest {
     #[serde(flatten)]
     pub fence: DeliveryClaimFence,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub route_resolution: Option<RouteResolution>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -176,7 +164,7 @@ pub struct RenewDelivery {
 pub enum DeliveryOutcome {
     Succeeded,
     Failed,
-    ProjectRootsUnavailable,
+    FoldersUnavailable,
     MultiRootUnsupported,
 }
 

@@ -282,7 +282,6 @@ impl Fixture {
                 fields: CardFields {
                     title: name.into(),
                     description: String::new(),
-                    project_id: None,
                 },
             }),
         )
@@ -463,7 +462,6 @@ async fn board_columns_and_card_numbers_are_revision_fenced() {
         fields: CardFields {
             title: "Stale".into(),
             description: String::new(),
-            project_id: None,
         },
     };
     assert!(matches!(
@@ -695,7 +693,6 @@ async fn concurrent_work_claims_require_work_purpose_and_fence_every_exit() {
             CardFields {
                 title: "Run progress".into(),
                 description: String::new(),
-                project_id: None,
             }
             .into(),
         )
@@ -1015,7 +1012,6 @@ async fn blocking_gate_colleagues_and_read_only_assignees_get_distinct_authority
                 CardFields {
                     title: "Waiting for decision".into(),
                     description: "Colleagues can still edit".into(),
-                    project_id: None,
                 }
                 .into(),
             ),
@@ -2620,7 +2616,6 @@ async fn account_suspension_permanently_fences_direct_self_claim_without_moving_
             CardFields {
                 title: "Worker progress".into(),
                 description: String::new(),
-                project_id: None,
             }
             .into(),
         )

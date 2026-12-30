@@ -352,7 +352,7 @@ test("MachinesPage renders flat unified directory filter and All workspaces clou
   const { client, load, render } = await createSurfaceHarness(t);
   const { MachinesPage } = await load("pages/Machines.tsx");
   const { cloudConnectionsOptions } = await load("pages/cloud/Connections.tsx");
-  const { workspaceMachineOptions } = await load("api/projects.ts");
+  const { workspaceMachineOptions } = await load("api/agent-folders.ts");
 
   client.setQueryData(
     ["organization-machines", oid, true, "alex"],
@@ -1217,13 +1217,11 @@ test("AddCloudMachine surfaces 503 submission errors in fixed dialog-alert on bo
             redeemed_machine_id: redeemedId,
           });
         }
-        if (path.endsWith("/projects"))
-          return globalThis.Response.json({ projects: [] });
-        if (path.endsWith("/project-directories"))
+        if (path.endsWith("/agent-folders"))
           return globalThis.Response.json({
-            directories: [],
-            mappings: [],
-            projects: [],
+            inventory: { directories: [], suggestions: [] },
+            agents: [],
+            multi_folder_lanes: [],
           });
         if (path.endsWith("/cloud/connections") && failPost) {
           return new globalThis.Response("Service Unavailable", {

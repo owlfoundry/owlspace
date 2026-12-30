@@ -7,14 +7,11 @@ use serde::{Deserialize, Serialize};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
+mod folders;
+pub use folders::*;
+
 /// Maximum number of Unicode characters in an instruction layer.
 pub const MAX_INSTRUCTION_CHARS: usize = 32_000;
-
-/// Maximum UTF-8 byte length of a Machine project path.
-pub const MAX_PROJECT_PATH_BYTES: usize = 2048;
-pub const MAX_PROJECT_DIRECTORIES: usize = 2048;
-/// JSON request-body limit for a complete Machine directory report.
-pub const MAX_PROJECT_REPORT_BYTES: usize = 10 * 1024 * 1024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -229,8 +226,10 @@ pub struct AgentAutoConnect {
     /// Replace the latest expired issuance without changing the Agent settings.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renewal_of: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_project_id: Option<Uuid>,
+    /// Initial selection, used only when the Agent is inserted.
+    #[serde(default)]
+    #[schema(max_items = 64)]
+    pub folders: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub runtime_config: Option<AgentRuntimeConfig>,
 }
@@ -270,8 +269,6 @@ pub struct AgentConnectExchange {
 )]
 pub struct AgentRegistration {
     pub agent_id: Uuid,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub default_project_id: Option<Uuid>,
     pub name: String,
     pub delivery_purposes: Vec<DeliveryPurpose>,
     pub presence: AgentPresence,
@@ -342,8 +339,6 @@ pub struct AgentRuntimeConfig {
     pub reasoning_effort: Option<String>,
     #[schema(minimum = 1, maximum = 256)]
     pub max_concurrent_turns: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub workspace_directory_mode: Option<WorkspaceDirectoryMode>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub acp_config_options: BTreeMap<String, String>,
 }
@@ -423,24 +418,6 @@ pub fn valid_runtime_option_catalog(options: &[RuntimeConfigOption]) -> bool {
                             .all(|previous| previous.value != choice.value)
                 })
         })
-}
-
-#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum WorkspaceDirectoryMode {
-    #[default]
-    Direct,
-    Isolated,
-}
-
-/// Whether the native protocol can attach real project roots to a separate cwd.
-#[must_use]
-pub fn supports_isolated_runtime(harness: &str, channel: Option<&str>) -> bool {
-    match harness {
-        "a13n-harness-ui" | "antigravity" | "codex" | "opencode" => true,
-        "claude" => channel.is_none_or(|channel| channel == "headless-stream"),
-        _ => false,
-    }
 }
 
 /// Trim a portable native model ID (`model` or `provider/model`) in place.
@@ -566,159 +543,20 @@ pub struct ReportAgentRuntimeState {
     pub session_options: Option<Vec<RuntimeConfigOption>>,
 }
 
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectDirectory {
-    #[schema(min_length = 1, max_length = 128)]
-    pub name: String,
-    /// An exact OS-local path of at most 2,048 UTF-8 bytes.
-    #[schema(min_length = 1, max_length = 2048)]
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectDirectories {
-    #[schema(max_items = 2048)]
-    pub directories: Vec<ProjectDirectory>,
-}
-
-/// Maximum number of harness suggestions in one directory inventory.
-pub const MAX_PROJECT_SUGGESTIONS: usize = MAX_PROJECT_DIRECTORIES;
-/// Maximum number of ordered roots in a suggested project.
-pub const MAX_PROJECT_SUGGESTION_ROOTS: usize = 64;
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectDirectoriesV2 {
-    #[schema(max_items = 2048)]
-    pub directories: Vec<ProjectDirectory>,
-    #[schema(max_items = 2048)]
-    pub suggestions: Vec<ProjectSuggestion>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectSuggestion {
-    #[schema(min_length = 1, max_length = 128)]
-    pub harness: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    #[schema(min_length = 1, max_length = 128)]
-    pub name: Option<String>,
-    /// Zero-based indices into the enclosing directory array. The first root is Primary.
-    #[schema(min_items = 1, max_items = 64)]
-    pub roots: Vec<usize>,
-}
-
-mod projects;
-pub use projects::*;
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct MachineProjectDirectories {
-    pub directories: Vec<ProjectDirectory>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub suggestions: Option<Vec<ProjectSuggestion>>,
-    pub mappings: Vec<MachineProjectMapping>,
-    pub projects: Vec<MachineProjectStatus>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct MachineProjectMapping {
-    pub project_id: Uuid,
-    pub root_id: Uuid,
-    pub path: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct WorkspaceProjects {
-    pub projects: Vec<WorkspaceProject>,
-    pub default_project_id: Option<Uuid>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct WorkspaceProjectName {
-    #[schema(min_length = 1, max_length = 128)]
-    pub name: String,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-pub struct WorkspaceProject {
-    pub project_id: Uuid,
-    pub name: String,
-    pub revision: i64,
-    pub primary_root_id: Uuid,
-    pub roots: Vec<ProjectRoot>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct DefaultProjectSelection {
-    pub default_project_id: Option<Uuid>,
-}
-
-#[derive(Debug, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct SetAgentDefaultProject {
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    #[schema(required = true)]
-    pub expected_default_project_id: Option<Uuid>,
-    #[serde(deserialize_with = "Deserialize::deserialize")]
-    #[schema(required = true)]
-    pub default_project_id: Option<Uuid>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectRootMappings {
-    pub roots: Vec<ProjectRootMapping>,
-}
-
-#[derive(Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct ProjectRootMapping {
-    pub root_id: Uuid,
-    /// A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping.
-    #[schema(max_length = 2048)]
-    pub path: Option<String>,
-}
-
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineBinding {
     pub workspace_id: Uuid,
     pub workspace_name: String,
     pub default_agent_id: Option<Uuid>,
-    pub default_project_id: Option<Uuid>,
-    pub projects: Vec<BoundProject>,
     #[serde(default)]
     pub agents: Vec<MachineBindingAgent>,
-}
-
-/// The stable runtime shape read by v0.14 Machine daemons.
-#[derive(Clone, Debug, Default, Serialize, Deserialize, ToSchema)]
-#[serde(deny_unknown_fields)]
-pub struct MachineBindingRuntimeConfig {
-    #[schema(min_length = 1, max_length = 64)]
-    pub harness: Option<String>,
-    #[schema(min_length = 1, max_length = 64)]
-    pub channel: Option<String>,
-    #[schema(min_length = 1, max_length = 128)]
-    pub model: Option<String>,
-    #[schema(min_length = 1, max_length = 32)]
-    pub reasoning_effort: Option<String>,
-    #[schema(minimum = 1, maximum = 256)]
-    pub max_concurrent_turns: Option<u32>,
 }
 
 #[derive(Serialize, Deserialize, ToSchema)]
 pub struct MachineBindingAgent {
     pub agent_id: Uuid,
     pub name: String,
-    pub desired_runtime_config: Option<MachineBindingRuntimeConfig>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub desired_workspace_directory_mode: Option<WorkspaceDirectoryMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub desired_acp_config_options: Option<BTreeMap<String, String>>,
+    pub desired_runtime_config: Option<AgentRuntimeConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub auto_connect_request_id: Option<Uuid>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -735,28 +573,6 @@ pub struct MachineBindingAgent {
     /// The Agent has an active credential. Its account policy separately fences usage links.
     #[serde(default)]
     pub runtime_account_eligible: bool,
-}
-
-impl MachineBindingAgent {
-    #[must_use]
-    pub fn runtime_config(&self) -> Option<AgentRuntimeConfig> {
-        if self.desired_runtime_config.is_none()
-            && self.desired_workspace_directory_mode.is_none()
-            && self.desired_acp_config_options.is_none()
-        {
-            return None;
-        }
-        let base = self.desired_runtime_config.clone().unwrap_or_default();
-        Some(AgentRuntimeConfig {
-            harness: base.harness,
-            channel: base.channel,
-            model: base.model,
-            reasoning_effort: base.reasoning_effort,
-            max_concurrent_turns: base.max_concurrent_turns,
-            workspace_directory_mode: self.desired_workspace_directory_mode,
-            acp_config_options: self.desired_acp_config_options.clone().unwrap_or_default(),
-        })
-    }
 }
 
 /// Built-in protocols with an explicit, non-session-creating options call.
@@ -843,19 +659,10 @@ pub enum MachineBindingEntry {
         workspace_id: Uuid,
         name: String,
         default_agent_id: Option<Uuid>,
-        default_project_id: Option<Uuid>,
     },
     Agent {
         workspace_id: Uuid,
-        agent: MachineBindingAgent,
-    },
-    ProjectRoot {
-        workspace_id: Uuid,
-        project_id: Uuid,
-        primary_root_id: Uuid,
-        position: i16,
-        root: ProjectRoot,
-        path: Option<String>,
+        agent: Box<MachineBindingAgent>,
     },
 }
 

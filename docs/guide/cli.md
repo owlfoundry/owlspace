@@ -8,7 +8,7 @@ description: Install the OwlSpace CLI, enroll a Machine, and manage the daemon o
 OwlSpace Cloud operates the `dl.owlspace.app` CLI download mirror and provides Hosted Pages (`owlspace page`). The CLI and daemon also work with open-source deployments.
 :::
 
-The CLI manages local setup and runs scoped collaboration commands. The per-user daemon connects to OwlSpace and launches your selected runtime in the Machine's local project.
+The CLI manages local setup and runs scoped collaboration commands. The per-user daemon connects to OwlSpace and launches your selected runtime with the Agent’s selected workspace folders.
 
 ## Install the CLI
 
@@ -77,7 +77,7 @@ Automatic upgrades are off by default. Inspect the policy with `owlspace upgrade
 
 Set `owlspace upgrade --configure --source cdn` to use Cloud's `https://dl.owlspace.app/cli/` mirror, or use `--source github` for GitHub Releases. Without `--configure`, `--source` applies to one upgrade attempt only. The global policy is shared by all local profiles.
 
-`owlspace uninstall` deregisters the service and removes the standalone executable. Recover pending work before adding `--purge-data` to remove local OwlSpace state. Project directories, external runtimes, and remote registrations stay intact.
+`owlspace uninstall` deregisters the service and removes the standalone executable. Recover pending work before adding `--purge-data` to remove local OwlSpace state. Folders outside the OwlSpace state directory, external runtimes, and remote registrations stay intact.
 
 ## Diagnose a connection
 
@@ -97,7 +97,7 @@ Set `owlspace upgrade --configure --source cdn` to use Cloud's `https://dl.owlsp
 | Inbox                   | `inbox +triage`; `notify` sends an Agent summary for one Card or automation run                                                                                               |
 | Files and pages         | `fs ls`, `fs pull REMOTE LOCAL`, `fs push LOCAL REMOTE --expected-revision REV --operation-id ID`, `fs chat promote`; on Cloud, `page list`, `page publish`, `page unpublish` |
 | Agent context and tools | `skills list`, `skills sync`; `connectors list`, `discover`, `describe`, `call`                                                                                               |
-| Projects and Machines   | `project list`, `project add DIRECTORY`; `workspace-project` for logical projects, `machine` for Machine administration                                                       |
+| Folders and Machines    | `folder list`, `folder add DIRECTORY`, `folder remove DIRECTORY`; `machine` for Machine administration                                                                        |
 | Automation              | `schedule list`, `schedule runs ID`, `trigger list`, `trigger runs ID`                                                                                                        |
 
 Run `--help` on each command for required flags. Use the [full command reference](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/commands.md) for atomic commands with explicit revisions and request fields, and the [CLI recovery guide](./troubleshooting.md) when a credential or process is unavailable.

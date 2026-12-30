@@ -64,7 +64,7 @@ sequenceDiagram
         G-->>C: Forward typed refusal
         C->>C: Settle attempt and apply same-target delivery policy
     else Admitted
-        T->>T: Resolve project or greenfield and persist receipt
+        T->>T: Resolve folder keys, pin workspace, and persist receipt
         T-->>G: Acknowledge durable receipt
         G-->>C: Forward receipt
         T->>C: Claim as target Agent with delivery ID and attempt
@@ -112,7 +112,7 @@ sequenceDiagram
     end
 ```
 
-Before receipt, check capacity and `claim_by` and [pin the resolved project](project-workspaces.md#run-in-the-selected-project). Before claim, revalidate that pin against the applied snapshot. After a stale-version response, refresh and check the same pin again; if it is no longer permitted, settle without launch. Bound concurrent invocations and outstanding receipts globally and per runtime, and share slots fairly across profiles. The default supports concurrent runs within those limits, including in the same project.
+Before receipt, check capacity and `claim_by` and [resolve the offered folder keys and pin the workspace](project-workspaces.md#resolve-and-pin-a-workspace). Revalidate the pin before claim and launch. A rejected binding version requires a fresh binding snapshot; a rejected folders revision requires a new offer. Refuse an invalid pin even after receipt, before claim, using the original attempt and folders revision. Bound concurrent invocations and outstanding receipts globally and per runtime, and share slots fairly across profiles. The default supports concurrent runs within those limits, including in the same pinned workspace.
 
 Serialize admission by stable delivery ID. Acknowledge only after the receipt for that attempt commits. Duplicates return its recorded disposition without another launch. If admission fails without a held receipt, send `not_accepted` for that attempt. Inspect the ledger first if the write outcome is uncertain.
 
@@ -142,7 +142,9 @@ Publish only bounded [northbound observations](../09-http-ws-cli-and-mcp-contrac
 
 ## Failure-to-action matrix
 
-Persist receipts by `(workspace_id, delivery_id, attempt_generation)` within the profile. Record timing, selected Agent, pinned local resolution, and the disposition. Report a path-free `greenfield_fallback` on the execution observation when applicable. Track invocation and send intent by stable delivery ID across attempts so a retry cannot launch it twice. Repeated offers preserve the original claim deadline. The adapter that confirms a claim owns renewal and settlement under its Agent identity; when it cannot establish authority, it stops queuing new input and OwlSpace writes. Before any side-effecting input or launch, persist the confirmed claim, exact input ID, and send intent. Bootstrap has no work input or authority.
+Persist receipts by `(workspace_id, delivery_id, attempt_generation)` within the profile. Record timing, selected Agent, pinned local resolution, and the disposition. Track invocation and send intent by stable delivery ID across attempts so a retry cannot launch it twice. Repeated offers preserve the original claim deadline. The adapter that confirms a claim owns renewal and settlement under its Agent identity; when it cannot establish authority, it stops queuing new input and OwlSpace writes. Before any side-effecting input or launch, persist the confirmed claim, exact input ID, and send intent. Bootstrap has no work input or authority.
+
+The receipt ledger and native thread map use schema version 3. Upgrade only after old unresolved claims and uncertain stops are drained. Preserve settled invocation identity; v2 receipt-only attempts can be re-offered by the upgraded Core. Start the v3 thread map empty because a v2 workspace identity cannot be reused as a v3 pin.
 
 | Evidence                           | Next action                                                                                                                   |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -158,7 +160,7 @@ Store unsent reports in a durable, secret-free `terminal_report_queue` associate
 
 ## Stop and fresh rebuild
 
-Target the exact invocation in the owned runtime. Request a bounded graceful stop and escalate only within the verified owned POSIX process group or Windows Job Object if necessary. Verify non-start or native write quiescence, including owned children and background tools. Never kill by executable name or bare PID. An RPC ACK, lost relay, or leader exit with unknown children yields `stop_unknown` when related execution can continue. Keep uncertain-stop evidence on the invocation. Block replay or replacement of that invocation, not other eligible runs in the same project. Core fencing cannot undo external effects.
+Target the exact invocation in the owned runtime. Request a bounded graceful stop and escalate only within the verified owned POSIX process group or Windows Job Object if necessary. Verify non-start or native write quiescence, including owned children and background tools. Never kill by executable name or bare PID. An RPC ACK, lost relay, or leader exit with unknown children yields `stop_unknown` when related execution can continue. Keep uncertain-stop evidence on the invocation. Block replay or replacement of that invocation, not other eligible runs in the same workspace. Core fencing cannot undo external effects.
 
 On POSIX, the daemon keeps the original group leader unreaped through signal escalation, checks that the owned group is gone, and drains both the transport and a separate inherited writer descriptor. A background child that leaves the group but retains that descriptor blocks quiescence even after redirecting its standard streams. POSIX group ownership does not contain writers that explicitly discard the descriptor or forward work to another service; an adapter needs separate evidence for such writers.
 

@@ -315,12 +315,6 @@ export function settingsQuery(
     if (tab === "schedules" || tab === "triggers") clean.set("tab", tab);
     if (source.get("show") === "triggers") clean.set("show", "triggers");
   }
-  if (!switching && page === "projects") {
-    for (const key of ["project", "machine"]) {
-      const id = source.get(key);
-      if (id && uuid.test(id)) clean.set(key, id);
-    }
-  }
   if (!switching && (page === "machines" || page === "dispatch-groups")) {
     const machineId = source.get("machine");
     const machine =

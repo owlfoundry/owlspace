@@ -25,6 +25,23 @@ pub(super) struct Carrier {
     pub offers: mpsc::Sender<Offer>,
 }
 
+#[derive(Clone)]
+pub(super) struct CarrierLink {
+    pub epoch: i64,
+    pub replies: mpsc::Sender<Reply>,
+}
+
+#[cfg(test)]
+pub(super) fn test_link(
+    epoch: i64,
+) -> (
+    watch::Sender<Option<CarrierLink>>,
+    watch::Receiver<Option<CarrierLink>>,
+) {
+    let (replies, _) = mpsc::channel(1);
+    watch::channel(Some(CarrierLink { epoch, replies }))
+}
+
 pub(super) struct Offer {
     pub envelope: Box<WakeupOffer>,
     pub epoch: i64,
@@ -42,7 +59,7 @@ pub(super) fn unauthorized(error: &ClientError) -> bool {
 }
 
 impl Carrier {
-    pub(super) async fn run(mut self, workspace: Uuid, status: watch::Sender<Option<i64>>) {
+    pub(super) async fn run(mut self, workspace: Uuid, status: watch::Sender<Option<CarrierLink>>) {
         let mut backoff = Duration::from_secs(1);
         loop {
             match self.machine.connect_ws(workspace, self.generation).await {
@@ -77,7 +94,7 @@ impl Carrier {
         stream: &mut MachineWsStream,
         workspace: Uuid,
         epoch: i64,
-        status: &watch::Sender<Option<i64>>,
+        status: &watch::Sender<Option<CarrierLink>>,
     ) {
         let mut pending = None::<i64>;
         let (reply, mut receipts) = mpsc::channel(32);
@@ -122,7 +139,7 @@ impl Carrier {
                         awaiting_pong = false;
                         if first_pong {
                             first_pong = false;
-                            status.send_replace(Some(epoch));
+                            status.send_replace(Some(CarrierLink { epoch, replies: reply.clone() }));
                             initial = Some(Refresh::on_connect(&self.refresh));
                         }
                     }

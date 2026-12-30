@@ -103,13 +103,6 @@ pub(super) async fn update(
             Command::MakePrivate { expected_revision }
         }
         dto::UpdateChannel::Archive { expected_revision } => Command::Archive { expected_revision },
-        dto::UpdateChannel::SetProject {
-            expected_revision,
-            project_id,
-        } => Command::SetProject {
-            expected_revision,
-            project_id,
-        },
     };
     channel_result(ctx.apply(command).await?)
 }
@@ -454,7 +447,6 @@ fn fields(fields: dto::ChannelFields) -> ChannelFields {
         name: fields.name,
         topic: fields.topic,
         instructions: fields.instructions,
-        project_id: fields.project_id,
         posting_policy: match fields.posting_policy {
             dto::PostingPolicy::AllMembers => PostingPolicy::AllMembers,
             dto::PostingPolicy::WritersOnly => PostingPolicy::WritersOnly,

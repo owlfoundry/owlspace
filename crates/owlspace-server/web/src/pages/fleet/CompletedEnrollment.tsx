@@ -2,7 +2,7 @@ import { useQuery } from "@tanstack/react-query";
 import { useCallback, useState, type ReactNode } from "react";
 import { workspaceCapabilities } from "../../api/capabilities";
 import { attachMachine } from "../../api/cloud";
-import { workspaceMachineOptions } from "../../api/projects";
+import { workspaceMachineOptions } from "../../api/agent-folders";
 import {
   api,
   ensureOk,

@@ -1,7 +1,6 @@
 use crate::{
     InboxNoticesResponse, InboxResponse, NotificationCategory, NotificationIdsRequest,
     auth::AuthFailure,
-    fleet::{WorkspaceProject, WorkspaceProjectName, WorkspaceProjects},
     identity::{DirectoryAgents, DirectoryMembers, WhoAmI},
 };
 
@@ -25,20 +24,6 @@ pub(crate) fn members() {}
     responses((status = 200, body = DirectoryAgents), (status = "default", body = AuthFailure)))]
 #[allow(dead_code)]
 pub(crate) fn agents() {}
-
-#[utoipa::path(get, path = "/api/machine/organizations/{org}/workspaces/{workspace}/projects", tag = "Projects",
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("scoped_pat" = []), ("agent_bearer" = [])),
-    responses((status = 200, body = WorkspaceProjects), (status = "default", body = AuthFailure)))]
-#[allow(dead_code)]
-pub(crate) fn list_projects() {}
-
-#[utoipa::path(post, path = "/api/machine/organizations/{org}/workspaces/{workspace}/projects", tag = "Projects",
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("scoped_pat" = []), ("agent_bearer" = [])), request_body = WorkspaceProjectName,
-    responses((status = 201, body = WorkspaceProject), (status = "default", body = AuthFailure)))]
-#[allow(dead_code)]
-pub(crate) fn create_project() {}
 
 #[utoipa::path(
         get,

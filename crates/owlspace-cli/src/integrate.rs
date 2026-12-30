@@ -362,7 +362,7 @@ async fn connect(context: &mut Context<'_>, args: ConnectArgs) -> Result {
         "dry_run": dry_run,
         "harness": selection.harness,
         "channel": selection.channel,
-        "project_support": {"working_directory": true, "runtime_qualified": evidence["qualified_for_unattended"], "mapped_projects": binding.projects.iter().filter(|project| !project.mappings.is_empty()).count(), "default_project": binding.default_project_id.is_some()},
+        "folder_support": {"working_directory": true, "runtime_qualified": evidence["qualified_for_unattended"]},
         "managed_root": format!("profiles/{}/integrations/{workspace}/{agent}", profile.alias),
         "manifest": "integrate.json",
         "assets": report,

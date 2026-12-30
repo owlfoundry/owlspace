@@ -1,0 +1,126 @@
+.agent-folders-settings,
+.agent-folders-editor,
+.folder-sync {
+  min-inline-size: 0;
+}
+
+.agent-folders-settings {
+  padding-block: 16px;
+  border-block-start: 1px solid var(--owl-border);
+}
+
+.folder-preview {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 12px;
+  background: var(--owl-surface-subtle);
+  border-radius: 8px;
+}
+
+.folder-preview :is(p, code),
+.folder-section :is(h4, p) {
+  margin: 0;
+}
+
+.folder-preview p {
+  color: var(--owl-muted);
+}
+
+.folder-preview svg {
+  margin-block-start: 3px;
+  flex: none;
+}
+
+.folder-section h4,
+.folder-sync legend {
+  color: var(--owl-ink);
+  font-size: 13px;
+  font-weight: 620;
+}
+
+.folder-list {
+  display: grid;
+  gap: 4px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.folder-results {
+  max-block-size: 15rem;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.folder-recommendation {
+  padding: 8px 12px;
+  border: 1px solid var(--owl-border);
+  border-radius: 8px;
+}
+
+.folder-recommendation-heading,
+.folder-entry {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.folder-recommendation-heading {
+  min-block-size: 36px;
+  flex-wrap: wrap;
+}
+
+.folder-entry {
+  min-block-size: 40px;
+  padding-block: 4px;
+  border-block-end: 1px solid var(--owl-border);
+}
+
+.folder-entry > span,
+.folder-checkbox > span,
+.folder-preview > div {
+  display: grid;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.folder-entry button {
+  flex: none;
+}
+
+.folder-preview code,
+.folder-list code,
+.folder-checkbox code {
+  display: block;
+  color: var(--owl-muted);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+  text-align: start;
+}
+
+.folder-stale {
+  color: var(--owl-warning);
+  font-size: 12px;
+}
+
+.folder-sync fieldset {
+  min-inline-size: 0;
+  margin: 0;
+  padding: 12px 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--owl-border);
+}
+
+.folder-sync legend {
+  padding-inline-end: 8px;
+}
+
+.folder-checkbox {
+  display: flex;
+  align-items: start;
+  gap: 8px;
+  min-block-size: 32px;
+  padding-block: 4px;
+}

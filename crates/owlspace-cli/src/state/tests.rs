@@ -501,8 +501,6 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
             workspace_id: WORKSPACE,
             workspace_name: "Test".into(),
             default_agent_id: Some(AGENT),
-            default_project_id: None,
-            projects: Vec::new(),
             agents: vec![MachineBindingAgent {
                 auto_connect_request_id: None,
                 auto_connect_expires_at: None,
@@ -513,13 +511,10 @@ fn binding_snapshot(version: i64, model: &str) -> MachineBindingSnapshot {
                 runtime_account_policy_revision: None,
                 runtime_account_generation: 0,
                 runtime_account_eligible: true,
-                desired_workspace_directory_mode: Some(
-                    owlspace_types::fleet::WorkspaceDirectoryMode::Isolated,
-                ),
-                desired_acp_config_options: Some([("fast".into(), "on".into())].into()),
-                desired_runtime_config: Some(owlspace_types::fleet::MachineBindingRuntimeConfig {
+                desired_runtime_config: Some(owlspace_types::fleet::AgentRuntimeConfig {
                     model: Some(model.into()),
                     max_concurrent_turns: Some(2),
+                    acp_config_options: [("fast".into(), "on".into())].into(),
                     ..Default::default()
                 }),
             }],
@@ -551,6 +546,54 @@ fn runtime_config_export_is_fenced_to_the_selected_installation() {
         Err(StateError::InvalidState)
     ));
     assert!(state.local_agents().unwrap().is_none());
+}
+
+#[test]
+fn legacy_local_and_synced_runtime_configs_ignore_only_the_retired_directory_mode() {
+    let (_temp, home) = home();
+    let state = write_profile(&home, CredentialBackend::File);
+    let key = AgentKey {
+        workspace_id: WORKSPACE,
+        agent_id: AGENT,
+    };
+    let mut config = json!({ "harness": "codex", "workspace_directory_mode": "isolated" });
+    let local = state.dir.join("agents.local.toml");
+    let synced = state.dir.join("agents.synced.toml");
+    let write = |config: &serde_json::Value| {
+        let mut document =
+            json!({ "workspaces": { (WORKSPACE.to_string()): { (AGENT.to_string()): config } } });
+        storage::save(&local, Format::Toml, &document, true).unwrap();
+        document["binding_version"] = json!(7);
+        storage::save(&synced, Format::Toml, &document, true).unwrap();
+    };
+    write(&config);
+    assert_eq!(
+        state
+            .local_agents()
+            .unwrap()
+            .unwrap()
+            .get(key)
+            .unwrap()
+            .harness
+            .as_deref(),
+        Some("codex")
+    );
+    let cached = state.synced_agents().unwrap().unwrap();
+    assert_eq!(cached.binding_version, 7);
+    assert_eq!(
+        cached.configs.get(key).unwrap().harness.as_deref(),
+        Some("codex")
+    );
+    config["unknown_future_key"] = json!(true);
+    write(&config);
+    assert!(matches!(
+        state.local_agents(),
+        Err(StateError::InvalidState)
+    ));
+    assert!(matches!(
+        state.synced_agents(),
+        Err(StateError::InvalidState)
+    ));
 }
 
 #[test]
@@ -1665,8 +1708,8 @@ async fn purge_serializes_with_enrollment_reservation_and_in_flight_redemption()
 }
 
 #[tokio::test]
-async fn project_report_releases_state_lock_and_preserves_a_concurrent_legacy_edit() {
-    let (_temp, home) = home();
+async fn folder_report_releases_state_lock_and_preserves_a_concurrent_legacy_edit() {
+    let (temp, home) = home();
     let alias = "test-profile".parse().unwrap();
     let state = write_profile(&home, CredentialBackend::File);
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -1676,11 +1719,15 @@ async fn project_report_releases_state_lock_and_preserves_a_concurrent_legacy_ed
         .machine(owlspace_client::MachineCredential::new("machine-credential").unwrap());
     let (received, entered) = tokio::sync::oneshot::channel();
     let (finish, resume) = tokio::sync::oneshot::channel();
+    let folder = temp.path().join("fixture");
+    std::fs::create_dir(&folder).unwrap();
+    let folder = folder.canonicalize().unwrap().to_str().unwrap().to_owned();
+    let expected = json!({"name":"fixture","path":folder});
     let server = thread::spawn(move || {
         let (mut request, _) = listener.accept().unwrap();
         let (route, body) = read_mock_request(&mut request);
-        assert_eq!(route, "PUT /api/machine/project-directories HTTP/1.1");
-        assert_eq!(body["directories"][0]["name"], "fixture");
+        assert_eq!(route, "PUT /api/machine/folders/v2 HTTP/1.1");
+        assert!(body["directories"].as_array().unwrap().contains(&expected));
         received.send(()).unwrap();
         resume.blocking_recv().unwrap();
         write!(
@@ -1689,27 +1736,26 @@ async fn project_report_releases_state_lock_and_preserves_a_concurrent_legacy_ed
         )
         .unwrap();
     });
-    let report = state.update_projects(&machine, INSTALLATION, |projects| {
-        projects.push(LocalProject {
-            workspace_id: None,
-            directory: owlspace_types::fleet::ProjectDirectory {
+    let report = state.update_folders(&machine, INSTALLATION, |projects| {
+        projects.push(LocalFolder {
+            directory: owlspace_types::fleet::DiscoveredFolder {
                 name: "fixture".into(),
-                path: "/fixture".into(),
+                path: folder,
             },
         });
         Ok(())
     });
     tokio::pin!(report);
     tokio::select! {
-        result = &mut report => panic!("project report returned before PUT: {result:?}"),
+        result = &mut report => panic!("folder report returned before PUT: {result:?}"),
         entered = entered => entered.unwrap(),
-        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("project report did not reach PUT"),
+        () = tokio::time::sleep(std::time::Duration::from_secs(5)) => panic!("folder report did not reach PUT"),
     }
     drop(state.try_lock().unwrap());
     state.set_runtime_accounts(true).unwrap();
     assert!(matches!(
         state
-            .stage_projects(INSTALLATION, |_| panic!("concurrent edit ran"))
+            .stage_folders(INSTALLATION, |_| panic!("concurrent edit ran"))
             .await,
         Err::<(), _>(StateError::Locked)
     ));
@@ -1731,10 +1777,10 @@ async fn project_report_releases_state_lock_and_preserves_a_concurrent_legacy_ed
     finish.send(()).unwrap();
     assert!(matches!(
         report.await,
-        Err(StateError::ProjectReportCommitted)
+        Err(StateError::FolderReportCommitted)
     ));
     server.join().unwrap();
-    assert_eq!(state.projects().unwrap()[0].directory.name, "legacy");
+    assert_eq!(state.folders().unwrap()[0].directory.name, "legacy");
     assert!(state.runtime_accounts_enabled().unwrap());
 }
 
@@ -1962,7 +2008,7 @@ async fn active_profile_recovery_replaces_only_machine_credential_and_matches_al
         "owls_machine_new_b"
     );
     assert_eq!(stored_secret(&recovered, agent_id), "owls_agent_keep");
-    assert_eq!(recovered.projects().unwrap()[0].directory.name, "repo");
+    assert_eq!(recovered.folders().unwrap()[0].directory.name, "repo");
 
     assert!(matches!(
         recover(Some(&second_alias), "owls_enroll_rec_3").await,

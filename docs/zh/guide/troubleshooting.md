@@ -14,7 +14,7 @@ description: 排查 OwlSpace 卡片分派、机器离线、Agent 私信、Remote
 
 1. 打开处于**待处理**状态的卡片，核对**执行 Agent**字段，确认任务会分派给预期的 Agent。确认所有前置依赖已解决，且没有待处理的人工决策。
 2. 检查发起人是否有[向目标机器分派的权限](./security.md)，机器是否已关联到这个工作区，Agent 凭据是否仍有效。
-3. 在机器上运行 `owlspace daemon status`。WebSocket 已连接表示传输通道畅通。再运行 `owlspace doctor --profile PROFILE --probe` 检测连接和受支持的适配器，并核对运行通道、服务商账户的登录状态、运行环境的剩余容量和项目映射。
+3. 在机器上运行 `owlspace daemon status`。WebSocket 已连接表示传输通道畅通。再运行 `owlspace doctor --profile PROFILE --probe` 检测连接和受支持的适配器，并核对运行通道、服务商账户的登录状态、运行环境的剩余容量和 Agent 的[工作文件夹](./projects-and-fleet.md)。如果某个目录不可用，请让机器所有者刷新清单，重新选择或移除缺失目录后重试。如果通道不支持多目录，请改为最多选一个，或切换到支持多目录的通道。
 4. 如果上一次任务仍处于认领状态，先查看进度再决定是否重试。如果会话达到**自动运行上限**而暂停，先排除循环触发的原因，再恢复自动运行。
 
 ## 守护进程离线或凭据被撤销

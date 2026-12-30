@@ -48,7 +48,7 @@ pub(super) struct Delivery {
     pub channel_id: Option<Uuid>,
     pub thread_epoch: Option<i64>,
     pub route_mode: String,
-    pub project_id: Option<Uuid>,
+    pub offered_folders_revision: Option<i64>,
     pub state: String,
     pub attempt_generation: i64,
     pub offer_epoch: Option<i64>,
@@ -78,10 +78,6 @@ pub(super) struct Delivery {
 }
 
 impl Delivery {
-    pub(super) fn requires_project_root(&self) -> bool {
-        self.local() && self.input_kind == "dm" && self.project_id.is_some()
-    }
-
     pub fn replay_range(&self) -> Option<(i64, i64)> {
         self.replay_from_seq.zip(self.replay_to_seq)
     }
@@ -100,14 +96,10 @@ impl Delivery {
         self.state == "claimed" && self.lease_until.is_some_and(|end| end > now)
     }
     pub fn route_superseded(&self) -> bool {
-        self.state == "superseded"
-            && matches!(
-                self.reason.as_deref(),
-                Some("project_route_changed" | "anchor_route_changed")
-            )
+        self.state == "superseded" && matches!(self.reason.as_deref(), Some("anchor_route_changed"))
     }
     pub fn local(&self) -> bool {
-        self.route_mode != "managed"
+        self.route_mode == "local"
     }
 }
 
@@ -378,8 +370,13 @@ pub(super) async fn check_carrier(
     key: Key,
     d: &Delivery,
     epoch: i64,
+    allow_receipt_on_reconnect: bool,
 ) -> Result<()> {
-    if d.offer_epoch != Some(epoch)
+    // A durable receipt belongs to this Machine across carrier changes. Always
+    // fence the sender to the new active carrier, even for post-receipt refusal.
+    let has_offer = d.offer_epoch == Some(epoch)
+        || (allow_receipt_on_reconnect && d.state == "receipted" && d.offer_epoch.is_some());
+    if !has_offer
         || carrier_for_commit(tx, key.scope, d.machine_id)
             .await?
             .is_none_or(|c| c.epoch != epoch)
@@ -664,7 +661,6 @@ pub(super) async fn agent_can_read_channel(
 
 #[derive(sqlx::FromRow)]
 pub(super) struct AnchorState {
-    pub project: Option<Uuid>,
     pub dm_owner: Option<Uuid>,
 }
 
@@ -680,7 +676,7 @@ pub(super) async fn anchor(
         return super::automation::anchor(tx, key, d).await;
     }
     if let Some(id) = d.card_id {
-        let sql = format!("SELECT CASE WHEN $10 THEN $12 ELSE COALESCE(c.project_id,b.project_id,w.default_project_id) END AS project,NULL::uuid AS dm_owner
+        let sql = format!("SELECT NULL::uuid AS dm_owner
             FROM cards c {} JOIN workspaces w ON (w.organization_id,w.id)=(c.organization_id,c.workspace_id)
             WHERE (c.organization_id,c.workspace_id,c.id)=($1,$2,$3) AND ($10 OR c.board_id=$4) AND {} AND w.status='active'
             AND (NOT $5 OR (c.eligibility_generation=$6 AND c.execution_agent_id=$7
@@ -702,16 +698,13 @@ pub(super) async fn anchor(
             .bind(d.authorizer_principal_id)
             .bind(d.work_claim_id.is_some())
             .bind(d.work_claim_id)
-            .bind(d.project_id)
             .fetch_optional(&mut **tx)
             .await?);
     }
     let acl = crate::channels::read_sql("ch", "$5", "'agent'");
-    let project = super::route::DM_PROJECT;
-    let joins = super::route::DM_PROJECT_JOINS;
-    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT COALESCE(ch.project_id,{project},w.default_project_id) AS project,ch.dm_user_account_id AS dm_owner
+    Ok(sqlx::query_as(AssertSqlSafe(format!("SELECT ch.dm_user_account_id AS dm_owner
         FROM channels ch JOIN workspaces w ON (w.organization_id,w.id)=(ch.organization_id,ch.workspace_id)
-        {joins} WHERE (ch.organization_id,ch.workspace_id,ch.id)=($1,$2,$3) AND ($6 OR ch.thread_epoch=$4) AND w.status='active' AND ch.archived_at IS NULL AND {acl}")))
+        WHERE (ch.organization_id,ch.workspace_id,ch.id)=($1,$2,$3) AND ($6 OR ch.thread_epoch=$4) AND w.status='active' AND ch.archived_at IS NULL AND {acl}")))
         .bind(s.organization_id).bind(s.workspace_id).bind(d.channel_id).bind(d.thread_epoch).bind(d.target_agent_id)
         .bind(d.claim_generation.is_some()).fetch_optional(&mut **tx).await?)
 }
@@ -777,8 +770,30 @@ pub(super) async fn source_live(
         .await?)
 }
 
-pub(super) fn route_matches(d: &Delivery, anchor: &AnchorState) -> bool {
-    !d.local() || anchor.project == d.project_id
+pub(super) async fn check_folders_revision(
+    tx: &mut Transaction<'_, Postgres>,
+    key: Key,
+    delivery: &Delivery,
+    offered: i64,
+) -> Result<()> {
+    if delivery.offered_folders_revision != Some(offered) {
+        return Err(DeliveryError::Stale);
+    }
+    let current: i64 = sqlx::query_scalar(
+        "SELECT folders_revision FROM agents
+        WHERE (organization_id,workspace_id,machine_id,id)=($1,$2,$3,$4) AND removed_at IS NULL",
+    )
+    .bind(key.scope.organization_id)
+    .bind(key.scope.workspace_id)
+    .bind(delivery.machine_id)
+    .bind(delivery.target_agent_id)
+    .fetch_optional(&mut **tx)
+    .await?
+    .ok_or(DeliveryError::Stale)?;
+    if current != offered {
+        return Err(DeliveryError::Stale);
+    }
+    Ok(())
 }
 
 pub(super) async fn fence(

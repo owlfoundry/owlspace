@@ -179,8 +179,6 @@ impl DispatchObserver {
         {
             return Err(DeliveryError::RateLimited);
         }
-        let (project, _) = super::route::channel_project(tx, scope, channel.id).await?;
-        let route = super::route::reservation(target.managed, project);
         let actor = Initiator::Human {
             account: caller.account_id,
             principal: None,
@@ -201,14 +199,12 @@ impl DispatchObserver {
             authorizer: actor.authority(),
             correlation: parent.correlation_id,
             causation: Some(key.id),
-            project,
         };
         let id = insert_reservation(
             tx,
             scope,
             &reservation,
             &target,
-            route,
             now,
             Some(RetryReservation {
                 parent: key.id,

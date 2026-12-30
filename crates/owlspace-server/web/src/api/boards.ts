@@ -266,7 +266,6 @@ export function patchBoard(
       body: {
         name: board.name,
         instructions: board.instructions ?? "",
-        project_id: board.project_id ?? null,
         loop_guard_warning_override: board.loop_guard_warning_override ?? null,
         loop_guard_hard_stop_override:
           board.loop_guard_hard_stop_override ?? null,

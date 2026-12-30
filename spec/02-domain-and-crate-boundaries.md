@@ -37,7 +37,7 @@ flowchart TD
 
 One permission evaluator governs both Member and Agent principals, while Group-to-Machine dispatch and outbound resource permissions remain separate checks. The Core enforces both planes; the Gateway transports envelopes only. Workspace, Board, Column, Channel, Machine, and Agent records can carry Markdown `instructions` that guide coordination without granting authority or altering workflow semantics. [Schedules and event triggers](05-event-bus-wakeup-and-loop-guard.md#schedules-and-event-triggers) hand prompts or instructions to explicitly selected Agents.
 
-[Card organization](04-kanban-state-machine-and-handoffs.md#card-organization) relates work across Boards within a Workspace. Saved Views select and present that work under current Workspace authority. An account can own a personal Saved View without owning a local Member identity. Local projects remain Machine-directory routing metadata.
+[Card organization](04-kanban-state-machine-and-handoffs.md#card-organization) relates work across Boards within a Workspace. Saved Views select and present that work under current Workspace authority. An account can own a personal Saved View without owning a local Member identity. Local Agent folders are private to the Machine owner.
 
 Local and Cloud Machines share the same Workspace attachment and Group dispatch model. Local Machines attach explicitly. A Cloud Machine may attach to selected Workspaces or inherit all active Workspaces in its Organization under the [Cloud scope rules](07-daemon-and-agent-integrations.md#byo-cloud-managed-agent-services).
 

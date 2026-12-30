@@ -1,7 +1,7 @@
 use owlspace_types::fleet::{
     AgentRuntimeConfig, MachineKind, ObservedAgentRuntimeState, ObservedMachineRuntimeCapabilities,
-    ReportRuntimeState, SetAgentRuntimeConfig, WorkspaceDirectoryMode, normalize_runtime_model_id,
-    supports_isolated_runtime, valid_acp_config_options, valid_runtime_option_catalog,
+    ReportRuntimeState, SetAgentRuntimeConfig, normalize_runtime_model_id,
+    valid_acp_config_options, valid_runtime_option_catalog,
 };
 use sqlx::types::Json;
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
@@ -41,8 +41,9 @@ impl AuthService {
             .lock_settings_machine(&mut tx, scope, machine_id, caller, actor.organization_role)
             .await?;
         let row = load_machine(&mut tx, machine, false).await?;
-        let previous: Option<Json<AgentRuntimeConfig>> = sqlx::query_scalar(
-            "SELECT desired_runtime_config FROM agents WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4) AND removed_at IS NULL",
+        let (previous, observed, folder_count): (Option<Json<AgentRuntimeConfig>>, Option<Json<ObservedAgentRuntimeState>>, i32) = sqlx::query_as(
+            "SELECT desired_runtime_config, observed_runtime_state, cardinality(workspace_folders) FROM agents
+             WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4) AND removed_at IS NULL FOR UPDATE",
         ).bind(scope.organization_id).bind(scope.workspace_id).bind(machine_id).bind(agent_id)
             .fetch_optional(&mut *tx).await?.ok_or(AuthError::NotFound)?;
         let extras = |value: Option<&AgentRuntimeConfig>| {
@@ -66,6 +67,13 @@ impl AuthService {
             if lane(previous.as_ref().map(|value| &value.0)) != lane(config.as_ref()) {
                 if row.owner_account_id != caller.account_id {
                     return Err(denied());
+                }
+                let folder_limit = super::folders::settings_folder_limit(
+                    config.as_ref(),
+                    observed.as_ref().map(|value| &value.0),
+                );
+                if usize::try_from(folder_count).map_err(|_| AuthError::Internal)? > folder_limit {
+                    return Err(AuthError::Conflict);
                 }
                 sqlx::query(
                     "UPDATE agent_connect_codes SET consumed_at = clock_timestamp()
@@ -287,12 +295,7 @@ pub(super) fn normalize_config(config: &mut AgentRuntimeConfig) -> Result<()> {
     {
         return Err(AuthError::Invalid);
     }
-    if !valid_acp_config_options(&config.acp_config_options)
-        || (config.workspace_directory_mode == Some(WorkspaceDirectoryMode::Isolated)
-            && config.harness.as_deref().is_some_and(|harness| {
-                !supports_isolated_runtime(harness, config.channel.as_deref())
-            }))
-    {
+    if !valid_acp_config_options(&config.acp_config_options) {
         return Err(AuthError::Invalid);
     }
     if config

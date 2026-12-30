@@ -82,7 +82,6 @@ export function ChannelMetadata({
         path={path}
         channel={channel}
         people={people}
-        canManageProjects
         close={close}
         onError={(error) => {
           if (accessLost(error)) void detail.refetch();

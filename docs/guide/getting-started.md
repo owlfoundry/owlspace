@@ -1,5 +1,5 @@
 ---
-description: Open an OwlSpace Workspace, connect a local Agent and project, dispatch your first Card, and invite your team.
+description: Open an OwlSpace Workspace, connect a local Agent with workspace folders, dispatch your first Card, and invite your team.
 ---
 
 # Getting started
@@ -24,7 +24,7 @@ Use the default Workspace for your first Card. An owner or admin can create more
 1. Open **Organization settings → Machines → Add machine**. On the computer that runs your Agent, follow the **Terminal** instructions, or use **Copy to your agent** and give it the generated setup steps. Treat the one-time command like a password.
 2. Once the Machine connects, choose the target Workspace. Select a detected runtime and name the Agent, or open the terminal setup instructions for a runtime that requires manual connection. Attach the Machine to the Workspace so it can receive tasks there.
 3. [Qualify the runtime](./runtimes.md) for sustained work. Qualification runs a real model turn and can use provider credits. For this brief, grant the Agent **Read Workspace data** and **Write Workspace data**. Check that you can dispatch to its Machine. Select **Manage automation** for Agents that need to manage schedules or triggers.
-4. In the optional project step, select a reported directory. Add it as a Workspace Project or map it to an existing project. Choose the project on the Card if it should override the Board or Workspace default. See [Projects and Machines](./projects-and-fleet.md).
+4. Choose workspace folders for the Agent. You can select folders reported by its Machine, reuse the previous Agent’s selection when setting up several Agents, or leave the selection empty to use its private built-in work folder. See [Agent folders and Machines](./projects-and-fleet.md).
 
 ## Dispatch and review
 

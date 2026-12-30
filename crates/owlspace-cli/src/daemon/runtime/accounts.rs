@@ -1385,7 +1385,7 @@ mod tests {
             )]),
             codex_targets: Vec::new(),
             shared_targets: BTreeMap::new(),
-            directories: crate::daemon::projects::DirectoryInventory::default(),
+            directories: crate::daemon::folders::DirectoryInventory::default(),
             unavailable: 0,
         }
     }

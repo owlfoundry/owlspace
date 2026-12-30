@@ -411,8 +411,7 @@
   padding: 2px 4px;
 }
 .property-picker
-  .picker-trigger:is(:hover, :focus-visible, [aria-expanded="true"]),
-.property-project > summary:is(:hover, :focus-visible) {
+  .picker-trigger:is(:hover, :focus-visible, [aria-expanded="true"]) {
   background: var(--owl-surface-hover);
 }
 .property-picker .picker-chevron {
@@ -468,14 +467,6 @@
 }
 .property-tags .label-tag {
   max-inline-size: 100%;
-}
-.property-project > summary {
-  display: block;
-  cursor: pointer;
-  border-radius: 6px;
-}
-.property-project > .project-picker {
-  margin-block: 4px 10px;
 }
 .property-picker .picker-panel {
   inline-size: min(288px, calc(100vw - 28px));

@@ -282,8 +282,6 @@ pub(super) struct CardCreateArgs {
     expected_column_revision: i64,
     #[arg(long, default_value = "0")]
     position: i64,
-    #[arg(long)]
-    project: Option<Uuid>,
     #[arg(long, value_enum, default_value = "none")]
     priority: Priority,
     #[arg(long)]
@@ -312,7 +310,6 @@ impl CardCreateArgs {
             fields: dto::CardFields {
                 title: self.title,
                 description: self.description,
-                project_id: self.project,
             },
         }
     }

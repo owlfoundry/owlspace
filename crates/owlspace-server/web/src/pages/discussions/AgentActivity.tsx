@@ -7,10 +7,7 @@ import {
 } from "../../api/discussions";
 import { ApiError, api, required, type Schema } from "../../api/session";
 import { AgentLabel } from "../../components/AgentLabel";
-import {
-  isProjectFailure,
-  ProjectFailure,
-} from "../../components/ProjectFailure";
+import { isFolderFailure, FolderFailure } from "../../components/FolderFailure";
 import { AgentBadge, Button, ErrorState, Pill } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
 import { codeLabel } from "../../i18n/labels";
@@ -20,14 +17,12 @@ import { agentRuntimeIcon } from "../fleet/Runtime";
 export function AgentActivity({
   activity,
   path,
-  project,
   people,
   canRetry,
   onError,
 }: {
   activity: Schema<"ChannelAgentActivity">;
   path: DiscussionPath;
-  project: string | null | undefined;
   people: People;
   canRetry: boolean;
   onError: (_error: unknown) => void;
@@ -110,11 +105,11 @@ export function AgentActivity({
       </div>
       {failed && reason && !activity.intervention_reason && (
         <div className="message-content discussion-activity-reason">
-          {isProjectFailure(reason) ? (
-            <ProjectFailure
+          {isFolderFailure(reason) ? (
+            <FolderFailure
               scope={path}
               reason={reason}
-              project={project}
+              agent={agent?.agent_id}
               machine={agent?.machine_id}
             />
           ) : (

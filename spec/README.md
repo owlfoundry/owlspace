@@ -21,4 +21,4 @@ For discussion, start with the [Channel model](02-domain-and-crate-boundaries.md
 
 For human attention, start with the [native Inbox](05-event-bus-wakeup-and-loop-guard.md#native-inbox), [explicit Agent `notify`](05-event-bus-wakeup-and-loop-guard.md#explicit-agent-notify), and the [PWA Inbox and reminders](10-pwa-ui-operations-and-tech-stack.md#inbox-and-reminders).
 
-The [CLI and local daemon section](cli/README.md) expands the local contracts for onboarding, directory discovery and project mapping, Agent credentials, northbound recovery, southbound harnesses, and operational lifecycle.
+The [CLI and local daemon section](cli/README.md) expands the local contracts for onboarding, directory discovery and Agent folders, Agent credentials, northbound recovery, southbound harnesses, and operational lifecycle.

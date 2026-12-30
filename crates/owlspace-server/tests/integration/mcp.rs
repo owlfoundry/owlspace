@@ -811,7 +811,7 @@ async fn mcp_columns_supply_the_revision_fences_for_card_creation_and_move() {
     let delivery_id = Uuid::new_v4();
     sqlx::query("INSERT INTO deliveries (organization_id,workspace_id,id,machine_id,target_agent_id,purpose,input_kind,
         actor_kind,authorizer_account_id,correlation_id,card_id,board_id,eligibility_generation,route_mode,state)
-        VALUES ($1,$2,$3,$4,$5,'work','work','system',$6,$3,$7,$8,$9,'greenfield','pending')")
+        VALUES ($1,$2,$3,$4,$5,'work','work','system',$6,$3,$7,$8,$9,'local','pending')")
         .bind(org).bind(workspace).bind(delivery_id).bind(machine).bind(agent).bind(f.actor.account_id)
         .bind(card_id).bind(board_id).bind(card["eligibility_generation"].as_i64().unwrap()).execute(&f.pool).await.unwrap();
     let list = invoke(("call_read_tool", "kanban.list_cards"), args()).await;

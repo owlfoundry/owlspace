@@ -141,7 +141,7 @@ Channels reuse `WorkspaceAction` and `DispatchAction`. Channel roles narrow part
 
 Workspace administrators set public and private Channel creation policies independently to `members_and_admins` (default) or `admins_only`. Eligible human Workspace writers can create under `members_and_admins`; `admins_only` requires Workspace management authority. A `viewer` cannot create Channels or open an Agent DM. The human creator is a `manager`.
 
-Explicit `channel_members` roles are `manager` and `member`. A manager changes settings, topic, instructions, project, Loop Guard overrides, and `posting_policy`; manages human and Agent membership; archives the Channel; and can convert an eligible public Channel to private. Workspace admins and Organization owners or admins have manager authority on both kinds. A member can read, post under the current policy and Workspace authority, or leave. Public and private Channels evaluate their posting policy after the current visibility and role checks:
+Explicit `channel_members` roles are `manager` and `member`. A manager changes settings, topic, instructions, Loop Guard overrides, and `posting_policy`; manages human and Agent membership; archives the Channel; and can convert an eligible public Channel to private. Workspace admins and Organization owners or admins have manager authority on both kinds. A member can read, post under the current policy and Workspace authority, or leave. Public and private Channels evaluate their posting policy after the current visibility and role checks:
 
 - `all_members` (default) allows Workspace writers and the Browser viewer exception.
 - `writers_only` requires Workspace write authority.
@@ -198,9 +198,11 @@ Only the Machine owner can read the Machine account directory, Agent account pol
 
 A current Organization Member can retire a Local Daemon they own. An Organization Owner or Admin can also retire another account's Local Daemon. Retirement is permanent: the Machine no longer admits credentials or carriers, contributes dispatch targets, or accepts attachments or recovery. Credential revocation alone preserves the registration for recovery. Workspace detach affects only that Workspace; Cloud connection and Workspace-owned Machine lifecycles are separate.
 
-### Local Machine project authority
+### Local Machine folder authority
 
-The Machine publishes its current list of local directories found by the daemon or added by the Owner. Return directory names and paths under the current Workspace and fleet read authority for that attached Machine. Workspace, Board, Card, and Channel configuration follows the owning resource's write authority and explicit per-Machine mappings require dispatch authority. Paths establish routing only; both permission planes remain in force. See [project directory reporting and mapping](09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping).
+Only the Machine owner with current Workspace Read can read the local directory inventory, suggestions, or Agent folder paths for an active attached `local_daemon`. Organization administration, Group dispatch grants, and Agent credentials do not grant that access. Public registrations, rosters, workflow objects, audit, replay, MCP, preferences, and URL parameters exclude local paths. Public failures use path-free reason codes.
+
+A folder write requires a live Browser session, Origin and CSRF proofs, current Workspace Write, writable Organization policy, and the exact Machine owner. Core rechecks these conditions and active Agent/Machine attachment under the Workspace → Machine → Agent fences. Folder writes do not require a dispatch grant; dispatch and claim retain their separate authority checks. A Machine Credential can replace only its own inventory through the dedicated reporting endpoint.
 
 ## Scoped PATs and exchange codes
 

@@ -8,7 +8,7 @@ description: 在 macOS、Linux、Windows 安装和注册 OwlSpace CLI 与守护�
 `dl.owlspace.app` CLI 下载镜像及托管页面（`owlspace page`）由 OwlSpace Cloud 提供。CLI 和守护进程也支持开源自托管。
 :::
 
-用 CLI 配置本机并执行协作命令。守护进程以当前用户身份连接 OwlSpace，在本地项目目录中启动选定的运行环境。
+用 CLI 配置本机并执行协作命令。守护进程以当前用户身份连接 OwlSpace，按 Agent 选择的工作文件夹启动运行环境。
 
 ## 安装 CLI
 
@@ -77,7 +77,7 @@ owlspace daemon restart
 
 用 `owlspace upgrade --configure --source cdn` 选择 Cloud 的 `https://dl.owlspace.app/cli/` 镜像，或用 `--source github` 选择 GitHub Releases。省略 `--configure` 时，`--source` 只对本次升级生效。全局策略由本机所有配置档共享。
 
-`owlspace uninstall` 会注销服务并移除独立安装的程序。如果还要清除本机的 OwlSpace 数据，请先恢复待处理的工作，再加上 `--purge-data`。项目目录、外部运行环境和远程注册记录都会保留。
+`owlspace uninstall` 会注销服务并移除独立安装的程序。如果还要清除本机的 OwlSpace 数据，请先恢复待处理的工作，再加上 `--purge-data`。OwlSpace 状态目录之外的本地目录、外部运行环境和远程注册记录都会保留。
 
 ## 诊断连接
 
@@ -97,7 +97,7 @@ owlspace daemon restart
 | 收件箱             | `inbox +triage`；`notify` 向收件箱发送一张卡片或一次自动化运行的摘要                                                                                                           |
 | 文件与页面         | `fs ls`、`fs pull REMOTE LOCAL`、`fs push LOCAL REMOTE --expected-revision REV --operation-id ID`、`fs chat promote`；Cloud 另有 `page list`、`page publish`、`page unpublish` |
 | Agent 上下文与工具 | `skills list`、`skills sync`；`connectors list`、`discover`、`describe`、`call`                                                                                                |
-| 项目和机器         | `project list`、`project add DIRECTORY`；`workspace-project` 管理逻辑项目，`machine` 用于有权执行的机器操作                                                                    |
+| 文件夹与机器       | `folder list`、`folder add DIRECTORY`、`folder remove DIRECTORY`；`machine` 用于有权执行的机器操作                                                                             |
 | 自动化             | `schedule list`、`schedule runs ID`、`trigger list`、`trigger runs ID`                                                                                                         |
 
 用各命令的 `--help` 查看必填参数。需要显式提供修订号和请求字段时，参见[完整命令参考](https://github.com/owlfoundry/owlspace/blob/main/spec/cli/commands.md)；凭据或进程不可用时，参见 [CLI 故障排查](./troubleshooting.md)。

@@ -132,9 +132,9 @@ enum Command {
     /// Inspect or remove local profiles.
     #[command(subcommand)]
     Profile(local::ProfileCommand),
-    /// Inspect or publish the local Machine's project directory report.
+    /// Inspect or publish the local Machine's folder inventory.
     #[command(subcommand)]
-    Project(local::Project),
+    Folder(local::Folder),
     /// Show effective runtime settings or export a local template.
     #[command(subcommand)]
     Config(local::Config),
@@ -165,8 +165,6 @@ enum Command {
     Directory(collaboration::Directory),
     #[command(subcommand)]
     Inbox(collaboration::Inbox),
-    #[command(subcommand)]
-    WorkspaceProject(collaboration::Project),
     #[command(subcommand)]
     Board(definitions::Board),
     #[command(subcommand)]
@@ -292,17 +290,18 @@ impl From<StateError> for Failure {
                 data["affected_profiles"] = json!([{ "alias": alias }]);
                 failure.with_data(data)
             }
+            E::ExecutionUpgradePending => Self::new(3, "execution_upgrade_pending", message),
             E::ProfileRecoveryPending => Self::new(3, "profile_recovery_pending", message)
                 .with_next("Reconcile the pending deliveries before retrying profile removal."),
             E::ProfileLedgerUnreadable => Self::new(3, "profile_ledger_unreadable", message)
                 .with_next("Restore access to a valid recovery ledger before retrying profile removal.") ,
-            E::EnrollmentMismatch | E::InvalidAlias | E::ProjectSelection => Self::input("invalid_input", message),
+            E::EnrollmentMismatch | E::InvalidAlias | E::FolderSelection => Self::input("invalid_input", message),
             E::AliasCollision => Self::new(1, "profile_alias_collision", message)
                 .with_next("Use --profile to choose a different profile name."),
             E::ProfileMissing => Self::input("profile_missing", message),
             E::CredentialStoreUnavailable | E::CredentialMissing | E::Locked => Self::new(3, "local_state_blocked", message),
-            E::ProjectReportCommitted => Self::new(1, "local_save_failed", message)
-                .with_next("Inspect the Machine's reported project directories in the PWA and reconcile local state."),
+            E::FolderReportCommitted => Self::new(1, "local_save_failed", message)
+                .with_next("Inspect the Machine's reported folder inventory in the PWA and reconcile local state."),
             _ => Self::new(1, "local_state_failed", message),
         }
     }
@@ -444,7 +443,7 @@ impl Command {
             Self::Status => local::diagnose(context, false, false).await,
             Self::Doctor { probe } => local::diagnose(context, true, probe).await,
             Self::Profile(args) => local::profile(context, args).await,
-            Self::Project(args) => local::project(context, args).await,
+            Self::Folder(args) => local::folder(context, args).await,
             Self::Config(args) => local::config(context, args).await,
             Self::Integrate(args) => integrate::run(context, args).await,
             Self::Skills(args) => skills::run(context, args).await,
@@ -457,7 +456,6 @@ impl Command {
             }
             Self::Directory(args) => collaboration::directory(context, args).await,
             Self::Inbox(args) => collaboration::inbox(context, args).await,
-            Self::WorkspaceProject(args) => collaboration::projects(context, args).await,
             Self::Board(args) => definitions::board(context, args).await,
             Self::Column(args) => definitions::column(context, args).await,
             Self::Label(args) => definitions::label(context, args).await,

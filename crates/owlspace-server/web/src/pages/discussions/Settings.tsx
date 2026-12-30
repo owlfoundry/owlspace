@@ -25,7 +25,6 @@ import {
   guardDraftValue,
   parseGuardDraft,
 } from "../../components/LoopGuard";
-import { ProjectPicker } from "../../components/ProjectPicker";
 import {
   Button,
   Dialog,
@@ -372,14 +371,12 @@ export function ChannelSettings({
   path,
   channel,
   people,
-  canManageProjects,
   close,
   onError,
 }: {
   path: DiscussionPath;
   channel: Channel;
   people: People;
-  canManageProjects: boolean;
   close: () => void;
   onError: (_error: unknown) => void;
 }) {
@@ -481,7 +478,6 @@ export function ChannelSettings({
                   postingOptions.find(
                     (value) => value === values.posting_policy,
                   ) ?? "writers_only",
-                project_id: channel.project_id ?? null,
                 loop_guard_warning_override: parseGuardDraft(values.warning),
                 loop_guard_hard_stop_override: parseGuardDraft(
                   values.hard_stop,
@@ -579,24 +575,6 @@ export function ChannelSettings({
               </>
             )}
           </SettingsForm>
-          <ProjectPicker
-            scope={path}
-            label={t("settings.channelProject")}
-            selection={channel.project_id ?? null}
-            canSelect={!action.pending}
-            canManageProjects={canManageProjects}
-            onSelect={async (project_id) => {
-              try {
-                await request({
-                  action: "set_project",
-                  expected_revision: channel.revision,
-                  project_id,
-                });
-              } finally {
-                await refreshDiscussions(path);
-              }
-            }}
-          />
           <Memberships path={path} channel={channel} people={people} />
           {!channel.is_default && (
             <Button

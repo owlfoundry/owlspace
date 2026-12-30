@@ -6,8 +6,7 @@
   overflow-wrap: anywhere;
 }
 
-.auto-connect-picker,
-.onboarding-project {
+.auto-connect-picker {
   min-inline-size: 0;
 }
 
@@ -69,45 +68,6 @@
 
 .enrollment-daemon-hint code {
   white-space: nowrap;
-}
-
-.onboarding-project {
-  padding: 0.65rem 0.75rem;
-  background: var(--owl-surface-subtle);
-  border: 1px solid var(--owl-border);
-  border-radius: var(--radius-md);
-  overflow-wrap: anywhere;
-}
-
-.onboarding-project .button {
-  white-space: normal;
-}
-
-.discussion-thread > .onboarding-project {
-  margin: 0.5rem 0.75rem;
-}
-
-.onboarding-directory-list {
-  max-block-size: 13rem;
-  overflow: auto;
-  background: var(--owl-surface);
-  border-radius: var(--radius-md);
-  border: 1px solid var(--owl-border);
-  gap: 0;
-  padding-inline: 0.75rem;
-}
-
-.onboarding-directory {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  justify-content: space-between;
-  gap: 0.35rem 0.75rem;
-  padding-block: 0.35rem;
-}
-
-.onboarding-directory + .onboarding-directory {
-  border-block-start: 1px solid var(--owl-border);
 }
 
 @media (max-width: 450px) {

@@ -84,7 +84,6 @@ pub struct Channel {
     #[serde(default)]
     pub tag_keys: Vec<String>,
     pub instructions: String,
-    pub project_id: Option<Uuid>,
     pub is_default: bool,
     pub default_response_agent_id: Option<Uuid>,
     pub posting_policy: Option<PostingPolicy>,
@@ -134,25 +133,12 @@ pub struct ChannelSummary {
 pub struct ChannelSnapshot {
     #[serde(flatten)]
     pub channel: Channel,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub effective_project_id: Option<Uuid>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub project_source: Option<ChannelProjectSource>,
     pub members: Vec<ChannelMember>,
     pub agent_activities: Vec<ChannelAgentActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loop_guard_paused: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub can_send: Option<bool>,
-}
-
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, ToSchema)]
-#[serde(rename_all = "snake_case")]
-pub enum ChannelProjectSource {
-    Dm,
-    Agent,
-    Workspace,
-    None,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -202,7 +188,6 @@ pub struct ChannelFields {
     /// Up to 32,000 Unicode characters.
     #[schema(max_length = 32000)]
     pub instructions: String,
-    pub project_id: Option<Uuid>,
     #[serde(default)]
     pub posting_policy: PostingPolicy,
     pub loop_guard_warning_override: Option<i32>,
@@ -238,10 +223,6 @@ pub enum UpdateChannel {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         #[schema(max_items = 5)]
         tags: Option<Vec<String>>,
-    },
-    SetProject {
-        expected_revision: i64,
-        project_id: Option<Uuid>,
     },
     MakePrivate {
         expected_revision: i64,

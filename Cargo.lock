@@ -2354,8 +2354,10 @@ dependencies = [
 name = "owlspace-types"
 version = "0.0.0-dev"
 dependencies = [
+ "hex",
  "serde",
  "serde_json",
+ "sha2 0.11.3",
  "time",
  "utoipa",
  "uuid",

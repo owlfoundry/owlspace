@@ -34,7 +34,7 @@ Select `headless-stream` for API-key/provider operation or `interactive-pty` for
 
 Use Claude Code's bidirectional stream-JSON command mode. Reapply the installed build's MCP, tool, and non-interactive settings on every launch or native resume. A matching terminal result establishes the native turn disposition; check its error and terminal reason. Treat submission acknowledgments and hooks as separate evidence. Decline permission questions through the supported non-prompting policy and verify stop before reusing an uncertain session.
 
-For multi-root work, start in the Primary and pass each Additional folder with its own `--add-dir` argument. Merge the project and Skill directories without duplicate paths. Claude Code PTY rejects multi-root work to avoid interactive directory trust prompts.
+For multi-root work, start in the private built-in work directory and pass each selected folder with its own `--add-dir` argument. Merge selected folders and Skill directories without duplicate paths. Claude Code PTY rejects multi-root work to avoid interactive directory trust prompts.
 
 ### Interactive PTY
 
@@ -48,7 +48,7 @@ For multi-root work, enable `initialize.capabilities.experimentalApi` and use `r
 
 ## ACP family
 
-Negotiate [ACP v1](https://agentclientprotocol.com/protocol/overview) over stdio and set `cwd` to the pinned project. Reopen the exact session with `session/resume` when advertised, or use `session/load`. Discard history replay before the load response. Only current-session activity can establish progress, and only the matching `session/prompt` response establishes its terminal disposition. Verify process-tree quiescence separately.
+Negotiate [ACP v1](https://agentclientprotocol.com/protocol/overview) over stdio and set `cwd` to the pinned working directory. Reopen the exact session with `session/resume` when advertised, or use `session/load`. Discard history replay before the load response. Only current-session activity can establish progress, and only the matching `session/prompt` response establishes its terminal disposition. Verify process-tree quiescence separately.
 
 During setup, prompt execution, and cancellation, reply to `session/request_permission` with `cancelled` and `elicitation/create` with `decline`. Return JSON-RPC `-32601` for unsupported client requests, including native question extensions. The turn reports `acp_interactive_request_declined`. Keep the operator's configured approvals and tool policies in effect; the ACP launches in the catalog add no approval bypass flags.
 
@@ -66,7 +66,7 @@ Start `pi --mode rpc`. Confirm exact session ID and path after selecting or swit
 
 ## OpenClaw
 
-Use a daemon-started Gateway where the installed [Gateway protocol](https://docs.openclaw.ai/gateway/protocol) can pin the project, session, stable input ID, and exact run. Use scoped events and state queries to distinguish input receipt, incorporation, and settlement. Abort only the matching run and verify quiescence. A configured one-shot local `openclaw agent` command is a fallback before receipt when verified; it does not live-steer. Require an exact fenced delivery fetch within the adapter startup deadline, then wait for the matching terminal document without a runtime timer. Use the installed no-prompt policy. Do not send work through platform messaging channels.
+Use a daemon-started Gateway where the installed [Gateway protocol](https://docs.openclaw.ai/gateway/protocol) can pin the working directory, session, stable input ID, and exact run. Use scoped events and state queries to distinguish input receipt, incorporation, and settlement. Abort only the matching run and verify quiescence. A configured one-shot local `openclaw agent` command is a fallback before receipt when verified; it does not live-steer. Require an exact fenced delivery fetch within the adapter startup deadline, then wait for the matching terminal document without a runtime timer. Use the installed no-prompt policy. Do not send work through platform messaging channels.
 
 ## Runtime account support
 
@@ -97,4 +97,4 @@ Pi, QwenPaw, and Generic keep their existing native behavior without account obs
 
 ## Generic and custom drivers
 
-Qualify the selected executable for unattended input, exact project, the Agent's authenticated tool entry, explicit terminal evidence, and bounded stop. Exercise duplicate delivery, lost acknowledgment, denial, and interrupted work. A successful process exit alone does not establish a committed Card outcome.
+Qualify the selected executable for unattended input, exact workspace, the Agent's authenticated tool entry, explicit terminal evidence, and bounded stop. Exercise duplicate delivery, lost acknowledgment, denial, and interrupted work. A successful process exit alone does not establish a committed Card outcome.

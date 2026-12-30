@@ -34,8 +34,6 @@ mod observe;
 pub(crate) use observe::detach_comment_mentions;
 mod policy;
 mod retry;
-mod route;
-pub(crate) use route::{RouteChange, channel_project, supersede_routes};
 
 pub(crate) use guard::policy as effective_guard;
 pub use guard::{
@@ -231,7 +229,6 @@ struct Reservation<'a> {
     authorizer: Identity,
     correlation: Uuid,
     causation: Option<Uuid>,
-    project: Option<Uuid>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -242,10 +239,6 @@ pub enum ReservationResult {
 }
 
 impl DispatchObserver {
-    #[expect(
-        clippy::too_many_lines,
-        reason = "Admission, guard accounting, and reservation share one transaction"
-    )]
     async fn reserve(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -342,8 +335,7 @@ impl DispatchObserver {
             guard::notice(tx, authz, scope, input.anchor, reason, source, effects).await?;
             return Ok(ReservationResult::Suppressed);
         }
-        let route = route::reservation(target.managed, input.project);
-        let id = insert_reservation(tx, scope, &input, &target, route, now, None).await?;
+        let id = insert_reservation(tx, scope, &input, &target, now, None).await?;
         if let (Some(policy), Some(counter)) = (policy, counter) {
             for (emit, reason) in counter.admit(tx, scope, policy).await? {
                 if emit {
@@ -393,12 +385,15 @@ struct RetryReservation {
     account: Option<owlspace_types::dispatch::DeliveryAccountPin>,
 }
 
+pub(crate) const fn route_mode(managed: bool) -> &'static str {
+    if managed { "managed" } else { "local" }
+}
+
 async fn insert_reservation(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     input: &Reservation<'_>,
     target: &Agent,
-    (route, project): (&str, Option<Uuid>),
     now: OffsetDateTime,
     retry: Option<RetryReservation>,
 ) -> Result<Uuid, sqlx::Error> {
@@ -415,15 +410,15 @@ async fn insert_reservation(
     sqlx::query("INSERT INTO deliveries (organization_id, workspace_id, id, machine_id, target_agent_id, purpose,
             input_kind, source_kind, source_id, source_revision, latest_input_id, latest_input_seq, actor_kind, actor_account_id,
             actor_principal_id, authorizer_account_id, authorizer_principal_id, correlation_id, causation_id,
-            card_id, board_id, eligibility_generation, channel_id, thread_epoch, route_mode, project_id, state, retry_at, reserved_at, updated_at, pending_since,
+            card_id, board_id, eligibility_generation, channel_id, thread_epoch, route_mode, state, retry_at, reserved_at, updated_at, pending_since,
             retry_of_delivery_id,replay_from_seq,replay_to_seq,runtime_account_slot,runtime_account_generation,status_dirty_generation,status_dirty_at)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,'pending',$27,$27,$27,$27,
-                $28,$29,$30,$31,$32,1,clock_timestamp())")
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,'pending',$26,$26,$26,$26,
+                $27,$28,$29,$30,$31,1,clock_timestamp())")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).bind(target.machine_id).bind(input.target)
             .bind(input.input.purpose()).bind(input.input.name()).bind(input.source_kind).bind(input.source_id).bind(input.source_revision)
             .bind(input.latest_id).bind(input.latest_seq).bind(kind).bind(actor_account).bind(actor_principal)
             .bind(input.authorizer.account).bind(input.authorizer.principal).bind(input.correlation).bind(input.causation)
-            .bind(card).bind(board).bind(generation).bind(channel).bind(epoch).bind(route).bind(project).bind(now)
+            .bind(card).bind(board).bind(generation).bind(channel).bind(epoch).bind(route_mode(target.managed)).bind(now)
             .bind(parent).bind(from).bind(to)
             .bind(pin.as_ref().and_then(|pin| pin.slot_id)).bind(pin.map(|pin| pin.generation))
             .execute(&mut **tx).await?;
@@ -701,7 +696,7 @@ pub(crate) async fn supersede_unauthorized(
 async fn unpark(db: &mut PgConnection, scope: WorkspaceScope) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE deliveries p SET state='pending',retry_at=clock_timestamp(),pending_since=clock_timestamp(),first_offered_at=NULL,
         parked_blocker_delivery_id=NULL,parked_blocker_claim_generation=NULL,
-        transport_refusal_count=0,legacy_incompatible_retried=false
+        offered_folders_revision=NULL,transport_refusal_count=0,legacy_incompatible_retried=false
         FROM deliveries b WHERE (p.organization_id,p.workspace_id) = ($1,$2) AND p.state='parked'
         AND (b.organization_id,b.workspace_id,b.id)=(p.organization_id,p.workspace_id,p.parked_blocker_delivery_id)
         AND (b.state<>'claimed' OR b.claim_generation IS DISTINCT FROM p.parked_blocker_claim_generation)")

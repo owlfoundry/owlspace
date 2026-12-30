@@ -242,14 +242,7 @@ impl ManagedClaim {
     /// Returns a stale claim, live authority, or persistence error.
     pub async fn renew(&self, generation: Uuid, running: bool) -> Result<HeldClaim> {
         self.dispatch
-            .observe(
-                self.caller(),
-                self.fence(generation),
-                true,
-                running,
-                None,
-                None,
-            )
+            .observe(self.caller(), self.fence(generation), true, running, None)
             .await
     }
 
@@ -266,7 +259,6 @@ impl ManagedClaim {
                 self.fence(generation),
                 true,
                 running,
-                None,
                 Some(Worker::Byo(worker)),
             )
             .await
@@ -287,7 +279,6 @@ impl ManagedClaim {
                 self.fence(generation),
                 true,
                 running,
-                None,
                 Some(Worker::Managed(worker)),
             )
             .await
@@ -297,14 +288,7 @@ impl ManagedClaim {
     /// Returns a stale claim, live authority, or persistence error.
     pub async fn report(&self, generation: Uuid) -> Result<()> {
         self.dispatch
-            .observe(
-                self.caller(),
-                self.fence(generation),
-                false,
-                true,
-                None,
-                None,
-            )
+            .observe(self.caller(), self.fence(generation), false, true, None)
             .await
             .map(|_| ())
     }
@@ -323,7 +307,6 @@ impl ManagedClaim {
                 self.fence(generation),
                 false,
                 true,
-                None,
                 Some(Worker::Managed(worker)),
             )
             .await

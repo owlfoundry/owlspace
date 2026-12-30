@@ -1808,20 +1808,10 @@ async fn maintenance_keeps_workspace_tombstone_and_drains_aged_business_rows_in_
         .await
         .unwrap();
     tx.commit().await.unwrap();
-    let [project, primary, extra_a, extra_b] = [(); 4].map(|()| Uuid::new_v4());
-    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id)
-        VALUES ($1,$2,$3,'Cleanup project',$4) RETURNING organization_id,workspace_id,id)
-        INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position)
-        SELECT p.organization_id,p.workspace_id,p.id,r.id,r.name,r.name,r.position FROM p
-        CROSS JOIN (VALUES ($4::uuid,'primary',0),($5::uuid,'extra-a',1),($6::uuid,'extra-b',2)) r(id,name,position)")
-        .bind(org).bind(deleted.workspace_id).bind(project).bind(primary).bind(extra_a).bind(extra_b)
-        .execute(&pool).await.unwrap();
-    sqlx::query("UPDATE workspaces SET default_project_id=$2 WHERE id=$1")
-        .bind(deleted.workspace_id)
-        .bind(project)
-        .execute(&pool)
-        .await
-        .unwrap();
+    for workspace in [home, deleted.workspace_id] {
+        sqlx::query("INSERT INTO idempotency_records (organization_id,workspace_id,actor_account_id,operation,key,request_hash,result_id,expires_at) VALUES ($1,$2,$3,'cleanup-test','keep-scoped',decode(repeat('00',32),'hex'),$2,now()+interval '1 day')")
+            .bind(org).bind(workspace).bind(account).execute(&pool).await.unwrap();
+    }
     let setup = "INSERT INTO memory_files (organization_id,workspace_id,id,scope,path,content,byte_len,updated_by_account_id)
         SELECT $1,$2,gen_random_uuid(),'workspace', name,'body',4,$3 FROM unnest(ARRAY['a.md','b.md','c.md']) name";
     for workspace in [home, deleted.workspace_id] {
@@ -1871,27 +1861,21 @@ async fn maintenance_keeps_workspace_tombstone_and_drains_aged_business_rows_in_
         runner.run_maintenance(Some(1)).await.unwrap();
     }
     assert_eq!(memory().await.unwrap(), 0);
-    let row: (String, String, bool, Option<Uuid>) = sqlx::query_as(
-        "SELECT name,status,cleanup_completed_at IS NOT NULL,default_project_id FROM workspaces WHERE id=$1",
+    let row: (String, String, bool) = sqlx::query_as(
+        "SELECT name,status,cleanup_completed_at IS NOT NULL FROM workspaces WHERE id=$1",
     )
     .bind(deleted.workspace_id)
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert_eq!(
-        row,
-        ("Billing tombstone".into(), "deleted".into(), true, None)
-    );
-    let projects: (i64, i64) = sqlx::query_as(
-        "SELECT
-        (SELECT count(*) FROM workspace_projects WHERE workspace_id=$1),
-        (SELECT count(*) FROM workspace_project_roots WHERE workspace_id=$1)",
+    assert_eq!(row, ("Billing tombstone".into(), "deleted".into(), true));
+    let remaining: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT workspace_id FROM idempotency_records WHERE operation='cleanup-test'",
     )
-    .bind(deleted.workspace_id)
-    .fetch_one(&pool)
+    .fetch_all(&pool)
     .await
     .unwrap();
-    assert_eq!(projects, (0, 0));
+    assert_eq!(remaining, [home]);
     let kept: (i64,i64) = sqlx::query_as("SELECT (SELECT count(*) FROM memory_files WHERE workspace_id=$1), (SELECT count(*) FROM audit_events WHERE target_id=$2)")
         .bind(home).bind(deleted.workspace_id).fetch_one(&pool).await.unwrap();
     assert_eq!(kept.0, 3);

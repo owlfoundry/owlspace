@@ -126,8 +126,6 @@ pub(crate) async fn detach_binding(
         let removed = mark_agents_removed(db, scope, &agents).await?;
         sqlx::query("DELETE FROM group_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)")
             .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(&mut *db).await?;
-        sqlx::query("DELETE FROM workspace_project_machines WHERE (organization_id, workspace_id, machine_id) = ($1, $2, $3)")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(id).execute(db).await?;
         return Ok(Some(removed));
     }
     Ok(None)
