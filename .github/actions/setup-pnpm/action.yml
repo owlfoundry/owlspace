@@ -1,0 +1,31 @@
+name: Set up Node.js and pnpm
+description: Enable the pinned pnpm version through Corepack and cache its store.
+inputs:
+  working-directory:
+    description: Directory containing the package.json that pins pnpm.
+    required: true
+  lockfile:
+    description: Workspace-relative lockfile path or glob. Defaults to pnpm-lock.yaml in the working directory.
+    required: false
+  cache-key:
+    description: Optional cache key suffix for jobs with more than one lockfile.
+    required: false
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v7
+      with:
+        node-version: "24"
+    - name: Enable Corepack and locate the pnpm store
+      id: pnpm
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      run: |
+        corepack enable pnpm
+        store=$(pnpm store path --silent)
+        printf 'store=%s\n' "$store" >> "$GITHUB_OUTPUT"
+    - name: Cache pnpm store
+      uses: actions/cache@v6
+      with:
+        path: ${{ steps.pnpm.outputs.store }}
+        key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ inputs.cache-key || hashFiles(inputs.lockfile || format('{0}/pnpm-lock.yaml', inputs.working-directory)) }}

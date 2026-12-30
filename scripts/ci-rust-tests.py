@@ -94,37 +94,25 @@ def identity(test):
     return (directory, target, name)
 
 
-def cost_table():
-    lines = (ROOT / "scripts/ci-server-test-times.tsv").read_text().splitlines()
-    return dict((name, float(seconds)) for name, seconds in
-                (line.split("\t") for line in lines if line and not line.startswith("#")))
-
-
-def partition(inventory, cost):
+def partition(inventory):
     groups = {suite: [] for suite in (*SHARDS, CLI, NATIVE)}
-    load = dict.fromkeys(SHARDS, 0.0)
     regular = []
-
-    def add(suite, test):
-        groups[suite].append(test)
-        if suite in load:
-            load[suite] += cost.get(test[3], 0.15)
-
-    for test in sorted(inventory):
-        directory, target, _, name = test
+    for test in sorted(inventory, key=identity):
+        directory, target, name = identity(test)
         if directory != SERVER:
-            add(NATIVE, test)
+            groups[NATIVE].append(test)
         elif target == "integration" and name.startswith("cli_e2e::"):
-            add(CLI, test)
+            groups[CLI].append(test)
         elif name in VERSITY:
-            add(SHARDS[0], test)
+            groups[SHARDS[0]].append(test)
         elif name == MCP or name.startswith("notifications::interop::"):
-            add(SHARDS[1], test)
+            groups[SHARDS[1]].append(test)
         else:
             regular.append(test)
 
-    for test in sorted(regular, key=lambda test: (-cost.get(test[3], 0.15), test)):
-        add(min(load, key=load.__getitem__), test)
+    for test in regular:
+        suite = min(SHARDS, key=lambda shard: len(groups[shard]))
+        groups[suite].append(test)
 
     if Counter(test for group in groups.values() for test in group) != Counter(inventory):
         raise ValueError("CI plan must cover every discovered test exactly once")
@@ -136,7 +124,7 @@ def partition(inventory, cost):
         raise ValueError("CI must schedule every real Versity S3 fixture test")
     if len({identity(test) for test in inventory}) != len(inventory):
         raise ValueError("CI test identity is ambiguous")
-    return groups, load
+    return groups
 
 
 def pwa_tests(inventory, integration_target):
@@ -158,22 +146,15 @@ def matrix(mode="server"):
 def plan(mode):
     inventory = artifact_tests()
     if mode == PWA:
-        suites, estimates = {PWA: pwa_tests(inventory, PWA)}, {}
+        suites = {PWA: pwa_tests(inventory, PWA)}
     else:
-        cost = cost_table()
         focused = pwa_tests(inventory, "integration") if mode == "cli-pwa" else []
-        suites, estimates = partition(inventory.difference(focused), cost)
+        suites = partition(inventory.difference(focused))
         if focused:
             suites[PWA] = focused
-        integration = {name for directory, target, _, name in inventory
-                       if directory == SERVER and target == "integration"}
-        server_tests = {name for directory, _, _, name in inventory if directory == SERVER}
-        print(f"Server integration timings: {len(integration & cost.keys())}/{len(integration)} measured; "
-              f"{len(cost.keys() - server_tests)} stale weights")
     PLANS.write_text(json.dumps(suites))
     for suite, tests in suites.items():
-        workload = f"; measured-weight sum {estimates[suite]:.1f}s" if suite in estimates else ""
-        print(f"{suite}: {len(tests)} tests{workload}")
+        print(f"{suite}: {len(tests)} tests")
     output = os.environ.get("GITHUB_OUTPUT")
     if output:
         with open(output, "a", encoding="utf-8") as stream:

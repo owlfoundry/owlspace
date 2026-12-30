@@ -62,24 +62,11 @@ jobs:
           shared-key: owlspace-ci-checks-linux-amd64
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Set up Node.js for the embedded PWA and contract verification
-        uses: actions/setup-node@v7
+      - name: Set up Node.js and pnpm
+        uses: ./.github/actions/setup-pnpm
         with:
-          node-version: "24"
-
-      - name: Enable Corepack pnpm and locate its store
-        id: pnpm
-        working-directory: crates/owlspace-server/web
-        run: |
-          corepack enable pnpm
-          store=$(pnpm store path --silent)
-          printf 'store=%s\n' "$store" >> "$GITHUB_OUTPUT"
-
-      - name: Cache pnpm store
-        uses: actions/cache@v6
-        with:
-          path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'deploy/cloudflare/worker/pnpm-lock.yaml') }}
+          working-directory: crates/owlspace-server/web
+          cache-key: ${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml', 'deploy/cloudflare/worker/pnpm-lock.yaml') }}
 
       - name: Install PWA dependencies and run formatting and Clippy
         run: |
@@ -113,22 +100,10 @@ jobs:
           workspaces: . -> target/package/check-target
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: actions/setup-node@v7
+      - name: Set up Node.js and pnpm
+        uses: ./.github/actions/setup-pnpm
         with:
-          node-version: "24"
-
-      - name: Enable Corepack pnpm and locate its store
-        id: pnpm
-        working-directory: crates/owlspace-server/web
-        run: |
-          corepack enable pnpm
-          printf 'store=%s\n' "$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache pnpm store
-        uses: actions/cache@v6
-        with:
-          path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml') }}
+          working-directory: crates/owlspace-server/web
 
       - name: Verify migrations and embedded assets in the unpacked crate
         run: make web-install release-check
@@ -159,23 +134,10 @@ jobs:
           shared-key: owlspace-ci-linux-test-${{ runner.arch }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+      - name: Set up Node.js and pnpm
+        uses: ./.github/actions/setup-pnpm
         with:
-          node-version: "24"
-
-      - name: Enable Corepack pnpm and locate its store
-        id: pnpm
-        working-directory: crates/owlspace-server/web
-        run: |
-          corepack enable pnpm
-          printf 'store=%s\n' "$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
-
-      - name: Cache pnpm store
-        uses: actions/cache@v6
-        with:
-          path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml') }}
+          working-directory: crates/owlspace-server/web
 
       - name: Build the embedded PWA
         run: make web-install web-build
@@ -286,15 +248,11 @@ jobs:
       - name: Extract executables and verify checkout layout
         run: make ci-rust-restore
 
-      - name: Set up Node.js for MCP interop
+      - name: Set up Node.js and pnpm
         if: matrix.interop
-        uses: actions/setup-node@v7
+        uses: ./.github/actions/setup-pnpm
         with:
-          node-version: "24"
-
-      - name: Enable Corepack pnpm
-        if: matrix.interop
-        run: corepack enable pnpm
+          working-directory: crates/owlspace-server/tests/interop/mcp
 
       - name: Install locked MCP interop SDKs
         if: matrix.interop

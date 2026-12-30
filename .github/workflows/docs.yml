@@ -3,11 +3,22 @@ name: Docs
 on:
   pull_request:
     types: [opened, synchronize, reopened, ready_for_review]
-    paths: ["docs/**", ".github/workflows/docs.yml", ".github/workflows/docs-check.yml"]
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs.yml"
+      - ".github/workflows/docs-check.yml"
+      - ".github/actions/setup-pnpm/**"
   push:
     branches: [main]
-    paths: ["docs/**", ".github/workflows/docs.yml", ".github/workflows/docs-check.yml"]
+    paths:
+      - "docs/**"
+      - ".github/workflows/docs.yml"
+      - ".github/workflows/docs-check.yml"
+      - ".github/actions/setup-pnpm/**"
   workflow_dispatch:
+
+env:
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
 
 permissions:
   contents: read
@@ -36,17 +47,18 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v7
+      - name: Set up Node.js and pnpm
+        uses: ./.github/actions/setup-pnpm
         with:
-          node-version: "24"
-      - run: npm install --global pnpm@11.20.0
-      - run: pnpm --dir docs install --frozen-lockfile
+          working-directory: docs
+      - run: make docs-install
       - uses: actions/download-artifact@v8
         with:
           name: owlspace-docs
           path: docs/.vitepress/dist
       - name: Deploy static Worker
+        working-directory: docs
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
-        run: pnpm --dir docs run deploy
+        run: pnpm run deploy

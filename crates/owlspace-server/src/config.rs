@@ -68,7 +68,9 @@ impl PayloadStorage {
             return Ok(local.map(Self::Local));
         }
         if local.is_some() {
-            return Err(ConfigError::ConflictingSources("OWLSPACE_STORAGE"));
+            return Err(ConfigError::ConflictingSources(
+                "OWLSPACE_STORAGE_LOCAL_DIR and OWLSPACE_STORAGE_S3_*",
+            ));
         }
         let endpoint = endpoint.ok_or(ConfigError::Missing("OWLSPACE_STORAGE_S3_ENDPOINT"))?;
         if !matches!(endpoint.scheme(), "http" | "https")
