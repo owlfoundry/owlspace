@@ -1,3 +1,4 @@
+import { accountKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { URL } from "node:url";
@@ -61,7 +62,10 @@ async function mountLogin(t, entry, { locale = "en", start, assign } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
-  client.setQueryData(["owlauth-config"], { providers, email_proof_modes: [] });
+  client.setQueryData(accountKey("owlauth-config", "config"), {
+    providers,
+    email_proof_modes: [],
+  });
   const render = (path) =>
     root.render(
       h(

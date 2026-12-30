@@ -1,3 +1,4 @@
+import { accountKey, orgKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { URL } from "node:url";
@@ -520,12 +521,15 @@ test("mounted Files page blocks viewer Personal requests, disables zero-quota Pe
     return router;
   };
 
-  queryClient.setQueryData(["capabilities", 0, true], {
-    space_files_enabled: true,
-    tenancy_mode: "single_organization",
-    auth_local_password: true,
-    surfaces: [],
-  });
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    {
+      space_files_enabled: true,
+      tenancy_mode: "single_organization",
+      auth_local_password: true,
+      surfaces: [],
+    },
+  );
 
   // 1. Viewer requesting ?scope=personal lands on Workspace, sees ws-sentinel.md,
   //    has no Upload button, and makes ZERO personal-usage or scope=personal requests.
@@ -555,12 +559,15 @@ test("mounted Files page blocks viewer Personal requests, disables zero-quota Pe
   requests.length = 0;
   personalLimit = 0;
   queryClient.clear();
-  queryClient.setQueryData(["capabilities", 0, true], {
-    space_files_enabled: true,
-    tenancy_mode: "single_organization",
-    auth_local_password: true,
-    surfaces: [],
-  });
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    {
+      space_files_enabled: true,
+      tenancy_mode: "single_organization",
+      auth_local_password: true,
+      surfaces: [],
+    },
+  );
   const root2 = createRoot(dom.container);
   router = mountFiles("member", "member", ["/?scope=personal"]);
   try {
@@ -587,12 +594,15 @@ test("mounted Files page blocks viewer Personal requests, disables zero-quota Pe
   requests.length = 0;
   personalLimit = 500 * 1024 ** 2;
   queryClient.clear();
-  queryClient.setQueryData(["capabilities", 0, true], {
-    space_files_enabled: true,
-    tenancy_mode: "single_organization",
-    auth_local_password: true,
-    surfaces: [],
-  });
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    {
+      space_files_enabled: true,
+      tenancy_mode: "single_organization",
+      auth_local_password: true,
+      surfaces: [],
+    },
+  );
   const root3 = createRoot(dom.container);
   router = mountFiles("member", "member", ["/", "/?scope=personal"]);
   try {
@@ -849,12 +859,15 @@ test("Files SSR hides Personal drive for viewers and shows read-only Organizatio
   const { Files } = await vite.ssrLoadModule("/src/pages/Files.tsx");
   const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
 
-  queryClient.setQueryData(["capabilities", 0, true], {
-    space_files_enabled: true,
-    tenancy_mode: "single_organization",
-    auth_local_password: true,
-    surfaces: [],
-  });
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    {
+      space_files_enabled: true,
+      tenancy_mode: "single_organization",
+      auth_local_password: true,
+      surfaces: [],
+    },
+  );
 
   const renderForRole = (orgRole, wsRole, url = "/") => {
     const workspace = {
@@ -935,8 +948,8 @@ test("workspace socket refreshes org/personal files on recovery and organization
     scope: "personal",
     org: orgId,
   });
-  const personalUsageKey = ["personal-file-usage", orgId];
-  const orgUsageKey = ["organization-usage", orgId];
+  const personalUsageKey = orgKey(orgId, "personal-file-usage", "usage");
+  const orgUsageKey = orgKey(orgId, "organization-usage", "usage");
   const orgScopedKeys = [
     orgFilesKey,
     personalFilesKey,
@@ -1182,12 +1195,15 @@ test("Personal uploads and Promote-to-Personal gate conservatively while persona
   // 1. Files page on Personal drive: Upload stays disabled while personal-usage is pending and on error,
   // provides a Retry button, and enables once a successful snapshot arrives.
   queryClient.clear();
-  queryClient.setQueryData(["capabilities", 0, true], {
-    space_files_enabled: true,
-    tenancy_mode: "single_organization",
-    auth_local_password: true,
-    surfaces: [],
-  });
+  queryClient.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    {
+      space_files_enabled: true,
+      tenancy_mode: "single_organization",
+      auth_local_password: true,
+      surfaces: [],
+    },
+  );
   const actionsSlot = dom.document.createElement("div");
   const router = createMemoryRouter(
     [

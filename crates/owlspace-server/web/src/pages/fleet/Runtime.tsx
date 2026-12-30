@@ -43,7 +43,7 @@ import {
   Pill,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
-import type { Scope } from "../../api/workspace-cache";
+import type { AgentPath } from "../../api/fleet";
 
 const runtimes: Record<string, { label: string; icon?: string }> = {
   claude: { label: "Claude Code", icon: "claude-color.svg" },
@@ -76,8 +76,7 @@ const runtimes: Record<string, { label: string; icon?: string }> = {
   kiro: { label: "Kiro" },
   windsurf: { label: "Windsurf", icon: "windsurf.svg" },
 };
-export type AgentPath = Scope & { machine: string; agent: string };
-export type BindingPath = Omit<AgentPath, "agent">;
+export type { AgentPath, BindingPath } from "../../api/fleet";
 export function runtimeName(harness: string) {
   return Object.hasOwn(runtimes, harness)
     ? (runtimes[harness]?.label ?? harness)

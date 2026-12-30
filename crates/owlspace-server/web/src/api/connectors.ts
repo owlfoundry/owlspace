@@ -1,3 +1,4 @@
+import { orgKey, workspaceKey } from "./query-keys.ts";
 import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
 import { ApiError, api, required, type Schema } from "./session";
 import { workspaceApi, type Scope } from "./workspace";
@@ -27,19 +28,27 @@ const target = (location: ConnectorLocation, connector: string) => ({
   },
 });
 
-export const connectorsKey = (org: string) => ["connectors", org] as const;
-export const connectorScopeKey = ({
-  org,
-  scope,
-  workspace,
-}: ConnectorLocation) =>
-  [
-    ...connectorsKey(org),
-    scope,
-    scope === "workspace" ? workspace : null,
-  ] as const;
-export const connectorDetailsKey = (location: ConnectorLocation, id: string) =>
-  [...connectorScopeKey(location), "detail", id] as const;
+const connectorKey = (
+  location: ConnectorLocation,
+  resource: "list" | "detail",
+  params?: {
+    connectorId?: string;
+    configurationRevision?: number;
+    catalogRevision?: number;
+  },
+) => {
+  const scoped = { connectionScope: location.scope, ...params };
+  return location.scope === "workspace"
+    ? workspaceKey(location, "connectors", resource, scoped)
+    : orgKey(location.org, "connectors", resource, scoped);
+};
+export const connectorDetailsKey = (location: ConnectorLocation, id?: string) =>
+  connectorKey(
+    location,
+    "detail",
+    id === undefined ? undefined : { connectorId: id },
+  );
+
 export const connectorAuthorityScope = ({
   org,
   scope,
@@ -47,7 +56,7 @@ export const connectorAuthorityScope = ({
 }: ConnectorLocation) => (scope === "workspace" ? { org, workspace } : { org });
 export const connectorListOptions = (location: ConnectorLocation) =>
   queryOptions({
-    queryKey: [...connectorScopeKey(location), "list"] as const,
+    queryKey: connectorKey(location, "list"),
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       listConnectors(location, signal),
     meta: { clearOnAccessLoss: true },
@@ -57,19 +66,19 @@ export const connectorDetailOptions = (
   item: Schema<"ConnectorSummary">,
 ) =>
   queryOptions({
-    queryKey: [
-      ...connectorDetailsKey(location, item.id),
-      item.configuration_revision,
-      item.catalog_revision,
-    ] as const,
+    queryKey: connectorKey(location, "detail", {
+      connectorId: item.id,
+      configurationRevision: item.configuration_revision,
+      catalogRevision: item.catalog_revision,
+    }),
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       connectorDetail(location, item.id, signal),
     meta: { clearOnAccessLoss: true },
   });
-export const composioKey = (org: string) => ["composio", org] as const;
+export const composioKey = (org: string) => orgKey(org, "composio");
 export const composioConfigOptions = (org: string) =>
   queryOptions({
-    queryKey: [...composioKey(org), "config"] as const,
+    queryKey: orgKey(org, "composio", "config"),
     queryFn: ({ signal }: { signal: AbortSignal }) =>
       composioConfig(org, signal),
     meta: { clearOnAccessLoss: true },
@@ -244,7 +253,7 @@ export const composioToolkitOptions = (
   search: string,
 ) =>
   infiniteQueryOptions({
-    queryKey: [...composioKey(org), "toolkits", revision, search] as const,
+    queryKey: orgKey(org, "composio", "toolkits", { revision, search }),
     queryFn: ({ pageParam, signal }) =>
       composioToolkits(org, search, pageParam, signal),
     initialPageParam: undefined as string | undefined,

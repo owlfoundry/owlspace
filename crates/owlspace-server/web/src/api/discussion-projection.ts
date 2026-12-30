@@ -1,5 +1,5 @@
 import type { Schema } from "./session";
-import { workspaceKey, type Scope } from "./workspace-cache.ts";
+import { workspaceKey, type AppQueryKey, type Scope } from "./query-keys.ts";
 
 type Revision = { id: string; revision: number };
 type Summary = Revision &
@@ -26,22 +26,17 @@ export const discussionDetailKey = (
   entry: { id: string; revision: number | "latest" },
   generation: number,
 ) =>
-  workspaceKey(
-    scope,
-    domain,
-    owner,
-    "discussion-detail",
-    entry.id,
-    entry.revision,
+  workspaceKey(scope, domain, "discussion-detail", {
+    ownerId: owner,
+    entryId: entry.id,
+    revision: entry.revision,
     generation,
-  );
+  });
 
-export const isLocalChannelState = (key: readonly unknown[]) =>
-  key[0] === "workspace" &&
-  key[3] === "channels" &&
-  (key[5] === "acknowledgments" || key[5] === "outbox");
+export const isLocalChannelState = ([key]: AppQueryKey) =>
+  key.domain === "channels" &&
+  (key.resource === "acknowledgments" || key.resource === "outbox");
 
-export const isDiscussionBodyQuery = (key: readonly unknown[]) =>
-  key[0] === "workspace" &&
-  (key[3] === "channels" || key[3] === "cards") &&
-  key[5] === "discussion-detail";
+export const isDiscussionBodyQuery = ([key]: AppQueryKey) =>
+  (key.domain === "channels" || key.domain === "cards") &&
+  key.resource === "discussion-detail";

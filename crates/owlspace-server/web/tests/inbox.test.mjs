@@ -1,3 +1,4 @@
+import { workspaceKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { act, createElement } from "react";
@@ -14,19 +15,20 @@ import {
 import { lifecycleHarness } from "./lifecycle-harness.mjs";
 import { createTestDom } from "./test-dom.mjs";
 
-test("the active Inbox is the default and legacy links select a section or the archive", () => {
+test("Inbox supports active, unread and done; obsolete tabs fall back to active", () => {
   const view = (query) => inboxView(new globalThis.URLSearchParams(query));
   assert.deepEqual(view(""), {
     archived: false,
     unreadOnly: false,
-    legacySection: undefined,
   });
   for (const category of inboxCategories)
-    assert.equal(view(`tab=${category}`).legacySection, category);
+    assert.deepEqual(view(`tab=${category}&unread=1`), {
+      archived: false,
+      unreadOnly: true,
+    });
   assert.deepEqual(view("tab=done&unread=1"), {
     archived: true,
     unreadOnly: false,
-    legacySection: undefined,
   });
   assert.equal(view("unread=1").unreadOnly, true);
 });
@@ -103,7 +105,7 @@ test("notification preferences distinguish device eligibility from subscription 
   assert.equal(pushState({ ...base, supported: false }), "unsupported");
 });
 
-const inboxKey = ["workspace", "design", "studio", "inbox"];
+const inboxScope = { org: "design", workspace: "studio" };
 const head = {
   id: "headline",
   category: "system",
@@ -173,10 +175,13 @@ test("icon actions, grouped rows, and inline details target individual notices w
   });
   notifyManager.setScheduler(globalThis.queueMicrotask);
   try {
-    queryClient.setQueryData([...inboxKey, "sections", false], {
-      unread_group_count: 1,
-      sections: [section],
-    });
+    queryClient.setQueryData(
+      workspaceKey(inboxScope, "inbox", "sections", { unreadOnly: false }),
+      {
+        unread_group_count: 1,
+        sections: [section],
+      },
+    );
     await act(async () =>
       root.render(
         createElement(
@@ -235,7 +240,9 @@ test("icon actions, grouped rows, and inline details target individual notices w
     );
     await click(byClass("inbox-group-toggle"));
     await act(async () =>
-      queryClient.refetchQueries({ queryKey: [...inboxKey, "anchor"] }),
+      queryClient.refetchQueries({
+        queryKey: workspaceKey(inboxScope, "inbox", "anchor"),
+      }),
     );
     assert.ok(title("older"));
     assert.deepEqual(labels("older"), ["Archive notice"]);
@@ -270,7 +277,11 @@ test("icon actions, grouped rows, and inline details target individual notices w
     assert.deepEqual(writes.at(-1), ["done", ["older"]]);
     await click(byClass("inbox-filter"));
     await act(async () =>
-      queryClient.refetchQueries({ queryKey: [...inboxKey, "sections", true] }),
+      queryClient.refetchQueries({
+        queryKey: workspaceKey(inboxScope, "inbox", "sections", {
+          unreadOnly: true,
+        }),
+      }),
     );
     assert.ok(
       reads.some(
@@ -403,14 +414,15 @@ test("returning from work keeps focus on a child in a previously collapsed, page
   };
   const initial = { unread_group_count: 1, sections: [important, first] };
   const group = "workspace:studio:system";
-  const tailKey = [
-    ...inboxKey,
-    "section-pages",
-    "system",
-    false,
-    "more-system",
-  ];
-  const anchorKey = [...inboxKey, "anchor", group, false];
+  const tailKey = workspaceKey(inboxScope, "inbox", "section-pages", {
+    category: "system",
+    unreadOnly: false,
+    cursor: "more-system",
+  });
+  const anchorKey = workspaceKey(inboxScope, "inbox", "anchor", {
+    anchorKey: group,
+    unreadOnly: false,
+  });
   const headPage = { notices: [readHead], next_cursor: "more-notices" };
   const childPage = { notices: [older], next_cursor: null };
   let tailRequests = 0;
@@ -424,7 +436,10 @@ test("returning from work keeps focus on a child in a previously collapsed, page
       scrollTop: 70,
     },
     seed(client) {
-      client.setQueryData([...inboxKey, "sections", false], initial);
+      client.setQueryData(
+        workspaceKey(inboxScope, "inbox", "sections", { unreadOnly: false }),
+        initial,
+      );
       client.setQueryData(tailKey, {
         pages: [more],
         pageParams: ["more-system"],
@@ -509,8 +524,14 @@ test("group headlines preserve distinct channel and card notice reasons", async 
   const channels = [{ id: "release", name: "release", kind: "public" }];
   const { dom, title } = await mountInbox(t, {
     seed(client) {
-      client.setQueryData([...inboxKey, "sections", false], initial);
-      client.setQueryData([...inboxKey.slice(0, -1), "channels"], channels);
+      client.setQueryData(
+        workspaceKey(inboxScope, "inbox", "sections", { unreadOnly: false }),
+        initial,
+      );
+      client.setQueryData(
+        workspaceKey(inboxScope, "channels", "list"),
+        channels,
+      );
     },
     get(path) {
       if (path.endsWith("/sections")) return initial;

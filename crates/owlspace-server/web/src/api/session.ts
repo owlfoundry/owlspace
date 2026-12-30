@@ -1,3 +1,4 @@
+import { accountKey } from "./query-keys.ts";
 import { ValidationError } from "../i18n/validation-error.ts";
 import {
   QueryCache,
@@ -247,7 +248,7 @@ function seedEmbeddedCapabilities(
 ) {
   if (session?.capabilities) {
     queryClient.setQueryData(
-      ["capabilities", epoch, true],
+      accountKey("capabilities", "discovery", { epoch, authenticated: true }),
       session.capabilities,
     );
   }
@@ -275,7 +276,10 @@ function readSession() {
         active = current;
         const nextEpoch = identityEpoch();
         seedEmbeddedCapabilities(nextEpoch, current);
-        queryClient.setQueryData(["session", nextEpoch], current);
+        queryClient.setQueryData(
+          accountKey("session", "current", { epoch: nextEpoch }),
+          current,
+        );
         return current;
       }
       active = current;
@@ -285,7 +289,10 @@ function readSession() {
         if (changes.length) {
           clearRuntimeAuthorityCache(queryClient, changes);
           seedEmbeddedCapabilities(start, current);
-          queryClient.setQueryData(["session", start], current);
+          queryClient.setQueryData(
+            accountKey("session", "current", { epoch: start }),
+            current,
+          );
           subscribers.forEach((notify) => notify());
         }
       }
@@ -303,19 +310,28 @@ export async function revalidateSession() {
   const start = identityEpoch();
   const current = await readSession();
   if (start === identityEpoch())
-    queryClient.setQueryData(["session", start], current);
+    queryClient.setQueryData(
+      accountKey("session", "current", { epoch: start }),
+      current,
+    );
   return current;
 }
 
 // A committed mutation must observe a read that started after the commit.
 export async function refreshSessionAfterMutation() {
   const start = identityEpoch();
-  void queryClient.cancelQueries({ queryKey: ["session", start], exact: true });
+  void queryClient.cancelQueries({
+    queryKey: accountKey("session", "current", { epoch: start }),
+    exact: true,
+  });
   pending?.abort.abort();
   pending = undefined;
   const current = await readSession();
   if (start !== identityEpoch()) throw stale();
-  queryClient.setQueryData(["session", start], current);
+  queryClient.setQueryData(
+    accountKey("session", "current", { epoch: start }),
+    current,
+  );
   return current;
 }
 
@@ -326,11 +342,15 @@ export async function refreshLocalizedDiscovery() {
     epoch === identityEpoch() && locale === document.documentElement.lang;
   const sessionRead = pending?.task;
   const refreshSession = Boolean(active || sessionRead);
-  const key = ["capabilities", epoch];
+  const key = accountKey("capabilities", "discovery", { epoch });
   void queryClient.cancelQueries({ queryKey: key });
   // Keep embedded data fresh until the session query replaces it. A new sidebar
   // observer must not start a competing standalone read in the meantime.
-  const standalone = { queryKey: active?.capabilities ? [...key, false] : key };
+  const standalone = {
+    queryKey: active?.capabilities
+      ? accountKey("capabilities", "discovery", { epoch, authenticated: false })
+      : key,
+  };
   void queryClient.invalidateQueries({ ...standalone, refetchType: "none" });
   // Let an authority read already in flight finish; a committed mutation may
   // be waiting on it. The tracked replacement uses the current language.
@@ -338,7 +358,7 @@ export async function refreshLocalizedDiscovery() {
   if (!current()) return;
   if (refreshSession)
     await queryClient.invalidateQueries({
-      queryKey: ["session", epoch],
+      queryKey: accountKey("session", "current", { epoch }),
       exact: true,
     });
   if (!current()) return;
@@ -352,7 +372,9 @@ export async function refreshLocalizedDiscovery() {
 }
 
 export async function reloadSession() {
-  await queryClient.invalidateQueries({ queryKey: ["session"] });
+  await queryClient.invalidateQueries({
+    queryKey: accountKey("session", "current"),
+  });
 }
 
 export async function logoutSession() {
@@ -408,7 +430,7 @@ api.use({
 export function useSession() {
   const current = useIdentityEpoch();
   const query = useQuery({
-    queryKey: ["session", current],
+    queryKey: accountKey("session", "current", { epoch: current }),
     queryFn: readSession,
     staleTime: 0,
   });
@@ -443,7 +465,7 @@ export function useSession() {
 }
 
 const owlAuthConfigQuery = queryOptions({
-  queryKey: ["owlauth-config"],
+  queryKey: accountKey("owlauth-config", "config"),
   initialData: readOwlAuthConfig,
   initialDataUpdatedAt: 0,
   queryFn: async ({ signal }) => {
@@ -462,7 +484,10 @@ export function useOwlAuthConfig(enabled: boolean) {
 export function useCapabilities(authenticated: boolean | undefined) {
   const current = useIdentityEpoch();
   return useQuery({
-    queryKey: ["capabilities", current, authenticated],
+    queryKey: accountKey("capabilities", "discovery", {
+      epoch: current,
+      authenticated,
+    }),
     // Deployment extensions can depend on the caller. Wait for a known session, including null.
     enabled: authenticated !== undefined,
     // Authenticated capabilities arrive embedded in /api/browser/auth/session and refresh on session revalidation.

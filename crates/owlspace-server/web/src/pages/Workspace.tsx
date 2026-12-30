@@ -1,3 +1,4 @@
+import { accountKey } from "../api/query-keys.ts";
 import { InstallPreference } from "../platform/install";
 import { useContext } from "react";
 import { WorkBar, WorkBarSlots } from "../shell/WorkBar";
@@ -60,12 +61,10 @@ import { ThemePicker } from "../theme";
 import { ChangePasswordDialog } from "./Auth";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import type { SettingsSignOut } from "../shell/SettingsShell";
-import {
-  OrganizationResourceUsage,
-  OrganizationStorageQuotas,
-  PersonalStoragePreference,
-  WorkspaceUsageSummary,
-} from "./files/OrganizationStorageQuotas";
+import { OrganizationResourceUsage } from "./files/OrganizationResourceUsage";
+import { OrganizationStorageQuotas } from "./files/OrganizationStorageQuotas";
+import { PersonalStoragePreference } from "./files/PersonalStoragePreference";
+import { WorkspaceUsageSummary } from "./files/WorkspaceUsageSummary";
 
 export type WorkspaceProps = {
   org: Org;
@@ -763,7 +762,9 @@ export function Account({
 
 function PresencePreference({ account }: { account: string }) {
   const { t } = useLocale();
-  const queryKey = ["notification-preferences", account];
+  const queryKey = accountKey("notification-preferences", "preferences", {
+    accountId: account,
+  });
   const query = useQuery({
     queryKey,
     queryFn: async ({ signal }) =>

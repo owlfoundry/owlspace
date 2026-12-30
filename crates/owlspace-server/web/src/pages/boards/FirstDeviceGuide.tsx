@@ -2,11 +2,10 @@ import { useState } from "react";
 import { useNavigate } from "react-router";
 import { Button } from "../../components/ui";
 import { useLocale } from "../../i18n/provider";
-import { refreshRuntime } from "../Fleet";
+import { refreshRuntime, useOrganizationMachines } from "../../api/fleet";
 import { workspacePath } from "../../routes";
 import type { WorkspaceProps } from "../Workspace";
 import { AddMachine } from "../fleet/AddMachine";
-import { useOrganizationMachines } from "../fleet/local-enrollment";
 
 export function FirstDeviceGuide({
   props,

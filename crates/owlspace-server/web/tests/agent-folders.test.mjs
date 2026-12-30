@@ -1,3 +1,4 @@
+import { accountKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -15,14 +16,16 @@ test("Card folder failures show the reason and target the executing Agent's Mach
   const { CardInspector } = await vite.ssrLoadModule(
     "/src/pages/boards/CardInspector.tsx",
   );
-  const { workspaceMachineOptions } = await vite.ssrLoadModule(
-    "/src/api/agent-folders.ts",
-  );
+  const { workspaceMachineOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const client = new QueryClient();
   t.after(() => client.clear());
-  client.setQueryData(["capabilities", 0, true], {
-    tenancy_mode: "single_organization",
-  });
+  client.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    {
+      tenancy_mode: "single_organization",
+    },
+  );
   client.setQueryData(workspaceMachineOptions(scope).queryKey, [
     { machine_id: "wrong-machine", kind: "local_daemon", name: "Other" },
     {
@@ -260,4 +263,82 @@ test("single-Agent refresh preserves only same-revision edits, and Discard resto
     await act(() => root.unmount());
     queryClient.clear();
   }
+});
+
+test("Agent folder hints refresh only the targeted Workspace and authority changes purge its private folders", async (t) => {
+  const { vite } = await lifecycleHarness(t);
+  const { agentFoldersOptions } = await vite.ssrLoadModule(
+    "/src/api/agent-folders.ts",
+  );
+  const { refreshWorkspaceQueries } = await vite.ssrLoadModule(
+    "/src/api/realtime-policy.ts",
+  );
+  const { clearRuntimeAuthorityCache, queryAuthorityScope } =
+    await vite.ssrLoadModule("/src/api/runtime-authority.ts");
+  const { orgKey, workspaceKey } = await vite.ssrLoadModule(
+    "/src/api/query-keys.ts",
+  );
+  const lab = { ...scope, workspace: "lab" };
+  const foreign = { ...scope, org: "other" };
+  const folders = (place, machine = "machine") =>
+    agentFoldersOptions({ ...place, machine });
+  const here = folders(scope);
+  const peer = folders(scope, "other-machine");
+  const elsewhere = folders(lab);
+  const otherOrg = folders(foreign);
+  const machines = workspaceKey(scope, "workspace-machines", "list");
+  const cloud = orgKey(scope.org, "cloud-connections", "list");
+  const cards = workspaceKey(scope, "cards", "all", { includeArchived: false });
+  const client = new QueryClient();
+  t.after(() => client.clear());
+  const privateKeys = [here.queryKey, peer.queryKey];
+  const otherKeys = [elsewhere.queryKey, otherOrg.queryKey];
+  const all = [...privateKeys, ...otherKeys, machines, cloud, cards];
+  const snapshot = { target: "/private/root" };
+  assert.deepEqual(queryAuthorityScope(here.queryKey), scope);
+  assert.notDeepEqual(here.queryKey, peer.queryKey);
+
+  for (const [topic, affected] of [
+    ["fleet", [...privateKeys, machines, cloud]],
+    ["agent-folders", privateKeys],
+    ["channels", [cards]],
+  ]) {
+    for (const key of all) client.setQueryData(key, snapshot);
+    await refreshWorkspaceQueries(client, scope, topic);
+    for (const key of all)
+      assert.equal(
+        client.getQueryState(key).isInvalidated,
+        affected.includes(key),
+        `${topic}: ${JSON.stringify(key)}`,
+      );
+  }
+
+  const started = Promise.withResolvers();
+  const reading = client.fetchQuery({
+    ...here,
+    queryFn: ({ signal }) =>
+      new Promise((_resolve, reject) => {
+        signal.addEventListener("abort", () => reject(signal.reason), {
+          once: true,
+        });
+        started.resolve(signal);
+      }),
+  });
+  const canceled = assert.rejects(reading);
+  const signal = await started.promise;
+  clearRuntimeAuthorityCache(client, [scope]);
+  await canceled;
+  assert.equal(signal.aborted, true);
+  for (const key of [...privateKeys, machines])
+    assert.equal(client.getQueryState(key), undefined);
+  for (const key of [...otherKeys, cloud, cards])
+    assert.deepEqual(client.getQueryData(key), snapshot);
+  clearRuntimeAuthorityCache(client, [{ ...scope, accessLost: true }]);
+  assert.equal(client.getQueryData(cards), undefined);
+  assert.deepEqual(client.getQueryData(elsewhere.queryKey), snapshot);
+  assert.deepEqual(client.getQueryData(cloud), snapshot);
+  clearRuntimeAuthorityCache(client, [{ org: scope.org, accessLost: true }]);
+  assert.equal(client.getQueryData(elsewhere.queryKey), undefined);
+  assert.equal(client.getQueryData(cloud), undefined);
+  assert.deepEqual(client.getQueryData(otherOrg.queryKey), snapshot);
 });

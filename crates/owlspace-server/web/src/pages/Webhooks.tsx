@@ -48,7 +48,7 @@ export function Webhooks({
   const maintainable =
     canDelete && !org.suspended && workspace?.lifecycle !== "deleted";
   const hooks = useQuery({
-    queryKey: hookKey(scope),
+    queryKey: hookKey(scope, "list"),
     meta: { clearOnAccessLoss: true },
     enabled: canDelete,
     queryFn: async ({ signal }) =>

@@ -1,3 +1,4 @@
+import { orgKey } from "../../api/query-keys.ts";
 import { queryOptions } from "@tanstack/react-query";
 import { api, required, type Schema } from "../../api/session";
 import { runtimeName, type BindingPath } from "./Runtime";
@@ -12,7 +13,10 @@ export const accountQuery = (
   refetchInterval: number | false = RUNTIME_ACCOUNT_POLL_MS,
 ) =>
   queryOptions({
-    queryKey: ["runtime-accounts", path.org, path.machine, account],
+    queryKey: orgKey(path.org, "runtime-accounts", "list", {
+      machineId: path.machine,
+      accountId: account,
+    }),
     queryFn: async ({ signal }) =>
       required(await api.GET(machineRoute, { params: { path }, signal })),
     meta: { clearOnAccessLoss: true },

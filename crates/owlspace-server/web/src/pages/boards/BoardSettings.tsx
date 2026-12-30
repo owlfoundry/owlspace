@@ -309,7 +309,7 @@ export function BoardSettings({
 }) {
   const { t } = useLocale();
   const policy = useQuery({
-    queryKey: workspaceKey(scope, "auto-archive"),
+    queryKey: workspaceKey(scope, "auto-archive", "policy"),
     queryFn: async ({ signal }) =>
       required(
         await api.GET(`${workspaceApi}/auto-archive-policy`, {

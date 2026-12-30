@@ -1,3 +1,4 @@
+import { orgKey, workspaceKey } from "../api/query-keys.ts";
 import { workspaceRoleFallback } from "../api/membership-fallback";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { SegmentedControl } from "../components/ui";
@@ -211,7 +212,7 @@ function Person({ name, role }: { name: string; role?: string | undefined }) {
 
 function useOrgMembers(path: { org: string }, enabled = true) {
   return useQuery({
-    queryKey: ["org-members", path.org],
+    queryKey: orgKey(path.org, "org-members", "list"),
     meta: { clearOnAccessLoss: true },
     enabled,
     queryFn: async ({ signal }) =>
@@ -249,7 +250,7 @@ function WorkspaceMembers({
 }) {
   const { t } = useLocale();
   const client = useQueryClient();
-  const key = ["workspace-members", path];
+  const key = workspaceKey(path, "workspace-members", "list");
   const query = useQuery({
     queryKey: key,
     meta: { clearOnAccessLoss: true },
@@ -263,7 +264,7 @@ function WorkspaceMembers({
       ),
   });
   const roster = useQuery({
-    queryKey: ["roster", path],
+    queryKey: workspaceKey(path, "workspace-roster", "list"),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) => {
       const result: Schema<"WorkspaceHuman">[] = [];
@@ -322,7 +323,9 @@ function WorkspaceMembers({
     closeRoleDialog();
     await Promise.all([
       client.invalidateQueries({ queryKey: key }),
-      client.invalidateQueries({ queryKey: ["roster", path] }),
+      client.invalidateQueries({
+        queryKey: workspaceKey(path, "workspace-roster", "list"),
+      }),
       reloadSession(),
     ]);
   };
@@ -611,7 +614,7 @@ function useAccountDirectory(
   enabled: boolean,
 ) {
   return useInfiniteQuery({
-    queryKey: ["account-directory", org, status],
+    queryKey: orgKey(org, "account-directory", "list", { status }),
     meta: { clearOnAccessLoss: true },
     enabled,
     initialPageParam: "",
@@ -683,8 +686,12 @@ function OrgMembers({
   const client = useQueryClient();
   async function refreshMembers() {
     await Promise.all([
-      client.invalidateQueries({ queryKey: ["org-members", path.org] }),
-      client.invalidateQueries({ queryKey: ["account-directory", path.org] }),
+      client.invalidateQueries({
+        queryKey: orgKey(path.org, "org-members", "list"),
+      }),
+      client.invalidateQueries({
+        queryKey: orgKey(path.org, "account-directory", "list"),
+      }),
     ]);
   }
   const [reset, setReset] = useState<Schema<"OrgMembership"> | null>(null);
@@ -1098,7 +1105,10 @@ function Invites({
   const [create, setCreate] = useState(false);
   const orgOnly = scope === "organization";
   const invites = useQuery({
-    queryKey: ["invites", scope, path],
+    queryKey:
+      scope === "workspace"
+        ? workspaceKey(path, "invites", "list")
+        : orgKey(path.org, "invites", "list"),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(

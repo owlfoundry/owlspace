@@ -1,3 +1,4 @@
+import { orgKey } from "./query-keys.ts";
 import type { OrgAuthority, WorkspaceAuthority } from "./capabilities.ts";
 import type { Schema } from "./session";
 import { workspaceKey } from "./workspace-cache.ts";
@@ -68,18 +69,14 @@ export function spaceDriveTarget(
   return scope === "workspace" ? { scope, org, workspace } : { scope, org };
 }
 
-export function spaceDriveQueryKey(
-  drive: SpaceDriveTarget,
-  ...rest: readonly (string | number | boolean | null)[]
-): readonly unknown[] {
+export function spaceDriveQueryKey(drive: SpaceDriveTarget, pathId?: string) {
+  const params = pathId === undefined ? undefined : { pathId };
   return drive.scope === "workspace"
-    ? workspaceKey(
-        { org: drive.org, workspace: drive.workspace },
-        "files",
-        "space",
-        ...rest,
-      )
-    : (["space-files", drive.org, drive.scope, ...rest] as const);
+    ? workspaceKey(drive, "files", "space", params)
+    : orgKey(drive.org, "space-files", "space", {
+        drive: drive.scope,
+        ...params,
+      });
 }
 
 export function spaceDriveAuthorityScope(drive: SpaceDriveTarget) {

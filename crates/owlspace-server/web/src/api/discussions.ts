@@ -24,21 +24,23 @@ export type DiscussionPath = Scope & { channel: string };
 const intentApi = `${channelApi}/messages/upload-intents` as const;
 export const channelsOptions = (scope: Scope) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "channels"),
+    queryKey: workspaceKey(scope, "channels", "list"),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(await api.GET(channelsApi, { params: { path: scope }, signal })),
   });
 export const channelOptions = (path: DiscussionPath) =>
   queryOptions({
-    queryKey: workspaceKey(path, "channels", path.channel),
+    queryKey: workspaceKey(path, "channels", "detail", {
+      ownerId: path.channel,
+    }),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(await api.GET(channelApi, { params: { path }, signal })),
   });
 export const channelPolicyOptions = (scope: Scope) =>
   queryOptions({
-    queryKey: workspaceKey(scope, "channel-policy"),
+    queryKey: workspaceKey(scope, "channel-policy", "policy"),
     queryFn: async ({ signal }) =>
       required(await api.GET(creationApi, { params: { path: scope }, signal })),
   });

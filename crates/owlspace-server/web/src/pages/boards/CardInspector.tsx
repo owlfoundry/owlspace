@@ -978,7 +978,7 @@ export function CardInspector(model: Model) {
     : undefined;
   const path = { ...scope, card: card.id };
   const following = useQuery({
-    queryKey: workspaceKey(scope, "cards", card.id, "follow"),
+    queryKey: workspaceKey(scope, "cards", "follow", { ownerId: card.id }),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(

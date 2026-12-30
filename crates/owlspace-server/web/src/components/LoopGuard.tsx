@@ -1,3 +1,4 @@
+import { accountKey, orgKey, type AppQueryKey } from "../api/query-keys.ts";
 import { useLocale } from "../i18n/provider";
 import { useEffect, useState } from "react";
 import { guardMode, guardOverride } from "../api/loop-guard";
@@ -51,16 +52,16 @@ export function parseGuardDraft(value: string) {
 }
 
 function isInheritedLoopGuardQuery(
-  key: readonly unknown[],
+  [key]: AppQueryKey,
   scope: Scope | { org: string },
 ) {
-  if (key[0] !== "workspace" || key[1] !== scope.org) return false;
-  if ("workspace" in scope && key[2] !== scope.workspace) return false;
-  const [, , , domain, , part] = key;
+  if (key.scope !== "workspace" || key.orgId !== scope.org) return false;
+  if ("workspace" in scope && key.workspaceId !== scope.workspace) return false;
   return (
-    (domain === "boards" && key.length === 4) ||
-    (domain === "board" && key.length === 6 && part === "settings") ||
-    (domain === "channels" && (key.length === 4 || key.length === 5))
+    (key.domain === "boards" && key.resource === "list") ||
+    (key.domain === "board" && key.resource === "settings") ||
+    (key.domain === "channels" &&
+      (key.resource === "list" || key.resource === "detail"))
   );
 }
 
@@ -176,10 +177,10 @@ export function GuardPolicy({
   const wsPath = "workspace" in scope ? scope : undefined;
   const organization = !wsPath;
   const orgPath = { org: scope.org };
-  const organizationKey = ["organization-guard", scope.org] as const;
+  const organizationKey = orgKey(scope.org, "organization-guard", "policy");
   const workspaceGuardKey = wsPath
-    ? workspaceKey(wsPath, "loop-guard-policy")
-    : (["inapplicable", "workspace-guard"] as const);
+    ? workspaceKey(wsPath, "loop-guard-policy", "policy")
+    : accountKey("workspace-guard-idle", "disabled");
   const inherited = useQuery({
     queryKey: organizationKey,
     enabled: organization || canReadOrg,

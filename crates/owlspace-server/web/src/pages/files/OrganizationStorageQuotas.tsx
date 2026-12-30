@@ -1,22 +1,15 @@
+import { orgKey } from "../../api/query-keys.ts";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
-import { attachmentUsageOptions } from "../../api/attachments";
 import {
   fetchOrganizationUsage,
   organizationUsageKey,
   organizationUsageOptions,
-  personalFileUsageOptions,
   setDefaultPersonalFileQuota,
   setMemberPersonalFileQuota,
 } from "../../api/files";
 import { formatBytes } from "../../api/format";
-import {
-  api,
-  queryClient,
-  required,
-  useCapabilities,
-  type Schema,
-} from "../../api/session";
+import { api, queryClient, required, type Schema } from "../../api/session";
 import {
   isQuotaUnit,
   memberDiffersFromOrgDefault,
@@ -26,7 +19,7 @@ import {
   quotaUnits,
   type QuotaUnit,
 } from "../../api/space-files-model";
-import { readable, type Scope } from "../../api/workspace";
+import { readable } from "../../api/workspace";
 import {
   Avatar,
   Button,
@@ -41,7 +34,6 @@ import {
   Select,
   SettingRow,
   SettingsCard,
-  Skeleton,
   Toast,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
@@ -53,13 +45,7 @@ import { roleLabels } from "../../i18n/labels";
 import { useLocale, type Translate } from "../../i18n/provider";
 import { ValidationError } from "../../i18n/validation-error";
 import type { Org } from "../../routes";
-import {
-  organizationBadges,
-  organizationManagementSurface,
-  sameOriginPath,
-  surfaceLinks,
-} from "../../shell/extension-surfaces";
-import { SurfaceActionButton } from "../../shell/SurfaceActions";
+import { useSignaturePagedRows } from "./useSignaturePagedRows";
 
 function formatQuotaSummary(
   limit: number | null | undefined,
@@ -85,416 +71,6 @@ function formatUsedWithReserved(
     : base;
 }
 
-function formatResourceUsage(
-  usage: Schema<"ResourceUsage">,
-  t: Translate,
-): string {
-  return usage.limit != null
-    ? `${usage.used} / ${usage.limit}`
-    : `${usage.used} · ${t("storage.unlimited")}`;
-}
-
-function formatDurationCompact(seconds: number, t: Translate): string {
-  if (seconds >= 86400 && seconds % 86400 === 0) {
-    return t("limits.daysValue", { count: seconds / 86400 });
-  }
-  if (seconds >= 3600 && seconds % 3600 === 0) {
-    return t("limits.hoursValue", { count: seconds / 3600 });
-  }
-  if (seconds >= 60 && seconds % 60 === 0) {
-    return t("limits.minutesValue", { count: seconds / 60 });
-  }
-  return t("limits.secondsValue", { count: seconds });
-}
-
-function formatChatPolicyHint(
-  chat: Schema<"ChatFileUsage">,
-  locale: "en" | "zh",
-  t: Translate,
-): string {
-  const parts = [
-    t("limits.chatOrgPoolHint", { limit: formatBytes(chat.limit, locale) }),
-    t("limits.maxFileSizeHint", {
-      size: formatBytes(chat.max_file_size_bytes, locale),
-    }),
-    t("limits.attachmentCapHint", { count: chat.attachment_cap }),
-  ];
-  if (chat.retention_seconds != null) {
-    parts.push(
-      t("limits.retentionHint", {
-        duration: formatDurationCompact(chat.retention_seconds, t),
-      }),
-    );
-  }
-  return parts.join(" · ");
-}
-
-function ChatFilesUsageRow({ chat }: { chat: Schema<"ChatFileUsage"> }) {
-  const { locale, t } = useLocale();
-  const visible = t("limits.visibleChatUsed", {
-    used: formatBytes(chat.used, locale),
-  });
-  return (
-    <SettingRow
-      label={t("limits.chatFiles")}
-      hint={formatChatPolicyHint(chat, locale, t)}
-    >
-      <span className="mono storage-metric-value">
-        {chat.reserved > 0
-          ? `${visible} · ${t("limits.myReservedCount", {
-              reserved: formatBytes(chat.reserved, locale),
-            })}`
-          : visible}
-      </span>
-    </SettingRow>
-  );
-}
-
-function ManageUsageButton({
-  manageUrl,
-  emphasisLabel,
-}: {
-  manageUrl?: string | null | undefined;
-  emphasisLabel?: string | undefined;
-}) {
-  const { t } = useLocale();
-  const href = sameOriginPath(manageUrl);
-  return (
-    href && (
-      <SurfaceActionButton
-        href={href}
-        label={emphasisLabel ?? t("limits.managePlan")}
-        emphasized={emphasisLabel !== undefined}
-      />
-    )
-  );
-}
-
-export function OrganizationResourceUsage({ org }: { org: Org }) {
-  const { locale, t } = useLocale();
-  const usageQuery = useQuery(organizationUsageOptions(org.organization_id));
-  const usage = readable(usageQuery);
-  const capabilities = useCapabilities(true).data;
-  const badge = organizationBadges(capabilities?.organization_badges, [
-    org,
-  ]).get(org.organization_id);
-  const surface = organizationManagementSurface(
-    surfaceLinks(capabilities?.surfaces ?? []).filter(
-      ({ badge_tone }) => badge_tone === "accent",
-    ),
-    org,
-    sameOriginPath(usage?.manage_url),
-  );
-  const emphasisLabel = surface
-    ? surface.badge?.trim() || t("limits.manageOrganizationPlan")
-    : undefined;
-  if (!usage && !usageQuery.isPending) return null;
-
-  const retentionParts = usage
-    ? [
-        t("limits.replayRetention", { days: usage.replay_retention_days }),
-        ...(usage.audit_retention_days != null
-          ? [t("limits.auditRetention", { days: usage.audit_retention_days })]
-          : []),
-      ]
-    : [];
-
-  return (
-    <SettingsCard
-      title={
-        <span className="row">
-          {t("limits.organizationUsageTitle")}
-          {badge && (
-            <Pill tone={badge.tone}>
-              <bdi>{badge.label}</bdi>
-            </Pill>
-          )}
-        </span>
-      }
-      detail={t("limits.organizationUsageDetail")}
-      actions={
-        <ManageUsageButton
-          manageUrl={usage?.manage_url}
-          emphasisLabel={emphasisLabel}
-        />
-      }
-    >
-      {usageQuery.isPending && !usage ? (
-        <div aria-busy="true">
-          <span className="sr-only" role="status">
-            {t("limits.loadingUsage")}
-          </span>
-          {(
-            [
-              "limits.seats",
-              "limits.workspaces",
-              "limits.machines",
-              "limits.agents",
-              "limits.automation",
-              "limits.chatFiles",
-              "limits.retentionAndMaxFile",
-            ] as const
-          ).map((labelKey) => (
-            <SettingRow key={labelKey} label={t(labelKey)}>
-              <span className="mono storage-metric-value" aria-hidden="true">
-                <span className="storage-skeleton-line storage-skeleton-line--value" />
-              </span>
-            </SettingRow>
-          ))}
-        </div>
-      ) : usage ? (
-        <>
-          <SettingRow label={t("limits.seats")}>
-            <span className="mono storage-metric-value">
-              {formatResourceUsage(usage.seats, t)}
-            </span>
-          </SettingRow>
-          <SettingRow label={t("limits.workspaces")}>
-            <span className="mono storage-metric-value">
-              {formatResourceUsage(usage.workspaces, t)}
-            </span>
-          </SettingRow>
-          <SettingRow label={t("limits.machines")}>
-            <span className="mono storage-metric-value">
-              {formatResourceUsage(usage.machines, t)}
-            </span>
-          </SettingRow>
-          <SettingRow label={t("limits.agents")}>
-            <span className="mono storage-metric-value">
-              {formatResourceUsage(usage.agents, t)}
-            </span>
-          </SettingRow>
-          <SettingRow label={t("limits.automation")}>
-            <span className="mono storage-metric-value">
-              {t("limits.automationSummary", {
-                schedules: usage.schedules,
-                triggers: usage.event_triggers,
-              })}
-            </span>
-          </SettingRow>
-          <ChatFilesUsageRow chat={usage.chat_files} />
-          <SettingRow
-            label={t("limits.retentionAndMaxFile")}
-            hint={t("limits.maxSpaceFileSizeHint", {
-              size: formatBytes(usage.space_files.max_file_size_bytes, locale),
-            })}
-          >
-            <span className="mono storage-metric-value">
-              {retentionParts.join(" · ")}
-            </span>
-          </SettingRow>
-        </>
-      ) : null}
-    </SettingsCard>
-  );
-}
-
-export function WorkspaceUsageSummary({ scope }: { scope: Scope }) {
-  const { locale, t } = useLocale();
-  const usageQuery = useQuery(attachmentUsageOptions(scope));
-  const usage = readable(usageQuery);
-
-  const retentionParts = usage
-    ? [
-        t("limits.automationRunRetention", {
-          days: usage.automation_run_retention_days,
-        }),
-        t("limits.replayRetention", { days: usage.replay_retention_days }),
-        ...(usage.audit_retention_days != null
-          ? [t("limits.auditRetention", { days: usage.audit_retention_days })]
-          : []),
-      ]
-    : [];
-
-  return (
-    <div
-      className="settings-stack"
-      aria-busy={usageQuery.isPending || undefined}
-    >
-      <ErrorState
-        error={usageQuery.error}
-        again={() => void usageQuery.refetch()}
-      />
-      {(usage || usageQuery.isPending) && (
-        <SettingsCard
-          title={t("limits.workspaceUsageTitle")}
-          detail={t("limits.workspaceUsageDetail")}
-          actions={
-            <div className="row">
-              <ManageUsageButton manageUrl={usage?.manage_url} />
-              <Button
-                size="sm"
-                pending={Boolean(usage) && usageQuery.isFetching}
-                disabled={usageQuery.isPending}
-                onClick={() => void usageQuery.refetch()}
-              >
-                {t("storage.refreshUsage")}
-              </Button>
-            </div>
-          }
-        >
-          {usageQuery.isPending && !usage ? (
-            <>
-              <span className="sr-only" role="status">
-                {t("limits.loadingUsage")}
-              </span>
-              {(
-                [
-                  "limits.spaceFiles",
-                  "limits.chatFiles",
-                  "limits.machinesAndAgents",
-                  "limits.schedules",
-                  "limits.eventTriggers",
-                  "limits.retention",
-                ] as const
-              ).map((labelKey) => (
-                <SettingRow key={labelKey} label={t(labelKey)}>
-                  <span
-                    className="mono storage-metric-value"
-                    aria-hidden="true"
-                  >
-                    <span className="storage-skeleton-line storage-skeleton-line--value" />
-                  </span>
-                </SettingRow>
-              ))}
-            </>
-          ) : usage ? (
-            <>
-              <SettingRow
-                label={t("limits.spaceFiles")}
-                hint={t("limits.maxFileSizeHint", {
-                  size: formatBytes(
-                    usage.space_files.max_file_size_bytes,
-                    locale,
-                  ),
-                })}
-              >
-                <div className="storage-metric-cell">
-                  <span className="mono storage-metric-value">
-                    {usage.space_files.limit != null
-                      ? `${formatBytes(usage.space_files.used, locale)} / ${formatBytes(usage.space_files.limit, locale)}`
-                      : formatBytes(usage.space_files.used, locale)}
-                  </span>
-                  {usage.space_files.reserved > 0 && (
-                    <small className="muted mono">
-                      {t("storage.reservedCount", {
-                        reserved: formatBytes(
-                          usage.space_files.reserved,
-                          locale,
-                        ),
-                      })}
-                    </small>
-                  )}
-                  {usage.space_files.limit != null &&
-                    usage.space_files.limit > 0 && (
-                      <progress
-                        className="storage-meter"
-                        value={Math.min(
-                          usage.space_files.used + usage.space_files.reserved,
-                          usage.space_files.limit,
-                        )}
-                        max={usage.space_files.limit}
-                      />
-                    )}
-                </div>
-              </SettingRow>
-              <ChatFilesUsageRow chat={usage.chat_files} />
-              <SettingRow label={t("limits.machinesAndAgents")}>
-                <span className="mono storage-metric-value">
-                  {t("limits.machinesAgentsSummary", {
-                    machines: usage.machines,
-                    agents: usage.agents,
-                  })}
-                </span>
-              </SettingRow>
-              <SettingRow
-                label={t("limits.schedules")}
-                hint={t("limits.minScheduleInterval", {
-                  interval: formatDurationCompact(
-                    usage.min_schedule_interval_seconds,
-                    t,
-                  ),
-                })}
-              >
-                <span className="mono storage-metric-value">
-                  {formatResourceUsage(usage.schedules, t)}
-                </span>
-              </SettingRow>
-              <SettingRow label={t("limits.eventTriggers")}>
-                <span className="mono storage-metric-value">
-                  {formatResourceUsage(usage.event_triggers, t)}
-                </span>
-              </SettingRow>
-              <SettingRow label={t("limits.retention")}>
-                <span className="mono storage-metric-value">
-                  {retentionParts.join(" · ")}
-                </span>
-              </SettingRow>
-            </>
-          ) : null}
-        </SettingsCard>
-      )}
-    </div>
-  );
-}
-
-export function PersonalStoragePreference({ org }: { org: Org }) {
-  const { locale, t } = useLocale();
-  const query = useQuery({
-    ...personalFileUsageOptions(org.organization_id),
-    enabled: org.role !== "viewer",
-  });
-  if (org.role === "viewer") return null;
-  const usage = readable(query);
-  const limit = usage?.limit;
-  const overQuota = limit != null && limit > 0 && (usage?.used ?? 0) > limit;
-  const poolTotal = usage ? usage.used + usage.reserved : 0;
-  return (
-    <>
-      <SettingRow
-        label={t("storage.personalTitle")}
-        hint={
-          usage &&
-          (limit === 0
-            ? t("storage.personalDisabledHint")
-            : limit == null
-              ? t("storage.personalUnlimitedHint")
-              : t("storage.personalLimitHint", {
-                  limit: formatBytes(limit, locale),
-                }))
-        }
-      >
-        {query.isPending && <Skeleton label={t("storage.loading")} />}
-        {usage && (
-          <div className="storage-metric-cell">
-            <span className="mono storage-metric-value">
-              {limit != null && limit > 0
-                ? `${formatBytes(usage.used, locale)} / ${formatBytes(limit, locale)}`
-                : formatBytes(usage.used, locale)}
-            </span>
-            {usage.reserved > 0 && (
-              <small className="muted mono">
-                {t("storage.reservedCount", {
-                  reserved: formatBytes(usage.reserved, locale),
-                })}
-              </small>
-            )}
-            {overQuota && <Pill tone="warning">{t("storage.overQuota")}</Pill>}
-            {limit != null && limit > 0 && (
-              <progress
-                className="storage-meter"
-                value={Math.min(poolTotal, limit)}
-                max={limit}
-              />
-            )}
-          </div>
-        )}
-      </SettingRow>
-      <ErrorState error={query.error} again={() => void query.refetch()} />
-    </>
-  );
-}
-
 export function OrganizationStorageQuotas({
   org,
   editable,
@@ -505,7 +81,7 @@ export function OrganizationStorageQuotas({
   const { locale, t } = useLocale();
   const usageQuery = useQuery(organizationUsageOptions(org.organization_id));
   const membersQuery = useQuery({
-    queryKey: ["org-members", org.organization_id],
+    queryKey: orgKey(org.organization_id, "org-members", "list"),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
@@ -523,112 +99,67 @@ export function OrganizationStorageQuotas({
     org.workspaces.map((entry) => [entry.workspace_id, entry]),
   );
 
-  // Pagination tail state resets when switching orgs, after explicit quota writes,
-  // or when a refetched page-1 snapshot changes its IDs, next cursor, or default quota.
-  const [pageEpoch, setPageEpoch] = useState(0);
-  const [workspacePages, setWorkspacePages] = useState<{
-    signature: string;
-    epoch: number;
-    rows: Schema<"WorkspaceFileUsage">[];
-    nextAfter: string | null;
-  }>();
-  const [memberPages, setMemberPages] = useState<{
-    signature: string;
-    epoch: number;
-    rows: Schema<"PersonalFileUsage">[];
-    nextAfter: string | null;
-  }>();
-  const loadMoreWorkspaces = useAction();
-  const loadMoreMembers = useAction();
   const [editingMember, setEditingMember] = useState<{
     orgId: string;
     member: Schema<"PersonalFileUsage">;
   }>();
   const [toast, setToast] = useState("");
-  const prevOrgIdRef = useRef(org.organization_id);
+  const orgId = org.organization_id;
+  const drives = usage?.space_file_drives;
+  const workspaces = useSignaturePagedRows({
+    scope: orgId,
+    first: drives && {
+      rows: drives.workspaces,
+      nextAfter: drives.next_workspace_after ?? null,
+    },
+    rowId: (row) => row.workspace_id,
+    loadPage: async (cursor) => {
+      const { space_file_drives: next } = await fetchOrganizationUsage(orgId, {
+        workspace_after: cursor,
+      });
+      return {
+        rows: next.workspaces,
+        nextAfter: next.next_workspace_after ?? null,
+      };
+    },
+  });
+  const members = useSignaturePagedRows({
+    scope: orgId,
+    first: drives && {
+      rows: drives.members,
+      nextAfter: drives.next_member_after ?? null,
+    },
+    rowId: (row) => row.account_id,
+    version: drives?.default_personal_file_quota_bytes,
+    loadPage: async (cursor) => {
+      const { space_file_drives: next } = await fetchOrganizationUsage(orgId, {
+        member_after: cursor,
+      });
+      return { rows: next.members, nextAfter: next.next_member_after ?? null };
+    },
+  });
+  const prevOrgIdRef = useRef(orgId);
   useEffect(() => {
-    if (prevOrgIdRef.current === org.organization_id) return;
-    prevOrgIdRef.current = org.organization_id;
+    if (prevOrgIdRef.current === orgId) return;
+    prevOrgIdRef.current = orgId;
     setEditingMember(undefined);
     setToast("");
-    loadMoreWorkspaces.clear();
-    loadMoreMembers.clear();
-  }, [org.organization_id, loadMoreWorkspaces, loadMoreMembers]);
+    workspaces.clearError();
+    members.clearError();
+  }, [orgId, workspaces, members]);
   useEffect(() => {
     if (!editable) setEditingMember(undefined);
   }, [editable]);
 
-  const drives = usage?.space_file_drives;
-  const workspacePage1Signature = drives
-    ? `${org.organization_id}|${drives.next_workspace_after ?? ""}|${drives.workspaces.map((entry) => entry.workspace_id).join(",")}`
-    : "";
-  const memberPage1Signature = drives
-    ? `${org.organization_id}|${drives.default_personal_file_quota_bytes ?? ""}|${drives.next_member_after ?? ""}|${drives.members.map((entry) => entry.account_id).join(",")}`
-    : "";
-  const currentPagingRef = useRef({
-    workspaceSignature: workspacePage1Signature,
-    memberSignature: memberPage1Signature,
-    epoch: pageEpoch,
-  });
-  useEffect(() => {
-    currentPagingRef.current = {
-      workspaceSignature: workspacePage1Signature,
-      memberSignature: memberPage1Signature,
-      epoch: pageEpoch,
-    };
-  }, [workspacePage1Signature, memberPage1Signature, pageEpoch]);
-
-  const activeWorkspacePages =
-    workspacePages?.signature === workspacePage1Signature &&
-    workspacePages.epoch === pageEpoch
-      ? workspacePages
-      : undefined;
-  const activeMemberPages =
-    memberPages?.signature === memberPage1Signature &&
-    memberPages.epoch === pageEpoch
-      ? memberPages
-      : undefined;
-
-  const workspaceRows = drives
-    ? [
-        ...drives.workspaces,
-        ...(activeWorkspacePages?.rows ?? []).filter(
-          (extra) =>
-            !drives.workspaces.some(
-              (base) => base.workspace_id === extra.workspace_id,
-            ),
-        ),
-      ]
-    : [];
-  const nextWorkspaceAfter = activeWorkspacePages
-    ? activeWorkspacePages.nextAfter
-    : (drives?.next_workspace_after ?? null);
-
-  const memberRows = drives
-    ? [
-        ...drives.members,
-        ...(activeMemberPages?.rows ?? []).filter(
-          (extra) =>
-            !drives.members.some(
-              (base) => base.account_id === extra.account_id,
-            ),
-        ),
-      ]
-    : [];
-  const nextMemberAfter = activeMemberPages
-    ? activeMemberPages.nextAfter
-    : (drives?.next_member_after ?? null);
-
   const refreshUsage = async () => {
-    setPageEpoch((value) => value + 1);
-    setWorkspacePages(undefined);
-    setMemberPages(undefined);
+    workspaces.reset();
+    members.reset();
     await Promise.all([
       queryClient.invalidateQueries({
         queryKey: organizationUsageKey(org.organization_id),
       }),
       queryClient.invalidateQueries({
-        queryKey: ["personal-file-usage", org.organization_id],
+        queryKey: orgKey(org.organization_id, "personal-file-usage", "usage"),
       }),
     ]);
   };
@@ -908,9 +439,9 @@ export function OrganizationStorageQuotas({
                     );
                   })}
                 </ul>
-              ) : workspaceRows.length > 0 ? (
+              ) : workspaces.rows.length > 0 ? (
                 <ul className="settings-list collection-list">
-                  {workspaceRows.map((entry) => {
+                  {workspaces.rows.map((entry) => {
                     const ws = workspaceDirectory.get(entry.workspace_id);
                     const over =
                       entry.limit != null &&
@@ -954,39 +485,13 @@ export function OrganizationStorageQuotas({
                 />
               )}
             </div>
-            <ErrorState error={loadMoreWorkspaces.error} />
-            {nextWorkspaceAfter && (
+            <ErrorState error={workspaces.error} />
+            {workspaces.nextAfter && (
               <div className="storage-list-footer">
                 <Button
                   size="sm"
-                  disabled={loadMoreWorkspaces.pending}
-                  onClick={() =>
-                    void loadMoreWorkspaces.run(async () => {
-                      const startSignature = workspacePage1Signature;
-                      const startEpoch = pageEpoch;
-                      const startRows = activeWorkspacePages?.rows ?? [];
-                      const next = await fetchOrganizationUsage(
-                        org.organization_id,
-                        { workspace_after: nextWorkspaceAfter },
-                      );
-                      if (
-                        currentPagingRef.current.workspaceSignature !==
-                          startSignature ||
-                        currentPagingRef.current.epoch !== startEpoch
-                      )
-                        return;
-                      setWorkspacePages({
-                        signature: startSignature,
-                        epoch: startEpoch,
-                        rows: [
-                          ...startRows,
-                          ...next.space_file_drives.workspaces,
-                        ],
-                        nextAfter:
-                          next.space_file_drives.next_workspace_after ?? null,
-                      });
-                    })
-                  }
+                  disabled={workspaces.pending}
+                  onClick={workspaces.loadMore}
                 >
                   {t("storage.loadMoreWorkspaces")}
                 </Button>
@@ -1045,9 +550,9 @@ export function OrganizationStorageQuotas({
                     );
                   })}
                 </ul>
-              ) : memberRows.length > 0 ? (
+              ) : members.rows.length > 0 ? (
                 <ul className="settings-list collection-list">
-                  {memberRows.map((entry) => {
+                  {members.rows.map((entry) => {
                     const member = memberDirectory.get(entry.account_id);
                     const displayName =
                       member?.display_name ?? entry.account_id;
@@ -1109,36 +614,13 @@ export function OrganizationStorageQuotas({
                 <EmptyState variant="section" title={t("storage.noMembers")} />
               )}
             </div>
-            <ErrorState error={loadMoreMembers.error} />
-            {nextMemberAfter && (
+            <ErrorState error={members.error} />
+            {members.nextAfter && (
               <div className="storage-list-footer">
                 <Button
                   size="sm"
-                  disabled={loadMoreMembers.pending}
-                  onClick={() =>
-                    void loadMoreMembers.run(async () => {
-                      const startSignature = memberPage1Signature;
-                      const startEpoch = pageEpoch;
-                      const startRows = activeMemberPages?.rows ?? [];
-                      const next = await fetchOrganizationUsage(
-                        org.organization_id,
-                        { member_after: nextMemberAfter },
-                      );
-                      if (
-                        currentPagingRef.current.memberSignature !==
-                          startSignature ||
-                        currentPagingRef.current.epoch !== startEpoch
-                      )
-                        return;
-                      setMemberPages({
-                        signature: startSignature,
-                        epoch: startEpoch,
-                        rows: [...startRows, ...next.space_file_drives.members],
-                        nextAfter:
-                          next.space_file_drives.next_member_after ?? null,
-                      });
-                    })
-                  }
+                  disabled={members.pending}
+                  onClick={members.loadMore}
                 >
                   {t("storage.loadMoreMembers")}
                 </Button>

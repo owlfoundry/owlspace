@@ -1,3 +1,4 @@
+import { cloudBindingOptions } from "../../api/fleet";
 import {
   useNavigationDraft,
   useNavigationLock,
@@ -7,13 +8,7 @@ import { useLayoutEffect, useState, type ReactNode } from "react";
 import { useQuery, useQueries } from "@tanstack/react-query";
 import { cloudWork, machineCredential } from "../../api/cloud";
 import { readable } from "../../api/workspace";
-import {
-  api,
-  ensureOk,
-  queryClient,
-  required,
-  type Schema,
-} from "../../api/session";
+import { api, ensureOk, queryClient, type Schema } from "../../api/session";
 import {
   Button,
   CodeBlock,
@@ -38,30 +33,6 @@ import { catalogOptions, useCatalogRefresh } from "./Catalog";
 
 type Scope = { org: string; workspace: string };
 type Agent = Schema<"AgentRegistration">;
-export function cloudBindingOptions(
-  scope: Scope,
-  machine: string,
-  agent: string,
-) {
-  return {
-    queryKey: [
-      "cloud-binding",
-      scope.org,
-      machine,
-      scope.workspace,
-      agent,
-    ] as const,
-    meta: { clearOnAccessLoss: true },
-    queryFn: async ({ signal }: { signal: AbortSignal }) =>
-      required(
-        await api.GET(`${cloudWork}/binding/{agent_id}`, {
-          params: { path: { ...scope, agent_id: agent } },
-          signal,
-        }),
-      ),
-  };
-}
-
 export function CloudAgentSetup({
   scope,
   machine,

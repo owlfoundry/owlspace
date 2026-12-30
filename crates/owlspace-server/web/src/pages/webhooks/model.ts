@@ -1,3 +1,4 @@
+import { orgKey } from "../../api/query-keys.ts";
 import { queryClient, type Schema } from "../../api/session";
 import { workspaceApi, workspaceKey, type Scope } from "../../api/workspace";
 import type { Workspace } from "../../routes";
@@ -16,10 +17,16 @@ export type Webhook = Schema<"OutboundWebhook">;
 
 export type WebhookScope = Scope | { org: string };
 
-export const hookKey = (scope: WebhookScope) =>
-  "workspace" in scope
-    ? workspaceKey(scope, "webhooks")
-    : ["webhook-defaults", scope.org];
+export const hookKey = (
+  scope: WebhookScope,
+  resource?: "list" | "deliveries",
+  webhookId?: string,
+) => {
+  const params = webhookId === undefined ? undefined : { webhookId };
+  return "workspace" in scope
+    ? workspaceKey(scope, "webhooks", resource, params)
+    : orgKey(scope.org, "webhook-defaults", resource, params);
+};
 
 export const refreshHooks = (scope: WebhookScope) =>
   queryClient.invalidateQueries({ queryKey: hookKey(scope) });

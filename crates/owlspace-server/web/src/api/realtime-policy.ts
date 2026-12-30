@@ -18,28 +18,25 @@ import {
 } from "./workspace-cache.ts";
 import type { Schema } from "./session";
 import type { QueryClient } from "@tanstack/react-query";
-
-const orgFileFamilies = new Set<unknown>([
-  "space-files",
-  "personal-file-usage",
-  "organization-usage",
-]);
+import { workspaceKey, type AppQueryKey } from "./query-keys.ts";
 
 export function workspaceEventQuery(
-  key: readonly unknown[],
+  key: AppQueryKey,
   scope: Scope,
   topic?: string,
 ) {
   const owner = queryAuthorityScope(key);
+  const [descriptor] = key;
   if (
     !owner ||
     owner.org !== scope.org ||
     (owner.workspace && owner.workspace !== scope.workspace)
   )
     return false;
-  if (topic === "workspace" && orgFileFamilies.has(key[0])) return false;
+  if (topic === "workspace" && descriptor.realtime === "organization-files")
+    return false;
   if (!topic || topic === "organization" || topic === "workspace") return true;
-  if (topic === "agent-context") return key[0] === "agent-context";
+  if (topic === "agent-context") return descriptor.domain === "agent-context";
   if (topic === "channels")
     return workspaceDomains(
       key,
@@ -52,11 +49,7 @@ export function workspaceEventQuery(
     );
   if (topic.startsWith("board:"))
     return boardEventQueries(key, scope, topic.slice(6));
-  if (topic === "fleet")
-    return (
-      workspaceDomains(key, scope, "fleet", "agent-folders") ||
-      isFleetAuthorityQuery(key)
-    );
+  if (topic === "fleet") return isFleetAuthorityQuery(key);
   return workspaceDomains(key, scope, topic);
 }
 
@@ -65,6 +58,10 @@ async function refreshWorkspaceDomains(
   scope: Scope,
   topic?: string,
 ) {
+  const historyMode = ([key]: AppQueryKey) =>
+    key.domain === "channels" && key.resource === "history"
+      ? key.params?.mode
+      : undefined;
   client.removeQueries({
     type: "inactive",
     predicate: (query) => {
@@ -72,9 +69,7 @@ async function refreshWorkspaceDomains(
       if (query.getObserversCount() > 0) return false;
       // A prepend subscribes to its fixed browse page only after the GET.
       if (
-        queryKey[3] === "channels" &&
-        queryKey[5] === "history" &&
-        queryKey[7] === "browse" &&
+        historyMode(queryKey) === "browse" &&
         query.state.fetchStatus === "fetching"
       )
         return false;
@@ -89,62 +84,56 @@ async function refreshWorkspaceDomains(
       );
     },
   });
-  const matching = (key: readonly unknown[]) =>
+  const matching = (key: AppQueryKey) =>
     !isChatFilesQuery(key, scope) && workspaceEventQuery(key, scope, topic);
-  const revisionPinnedComment = (key: readonly unknown[]) =>
-    key[3] === "cards" &&
-    isDiscussionBodyQuery(key) &&
-    typeof key[7] === "number";
-  const commentAttachments = (key: readonly unknown[]) =>
-    key[3] === "cards" && key[5] === "attachments";
-  const dependsOnComment = (key: readonly unknown[]) =>
-    revisionPinnedComment(key) || commentAttachments(key);
+  const commentDependency = ([key]: AppQueryKey) => {
+    if (key.domain !== "cards" || !key.params) return;
+    const { ownerId, entryId, generation, revision } = key.params;
+    if (
+      ownerId === undefined ||
+      entryId === undefined ||
+      generation === undefined
+    )
+      return;
+    if (key.resource === "attachments") return { ownerId, entryId, generation };
+    if (key.resource === "discussion-detail" && typeof revision === "number")
+      return { ownerId, entryId, generation, revision };
+  };
   // Invalidation joins a GET with no cached data, and doesn’t refetch
   // offscreen blocks. Cancel those older reads before marking them stale.
   await client.cancelQueries({
     fetchStatus: "fetching",
-    predicate: ({ queryKey, state }) =>
-      queryKey[3] === "channels" &&
-      queryKey[5] === "history" &&
-      (queryKey[7] === "block" ||
-        (queryKey.length === 7 && state.data === undefined)) &&
-      matching(queryKey),
+    predicate: ({ queryKey, state }) => {
+      const mode = historyMode(queryKey);
+      return (
+        (mode === "block" || (mode === "tail" && state.data === undefined)) &&
+        matching(queryKey)
+      );
+    },
   });
   await client.invalidateQueries({
     predicate: ({ queryKey }) =>
       matching(queryKey) &&
-      !dependsOnComment(queryKey) &&
-      !(
-        queryKey[3] === "channels" &&
-        queryKey[5] === "history" &&
-        queryKey[7] === "browse"
-      ),
+      !commentDependency(queryKey) &&
+      historyMode(queryKey) !== "browse",
   });
   // Revalidate children after loading the list: a comment can have a new
   // revision or be deleted while its previous observers are still mounted.
   await client.invalidateQueries({
     predicate: ({ queryKey }) => {
-      if (!matching(queryKey) || !dependsOnComment(queryKey)) return false;
-      const [, , , , card, , comment, slot, detailGeneration] = queryKey;
-      const pinned = revisionPinnedComment(queryKey);
+      const child = commentDependency(queryKey);
+      if (!child || !matching(queryKey)) return false;
+      const { ownerId, entryId, generation, revision } = child;
       const summaries = client.getQueryData<{ pages: Schema<"CommentPage">[] }>(
-        [
-          "workspace",
-          scope.org,
-          scope.workspace,
-          "cards",
-          card,
-          "comments",
-          pinned ? detailGeneration : slot,
-        ],
+        workspaceKey(scope, "cards", "comments", { ownerId, generation }),
       );
       return (
         summaries?.pages.some((page) =>
           page.items.some(
             (entry) =>
-              entry.id === comment &&
+              entry.id === entryId &&
               !entry.deleted_at &&
-              (!pinned || entry.revision === slot),
+              (revision === undefined || entry.revision === revision),
           ),
         ) ?? false
       );

@@ -590,18 +590,12 @@ test("local and cloud setup context round-trips through Machines and returns to 
     },
   ];
   const tenancy = "multi_organization";
-  const w = `/${orgId}/${spaceId}/settings`;
+  const machines = `/organization/${orgId}/settings/machines`;
   for (const setup of ["local", "cloud"]) {
-    const alias = resolveSettings(
-      `${w}/machines`,
-      `?connection=${machine}&setup=${setup}&return=agents`,
-      tenancy,
-      organizations,
-    );
-    assert.equal(
-      alias.redirect,
-      `/organization/${orgId}/settings/machines?machine=${machine}&workspace=${spaceId}&setup=${setup}&return=agents`,
-    );
+    const query = `?machine=${machine}&workspace=${spaceId}&setup=${setup}&return=agents`;
+    const result = resolveSettings(machines, query, tenancy, organizations);
+    assert.equal(result.target.page, "machines");
+    assert.equal(result.redirect, null);
     const path = `/${orgId}/${spaceId}/agents`;
     const work = resolveWorkspace(path, tenancy, organizations);
     assert.equal(work.section, "agents");

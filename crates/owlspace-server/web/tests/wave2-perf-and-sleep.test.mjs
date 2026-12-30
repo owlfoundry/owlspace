@@ -1098,8 +1098,10 @@ test("real QueryClient + useWorkspaceSocket emits 0 HTTP requests on an 88ms tab
   const { queryClient, clearIdentity, useSession } = await vite.ssrLoadModule(
     "/src/api/session.ts",
   );
-  const { boardsOptions, cardsOptions, workspaceAgentsOptions } =
+  const { boardsOptions, cardsOptions } =
     await vite.ssrLoadModule("/src/api/boards.ts");
+  const { workspaceAgentsOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
   const { useWorkspaceSocket } = await vite.ssrLoadModule("/src/api/ws.ts");
 
   const scope = { org: oid, workspace: wid };

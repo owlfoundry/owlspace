@@ -1,3 +1,4 @@
+import { accountKey, workspaceKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { act, createElement, useEffect, useState } from "react";
@@ -25,7 +26,7 @@ test("Inbox keeps its two views while loading and distinguishes a failed refresh
         { client: queryClient },
         createElement(
           MemoryRouter,
-          { initialEntries: ["/studio/inbox?tab=mention"] },
+          { initialEntries: ["/studio/inbox"] },
           createElement(Inbox, {
             org: { organization_id: "design" },
             workspace: { workspace_id: "studio" },
@@ -40,7 +41,12 @@ test("Inbox keeps its two views while loading and distinguishes a failed refresh
   assert.match(pending, /role="status"/);
   assert.doesNotMatch(pending, /caught up/);
   const query = queryClient.getQueryCache().find({
-    queryKey: ["workspace", "design", "studio", "inbox", "sections", false],
+    queryKey: workspaceKey(
+      { org: "design", workspace: "studio" },
+      "inbox",
+      "sections",
+      { unreadOnly: false },
+    ),
   });
   const get = t.mock.method(api, "GET", () => ({
     data: { sections: [], unread_group_count: 0 },
@@ -317,7 +323,7 @@ async function withWorkHistory(t, initialEntries, run) {
 test("closing a card from a deep Inbox row and native Back restore the original entry, without a duplicate", async (t) => {
   await withWorkHistory(
     t,
-    ["/files", "/inbox?tab=mention&expanded=older-group"],
+    ["/files", "/inbox?unread=1&expanded=older-group"],
     async ({ router, scroller, history }) => {
       const source = router.state.location;
       scroller.scrollTop = 617;
@@ -434,7 +440,7 @@ test("App preserves Board state across Card navigation and Back, and resets it i
   const client = new QueryClient({
     defaultOptions: { queries: { refetchOnMount: false, gcTime: Infinity } },
   });
-  client.setQueryData(["session", 0], {
+  client.setQueryData(accountKey("session", "current", { epoch: 0 }), {
     account_id: "owner",
     organizations: [
       {
@@ -446,9 +452,12 @@ test("App preserves Board state across Card navigation and Back, and resets it i
       },
     ],
   });
-  client.setQueryData(["capabilities", 0, true], {
-    tenancy_mode: "single_organization",
-  });
+  client.setQueryData(
+    accountKey("capabilities", "discovery", { epoch: 0, authenticated: true }),
+    {
+      tenancy_mode: "single_organization",
+    },
+  );
   const router = createMemoryRouter(
     [{ path: "*", element: createElement(App) }],
     { initialEntries: [initialPath] },

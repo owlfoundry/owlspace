@@ -1,3 +1,4 @@
+import { orgKey } from "../../api/query-keys.ts";
 import { readable } from "../../api/workspace";
 import { useState } from "react";
 import { queryOptions, useQuery } from "@tanstack/react-query";
@@ -18,7 +19,9 @@ import { useLocale, type Key } from "../../i18n/provider";
 type Path = { org: string; machine_id: string };
 export const catalogOptions = (path: Path) =>
   queryOptions({
-    queryKey: ["cloud-catalog", path.org, path.machine_id],
+    queryKey: orgKey(path.org, "cloud-catalog", "models", {
+      machineId: path.machine_id,
+    }),
     meta: { clearOnAccessLoss: true },
     queryFn: async ({ signal }) =>
       required(
@@ -44,7 +47,7 @@ export function useCatalogRefresh(path: Path) {
       }
       queryClient.setQueryData(catalogOptions(path).queryKey, required(result));
       await queryClient.invalidateQueries({
-        queryKey: ["cloud-connections", path.org],
+        queryKey: orgKey(path.org, "cloud-connections", "list"),
       });
     });
   return { refresh, ...action };

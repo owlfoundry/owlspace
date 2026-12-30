@@ -30,7 +30,7 @@ export function Deliveries({
 }) {
   const { locale, t } = useLocale();
   const history = useInfiniteQuery({
-    queryKey: [...hookKey(scope), entry.id, "deliveries"],
+    queryKey: hookKey(scope, "deliveries", entry.id),
     initialPageParam: "",
     queryFn: async ({ pageParam, signal }) => {
       const query = pageParam ? { cursor: pageParam } : {};

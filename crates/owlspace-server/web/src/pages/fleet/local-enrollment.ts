@@ -1,5 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
-import type { Org } from "../../routes";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ApiError, api, required } from "../../api/session";
 import type { EnrollmentReceiptStatus } from "./onboarding-state";
@@ -226,23 +224,4 @@ export function useLocalEnrollment(account: string, org: string) {
     checkReceipt,
     markExpired,
   };
-}
-
-export function useOrganizationMachines(
-  { org, account }: { org: Org; account: string },
-  enabled = true,
-) {
-  const admin = org.role === "owner" || org.role === "admin";
-  return useQuery({
-    queryKey: ["organization-machines", org.organization_id, admin, account],
-    meta: { clearOnAccessLoss: true },
-    enabled: enabled && org.role !== "viewer",
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET("/api/browser/organizations/{org}/machines", {
-          params: { path: { org: org.organization_id } },
-          signal,
-        }),
-      ),
-  });
 }

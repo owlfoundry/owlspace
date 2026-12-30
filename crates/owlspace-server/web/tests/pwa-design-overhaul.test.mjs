@@ -1,3 +1,4 @@
+import { accountKey, orgKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
@@ -138,7 +139,7 @@ test("Workspace Webhooks pairs organization inheritance with workspace-specific 
   const { workspaceKey } = await load("api/workspace.ts");
 
   const scope = { org: oid, workspace: wid };
-  client.setQueryData(hookKey(scope), {
+  client.setQueryData(hookKey(scope, "list"), {
     webhooks: [],
     event_types: ["card.created"],
   });
@@ -218,7 +219,7 @@ test("Files renders standard underline scope tabs instead of capsule buttons", a
   const { client, load, render } = await createSurfaceHarness(t);
   const { Files } = await load("pages/Files.tsx");
 
-  client.setQueryData(["capabilities"], {
+  client.setQueryData(accountKey("capabilities", "discovery"), {
     tenancy_mode: "single_organization",
     space_files_enabled: true,
     surfaces: [],
@@ -251,10 +252,9 @@ test("AgentsPage renders single truthful status badge and offline queue CTA with
   const { client, load, render } = await createSurfaceHarness(t);
   const { AgentsPage } = await load("pages/Fleet.tsx");
   const { WorkspaceProjection } = await load("shell/WorkspaceProjection.ts");
-  const { cloudConnectionsOptions } = await load("pages/cloud/Connections.tsx");
+  const { cloudConnectionsOptions } = await load("api/fleet.ts");
 
   client.setQueryData(cloudConnectionsOptions(oid).queryKey, []);
-  client.setQueryData(["workspace", oid, wid, "dms"], []);
 
   const localMachine = {
     machine_id: mid,
@@ -351,11 +351,14 @@ test("AgentsPage renders single truthful status badge and offline queue CTA with
 test("MachinesPage renders flat unified directory filter and All workspaces cloud scope checkbox", async (t) => {
   const { client, load, render } = await createSurfaceHarness(t);
   const { MachinesPage } = await load("pages/Machines.tsx");
-  const { cloudConnectionsOptions } = await load("pages/cloud/Connections.tsx");
-  const { workspaceMachineOptions } = await load("api/agent-folders.ts");
+  const { cloudConnectionsOptions } = await load("api/fleet.ts");
+  const { workspaceMachineOptions } = await load("api/fleet.ts");
 
   client.setQueryData(
-    ["organization-machines", oid, true, "alex"],
+    orgKey(oid, "organization-machines", "list", {
+      admin: true,
+      accountId: "alex",
+    }),
     [
       {
         machine_id: mid,
@@ -479,7 +482,7 @@ test("OrganizationStorageQuotas matches structural row and slot geometry across 
       next_member_after: null,
     },
   });
-  client.setQueryData(["org-members", oid], []);
+  client.setQueryData(orgKey(oid, "org-members", "list"), []);
 
   const readyHtml = render(
     h(OrganizationStorageQuotas, { org, editable: true }),
@@ -509,11 +512,10 @@ test("nested MachineInstructionsDialog inside an outer Dialog stops Esc cancel a
     defaultOptions: { queries: { gcTime: Infinity, retry: false } },
   });
   const { Dialog } = await vite.ssrLoadModule("/src/components/ui/Surface.tsx");
-  const {
-    InheritedMachineInstructionsSummary,
-    SchedulingInstructions,
-    schedulingInstructionsOptions,
-  } = await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+  const { InheritedMachineInstructionsSummary, SchedulingInstructions } =
+    await vite.ssrLoadModule("/src/pages/fleet/SchedulingInstructions.tsx");
+  const { schedulingInstructionsOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
 
   const machinePath = { org: oid, workspace: wid, machine: mid };
   const agentPath = {
@@ -681,8 +683,11 @@ test("MachineInstructionsDialog blocks ×/Esc while PUT is pending and fences la
   const client = new QueryClient({
     defaultOptions: { queries: { gcTime: Infinity, retry: false } },
   });
-  const { MachineInstructionsDialog, schedulingInstructionsOptions } =
-    await vite.ssrLoadModule("/src/pages/fleet/Agents.tsx");
+  const { MachineInstructionsDialog } = await vite.ssrLoadModule(
+    "/src/pages/fleet/SchedulingInstructions.tsx",
+  );
+  const { schedulingInstructionsOptions } =
+    await vite.ssrLoadModule("/src/api/fleet.ts");
 
   const machinePath = { org: oid, workspace: wid, machine: mid };
   client.setQueryData(schedulingInstructionsOptions(machinePath).queryKey, {

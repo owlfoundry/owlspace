@@ -49,7 +49,7 @@ const assertReplace = (from, to, tenancy, organizations) => {
   assert.equal(resolve(to, tenancy, organizations)?.redirect, null, to);
 };
 
-test("canonical P/W/O routes and legacy aliases resolve in both tenancy modes", () => {
+test("canonical P/W/O routes and scope selectors resolve in both tenancy modes", () => {
   for (const mode of modes) {
     const { work, w, p, o } = paths(mode);
     const orgs = fixture("owner", "admin");
@@ -93,20 +93,8 @@ test("canonical P/W/O routes and legacy aliases resolve in both tenancy modes", 
       [w, `${w}/general`],
       [o, `${o}/general`],
       [`${o}/workspaces`, `${o}/general`],
-      [`${w}/account`, "/account"],
-      [`${w}/credentials`, `${p}/credentials`],
       [`${work}/for-agents?tab=memory`, `${p}/for-agents?tab=memory`],
       [`${work}/for-agents?tab=garbage`, `${p}/for-agents`],
-      [`${w}/org-agent-context?tab=skills`, `${o}/agent-context?tab=skills`],
-      [`${w}/organization`, `${o}/general`],
-      [
-        `${w}/machines?connection=${mid}&setup=local&return=agents&view=org`,
-        `${o}/machines?machine=${mid}&workspace=${wid}&setup=local&return=agents`,
-      ],
-      [
-        `${w}/agents?tab=groups&machine=${mid}&add=1`,
-        `${w}/dispatch-groups?machine=${mid}`,
-      ],
       [`${w}/connectors?scope=personal`, `${p}/connectors`],
       [`${w}/connectors?scope=organization`, `${o}/connectors`],
       [`${w}/connectors?scope=other`, `${w}/connectors`],
@@ -119,6 +107,24 @@ test("canonical P/W/O routes and legacy aliases resolve in both tenancy modes", 
     ]) {
       assert.equal(safeReturn(from), from);
       assertReplace(from, target, mode, orgs);
+    }
+  }
+});
+
+test("retired workspace settings URLs no longer resolve", () => {
+  for (const mode of modes) {
+    const { w } = paths(mode);
+    for (const suffix of [
+      "account",
+      "credentials",
+      "organization",
+      "org-agent-context",
+      "machines",
+      "agents?tab=groups",
+    ]) {
+      const url = `${w}/${suffix}`;
+      assert.equal(resolve(url, mode, fixture("owner", "admin")), null);
+      assert.equal(safeReturn(url), null);
     }
   }
 });
@@ -174,25 +180,24 @@ test("known but denied pages redirect before mounting; lost tenancy never forwar
   );
 });
 
-test("Workspace Agents canonicalizes legacy paths before mounting and preserves only local resource parameters", () => {
+test("Workspace Agents preserves only local resource parameters", () => {
   for (const mode of modes) {
-    const { work, w } = paths(mode);
+    const { work } = paths(mode);
     const redirect = (url, orgs) => {
       const location = new URL(url, "http://localhost");
       const scope = resolveWorkspace(location.pathname, mode, orgs);
       return scope && agentsRedirect(location, mode, scope);
     };
     const owner = fixture("owner", "admin");
-    const member = fixture("member", "member");
     const viewer = fixture("viewer", "viewer");
     assert.equal(
-      redirect(`${w}/agents?connection=${mid}&add=1#local`, owner),
+      redirect(`${work}/agents?connection=${mid}&add=1#local`, owner),
       `${work}/agents?machine=${mid}&add=1#local`,
     );
     assert.equal(
       redirect(
-        `${w}/agents?machine=${mid}&connection=${other}&scope=workspace#source`,
-        member,
+        `${work}/agents?machine=${mid}&connection=${other}&scope=workspace#source`,
+        owner,
       ),
       `${work}/agents?machine=${mid}#source`,
     );
@@ -204,20 +209,6 @@ test("Workspace Agents canonicalizes legacy paths before mounting and preserves 
       `${work}/agents#source`,
     );
     assert.equal(redirect(`${work}/agents?machine=${mid}`, owner), null);
-    assert.equal(
-      redirect(`${w}/agents?tab=groups&machine=${mid}`, owner),
-      null,
-    );
-    assertReplace(
-      `${w}/agents?tab=groups&machine=${mid}`,
-      `${w}/agent-context`,
-      mode,
-      member,
-    );
-    assert.equal(
-      redirect(`${w}/agents?machine=${mid}`, viewer),
-      `${work}/boards`,
-    );
     assert.equal(redirect(`${work}/agents?add=1`, viewer), `${work}/boards`);
     assert.equal(redirect(`${work}/agents`, fixture("admin", "viewer")), null);
     assert.equal(redirect(`${work}/agents?machine=${mid}`, []), null);
@@ -260,7 +251,7 @@ test("login return is exact and Back restores only work in the active Workspace"
     for (const url of [
       "/inbox",
       "/account",
-      `${w}/agents`,
+      `${w}/dispatch-groups`,
       `${work}/for-agents`,
     ]) {
       assert.equal(safeReturn(url), url);

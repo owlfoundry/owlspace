@@ -1,3 +1,4 @@
+import { orgKey } from "../api/query-keys.ts";
 import { useQueries } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import {
@@ -20,7 +21,6 @@ import {
   type Schema,
 } from "../api/session";
 import { readable } from "../api/workspace";
-import { workspaceMachineOptions } from "../api/agent-folders";
 import {
   Button,
   Checkbox,
@@ -53,20 +53,18 @@ import {
 } from "../routes";
 import { useLocalNavigation } from "../shell/NavigationGuard";
 import {
-  buildPath,
+  fleetPath,
+  workspaceMachineOptions,
+  updateCloudConnection,
   useOrganizationFleet,
   type OrganizationFleetProps,
-} from "./Fleet";
+} from "../api/fleet";
 import { Catalog } from "./cloud/Catalog";
 import { CloudWebhook } from "./cloud/CloudWebhook";
 import { ConnectionForm } from "./cloud/ConnectionForms";
-import { updateCloudConnection } from "./cloud/Connections";
 import { ProviderIcon, ProviderLabel } from "./cloud/providers";
 import { AddMachine } from "./fleet/AddMachine";
-import {
-  createMachineInstructionsSessionId,
-  MachineInstructionsDialog,
-} from "./fleet/Agents";
+import { MachineInstructionsDialog } from "./fleet/SchedulingInstructions";
 import { MachineMark, ObservedHarnesses } from "./fleet/Runtime";
 import { MachineRuntimeAccounts } from "./fleet/MachineRuntimeAccounts";
 import { isOrgAdmin, WorkspaceHeading } from "./Workspace";
@@ -210,22 +208,22 @@ function RetireMachineDialog({
       ensureOk(result.response);
       if (identityEpoch() !== startIdentity) return;
       await queryClient.cancelQueries({
-        predicate: ({ queryKey }) =>
-          queryKey[0] === "organization-machines" && queryKey[1] === orgId,
+        queryKey: orgKey(orgId, "organization-machines", "list"),
       });
       if (identityEpoch() !== startIdentity) return;
       queryClient.setQueriesData<Schema<"MachineRegistration">[]>(
         {
-          predicate: ({ queryKey }) =>
-            (queryKey[0] === "organization-machines" ||
-              queryKey[0] === "workspace-machines") &&
-            queryKey[1] === orgId,
+          predicate: ({ queryKey: [key] }) =>
+            key.scope !== "account" &&
+            (key.domain === "organization-machines" ||
+              key.domain === "workspace-machines") &&
+            key.orgId === orgId,
         },
         (prev) =>
           prev ? prev.filter((row) => row.machine_id !== machineId) : prev,
       );
       queryClient.removeQueries({
-        queryKey: ["runtime-accounts", orgId, machineId],
+        queryKey: orgKey(orgId, "runtime-accounts", "list", { machineId }),
       });
       close();
       onRetired(machine.name);
@@ -395,6 +393,7 @@ function MachineDetails({
   const [recovery, setRecovery] = useState<RecoveryIssue>();
   const recoveryAction = useAction();
   const [detach, setDetach] = useState<Workspace>();
+  const nextInstructionsSessionId = useRef(0);
   const [instructionsSession, setInstructionsSession] = useState<{
     sessionId: number;
     workspace: Workspace;
@@ -696,7 +695,7 @@ function MachineDetails({
                               onClick={() =>
                                 setInstructionsSession({
                                   sessionId:
-                                    createMachineInstructionsSessionId(),
+                                    ++nextInstructionsSessionId.current,
                                   workspace: space,
                                 })
                               }
@@ -708,7 +707,7 @@ function MachineDetails({
                             <Link
                               state={where.state}
                               className="button button--quiet button--sm"
-                              to={buildPath(
+                              to={fleetPath(
                                 { ...props, workspace: space },
                                 "agents",
                                 { machine: item.id },
@@ -721,7 +720,7 @@ function MachineDetails({
                             <Link
                               state={where.state}
                               className="button button--secondary button--sm"
-                              to={buildPath(
+                              to={fleetPath(
                                 { ...props, workspace: space },
                                 "agents",
                                 { machine: item.id, add: "1" },
@@ -1004,10 +1003,10 @@ export function MachinesPage(props: OrganizationFleetProps) {
         queryKey: organizationUsageKey(org.organization_id),
       }),
       queryClient.invalidateQueries({
-        predicate: ({ queryKey }) =>
-          queryKey[0] === "workspace" &&
-          queryKey[1] === org.organization_id &&
-          (queryKey[3] === "roster" || queryKey[3] === "project"),
+        predicate: ({ queryKey: [key] }) =>
+          key.scope === "workspace" &&
+          key.orgId === org.organization_id &&
+          key.domain === "roster",
       }),
     ]);
   }, [
@@ -1030,7 +1029,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
     return (
       <Navigate
         replace
-        to={buildPath({ ...props, workspace: target }, "agents", {
+        to={fleetPath({ ...props, workspace: target }, "agents", {
           machine: selected,
         })}
         state={where.state}
@@ -1120,7 +1119,7 @@ export function MachinesPage(props: OrganizationFleetProps) {
             {returnToAgents && target && (
               <Link
                 className="button button--quiet button--sm"
-                to={buildPath({ ...props, workspace: target }, "agents")}
+                to={fleetPath({ ...props, workspace: target }, "agents")}
                 state={where.state}
               >
                 <Icon name="bot" />

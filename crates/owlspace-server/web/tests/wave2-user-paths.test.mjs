@@ -145,24 +145,21 @@ test("tail starts latest and follows only server cursors across multi-page catch
 test("comment refresh skips superseded detail and attachments of deleted comments", async () => {
   const client = new QueryClient();
   const scope = { org: "org", workspace: "workspace" };
-  const comments = workspaceKey(scope, "cards", "card", "comments", 0);
-  const details = workspaceKey(
-    scope,
-    "cards",
-    "card",
-    "discussion-detail",
-    "comment",
-    1,
-    0,
-  );
-  const attachments = workspaceKey(
-    scope,
-    "cards",
-    "card",
-    "attachments",
-    "comment",
-    0,
-  );
+  const comments = workspaceKey(scope, "cards", "comments", {
+    ownerId: "card",
+    generation: 0,
+  });
+  const details = workspaceKey(scope, "cards", "discussion-detail", {
+    ownerId: "card",
+    entryId: "comment",
+    revision: 1,
+    generation: 0,
+  });
+  const attachments = workspaceKey(scope, "cards", "attachments", {
+    ownerId: "card",
+    entryId: "comment",
+    generation: 0,
+  });
   const data = (revision, deleted_at) => ({
     pages: [{ items: [{ id: "comment", revision, deleted_at }] }],
   });

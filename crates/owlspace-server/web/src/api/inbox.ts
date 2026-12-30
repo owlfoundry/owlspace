@@ -41,7 +41,7 @@ export function useInboxBadge(
     await queryClient.invalidateQueries(
       {
         queryKey: workspaceKey({ org, workspace }, "inbox"),
-        predicate: ({ queryKey }) => queryKey[4] !== "unread",
+        predicate: ({ queryKey: [key] }) => key.resource !== "unread",
       },
       { throwOnError: true },
     );

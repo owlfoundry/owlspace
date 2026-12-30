@@ -426,7 +426,10 @@ export function InboxGroupRow({
   const open = expanded || requiredByRestore;
   const anchor = group.head;
   const query = useInfiniteQuery({
-    queryKey: workspaceKey(scope, "inbox", "anchor", id, unreadOnly),
+    queryKey: workspaceKey(scope, "inbox", "anchor", {
+      anchorKey: id,
+      unreadOnly,
+    }),
     initialPageParam: null as string | null,
     queryFn: async ({ pageParam, signal }) =>
       required(

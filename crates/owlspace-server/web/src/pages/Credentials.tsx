@@ -1,3 +1,4 @@
+import { orgKey } from "../api/query-keys.ts";
 import { personalExchangeCommand } from "../api/runtime-commands";
 import { useLocale, type Key } from "../i18n/provider";
 import { useQuery } from "@tanstack/react-query";
@@ -372,7 +373,7 @@ function CredentialList({
   const { t } = useLocale();
   const params = { path: { org: org.organization_id } };
   const grants = useQuery({
-    queryKey: ["oauth-grants", org.organization_id],
+    queryKey: orgKey(org.organization_id, "oauth-grants", "list"),
     queryFn: async ({ signal }) =>
       required(
         await api.GET("/api/browser/organizations/{org}/oauth-grants", {
@@ -382,7 +383,7 @@ function CredentialList({
       ),
   });
   const tokens = useQuery({
-    queryKey: ["pat-credentials", org.organization_id],
+    queryKey: orgKey(org.organization_id, "pat-credentials", "list"),
     queryFn: async ({ signal }) =>
       required(
         await api.GET("/api/browser/organizations/{org}/pat-credentials", {

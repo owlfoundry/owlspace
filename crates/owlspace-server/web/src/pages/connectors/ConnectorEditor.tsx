@@ -1,3 +1,4 @@
+import { accountKey } from "../../api/query-keys.ts";
 import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
@@ -203,7 +204,7 @@ function Presets({ choose }: { choose: (_preset: Preset) => void }) {
   const { t } = useLocale();
   const [search, setSearch] = useState("");
   const presets = useQuery({
-    queryKey: ["connector-presets"],
+    queryKey: accountKey("connector-presets", "list"),
     queryFn: ({ signal }) => listPresets(signal),
   });
   const visible = presets.data?.filter((item) =>

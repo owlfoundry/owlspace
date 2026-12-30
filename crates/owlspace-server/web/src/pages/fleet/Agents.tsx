@@ -1,9 +1,4 @@
 import {
-  useNavigationDraft,
-  useNavigationLock,
-} from "../../components/ui/navigation-lock";
-import { accessLost, readable } from "../../api/workspace";
-import {
   agentConnectCommand,
   agentConnectionPrompt,
   availableHarnesses,
@@ -15,15 +10,8 @@ import { codeLabel } from "../../i18n/labels";
 import type { ReactNode } from "react";
 import { ValidationError } from "../../i18n/validation-error.ts";
 import { useLocale } from "../../i18n/provider";
-import { useQuery } from "@tanstack/react-query";
-import { useEffect, useId, useLayoutEffect, useRef, useState } from "react";
-import {
-  api,
-  ensureOk,
-  queryClient,
-  required,
-  type Schema,
-} from "../../api/session";
+import { useId, useLayoutEffect, useState } from "react";
+import { api, ensureOk, type Schema } from "../../api/session";
 import {
   authorizedData,
   ConfirmAction,
@@ -37,14 +25,13 @@ import {
   Field,
   Icon,
   Input,
-  Skeleton,
   Pill,
-  Textarea,
   Checkbox,
   Select,
   Option,
 } from "../../components/ui";
 import { field, useAction } from "../../components/ui/action";
+import { SchedulingInstructions } from "./SchedulingInstructions";
 import { AgentFoldersSettings } from "./AgentFoldersSettings";
 import {
   AgentRuntime,
@@ -62,480 +49,13 @@ import {
   type AutoHarness,
 } from "./auto-connect";
 import { CopyAgentInstructions } from "./CopyAgentInstructions";
+import type { AgentOnboardingState } from "./onboarding-state";
 import {
-  deriveAgentOnboardingState,
-  startVisibilityPolling,
-  type AgentOnboardingState,
-} from "./onboarding-state";
-
-export function SchedulingInstructions({
-  path,
-  edit,
-  floatingSaveBar = false,
-  rows = 5,
-  onSaved,
-}: {
-  path: BindingPath | AgentPath;
-  edit: boolean;
-  floatingSaveBar?: boolean;
-  rows?: number;
-  onSaved?: (() => void) | undefined;
-}) {
-  return (
-    <InstructionsEditor
-      key={JSON.stringify([
-        path.org,
-        path.workspace,
-        path.machine,
-        "agent" in path ? path.agent : null,
-      ])}
-      path={path}
-      edit={edit}
-      floatingSaveBar={floatingSaveBar}
-      rows={rows}
-      onSaved={onSaved}
-    />
-  );
-}
-
-export function schedulingInstructionsOptions(path: BindingPath | AgentPath) {
-  return {
-    queryKey: ["fleet-instructions", path],
-    meta: { clearOnAccessLoss: true },
-    queryFn: async ({ signal }: { signal: AbortSignal }) =>
-      required(
-        "agent" in path
-          ? await api.GET(
-              "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions",
-              { params: { path }, signal },
-            )
-          : await api.GET(
-              "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions",
-              { params: { path }, signal },
-            ),
-      ),
-  };
-}
-
-export async function updateSchedulingInstructions(
-  path: BindingPath | AgentPath,
-  instructions: string,
-) {
-  const body = { instructions };
-  const { response } =
-    "agent" in path
-      ? await api.PUT(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/instructions",
-          { params: { path }, body },
-        )
-      : await api.PUT(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/instructions",
-          { params: { path }, body },
-        );
-  ensureOk(response);
-}
-
-let nextMachineInstructionsSessionId = 1;
-export function createMachineInstructionsSessionId() {
-  return nextMachineInstructionsSessionId++;
-}
-
-function useInstructionsController({
-  path,
-  edit,
-  editSessionId,
-  saveInstructions = updateSchedulingInstructions,
-  onSaved,
-  onSavedSession,
-}: {
-  path: BindingPath | AgentPath;
-  edit: boolean;
-  editSessionId?: number | undefined;
-  saveInstructions?: (
-    _path: BindingPath | AgentPath,
-    _instructions: string,
-  ) => Promise<void>;
-  onSaved?: (() => void) | undefined;
-  onSavedSession?: ((_sessionId: number) => void) | undefined;
-}) {
-  const instruction = useQuery(schedulingInstructionsOptions(path));
-  const data = readable(instruction);
-  const [draftState, setDraftState] = useState<{
-    sessionId: number | undefined;
-    value: string | undefined;
-  }>({ sessionId: editSessionId, value: undefined });
-  const draft =
-    draftState.sessionId === editSessionId ? draftState.value : undefined;
-  const setDraft = (value: string | undefined) =>
-    setDraftState({ sessionId: editSessionId, value });
-
-  const mountedRef = useRef(true);
-  const sessionRef = useRef(editSessionId);
-  sessionRef.current = editSessionId;
-  useEffect(() => {
-    mountedRef.current = true;
-    return () => {
-      mountedRef.current = false;
-    };
-  }, []);
-
-  const [saveState, setSaveState] = useState<{
-    sessionId: number | undefined;
-    pending: boolean;
-    error: unknown;
-  }>({ sessionId: editSessionId, pending: false, error: null });
-  const pending = saveState.pending && saveState.sessionId === editSessionId;
-  const error = saveState.sessionId === editSessionId ? saveState.error : null;
-
-  const denied = accessLost(instruction.error);
-  useEffect(() => {
-    if (denied || !edit)
-      setDraftState({ sessionId: editSessionId, value: undefined });
-  }, [denied, edit, editSessionId]);
-
-  const dirty =
-    edit &&
-    data !== undefined &&
-    draft !== undefined &&
-    draft !== data.instructions;
-  useNavigationDraft(dirty, "machine");
-  useNavigationLock(pending);
-
-  function submit(instructions: string) {
-    if (!dirty || pending) return;
-    const submittedSessionId = editSessionId;
-    setSaveState({
-      sessionId: submittedSessionId,
-      pending: true,
-      error: null,
-    });
-    const isCurrent = () =>
-      mountedRef.current && sessionRef.current === submittedSessionId;
-    void (async () => {
-      try {
-        await saveInstructions(path, instructions);
-        await instruction.refetch().catch(() => undefined);
-        if (!isCurrent()) return;
-        setDraftState({ sessionId: submittedSessionId, value: undefined });
-        setSaveState({
-          sessionId: submittedSessionId,
-          pending: false,
-          error: null,
-        });
-        if (submittedSessionId !== undefined)
-          onSavedSession?.(submittedSessionId);
-        onSaved?.();
-      } catch (err) {
-        if (!isCurrent()) return;
-        setSaveState({
-          sessionId: submittedSessionId,
-          pending: false,
-          error: err,
-        });
-      }
-    })();
-  }
-
-  return {
-    instruction,
-    data,
-    draft,
-    setDraft,
-    dirty,
-    pending,
-    error,
-    submit,
-  };
-}
-
-function InstructionsSectionBody({
-  path,
-  edit,
-  floatingSaveBar = false,
-  rows = 5,
-  controller,
-}: {
-  path: BindingPath | AgentPath;
-  edit: boolean;
-  floatingSaveBar?: boolean;
-  rows?: number;
-  controller: ReturnType<typeof useInstructionsController>;
-}) {
-  const { t } = useLocale();
-  const heading = useId();
-  const { instruction, data, draft, setDraft, dirty, pending, error, submit } =
-    controller;
-  return (
-    <section className="scheduling-instructions">
-      <h2 id={heading}>
-        {t(
-          "agent" in path
-            ? "settings.agentInstructions"
-            : "fleet.machineInstructions",
-        )}
-      </h2>
-      <p id={`${heading}-hint`} className="muted">
-        {t(
-          "agent" in path
-            ? "fleet.agentInstructionScope"
-            : "fleet.machineInstructionScope",
-        )}
-      </p>
-      {instruction.isPending && (
-        <Skeleton label={t("agents.loadingInstructions")} />
-      )}
-      <ErrorState
-        error={instruction.error}
-        again={() => void instruction.refetch()}
-      />
-      {data &&
-        (edit ? (
-          <form
-            className="stack instructions-form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (!dirty || pending) return;
-              submit(draft ?? data.instructions);
-            }}
-          >
-            <Textarea
-              aria-labelledby={heading}
-              aria-describedby={`${heading}-hint`}
-              name="instructions"
-              rows={rows}
-              placeholder={t(
-                "agent" in path ? "fleet.agentExample" : "fleet.machineExample",
-              )}
-              maxLength={16000}
-              disabled={pending}
-              value={draft ?? data.instructions}
-              onChange={(event) => setDraft(event.currentTarget.value)}
-            />
-            <ErrorState error={error} />
-            {floatingSaveBar ? (
-              (dirty || pending) && (
-                <div className="drawer-save-bar" role="region">
-                  <span className="muted">{t("agents.unsavedChanges")}</span>
-                  <div className="row">
-                    <Button
-                      variant="quiet"
-                      size="sm"
-                      disabled={pending}
-                      onClick={() => setDraft(undefined)}
-                    >
-                      {t("agents.discardChanges")}
-                    </Button>
-                    <Button
-                      type="submit"
-                      variant="primary"
-                      size="sm"
-                      disabled={!dirty || pending}
-                    >
-                      {pending
-                        ? t("auth.saving")
-                        : t("agents.saveInstructions")}
-                    </Button>
-                  </div>
-                </div>
-              )
-            ) : (
-              <Button
-                type="submit"
-                variant={dirty ? "primary" : "secondary"}
-                disabled={!dirty || pending}
-              >
-                {pending ? t("auth.saving") : t("agents.saveInstructions")}
-              </Button>
-            )}
-          </form>
-        ) : (
-          <p className="instructions-read">
-            {data.instructions || t("agents.noInstructionsConfigured")}
-          </p>
-        ))}
-    </section>
-  );
-}
-
-function InstructionsEditor({
-  path,
-  edit,
-  floatingSaveBar = false,
-  rows = 5,
-  onSaved,
-}: {
-  path: BindingPath | AgentPath;
-  edit: boolean;
-  floatingSaveBar?: boolean;
-  rows?: number;
-  onSaved?: (() => void) | undefined;
-}) {
-  const controller = useInstructionsController({ path, edit, onSaved });
-  return (
-    <InstructionsSectionBody
-      path={path}
-      edit={edit}
-      floatingSaveBar={floatingSaveBar}
-      rows={rows}
-      controller={controller}
-    />
-  );
-}
-
-export function MachineInstructionsDialog({
-  editSessionId,
-  path,
-  title,
-  rows = 6,
-  closeSession,
-  saveInstructions = updateSchedulingInstructions,
-}: {
-  editSessionId: number;
-  path: BindingPath;
-  title?: string | undefined;
-  rows?: number;
-  closeSession: (_sessionId: number) => void;
-  saveInstructions?: (
-    _path: BindingPath | AgentPath,
-    _instructions: string,
-  ) => Promise<void>;
-}) {
-  const { t } = useLocale();
-  const [confirmSessionId, setConfirmSessionId] = useState<number | null>(null);
-  const controller = useInstructionsController({
-    path,
-    edit: true,
-    editSessionId,
-    saveInstructions,
-    onSavedSession: (savedSessionId) => {
-      setConfirmSessionId(null);
-      closeSession(savedSessionId);
-    },
-  });
-  const confirmingDiscard =
-    !controller.pending &&
-    controller.dirty &&
-    confirmSessionId === editSessionId;
-  const requestClose = () => {
-    if (controller.pending) return;
-    if (controller.dirty) {
-      setConfirmSessionId(editSessionId);
-      return;
-    }
-    setConfirmSessionId(null);
-    closeSession(editSessionId);
-  };
-  return (
-    <>
-      <Dialog
-        open
-        title={title ?? t("fleet.machineInstructions")}
-        close={requestClose}
-        dismissible={!controller.pending}
-        dismissOnBackdrop={false}
-      >
-        <InstructionsSectionBody
-          path={path}
-          edit
-          rows={rows}
-          controller={controller}
-        />
-      </Dialog>
-      {confirmingDiscard && (
-        <Dialog
-          open
-          title={t("context.discard")}
-          close={() => setConfirmSessionId(null)}
-        >
-          <p>{t("context.leaveDetail")}</p>
-          <div className="row operation-actions">
-            <Button onClick={() => setConfirmSessionId(null)}>
-              {t("common.cancel")}
-            </Button>
-            <Button
-              variant="danger"
-              onClick={() => {
-                setConfirmSessionId(null);
-                closeSession(editSessionId);
-              }}
-            >
-              {t("context.discard")}
-            </Button>
-          </div>
-        </Dialog>
-      )}
-    </>
-  );
-}
-
-export function InheritedMachineInstructionsSummary({
-  path,
-  machineName,
-  workspaceName,
-  editable,
-}: {
-  path: BindingPath;
-  machineName: string;
-  workspaceName: string;
-  editable: boolean;
-}) {
-  const { t } = useLocale();
-  const [editSessionId, setEditSessionId] = useState<number | null>(null);
-  const query = useQuery(schedulingInstructionsOptions(path));
-  const data = readable(query);
-  return (
-    <section className="inherited-instructions-card">
-      <div className="inherited-instructions-head">
-        <div className="inherited-instructions-title">
-          <h3>{t("agents.inheritedMachineInstructions")}</h3>
-          <small className="muted">
-            {t("agents.inheritedMachineInstructionsScope", {
-              machine: machineName,
-              workspace: workspaceName,
-            })}
-          </small>
-        </div>
-        {editable && (
-          <Button
-            variant="quiet"
-            size="sm"
-            onClick={() =>
-              setEditSessionId(createMachineInstructionsSessionId())
-            }
-          >
-            {t("agents.editMachineInstructions")}
-          </Button>
-        )}
-      </div>
-      {query.isPending && <Skeleton label={t("agents.loadingInstructions")} />}
-      <ErrorState error={query.error} again={() => void query.refetch()} />
-      {data && (
-        <p
-          className={
-            data.instructions
-              ? "instructions-read inherited-instructions-body"
-              : "muted inherited-instructions-empty"
-          }
-        >
-          {data.instructions || t("agents.noMachineInstructions")}
-        </p>
-      )}
-      {editable && editSessionId !== null && (
-        <MachineInstructionsDialog
-          key={editSessionId}
-          editSessionId={editSessionId}
-          path={path}
-          rows={6}
-          closeSession={(sessionId) =>
-            setEditSessionId((current) =>
-              current === sessionId ? null : current,
-            )
-          }
-        />
-      )}
-    </section>
-  );
-}
+  useAgentConnectFlow,
+  type AgentConnectFlow,
+  type IssuedConnection,
+  type NewConnection,
+} from "./useAgentConnectFlow";
 
 function resolveSelectedRuntime(
   form: FormData,
@@ -655,11 +175,6 @@ function HarnessField({
   );
 }
 
-let nextConnectAttemptId = 1;
-function createConnectAttemptId() {
-  return nextConnectAttemptId++;
-}
-
 function selectedAutoHarness(form: FormData): AutoHarness {
   const value = field(form, "autoHarness");
   if (!isAutoHarness(value))
@@ -732,7 +247,7 @@ async function authorizeAutoConnect(
   name: string,
   harness: AutoHarness,
   permissions: Schema<"AgentPermission">[] = [],
-): Promise<IssuedConnection> {
+): Promise<NewConnection> {
   const { agent, ...binding } = path;
   const { agent_id, expires_at } = await requestAutoConnect(binding, {
     id: agent,
@@ -741,7 +256,6 @@ async function authorizeAutoConnect(
     permissions,
   });
   return {
-    attemptId: createConnectAttemptId(),
     path: { ...path, agent: agent_id },
     code: undefined,
     expiresAt: expires_at,
@@ -752,194 +266,11 @@ async function authorizeAutoConnect(
   };
 }
 
-type IssuedConnection = {
-  attemptId: number;
-  path: AgentPath;
-  code: string | undefined;
-  autoHarness?: AutoHarness;
-  autoAgentName?: string;
-  expiresAt: string;
-  harness: string;
-  channel: string;
-  // Ephemeral record of the checkboxes submitted in this RegisterAgent wizard,
-  // used solely to sharpen explanatory copy when consistent with server state.
-  submittedPermissions?: readonly Schema<"AgentPermission">[] | undefined;
-};
-
 const runtimeSourceLabel = {
   local_override: "runtime.sourceLocal",
   remote_desired: "runtime.sourceRemote",
   auto_detected: "runtime.sourceAuto",
 } as const;
-
-function useAgentConnectionStatus(
-  reveal: IssuedConnection | undefined,
-  onClearCode: (_attemptId: number) => void,
-  refresh: () => unknown,
-) {
-  const bindingPath: BindingPath = reveal
-    ? {
-        org: reveal.path.org,
-        workspace: reveal.path.workspace,
-        machine: reveal.path.machine,
-      }
-    : { org: "", workspace: "", machine: "" };
-  const attemptId = reveal?.attemptId;
-  const agentId = reveal?.path.agent ?? "";
-  // Keyed per non-secret client attemptId under the ["machine-binding", path]
-  // authority family so pre-existing cached credential_active:true snapshots or
-  // late responses from a prior issuance can never scrub a freshly issued code.
-  const attemptQueryKey = reveal
-    ? ([
-        "machine-binding",
-        bindingPath,
-        "connect-attempt",
-        agentId,
-        reveal.attemptId,
-      ] as const)
-    : (["machine-binding-idle"] as const);
-  const binding = useQuery({
-    queryKey: attemptQueryKey,
-    meta: { clearOnAccessLoss: true },
-    queryFn: async ({ signal }) =>
-      required(
-        await api.GET(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}",
-          { params: { path: bindingPath }, signal },
-        ),
-      ),
-    enabled: Boolean(reveal),
-    staleTime: 0,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-  });
-
-  useEffect(() => {
-    if (!reveal) return;
-    const key = [
-      "machine-binding",
-      {
-        org: reveal.path.org,
-        workspace: reveal.path.workspace,
-        machine: reveal.path.machine,
-      },
-      "connect-attempt",
-      reveal.path.agent,
-      reveal.attemptId,
-    ] as const;
-    return () => {
-      void queryClient.cancelQueries({ queryKey: key, exact: true });
-      queryClient.removeQueries({ queryKey: key, exact: true });
-    };
-  }, [
-    reveal?.attemptId,
-    reveal?.path.org,
-    reveal?.path.workspace,
-    reveal?.path.machine,
-    reveal?.path.agent,
-  ]);
-
-  const bindingSnapshot =
-    reveal && binding.dataUpdatedAt > 0 ? readable(binding) : undefined;
-  const bindingLoaded = bindingSnapshot !== undefined;
-  const agent = bindingSnapshot?.agents.find(
-    (row) => row.agent_id === reveal?.path.agent,
-  );
-  const [expiredAttempt, setExpiredAttempt] = useState<number>();
-  const [activatedAttempt, setActivatedAttempt] = useState<number>();
-  const wasActivated = Boolean(
-    attemptId !== undefined &&
-    (activatedAttempt === attemptId || agent?.credential_active),
-  );
-  const expired = Boolean(
-    reveal &&
-    attemptId !== undefined &&
-    (expiredAttempt === attemptId ||
-      (!agent?.credential_active &&
-        !wasActivated &&
-        Date.parse(reveal.expiresAt) <= Date.now())),
-  );
-
-  useEffect(() => {
-    if (
-      attemptId !== undefined &&
-      agent?.credential_active &&
-      activatedAttempt !== attemptId
-    ) {
-      setActivatedAttempt(attemptId);
-    }
-  }, [attemptId, agent?.credential_active, activatedAttempt]);
-
-  useEffect(() => {
-    if (
-      !reveal ||
-      attemptId === undefined ||
-      agent?.credential_active ||
-      wasActivated ||
-      expired
-    )
-      return;
-    const delayMs = Math.max(0, Date.parse(reveal.expiresAt) - Date.now());
-    const timer = setTimeout(() => {
-      setExpiredAttempt(attemptId);
-    }, delayMs);
-    return () => clearTimeout(timer);
-  }, [reveal, attemptId, agent?.credential_active, wasActivated, expired]);
-
-  const manualRefresh = useAction();
-  const lost = accessLost(binding.error) || accessLost(manualRefresh.error);
-  const state = deriveAgentOnboardingState({
-    codeIssued: Boolean(reveal),
-    hasCode: Boolean(reveal?.code || reveal?.autoHarness),
-    wasActivated,
-    agentMissing: Boolean(reveal && bindingLoaded && !agent),
-    expired,
-    accessLost: lost,
-    agent,
-  });
-
-  const clearCodeRef = useRef(onClearCode);
-  clearCodeRef.current = onClearCode;
-  useEffect(() => {
-    if (attemptId !== undefined && reveal?.code && state.phase !== "waiting") {
-      clearCodeRef.current(attemptId);
-    }
-  }, [attemptId, reveal?.code, state.phase]);
-
-  const refetchRef = useRef(binding.refetch);
-  refetchRef.current = binding.refetch;
-  const refreshRef = useRef(refresh);
-  refreshRef.current = refresh;
-  const syncedAttempt = useRef<number | undefined>(undefined);
-
-  useEffect(() => {
-    if (!state.shouldPoll) return;
-    return startVisibilityPolling({
-      poll: () => refetchRef.current(),
-    });
-  }, [state.shouldPoll]);
-
-  useEffect(() => {
-    if (attemptId === undefined || !state.connected) return;
-    if (syncedAttempt.current === attemptId) return;
-    syncedAttempt.current = attemptId;
-    void refreshRef.current();
-  }, [attemptId, state.connected]);
-
-  const refreshNow = () => {
-    void manualRefresh.run(async () => {
-      await refetchRef.current();
-    });
-  };
-
-  return {
-    state: reveal?.autoHarness ? { ...state, shouldWarnOnClose: false } : state,
-    agent,
-    error: manualRefresh.error ?? binding.error,
-    refreshing: manualRefresh.pending,
-    refreshNow,
-  };
-}
 
 function ConnectionInstructions({
   connection,
@@ -1295,111 +626,34 @@ function ConnectCodeDialog({
   const [auto, setAuto] = useState(
     Boolean(preferred && isAutoHarness(preferred)),
   );
-  const [issuing, setIssuing] = useState(false);
-  const [formError, setFormError] = useState<unknown>(null);
-  const [reveal, setReveal] = useState<IssuedConnection>();
-  const [warn, setWarn] = useState(false);
-  const regenerate = useAction();
-  const connection = useAgentConnectionStatus(
+  const flow = useAgentConnectFlow(close, refresh);
+  const {
     reveal,
-    (clearedAttempt) =>
-      setReveal((current) =>
-        current && current.attemptId === clearedAttempt
-          ? { ...current, code: undefined }
-          : current,
-      ),
-    refresh,
-  );
-  useNavigationDraft(
-    connection.state.shouldWarnOnClose,
-    "machine",
-    "runtime.tokenCloseWarning",
-  );
-
-  useEffect(() => {
-    if (!connection.state.shouldWarnOnClose && warn) setWarn(false);
-  }, [connection.state.shouldWarnOnClose, warn]);
+    issuing,
+    setIssuing,
+    setFormError,
+    regenerate,
+    connection,
+    warn,
+    cancelWarn,
+    exit,
+  } = flow;
 
   const issueForExisting = async (
     selectedHarness: string,
     selectedChannel: string,
     autoHarness?: AutoHarness,
   ) => {
-    if (autoHarness) {
-      setReveal(await authorizeAutoConnect(path, agent.name, autoHarness));
-      setFormError(null);
-      void refresh();
-      return;
-    }
-    const { code, agent_id, expires_at } = authorizedData(
-      await api.POST(
-        "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
-        { params: { path } },
-      ),
-    );
-    setFormError(null);
-    setReveal({
-      attemptId: createConnectAttemptId(),
-      path: { ...path, agent: agent_id },
-      code,
-      expiresAt: expires_at,
-      harness: selectedHarness,
-      channel: selectedChannel,
-    });
-    void refresh();
+    if (autoHarness)
+      flow.revealConnection(
+        await authorizeAutoConnect(path, agent.name, autoHarness),
+      );
+    else await flow.issueExisting(path, selectedHarness, selectedChannel);
   };
 
-  const exit = () =>
-    connection.state.shouldWarnOnClose ? setWarn(true) : close();
-  const connectError = regenerate.error ?? connection.error;
-  const alert: ReactNode = reveal ? (
-    connectError ? (
-      <ErrorState
-        error={connectError}
-        {...(connection.state.phase === "access_lost"
-          ? {}
-          : { again: connection.refreshNow })}
-      />
-    ) : undefined
-  ) : formError ? (
-    <ErrorState error={formError} />
-  ) : undefined;
+  const alert = connectionFlowAlert(flow);
   const footer = reveal ? (
-    warn ? (
-      <CodeCloseWarning cancel={() => setWarn(false)} close={close} />
-    ) : connection.state.phase === "waiting" ? (
-      <div className="onboarding-footer">
-        <div
-          className="onboarding-footer-status"
-          data-state="waiting"
-          role="status"
-          aria-live="polite"
-        >
-          <span className="onboarding-dot" aria-hidden="true" />
-          <span className="onboarding-footer-label">
-            {t("runtime.waitingForAgentConnection")}
-          </span>
-          <Button
-            variant="quiet"
-            size="sm"
-            icon={<Icon name="refresh" />}
-            pending={connection.refreshing}
-            onClick={connection.refreshNow}
-          >
-            {t("runtime.refreshStatus")}
-          </Button>
-        </div>
-        <div className="onboarding-footer-actions">
-          <Button variant="secondary" onClick={exit}>
-            {t("runtime.closeSetup")}
-          </Button>
-        </div>
-      </div>
-    ) : (
-      <Button variant="secondary" onClick={exit}>
-        {t(connection.state.connected ? "common.done" : "runtime.closeSetup")}
-      </Button>
-    )
+    <ConnectionFlowFooter flow={flow} />
   ) : (
     <>
       <Button disabled={issuing} onClick={close}>
@@ -1442,7 +696,7 @@ function ConnectCodeDialog({
             )
           }
           warn={warn}
-          cancelWarn={() => setWarn(false)}
+          cancelWarn={cancelWarn}
           confirmClose={close}
           close={exit}
           useDialogChrome
@@ -1479,6 +733,59 @@ function ConnectCodeDialog({
         </OperationForm>
       )}
     </Dialog>
+  );
+}
+
+function connectionFlowAlert(flow: AgentConnectFlow) {
+  const { reveal, regenerate, connection, formError } = flow;
+  const error = reveal ? (regenerate.error ?? connection.error) : formError;
+  return error ? (
+    <ErrorState
+      error={error}
+      {...(reveal && connection.state.phase !== "access_lost"
+        ? { again: connection.refreshNow }
+        : {})}
+    />
+  ) : null;
+}
+
+function ConnectionFlowFooter({ flow }: { flow: AgentConnectFlow }) {
+  const { t } = useLocale();
+  const { warn, cancelWarn, close, exit, connection } = flow;
+  return warn ? (
+    <CodeCloseWarning cancel={cancelWarn} close={close} />
+  ) : connection.state.phase === "waiting" ? (
+    <div className="onboarding-footer">
+      <div
+        className="onboarding-footer-status"
+        data-state="waiting"
+        role="status"
+        aria-live="polite"
+      >
+        <span className="onboarding-dot" aria-hidden="true" />
+        <span className="onboarding-footer-label">
+          {t("runtime.waitingForAgentConnection")}
+        </span>
+        <Button
+          variant="quiet"
+          size="sm"
+          icon={<Icon name="refresh" />}
+          pending={connection.refreshing}
+          onClick={connection.refreshNow}
+        >
+          {t("runtime.refreshStatus")}
+        </Button>
+      </div>
+      <div className="onboarding-footer-actions">
+        <Button variant="secondary" onClick={exit}>
+          {t("runtime.closeSetup")}
+        </Button>
+      </div>
+    </div>
+  ) : (
+    <Button variant="secondary" onClick={exit}>
+      {t(connection.state.connected ? "common.done" : "runtime.closeSetup")}
+    </Button>
   );
 }
 
@@ -1611,109 +918,27 @@ function ManualRegisterAgent({
   const [agentId] = useState(() => crypto.randomUUID());
   const detected = observed?.harnesses ?? [];
   const harnesses = availableHarnesses(detected);
-  const [reveal, setReveal] = useState<IssuedConnection>();
-  const [issuing, setIssuing] = useState(false);
-  const [formError, setFormError] = useState<unknown>(null);
-  const [warn, setWarn] = useState(false);
-  const regenerate = useAction();
-  const connection = useAgentConnectionStatus(
+  const flow = useAgentConnectFlow(close, refresh);
+  const {
     reveal,
-    (clearedAttempt) =>
-      setReveal((current) =>
-        current && current.attemptId === clearedAttempt
-          ? { ...current, code: undefined }
-          : current,
-      ),
-    refresh,
-  );
-  useNavigationDraft(
-    connection.state.shouldWarnOnClose,
-    "machine",
-    "runtime.tokenCloseWarning",
-  );
-
-  useEffect(() => {
-    if (!connection.state.shouldWarnOnClose && warn) setWarn(false);
-  }, [connection.state.shouldWarnOnClose, warn]);
-
-  function exit() {
-    if (connection.state.shouldWarnOnClose) setWarn(true);
-    else close();
-  }
+    issuing,
+    setIssuing,
+    setFormError,
+    regenerate,
+    connection,
+    warn,
+    cancelWarn,
+    exit,
+  } = flow;
   const state = { close: exit, locked: issuing || regenerate.pending };
   useLayoutEffect(() => {
     onDialogState?.(state);
   });
 
-  const regenerateForRegisteredAgent = async (current: IssuedConnection) => {
-    const { code, agent_id, expires_at } = authorizedData(
-      await api.POST(
-        "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/connect-code",
-        { params: { path: current.path } },
-      ),
-    );
-    setReveal({
-      attemptId: createConnectAttemptId(),
-      path: { ...current.path, agent: agent_id },
-      code,
-      expiresAt: expires_at,
-      harness: current.harness,
-      channel: current.channel,
-      submittedPermissions: current.submittedPermissions,
-    });
-    refresh();
-  };
-
   const useDialogChrome = !embed;
-  const connectError = regenerate.error ?? connection.error;
-  const alert: ReactNode = reveal ? (
-    connectError ? (
-      <ErrorState
-        error={connectError}
-        {...(connection.state.phase === "access_lost"
-          ? {}
-          : { again: connection.refreshNow })}
-      />
-    ) : undefined
-  ) : formError ? (
-    <ErrorState error={formError} />
-  ) : undefined;
+  const alert = connectionFlowAlert(flow);
   const footer = reveal ? (
-    warn ? (
-      <CodeCloseWarning cancel={() => setWarn(false)} close={close} />
-    ) : connection.state.phase === "waiting" ? (
-      <div className="onboarding-footer">
-        <div
-          className="onboarding-footer-status"
-          data-state="waiting"
-          role="status"
-          aria-live="polite"
-        >
-          <span className="onboarding-dot" aria-hidden="true" />
-          <span className="onboarding-footer-label">
-            {t("runtime.waitingForAgentConnection")}
-          </span>
-          <Button
-            variant="quiet"
-            size="sm"
-            icon={<Icon name="refresh" />}
-            pending={connection.refreshing}
-            onClick={connection.refreshNow}
-          >
-            {t("runtime.refreshStatus")}
-          </Button>
-        </div>
-        <div className="onboarding-footer-actions">
-          <Button variant="secondary" onClick={exit}>
-            {t("runtime.closeSetup")}
-          </Button>
-        </div>
-      </div>
-    ) : (
-      <Button variant="secondary" onClick={exit}>
-        {t(connection.state.connected ? "common.done" : "runtime.closeSetup")}
-      </Button>
-    )
+    <ConnectionFlowFooter flow={flow} />
   ) : (
     <>
       <Button disabled={issuing} onClick={exit}>
@@ -1736,10 +961,17 @@ function ManualRegisterAgent({
       regenerateError={regenerate.error}
       onRefresh={connection.refreshNow}
       onRegenerate={() =>
-        void regenerate.run(() => regenerateForRegisteredAgent(reveal))
+        void regenerate.run(() =>
+          flow.issueExisting(
+            reveal.path,
+            reveal.harness,
+            reveal.channel,
+            reveal.submittedPermissions,
+          ),
+        )
       }
       warn={warn}
-      cancelWarn={() => setWarn(false)}
+      cancelWarn={cancelWarn}
       confirmClose={close}
       close={exit}
       nextSteps={nextSteps?.(reveal.path.agent, connection.agent)}
@@ -1787,9 +1019,7 @@ function ManualRegisterAgent({
             ),
           );
           const selected = resolveSelectedRuntime(form, detected, harnesses);
-          setFormError(null);
-          setReveal({
-            attemptId: createConnectAttemptId(),
+          flow.revealConnection({
             path: { ...path, agent: agent_id },
             code,
             expiresAt: expires_at,
@@ -1797,7 +1027,6 @@ function ManualRegisterAgent({
             channel: selected.channel,
             submittedPermissions: grantedPermissions,
           });
-          refresh();
         }}
       >
         {(pending) => (
@@ -2004,18 +1233,4 @@ export function LocalAgentDetails({
       )}
     </>
   );
-}
-
-export function machineBindingOptions(path: BindingPath) {
-  return {
-    queryKey: ["machine-binding", path],
-    meta: { clearOnAccessLoss: true },
-    queryFn: async ({ signal }: { signal: AbortSignal }) =>
-      required(
-        await api.GET(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}",
-          { params: { path }, signal },
-        ),
-      ),
-  };
 }

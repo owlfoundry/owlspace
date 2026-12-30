@@ -1,3 +1,4 @@
+import { workspaceKey } from "../../api/query-keys.ts";
 import { useQuery } from "@tanstack/react-query";
 import {
   useEffect,
@@ -241,7 +242,11 @@ function Picker({
       return "revoked";
   }
   const binding = useQuery<Schema<"WorkspaceMachine">>({
-    queryKey: ["machine-binding", path, "agent-stepper", generation, key],
+    queryKey: workspaceKey(path, "machine-binding", "agent-stepper", {
+      machineId: path.machine,
+      generation,
+      stepperKey: key,
+    }),
     meta: { clearOnAccessLoss: true },
     enabled:
       owned &&

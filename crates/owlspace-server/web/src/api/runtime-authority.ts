@@ -4,7 +4,7 @@ import {
 } from "./discussion-projection.ts";
 import type { QueryClient } from "@tanstack/react-query";
 import type { Schema } from "./session";
-import { keyStartsWith } from "./workspace-cache.ts";
+import type { AppQueryKey } from "./query-keys.ts";
 
 export type AuthorityScope = { org: string; workspace?: string };
 type AuthorityChange = AuthorityScope & { accessLost?: boolean };
@@ -113,119 +113,59 @@ export function requestAuthorityScope(path: string) {
   return (match && parseScope(match[1], match[2])) || undefined;
 }
 
-const fleetFamilies = new Set<unknown>([
-  "cloud-connections",
-  "cloud-catalog",
-  "cloud-webhook",
-  "cloud-binding",
-  "organization-machines",
-  "workspace-machines",
-  "machine-binding",
-  "fleet-instructions",
-  "fleet-group-memberships",
-  "workspace-groups",
-]);
-export const isFleetAuthorityQuery = (key: readonly unknown[]) =>
-  fleetFamilies.has(key[0]);
+export const isFleetAuthorityQuery = ([key]: AppQueryKey) =>
+  key.realtime === "fleet";
 
-const orgFamilies = new Set<unknown>([
-  "runtime-accounts",
-  "cloud-connections",
-  "cloud-catalog",
-  "cloud-webhook",
-  "organization-machines",
-  "org-members",
-  "oauth-grants",
-  "pat-credentials",
-  "webhook-defaults",
-  "organization-guard",
-  "organization-usage",
-  "personal-file-usage",
-  "space-files",
-  "composio",
-]);
-
-export function queryAuthorityScope(
-  key: readonly unknown[],
-): AuthorityScope | undefined {
-  const [family, first, second, third, fourth] = key;
-  if (family === "agent-context")
-    return parseScope(second, third === "workspace" ? fourth : undefined);
-  if (family === "connectors")
-    return parseScope(first, second === "workspace" ? third : undefined);
-  if (family === "workspace" || family === "workspace-machines")
-    return parseScope(first, second);
-  if (family === "cloud-binding") return parseScope(first, third);
-  if (orgFamilies.has(family)) return parseScope(first);
-  const path = family === "invites" ? second : first;
-  if (path && typeof path === "object" && "org" in path)
-    return parseScope(
-      path.org,
-      family !== "invites" || first === "workspace"
-        ? "workspace" in path
-          ? path.workspace
-          : undefined
-        : undefined,
-    );
+export function queryAuthorityScope([key]: AppQueryKey):
+  AuthorityScope | undefined {
+  if (key.scope === "workspace")
+    return { org: key.orgId, workspace: key.workspaceId };
+  if (key.scope === "org") return { org: key.orgId };
 }
-
-const authorityFamilies = new Set<unknown>([
-  ...orgFamilies,
-  ...fleetFamilies,
-  "workspace-members",
-  "invites",
-  "roster",
-  "agent-context",
-  "connectors",
-]);
-const permissionDomains = new Set<unknown>([
-  "agent-folders",
-  "channels",
-  "channel-policy",
-  "files",
-  "hosted-pages",
-  "roster",
-  "fleet",
-  "webhooks",
-  "loop-guard-policy",
-]);
 
 export function clearDiscussionChildren(
   client: QueryClient,
-  denied: readonly unknown[],
+  denied: AppQueryKey,
   prior: unknown,
 ) {
-  const [, , , domain, owner, part, entry] = denied;
+  const [key] = denied;
   if (
-    denied[0] !== "workspace" ||
-    (domain !== "cards" && domain !== "channels")
+    key.scope !== "workspace" ||
+    (key.domain !== "cards" && key.domain !== "channels")
   )
     return;
-  const list = domain === "cards" ? "comments" : "history";
-  const ownerDenied = denied.length === 5;
+  const list = key.domain === "cards" ? "comments" : "history";
+  const ownerDenied = key.resource === "detail";
   const entryDenied = isDiscussionBodyQuery(denied);
-  if (!ownerDenied && !entryDenied && part !== list) return;
+  if (!ownerDenied && !entryDenied && key.resource !== list) return;
+  const owner = key.params?.ownerId;
   // A card opened by number still owns discussion caches keyed by its UUID.
   const canonical =
     ownerDenied && prior && typeof prior === "object" && "id" in prior
       ? prior.id
       : undefined;
-  const prefix = denied.slice(0, 4);
   for (const query of client.getQueryCache().findAll({
     predicate: ({ queryKey }) => {
+      const [candidate] = queryKey;
       if (
-        !keyStartsWith(queryKey, prefix) ||
-        (queryKey[4] !== owner &&
-          (canonical === undefined || queryKey[4] !== canonical))
+        candidate.scope !== "workspace" ||
+        candidate.orgId !== key.orgId ||
+        candidate.workspaceId !== key.workspaceId ||
+        candidate.domain !== key.domain ||
+        (candidate.params?.ownerId !== owner &&
+          (canonical === undefined || candidate.params?.ownerId !== canonical))
       )
         return false;
       if (entryDenied)
-        return queryKey[5] === "attachments" && queryKey[6] === entry;
+        return (
+          candidate.resource === "attachments" &&
+          candidate.params?.entryId === key.params?.entryId
+        );
       return (
-        queryKey[5] === "attachments" ||
+        candidate.resource === "attachments" ||
         isDiscussionBodyQuery(queryKey) ||
         isLocalChannelState(queryKey) ||
-        (queryKey[5] === list && (ownerDenied || queryKey !== denied))
+        (candidate.resource === list && (ownerDenied || queryKey !== denied))
       );
     },
   })) {
@@ -242,23 +182,16 @@ export function clearRuntimeAuthorityCache(
   if (!changes.length) return;
   // Remove old and in-flight data rather than refetching old observers.
   client.removeQueries({
-    predicate: ({ queryKey }) => {
-      const scope = queryAuthorityScope(queryKey);
-      if (!scope) return false;
-      const sensitive =
-        isDiscussionBodyQuery(queryKey) ||
-        (queryKey[0] === "workspace" &&
-          queryKey[3] === "cards" &&
-          (queryKey[5] === "comments" || queryKey[5] === "attachments")) ||
-        authorityFamilies.has(queryKey[0]) ||
-        (queryKey[0] === "workspace" && permissionDomains.has(queryKey[3]));
-      return changes.some(
+    predicate: ({ queryKey: [key] }) =>
+      key.scope !== "account" &&
+      changes.some(
         (change) =>
-          change.org === scope.org &&
-          (!change.workspace || change.workspace === scope.workspace) &&
-          (change.accessLost || sensitive),
-      );
-    },
+          change.org === key.orgId &&
+          (!change.workspace ||
+            (key.scope === "workspace" &&
+              change.workspace === key.workspaceId)) &&
+          (change.accessLost || key.sensitive),
+      ),
   });
 }
 

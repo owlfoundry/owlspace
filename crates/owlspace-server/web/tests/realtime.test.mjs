@@ -1,3 +1,4 @@
+import { orgKey } from "../src/api/query-keys.ts";
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
@@ -33,7 +34,7 @@ test("auth refresh reaches workspace, organization and personal Agent Context, n
     context(scope, "workspace"),
     context(scope, "organization"),
     context(scope, "personal"),
-    workspaceKey(scope, "cards"),
+    workspaceKey(scope, "cards", "all"),
   ];
   const unaffected = [
     context(other, "workspace"),
@@ -56,7 +57,7 @@ test("auth refresh reaches workspace, organization and personal Agent Context, n
   );
   assert.equal(
     workspaceEventQuery(
-      workspaceKey(scope, "board", "ticket", "columns"),
+      workspaceKey(scope, "board", "columns", { boardId: "ticket" }),
       scope,
       "board:ticket",
     ),
@@ -64,7 +65,7 @@ test("auth refresh reaches workspace, organization and personal Agent Context, n
   );
   assert.equal(
     workspaceEventQuery(
-      workspaceKey(scope, "board", "other", "columns"),
+      workspaceKey(scope, "board", "columns", { boardId: "other" }),
       scope,
       "board:ticket",
     ),
@@ -78,7 +79,11 @@ test("visibility hints remove inactive Chat Files and clear active private metad
     const client = new QueryClient();
     const key = chatFilesKey(scope);
     const sibling = chatFilesKey(other);
-    const channel = workspaceKey(scope, "channels", "private-room", "history");
+    const channel = workspaceKey(scope, "channels", "history", {
+      ownerId: "private-room",
+      generation: 0,
+      mode: "tail",
+    });
     const privateItems = ["private.pdf"];
     const access = chatFilesAccess(client, scope);
     const privateData = { pages: [{ generation: 0, items: privateItems }] };
@@ -120,7 +125,11 @@ test("visibility recovery replaces an initial channel tail GET already in flight
   const stale = Promise.withResolvers();
   const attempts = [];
   const history = new InfiniteQueryObserver(client, {
-    queryKey: workspaceKey(scope, "channels", "general", "history", 0),
+    queryKey: workspaceKey(scope, "channels", "history", {
+      ownerId: "general",
+      generation: 0,
+      mode: "tail",
+    }),
     initialPageParam: null,
     getNextPageParam: () => undefined,
     queryFn: ({ signal }) => {
@@ -129,7 +138,11 @@ test("visibility recovery replaces an initial channel tail GET already in flight
     },
   });
   const sibling = new InfiniteQueryObserver(client, {
-    queryKey: workspaceKey(other, "channels", "general", "history", 0),
+    queryKey: workspaceKey(other, "channels", "history", {
+      ownerId: "general",
+      generation: 0,
+      mode: "tail",
+    }),
     initialPageParam: null,
     getNextPageParam: () => undefined,
     queryFn: () => stale.promise,
@@ -272,7 +285,7 @@ test("channel hints hide Chat Files immediately and reread past an in-flight ros
     done: Promise.withResolvers(),
   }));
   const filesKey = chatFilesKey(scope, "view");
-  const rosterKey = workspaceKey(scope, "roster");
+  const rosterKey = workspaceKey(scope, "roster", "mention-candidates");
   client.setQueryData(rosterKey, ["cached member"]);
   client.setQueryData(filesKey, {
     pages: [{ generation: 0, items: ["private.pdf"] }],
@@ -400,4 +413,26 @@ test("a paused pagination request cannot satisfy Chat Files reauthorization on r
       .items,
     ["current.pdf"],
   );
+});
+
+test("Workspace hints leave Organization file caches alone; Organization hints include them", async () => {
+  const keys = [
+    orgKey(scope.org, "space-files", "space", { drive: "personal" }),
+    orgKey(scope.org, "personal-file-usage", "usage"),
+    orgKey(scope.org, "organization-usage", "usage"),
+  ];
+  const workspaceFiles = workspaceKey(scope, "files", "space");
+  const siblingFiles = workspaceKey(other, "files", "space");
+  const client = new QueryClient();
+  for (const key of [...keys, workspaceFiles, siblingFiles])
+    client.setQueryData(key, []);
+  await refreshWorkspaceQueries(client, scope, "workspace");
+  assert.equal(client.getQueryState(workspaceFiles).isInvalidated, true);
+  for (const key of [...keys, siblingFiles])
+    assert.equal(client.getQueryState(key).isInvalidated, false);
+  await refreshWorkspaceQueries(client, scope, "organization");
+  for (const key of keys)
+    assert.equal(client.getQueryState(key).isInvalidated, true);
+  assert.equal(client.getQueryState(siblingFiles).isInvalidated, false);
+  client.clear();
 });

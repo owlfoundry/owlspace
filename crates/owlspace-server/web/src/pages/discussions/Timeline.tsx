@@ -1,3 +1,4 @@
+import { agentMentionChoice, humanMentionChoice } from "./mention-choices";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { codeLabel } from "../../i18n/labels";
 import { acknowledgedHistory } from "../../api/channel-history";
@@ -58,10 +59,7 @@ import { AgentActivity } from "./AgentActivity";
 import { AgentLabel } from "../../components/AgentLabel";
 import { agentRuntimeIcon } from "../fleet/Runtime";
 import { useChannelComposer } from "./useChannelComposer";
-import {
-  useComposerMentions,
-  type MentionChoice,
-} from "../../components/ui/ComposerMentions";
+import { useComposerMentions } from "../../components/ui/ComposerMentions";
 import { ChannelSettings } from "./Settings";
 import { useReadCursor } from "./useReadCursor";
 import { useChannelHistory } from "./useChannelHistory";
@@ -107,7 +105,7 @@ function Compose({
   const responder = people.agents.find(
     (agent) => agent.agent_id === channel.default_response_agent_id,
   );
-  const choices: MentionChoice[] =
+  const choices =
     channel.kind !== "human_dm"
       ? [
           ...people.roster
@@ -120,14 +118,7 @@ function Compose({
                     (member) => member.account_id === person.account_id,
                   )),
             )
-            .map((person): MentionChoice => ({
-              id: person.account_id,
-              label: person.display_name,
-              kind: "human",
-              icon: (
-                <Avatar name={person.display_name} src={person.avatar_url} />
-              ),
-            })),
+            .map(humanMentionChoice),
           ...(canWrite
             ? people.agents
                 .filter(
@@ -140,20 +131,7 @@ function Compose({
                     (channel.kind !== "dm" ||
                       channel.dm_agent_id === agent.agent_id),
                 )
-                .map((agent): MentionChoice => ({
-                  id: agent.agent_id,
-                  label: agent.name,
-                  kind: "agent",
-                  icon: (
-                    <AgentBadge
-                      name={agent.name}
-                      status={agent.presence}
-                      {...agentRuntimeIcon(
-                        agent.observed_runtime_state?.effective.harness,
-                      )}
-                    />
-                  ),
-                }))
+                .map(agentMentionChoice)
             : []),
         ]
       : [];

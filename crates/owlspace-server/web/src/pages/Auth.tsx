@@ -1,3 +1,4 @@
+import { accountKey } from "../api/query-keys.ts";
 import { ValidationError } from "../i18n/validation-error.ts";
 import { ThemePicker } from "../theme";
 import { languageTag } from "../i18n/locale";
@@ -580,7 +581,7 @@ export function Invite({
   const [existingAccount, setExistingAccount] = useState(changedPassword);
   const path = `/invite/${token}`;
   const preview = useQuery({
-    queryKey: ["invite", token],
+    queryKey: accountKey("invite", "preview", { token }),
     retry: false,
     gcTime: 0,
     queryFn: async ({ signal }) =>
