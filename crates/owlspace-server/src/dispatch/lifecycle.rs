@@ -108,7 +108,6 @@ pub enum Refusal {
     Capacity,
     Draining,
     Incompatible,
-    ConfirmedIncompatible,
     FoldersUnavailable,
     MultiRootUnsupported,
     Deferred(AttentionBlocker),
@@ -362,10 +361,7 @@ impl Dispatch {
         let terminal = match refusal {
             Some(Refusal::FoldersUnavailable) => Some("folders_unavailable"),
             Some(Refusal::MultiRootUnsupported) => Some("multi_root_unsupported"),
-            Some(Refusal::ConfirmedIncompatible) => Some("executor_refused"),
-            Some(Refusal::Incompatible) if !d.local() || d.legacy_incompatible_retried => {
-                Some("executor_refused")
-            }
+            Some(Refusal::Incompatible) => Some("executor_refused"),
             _ => None,
         };
         if let Some(reason) = terminal {
@@ -415,26 +411,19 @@ impl Dispatch {
                 (TransportDisposition::Parked, None)
             }
             Some(refusal) => {
-                let (reason, legacy) = match refusal {
-                    Refusal::Capacity => ("capacity", false),
-                    Refusal::Draining => ("draining", false),
-                    Refusal::Incompatible => ("incompatible", true),
-                    Refusal::ConfirmedIncompatible
+                let reason = match refusal {
+                    Refusal::Capacity => "capacity",
+                    Refusal::Draining => "draining",
+                    Refusal::Incompatible
                     | Refusal::Deferred(_)
                     | Refusal::FoldersUnavailable
                     | Refusal::MultiRootUnsupported => unreachable!(),
                 };
-                let delay = if legacy {
-                    Duration::seconds(5)
-                } else {
-                    refusal_delay(key.id, d.transport_refusal_count)
-                };
-                let retry = claim_by.min(now + delay);
+                let retry = claim_by.min(now + refusal_delay(key.id, d.transport_refusal_count));
                 sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,attempt_lease_until=NULL,
-                    offered_folders_revision=NULL,transport_refusal_count=least(transport_refusal_count+(NOT $6::boolean)::int,5),
-                    legacy_incompatible_retried=legacy_incompatible_retried OR $6
+                    offered_folders_revision=NULL,transport_refusal_count=least(transport_refusal_count+1,5)
                     WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
-                    .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(reason).bind(retry).bind(legacy)
+                    .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(reason).bind(retry)
                     .execute(&mut *tx).await?;
                 (TransportDisposition::Refused, Some(retry))
             }

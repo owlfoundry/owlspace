@@ -3668,6 +3668,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/ws": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["browser_socket"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/downloads/{token}": {
         parameters: {
             query?: never;
@@ -5302,16 +5318,7 @@ export interface components {
             pat: components["schemas"]["PatMetadata"];
             token: string;
         };
-        KanbanAttachmentConflict: components["schemas"]["KanbanConflict"] | components["schemas"]["SpaceFileConflict"];
-        KanbanConflict: {
-            code: string;
-            /**
-             * Format: int64
-             * @description Present when the submitted revision is stale.
-             */
-            current_revision?: number | null;
-            message?: string | null;
-        };
+        KanbanAttachmentConflict: components["schemas"]["RevisionConflict"] | components["schemas"]["SpaceFileConflict"];
         Label: components["schemas"]["LabelFields"] & {
             /** Format: date-time */
             archived_at: string | null;
@@ -5539,7 +5546,7 @@ export interface components {
             /** @enum {string} */
             target: "edit";
         };
-        MessageWriteConflict: components["schemas"]["KanbanConflict"] | components["schemas"]["ThreadEpochConflict"] | components["schemas"]["SpaceFileConflict"];
+        MessageWriteConflict: components["schemas"]["RevisionConflict"] | components["schemas"]["ThreadEpochConflict"] | components["schemas"]["SpaceFileConflict"];
         Milestone: components["schemas"]["MilestoneFields"] & {
             /** Format: date-time */
             archived_at: string | null;
@@ -6096,6 +6103,15 @@ export interface components {
         RetryChannelDeliveryReceipt: {
             /** Format: uuid */
             delivery_id: string;
+        };
+        RevisionConflict: {
+            code: string;
+            /**
+             * Format: int64
+             * @description Present when the submitted revision is stale.
+             */
+            current_revision?: number | null;
+            message?: string | null;
         };
         RuntimeAccountChoice: {
             /** @enum {string} */
@@ -7134,8 +7150,7 @@ export interface operations {
             };
             cookie?: never;
         };
-        /** @description Omit the body for legacy suspension using the current revision under lock. */
-        requestBody?: {
+        requestBody: {
             content: {
                 "application/json": components["schemas"]["AccountChangeRequest"];
             };
@@ -11869,7 +11884,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -11946,7 +11961,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12041,7 +12056,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12118,7 +12133,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12163,7 +12178,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12208,7 +12223,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12338,7 +12353,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12448,7 +12463,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12491,7 +12506,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12535,7 +12550,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12579,7 +12594,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12624,7 +12639,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12668,7 +12683,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12794,7 +12809,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -12835,7 +12850,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -13099,7 +13114,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -13142,7 +13157,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -13220,7 +13235,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
         };
@@ -13388,7 +13403,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -13597,7 +13612,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -13969,7 +13984,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -14010,7 +14025,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -16204,7 +16219,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -16279,7 +16294,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -16325,7 +16340,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -17867,7 +17882,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -17942,7 +17957,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -17988,7 +18003,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -18295,7 +18310,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -18370,7 +18385,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -18414,7 +18429,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["KanbanConflict"];
+                    "application/json": components["schemas"]["RevisionConflict"];
                 };
             };
             default: {
@@ -20232,6 +20247,54 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["AuthFailure"];
                 };
+            };
+        };
+    };
+    browser_socket: {
+        parameters: {
+            query: {
+                workspace_id: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Browser workspace invalidation socket */
+            101: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid workspace query or WebSocket upgrade */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid Browser session cookies */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Origin or Workspace denied */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Gateway or Core unavailable */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };

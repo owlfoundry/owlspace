@@ -1,6 +1,6 @@
 use utoipa::OpenApi;
 
-use crate::{auth::AuthFailure, dispatch as dto, kanban::KanbanConflict};
+use crate::{auth::AuthFailure, discussion::RevisionConflict, dispatch as dto};
 
 macro_rules! workspace_operation {
     ($name:ident, $method:ident $path:literal, $proof:tt, ($($param:tt),*), $responses:tt $(, $key:ident $value:tt)*) => {
@@ -20,7 +20,7 @@ macro_rules! shared_mutations {
             (("card" = String, Path), ("Idempotency-Key" = String, Header)),
             ((status = 200, body = dto::DispatchCardReceipt, description = "Execution Agent selected; delivery ID is null when admission is suppressed"),
              (status = 400, body = AuthFailure), (status = 401, body = AuthFailure), (status = 403, body = AuthFailure),
-             (status = 404, body = AuthFailure), (status = 409, body = KanbanConflict)),
+             (status = 404, body = AuthFailure), (status = 409, body = RevisionConflict)),
             request_body (content = dto::DispatchCard));
         workspace_operation!(retry_channel_delivery, post "/channels/{channel}/deliveries/{delivery}/retry", ($($human)*),
             (("channel" = Uuid, Path), ("delivery" = Uuid, Path), ("Idempotency-Key" = String, Header, min_length = 1, max_length = 255)),
@@ -58,7 +58,7 @@ pub(crate) fn get_organization_loop_guard() {}
 pub(crate) fn set_organization_loop_guard() {}
 
 pub(super) mod browser {
-    use super::{AuthFailure, KanbanConflict, OpenApi, dto};
+    use super::{AuthFailure, OpenApi, RevisionConflict, dto};
 
     shared_mutations!(
         [("browser_session" = [], "origin" = [], "csrf" = [])],
@@ -86,7 +86,7 @@ pub(super) mod browser {
 }
 
 pub(super) mod machine {
-    use super::{AuthFailure, KanbanConflict, OpenApi, dto};
+    use super::{AuthFailure, OpenApi, RevisionConflict, dto};
 
     shared_mutations!(
         [("scoped_pat" = []), ("agent_bearer" = [])],

@@ -80,6 +80,18 @@ pub enum FileError {
     Store(#[from] StoreError),
 }
 
+impl From<crate::idempotency::Error> for FileError {
+    fn from(error: crate::idempotency::Error) -> Self {
+        use crate::idempotency::Error;
+        match error {
+            Error::Authority(AuthorityError::IdempotencyConflict) => Self::OperationConflict,
+            Error::Authority(error) => Self::Authority(error),
+            Error::Database(error) => Self::Database(error),
+            Error::Invalid(message) => Self::Invalid(message),
+        }
+    }
+}
+
 impl FileError {
     pub(crate) fn quota_details(&self) -> Option<owlspace_types::auth::QuotaExceeded> {
         match self {
@@ -530,7 +542,7 @@ impl SpaceFiles {
             authority,
             store,
             local_writers: store::LocalWriters::default(),
-            references: Arc::new(crate::kanban::attachments::References),
+            references: Arc::new(chat::References),
         }
     }
 
@@ -2352,8 +2364,7 @@ pub(crate) async fn organization_usage(
     let (space_files_bytes, space_files_reserved_bytes) =
         organization_space_totals(db, org).await?;
     let (chat_files_bytes, chat_files_reserved_bytes) =
-        crate::kanban::attachments::visible_chat_usage(db, authorizer, org, None, actor, retention)
-            .await?;
+        chat::visible_chat_usage(db, authorizer, org, None, actor, retention).await?;
     Ok(WorkspaceUsage {
         space_files_bytes,
         space_files_reserved_bytes,
@@ -2503,28 +2514,10 @@ fn normalize_parts<'a>(parts: impl Iterator<Item = Result<Cow<'a, str>>>) -> Res
     let mut canonical = String::new();
     for part in parts {
         let part: String = part?.nfc().collect();
-        let alias = part
-            .split('.')
-            .next()
-            .unwrap_or_default()
-            .trim_end()
-            .to_ascii_uppercase();
-        let device = matches!(
-            alias.as_str(),
-            "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
-        ) || alias
-            .strip_prefix("COM")
-            .or_else(|| alias.strip_prefix("LPT"))
-            .is_some_and(|n| {
-                matches!(
-                    n,
-                    "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"
-                )
-            });
         if part.is_empty()
             || part.len() > 255
             || part.ends_with(['.', ' '])
-            || device
+            || owlspace_types::portable_path::is_windows_reserved_device_name(&part)
             || part
                 .chars()
                 .any(|c| c.is_control() || "/\\:*?\"<>|".contains(c))

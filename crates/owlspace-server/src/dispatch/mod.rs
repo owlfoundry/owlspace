@@ -696,7 +696,7 @@ pub(crate) async fn supersede_unauthorized(
 async fn unpark(db: &mut PgConnection, scope: WorkspaceScope) -> Result<(), sqlx::Error> {
     sqlx::query("UPDATE deliveries p SET state='pending',retry_at=clock_timestamp(),pending_since=clock_timestamp(),first_offered_at=NULL,
         parked_blocker_delivery_id=NULL,parked_blocker_claim_generation=NULL,
-        offered_folders_revision=NULL,transport_refusal_count=0,legacy_incompatible_retried=false
+        offered_folders_revision=NULL,transport_refusal_count=0
         FROM deliveries b WHERE (p.organization_id,p.workspace_id) = ($1,$2) AND p.state='parked'
         AND (b.organization_id,b.workspace_id,b.id)=(p.organization_id,p.workspace_id,p.parked_blocker_delivery_id)
         AND (b.state<>'claimed' OR b.claim_generation IS DISTINCT FROM p.parked_blocker_claim_generation)")

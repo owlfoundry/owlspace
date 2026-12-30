@@ -13,6 +13,7 @@ use crate::{
         gc,
         intents::{self, Pool},
     },
+    kanban::{CARD_JOINS, LIVE_CARD},
 };
 
 /// Payload references and accounting for both Chat File owner types.
@@ -133,7 +134,7 @@ pub(crate) async fn fifo_page(
     Ok(rows)
 }
 
-pub(super) async fn read_comment(
+pub(crate) async fn read_comment(
     db: &mut PgConnection,
     scope: WorkspaceScope,
     attachment: Uuid,
@@ -328,9 +329,9 @@ pub(crate) async fn visible_chat_usage(
           AND (EXISTS (
             SELECT 1 FROM card_comments cc
             JOIN cards c ON (c.organization_id,c.workspace_id,c.id) = (cc.organization_id,cc.workspace_id,cc.card_id)
-            {joins}
+            {CARD_JOINS}
             WHERE (cc.organization_id,cc.workspace_id,cc.id) = (a.organization_id,a.workspace_id,a.comment_id)
-              AND cc.deleted_at IS NULL AND {live}
+              AND cc.deleted_at IS NULL AND {LIVE_CARD}
           ) OR EXISTS (
             SELECT 1 FROM channel_messages m JOIN channels ch
             ON (ch.organization_id,ch.workspace_id,ch.id) = (m.organization_id,m.workspace_id,m.channel_id)
@@ -341,7 +342,7 @@ pub(crate) async fn visible_chat_usage(
          WHERE organization_id=$1 AND workspace_id IN (SELECT id FROM visible_workspaces)
            AND pool = 'chat_files' AND status IN ('pending','publishing')
            AND actor_account_id IS NOT DISTINCT FROM $3 AND actor_principal_id IS NOT DISTINCT FROM $4
-           AND expires_at > statement_timestamp())", joins = super::CARD_JOINS, live = super::LIVE_CARD)))
+           AND expires_at > statement_timestamp())")))
         .bind(org).bind(workspaces).bind(account).bind(principal).bind(reader).bind(kinds)
         .bind(cutoff)
         .fetch_one(db).await?)

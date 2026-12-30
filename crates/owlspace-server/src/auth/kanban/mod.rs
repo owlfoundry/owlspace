@@ -16,7 +16,7 @@ use super::{
     AuthError, AuthService,
     extract::{ApiJson, ApiQuery, invalid_request},
     feed::{self, Feed},
-    files::{Credential, DownloadSigner, Surface},
+    files::{Credential, Surface},
 };
 use crate::{
     authority::{WorkspaceAction, WorkspaceScope},
@@ -24,7 +24,7 @@ use crate::{
     kanban::{self, Caller, Committed, Kanban, KanbanError, links::CardReference},
 };
 
-pub(crate) mod attachments;
+mod attachments;
 mod automation;
 mod organization;
 pub(super) mod read;
@@ -32,15 +32,11 @@ mod views;
 pub(crate) use views::CardQuery;
 pub(crate) mod write;
 
-const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
+pub(super) const WORKSPACE: &str = "/organizations/{org}/workspaces/{workspace}";
 
 type Result<T> = std::result::Result<T, KanbanError>;
 
-pub(super) fn routes(
-    surface: Surface,
-    files: Option<&SpaceFiles>,
-    signer: &DownloadSigner,
-) -> Router<AuthService> {
+pub(super) fn routes(surface: Surface, files: Option<&SpaceFiles>) -> Router<AuthService> {
     let mut routes = Router::new()
         .route(
             "/boards",
@@ -118,15 +114,13 @@ pub(super) fn routes(
             "/cards/{card}/blocking-gates/{gate}/resolve",
             post(write::resolve_gate),
         );
-    routes = routes
-        .route("/cards/{card}/follow", get(read::follow).put(write::follow))
-        .route("/attachments", get(attachments::workspace_list));
+    routes = routes.route("/cards/{card}/follow", get(read::follow).put(write::follow));
     if matches!(surface, Surface::Machine) {
         routes = routes.route("/notify", post(write::notify));
     }
     if let Some(files) = files {
         routes = routes
-            .merge(attachments::routes(files, signer))
+            .merge(attachments::routes(files))
             .layer(Extension(files.clone()));
     }
     let workspace = Router::new().nest(WORKSPACE, routes.layer(Extension(surface)));
@@ -137,7 +131,7 @@ pub(super) fn routes(
 }
 
 #[derive(Deserialize)]
-struct RoutePath {
+pub(super) struct RoutePath {
     org: Uuid,
     workspace: Uuid,
     schedule: Option<Uuid>,
@@ -151,7 +145,7 @@ struct RoutePath {
     gate: Option<Uuid>,
     artifact: Option<Uuid>,
     intent: Option<Uuid>,
-    id: Option<Uuid>,
+    pub(super) id: Option<Uuid>,
 }
 
 /// Inserted only by the in-process MCP adapter. HTTP clients cannot supply this type.
@@ -163,12 +157,12 @@ enum ContextCredential {
     Managed(McpManaged),
 }
 
-struct Context {
-    auth: AuthService,
+pub(super) struct Context {
+    pub(super) auth: AuthService,
     credential: ContextCredential,
-    path: RoutePath,
-    scope: WorkspaceScope,
-    feed: Feed,
+    pub(super) path: RoutePath,
+    pub(super) scope: WorkspaceScope,
+    pub(super) feed: Feed,
 }
 
 impl FromRequestParts<AuthService> for Context {
@@ -215,21 +209,21 @@ impl FromRequestParts<AuthService> for Context {
 }
 
 impl Context {
-    fn caller(&self) -> Caller<'_> {
+    pub(super) fn caller(&self) -> Caller<'_> {
         match &self.credential {
             ContextCredential::Http(credential) => credential.actor(),
             ContextCredential::Managed(managed) => Caller::Managed(&managed.0),
         }
     }
 
-    fn http_credential(&self) -> Result<&Credential> {
+    pub(super) fn http_credential(&self) -> Result<&Credential> {
         match &self.credential {
             ContextCredential::Http(credential) => Ok(credential),
             ContextCredential::Managed(_) => Err(AuthError::NotFound.into()),
         }
     }
 
-    fn file_caller(&self) -> Result<FileCaller<'_>> {
+    pub(super) fn file_caller(&self) -> Result<FileCaller<'_>> {
         Ok(self.http_credential()?.caller(&self.auth))
     }
 
@@ -244,7 +238,7 @@ impl Context {
         parse_card_id(self.path.card.as_deref().ok_or(KanbanError::NotFound)?)
     }
 
-    async fn read(
+    pub(super) async fn read(
         &self,
         action: WorkspaceAction,
     ) -> Result<(Transaction<'_, Postgres>, Option<String>)> {
@@ -299,7 +293,7 @@ impl Context {
     }
 }
 
-fn required_id(id: Option<Uuid>) -> Result<Uuid> {
+pub(super) fn required_id(id: Option<Uuid>) -> Result<Uuid> {
     id.ok_or(KanbanError::NotFound)
 }
 
@@ -350,7 +344,7 @@ impl IntoResponse for KanbanError {
                 .into_response(),
             Self::Revision { current } | Self::DetailRevision { current } => (
                 StatusCode::CONFLICT,
-                Json(dto::KanbanConflict {
+                Json(owlspace_types::discussion::RevisionConflict {
                     code: if matches!(self, Self::DetailRevision { .. }) {
                         "revision_conflict"
                     } else {

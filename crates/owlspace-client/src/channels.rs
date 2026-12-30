@@ -1,7 +1,8 @@
 use owlspace_types::{
     channels as dto,
+    discussion::Attachment,
     discussion::DetailQuery,
-    kanban::{Attachment, CardMutation, CreateCard},
+    kanban::{CardMutation, CreateCard},
 };
 use reqwest::Method;
 use serde::Serialize;

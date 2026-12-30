@@ -6,7 +6,9 @@ import type { GatewayEnv } from "./transport";
 
 type Carrier = components["schemas"]["WsCarrier"];
 type Auth = components["schemas"]["WsAuthRequest"];
-type Event = components["schemas"]["WsEvent"];
+type Event =
+  | Exclude<components["schemas"]["WsEvent"], { type: "machine_frame" }>
+  | { type: "machine_frame"; frame: string };
 type Push = components["schemas"]["GatewayPushRequest"];
 type Unavailable = components["schemas"]["GatewayUnavailableReason"];
 
@@ -37,67 +39,20 @@ export function parseUuid(value: unknown): string | null {
     : null;
 }
 
-function isInteger(value: unknown): value is number {
-  return typeof value === "number" && Number.isSafeInteger(value);
-}
-
-function parseMachineFrame(
-  raw: unknown,
-): components["schemas"]["MachineWsFrame"] | null {
+function parseMachineFrame(message: string): string | null {
+  if (new TextEncoder().encode(message).length > MAX_FRAME) return null;
+  let raw: unknown;
+  try {
+    raw = JSON.parse(message) as unknown;
+  } catch {
+    return null;
+  }
   if (raw === null || typeof raw !== "object" || Array.isArray(raw))
     return null;
   const frame = raw as Record<string, unknown>;
-  if (frame.type === "binding_ack") {
-    return isInteger(frame.binding_version)
-      ? { type: frame.type, binding_version: frame.binding_version }
-      : null;
-  }
-  if (frame.type !== "receipt" && frame.type !== "not_accepted") return null;
-  const delivery_id = parseUuid(frame.delivery_id);
-  const { attempt_generation } = frame;
-  if (delivery_id === null || !isInteger(attempt_generation)) return null;
-  const fields = { delivery_id, attempt_generation };
-  if (frame.type === "receipt") return { type: frame.type, ...fields };
-
-  const { reason, folders_revision } = frame;
-  if (!isInteger(folders_revision) || folders_revision < 0) return null;
-  const blocker_delivery_id = parseUuid(frame.blocker_delivery_id);
-  const blocker_claim_generation = parseUuid(frame.blocker_claim_generation);
-  if (
-    (frame.blocker_delivery_id != null && blocker_delivery_id === null) ||
-    (frame.blocker_claim_generation != null &&
-      blocker_claim_generation === null)
-  )
-    return null;
-  if (reason === "deferred") {
-    return blocker_delivery_id && blocker_claim_generation
-      ? {
-          type: frame.type,
-          ...fields,
-          folders_revision,
-          reason,
-          blocker_delivery_id,
-          blocker_claim_generation,
-        }
-      : null;
-  }
-  return !blocker_delivery_id &&
-    !blocker_claim_generation &&
-    (reason === "capacity" ||
-      reason === "draining" ||
-      reason === "incompatible" ||
-      reason === "folders_unavailable" ||
-      reason === "multi_root_unsupported")
-    ? {
-        type: frame.type,
-        ...fields,
-        folders_revision,
-        reason,
-        ...(reason === "incompatible" && frame.confirmed_incompatible === true
-          ? { confirmed_incompatible: true }
-          : {}),
-      }
-    : null;
+  if (typeof frame.type !== "string") return null;
+  if (frame.type === "binding_ack" && frame.delivery_id == null) return message;
+  return parseUuid(frame.delivery_id) === null ? null : message;
 }
 
 function metadata(socket: WebSocket): Attachment | null {
@@ -405,16 +360,10 @@ export class WorkspaceHubDO extends DurableObject<GatewayEnv> {
       initial?.carrier.kind !== "machine" ||
       initial.state === "closing" ||
       typeof message !== "string" ||
-      message === "ping" ||
-      new TextEncoder().encode(message).length > MAX_FRAME
+      message === "ping"
     )
       return;
-    let frame: components["schemas"]["MachineWsFrame"] | null;
-    try {
-      frame = parseMachineFrame(JSON.parse(message) as unknown);
-    } catch {
-      return;
-    }
+    const frame = parseMachineFrame(message);
     if (frame === null) return;
     if (initial.state === "pending") {
       const opening = this.opening.get(initial.carrier.epoch);

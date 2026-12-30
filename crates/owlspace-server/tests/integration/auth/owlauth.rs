@@ -2097,12 +2097,17 @@ async fn hybrid_owner_recovery_preserves_a_local_administration_disable() {
         S::NO_CONTENT,
     )
     .await;
+    let revision: i64 = sqlx::query_scalar("SELECT access_revision FROM accounts WHERE id=$1")
+        .bind(account)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
     expect(
         call(
             &app,
             Method::POST,
             &format!("{BROWSER}/accounts/{account}/disable"),
-            Value::Null,
+            json!({"expected_revision":revision}),
             Some(&local),
         )
         .await,

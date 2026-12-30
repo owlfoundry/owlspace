@@ -264,8 +264,8 @@ async fn concurrent_logout_invalidates_even_the_cookie_from_a_committed_renewal(
 }
 
 #[tokio::test]
-async fn session_binding_admits_legacy_cookies_but_rejects_present_invalid_markers() {
-    let Some((_db, url, _pool)) = common::postgres_migrated().await else {
+async fn live_session_outlasts_binding_cookie_and_rejects_invalid_bindings() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, browser) = local(url, true).await;
@@ -281,21 +281,21 @@ async fn session_binding_admits_legacy_cookies_but_rejects_present_invalid_marke
             .unwrap()
     };
     expect(get(vec![proof.into(), binding.into()]).await, S::OK).await;
-    let legacy = Browser {
+    // A browser stops sending the binding once its 14-day age elapses.
+    let unbound = Browser {
         cookie: proof.into(),
         csrf: browser.csrf.clone(),
     };
     expect(get(vec![proof.into()]).await, S::OK).await;
-    let response = renew(&app, &legacy).await;
+    let deadline = set_remaining(&pool, Duration::DAY).await;
+    let renewed = renew(&app, &unbound).await;
+    assert_eq!(browser::cookie(&renewed, browser::SESSION_COOKIE), proof);
     assert_eq!(
-        response
-            .headers()
-            .get_all(header::SET_COOKIE)
-            .iter()
-            .count(),
+        renewed.headers().get_all(header::SET_COOKIE).iter().count(),
         1
     );
-    expect(response, S::NO_CONTENT).await;
+    expect(renewed, S::NO_CONTENT).await;
+    assert!(expiry(&pool).await > deadline);
     for invalid in [
         browser::SESSION_BINDING_COOKIE.to_owned(),
         browser::SESSION_BINDING_COOKIE.trim_end_matches('=').into(),
@@ -311,6 +311,12 @@ async fn session_binding_admits_legacy_cookies_but_rejects_present_invalid_marke
     )
     .await;
     expect(get(vec![binding.into()]).await, S::UNAUTHORIZED).await;
+    expect(
+        call(&app, Method::DELETE, SESSION, Value::Null, Some(&unbound)).await,
+        S::NO_CONTENT,
+    )
+    .await;
+    expect(get(vec![proof.into()]).await, S::UNAUTHORIZED).await;
 }
 
 #[tokio::test]

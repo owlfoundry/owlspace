@@ -948,7 +948,6 @@ fn refuse(
         attempt_generation: key.attempt_generation,
         folders_revision,
         reason,
-        confirmed_incompatible: (reason == WakeupRefusalReason::Incompatible).then_some(true),
         blocker_delivery_id: blocker.map(|(delivery, _)| delivery),
         blocker_claim_generation: blocker.map(|(_, claim)| claim),
     }

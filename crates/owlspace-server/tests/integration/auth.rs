@@ -443,7 +443,14 @@ async fn setup_invite_and_password_lifecycle() {
     .await;
     let disable_owner = format!("/accounts/{owner_id}/disable");
     assert_eq!(
-        post(&app, &disable_owner, Value::Null, &owner, S::CONFLICT).await["code"],
+        post(
+            &app,
+            &disable_owner,
+            json!({"expected_revision":1}),
+            &owner,
+            S::CONFLICT
+        )
+        .await["code"],
         "last_org_owner"
     );
 }
@@ -913,7 +920,7 @@ async fn scoped_credentials_exchange_once_and_revoke_under_live_authority() {
     post(
         &app,
         &format!("/accounts/{member_id}/disable"),
-        Value::Null,
+        json!({"expected_revision":1}),
         &owner,
         S::NO_CONTENT,
     )

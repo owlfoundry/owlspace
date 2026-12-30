@@ -177,7 +177,8 @@ impl AuthService {
             .merge(super::webhooks::routes())
             .merge(super::dispatch::routes(Surface::Browser))
             .merge(super::channels::routes(Surface::Browser, files))
-            .merge(super::kanban::routes(
+            .merge(super::kanban::routes(Surface::Browser, files))
+            .merge(super::attachments::routes(
                 Surface::Browser,
                 files,
                 &download_signer,
@@ -192,7 +193,8 @@ impl AuthService {
             .merge(super::feed::machine_routes())
             .merge(file_http::routes(Surface::Machine, files, &download_signer))
             .merge(super::channels::routes(Surface::Machine, files))
-            .merge(super::kanban::routes(
+            .merge(super::kanban::routes(Surface::Machine, files))
+            .merge(super::attachments::routes(
                 Surface::Machine,
                 files,
                 &download_signer,
@@ -505,7 +507,7 @@ async fn change_account(
     session: VerifiedSession,
     account: Uuid,
     change: BrowserAccountChange,
-    expected_revision: Option<i64>,
+    expected_revision: i64,
 ) -> Result<StatusCode> {
     service
         .limiter
@@ -535,8 +537,7 @@ async fn change_account(
     service
         .fence_fixed_account_policy(&mut guard, Some(session.account_id()))
         .await?;
-    let revision = expected_revision.unwrap_or_else(|| guard.revision());
-    guard.commit_applied(revision).await?;
+    guard.commit_applied(expected_revision).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -544,23 +545,14 @@ async fn disable(
     State(service): State<AuthService>,
     BrowserMutation(session): BrowserMutation,
     Path(account): Path<Uuid>,
-    body: Bytes,
+    Json(input): Json<AccountChangeRequest>,
 ) -> Result<StatusCode> {
-    let expected_revision = if body.is_empty() {
-        None
-    } else {
-        Some(
-            serde_json::from_slice::<AccountChangeRequest>(&body)
-                .map_err(|_| AuthError::Invalid)?
-                .expected_revision,
-        )
-    };
     change_account(
         service,
         session,
         account,
         BrowserAccountChange::Suspend,
-        expected_revision,
+        input.expected_revision,
     )
     .await
 }
@@ -576,7 +568,7 @@ async fn restore(
         session,
         account,
         BrowserAccountChange::Restore,
-        Some(input.expected_revision),
+        input.expected_revision,
     )
     .await
 }
@@ -592,7 +584,7 @@ async fn revoke_all_sessions(
         session,
         account,
         BrowserAccountChange::RevokeSessions,
-        Some(input.expected_revision),
+        input.expected_revision,
     )
     .await
 }

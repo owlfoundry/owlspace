@@ -18,7 +18,6 @@ use crate::{
 
 mod activity;
 mod artifacts;
-pub(crate) mod attachments;
 mod attention;
 mod boards;
 mod cards;
@@ -56,7 +55,7 @@ pub use comments::{
 };
 pub(crate) use comments::{
     attachment_rows, comment_card_bytes, comment_detail, comment_link_rows, comment_links,
-    comment_page_limit, comment_rows, comment_upload_prefix, file_error as comment_file_error,
+    comment_page_limit, comment_rows, comment_upload_prefix,
 };
 pub use organization::{
     DefinitionChange, DefinitionMutation, Label, LabelFields, Milestone, MilestoneFields,

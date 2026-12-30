@@ -1,4 +1,5 @@
 # Install the verified OwlSpace CLI into the current user's standalone location.
+[CmdletBinding(PositionalBinding = $false)]
 param(
     [string] $Version,
     [string] $Source = $(if ($env:OWLSPACE_INSTALL_SOURCE) { $env:OWLSPACE_INSTALL_SOURCE } else { 'auto' }),
@@ -25,7 +26,7 @@ function Stop-ExistingInstall {
     elseif ($source -ne 'auto') { $command += " --source $source" }
     $message = "Kept the existing path at $executable. Run owlspace upgrade to replace the executable safely:`n$command"
     if ($version) {
-        $message += "`nTo install an older release with --version, first drain and uninstall the existing standalone install."
+        $message += "`nTo install an older release with -Version, first drain and uninstall the existing standalone install."
     }
     throw $message
 }
@@ -182,30 +183,6 @@ $versionPattern = '(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-rc
 
 try {
     if ($Help) { Show-Usage; return }
-    # Preserve the hyphenated aliases accepted by previous installer versions.
-    for ($i = 0; $i -lt $args.Count; $i++) {
-        $option = $args[$i]
-        switch -Regex ($option) {
-            '^--?version$' {
-                if (++$i -ge $args.Count) { throw "$option requires a value" }
-                $version = [string] $args[$i]
-            }
-            '^--?source$' {
-                if (++$i -ge $args.Count) { throw "$option requires a value" }
-                $source = [string] $args[$i]
-            }
-            '^--?base-?url$' {
-                if (++$i -ge $args.Count -or -not $args[$i]) { throw "$option requires a value" }
-                $baseUrl = [string] $args[$i]
-            }
-            '^--?no-?daemon$' { $noDaemon = $true }
-            '^--?auto-?upgrade$' { $autoUpgrade = $true }
-            '^--?no-?modify-?path$' { $modifyPath = $false }
-            '^--?force$' { $force = $true }
-            '^(-h|--?help)$' { Show-Usage; return }
-            default { throw "Unknown option: $option" }
-        }
-    }
     if ($version -or $PSBoundParameters.ContainsKey('Version')) {
         $version = $version -creplace '^v', ''
         if ($version -cnotmatch "\A$versionPattern\z") { throw 'Invalid release version' }
@@ -236,7 +213,7 @@ try {
     $executable = Join-Path $binDir 'owlspace.exe'
     $current = Get-Command owlspace -ErrorAction SilentlyContinue
     if ($current.Path -match '[\\/](scoop|winget|windowsapps|chocolatey)[\\/]|[\\/]\.cargo[\\/]bin[\\/]' -and -not $force) {
-        throw "Package-managed OwlSpace found at $($current.Path). Use its package manager or pass --force to install a separate standalone copy."
+        throw "Package-managed OwlSpace found at $($current.Path). Use its package manager or pass -Force to install a separate standalone copy."
     }
     Assert-LocalPath $programs -Directory
     Assert-LocalPath $binDir -Directory
@@ -351,7 +328,7 @@ try {
         Write-Host "PATH resolves owlspace to $($current.Path)."
     }
     if ($noDaemon) {
-        Write-Host 'User daemon registration skipped (--no-daemon).'
+        Write-Host 'User daemon registration skipped (-NoDaemon).'
     } else {
         $started = $false
         try {

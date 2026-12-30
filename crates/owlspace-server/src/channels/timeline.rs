@@ -240,11 +240,11 @@ impl Operation<'_, '_> {
             self.require_post(tx, &channel).await?;
         }
         let cutoff = if attachment.is_some() {
-            crate::kanban::attachments::retention_cutoff(self.auth.auth, tx, self.scope).await?
+            crate::files::chat::retention_cutoff(self.auth.auth, tx, self.scope).await?
         } else {
             None
         };
-        let ids = crate::kanban::attachments::AttachmentOwner::Message(id)
+        let ids = crate::files::chat::AttachmentOwner::Message(id)
             .live_ids(tx, self.scope, attachment, cutoff)
             .await?;
         if attachment.is_some() && ids.is_empty() {
@@ -261,7 +261,7 @@ impl Operation<'_, '_> {
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(channel.id).bind(id)
             .bind(self.actor.account()).bind(self.actor.agent_id()).bind(now).bind(attachment.is_none())
             .fetch_one(&mut **tx).await?;
-        crate::kanban::attachments::remove(tx, self.scope, &ids, now).await?;
+        crate::files::chat::remove(tx, self.scope, &ids, now).await?;
         Ok(Mutation {
             channel,
             message: Some(message),

@@ -16,7 +16,6 @@ use crate::{
     },
     dispatch::ObserverEffects,
     jobs::JobRunner,
-    kanban::comment_file_error,
 };
 
 mod access;
@@ -877,7 +876,11 @@ impl<'a> Channels<'a> {
                 key,
                 (channel_id, target, content, &[]),
             )?;
-            if let Some(id) = request.replay(&mut tx).await.map_err(comment_file_error)? {
+            if let Some(id) = request
+                .replay(&mut tx)
+                .await
+                .map_err(crate::files::FileError::from)?
+            {
                 let committed = op
                     .replayed_message(&mut tx, channel, can_read, id, target)
                     .await?;
@@ -933,7 +936,7 @@ impl<'a> Channels<'a> {
             request
                 .record(&mut tx, message)
                 .await
-                .map_err(comment_file_error)?;
+                .map_err(crate::files::FileError::from)?;
         }
         if let Caller::Managed(managed) = caller {
             managed

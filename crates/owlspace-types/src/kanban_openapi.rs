@@ -12,9 +12,11 @@ struct KanbanAttachmentConflict;
 
 impl PartialSchema for KanbanAttachmentConflict {
     fn schema() -> RefOr<Schema> {
-        // Both conflicts can match the generic KanbanConflict shape via its string code.
+        // Both conflicts can match the generic RevisionConflict shape via its string code.
         AnyOfBuilder::new()
-            .item(Ref::from_schema_name(dto::KanbanConflict::name()))
+            .item(Ref::from_schema_name(
+                crate::discussion::RevisionConflict::name(),
+            ))
             .item(Ref::from_schema_name(SpaceFileConflict::name()))
             .into()
     }
@@ -23,14 +25,14 @@ impl PartialSchema for KanbanAttachmentConflict {
 impl ToSchema for KanbanAttachmentConflict {
     fn schemas(schemas: &mut Vec<(String, RefOr<Schema>)>) {
         schemas.push((
-            dto::KanbanConflict::name().into(),
-            dto::KanbanConflict::schema(),
+            crate::discussion::RevisionConflict::name().into(),
+            crate::discussion::RevisionConflict::schema(),
         ));
         schemas.push((
             SpaceFileConflict::name().into(),
             SpaceFileConflict::schema(),
         ));
-        dto::KanbanConflict::schemas(schemas);
+        crate::discussion::RevisionConflict::schemas(schemas);
         SpaceFileConflict::schemas(schemas);
     }
 }
@@ -88,7 +90,7 @@ macro_rules! workspace_paths {
         }
         macro_rules! write_route {
             ($name:ident, $method:ident $path:literal, $params:tt, $status:literal, $body:ty, request_body $request:tt) => {
-                write_route!(@body $name, $method $path, $params, $status, $body, request_body $request, dto::KanbanConflict);
+                write_route!(@body $name, $method $path, $params, $status, $body, request_body $request, crate::discussion::RevisionConflict);
             };
             ($name:ident, $method:ident $path:literal, $params:tt, $status:literal, $body:ty, request_body $request:tt, conflict $conflict:ty) => {
                 write_route!(@body $name, $method $path, $params, $status, $body, request_body $request, $conflict);
@@ -102,7 +104,7 @@ macro_rules! workspace_paths {
             ($name:ident, $method:ident $path:literal, $params:tt, $status:literal, $body:ty) => {
                 endpoint!($name, $method $path, ($($write)*), $params,
                     ((status = $status, body = $body),
-                        (status = 409, description = "Revision or workflow fence conflict", body = dto::KanbanConflict),
+                        (status = 409, description = "Revision or workflow fence conflict", body = crate::discussion::RevisionConflict),
                         (status = "default", body = AuthFailure)));
             };
         }
@@ -151,11 +153,11 @@ macro_rules! workspace_paths {
         endpoint!(get_card_comment, get "/cards/{card}/comments/{comment}", ($($read)*),
             (("card" = String, Path), ("comment" = Uuid, Path), ("expected_revision" = Option<i64>, Query, minimum = 1)),
             ((status = 200, body = dto::Comment $(, headers($($cursor)*))?),
-             (status = 409, body = dto::KanbanConflict), (status = "default", body = AuthFailure)));
+             (status = 409, body = crate::discussion::RevisionConflict), (status = "default", body = AuthFailure)));
         write_route!(create_card_comment, post "/cards/{card}/comments", (("card" = String, Path), ("Idempotency-Key" = String, Header)), 201, dto::ResourceRevision, request_body (content = dto::WriteComment), conflict KanbanAttachmentConflict);
         write_route!(edit_card_comment, patch "/cards/{card}/comments/{comment}", (("card" = String, Path), ("comment" = Uuid, Path), ("Idempotency-Key" = String, Header)), 200, dto::ResourceRevision, request_body (content = dto::WriteComment), conflict KanbanAttachmentConflict);
         endpoint!(delete_card_comment, delete "/cards/{card}/comments/{comment}", ($($write)*), (("card" = String, Path), ("comment" = Uuid, Path), ("expected_revision" = i64, Query)),
-            ((status = 204, description = "Comment deleted"), (status = 409, body = dto::KanbanConflict), (status = "default", body = AuthFailure)));
+            ((status = 204, description = "Comment deleted"), (status = 409, body = crate::discussion::RevisionConflict), (status = "default", body = AuthFailure)));
         read!(list_card_activity, "/cards/{card}/activity", (("card" = String, Path)), [dto::CardActivity]);
         write_route!(open_blocking_gate, post "/cards/{card}/blocking-gates", (("card" = String, Path)), 201, dto::OpenedBlockingGate, request_body (content = dto::OpenBlockingGate));
         write_route!(resolve_blocking_gate, post "/cards/{card}/blocking-gates/{gate}/resolve", (("card" = String, Path), ("gate" = Uuid, Path)), 200, dto::CardMutation, request_body (content = dto::ResolveBlockingGate));
@@ -165,8 +167,8 @@ macro_rules! workspace_paths {
             request_body (content = inline(Payload), content_type = "application/octet-stream"));
         endpoint!(cancel_comment_upload, delete "/cards/{card}/comments/upload-intents/{intent}", ($($write)*), (("card" = String, Path), ("intent" = Uuid, Path)),
             ((status = 204, description = "Upload cancelled"), (status = 409, body = SpaceFileConflict), (status = "default", body = AuthFailure)));
-        read!(list_comment_attachments, "/cards/{card}/comments/{comment}/attachments", (("card" = String, Path), ("comment" = Uuid, Path)), [dto::Attachment]);
-        read!(get_attachment, "/attachments/{id}", (("id" = Uuid, Path)), dto::Attachment);
+        read!(list_comment_attachments, "/cards/{card}/comments/{comment}/attachments", (("card" = String, Path), ("comment" = Uuid, Path)), [crate::discussion::Attachment]);
+        read!(get_attachment, "/attachments/{id}", (("id" = Uuid, Path)), crate::discussion::Attachment);
         endpoint!(remove_attachment, delete "/attachments/{id}", ($($write)*), (("id" = Uuid, Path), ("expected_revision" = i64, Query)),
             ((status = 204, description = "Attachment removed"), (status = 409, body = KanbanAttachmentConflict), (status = "default", body = AuthFailure)));
         endpoint!(download_attachment, post "/attachments/{id}/download", ($($write)*), (("id" = Uuid, Path)),
@@ -174,7 +176,7 @@ macro_rules! workspace_paths {
         endpoint!(preview_attachment, post "/attachments/{id}/preview", ($($write)*), (("id" = Uuid, Path)),
             ((status = 200, body = SpaceFileDownload), (status = 400, description = "Media type or backend does not support safe preview", body = AuthFailure),
                 (status = 409, body = SpaceFileConflict), (status = 429, body = AuthFailure), (status = "default", body = AuthFailure)));
-        write_route!(promote_attachment, post "/attachments/{id}/promote", (("id" = Uuid, Path)), 200, SpaceFileVersion, request_body (content = dto::PromoteAttachment), conflict KanbanAttachmentConflict);
+        write_route!(promote_attachment, post "/attachments/{id}/promote", (("id" = Uuid, Path)), 200, SpaceFileVersion, request_body (content = crate::discussion::PromoteAttachment), conflict KanbanAttachmentConflict);
 
         #[derive(OpenApi)]
         #[openapi(paths(list_boards, create_board, get_board, update_board, list_columns, create_column,
@@ -206,8 +208,8 @@ macro_rules! attachment_list {
     ([$($security:tt)*]) => {
     endpoint!(list_workspace_attachments, get "/attachments", ($($security)*),
         (("limit" = Option<u16>, Query, description = "Page size from 1 to 100; defaults to 50"),
-         ("cursor" = Option<String>, Query), ("owner_kind" = Option<dto::AttachmentOwnerKind>, Query)),
-        ((status = 200, body = dto::AttachmentPage, description = "Page of visible Card comment and Channel message attachment metadata"),
+         ("cursor" = Option<String>, Query), ("owner_kind" = Option<crate::discussion::AttachmentOwnerKind>, Query)),
+        ((status = 200, body = crate::discussion::AttachmentPage, description = "Page of visible Card comment and Channel message attachment metadata"),
          (status = "default", body = AuthFailure)));
     };
 }

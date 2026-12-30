@@ -464,7 +464,10 @@ impl<C> WorkspaceClient<C> {
         json(request)
     );
     endpoint!(
-        list_comment_attachments(card: &str, comment: Uuid) -> Vec<dto::Attachment>,
+        list_comment_attachments(
+            card: &str,
+            comment: Uuid,
+        ) -> Vec<owlspace_types::discussion::Attachment>,
         Kanban,
         json,
         GET,
@@ -474,14 +477,17 @@ impl<C> WorkspaceClient<C> {
         )
     );
     endpoint!(
-        get_attachment(id: Uuid) -> dto::Attachment,
+        get_attachment(id: Uuid) -> owlspace_types::discussion::Attachment,
         Kanban,
         json,
         GET,
         format!("/attachments/{id}")
     );
     endpoint!(
-        promote_attachment(id: Uuid, request: &dto::PromoteAttachment) -> SpaceFileVersion,
+        promote_attachment(
+            id: Uuid,
+            request: &owlspace_types::discussion::PromoteAttachment,
+        ) -> SpaceFileVersion,
         Kanban,
         json,
         POST,

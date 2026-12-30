@@ -30,6 +30,7 @@ pub mod mcp;
 pub mod memory;
 mod memory_openapi;
 pub mod pages;
+pub mod portable_path;
 pub mod runtime_accounts;
 pub mod skills;
 mod skills_openapi;
@@ -38,7 +39,7 @@ mod webhooks_openapi;
 pub mod ws;
 pub use ws::{GatewayPushRequest, GatewayPushResponse};
 
-use auth_openapi::{BrowserProofSchemes, OptionalAccountDisableBody};
+use auth_openapi::BrowserProofSchemes;
 use fleet_openapi::FleetBearerSchemes;
 use serde::{Deserialize, Serialize};
 use utoipa::{
@@ -706,7 +707,7 @@ mod openapi_paths {
         administration_openapi::revoke_workspace_invite,
         administration_openapi::mint_workspace_invite,
         administration_openapi::preview_invite,
-        auth_openapi::setup, auth_openapi::setup_available,
+        auth_openapi::setup, auth_openapi::setup_available, ws::browser_socket,
         auth_openapi::local_login, auth_openapi::local_signup, auth_openapi::register_with_invite,
         auth_openapi::accept_invite, auth_openapi::read_session, auth_openapi::renew_session, auth_openapi::logout,
         auth_openapi::change_password, auth_openapi::complete_password_reset,
@@ -845,11 +846,11 @@ mod openapi_paths {
         (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = dispatch_openapi::browser::WorkspaceDispatch),
         (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = automation_openapi::browser::WorkspaceAutomation),
         (path = "/api/browser/organizations/{org}/workspaces/{workspace}", api = webhooks_openapi::workspace::WorkspaceWebhooks)),
-    modifiers(&BrowserProofSchemes, &OptionalAccountDisableBody),
+    modifiers(&BrowserProofSchemes),
     components(schemas(
         channels::ChannelMemberKind,
         fleet::RuntimeCatalogHarness,
-        kanban::AttachmentOwnerKind,
+        discussion::AttachmentOwnerKind,
         connectors::ConnectorFilter,
         memory::MemoryScope,
         skills::SkillFilter,
@@ -943,7 +944,7 @@ pub struct BrowserOpenApi;
         pages::PageUnpublishRequest,
         pages::PageUnpublishResponse,
         skills::SkillFilter,
-        kanban::AttachmentOwnerKind,
+        discussion::AttachmentOwnerKind,
     ))
 )]
 pub struct MachineOpenApi;
@@ -1108,9 +1109,13 @@ mod tests {
     }
 
     #[test]
-    fn browser_account_disable_body_can_be_omitted_but_cannot_be_null() {
+    fn browser_account_disable_requires_the_revisioned_body() {
         let body = &BROWSER_OPENAPI["paths"]["/api/browser/accounts/{account}/disable"]["post"]["requestBody"];
-        assert_eq!(body["required"], false);
+        assert_eq!(body["required"], true);
+        assert_eq!(
+            BROWSER_OPENAPI["components"]["schemas"]["AccountChangeRequest"]["required"],
+            serde_json::json!(["expected_revision"])
+        );
         assert_eq!(
             body["content"]["application/json"]["schema"],
             serde_json::json!({"$ref": "#/components/schemas/AccountChangeRequest"})
@@ -1359,7 +1364,7 @@ mod tests {
             assert_eq!(
                 doc["components"]["schemas"]["KanbanAttachmentConflict"]["anyOf"],
                 serde_json::json!([
-                    {"$ref":"#/components/schemas/KanbanConflict"},
+                    {"$ref":"#/components/schemas/RevisionConflict"},
                     {"$ref":"#/components/schemas/SpaceFileConflict"},
                 ])
             );
@@ -1429,7 +1434,7 @@ mod tests {
             assert_eq!(
                 doc["components"]["schemas"]["MessageWriteConflict"]["anyOf"],
                 serde_json::json!([
-                    {"$ref":"#/components/schemas/KanbanConflict"},
+                    {"$ref":"#/components/schemas/RevisionConflict"},
                     {"$ref":"#/components/schemas/ThreadEpochConflict"},
                     {"$ref":"#/components/schemas/SpaceFileConflict"},
                 ])

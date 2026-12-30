@@ -14,6 +14,7 @@ use crate::{
     authority::{AuthorityError, WorkspaceAction, WorkspaceScope},
     files::{
         FileActor, FileCaller, FileError, FileFuture, SpaceFiles, Upload, UploadIntent,
+        chat as attachments,
         chat::{ChatDownload, ChatFile, ChatOwner, ChatSource, Promotion},
         intents,
         store::DownloadTarget,
@@ -22,7 +23,7 @@ use crate::{
 };
 
 use super::{
-    Actor, Caller, Card, Committed, Kanban, KanbanError, Operation, Result, Revision, attachments,
+    Actor, Caller, Card, Committed, Kanban, KanbanError, Operation, Result, Revision,
     attention::Idempotency,
     links::{CardLinkScope, CardReference, scan_card_references},
 };

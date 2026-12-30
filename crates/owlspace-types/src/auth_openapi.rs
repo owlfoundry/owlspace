@@ -20,7 +20,10 @@ impl Modify for BrowserProofSchemes {
         let components = api.components.get_or_insert_with(Default::default);
         components.add_security_scheme(
             "browser_session",
-            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::new("__Host-owlspace-session"))),
+            SecurityScheme::ApiKey(ApiKey::Cookie(ApiKeyValue::with_description(
+                "__Host-owlspace-session",
+                "The __Host-owlspace-session-binding cookie must match when present.",
+            ))),
         );
         components.add_security_scheme(
             "csrf",
@@ -30,24 +33,6 @@ impl Modify for BrowserProofSchemes {
             "origin",
             SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::new("Origin"))),
         );
-    }
-}
-
-pub(crate) struct OptionalAccountDisableBody;
-
-impl Modify for OptionalAccountDisableBody {
-    fn modify(&self, api: &mut utoipa::openapi::OpenApi) {
-        // Utoipa's Option<T> also admits JSON null. Legacy suspension omits the body entirely.
-        let Some(utoipa::openapi::RefOr::T(body)) = api
-            .paths
-            .paths
-            .get_mut("/api/browser/accounts/{account}/disable")
-            .and_then(|path| path.post.as_mut())
-            .and_then(|post| post.request_body.as_mut())
-        else {
-            panic!("disable operation declares an inline request body");
-        };
-        body.required = Some(utoipa::openapi::Required::False);
     }
 }
 
@@ -118,7 +103,7 @@ json_endpoint!(owner_list_accounts, get "/api/browser/accounts", 200 "Fixed Orga
     params(("status" = AccountStatus, Query), ("cursor" = Option<Uuid>, Query), ("limit" = Option<u16>, Query, minimum = 1, maximum = 100)),
     security(("browser_session" = [])));
 endpoint!(owner_disable_account, post "/api/browser/accounts/{account}/disable", 204 "Account disabled and credentials revoked",
-    params(("account" = Uuid, Path)), request_body(content = AccountChangeRequest, description = "Omit the body for legacy suspension using the current revision under lock."),
+    params(("account" = Uuid, Path)), request_body(content = AccountChangeRequest),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
 endpoint!(owner_restore_account, post "/api/browser/accounts/{account}/restore", 204 "Account restored",
     params(("account" = Uuid, Path)), request_body(content = AccountChangeRequest),

@@ -146,7 +146,7 @@ Organization-scoped audit and idempotency rows identify a human by account. Work
 
 ## Account change transactions
 
-`accounts.access_revision` is a positive `bigint`, initially `1`. Increment it for effective administrative changes, the first application of a new upstream disable, and each explicit all-session revocation. Repeating a state is a no-op unless explicit suspension replaces upstream recovery eligibility with local suspension. Logout does not change this revision. Reject a stale expected revision with `409`; the legacy bodyless disable uses the revision read under the account lock.
+`accounts.access_revision` is a positive `bigint`, initially `1`. Increment it for effective administrative changes, the first application of a new upstream disable, and each explicit all-session revocation. Repeating a state is a no-op unless explicit suspension replaces upstream recovery eligibility with local suspension. Logout does not change this revision. Browser account changes require an expected revision. Reject a stale value with `409`.
 
 For reactivation of a bound identity take the subject advisory lock first. Lock actor and target account rows in one deduplicated UUID-ordered set, then the fixed Organization if checking its last active owner. Lock the affected Workspace union once in UUID order before resource locks: include the affected Browser and owner-bound Machine carriers, live deliveries, and direct claims. Revalidate live authority and the affected set under the fences. For session-only revocation, the carrier set is Browser-only. No target lock is acquired after an Organization or Workspace fence.
 
