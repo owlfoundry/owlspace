@@ -22,7 +22,7 @@ use owlspace_types::{
 use uuid::Uuid;
 
 use super::{
-    AccountChange, AuthError, AuthService, Result, Secret,
+    AccountChange, AuthError, AuthService, BrowserSessionCookie, Result, Secret, SessionAuthMethod,
     owlauth::{CALLBACK, CallbackFailure, PENDING_COOKIE_MAX_AGE},
     session::{COOKIE, NewSession, SESSION_BINDING_COOKIE, VerifiedSession, cookie},
 };
@@ -275,10 +275,39 @@ fn session_cookie_age(expires_at: time::OffsetDateTime) -> u32 {
         .expect("cookie age is bounded by SESSION_COOKIE_MAX_AGE")
 }
 
-fn set_login_cookies(headers: &mut HeaderMap, secret: &Secret, age: u32) -> Result<()> {
-    set_cookie(headers, COOKIE, &secret.encode(""), age)?;
+fn write_session_cookie(
+    response: &mut Response,
+    value: &str,
+    change: BrowserSessionCookie,
+) -> Result<()> {
+    let age = match change {
+        BrowserSessionCookie::Issued { max_age_secs, .. }
+        | BrowserSessionCookie::Renewed { max_age_secs, .. } => max_age_secs,
+        BrowserSessionCookie::Cleared => 0,
+    };
+    set_cookie(response.headers_mut(), COOKIE, value, age)?;
+    response.extensions_mut().insert(change);
+    Ok(())
+}
+
+fn set_login_cookies(
+    response: &mut Response,
+    secret: &Secret,
+    account_id: Uuid,
+    max_age_secs: u32,
+    method: SessionAuthMethod,
+) -> Result<()> {
+    write_session_cookie(
+        response,
+        &secret.encode(""),
+        BrowserSessionCookie::Issued {
+            account_id,
+            max_age_secs,
+            method,
+        },
+    )?;
     set_cookie(
-        headers,
+        response.headers_mut(),
         SESSION_BINDING_COOKIE,
         secret
             .id
@@ -304,11 +333,18 @@ async fn setup(
     Ok((StatusCode::CREATED, Json(HumanAccount { account_id })))
 }
 
-fn establish(session: NewSession) -> Result<impl IntoResponse> {
+fn establish(session: NewSession) -> Result<Response> {
     let (secret, body) = session.into_session();
-    let mut headers = HeaderMap::new();
-    set_login_cookies(&mut headers, &secret, SESSION_COOKIE_MAX_AGE)?;
-    Ok((headers, Json(body)))
+    let account_id = body.account_id;
+    let mut response = Json(body).into_response();
+    set_login_cookies(
+        &mut response,
+        &secret,
+        account_id,
+        SESSION_COOKIE_MAX_AGE,
+        SessionAuthMethod::Password,
+    )?;
+    Ok(response)
 }
 
 async fn login(
@@ -367,15 +403,24 @@ async fn renew_session(
     headers: HeaderMap,
 ) -> Result<impl IntoResponse> {
     let proof = cookie(&headers, COOKIE).ok_or(AuthError::Unauthorized)?;
-    let mut response = HeaderMap::new();
+    let mut response = StatusCode::NO_CONTENT.into_response();
     let renewal = service.renew_idle_session(&session).await?;
     if let Some(expires_at) = renewal.cookie_expires_at {
-        set_cookie(&mut response, COOKIE, proof, session_cookie_age(expires_at))?;
+        write_session_cookie(
+            &mut response,
+            proof,
+            BrowserSessionCookie::Renewed {
+                account_id: session.account_id(),
+                max_age_secs: session_cookie_age(expires_at),
+            },
+        )?;
     }
     if let Some(delay) = renewal.retry_after_ms {
-        response.insert("x-owlspace-renew-after-ms", HeaderValue::from(delay));
+        response
+            .headers_mut()
+            .insert("x-owlspace-renew-after-ms", HeaderValue::from(delay));
     }
-    Ok((StatusCode::NO_CONTENT, response))
+    Ok(response)
 }
 
 async fn logout(
@@ -383,10 +428,10 @@ async fn logout(
     PasswordMutation(session): PasswordMutation,
 ) -> Result<impl IntoResponse> {
     service.logout(&session).await?;
-    let mut headers = HeaderMap::new();
-    set_cookie(&mut headers, COOKIE, "", 0)?;
-    set_cookie(&mut headers, OWLAUTH_PENDING, "", 0)?;
-    Ok(revocation_response((StatusCode::NO_CONTENT, headers)))
+    let mut response = revocation_response(StatusCode::NO_CONTENT);
+    write_session_cookie(&mut response, "", BrowserSessionCookie::Cleared)?;
+    set_cookie(response.headers_mut(), OWLAUTH_PENDING, "", 0)?;
+    Ok(response)
 }
 
 async fn owner_create(
@@ -404,9 +449,9 @@ async fn change_password(
     Json(input): Json<PasswordChange>,
 ) -> Result<impl IntoResponse> {
     service.change_password(&session, input).await?;
-    let mut headers = HeaderMap::new();
-    set_cookie(&mut headers, COOKIE, "", 0)?;
-    Ok(revocation_response((StatusCode::NO_CONTENT, headers)))
+    let mut response = revocation_response(StatusCode::NO_CONTENT);
+    write_session_cookie(&mut response, "", BrowserSessionCookie::Cleared)?;
+    Ok(response)
 }
 
 async fn issue_reset(
@@ -716,10 +761,17 @@ async fn owlauth_callback(
             service.validate_owlauth_callback(pending, query.as_deref().unwrap_or_default())?;
         let prior = service.replaced_session(&headers).await?;
         login.ensure_fresh()?;
-        let (secret, expires_at, return_to) = service.finish_owlauth(login, prior).await?;
-        let mut headers = HeaderMap::new();
-        set_login_cookies(&mut headers, &secret, session_cookie_age(expires_at))?;
-        Ok::<_, CallbackFailure>((headers, Redirect::to(&return_to)).into_response())
+        let (secret, account_id, expires_at, return_to) =
+            service.finish_owlauth(login, prior).await?;
+        let mut response = Redirect::to(&return_to).into_response();
+        set_login_cookies(
+            &mut response,
+            &secret,
+            account_id,
+            session_cookie_age(expires_at),
+            SessionAuthMethod::OwlAuth,
+        )?;
+        Ok::<_, CallbackFailure>(response)
     }
     .await;
     let (mut response, clear_pending) = match finish {

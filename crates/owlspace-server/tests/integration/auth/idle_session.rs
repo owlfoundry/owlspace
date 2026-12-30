@@ -1,5 +1,6 @@
 use super::*;
 use axum::{body::Body, http::Request, response::Response};
+use owlspace_server::auth::BrowserSessionCookie;
 use tower::ServiceExt;
 
 const SESSION: &str = "/api/browser/auth/session";
@@ -57,6 +58,12 @@ async fn fixed_local_session_reports_no_capability_and_keeps_its_deadline() {
     let response = renew(&app, &browser).await;
     assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
     assert!(!response.headers().contains_key(header::SET_COOKIE));
+    assert!(
+        response
+            .extensions()
+            .get::<BrowserSessionCookie>()
+            .is_none()
+    );
     expect(response, S::NO_CONTENT).await;
     assert_eq!(expiry(&pool).await, old);
 
@@ -128,6 +135,13 @@ async fn real_activity_slides_past_the_original_deadline_and_returns_the_same_pr
         .unwrap()
         .parse()
         .unwrap();
+    assert_eq!(
+        response.extensions().get::<BrowserSessionCookie>(),
+        Some(&BrowserSessionCookie::Renewed {
+            account_id: serde_json::from_value(context["account_id"].clone()).unwrap(),
+            max_age_secs: u32::try_from(age).unwrap(),
+        })
+    );
     expect(response, S::NO_CONTENT).await;
     let committed = expiry(&pool).await;
     assert!((before + Duration::hours(168)..=after + Duration::hours(168)).contains(&committed));
@@ -229,6 +243,10 @@ async fn concurrent_logout_invalidates_even_the_cookie_from_a_committed_renewal(
         !cleared
             .iter()
             .any(|value| value.starts_with(browser::SESSION_BINDING_COOKIE))
+    );
+    assert_eq!(
+        logout.extensions().get::<BrowserSessionCookie>(),
+        Some(&BrowserSessionCookie::Cleared)
     );
     expect(logout, S::NO_CONTENT).await;
     // Either lock order is valid. A renewal response applied after logout still

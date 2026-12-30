@@ -13,8 +13,9 @@ use crate::{
 };
 
 use super::{
-    ChannelInput, DeliveryInput, ManagedHistory, ManagedWorkerFence, ObserverEffects, input,
-    managed::Worker,
+    ChannelInput, DeliveryInput, ExecutionTarget, ManagedHistory, ManagedWorkerFence,
+    ObserverEffects, input,
+    managed::{Worker, attention_blocker_in},
     store::{self, Admission, AdmissionPolicy, AnchorState, Delivery, Key, Policy},
 };
 
@@ -113,7 +114,7 @@ pub enum Refusal {
     Deferred(AttentionBlocker),
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, sqlx::FromRow)]
 pub struct AttentionBlocker {
     pub delivery_id: Uuid,
     pub claim_generation: Uuid,
@@ -394,12 +395,20 @@ impl Dispatch {
                 (TransportDisposition::Accepted, Some(claim_by))
             }
             Some(Refusal::Deferred(blocker)) => {
-                let valid:bool=sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM deliveries WHERE
-                    (organization_id,workspace_id,id,claim_generation,channel_id,target_agent_id)=($1,$2,$3,$4,$5,$6)
-                    AND purpose='attention' AND state='claimed' AND lease_until>clock_timestamp())")
-                    .bind(s.organization_id).bind(s.workspace_id).bind(blocker.delivery_id).bind(blocker.claim_generation)
-                    .bind(d.channel_id).bind(d.target_agent_id).fetch_one(&mut *tx).await?;
-                if !valid {
+                let attempt = AttemptFence {
+                    workspace: s,
+                    delivery_id: key.id,
+                    attempt_generation: d.attempt_generation,
+                };
+                let target = ExecutionTarget {
+                    workspace: s,
+                    machine_id: d.machine_id,
+                    agent_id: d.target_agent_id,
+                };
+                if attention_blocker_in(&mut tx, attempt, target, Some(blocker), false)
+                    .await?
+                    .is_none()
+                {
                     return Err(DeliveryError::Stale);
                 }
                 sqlx::query("UPDATE deliveries SET state='parked',reason='deferred',retry_at=NULL,claim_by=NULL,
@@ -572,34 +581,26 @@ impl Dispatch {
                 )
                 .await?;
         }
-        if worker.is_some() {
-            // This transaction already holds the Workspace fence. Serialize the blocker
-            // check with claim and completion on every Core replica.
-            if d.purpose == "attention"
-                && let Some(channel) = d.channel_id
+        // The Workspace fence serializes blocker detection with claim and completion.
+        if worker.is_some() && d.purpose == "attention" && d.channel_id.is_some() {
+            let target = ExecutionTarget {
+                workspace: k.scope,
+                machine_id: d.machine_id,
+                agent_id: d.target_agent_id,
+            };
+            if let Some(blocker) =
+                attention_blocker_in(&mut tx, attempt, target, None, false).await?
             {
-                let blocker: Option<(Uuid, Uuid)> = sqlx::query_as(
-                    "SELECT id,claim_generation FROM deliveries
-                    WHERE (organization_id,workspace_id,channel_id,target_agent_id)=($1,$2,$3,$4)
-                      AND id<>$5 AND state='claimed' AND purpose='attention' AND lease_until>clock_timestamp()
-                    ORDER BY reserved_at,id LIMIT 1"
-                ).bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(channel)
-                 .bind(d.target_agent_id).bind(k.id).fetch_optional(&mut *tx).await?;
-                if let Some((delivery_id, claim_generation)) = blocker {
-                    self.set_transport(
-                        tx,
-                        k,
-                        d,
-                        Some(Refusal::Deferred(AttentionBlocker {
-                            delivery_id,
-                            claim_generation,
-                        })),
-                        true,
-                        admission.replay_ttl,
-                    )
-                    .await?;
-                    return Err(DeliveryError::Stale);
-                }
+                self.set_transport(
+                    tx,
+                    k,
+                    d,
+                    Some(Refusal::Deferred(blocker)),
+                    true,
+                    admission.replay_ttl,
+                )
+                .await?;
+                return Err(DeliveryError::Stale);
             }
         }
         let range = if let Some(range) = d.replay_range() {

@@ -235,6 +235,155 @@ async fn schedule_creation_uses_policy_committed_under_organization_lock() {
 }
 
 #[tokio::test]
+async fn workspace_schedule_change_holds_extra_account_fences_and_commits_pause_atomically() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let extra = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Extra owner')")
+        .bind(extra)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    sqlx::query("CREATE TABLE test_workspace_setting (enabled bool NOT NULL); ")
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    let session = common::auth::verified(&f.auth, &browser).await;
+    let s = Schedules::new(&f.auth);
+    let target = target(&f).await.agent_id;
+    let schedule = s
+        .create(
+            f.scope,
+            human(f.owner),
+            &definition([target]),
+            "extension-schedule",
+        )
+        .await
+        .unwrap();
+    sqlx::query("INSERT INTO schedule_runs (organization_id,workspace_id,id,schedule_id,schedule_revision,
+                 scheduled_for,state,prompt,authorizer_account_id,correlation_id)
+                 VALUES ($1,$2,gen_random_uuid(),$3,$4,clock_timestamp(),'pending','Fixture',$5,gen_random_uuid())")
+        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(schedule.id).bind(schedule.revision)
+        .bind(f.owner).execute(&f.pool).await.unwrap();
+    for commit in [false, true] {
+        let mut tx = f.auth.begin().await.unwrap();
+        let mut locked = s
+            .lock_workspace_change(&mut tx, f.scope, &session, Some(schedule.id), &[extra])
+            .await
+            .unwrap();
+        let binding = locked.schedule().unwrap();
+        assert_eq!(binding.revision, schedule);
+        assert_eq!(binding.state, State::Active);
+        assert_eq!(binding.target_agent_ids, [target]);
+        for (sql, id) in [
+            (
+                "SELECT id FROM accounts WHERE id=$1 FOR NO KEY UPDATE NOWAIT",
+                extra,
+            ),
+            (
+                "SELECT id FROM organizations WHERE id=$1 FOR UPDATE NOWAIT",
+                f.scope.organization_id,
+            ),
+            (
+                "SELECT id FROM workspaces WHERE id=$1 FOR UPDATE NOWAIT",
+                f.scope.workspace_id,
+            ),
+        ] {
+            let error = sqlx::query(sql)
+                .bind(id)
+                .execute(&f.pool)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                error.as_database_error().unwrap().code().as_deref(),
+                Some("55P03")
+            );
+        }
+        sqlx::query("INSERT INTO test_workspace_setting VALUES (false)")
+            .execute(&mut **locked.transaction())
+            .await
+            .unwrap();
+        let effect = locked.pause(schedule, "extension-pause").await.unwrap();
+        assert_eq!(effect.revision().revision, schedule.revision + 1);
+        if commit {
+            tx.commit().await.unwrap();
+            effect.publish(&f.auth);
+        } else {
+            tx.rollback().await.unwrap();
+        }
+        let (run, writes, events): (String, i64, i64) = sqlx::query_as(
+            "SELECT state, (SELECT count(*) FROM test_workspace_setting),
+                (SELECT count(*) FROM workspace_events WHERE resource_id=$1 AND event_type='schedule.pause')
+             FROM schedule_runs WHERE schedule_id=$1",
+        ).bind(schedule.id).fetch_one(&f.pool).await.unwrap();
+        assert_eq!(
+            (run.as_str(), writes, events),
+            if commit {
+                ("superseded", 1, 1)
+            } else {
+                ("pending", 0, 0)
+            }
+        );
+    }
+}
+
+#[tokio::test]
+async fn schedule_list_in_reads_its_uncommitted_pause_and_requires_read_access() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, pool).await;
+    let outsider = Uuid::new_v4();
+    sqlx::query("INSERT INTO accounts (id,display_name) VALUES ($1,'Outsider')")
+        .bind(outsider)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    let session = common::auth::verified(&f.auth, &browser).await;
+    let owner = Caller::Session(&session);
+    let schedules = Schedules::new(&f.auth);
+    let target = target(&f).await.agent_id;
+    let schedule = schedules
+        .create(f.scope, owner, &definition([target]), "list-in-schedule")
+        .await
+        .unwrap();
+    let mut tx = f.auth.begin().await.unwrap();
+    let effect = schedules
+        .lock_workspace_change(&mut tx, f.scope, &session, Some(schedule.id), &[])
+        .await
+        .unwrap()
+        .pause(schedule, "list-in-pause")
+        .await
+        .unwrap();
+    let local = schedules.list_in(&mut tx, f.scope, owner).await.unwrap();
+    assert_eq!(local.len(), 1);
+    assert_eq!(local[0].id, schedule.id);
+    assert_eq!(local[0].state, State::Paused);
+    assert_eq!(local[0].revision, effect.revision().revision);
+    assert_eq!(local[0].target_agent_ids, [target]);
+    assert!(matches!(
+        schedules.list_in(&mut tx, f.scope, human(outsider)).await,
+        Err(AutomationError::Authority(AuthorityError::Denied))
+    ));
+
+    let outside = schedules.list(f.scope, owner).await.unwrap();
+    assert_eq!(outside.len(), 1);
+    assert_eq!(outside[0].id, schedule.id);
+    assert_eq!(outside[0].state, State::Active);
+    assert_eq!(outside[0].revision, schedule.revision);
+    tx.commit().await.unwrap();
+    effect.publish(&f.auth);
+    assert_eq!(
+        schedules.list(f.scope, owner).await.unwrap()[0].state,
+        State::Paused
+    );
+}
+
+#[tokio::test]
 async fn automation_admission_checks_pat_scope_viewer_and_live_agent_ceiling() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;

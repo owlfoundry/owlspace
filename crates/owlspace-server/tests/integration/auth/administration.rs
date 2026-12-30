@@ -107,7 +107,8 @@ fn workspace_row(ctx: &Value, id: Uuid) -> Option<&Value> {
         .find(|row| row["workspace_id"] == json!(id))
 }
 
-struct SessionDiscovery;
+#[derive(Default)]
+struct SessionDiscovery(std::sync::Arc<std::sync::atomic::AtomicUsize>);
 
 impl owlspace_server::CapabilitiesProvider for SessionDiscovery {
     fn browser_capabilities<'a>(
@@ -118,8 +119,9 @@ impl owlspace_server::CapabilitiesProvider for SessionDiscovery {
     ) -> std::pin::Pin<Box<dyn Future<Output = owlspace_server::BrowserCapabilities> + Send + 'a>>
     {
         Box::pin(async move {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             let read_only: String = sqlx::query_scalar("SHOW transaction_read_only")
-                .fetch_one(db)
+                .fetch_one(&mut *db)
                 .await
                 .unwrap();
             assert_eq!(read_only, "on");
@@ -134,49 +136,40 @@ impl owlspace_server::CapabilitiesProvider for SessionDiscovery {
                     dismissible: false,
                 }]
             });
+            // Core must mask the badges even if a provider projects them for an anonymous caller.
+            let mut organization_badges = Vec::new();
+            if let Some(locale) = locale {
+                let organization_id =
+                    sqlx::query_scalar("SELECT id FROM organizations WHERE kind = 'fixed'")
+                        .fetch_one(db)
+                        .await
+                        .unwrap();
+                organization_badges.push(owlspace_types::OrganizationBadge {
+                    organization_id,
+                    label: locale.into(),
+                    tone: None,
+                    action_label: None,
+                    action_href: None,
+                });
+            }
             owlspace_server::BrowserCapabilities {
                 notices,
+                organization_badges,
                 ..Default::default()
             }
-        })
-    }
-
-    fn organization_badges<'a>(
-        &'a self,
-        _caller: owlspace_server::BrowserCapabilityCaller,
-        locale: Option<&'a str>,
-        db: &'a mut sqlx::PgConnection,
-    ) -> std::pin::Pin<Box<dyn Future<Output = Vec<owlspace_types::OrganizationBadge>> + Send + 'a>>
-    {
-        Box::pin(async move {
-            let Some(locale) = locale else {
-                return Vec::new();
-            };
-            let organization_id =
-                sqlx::query_scalar("SELECT id FROM organizations WHERE kind = 'fixed'")
-                    .fetch_one(db)
-                    .await
-                    .unwrap();
-            vec![owlspace_types::OrganizationBadge {
-                organization_id,
-                label: locale.into(),
-                tone: None,
-                action_label: None,
-                action_href: None,
-            }]
         })
     }
 }
 
 #[tokio::test]
-async fn browser_discovery_passes_the_sanitized_locale_to_provider_hooks() {
+async fn browser_discovery_projects_notices_and_badges_once_on_the_same_snapshot() {
     let Some((_db, url, _pool)) = common::postgres_migrated().await else {
         return;
     };
-    let (app, owner, _) = open_local(url, |builder| {
-        builder.with_capabilities_provider(SessionDiscovery)
-    })
-    .await;
+    let discovery = SessionDiscovery::default();
+    let projections = discovery.0.clone();
+    let (app, owner, _) =
+        open_local(url, |builder| builder.with_capabilities_provider(discovery)).await;
     let long_browser_header =
         "zh-CN,zh;q=0.9,en-US;q=0.8,en;q=0.7,ja;q=0.6,fr;q=0.5,de;q=0.4,ko;q=0.3";
     let oversized_tag = "a".repeat(65);
@@ -195,6 +188,7 @@ async fn browser_discovery_passes_the_sanitized_locale_to_provider_hooks() {
             ("/api/browser/capabilities", "private, no-store"),
             ("/api/browser/auth/session", "no-store"),
         ] {
+            let before = projections.load(std::sync::atomic::Ordering::Relaxed);
             let mut req = Request::get(path).header(header::COOKIE, &owner.cookie);
             if let Some(value) = input {
                 req = req.header(
@@ -208,6 +202,10 @@ async fn browser_discovery_passes_the_sanitized_locale_to_provider_hooks() {
                 .await
                 .unwrap();
             assert_eq!(response.headers()[header::CACHE_CONTROL], cache_control);
+            assert_eq!(
+                projections.load(std::sync::atomic::Ordering::Relaxed),
+                before + 1
+            );
             let body = expect(response, S::OK).await;
             let capabilities = body.get("capabilities").unwrap_or(&body);
             assert_eq!(
@@ -241,7 +239,7 @@ async fn session_capabilities_share_verified_caller_and_preserve_public_discover
         return;
     };
     let (app, owner, owner_id) = open_local(url, |builder| {
-        builder.with_capabilities_provider(SessionDiscovery)
+        builder.with_capabilities_provider(SessionDiscovery::default())
     })
     .await;
     let capabilities = "/api/browser/capabilities";

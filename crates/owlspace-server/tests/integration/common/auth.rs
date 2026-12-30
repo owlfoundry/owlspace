@@ -8,7 +8,7 @@ use axum::{
 };
 use owlspace_server::{
     ServerBuilder, ServerConfig,
-    auth::AuthService,
+    auth::{AuthService, BrowserSessionCookie, SessionAuthMethod},
     config::{SecretSource, SecretValue},
 };
 use serde_json::{Value, json};
@@ -130,7 +130,16 @@ pub fn session_cookies(response: &Response) -> String {
 pub async fn session(response: Response) -> (Browser, Value) {
     assert_eq!(response.status(), StatusCode::OK);
     let cookie = session_cookies(&response);
+    let change = response.extensions().get::<BrowserSessionCookie>().copied();
     let body = expect(response, StatusCode::OK).await;
+    assert_eq!(
+        change,
+        Some(BrowserSessionCookie::Issued {
+            account_id: serde_json::from_value(body["account_id"].clone()).unwrap(),
+            max_age_secs: 7 * 24 * 60 * 60,
+            method: SessionAuthMethod::Password,
+        })
+    );
     (
         Browser {
             cookie,

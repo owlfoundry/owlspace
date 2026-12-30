@@ -9,8 +9,8 @@ use crate::{
 };
 
 use super::{
-    AttemptFence, BusinessSkipReason, ChannelInput, Claim, ClaimFence, Completion,
-    CompletionOutcome, DeliveryInput, Dispatch, HeldClaim, Reconciliation, Refusal,
+    AttemptFence, AttentionBlocker, BusinessSkipReason, ChannelInput, Claim, ClaimFence,
+    Completion, CompletionOutcome, DeliveryInput, Dispatch, HeldClaim, Reconciliation, Refusal,
     TransportDisposition,
     lifecycle::{DeliveryError, Executor, Result},
 };
@@ -75,6 +75,17 @@ pub trait ManagedAgentExecutor: Send + Sync + 'static {
     fn deliver(&self, offer: Offer, claim: ManagedClaim) -> ExecutorFuture<'_, DeliveryTransport>;
 }
 
+/// Durable liveness of the exact attempt, independent of current target authority.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ManagedAttemptState {
+    Open,
+    Held {
+        claim_generation: Uuid,
+    },
+    /// Missing, replaced, terminal, parked, or past its claim/lease deadline.
+    Closed,
+}
+
 /// A capability scoped to one managed target and one attempt; it cannot claim a successor.
 #[derive(Clone)]
 pub struct ManagedClaim {
@@ -120,6 +131,39 @@ impl Dispatch {
     }
 }
 
+pub(super) async fn attention_blocker_in(
+    db: &mut PgConnection,
+    attempt: AttemptFence,
+    target: ExecutionTarget,
+    expected: Option<AttentionBlocker>,
+    same_epoch: bool,
+) -> Result<Option<AttentionBlocker>> {
+    Ok(sqlx::query_as(
+        "SELECT old.id AS delivery_id,old.claim_generation
+         FROM deliveries n JOIN deliveries old
+           ON (old.organization_id,old.workspace_id,old.channel_id,old.target_agent_id)
+            = (n.organization_id,n.workspace_id,n.channel_id,n.target_agent_id)
+         WHERE (n.organization_id,n.workspace_id,n.id,n.attempt_generation,n.machine_id,n.target_agent_id)
+             = ($1,$2,$3,$4,$5,$6)
+           AND old.purpose = 'attention' AND old.id <> n.id
+           AND old.state = 'claimed' AND old.lease_until > clock_timestamp()
+           AND ($7::uuid IS NULL OR (old.id,old.claim_generation) = ($7,$8))
+           AND (NOT $9 OR (n.purpose = 'attention' AND old.thread_epoch = n.thread_epoch))
+         ORDER BY old.reserved_at,old.id LIMIT 1",
+    )
+    .bind(attempt.workspace.organization_id)
+    .bind(attempt.workspace.workspace_id)
+    .bind(attempt.delivery_id)
+    .bind(attempt.attempt_generation)
+    .bind(target.machine_id)
+    .bind(target.agent_id)
+    .bind(expected.map(|blocker| blocker.delivery_id))
+    .bind(expected.map(|blocker| blocker.claim_generation))
+    .bind(same_epoch)
+    .fetch_optional(db)
+    .await?)
+}
+
 impl ManagedClaim {
     #[must_use]
     pub const fn target(&self) -> ExecutionTarget {
@@ -144,6 +188,93 @@ impl ManagedClaim {
             claim_generation: generation,
             carrier_epoch: None,
         }
+    }
+
+    /// Inspect this attempt's durable state for settlement, even after authority is
+    /// revoked. This returns no input and confers no right to claim or renew.
+    ///
+    /// # Errors
+    /// Returns a database error if the state cannot be read.
+    pub async fn inspect_attempt(&self) -> Result<ManagedAttemptState> {
+        let mut db = self.dispatch.auth.begin_read().await?;
+        let row: Option<(bool, Option<Uuid>)> = sqlx::query_as(
+            "SELECT ((state IN ('offered','receipted') AND claim_by > statement_timestamp())
+                       OR (state = 'claimed' AND lease_until > statement_timestamp())) IS TRUE,
+                    CASE WHEN state = 'claimed' THEN claim_generation END
+             FROM deliveries
+             WHERE (organization_id,workspace_id,id,attempt_generation,machine_id,target_agent_id)
+                = ($1,$2,$3,$4,$5,$6)",
+        )
+        .bind(self.attempt.workspace.organization_id)
+        .bind(self.attempt.workspace.workspace_id)
+        .bind(self.attempt.delivery_id)
+        .bind(self.attempt.attempt_generation)
+        .bind(self.target.machine_id)
+        .bind(self.target.agent_id)
+        .fetch_optional(&mut *db)
+        .await?;
+        Ok(match row {
+            Some((true, Some(claim_generation))) => ManagedAttemptState::Held { claim_generation },
+            Some((true, None)) => ManagedAttemptState::Open,
+            _ => ManagedAttemptState::Closed,
+        })
+    }
+
+    /// Find a live attention blocker in this exact Channel attempt's thread epoch.
+    /// Revalidate through [`Self::not_accepted`] before parking the attempt.
+    ///
+    /// # Errors
+    /// Returns a database error if the blocker cannot be read.
+    pub async fn attention_blocker(&self) -> Result<Option<AttentionBlocker>> {
+        let mut db = self.dispatch.auth.begin_read().await?;
+        attention_blocker_in(&mut db, self.attempt, self.target, None, true).await
+    }
+
+    /// Find older live claims that this receipted or parked follow-up may steer.
+    /// Channel input must advance the claimed cursor in the live thread epoch;
+    /// Card input must be a newer reservation on the same Card. Both require the
+    /// same human actor and authorizer. A parked offer only steers its exact blocker.
+    /// Use the returned delivery and claim generations to fence any downstream
+    /// stop signal. This is a read-only observation, not authority to handle input.
+    ///
+    /// # Errors
+    /// Returns a database error if the candidates cannot be read.
+    pub async fn steering_targets_in(
+        &self,
+        db: &mut PgConnection,
+    ) -> Result<Vec<AttentionBlocker>> {
+        Ok(sqlx::query_as(
+            "SELECT old.id AS delivery_id,old.claim_generation
+             FROM deliveries n JOIN deliveries old
+               ON (old.organization_id,old.workspace_id,old.target_agent_id) =
+                  (n.organization_id,n.workspace_id,n.target_agent_id)
+             LEFT JOIN channels c ON (c.organization_id,c.workspace_id,c.id) =
+                                      (n.organization_id,n.workspace_id,n.channel_id)
+             WHERE (n.organization_id,n.workspace_id,n.id,n.attempt_generation,n.machine_id,n.target_agent_id)
+                 = ($1,$2,$3,$4,$5,$6)
+               AND n.purpose = 'attention' AND old.purpose = 'attention'
+               AND old.state = 'claimed' AND old.lease_until > statement_timestamp()
+               AND n.actor_kind = 'member' AND old.actor_kind = 'member'
+               AND (n.actor_account_id = old.actor_account_id OR n.actor_principal_id = old.actor_principal_id)
+               AND (n.authorizer_account_id = old.authorizer_account_id OR
+                    (n.authorizer_principal_id = old.authorizer_principal_id AND EXISTS (
+                       SELECT FROM principals p WHERE (p.organization_id,p.workspace_id,p.id) =
+                           (n.organization_id,n.workspace_id,n.authorizer_principal_id) AND p.member_id IS NOT NULL)))
+               AND (n.state = 'receipted' OR (n.state = 'parked' AND
+                    (n.parked_blocker_delivery_id,n.parked_blocker_claim_generation) = (old.id,old.claim_generation)))
+               AND ((n.channel_id = old.channel_id AND c.thread_epoch = n.thread_epoch
+                     AND n.thread_epoch = old.thread_epoch AND n.latest_input_seq > old.claimed_to_seq)
+                 OR (n.channel_id IS NULL AND old.channel_id IS NULL AND n.card_id = old.card_id
+                     AND n.reserved_at > old.reserved_at))",
+        )
+        .bind(self.attempt.workspace.organization_id)
+        .bind(self.attempt.workspace.workspace_id)
+        .bind(self.attempt.delivery_id)
+        .bind(self.attempt.attempt_generation)
+        .bind(self.target.machine_id)
+        .bind(self.target.agent_id)
+        .fetch_all(db)
+        .await?)
     }
 
     /// Record durable acceptance of this attempt.

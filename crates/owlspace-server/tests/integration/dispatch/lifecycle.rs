@@ -1875,7 +1875,13 @@ async fn private_attention_is_busy_only_for_readers_who_can_see_it() {
 }
 
 #[tokio::test]
-async fn managed_executor_can_park_and_unpark_without_a_websocket() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "one attempt lifecycle through parking, recovery and revocation"
+)]
+async fn managed_executor_can_inspect_parked_attempts_and_steer_without_reading_input() {
+    use owlspace_server::dispatch::ManagedAttemptState::{Closed, Held, Open};
+
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -1930,16 +1936,49 @@ async fn managed_executor_can_park_and_unpark_without_a_websocket() {
     let parked = channel_delivery(&f, msg).await;
     jobs.run_due_jobs(None).await.unwrap();
     let waiting = claims.lock().unwrap().pop().unwrap();
+    assert_eq!(waiting.inspect_attempt().await.unwrap(), Open);
+    assert_eq!(
+        handle.inspect_attempt().await.unwrap(),
+        Held {
+            claim_generation: lease.claim_generation
+        }
+    );
+    let observed = waiting.attention_blocker().await.unwrap().unwrap();
+    assert_eq!(
+        observed,
+        AttentionBlocker {
+            delivery_id: blocker,
+            claim_generation: lease.claim_generation
+        }
+    );
+    let mut db = f.pool.acquire().await.unwrap();
+    assert_eq!(waiting.steering_targets_in(&mut db).await.unwrap(), []);
     assert_eq!(
         waiting
-            .not_accepted(Refusal::Deferred(AttentionBlocker {
-                delivery_id: blocker,
-                claim_generation: lease.claim_generation
-            }))
+            .not_accepted(Refusal::Deferred(observed))
             .await
             .unwrap(),
         TransportDisposition::Parked
     );
+    assert_eq!(
+        waiting.steering_targets_in(&mut db).await.unwrap(),
+        [observed]
+    );
+    assert_eq!(waiting.inspect_attempt().await.unwrap(), Closed);
+    // Neither projection follows the delivery into another attempt generation.
+    let stale = jobs
+        .dispatch()
+        .managed_claim(
+            waiting.target(),
+            AttemptFence {
+                attempt_generation: waiting.attempt().attempt_generation + 1,
+                ..waiting.attempt()
+            },
+        )
+        .unwrap();
+    assert_eq!(stale.inspect_attempt().await.unwrap(), Closed);
+    assert!(stale.attention_blocker().await.unwrap().is_none());
+    assert_eq!(stale.steering_targets_in(&mut db).await.unwrap(), []);
     handle
         .complete(
             lease.claim_generation,
@@ -1965,7 +2004,34 @@ async fn managed_executor_can_park_and_unpark_without_a_websocket() {
     worker.await.unwrap();
     assert!(waiting.claim().await.is_err());
     let fresh = claims.lock().unwrap().pop().unwrap();
-    assert!(matches!(fresh.claim().await.unwrap(), Claim::Held { .. }));
+    let Claim::Held { lease, .. } = fresh.claim().await.unwrap() else {
+        panic!("newly offered attempt should claim after unparking");
+    };
+    sqlx::query(
+        "DELETE FROM group_machines WHERE (organization_id,workspace_id,machine_id)=($1,$2,$3)",
+    )
+    .bind(f.scope.organization_id)
+    .bind(f.scope.workspace_id)
+    .bind(fresh.target().machine_id)
+    .execute(&mut *db)
+    .await
+    .unwrap();
+    assert!(matches!(
+        fresh.reconcile().await,
+        Err(DeliveryError::NotFound)
+    ));
+    assert_eq!(
+        fresh.inspect_attempt().await.unwrap(),
+        Held {
+            claim_generation: lease.claim_generation
+        }
+    );
+    assert!(
+        fresh
+            .read_delivery_input(lease.claim_generation, None, 10)
+            .await
+            .is_err()
+    );
 }
 
 #[tokio::test]

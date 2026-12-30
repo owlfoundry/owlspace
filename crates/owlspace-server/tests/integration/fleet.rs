@@ -1607,6 +1607,95 @@ async fn create_agent_group(f: &Fixture, scope: WorkspaceScope, agent: Uuid) -> 
 }
 
 #[tokio::test]
+async fn byo_candidates_use_live_group_grants_and_the_owner_ceiling() {
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url, &pool).await;
+    let member = signup_without_workspace_membership(&f, "byo-owner@example.test").await;
+    let scope = f.scope;
+    let (machine, _) = machine(&member, "local_daemon", &[]).await;
+    expect(
+        call(
+            &f.app,
+            Method::PUT,
+            &binding(scope, machine),
+            Value::Null,
+            Some(&member.owner),
+        )
+        .await,
+        S::NO_CONTENT,
+    )
+    .await;
+    let (agent, _) = register_agent(&member, scope, machine).await;
+    let authz = f.auth.authority().authorizer();
+    let candidates = || async {
+        let mut tx = f.auth.begin_read().await.unwrap();
+        authz
+            .byo_dispatch_candidates(&mut tx, f.caller, scope)
+            .await
+            .unwrap()
+    };
+    let listed = candidates().await;
+    assert_eq!(listed.len(), 1);
+    assert_eq!(
+        (
+            listed[0].id,
+            listed[0].machine_id,
+            listed[0].owner_account_id
+        ),
+        (agent, machine, member.caller.account_id)
+    );
+    let mut tx = f.auth.begin_read().await.unwrap();
+    assert_eq!(
+        authz
+            .manageable_workspaces(&mut tx, f.caller)
+            .await
+            .unwrap()[0]
+            .workspace_id,
+        scope.workspace_id
+    );
+    assert!(
+        authz
+            .manageable_workspaces(&mut tx, member.caller)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    tx.commit().await.unwrap();
+    let grant: Uuid = sqlx::query_scalar("DELETE FROM group_machines WHERE (organization_id,workspace_id,machine_id)=($1,$2,$3) RETURNING group_id")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine).fetch_one(&pool).await.unwrap();
+    assert!(candidates().await.is_empty());
+    sqlx::query("INSERT INTO group_machines (organization_id,workspace_id,machine_id,group_id) VALUES ($1,$2,$3,$4)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(machine).bind(grant).execute(&pool).await.unwrap();
+    assert_eq!(candidates().await.len(), 1);
+    sqlx::query(
+        "UPDATE organization_members SET role='viewer' WHERE (organization_id,account_id)=($1,$2)",
+    )
+    .bind(scope.organization_id)
+    .bind(member.caller.account_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    assert!(candidates().await.is_empty());
+    let mut tx = f.auth.begin().await.unwrap();
+    assert!(matches!(
+        authz
+            .dispatch(
+                &mut tx,
+                f.caller,
+                scope,
+                DispatchAction {
+                    machine_id: machine,
+                    agent_id: Some(agent)
+                }
+            )
+            .await,
+        Err(AuthorityError::Denied)
+    ));
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -2506,6 +2595,145 @@ impl owlspace_server::dispatch::ManagedAgentExecutor for CountingManagedPresence
     {
         panic!("presence checks must not offer a delivery")
     }
+}
+
+struct CustomerFleetPlan;
+
+impl owlspace_server::authority::QuotaPolicy for CustomerFleetPlan {
+    fn fleet_quota_scope(&self) -> owlspace_server::authority::FleetQuotaScope {
+        owlspace_server::authority::FleetQuotaScope::CustomerOwned
+    }
+
+    fn limits<'a>(
+        &'a self,
+        db: &'a mut sqlx::PgConnection,
+        org: Uuid,
+    ) -> owlspace_server::authority::AuthorityFuture<'a, owlspace_server::authority::AuthorityLimits>
+    {
+        FleetPlan.limits(db, org)
+    }
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "compares admission and both usage scopes on the same fleet"
+)]
+async fn customer_fleet_quota_and_organization_usage_exclude_workspace_owned_fleet() {
+    use owlspace_server::authority::{
+        ActiveOrganizationFleet, FleetQuotaScope, active_organization_fleet,
+    };
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture_from_builder(
+        planned_server(url).with_quota_policy(CustomerFleetPlan),
+        &pool,
+    )
+    .await;
+    let scope = f.scope;
+    let second = additional_workspace(&f, "Second binding", DefaultAccess::Write).await;
+    let (machine, _) = machine(
+        &f,
+        "local_daemon",
+        &[scope.workspace_id, second.workspace_id],
+    )
+    .await;
+    register_agent(&f, scope, machine).await;
+    let shared_machine = Uuid::new_v4();
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = f
+        .auth
+        .register_workspace_machine(
+            &mut tx,
+            f.caller,
+            scope,
+            shared_machine,
+            Uuid::new_v4(),
+            "Hosted",
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+    let mut tx = f.auth.begin().await.unwrap();
+    let effects = f
+        .auth
+        .register_workspace_agent(
+            &mut tx,
+            f.caller,
+            &ManagedAgentRegistration {
+                scope,
+                machine_id: shared_machine,
+                agent: AgentRegistrationRequest {
+                    agent_id: Uuid::new_v4(),
+                    name: "Hosted".into(),
+                    permissions: vec![AgentPermission::Read],
+                },
+                delivery_purposes: vec![DeliveryPurpose::Attention],
+            },
+        )
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    effects.publish(&f.auth).await;
+    let rejected = expect(
+        call(
+            &f.app,
+            Method::POST,
+            &format!("{}/agents", binding(second, machine)),
+            json!({"agent_id":Uuid::new_v4(),"name":"Over cap","permissions":["read"]}),
+            Some(&f.owner),
+        )
+        .await,
+        S::CONFLICT,
+    )
+    .await;
+    assert_eq!(rejected["metric"], "max_agents");
+    let mut read = f.auth.begin_read().await.unwrap();
+    for (mode, count) in [
+        (FleetQuotaScope::All, 2),
+        (FleetQuotaScope::CustomerOwned, 1),
+    ] {
+        assert_eq!(
+            active_organization_fleet(&mut read, scope.organization_id, mode)
+                .await
+                .unwrap(),
+            ActiveOrganizationFleet {
+                machines: count,
+                agents: count
+            }
+        );
+    }
+    read.commit().await.unwrap();
+    let usage = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{BROWSER}/organizations/{}/usage", scope.organization_id),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(usage["machines"], json!({"used":1,"limit":1}));
+    assert_eq!(usage["agents"], json!({"used":1,"limit":1}));
+    let physical = expect(
+        call(
+            &f.app,
+            Method::GET,
+            &format!("{}/usage", ws(scope)),
+            Value::Null,
+            Some(&f.owner),
+        )
+        .await,
+        S::OK,
+    )
+    .await;
+    assert_eq!(physical["machines"], 2);
+    assert_eq!(physical["agents"], 2);
 }
 
 #[tokio::test]

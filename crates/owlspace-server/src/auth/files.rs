@@ -772,12 +772,10 @@ async fn organization_usage(
         (SELECT count(*) FROM organization_members WHERE organization_id = $1 AND active AND role <> 'viewer'),
         (SELECT count(*) FROM workspaces WHERE organization_id = $1 AND status <> 'deleted')")
         .bind(org).fetch_one(&mut *tx).await?;
-    let machines = crate::authority::active_machines(&mut tx, org)
-        .await
-        .map_err(AuthError::from)?;
-    let agents = crate::authority::active_agents(&mut tx, org)
-        .await
-        .map_err(AuthError::from)?;
+    let fleet = auth
+        .authority
+        .organization_fleet_usage(&mut tx, org)
+        .await?;
     let (schedules, event_triggers) = automation_usage(&mut tx, org, None).await?;
     let space_file_drives = drive_usage(&mut tx, org, limits, usage, query).await?;
     tx.commit().await?;
@@ -798,11 +796,11 @@ async fn organization_usage(
             limit: authority.workspaces,
         },
         machines: ResourceUsage {
-            used: machines,
+            used: fleet.machines,
             limit: authority.max_machines,
         },
         agents: ResourceUsage {
-            used: agents,
+            used: fleet.agents,
             limit: authority.max_agents,
         },
         schedules,

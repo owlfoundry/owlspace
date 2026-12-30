@@ -5,7 +5,10 @@
 
 use std::{future::Future, pin::Pin, sync::Arc};
 
-pub use authorize::{AuthorizedHuman, Authorizer, DispatchAction, OrgAction, WorkspaceAction};
+pub use authorize::{
+    AuthorizedHuman, Authorizer, ByoDispatchCandidate, DispatchAction, ManageableWorkspace,
+    OrgAction, WorkspaceAction,
+};
 pub(crate) use authorize::{
     DispatchTarget, WorkspaceAdmission, dispatch_target_owner, group_machine_grant,
     group_machine_grants, human_reader_sql, workspace_authority_sql,
@@ -222,6 +225,22 @@ pub enum FleetAddition {
     },
 }
 
+/// Ownership scope for Organization fleet limits and usage.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FleetQuotaScope {
+    #[default]
+    All,
+    /// Local and managed fleet owned by customers; Workspace-owned fleet is exempt.
+    CustomerOwned,
+}
+
+/// Active quota counts, with Machines deduplicated across Workspace bindings.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct ActiveOrganizationFleet {
+    pub machines: i64,
+    pub agents: i64,
+}
+
 /// Effective Workspace automation limits. `None` means no active-count cap.
 #[derive(Clone, Copy, Debug)]
 pub struct AutomationLimits {
@@ -304,15 +323,33 @@ pub trait QuotaPolicy: Send + Sync + 'static {
         Box::pin(std::future::ready(Ok(AutomationLimits::default())))
     }
 
+    /// Select the ownership scope shared by default fleet admission and Organization usage.
+    fn fleet_quota_scope(&self) -> FleetQuotaScope {
+        FleetQuotaScope::All
+    }
+
     /// Return the quota-charged count for this prospective addition, or `None` when exempt.
-    /// The default counts all active Machines and Agents, including managed services.
     fn fleet_quota_count<'a>(
         &'a self,
         db: &'a mut PgConnection,
         org: Uuid,
         addition: FleetAddition,
     ) -> AuthorityFuture<'a, Option<i64>> {
-        Box::pin(async move { Ok(Some(fleet_count(db, org, addition).await?)) })
+        let scope = self.fleet_quota_scope();
+        Box::pin(async move {
+            let mode = match addition {
+                FleetAddition::Machine { ownership_mode, .. }
+                | FleetAddition::Agent { ownership_mode, .. } => ownership_mode,
+            };
+            if scope == FleetQuotaScope::CustomerOwned && mode == OwnershipMode::WorkspaceShared {
+                return Ok(None);
+            }
+            let count = match addition {
+                FleetAddition::Machine { .. } => active_machines(db, org, scope).await?,
+                FleetAddition::Agent { .. } => active_agents(db, org, scope).await?,
+            };
+            Ok(Some(count))
+        })
     }
 
     /// Check a prospective Agent name under the Workspace write lock.
@@ -463,6 +500,14 @@ impl Authority {
     pub(crate) fn with_audit_retention(mut self, days: Option<u32>) -> Self {
         self.audit_retention_days = days;
         self
+    }
+
+    pub(crate) async fn organization_fleet_usage(
+        &self,
+        db: &mut PgConnection,
+        org: Uuid,
+    ) -> Result<ActiveOrganizationFleet> {
+        Ok(active_organization_fleet(db, org, self.quota.fleet_quota_scope()).await?)
     }
 
     pub(crate) async fn usage_limits(
@@ -1126,35 +1171,56 @@ pub(crate) fn visible_workspace_resource(
     )
 }
 
-pub(crate) async fn active_machines(db: &mut PgConnection, org: Uuid) -> Result<i64> {
-    Ok(sqlx::query_scalar("SELECT count(*) FROM machines m
-        WHERE m.organization_id = $1 AND m.retired_at IS NULL AND (EXISTS (SELECT 1 FROM machine_credentials c
+/// Read active Organization fleet counts in the given quota scope. Call on the
+/// caller's snapshot when these counts must agree with other usage projections.
+///
+/// # Errors
+/// Returns a database error if either count cannot be read.
+pub async fn active_organization_fleet(
+    db: &mut PgConnection,
+    org: Uuid,
+    scope: FleetQuotaScope,
+) -> std::result::Result<ActiveOrganizationFleet, sqlx::Error> {
+    Ok(ActiveOrganizationFleet {
+        machines: active_machines(db, org, scope).await?,
+        agents: active_agents(db, org, scope).await?,
+    })
+}
+
+async fn active_machines(
+    db: &mut PgConnection,
+    org: Uuid,
+    scope: FleetQuotaScope,
+) -> std::result::Result<i64, sqlx::Error> {
+    sqlx::query_scalar("SELECT count(*) FROM machines m
+        WHERE m.organization_id = $1 AND m.retired_at IS NULL
+          AND ($2 OR m.ownership_mode <> 'workspace_shared')
+          AND (EXISTS (SELECT 1 FROM machine_credentials c
         WHERE (c.organization_id, c.machine_id, c.credential_version) = (m.organization_id, m.id, m.credential_version)
         AND c.revoked_at IS NULL) OR EXISTS (SELECT 1 FROM cloud_service_connections c
         WHERE (c.organization_id,c.machine_id)=(m.organization_id,m.id) AND c.disconnected_at IS NULL)
         OR (m.ownership_mode='workspace_shared' AND EXISTS (SELECT 1 FROM workspace_machines wm
         JOIN workspaces w ON (w.organization_id,w.id)=(wm.organization_id,wm.workspace_id)
         WHERE (wm.organization_id,wm.workspace_id,wm.machine_id)=(m.organization_id,m.shared_workspace_id,m.id)
-          AND wm.detached_at IS NULL AND w.status <> 'deleted')))").bind(org).fetch_one(db).await?)
+          AND wm.detached_at IS NULL AND w.status <> 'deleted')))")
+        .bind(org).bind(scope == FleetQuotaScope::All).fetch_one(db).await
 }
 
-pub(crate) async fn active_agents(db: &mut PgConnection, org: Uuid) -> Result<i64> {
-    Ok(sqlx::query_scalar(
+async fn active_agents(
+    db: &mut PgConnection,
+    org: Uuid,
+    scope: FleetQuotaScope,
+) -> std::result::Result<i64, sqlx::Error> {
+    sqlx::query_scalar(
         "SELECT count(*) FROM agents a JOIN workspaces w
         ON (w.organization_id, w.id) = (a.organization_id, a.workspace_id)
         WHERE a.organization_id = $1 AND a.removed_at IS NULL AND a.disabled_at IS NULL
-          AND w.status <> 'deleted'",
+          AND ($2 OR a.ownership_mode <> 'workspace_shared') AND w.status <> 'deleted'",
     )
     .bind(org)
+    .bind(scope == FleetQuotaScope::All)
     .fetch_one(db)
-    .await?)
-}
-
-async fn fleet_count(db: &mut PgConnection, org: Uuid, addition: FleetAddition) -> Result<i64> {
-    match addition {
-        FleetAddition::Machine { .. } => active_machines(db, org).await,
-        FleetAddition::Agent { .. } => active_agents(db, org).await,
-    }
+    .await
 }
 
 async fn check_seat(db: &mut PgConnection, org: Uuid, limits: &AuthorityLimits) -> Result<()> {
