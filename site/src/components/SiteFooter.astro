@@ -29,7 +29,7 @@ const spec = `${repo}/tree/main/spec`;
 const cloudApp = "https://owlspace.app/app/";
 ---
 
-<footer class="site-footer">
+<footer class="site-footer" data-cloud-shell="footer">
   <div class="wide-shell footer-grid">
     <div class="footer-brand-col">
       <a class="site-brand" href={home}>
@@ -53,7 +53,7 @@ const cloudApp = "https://owlspace.app/app/";
         <li>
           <a href={`${home}#deploy`}>{copy.nav.deploy}</a>
         </li>
-        <li>
+        <li data-cloud-footer-link="faq">
           <a href={`${home}#faq`}>{copy.nav.faq}</a>
         </li>
         <li>
@@ -76,7 +76,11 @@ const cloudApp = "https://owlspace.app/app/";
         {guides.map(([slug, label]) => {
           const href = guidePath(editorialLocale, slug);
           return (
-            <li>
+            <li
+              data-cloud-footer-link={
+                slug === "compare" ? "compare" : undefined
+              }
+            >
               <a
                 {href}
                 hreflang={editorialLang}

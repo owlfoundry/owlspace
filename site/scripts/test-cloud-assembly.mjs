@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { URL } from "node:url";
@@ -23,6 +23,98 @@ const guideFiles = new Set(
 );
 const guideAction = /<a\b[^>]*\sdata-guide-cta-action(?=[\s=>])[^>]*>/g;
 const absoluteAppHref = 'href="https://owlspace.app/app/"';
+
+function assertPageSlots(html, file, expected) {
+  const actual = [];
+  for (const [tag] of html.matchAll(
+    /<[a-z][\w:-]*(?:[^"'<>]|"[^"]*"|'[^']*')*>/gi,
+  )) {
+    for (const [, name, value] of tag.matchAll(
+      /\s([^\s=/>]+)(?:="([^"]*)")?/g,
+    )) {
+      if (!name.startsWith("data-cloud-")) continue;
+      // Astro emits empty markers; React may serialize the same presence marker as true.
+      const key = name.slice("data-cloud-".length);
+      actual.push(value && value !== "true" ? `${key}=${value}` : key);
+    }
+  }
+  assert.deepEqual(
+    actual.sort(),
+    expected.sort(),
+    `${file}: exact whole-page Cloud slot inventory`,
+  );
+}
+
+function slotTags(html, tag, name, value) {
+  const assignment = value === undefined ? '(?:="[^"]*")?' : `="${value}"`;
+  return [
+    ...html.matchAll(
+      new RegExp(
+        `<${tag}\\b[^>]*\\s${name}${assignment}(?=[\\s/>])[^>]*>`,
+        "g",
+      ),
+    ),
+  ].map(([opening]) => opening);
+}
+
+function oneSlot(html, file, tag, name, value) {
+  const tags = slotTags(html, tag, name, value);
+  assert.equal(
+    tags.length,
+    1,
+    `${file}: exactly one ${tag}[${name}${value === undefined ? "" : `=${value}`}]`,
+  );
+  return tags[0];
+}
+
+function slotRegion(html, file, tag, name, value) {
+  const opening = oneSlot(html, file, tag, name, value);
+  const start = html.indexOf(opening);
+  const closing = `</${tag}>`;
+  const end = html.indexOf(closing, start + opening.length);
+  assert.ok(end >= 0, `${file}: close the ${name} ${tag}`);
+  return html.slice(start, end + closing.length);
+}
+
+function attr(tag, name) {
+  return tag.match(new RegExp(`\\s${name}="([^"]*)"`, "i"))?.[1];
+}
+
+function assertLanguages(header, file, current, destinations) {
+  const details =
+    header.match(/<details\b[^>]*>\s*<summary\b[^>]*>[\s\S]*?<\/details>/g) ??
+    [];
+  assert.equal(details.length, 1, `${file}: native header language disclosure`);
+  const menu = slotRegion(details[0], file, "ul", "data-cloud-languages");
+  const links = slotTags(menu, "a", "data-locale");
+  assert.equal(
+    links.length,
+    destinations.length,
+    `${file}: language link count`,
+  );
+  for (const [locale, href] of destinations) {
+    const link = oneSlot(menu, file, "a", "data-locale", locale);
+    assert.equal(attr(link, "href"), href, `${file}: ${locale} destination`);
+    assert.equal(attr(link, "hreflang"), localeMeta(locale).hreflang, file);
+    assert.equal(
+      attr(link, "aria-current"),
+      locale === current ? "page" : undefined,
+      file,
+    );
+  }
+}
+
+function assertNav(header, file, role, links) {
+  const nav = slotRegion(header, file, "nav", "data-cloud-nav", role);
+  assert.equal(slotTags(nav, "a", "data-cloud-nav").length, links.length, file);
+  for (const [slot, href] of links) {
+    assert.equal(
+      attr(oneSlot(nav, file, "a", "data-cloud-nav", slot), "href"),
+      href,
+      `${file}: ${slot} destination`,
+    );
+  }
+}
 
 function assertTextOnlyCtaAnchors(html, file, expectedSlots) {
   const ctas = [
@@ -117,21 +209,146 @@ function assertTextOnlyCtaAnchors(html, file, expectedSlots) {
 // Frozen Cloud assembly contract shared with owlspace-cloud/worker/scripts/assemble.mjs.
 test("Every static entry page exposes uniform Cloud header, pure-text CTA spans, and footer product slots", () => {
   const pages = readdirSync(dist, { recursive: true })
-    .filter((file) => path.basename(file) === "index.html")
+    .filter((file) => file.endsWith(".html"))
     .map((file) => file.replaceAll(path.sep, "/"));
   assert.ok(pages.length > LOCALES.length);
   for (const file of pages) {
     const html = read(file);
-    assert.equal(html.split('<div class="header-actions">').length, 2, file);
-    assert.equal(html.split("data-cloud-footer-product").length, 2, file);
-    assert.doesNotMatch(html, /sales@owlspace\.app/, file);
-    assertTextOnlyCtaAnchors(
+    const hasSuggestion = file === "index.html";
+    assert.equal(
+      slotTags(html, "aside", "data-language-suggestion").length,
+      hasSuggestion ? 1 : 0,
+      `${file}: English landing locale suggestion only`,
+    );
+    const expected = [
+      "shell=document",
+      "shell=head",
+      "script=theme",
+      "script=header-controls",
+    ];
+    if (path.basename(file) !== "index.html") {
+      // The 404 shares BaseLayout but has no assembled header or footer.
+      assertPageSlots(html, file, expected);
+      continue;
+    }
+    const landing = landingFiles.has(file);
+    const ctaSlots = landing
+      ? ["header", "hero", "deploy", "finale", "footer"]
+      : ["header", "footer"];
+    expected.push(
+      "shell=skip-link",
+      "shell=header",
+      "shell=footer",
+      "footer-product",
+      "footer-link=faq",
+      "footer-link=compare",
+      ...ctaSlots.flatMap((slot) => [`cta=${slot}`, "cta-label"]),
+    );
+    if (hasSuggestion) expected.push("script=locale-suggestion");
+    if (landing)
+      expected.push(
+        "nav=landing",
+        "nav=mechanism",
+        "nav=capabilities",
+        "nav=deploy",
+        "nav=faq",
+        "languages",
+        "link=availability",
+        "hero-action=secondary",
+        "hero-links",
+        "hero-note",
+        "section=faq",
+        "section-index=faq",
+        "section-index=finale",
+      );
+    if (guideFiles.has(file))
+      expected.push("nav=guide", "nav=overview", "nav=compare", "languages");
+    if (file === "privacy/index.html") expected.push("privacy-notice");
+    assertPageSlots(html, file, expected);
+    oneSlot(html, file, "html", "data-cloud-shell", "document");
+    const head = slotRegion(html, file, "head", "data-cloud-shell", "head");
+    const header = slotRegion(
       html,
       file,
-      landingFiles.has(file)
-        ? ["header", "hero", "deploy", "finale", "footer"]
-        : ["header", "footer"],
+      "header",
+      "data-cloud-shell",
+      "header",
     );
+    const footer = slotRegion(
+      html,
+      file,
+      "footer",
+      "data-cloud-shell",
+      "footer",
+    );
+    const skip = oneSlot(html, file, "a", "data-cloud-shell", "skip-link");
+    assert.equal(attr(skip, "href"), "#main", file);
+    oneSlot(header, file, "a", "data-cloud-cta", "header");
+    oneSlot(footer, file, "a", "data-cloud-cta", "footer");
+    oneSlot(head, file, "meta", "property", "og:locale");
+    const sheets = slotTags(head, "link", "rel", "stylesheet").map((tag) =>
+      attr(tag, "href"),
+    );
+    assert.ok(
+      sheets.length > 0 && new Set(sheets).size === sheets.length,
+      `${file}: unique shell stylesheets`,
+    );
+    for (const href of sheets) {
+      assert.ok(
+        href?.startsWith("/") &&
+          !href.startsWith("//") &&
+          existsSync(new URL(href.slice(1), dist)),
+        `${file}: built local stylesheet ${href}`,
+      );
+    }
+    const scripts = [
+      ["theme", "/theme-init.js"],
+      ["header-controls", "/header-controls.js"],
+    ];
+    if (hasSuggestion) scripts.push(["locale-suggestion", "/locale-init.js"]);
+    assert.equal(
+      slotTags(head, "script", "data-cloud-script").length,
+      scripts.length,
+      file,
+    );
+    for (const [role, src] of scripts) {
+      const opening = oneSlot(head, file, "script", "data-cloud-script", role);
+      assert.equal(attr(opening, "src"), src, file);
+      assert.ok(
+        head.includes(`${opening}</script>`),
+        `${file}: external ${role} script`,
+      );
+    }
+    const product = slotRegion(footer, file, "ul", "data-cloud-footer-product");
+    const faq = slotRegion(
+      product,
+      file,
+      "li",
+      "data-cloud-footer-link",
+      "faq",
+    );
+    assert.match(faq, /href="\/(?:[a-z-]+\/)?#faq"/);
+    const compare = slotRegion(
+      footer,
+      file,
+      "li",
+      "data-cloud-footer-link",
+      "compare",
+    );
+    assert.match(compare, /<a\b[^>]*\bhref="\/(?:[a-z-]+\/)?compare\/"[^>]*>/);
+    assert.match(compare, /\bhreflang="[^"]+"/);
+    assert.doesNotMatch(product, /data-cloud-footer-link="compare"/);
+    assert.equal(
+      slotTags(html, "p", "data-cloud-privacy-notice").length,
+      file === "privacy/index.html" ? 1 : 0,
+      file,
+    );
+    assert.doesNotMatch(
+      html,
+      /sales@owlspace\.app|(?:href|src)="\/(?:_cloud\/|ingest\/e\/)|href="\/(?:[a-z-]+\/)?pricing(?:\/|")/,
+      file,
+    );
+    assertTextOnlyCtaAnchors(html, file, ctaSlots);
   }
 });
 
@@ -139,11 +356,53 @@ for (const locale of LOCALES) {
   test(`${locale}: Landing page exposes frozen Cloud pricing, nav, and hero slots`, () => {
     const file = `${localeMeta(locale).prefix.slice(1)}index.html`;
     const html = read(file);
-    assert.equal(
-      html.split('<section class="wide-shell faq" id="faq"').length,
-      2,
+    const header = slotRegion(
+      html,
+      file,
+      "header",
+      "data-cloud-shell",
+      "header",
     );
-    assert.equal(html.split('data-cloud-nav="faq"').length, 2);
+    assertNav(header, file, "landing", [
+      ["mechanism", "#mechanism"],
+      ["capabilities", "#capabilities"],
+      ["deploy", "#deploy"],
+      ["faq", "#faq"],
+    ]);
+    assertLanguages(
+      header,
+      file,
+      locale,
+      LOCALES.map((code) => [code, localeMeta(code).prefix]),
+    );
+    const faq = slotRegion(html, file, "section", "data-cloud-section", "faq");
+    assert.equal(
+      attr(oneSlot(faq, file, "section", "data-cloud-section", "faq"), "id"),
+      "faq",
+    );
+    for (const role of ["faq", "finale"]) {
+      assert.equal(
+        attr(
+          oneSlot(html, file, "span", "data-cloud-section-index", role),
+          "aria-hidden",
+        ),
+        "true",
+        file,
+      );
+    }
+    oneSlot(faq, file, "span", "data-cloud-section-index", "faq");
+    const fallback = oneSlot(
+      html,
+      file,
+      "a",
+      "data-cloud-hero-action",
+      "secondary",
+    );
+    assert.equal(
+      attr(fallback, "href"),
+      "https://github.com/owlfoundry/owlspace",
+      file,
+    );
     assert.equal(html.split("data-cloud-hero-links").length, 2);
     assert.match(html, /<span\b[^>]*data-cloud-hero-links[^>]*><\/span>/);
     const note =
@@ -166,7 +425,7 @@ for (const locale of LOCALES) {
   });
 }
 
-test("Guide CTA reaches the hosted app from previews without changing Cloud CTA slots", () => {
+test("All Guide pages expose semantic nav and language slots and preserve the app action", () => {
   for (const locale of GUIDE_LOCALES) {
     for (const slug of GUIDE_SLUGS) {
       const file = `${guidePath(locale, slug).slice(1)}index.html`;
@@ -192,7 +451,23 @@ test("Guide CTA reaches the hosted app from previews without changing Cloud CTA 
         /href="https:\/\/owlspace\.app\/app\/?"/,
         file,
       );
-      assert.match(html, /<details class="language-control"><summary[^>]*>/);
+      const header = slotRegion(
+        html,
+        file,
+        "header",
+        "data-cloud-shell",
+        "header",
+      );
+      assertNav(header, file, "guide", [
+        ["overview", localeMeta(locale).prefix],
+        ["compare", guidePath(locale, "compare")],
+      ]);
+      assertLanguages(
+        header,
+        file,
+        locale,
+        GUIDE_LOCALES.map((code) => [code, guidePath(code, slug)]),
+      );
       if (slug.startsWith("agents/")) {
         for (const asset of ["install.sh", "install.ps1"]) {
           assert.ok(

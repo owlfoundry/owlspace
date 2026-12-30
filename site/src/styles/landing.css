@@ -9,32 +9,6 @@
   margin-inline: auto;
   inline-size: min(calc(100% - 2 * var(--site-gutter)), 1280px);
 }
-.site-header {
-  position: sticky;
-  inset-block-start: 0;
-  z-index: 20;
-  background: var(--site-canvas);
-  border-block-end: 1px solid transparent;
-  transition:
-    background-color 150ms,
-    border-color 150ms;
-}
-.site-header.is-scrolled {
-  background: color-mix(in srgb, var(--site-canvas) 94%, transparent);
-  border-block-end-color: var(--owl-border);
-  backdrop-filter: blur(10px);
-}
-.header-inner {
-  display: grid;
-  grid-template-columns: 1fr auto 1fr;
-}
-.header-actions {
-  justify-self: end;
-}
-.header-github {
-  inline-size: 40px;
-  padding-inline: 0;
-}
 .site-button {
   display: inline-flex;
   justify-content: center;
@@ -1057,15 +1031,6 @@
   }
 }
 
-@media (max-width: 960px) {
-  .header-nav {
-    display: none;
-  }
-  .header-inner {
-    grid-template-columns: minmax(0, 1fr) auto;
-  }
-}
-
 @media (max-width: 860px) {
   .faq-layout,
   .finale-ledger,
@@ -1094,46 +1059,7 @@
   }
 }
 
-@media (width > 540px) {
-  .header-actions {
-    gap: 1px;
-  }
-  .header-controls {
-    gap: 2px;
-  }
-  .header-actions .language-trigger {
-    gap: 6px;
-    padding-inline: 8px;
-  }
-  .header-actions :is(.theme-toggle, .header-github) {
-    inline-size: 36px;
-  }
-  .header-cta {
-    margin-inline-start: 10px;
-  }
-}
-
 @media (max-width: 540px) {
-  .header-github {
-    display: none;
-  }
-  .header-cta {
-    padding-inline: 10px;
-    font-size: 12px;
-  }
-  .header-actions,
-  .header-controls {
-    gap: 2px;
-  }
-  .header-actions {
-    position: relative;
-  }
-  .header-actions .language-control {
-    position: static;
-  }
-  .header-actions .language-trigger {
-    padding-inline: 6px;
-  }
   .hero-intro {
     padding-block: 18px 16px;
   }
@@ -1182,31 +1108,10 @@
   }
 }
 
-@media (max-width: 360px) {
-  .site-header .header-inner > .site-brand {
-    position: relative;
-    inline-size: 34px;
-    justify-content: flex-start;
-    gap: 0;
-  }
-  :where(.site-header) .site-brand {
-    min-block-size: 36px;
-  }
-  .site-header .site-brand > bdi {
-    position: absolute;
-    inline-size: 1px;
-    block-size: 1px;
-    overflow: hidden;
-    clip-path: inset(50%);
-    white-space: nowrap;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   .demo-pointer-overlay {
     display: none;
   }
-  .site-header,
   .site-button,
   .ui-button,
   .ui-card,

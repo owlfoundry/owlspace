@@ -131,19 +131,30 @@ const sections = headings.filter(({ depth }) => depth === 2);
 ---
 
 <BaseLayout {title} {description} {canonicalPath} {guide}>
-  <a class="skip-link" href="#main">
+  <a class="skip-link" href="#main" data-cloud-shell="skip-link">
     {copy.nav.skip}
   </a>
-  <header class="site-header guide-header" data-owl-site-header>
+  <header
+    class="site-header guide-header"
+    data-owl-site-header
+    data-cloud-shell="header"
+  >
     <div class="wide-shell header-inner">
       <a class="site-brand" href={home}>
         <img src="/favicon.svg" width="26" height="26" alt="" />
         <bdi>OwlSpace</bdi>
       </a>
-      <nav class="header-nav guide-nav" aria-label={labels.architecture}>
-        <a href={home}>{labels.overview}</a>
+      <nav
+        class="header-nav guide-nav"
+        aria-label={labels.architecture}
+        data-cloud-nav="guide"
+      >
+        <a href={home} data-cloud-nav="overview">
+          {labels.overview}
+        </a>
         <a
           href={guidePath(locale, "compare")}
+          data-cloud-nav="compare"
           aria-current={slug === "compare" ? "page" : undefined}
         >
           {copy.footer.compare}

@@ -29,10 +29,14 @@ const legalLinks = [
 ---
 
 <BaseLayout title={`${heading} — OwlSpace`} {description} {canonicalPath}>
-  <a class="skip-link" href="#main">
+  <a class="skip-link" href="#main" data-cloud-shell="skip-link">
     {en.nav.skip}
   </a>
-  <header class="site-header legal-header" data-owl-site-header>
+  <header
+    class="site-header legal-header"
+    data-owl-site-header
+    data-cloud-shell="header"
+  >
     <div class="wide-shell header-inner">
       <a class="site-brand" href="/">
         <img src="/favicon.svg" width="26" height="26" alt="" />
