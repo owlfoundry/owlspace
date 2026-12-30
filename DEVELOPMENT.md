@@ -62,4 +62,4 @@ Keep [CI dispatch](spec/10-pwa-ui-operations-and-tech-stack.md#repository-ci-dis
 
 Repository CI runs native tests on Linux and Windows. While GitHub-hosted `macos-latest` is paused, run the macOS native suite on dedicated Apple Silicon hardware (`cargo test --locked --lib --bins --tests -p owlspace-types -p owlspace-client -p owlspace-cli`). The Release workflow retains its macOS builds and installer smoke tests.
 
-When changing shard composition or test runtime, compare equivalent coverage on the same runner with the same parallelism. Check both the slowest shard and total runtime, and update `scripts/ci-server-test-times.tsv` from measured test durations. Report missing infrastructure separately from passing tests.
+Repository CI pins real S3 and interoperability tests to their fixture shards and distributes the remaining PostgreSQL tests in stable name order, filling the shard with the fewest tests first. When changing sharding or test runtime, compare the slowest shard and total runtime on the same runner with equivalent coverage and parallelism. Report missing infrastructure separately from passing tests.

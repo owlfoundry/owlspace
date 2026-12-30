@@ -134,24 +134,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Set up Node.js
-        uses: actions/setup-node@v7
+      - name: Set up Node.js and pnpm
+        uses: ./.github/actions/setup-pnpm
         with:
-          node-version: "24"
-
-      - name: Enable Corepack pnpm and locate its store
-        id: pnpm
-        working-directory: crates/owlspace-server/web
-        run: |
-          corepack enable pnpm
-          store=$(pnpm store path --silent)
-          printf 'store=%s\n' "$store" >> "$GITHUB_OUTPUT"
-
-      - name: Cache pnpm store
-        uses: actions/cache@v6
-        with:
-          path: ${{ steps.pnpm.outputs.store }}
-          key: pnpm-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('crates/owlspace-server/web/pnpm-lock.yaml') }}
+          working-directory: crates/owlspace-server/web
 
       - name: Install locked PWA dependencies and build
         run: make web-install web-build

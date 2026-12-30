@@ -8,15 +8,7 @@ use std::{
 
 fn main() {
     println!("cargo:rerun-if-changed=migrations");
-    println!("cargo:rerun-if-env-changed=OWLSPACE_PWA_DIST_DIR");
-    let dist = env::var_os("OWLSPACE_PWA_DIST_DIR").map_or_else(
-        || PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("web/dist"),
-        |value| {
-            let path = PathBuf::from(value);
-            assert!(path.is_absolute(), "OWLSPACE_PWA_DIST_DIR must be absolute");
-            path
-        },
-    );
+    let dist = PathBuf::from(env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("web/dist");
     let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
     install(&dist, &out).unwrap_or_else(|err| {
         panic!(

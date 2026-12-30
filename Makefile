@@ -7,12 +7,11 @@ PYTHON ?= python3
 # PostgreSQL integration tests overlap I/O; cap the default even on large hosts.
 RUST_TEST_THREADS ?= $(shell n=$$(nproc 2>/dev/null || sysctl -n hw.logicalcpu 2>/dev/null || echo 1); echo $$((n > 4 ? 8 : n * 2)))
 export RUST_TEST_THREADS
-TEST_PWA_DIR := $(abspath $(or $(CARGO_TARGET_DIR),target)/pwa-test-dist)
 DEV_COMPOSE := docker compose --file dev/compose.yml
 
 .PHONY: help install format lint lint-workflows test-scripts migrations-check compose-check release-check \
 	openapi contracts contracts-check \
-	rust-check rust-test test-pg test-pwa ci-rust-build ci-rust-restore ci-rust-test deny docker-build mcp-interop-install \
+	rust-check rust-test test-pg ci-rust-build ci-rust-restore ci-rust-test deny docker-build mcp-interop-install \
 	web-install web-check web-build \
 	worker-install worker-check gateway-contract-test \
 	site-install site-dev site-check site-build \
@@ -50,7 +49,7 @@ test-scripts: ## Run repository tooling and release script tests
 	$(PYTHON) scripts/test_check_migrations.py
 	$(PYTHON) scripts/test_ci_gate.py
 	$(PYTHON) scripts/test_ci_rust_tests.py
-	$(PYTHON) scripts/test_snapshot_test_pwa.py
+	node --test crates/owlspace-server/web/tests/build-dist.test.mjs
 	$(PYTHON) scripts/release/test_release_tooling.py
 
 migrations-check: ## Validate Core migration filenames and versions
@@ -96,20 +95,16 @@ rust-check: web-build ## Check Rust formatting and Clippy (-D warnings) across t
 	cargo fmt --all -- --check
 	cargo clippy --workspace --all-targets --all-features --locked -- -D warnings
 
-rust-test: test-pwa ## Run Rust workspace unit and integration tests (Docker PG optional)
+rust-test: web-build ## Run Rust workspace unit and integration tests (Docker PG optional)
 ifneq ($(filter 1 true TRUE,$(OWLSPACE_REQUIRE_DOCKER)),)
-	OWLSPACE_PWA_DIST_DIR="$(TEST_PWA_DIR)" OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked --lib --bins --tests
+	OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked --lib --bins --tests
 else
-	OWLSPACE_PWA_DIST_DIR="$(TEST_PWA_DIR)" cargo test --workspace --locked --lib --bins --tests
+	cargo test --workspace --locked --lib --bins --tests
 endif
 
-test-pg: test-pwa ## Run Rust workspace tests with a required shared PostgreSQL 17 instance
+test-pg: web-build ## Run Rust workspace tests with a required shared PostgreSQL 17 instance
 	# Cargo builds the CLI for its integration tests before running the workspace tests.
-	OWLSPACE_PWA_DIST_DIR="$(TEST_PWA_DIR)" OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked --lib --bins --tests
-
-# Vite regenerates the dist mtimes even when every byte is unchanged.
-test-pwa: web-build
-	$(PYTHON) scripts/snapshot-test-pwa.py crates/owlspace-server/web/dist "$(TEST_PWA_DIR)"
+	OWLSPACE_CLI_BIN="$(abspath $(or $(CARGO_TARGET_DIR),target))/debug/owlspace" sh scripts/test-postgres.sh cargo test --workspace --locked --lib --bins --tests
 
 # CI archives only runnable targets, preserving Cargo's embedded CARGO_BIN_EXE paths.
 CI_RUST_PG ?= server
@@ -175,13 +170,13 @@ site-build: ## Build the public site and validate the Cloudflare Worker bundle
 	cd site && $(PNPM) check:worker
 
 docs-install: ## Install locked documentation dependencies
-	$(PNPM) --dir docs install --frozen-lockfile
+	cd docs && $(PNPM) install --frozen-lockfile
 
 docs-dev: ## Serve the documentation at /docs/
-	$(PNPM) --dir docs dev
+	cd docs && $(PNPM) dev
 
 docs-build: ## Build the bilingual documentation and static Worker assets
-	$(PNPM) --dir docs build
+	cd docs && $(PNPM) build
 
 docs-check: docs-build ## Verify the mounted documentation and dry-run the Worker deployment
 	test -f docs/.vitepress/dist/docs/index.html
@@ -190,7 +185,7 @@ docs-check: docs-build ## Verify the mounted documentation and dry-run the Worke
 	cmp docs/.vitepress/dist/docs/404.html docs/.vitepress/dist/404.html
 	cmp docs/_headers docs/.vitepress/dist/_headers
 	node docs/scripts/check-output.mjs
-	$(PNPM) --dir docs exec wrangler deploy --dry-run
+	cd docs && $(PNPM) exec wrangler deploy --dry-run
 
 dev-up: ## Start local PostgreSQL 17 (override OWLSPACE_DEV_POSTGRES_PORT per worktree)
 	$(DEV_COMPOSE) up --detach --wait

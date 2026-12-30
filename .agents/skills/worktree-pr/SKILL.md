@@ -38,7 +38,7 @@ Implement the requested task and validate according to [Local validation](../../
 
 ## Frontend Screenshot Evidence
 
-For `site/` or future `web/` PWA UI changes, include screenshots of the affected rendered UI in the PR body when visual behavior changes. Capture representative states (such as light and dark themes or desktop and mobile viewports) from the task worktree after final edits; inspect the images for correctness and sensitive data. Keep capture files outside the repository and reuse valid screenshots when visible inputs have not changed.
+For `site/` or `crates/owlspace-server/web/` UI changes, include screenshots of the affected rendered UI in the PR body when visual behavior changes. Capture representative states (such as light and dark themes or desktop and mobile viewports) from the task worktree after final edits; inspect the images for correctness and sensitive data. Keep capture files outside the repository and reuse valid screenshots when visible inputs have not changed.
 
 Upload screenshots as GitHub-native attachments through `gh`, not external image hosts:
 

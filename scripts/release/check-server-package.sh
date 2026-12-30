@@ -9,7 +9,6 @@ for name in types client server; do
 done
 # Development versions do not exist in the registry. Resolve them from the
 # unpacked sibling crates, the same versions a published server resolves there.
-unset OWLSPACE_PWA_DIST_DIR
 cargo check --lib --bin owlspace-server \
     --manifest-path "$work/owlspace-server-0.0.0-dev/Cargo.toml" \
     --config "patch.crates-io.owlspace-types.path='$work/owlspace-types-0.0.0-dev'" \
