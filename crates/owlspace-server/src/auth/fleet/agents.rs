@@ -349,24 +349,27 @@ impl AuthService {
                 harness: Some(harness.to_owned()),
                 ..AgentRuntimeConfig::default()
             };
-            sqlx::query("UPDATE agents SET desired_runtime_config = CASE WHEN desired_runtime_config->>'harness' = $5 THEN desired_runtime_config ELSE $6 END,
+            let updated = sqlx::query("UPDATE agents SET desired_runtime_config = CASE WHEN desired_runtime_config->>'harness' = $5 THEN desired_runtime_config ELSE $6 END,
                          observed_runtime_account = NULL, observed_runtime_state = NULL
-                         WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4)")
+                         WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4) AND removed_at IS NULL
+                         AND (desired_runtime_config->>'harness' = $5 OR cardinality(workspace_folders) <= $7)")
                 .bind(scope.organization_id).bind(scope.workspace_id).bind(machine.id).bind(agent_id)
-                .bind(harness).bind(Json(config)).execute(&mut *tx).await?;
-        } else {
-            if let Some(project_id) = input.default_project_id {
-                super::projects::check_project(&mut tx, scope, project_id).await?;
+                .bind(harness).bind(Json(&config)).bind(i32::try_from(super::folders::settings_folder_limit(Some(&config), None)).map_err(|_| AuthError::Internal)?).execute(&mut *tx).await?;
+            if updated.rows_affected() == 0 {
+                return Err(AuthError::Conflict);
             }
+        } else {
+            super::folders::check_initial_folders(&mut tx, machine, &initial, &input.folders)
+                .await?;
             sqlx::query(
-                "UPDATE agents SET default_project_id = $5, desired_runtime_config = $6
+                "UPDATE agents SET workspace_folders = $5, desired_runtime_config = $6
                          WHERE (organization_id,workspace_id,machine_id,id) = ($1,$2,$3,$4)",
             )
             .bind(scope.organization_id)
             .bind(scope.workspace_id)
             .bind(machine.id)
             .bind(agent_id)
-            .bind(input.default_project_id)
+            .bind(input.folders)
             .bind(Json(initial))
             .execute(&mut *tx)
             .await?;

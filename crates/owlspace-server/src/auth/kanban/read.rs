@@ -34,7 +34,7 @@ pub(crate) async fn board_rows(
     board: Option<Uuid>,
     page: Option<(Option<Uuid>, i64)>,
 ) -> Result<Vec<dto::Board>> {
-    let rows = sqlx::query_as("SELECT id,revision,name,project_id,instructions,assigned_agent_attention,
+    let rows = sqlx::query_as("SELECT id,revision,name,instructions,assigned_agent_attention,
         loop_guard_warning_override,loop_guard_hard_stop_override,auto_archive_completed_days_override FROM boards
         WHERE (organization_id,workspace_id)=($1,$2) AND archived_at IS NULL AND ($3::uuid IS NULL OR id=$3)
         AND ($4::uuid IS NULL OR id > $4)
@@ -49,7 +49,6 @@ pub(crate) async fn board_rows(
                 id,
                 revision,
                 name,
-                project_id,
                 instructions,
                 attention,
                 loop_guard_warning_override,
@@ -61,7 +60,7 @@ pub(crate) async fn board_rows(
                 effective_loop_guard: None,
                 fields: dto::BoardFields {
                     name,
-                    project_id,
+
                     instructions,
                     assigned_agent_attention: match attention {
                         kanban::AssignedAgentAttention::OnlyMention => {
@@ -713,7 +712,6 @@ pub(crate) fn card_dto(card: kanban::Card) -> Result<dto::Card> {
         fields: dto::CardFields {
             title: card.title,
             description: card.description,
-            project_id: card.project_id,
         },
     })
 }

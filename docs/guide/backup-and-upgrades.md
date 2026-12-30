@@ -44,13 +44,13 @@ The rehearsal tests backup and restore, then replaces Core in a split deployment
 
 ## Upgrade the database once
 
-Back up first and check the version's migration notes. Migrations are forward-only. Apply a compatible schema expansion before replacing serving replicas; stop all older Cores before migrations their code cannot read. In particular, the multi-folder project migration `20261223110407_multi_root_projects.sql` requires retiring old Cores first.
+Back up first and check the version's migration notes. Migrations are forward-only. Apply a compatible schema expansion before replacing serving replicas; stop all older Cores before migrations their code cannot read. For v0.16.0, let active local work finish, stop all old Cores, and apply `20261230000001_agent_folders.sql`. Upgrade the Gateway and local CLI/daemon to match the new delivery protocol before resuming work. Existing local Agents start with their built-in work folders; reselect workspace folders in each Agent’s settings as needed. The Machine discovery lists and local files are preserved.
 
 Run `owlspace-server --migrate-only` with a direct PostgreSQL connection in `OWLSPACE_MIGRATION_DATABASE_URL` (or its `_FILE` variant) and migration privileges. Serving replicas use the separate `OWLSPACE_DATABASE_URL`, which can use a transaction pooler, and `migration_mode = "verify"`. In split Compose, supply the `migrate` service settings through environment variables. The `verify` mode checks migration history. Check schema compatibility before running old and new versions together.
 
 ## Replace Core without dropping Gateway sockets
 
-Set the target image. From the split deployment directory, migrate, then replace only Core:
+Use the following procedure for a compatible Core-only upgrade. Set the target image, then migrate and replace only Core from the split deployment directory:
 
 ```bash
 (

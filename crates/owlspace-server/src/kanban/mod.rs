@@ -25,9 +25,7 @@ mod cards;
 mod comments;
 mod dispatch;
 pub use dispatch::DispatchReceipt;
-pub(crate) use dispatch::{
-    DeliveryEffects, claim_delivery_work, fail_delivery_work, refresh_delivery_work,
-};
+pub(crate) use dispatch::{DeliveryEffects, claim_delivery_work, fail_delivery_work};
 pub mod links;
 pub(crate) mod organization;
 pub(crate) mod views;
@@ -233,7 +231,6 @@ pub struct WorkflowChanges<'a> {
     pub direct_card: Option<Uuid>,
     /// Latest source object and event ID for substantive feedback.
     pub substantive_input: Option<(Uuid, Uuid)>,
-    pub card_route_changed: bool,
 }
 
 /// Optional in-transaction owner of future dispatch effects. Implementations must
@@ -646,7 +643,6 @@ impl<'op, 'tx> Operation<'op, 'tx> {
             relabeled_cards: Vec::new(),
             direct_card: None,
             substantive_input: None,
-            card_route_changed: false,
         }
     }
 }
@@ -736,7 +732,6 @@ struct Operation<'a, 'tx> {
     relabeled_cards: Vec<cards::RelabeledCard>,
     direct_card: Option<Uuid>,
     substantive_input: Option<(Uuid, Uuid)>,
-    card_route_changed: bool,
 }
 
 // The supplied destination is only a hint for lock planning. The command still checks

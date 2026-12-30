@@ -148,7 +148,7 @@ async fn clear_machine_runtime(db: &mut PgConnection, machine: Machine) -> Resul
     for statement in [
         "DELETE FROM enrollments WHERE (organization_id, recovery_machine_id) = ($1, $2) AND consumed_at IS NULL",
         "DELETE FROM agent_connect_codes WHERE (organization_id, machine_id) = ($1, $2)",
-        "DELETE FROM machine_project_directories WHERE (organization_id, machine_id) = ($1, $2)",
+        "DELETE FROM machine_folders WHERE (organization_id, machine_id) = ($1, $2)",
         "DELETE FROM machine_runtime_observations WHERE (organization_id, machine_id) = ($1, $2)",
         "UPDATE machine_runtime_slots SET unregistered_at = clock_timestamp()
                 WHERE (organization_id, machine_id) = ($1, $2) AND unregistered_at IS NULL",

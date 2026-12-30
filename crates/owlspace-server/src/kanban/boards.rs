@@ -16,7 +16,7 @@ pub enum AssignedAgentAttention {
 #[derive(Debug, Default)]
 pub struct BoardFields {
     pub name: String,
-    pub project_id: Option<Uuid>,
+
     pub instructions: String,
     pub attention: AssignedAgentAttention,
     pub loop_guard_warning: Option<i32>,
@@ -71,7 +71,7 @@ pub(super) struct Column {
 impl Operation<'_, '_> {
     pub(super) async fn create_board(&mut self, fields: BoardFields) -> Result<(Uuid, i64)> {
         let id = Uuid::new_v4();
-        self.project(fields.project_id).await?;
+
         check_board(&fields)?;
         let auto_archive = fields.auto_archive_completed_days_override.flatten();
         if fields.loop_guard_warning.is_some()
@@ -81,14 +81,14 @@ impl Operation<'_, '_> {
             self.require_policy_admin().await?;
         }
         sqlx::query(
-            "INSERT INTO boards (organization_id,workspace_id,id,project_id,name,instructions,
+            "INSERT INTO boards (organization_id,workspace_id,id,name,instructions,
             assigned_agent_attention,loop_guard_warning_override,loop_guard_hard_stop_override,auto_archive_completed_days_override)
-            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)",
+            VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)",
         )
         .bind(self.scope.organization_id)
         .bind(self.scope.workspace_id)
         .bind(id)
-        .bind(fields.project_id)
+
         .bind(fields.name.trim())
         .bind(&fields.instructions)
         .bind(fields.attention)
@@ -124,7 +124,7 @@ impl Operation<'_, '_> {
 
     pub(super) async fn change_board(&mut self, change: BoardChange) -> Result<(Uuid, i64)> {
         let BoardChange { board, fields } = change;
-        self.project(fields.project_id).await?;
+
         self.lock_resources(&[board.id], &[]).await?;
         self.board_revision(board).await?;
         check_board(&fields)?;
@@ -149,10 +149,10 @@ impl Operation<'_, '_> {
         {
             self.require_policy_admin().await?;
         }
-        let revision = sqlx::query_scalar("UPDATE boards SET project_id=$4,name=$5,instructions=$6,
-            assigned_agent_attention=$7,loop_guard_warning_override=$8,loop_guard_hard_stop_override=$9,
-            auto_archive_completed_days_override=$10,revision=revision+1,updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision")
-            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(board.id).bind(fields.project_id)
+        let revision = sqlx::query_scalar("UPDATE boards SET name=$4,instructions=$5,
+            assigned_agent_attention=$6,loop_guard_warning_override=$7,loop_guard_hard_stop_override=$8,
+            auto_archive_completed_days_override=$9,revision=revision+1,updated_at=clock_timestamp() WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision")
+            .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(board.id)
             .bind(fields.name.trim()).bind(&fields.instructions).bind(fields.attention)
             .bind(fields.loop_guard_warning).bind(fields.loop_guard_hard_stop).bind(auto_archive).fetch_one(&mut **self.tx).await?;
         self.event("board", board.id, revision, "board.updated", json!({}));
@@ -430,24 +430,6 @@ impl Operation<'_, '_> {
         .await?
         .ok_or(KanbanError::NotFound)?;
         board.check(current)
-    }
-
-    pub(super) async fn project(&mut self, project: Option<Uuid>) -> Result<()> {
-        if let Some(id) = project {
-            let found: bool = sqlx::query_scalar(
-                "SELECT EXISTS (SELECT 1 FROM workspace_projects
-                WHERE (organization_id,workspace_id,id)=($1,$2,$3))",
-            )
-            .bind(self.scope.organization_id)
-            .bind(self.scope.workspace_id)
-            .bind(id)
-            .fetch_one(&mut **self.tx)
-            .await?;
-            if !found {
-                return Err(KanbanError::NotFound);
-            }
-        }
-        Ok(())
     }
 
     // Discover the affected Boards after the Workspace lock makes the topology stable.

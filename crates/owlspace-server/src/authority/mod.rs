@@ -1099,8 +1099,6 @@ pub(crate) fn visible_workspace_resource(
     let trigger_run = automation_anchor("trigger_runs", "trigger_run");
     format!(
         "(({kind} = 'workspace' AND {id} = $2) OR
-        ({kind} = 'project' AND EXISTS (SELECT 1 FROM workspace_projects p
-         WHERE (p.organization_id, p.workspace_id, p.id) = ($1, $2, {id}))) OR
         ({kind} = 'space_file' AND EXISTS (SELECT 1 FROM space_paths f
          WHERE (f.organization_id, f.workspace_id, f.path_id) = ($1, $2, {id}))) OR
         ({kind} = 'board' AND EXISTS (SELECT 1 FROM boards b

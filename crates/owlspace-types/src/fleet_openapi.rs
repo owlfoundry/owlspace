@@ -4,15 +4,12 @@ use crate::{
     fleet::{
         AgentAutoConnect, AgentAutoConnectIssued, AgentConnectClaim, AgentConnectCodeIssued,
         AgentConnectExchange, AgentCredentialIssued, AgentRegistration, AgentRegistrationRequest,
-        CreateWorkspaceProject, DefaultAgentSelection, DefaultProjectSelection, EnrollmentApproval,
-        EnrollmentInspection, EnrollmentIssued, EnrollmentReceipt, EnrollmentRedemption,
-        EnrollmentRequest, Instructions, MachineBindingManifest, MachineBindingPage,
-        MachineBindingPageQuery, MachineCredentialIssued, MachineProjectDirectories,
-        MachineRegistration, ProjectDirectories, ProjectDirectoriesV2, ProjectRootMappings,
-        ReportRuntimeOptionCatalog, ReportRuntimeState, RuntimeCatalogHarness,
-        RuntimeOptionCatalog, SetAgentDefaultProject, SetAgentRuntimeConfig,
-        UpdateWorkspaceProject, WorkspaceMachine, WorkspaceMachineAgents, WorkspaceProject,
-        WorkspaceProjects,
+        DefaultAgentSelection, EnrollmentApproval, EnrollmentInspection, EnrollmentIssued,
+        EnrollmentReceipt, EnrollmentRedemption, EnrollmentRequest, FolderInventory, Instructions,
+        MachineAgentFolders, MachineBindingManifest, MachineBindingPage, MachineBindingPageQuery,
+        MachineCredentialIssued, MachineRegistration, ReportRuntimeOptionCatalog,
+        ReportRuntimeState, RuntimeCatalogHarness, RuntimeOptionCatalog, SetAgentFolders,
+        SetAgentFoldersResult, SetAgentRuntimeConfig, WorkspaceMachine, WorkspaceMachineAgents,
     },
 };
 use utoipa::{
@@ -106,10 +103,6 @@ endpoint!(set_agent_instructions, put "/api/browser/organizations/{org}/workspac
     request_body (content = Instructions),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
-endpoint!(set_agent_default_project, put "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/default-project", 204 "Agent default project saved",
-    request_body (content = SetAgentDefaultProject),
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
 #[utoipa::path(put, path = "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/runtime-config",
     request_body(content = SetAgentRuntimeConfig, description = "Desired overrides; null or an empty object clears them"),
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path), ("agent" = Uuid, Path)),
@@ -132,44 +125,19 @@ endpoint!(grant_group_machine, put "/api/browser/organizations/{org}/workspaces/
 endpoint!(remove_group_machine, delete "/api/browser/organizations/{org}/workspaces/{workspace}/groups/{group}/machines/{machine}", 204 "Workspace Machine dispatch grant removed",
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("group" = Uuid, Path), ("machine" = Uuid, Path)),
     security(("browser_session" = [], "origin" = [], "csrf" = [])));
-#[utoipa::path(get, path = "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories",
+json_endpoint!(get_agent_folders, get "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agent-folders", 200 "Private directory inventory and Agent folder selections" => MachineAgentFolders,
     params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
-    security(("browser_session" = [])),
-    responses((status = 200, description = "Authorized Machine directories and Workspace project mappings", body = MachineProjectDirectories,
-        headers(("x-owlspace-replay-cursor" = String, description = "Start Workspace replay with resource_kind=project after this snapshot"))),
-        (status = "default", body = AuthFailure)))]
+    security(("browser_session" = [])));
+#[utoipa::path(put, path = "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agent-folders",
+    request_body(content = SetAgentFolders),
+    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("machine" = Uuid, Path)),
+    responses((status = 200, description = "All targets validated and applied", body = SetAgentFoldersResult),
+        (status = 409, description = "No target was changed", body = SetAgentFoldersResult),
+        (status = "default", body = AuthFailure)),
+    security(("browser_session" = [], "origin" = [], "csrf" = [])))]
 #[allow(dead_code)]
-pub(crate) fn get_project_directories() {}
-#[utoipa::path(
-    get,
-    path = "/api/browser/organizations/{org}/workspaces/{workspace}/projects",
-    tag = "browser",
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("browser_session" = [])),
-    responses(
-        (status = 200, description = "Workspace logical projects", body = WorkspaceProjects,
-         headers(("x-owlspace-replay-cursor" = String, description = "Start Workspace replay with resource_kind=project after this snapshot"))),
-        (status = "default", description = "Authentication or action failed", body = AuthFailure)
-    )
-)]
-#[allow(dead_code)]
-pub(crate) fn list_workspace_projects() {}
-json_endpoint!(create_project, post "/api/browser/organizations/{org}/workspaces/{workspace}/projects", 201 "Workspace project created" => WorkspaceProject,
-    request_body (content = CreateWorkspaceProject),
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
-json_endpoint!(update_project, put "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}", 200 "Workspace project definition updated" => WorkspaceProject,
-    request_body (content = UpdateWorkspaceProject),
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("project" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
-endpoint!(set_default_project, put "/api/browser/organizations/{org}/workspaces/{workspace}/default-project", 204 "Workspace default project updated",
-    request_body (content = DefaultProjectSelection),
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
-endpoint!(set_project_mapping, put "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}", 204 "Project mapping on this Machine updated",
-    request_body (content = ProjectRootMappings),
-    params(("org" = Uuid, Path), ("workspace" = Uuid, Path), ("project" = Uuid, Path), ("machine" = Uuid, Path)),
-    security(("browser_session" = [], "origin" = [], "csrf" = [])));
+pub(crate) fn set_agent_folders() {}
+
 json_endpoint!(inspect_enrollment, post "/api/machine/enrollments/inspect", 200 "Approved Organization, Machine kind and Workspace attachments" => EnrollmentApproval,
     request_body (content = EnrollmentInspection));
 json_endpoint!(redeem_enrollment, post "/api/machine/enrollments/redeem", 201 "One-time enrollment consumed and Machine Credential issued" => MachineCredentialIssued,
@@ -191,17 +159,14 @@ json_endpoint!(binding_manifest, get "/api/machine/bindings", 200 "Current bindi
     security(("machine_bearer" = [])));
 #[utoipa::path(get, path = "/api/machine/bindings/pages", operation_id = "binding_page",
     params(MachineBindingPageQuery), security(("machine_bearer" = [])),
-    responses((status = 200, description = "Bounded page of Workspace, Agent, and project root bindings", body = MachineBindingPage,
+    responses((status = 200, description = "Bounded page of Workspace and Agent bindings", body = MachineBindingPage,
         headers(("Cache-Control" = String, description = "no-store"))),
         (status = 409, description = "Binding version changed; restart at the manifest", body = AuthFailure),
         (status = "default", description = "Authentication or action failed", body = AuthFailure)))]
 #[allow(dead_code)]
 fn binding_page() {}
-endpoint!(publish_directories, put "/api/machine/project-directories", 204 "Machine directory list replaced",
-    request_body (content = ProjectDirectories),
-    security(("machine_bearer" = [])));
-endpoint!(publish_directories_v2, put "/api/machine/project-directories/v2", 204 "Machine directories and harness suggestions replaced",
-    request_body (content = ProjectDirectoriesV2), security(("machine_bearer" = [])));
+endpoint!(publish_folder_inventory, put "/api/machine/folders/v2", 204 "Machine folders and harness suggestions replaced",
+    request_body (content = FolderInventory), security(("machine_bearer" = [])));
 
 endpoint!(report_runtime_state, put "/api/machine/runtime-state", 204 "Machine capabilities and supplied Agent observations recorded atomically",
     request_body (content = ReportRuntimeState),

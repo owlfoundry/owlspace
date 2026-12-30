@@ -3,7 +3,7 @@
 Install the seven baseline migrations from `crates/owlspace-server/migrations/` into an empty PostgreSQL 17 database in the following order:
 
 1. **Identity and authority:** accounts, credentials, sessions, OAuth, Organizations, Workspaces, members, principals, groups, audit, and idempotency.
-2. **Machines, Agents, project routing, and carriers:** Machines and Workspace attachments, Agents and their credentials, enrollments, connect codes, WebSocket connections, and project directories and bindings.
+2. **Machines, Agents, local folders, and carriers:** Machines and Workspace attachments, Agents and their credentials, enrollments, connect codes, WebSocket connections, and owner-private folder inventory.
 3. **Kanban and discussion:** Boards, Columns, Cards and their workflow relations, saved views, Channels, and messages.
 4. **Replay, files, automation, deliveries, and notifications:** Space Files and Card artifacts, usage and maintenance, replay events, schedules, triggers, deliveries and Guard counters, notifications, Push, and webhooks.
 5. **Cloud managed Agents:** provider connections, Agent and context bindings, delivery runs, webhook receipts, and Skill mappings.
@@ -16,7 +16,7 @@ Export `owlspace-server`'s SQLx `Migrator` and advisory lock key so downstream w
 
 Verification is read-only. It requires every migration embedded in the running Core to appear in its history with a matching checksum and rejects unsuccessful rows and unknown versions at or below the build's highest version. For rolling replacement, it accepts successfully applied versions above it. Apply only backward-compatible expand migrations while older replicas serve; retire those replicas before contract migrations. The history check cannot determine whether a newer migration is backward-compatible.
 
-The forward migration `20261223110407_multi_root_projects.sql` backfills a Primary root for each existing project and preserves its Machine mappings. Stop all old Core instances before applying it. Start the updated Core and Gateway, and use updated daemons for the [Project offer contract](09-http-ws-cli-and-mcp-contracts.md#local-project-directory-reporting-and-mapping).
+The v0.16 Agent Folders migration follows the published v0.15.1 schema without rewriting its history. It removes project routing and compatibility JSON, preserves reported inventory and suggestions, and initializes Agent selections to empty. Drain the older Local Daemons and stop the old Core and Gateway before upgrading; start the updated binaries together. Local user directories remain in place.
 
 For an upgrade from `v0.1.0`, stop all old Core instances before applying `20261218000002_scoped_space_files.sql` and start the new Core after it succeeds. This migration preserves existing paths, versions, Card pins, upload intents, GC work, and logical usage. It replaces the file key and accounting contract, so old and new Core instances cannot serve concurrently during this upgrade.
 
@@ -48,7 +48,7 @@ Enforce one live `work_claim` and Blocking Gate per Card, and one live `work` re
 
 A Channel or Agent DM failure records `failure_channel_seq` as the highest message sequence in the delivery's epoch, including deleted messages. A human retry adds `retry_of_delivery_id`, scoped to one child per parent in the Workspace. When inherited, `replay_from_seq` and `replay_to_seq` store the fixed input interval `(replay_from_seq, replay_to_seq]`. Retries are excluded from original-source deduplication and ordinary unoffered DM coalescing.
 
-A delivery pins its target, attempt generation, offer carrier epoch, and claim deadline. `deliveries.route_resolution` records the `greenfield_fallback` reason when a route uses that fallback; ordinary routes leave it null. On claim it records a separate claim generation and lease expiry. Terminal settlement retains its operation ID and request hash for authorized replay. A parked Channel delivery points to the delivery and claim generation that currently blocks its input. Check these fences under the Workspace authority lock; release the locks before sending through a Gateway or managed executor.
+A delivery pins its target, attempt generation, offer carrier epoch, and claim deadline. Local offers record `offered_folders_revision` under the Workspace fence. A requeue clears the recorded offer revision, receipt, and attempt lease while retaining `claim_by`. On claim it records a separate claim generation and lease expiry. Terminal settlement retains its operation ID and request hash for authorized replay. A parked Channel delivery points to the delivery and claim generation that currently blocks its input. Check these fences under the Workspace authority lock; release the locks before sending through a Gateway or managed executor.
 
 ## Personal Context storage
 
@@ -100,7 +100,7 @@ Core performs provider HTTP outside PostgreSQL transactions. Disconnect commits 
 
 ## Channel storage
 
-`channels` stores one Workspace-scoped kind (`public`, `private`, `dm`, or `human_dm`), `is_default`, `thread_epoch`, and an optional `project_id` referencing `workspace_projects` in that Workspace. Enforce one built-in public `#general` per Workspace. A Human DM stores a strictly ordered pair of Organization account IDs, unique within its Workspace, at `thread_epoch = 1`. Public and private Channels store `posting_policy`; `workspaces` stores each kind's creation policy for public and private Channels. `channel_members` binds a public or private Channel and its Workspace to one human account in the owning Organization or one Agent in the same Workspace, with a `manager` or `member` role. A Channel membership grants no Workspace membership. Administrative authority is derived from current roles, not duplicated as membership rows.
+`channels` stores one Workspace-scoped kind (`public`, `private`, `dm`, or `human_dm`), `is_default`, and `thread_epoch`. Enforce one built-in public `#general` per Workspace. A Human DM stores a strictly ordered pair of Organization account IDs, unique within its Workspace, at `thread_epoch = 1`. Public and private Channels store `posting_policy`; `workspaces` stores each kind's creation policy for public and private Channels. `channel_members` binds a public or private Channel and its Workspace to one human account in the owning Organization or one Agent in the same Workspace, with a `manager` or `member` role. A Channel membership grants no Workspace membership. Administrative authority is derived from current roles, not duplicated as membership rows.
 
 Public and private Channels store display tags in an additive `text[]` column with an empty default. Existing rows and new DMs start with no tags. Apply the schema before deploying Core and enable tag writes after all Core replicas support them. Existing settings writes preserve tags.
 
@@ -207,13 +207,7 @@ Direct Agent registration and credential issuance commit together beneath an att
 
 Automatic local provisioning uses the same `agent_connect_codes` table. An automatic row adds a unique request ID, expected Machine Credential version, and an approved built-in harness. All three fields are absent on manual rows. Automatic rows have no issued manual code, and both provisioning modes invalidate outstanding intents for the same Agent when replacing them. Claim takes the owner account, Organization, Workspace, and Machine locks in order, then consumes the exact live intent, inserts the independent Agent Credential, audits, and advances the binding version in one commit.
 
-Store the daemon's current `{name, path}` directory list under its Organization and Machine. `workspace_projects` keeps its Workspace-scoped ID and unique name. Workspace, Board, Card, Channel, and Delivery selections keep their project foreign keys.
-
-`workspace_project_roots` stores ordered roots under the project, with stable IDs, unique logical names per project, and match names that may repeat. The Project holds its revision and one non-null `primary_root_id`. A deferred composite foreign key checks that the Primary belongs to that same project at commit. The forward migration gives every existing project one root using its original name for both names, including projects without mappings.
-
-`workspace_project_machines` stores one explicit path for each root and attached Machine and prevents two explicit roots of one project from sharing a Machine path. The migration rekeys each prior mapping to the backfilled Primary. A root deletion removes its mappings; detach removes mappings for that Workspace attachment. The inventory is replaced independently of mappings so a stale path remains visible for repair.
-
-A project edit checks `expected_revision` under the Workspace fence. For path writes, authorize all source Machines before entering the fleet lock tier and lock multiple Machines in ID order. Read the exact inventory while holding the source Machine fence used for publication. Root addition, removal, or a Primary change advances affected [binding versions](05-event-bus-wakeup-and-loop-guard.md#binding-invalidations) and supersedes unclaimed local deliveries for the same project. A mapping change supersedes only work targeting that Machine. Pending, offered, receipted, and parked attempts are eligible; claims retain their existing lease. Re-evaluate eligible work through the project-route change flow.
+`machine_folders` stores the latest complete ordered inventory under its Organization and Machine, including indexed native suggestions. Report replacement and folder writes serialize on the Machine row. Agent selections do not reference inventory rows; removal from inventory marks a selection stale without erasing it.
 
 Persist the selected Agent (or `skipped_no_available_target`) as part of the firing decision for each `schedule_run` and `trigger_run`. Record the active configuration revision, authorizer, and cause. A run selects its target once and any linked delivery retains that target.
 
@@ -221,11 +215,9 @@ Persist the selected Agent (or `skipped_no_available_target`) as part of the fir
 
 ## Local Agent setup storage
 
-`agents.default_project_id` is a nullable logical Project ID. Its foreign key includes Organization and Workspace, and Project deletion clears only the default project column. An Agent default update locks the scoped Agent and compares the expected selection. The update supersedes affected unclaimed DM deliveries in the same transaction; a claimed delivery retains its route.
+`agents.workspace_folders` is a one-dimensional ordered `text[]` of up to 64 distinct non-null paths, each at most 2048 UTF-8 bytes; the empty array is the default. `folders_revision` starts at zero and increases on changed selections. Managed Agents use an empty selection. Under Workspace → Machine → sorted Agent locks, a batch compares target revisions, checks current inventory membership and lane limits, and commits all changes or none. A no-op does not advance a revision.
 
-First Auto Connect stores the Agent, its desired runtime configuration, default Project, and initial non-secret receipt in the same binding transaction. The receipt survives claim-code cleanup and is scoped to the issuing Machine owner and harness. The Agent row also retains the latest renewal receipt. Issuing another renewal compares the previous receipt and its expiry under the Machine lock, preserving current settings and preventing old requests from authorizing a new claim.
-
-The Machine directory snapshot stores v2 source groups alongside its normalized directory list. Rebuilding indices after sorting and deduplication preserves each group's root order and Primary. A v1 replacement clears the groups.
+First Auto Connect stores Agent settings, its initial folders, and the non-secret receipt in the same binding transaction. The receipt survives claim-code cleanup and is scoped to the issuing Machine owner and harness. Renewal compares the prior receipt and expiry under the Machine lock. Replay and renewal preserve current Agent settings and folders.
 
 `machine_runtime_option_catalogs` stores one short-lived request or result per Organization, Machine, and supported preview harness. The current Machine credential version fences reads and writes. A daemon settles only the matching outstanding request ID. The data is advisory metadata and does not confer runtime or provider authority.
 

@@ -5,9 +5,9 @@ pub use owlspace_types::fleet::AgentPresence;
 use owlspace_types::{
     BrowserWsHint,
     discussion::{MentionDelivery, MentionDeliveryReason, MentionDeliveryStatus},
-    dispatch::{CloudInterventionReason, RouteResolution},
+    dispatch::CloudInterventionReason,
 };
-use sqlx::{AssertSqlSafe, PgConnection, PgPool, types::Json};
+use sqlx::{AssertSqlSafe, PgConnection, PgPool};
 use time::OffsetDateTime;
 use uuid::Uuid;
 
@@ -24,7 +24,6 @@ use super::{
     Availability, Dispatch, ExecutionTarget, ManagedAgentExecutor, UnavailableReason,
     drain::MAX_PENDING_AGE,
     lifecycle::{DeliveryError, RUN_LEASE, Result},
-    store,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, sqlx::Type)]
@@ -43,7 +42,6 @@ pub struct TaskObservation {
     pub delivery_id: Uuid,
     pub status: TaskStatus,
     pub observed_at: Option<OffsetDateTime>,
-    pub route_resolution: Option<RouteResolution>,
     pub intervention_reason: Option<CloudInterventionReason>,
 }
 
@@ -279,7 +277,7 @@ pub(crate) fn retryable_reason(reason: Option<&str>) -> bool {
                     | "delivery_deadline_expired"
                     | "executor_failed"
                     | "executor_refused"
-                    | "project_roots_unavailable"
+                    | "folders_unavailable"
                     | "multi_root_unsupported"
             )
         )
@@ -469,7 +467,6 @@ pub(crate) async fn card_tasks(
         delivery_id: Uuid,
         status: TaskStatus,
         observed_at: Option<OffsetDateTime>,
-        route_resolution: Option<Json<RouteResolution>>,
         intervention: Option<String>,
     }
     if cards.is_empty() {
@@ -484,7 +481,7 @@ pub(crate) async fn card_tasks(
                    WHERE (c.organization_id,c.workspace_id,c.machine_id,c.connection_epoch)=(d.organization_id,d.workspace_id,d.machine_id,d.task_carrier_epoch)
                    AND c.state='open' AND c.kick_requested_at IS NULL)) THEN COALESCE(d.task_status,'unknown') ELSE 'unknown' END AS status,
         COALESCE(d.task_observed_at,d.reserved_at) AS observed_at,
-        to_jsonb(d.route_resolution) AS route_resolution,cr.last_error AS intervention
+        cr.last_error AS intervention
         FROM (SELECT DISTINCT unnest($3::uuid[]) AS id) card
         CROSS JOIN LATERAL (SELECT * FROM deliveries
             WHERE (organization_id,workspace_id,card_id)=($1,$2,card.id) AND purpose='work'
@@ -503,7 +500,6 @@ pub(crate) async fn card_tasks(
                     observed_at: row
                         .observed_at
                         .filter(|_| row.status != TaskStatus::Unknown),
-                    route_resolution: row.route_resolution.map(|Json(value)| value),
                     intervention_reason: intervention_reason(row.intervention.as_deref()),
                 },
             )
@@ -524,40 +520,16 @@ pub(super) async fn publish(
         id: Uuid,
         channel_id: Option<Uuid>,
         status_dirty_generation: i64,
-        refresh: bool,
     }
     let mut scan = Scan::open(pool, Queue::Status).await?;
-    let rows = scan.page::<DirtyStatus>(pool,
-        ",channel_id,status_dirty_generation,
-        COALESCE(purpose='work' AND reason='project_route_changed' AND state='superseded',false) AS refresh",
-        max,
-    ).await?;
+    let rows = scan
+        .page::<DirtyStatus>(pool, ",channel_id,status_dirty_generation", max)
+        .await?;
     let mut scopes = std::collections::BTreeMap::<_, Vec<_>>::new();
     let mut sweep = Sweep::default();
     for (position, row) in rows {
         scan.advance(position);
         let (org, ws, id) = (row.organization_id, row.workspace_id, row.id);
-        if row.refresh {
-            let key = store::Key {
-                scope: WorkspaceScope {
-                    organization_id: org,
-                    workspace_id: ws,
-                },
-                id,
-            };
-            let _lane = dispatch.auth.admit_workspace_worker(key.scope).await;
-            match store::lock_attempt(&dispatch.auth, key, true, store::Policy::Read).await? {
-                store::LockAttempt::Admitted((mut tx, d, _)) => {
-                    dispatch.refresh_route(&mut tx, key, &d).await?;
-                    tx.commit().await?;
-                }
-                store::LockAttempt::Busy => {
-                    sweep.busy = true;
-                    continue;
-                }
-                store::LockAttempt::Stale => continue,
-            }
-        }
         scopes
             .entry((org, ws, row.channel_id))
             .or_default()

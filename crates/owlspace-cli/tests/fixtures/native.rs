@@ -751,6 +751,11 @@ fn codex(mode: &str) {
             "codex-roots-extra" => format!(r#", "cwd":{parent}, "runtimeWorkspaceRoots":[{backend},{parent},{}]"#, sibling("unrelated")),
             _ => format!(r#", "cwd":{parent}, "runtimeWorkspaceRoots":[{backend},{parent}]"#),
         }
+    } else if let Some((_, roots)) = establish.split_once(r#""runtimeWorkspaceRoots":["#) {
+        // Integration fixtures use canonical temp paths with plain directory names.
+        let (roots, _) = roots.split_once(']').unwrap();
+        fs::write(".fixture-codex-roots", format!("[{roots}]")).unwrap();
+        format!(r#", "cwd":{}, "runtimeWorkspaceRoots":[{roots}]"#, cwd())
     } else { String::new() };
     if multi {
         fs::write(format!("{mode}-roots-checked"), "ok").unwrap();

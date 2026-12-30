@@ -399,7 +399,6 @@ async fn channel(f: &Fixture, target: Uuid) -> Channel {
                 name: "Cloud channel".into(),
                 topic: String::new(),
                 instructions: String::new(),
-                project_id: None,
                 posting_policy: PostingPolicy::AllMembers,
                 loop_guard_warning_override: None,
                 loop_guard_hard_stop_override: None,

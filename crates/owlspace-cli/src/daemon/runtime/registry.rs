@@ -1,6 +1,4 @@
-use owlspace_types::fleet::{
-    AgentRuntimeConfig, WorkspaceDirectoryMode, supports_isolated_runtime,
-};
+use owlspace_types::fleet::AgentRuntimeConfig;
 
 use crate::{
     harnesses::{self, Protocol},
@@ -19,11 +17,6 @@ pub(in crate::daemon) fn resolve(
 ) -> Option<Box<dyn RuntimeAdapter>> {
     let harness = harnesses::find(&selection.harness)?;
     let channel = harness.channel(&selection.channel)?;
-    if config.workspace_directory_mode == Some(WorkspaceDirectoryMode::Isolated)
-        && !supports_isolated_runtime(harness.canonical_id, Some(channel.canonical_id))
-    {
-        return None;
-    }
     if !config.acp_config_options.is_empty()
         && (channel.protocol != Protocol::AcpV1
             || !config
@@ -52,7 +45,6 @@ pub(in crate::daemon) fn resolve(
         model: config.model.clone(),
         effort: config.reasoning_effort.clone(),
         acp_config_options: config.acp_config_options.clone(),
-        workspace_directory_mode: config.workspace_directory_mode,
     };
     Some(match channel.protocol {
         Protocol::ClaudeStream | Protocol::ClaudePty => Box::new(Claude(launch)),

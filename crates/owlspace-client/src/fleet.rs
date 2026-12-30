@@ -1,4 +1,4 @@
-use std::collections::{BTreeMap, HashMap};
+use std::collections::BTreeMap;
 
 use owlspace_types::runtime_accounts::{
     ReportRuntimeAccounts, RuntimeAccountReportReceipt, RuntimeLoginClaim, RuntimeLoginUpdate,
@@ -6,12 +6,11 @@ use owlspace_types::runtime_accounts::{
 use owlspace_types::{
     HealthResponse, MachineCapabilitiesResponse,
     fleet::{
-        AgentConnectClaim, AgentConnectExchange, AgentCredentialIssued, BoundProject,
-        EnrollmentApproval, EnrollmentInspection, EnrollmentRedemption, Instructions,
-        MAX_PROJECT_REPORT_BYTES, MachineBinding, MachineBindingEntry, MachineBindingManifest,
+        AgentConnectClaim, AgentConnectExchange, AgentCredentialIssued, EnrollmentApproval,
+        EnrollmentInspection, EnrollmentRedemption, FolderInventory, Instructions,
+        MAX_FOLDER_REPORT_BYTES, MachineBinding, MachineBindingEntry, MachineBindingManifest,
         MachineBindingPage, MachineBindingPageQuery, MachineBindingSnapshot,
-        MachineCredentialIssued, ProjectDirectories, ProjectDirectoriesV2, ProjectRoot,
-        RUNTIME_STATE_BINDING_VERSION, ReportRuntimeState,
+        MachineCredentialIssued, RUNTIME_STATE_BINDING_VERSION, ReportRuntimeState,
     },
 };
 use uuid::Uuid;
@@ -124,42 +123,22 @@ impl MachineClient {
         }
     }
 
-    /// Replace the reported Machine directory catalog within the shared JSON wire budget.
+    /// Replace the Machine's complete directory inventory and harness suggestions.
     ///
     /// # Errors
-    /// Returns HTTP 413 if the serialized report exceeds the shared request budget.
-    pub async fn put_project_directories(
+    /// Returns an HTTP, transport, or serialization error.
+    pub async fn put_folder_inventory(
         &self,
-        request: &ProjectDirectories,
+        inventory: &FolderInventory,
     ) -> Result<(), ClientError> {
-        self.put_directory_report("/api/machine/project-directories", request)
-            .await
-    }
-
-    /// Replace directories and their harness suggestions.
-    /// # Errors
-    /// Returns an HTTP, transport, or serialization error. The caller handles rolling compatibility.
-    pub async fn put_project_directories_v2(
-        &self,
-        request: &ProjectDirectoriesV2,
-    ) -> Result<(), ClientError> {
-        self.put_directory_report("/api/machine/project-directories/v2", request)
-            .await
-    }
-
-    async fn put_directory_report(
-        &self,
-        path: &str,
-        request: &impl serde::Serialize,
-    ) -> Result<(), ClientError> {
-        let body = serde_json::to_vec(request).map_err(|_| ClientError::Protocol)?;
-        if body.len() > MAX_PROJECT_REPORT_BYTES {
+        let body = serde_json::to_vec(inventory).map_err(|_| ClientError::Protocol)?;
+        if body.len() > MAX_FOLDER_REPORT_BYTES {
             return Err(ClientError::HttpStatus(
                 reqwest::StatusCode::PAYLOAD_TOO_LARGE,
             ));
         }
         let request = self
-            .request(reqwest::Method::PUT, path)
+            .request(reqwest::Method::PUT, "/api/machine/folders/v2")
             .header(reqwest::header::CONTENT_TYPE, "application/json")
             .body(body);
         crate::transport::empty(request, crate::error::Surface::General).await
@@ -219,13 +198,6 @@ impl MachineClient {
 #[derive(Default)]
 struct Bindings {
     workspaces: BTreeMap<Uuid, MachineBinding>,
-    projects: BTreeMap<(Uuid, Uuid), ProjectRows>,
-}
-
-struct ProjectRows {
-    primary_root_id: Uuid,
-    roots: Vec<(i16, ProjectRoot)>,
-    mappings: HashMap<Uuid, String>,
 }
 
 impl Bindings {
@@ -235,7 +207,6 @@ impl Bindings {
                 workspace_id,
                 name,
                 default_agent_id,
-                default_project_id,
             } => {
                 if self
                     .workspaces
@@ -245,8 +216,6 @@ impl Bindings {
                             workspace_id,
                             workspace_name: name,
                             default_agent_id,
-                            default_project_id,
-                            projects: Vec::new(),
                             agents: Vec::new(),
                         },
                     )
@@ -263,56 +232,18 @@ impl Bindings {
                     .get_mut(&workspace_id)
                     .ok_or(ClientError::Protocol)?
                     .agents
-                    .push(agent);
-            }
-            MachineBindingEntry::ProjectRoot {
-                workspace_id,
-                project_id,
-                primary_root_id,
-                position,
-                root,
-                path,
-            } => {
-                let project = self
-                    .projects
-                    .entry((workspace_id, project_id))
-                    .or_insert_with(|| ProjectRows {
-                        primary_root_id,
-                        roots: Vec::new(),
-                        mappings: HashMap::new(),
-                    });
-                if project.primary_root_id != primary_root_id {
-                    return Err(ClientError::Protocol);
-                }
-                if let Some(path) = path {
-                    project.mappings.insert(root.root_id, path);
-                }
-                project.roots.push((position, root));
+                    .push(*agent);
             }
         }
         Ok(())
     }
 
     fn finish(
-        mut self,
+        self,
         manifest: &MachineBindingManifest,
     ) -> Result<MachineBindingSnapshot, ClientError> {
         if usize::try_from(manifest.workspace_count).ok() != Some(self.workspaces.len()) {
             return Err(ClientError::Protocol);
-        }
-        for ((workspace, project_id), mut rows) in self.projects {
-            rows.roots
-                .sort_unstable_by_key(|(position, root)| (*position, root.root_id));
-            self.workspaces
-                .get_mut(&workspace)
-                .ok_or(ClientError::Protocol)?
-                .projects
-                .push(BoundProject {
-                    project_id,
-                    primary_root_id: rows.primary_root_id,
-                    roots: rows.roots.into_iter().map(|(_, root)| root).collect(),
-                    mappings: rows.mappings,
-                });
         }
         Ok(MachineBindingSnapshot {
             organization_id: manifest.organization_id,

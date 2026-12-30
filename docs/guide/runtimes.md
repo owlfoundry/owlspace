@@ -28,7 +28,7 @@ Claude Code also has an `interactive-pty` route for eligible local logins; quali
    owlspace integrate qualify --harness codex --channel app-server --exercise-turn
    ```
 
-3. Check the project's mapped directories before dispatching. After updating the local runtime, recheck qualification and run `owlspace integrate sync` for that integration to refresh the unmodified files it still manages.
+3. Check the Agent’s workspace folders before dispatching. Claude `interactive-pty` accepts one selected folder; Claude `headless-stream` and Codex can use several. For other runtimes, check the limit shown in the folder editor. After updating the local runtime, recheck qualification and run `owlspace integrate sync` for that integration to refresh the unmodified files it still manages.
 
 `--exercise-turn` runs a real, time-limited model turn in a temporary directory and may use provider credits. To inspect saved results without calling the model, run `qualify` without `--exercise-turn`.
 
@@ -42,4 +42,4 @@ Use runtime account slots when a supported adapter needs an explicit native acco
 
 ## Diagnose a stalled Card
 
-Run `owlspace daemon status` and `owlspace doctor --profile PROFILE --probe` on the target Machine. Check the Agent, runtime, [project mapping](./projects-and-fleet.md), and sender's dispatch grant. See [troubleshooting](./troubleshooting.md) for the dispatch checklist.
+Run `owlspace daemon status` and `owlspace doctor --profile PROFILE --probe` on the target Machine. Check the Agent, runtime, [workspace folders](./projects-and-fleet.md), and sender's dispatch grant. See [troubleshooting](./troubleshooting.md) for the dispatch checklist.

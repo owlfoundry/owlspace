@@ -198,7 +198,7 @@ pub(super) async fn report(
     ApiJson(body): ApiJson<dto::DeliveryReportRequest>,
 ) -> Result<StatusCode, DeliveryError> {
     ctx.dispatch
-        .report(&ctx.bearer, ctx.fence(&body.fence), body.route_resolution)
+        .report(&ctx.bearer, ctx.fence(&body.fence))
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -210,7 +210,7 @@ pub(super) async fn complete(
     let outcome = match body.outcome {
         dto::DeliveryOutcome::Succeeded => CompletionOutcome::Succeeded,
         dto::DeliveryOutcome::Failed => CompletionOutcome::Failed,
-        dto::DeliveryOutcome::ProjectRootsUnavailable => CompletionOutcome::ProjectRootsUnavailable,
+        dto::DeliveryOutcome::FoldersUnavailable => CompletionOutcome::FoldersUnavailable,
         dto::DeliveryOutcome::MultiRootUnsupported => CompletionOutcome::MultiRootUnsupported,
     };
     let completion = ctx
@@ -227,9 +227,7 @@ pub(super) async fn complete(
         outcome: match completion.outcome {
             CompletionOutcome::Succeeded => dto::DeliveryOutcome::Succeeded,
             CompletionOutcome::Failed => dto::DeliveryOutcome::Failed,
-            CompletionOutcome::ProjectRootsUnavailable => {
-                dto::DeliveryOutcome::ProjectRootsUnavailable
-            }
+            CompletionOutcome::FoldersUnavailable => dto::DeliveryOutcome::FoldersUnavailable,
             CompletionOutcome::MultiRootUnsupported => dto::DeliveryOutcome::MultiRootUnsupported,
             CompletionOutcome::BusinessSkip(_) => return Err(DeliveryError::NotFound),
         },

@@ -246,18 +246,34 @@ async fn replay_orders_concurrent_commits_and_scans_invisible_rows() {
     );
 }
 
+async fn seed_inbox_board(
+    db: &mut sqlx::PgConnection,
+    scope: WorkspaceScope,
+    id: Uuid,
+    name: &str,
+) {
+    sqlx::query("INSERT INTO boards (organization_id,workspace_id,id,name) VALUES ($1,$2,$3,$4)")
+        .bind(scope.organization_id)
+        .bind(scope.workspace_id)
+        .bind(id)
+        .bind(name)
+        .execute(db)
+        .await
+        .unwrap();
+}
+
 #[tokio::test]
-async fn project_creation_replays_after_the_browser_snapshot() {
+async fn board_creation_replays_after_the_browser_snapshot() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
     let base = base(scope);
-    let projects = format!("{base}/projects");
+    let boards = format!("{base}/boards");
     let snapshot = call(
         &app,
         Method::GET,
-        &projects,
+        &boards,
         Value::Null,
         Some(&owner.browser),
     )
@@ -266,16 +282,13 @@ async fn project_creation_replays_after_the_browser_snapshot() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert_eq!(
-        expect(snapshot, S::OK).await,
-        json!({"projects":[],"default_project_id":null})
-    );
+    assert_eq!(expect(snapshot, S::OK).await, json!([]));
     let created = expect(
         call(
             &app,
             Method::POST,
-            &projects,
-            json!({"name":"Replay project"}),
+            &boards,
+            json!({"name":"Replay Board"}),
             Some(&owner.browser),
         )
         .await,
@@ -284,24 +297,15 @@ async fn project_creation_replays_after_the_browser_snapshot() {
     .await;
     let page = get(
         &app,
-        &format!("{base}/events?cursor={cursor}&resource_kind=project"),
+        &format!("{base}/events?cursor={cursor}"),
         &owner.browser,
     )
     .await;
     let events = page["events"].as_array().unwrap();
     assert_eq!(events.len(), 1);
-    assert_eq!(events[0]["event_type"], "project.created");
-    assert_eq!(events[0]["resource_id"], created["project_id"]);
-    assert_eq!(events[0]["payload"], created);
-    let audit: Uuid = serde_json::from_value(events[0]["audit_event_id"].clone()).unwrap();
-    assert_eq!(
-        sqlx::query_scalar::<_, String>("SELECT operation FROM audit_events WHERE id = $1")
-            .bind(audit)
-            .fetch_one(&pool)
-            .await
-            .unwrap(),
-        "workspace.project.create"
-    );
+    assert_eq!(events[0]["event_type"], "board.created");
+    assert_eq!(events[0]["resource_id"], created["id"]);
+    assert_eq!(events[0]["resource_revision"], created["revision"]);
 }
 
 #[tokio::test]
@@ -310,46 +314,49 @@ async fn resources_resume_replay_from_their_own_snapshot() {
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
-    let project = Uuid::new_v4();
+    let board = Uuid::new_v4();
     let base = base(scope);
     let mut producer = pool.begin().await.unwrap();
     let replay_ttl = Authority::new(TenancyMode::SingleOrganization)
         .workspace_replay_ttl(&mut producer, scope)
         .await
         .unwrap();
-    sqlx::query("LOCK TABLE workspace_projects IN ACCESS EXCLUSIVE MODE")
+    sqlx::query("LOCK TABLE boards IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *producer)
         .await
         .unwrap();
     let audit = Uuid::new_v4();
     sqlx::query("INSERT INTO audit_events (id, organization_id, workspace_id, actor_account_id, operation, target_id) VALUES ($1, $2, $3, $4, 'test.create', $5)")
-        .bind(audit).bind(scope.organization_id).bind(scope.workspace_id).bind(owner.id).bind(project)
+        .bind(audit).bind(scope.organization_id).bind(scope.workspace_id).bind(owner.id).bind(board)
         .execute(&mut *producer).await.unwrap();
     events::append(
         &mut producer,
         scope,
         WorkspaceEventInput {
-            resource_id: project,
-            event_type: "workspace.project.create".into(),
+            resource_id: board,
+            event_type: "board.created".into(),
             audit_event_id: Some(audit),
-            ..event(scope, "project")
+            ..event(scope, "board")
         },
         replay_ttl,
     )
     .await
     .unwrap();
-    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1, $2, $3, 'Project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(project).execute(&mut *producer).await.unwrap();
-    let projects_path = format!("{base}/projects");
+    seed_inbox_board(&mut producer, scope, board, "Replay Board").await;
+    let boards_path = format!("{base}/boards");
     let read = call(
         &app,
         Method::GET,
-        &projects_path,
+        &boards_path,
         Value::Null,
         Some(&owner.browser),
     );
     let commit = async {
-        wait_for_lock(&pool, "SELECT p.id, p.name, p.revision").await;
+        wait_for_lock(
+            &pool,
+            "SELECT id,revision,name,instructions,assigned_agent_attention",
+        )
+        .await;
         producer.commit().await.unwrap();
     };
     let (before, ()) = tokio::join!(read, commit);
@@ -357,10 +364,7 @@ async fn resources_resume_replay_from_their_own_snapshot() {
         .to_str()
         .unwrap()
         .to_owned();
-    assert_eq!(
-        expect(before, S::OK).await,
-        json!({"projects":[],"default_project_id":null})
-    );
+    assert_eq!(expect(before, S::OK).await, json!([]));
     sqlx::query("DELETE FROM audit_events WHERE id = $1")
         .bind(audit)
         .execute(&pool)
@@ -368,16 +372,16 @@ async fn resources_resume_replay_from_their_own_snapshot() {
         .unwrap();
     let replay = get(
         &app,
-        &format!("{base}/events?resource_kind=project&cursor={cursor}"),
+        &format!("{base}/events?cursor={cursor}"),
         &owner.browser,
     )
     .await;
-    assert_eq!(replay["events"][0]["resource_id"], json!(project));
+    assert_eq!(replay["events"][0]["resource_id"], json!(board));
     assert_eq!(replay["events"][0]["audit_event_id"], json!(audit));
     let current = call(
         &app,
         Method::GET,
-        &format!("{base}/projects"),
+        &format!("{base}/boards"),
         Value::Null,
         Some(&owner.browser),
     )
@@ -386,10 +390,7 @@ async fn resources_resume_replay_from_their_own_snapshot() {
         current.headers()["x-owlspace-replay-cursor"],
         replay["next_cursor"].as_str().unwrap()
     );
-    assert_eq!(
-        expect(current, S::OK).await["projects"][0]["project_id"],
-        json!(project)
-    );
+    assert_eq!(expect(current, S::OK).await[0]["id"], json!(board));
 }
 
 #[tokio::test]
@@ -634,9 +635,14 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
     let private = workspace(&pool, scope).await;
     let path = format!("{}/inbox", base(scope));
     let private_path = format!("{}/inbox", base(private));
-    let project = Uuid::new_v4();
-    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1, $2, $3, 'Project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
-        .bind(scope.organization_id).bind(scope.workspace_id).bind(project).execute(&pool).await.unwrap();
+    let board = Uuid::new_v4();
+    seed_inbox_board(
+        &mut pool.acquire().await.unwrap(),
+        scope,
+        board,
+        "Inbox Board",
+    )
+    .await;
     let member = Uuid::new_v4();
     sqlx::query("INSERT INTO members (organization_id, workspace_id, id, account_id, role) VALUES ($1, $2, $3, $4, 'viewer')")
         .bind(scope.organization_id).bind(scope.workspace_id).bind(member).bind(viewer.id).execute(&pool).await.unwrap();
@@ -684,11 +690,11 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
         ..notice(scope, viewer.id, Category::Update)
     };
     let update = inbox::record(&mut tx, update_seed.clone()).await.unwrap();
-    let project_notice = inbox::record(
+    let board_notice = inbox::record(
         &mut tx,
         NotificationInput {
-            anchor_kind: "project".into(),
-            anchor_id: project,
+            anchor_kind: "board".into(),
+            anchor_id: board,
             ..notice(scope, viewer.id, Category::Update)
         },
     )
@@ -710,10 +716,7 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
 
     let active = get(&app, &format!("{path}?limit=1"), &viewer.browser).await;
     assert_eq!(active["unread_group_count"], 2);
-    assert_eq!(
-        active["groups"][0]["notices"][0]["id"],
-        json!(project_notice)
-    );
+    assert_eq!(active["groups"][0]["notices"][0]["id"], json!(board_notice));
     let key = active["next_cursor"].as_str().unwrap();
     let second = get(
         &app,
@@ -744,8 +747,8 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
     let mention = get(&app, &format!("{path}?category=mention"), &viewer.browser).await;
     assert_eq!(mention["groups"][0]["notices"][0]["id"], json!(first));
     assert_eq!(mention["unread_group_count"], 2);
-    sqlx::query("DELETE FROM workspace_projects WHERE id = $1")
-        .bind(project)
+    sqlx::query("DELETE FROM boards WHERE id = $1")
+        .bind(board)
         .execute(&pool)
         .await
         .unwrap();
@@ -764,7 +767,7 @@ async fn inbox_groups_visible_current_rows_and_fences_concrete_personal_changes(
         &app,
         Method::POST,
         &read_path,
-        json!({"notification_ids":[first, hidden, foreign, project_notice]}),
+        json!({"notification_ids":[first, hidden, foreign, board_notice]}),
         Some(&viewer.browser),
     );
     let finish = async {
@@ -970,11 +973,10 @@ async fn busy_anchor_preview_and_expansion_are_bounded_and_recheck_visibility() 
         return;
     };
     let (app, _jobs, scope, owner) = fixture(url, &pool).await;
-    let project = Uuid::new_v4();
+    let board = Uuid::new_v4();
     let sibling = Uuid::new_v4();
-    for (project, name) in [(project, "Inbox anchor"), (sibling, "Sibling")] {
-        sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1, $2, $3, $4, $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p")
-            .bind(scope.organization_id).bind(scope.workspace_id).bind(project).bind(name).execute(&pool).await.unwrap();
+    for (board, name) in [(board, "Inbox anchor"), (sibling, "Sibling")] {
+        seed_inbox_board(&mut pool.acquire().await.unwrap(), scope, board, name).await;
     }
     let mut tx = pool.begin().await.unwrap();
     let now = OffsetDateTime::now_utc();
@@ -989,8 +991,8 @@ async fn busy_anchor_preview_and_expansion_are_bounded_and_recheck_visibility() 
             inbox::record(
                 &mut tx,
                 NotificationInput {
-                    anchor_kind: "project".into(),
-                    anchor_id: project,
+                    anchor_kind: "board".into(),
+                    anchor_id: board,
                     created_at: Some(now + Duration::seconds(index)),
                     ..notice(scope, owner.id, category)
                 },
@@ -1013,7 +1015,7 @@ async fn busy_anchor_preview_and_expansion_are_bounded_and_recheck_visibility() 
             .iter()
             .all(|notice| notice["category"] == "update")
     );
-    let filter = format!("{inbox}/notices?anchor_kind=project&anchor_id={project}");
+    let filter = format!("{inbox}/notices?anchor_kind=board&anchor_id={board}");
     let first = get(&app, &format!("{filter}&limit=3"), &owner.browser).await;
     assert_eq!(first["notices"][0]["id"], json!(ids[7]));
     assert_eq!(first["notices"].as_array().unwrap().len(), 3);
@@ -1025,7 +1027,7 @@ async fn busy_anchor_preview_and_expansion_are_bounded_and_recheck_visibility() 
     assert!(second["next_cursor"].is_null());
     for path in [
         format!("{inbox}?cursor={cursor}"),
-        format!("{inbox}/notices?anchor_kind=project&anchor_id={sibling}&cursor={cursor}"),
+        format!("{inbox}/notices?anchor_kind=board&anchor_id={sibling}&cursor={cursor}"),
         format!("{filter}&cursor={cursor}&category=update"),
     ] {
         assert_eq!(
@@ -1037,8 +1039,8 @@ async fn busy_anchor_preview_and_expansion_are_bounded_and_recheck_visibility() 
             "invalid_cursor"
         );
     }
-    sqlx::query("DELETE FROM workspace_projects WHERE id = $1")
-        .bind(project)
+    sqlx::query("DELETE FROM boards WHERE id = $1")
+        .bind(board)
         .execute(&pool)
         .await
         .unwrap();

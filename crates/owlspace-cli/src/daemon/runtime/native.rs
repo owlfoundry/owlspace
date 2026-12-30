@@ -67,7 +67,6 @@ pub(super) struct Launch {
     pub model: Option<String>,
     pub effort: Option<String>,
     pub acp_config_options: std::collections::BTreeMap<String, String>,
-    pub workspace_directory_mode: Option<owlspace_types::fleet::WorkspaceDirectoryMode>,
 }
 
 impl Launch {
@@ -135,11 +134,6 @@ impl Launch {
                     hash.update(field.as_bytes());
                 }
             }
-        }
-        if self.workspace_directory_mode
-            == Some(owlspace_types::fleet::WorkspaceDirectoryMode::Isolated)
-        {
-            hash.update(b"isolated-workspace-directory");
         }
         if self.channel.has_acp_launch_override() {
             hash.update(self.channel.launch_digest().as_bytes());

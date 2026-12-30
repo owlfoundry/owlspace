@@ -108,7 +108,6 @@ pub struct Channel {
     pub topic: String,
     pub tags: Vec<String>,
     pub instructions: String,
-    pub project_id: Option<Uuid>,
     pub is_default: bool,
     pub default_response_agent_id: Option<Uuid>,
     pub default_response_revision: Option<i64>,
@@ -228,7 +227,6 @@ pub struct ChannelFields {
     pub name: String,
     pub topic: String,
     pub instructions: String,
-    pub project_id: Option<Uuid>,
     pub posting_policy: PostingPolicy,
     pub loop_guard_warning_override: Option<i32>,
     pub loop_guard_hard_stop_override: Option<i32>,
@@ -265,10 +263,6 @@ pub enum Command {
         expected_revision: i64,
         name: Option<String>,
         tags: Option<Vec<String>>,
-    },
-    SetProject {
-        expected_revision: i64,
-        project_id: Option<Uuid>,
     },
     MakePrivate {
         expected_revision: i64,
@@ -311,7 +305,6 @@ impl Command {
             Command::Settings { .. }
                 | Command::SettingsWithTags { .. }
                 | Command::SetMetadata { .. }
-                | Command::SetProject { .. }
                 | Command::MakePrivate { .. }
                 | Command::Archive { .. }
         )

@@ -18,6 +18,8 @@ import {
   type Schema,
   type SessionProof,
 } from "../../api/session";
+import { agentFoldersOptions, folderLimit } from "../../api/agent-folders";
+import { AgentFoldersEditor } from "../../components/AgentFoldersEditor";
 import { openDm, refreshDiscussions } from "../../api/discussions";
 import { accessLost, readable } from "../../api/workspace";
 import {
@@ -32,22 +34,13 @@ import { authorizedData } from "../../components/ui/Operations";
 import { useAction } from "../../components/ui/action";
 import { useLocale } from "../../i18n/provider";
 import {
-  AgentDirectoryMode,
   AgentOptionEditor,
-  AgentProjectPicker,
-  SelectedAgentFolders,
   defaultOptions,
   preferenceKey,
   previousOptions,
   rememberOptions,
-  resolveSetupProject,
-  runtimeDirectorySupported,
-  useSetupProjects,
   validOptions,
-  type DirectoryMode,
   type OptionDraft,
-  type ProjectDraft,
-  type ProjectReceipts,
 } from "./AgentSetupFields";
 import { agentRuntimeIcon, runtimeName, type BindingPath } from "./Runtime";
 import {
@@ -71,7 +64,7 @@ type Submission = {
   permissions: Permission[];
   intent?: string;
   renewalOf?: string | undefined;
-  defaultProject?: string | null;
+  folders?: string[];
   config?: Schema<"AgentRuntimeConfig">;
 };
 
@@ -83,13 +76,11 @@ type Draft = {
   channel: string;
   name: string;
   permissions: Permission[];
-  project?: ProjectDraft;
-  mode: DirectoryMode;
+  folders: string[];
   options: OptionDraft;
   progress: "draft" | "skipped" | "posting" | "issued" | "failed" | "rejected";
   submission?: Submission | undefined;
   error?: unknown;
-  projectConflict?: boolean;
   expiresAt?: string;
 };
 
@@ -126,16 +117,8 @@ export function requestAutoConnect(
   submission: Submission,
   headers?: Record<string, string>,
 ) {
-  const {
-    id,
-    name,
-    permissions,
-    harness,
-    intent,
-    renewalOf,
-    defaultProject,
-    config,
-  } = submission;
+  const { id, name, permissions, harness, intent, renewalOf, folders, config } =
+    submission;
   return api
     .POST(
       "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/auto-connect",
@@ -147,9 +130,7 @@ export function requestAutoConnect(
           harness,
           ...(intent && { intent_id: intent }),
           ...(renewalOf && { renewal_of: renewalOf }),
-          ...(defaultProject !== undefined && {
-            default_project_id: defaultProject,
-          }),
+          ...(!renewalOf && folders && { folders }),
           ...(config && { runtime_config: config }),
         },
       },
@@ -205,7 +186,6 @@ function Picker({
   const [locallyAttached, setLocallyAttached] = useState(false);
   const attach = useAction();
   const conversation = useAction();
-  const receipts = useRef<ProjectReceipts>(new Map());
   const inFlight = useRef(new Set<string>());
   const seenRegistrations = useRef(new Map<string, boolean>());
   const mounted = useRef(false);
@@ -229,7 +209,27 @@ function Picker({
     state.drafts.some(({ progress }) => progress === "posting");
   const frozen =
     active?.progress === "posting" || active?.progress === "failed";
-  const { workspace, report } = useSetupProjects(path, connected && owned);
+  const foldersQuery = useQuery({
+    ...agentFoldersOptions(path),
+    enabled: connected && owned,
+  });
+  const folderSettings = readable(foldersQuery);
+  const inventory = folderSettings?.inventory;
+  const folderPaths = new Set(inventory?.directories.map(({ path }) => path));
+  const limit = folderLimit(
+    folderSettings?.multi_folder_lanes ?? [],
+    active?.harness,
+    active?.channel || undefined,
+  );
+  const previous = state.drafts
+    .slice(0, activeIndex)
+    .findLast(
+      (draft) => draft.progress !== "skipped" && draft.folders.length > 0,
+    )?.folders;
+  const canReuse =
+    previous &&
+    previous.length <= limit &&
+    previous.every((path) => folderPaths.has(path));
   function terminalStage(
     id: string,
     snapshot: Schema<"WorkspaceMachine"> | undefined,
@@ -338,7 +338,7 @@ function Picker({
               channel,
               name: runtimeName(harness),
               permissions: agentPermissions.map(({ value }) => value),
-              mode: "direct",
+              folders: [],
               progress: "draft",
               options: account
                 ? previousOptions(
@@ -357,12 +357,7 @@ function Picker({
   }
 
   async function add(draft: Draft, advance: boolean) {
-    if (
-      !draft.project ||
-      inFlight.current.has(draft.id) ||
-      !validOptions(draft.options)
-    )
-      return;
+    if (inFlight.current.has(draft.id) || !validOptions(draft.options)) return;
     inFlight.current.add(draft.id);
     const renewing =
       !advance &&
@@ -376,10 +371,8 @@ function Picker({
       intent,
       renewalOf,
       error: undefined,
-      projectConflict: false,
     });
     let movedOn = !advance;
-    let resolvingProject = false;
     try {
       const proof = await scopedSessionProof(scope);
       const options = {
@@ -393,16 +386,6 @@ function Picker({
         renewalOf,
       };
       if (!submission) {
-        resolvingProject = draft.project.kind === "folders";
-        const project = await resolveSetupProject(
-          path,
-          draft.project,
-          proof,
-          receipts.current,
-          workspace?.projects ?? [],
-          report,
-        );
-        resolvingProject = false;
         submission = {
           id: draft.id,
           intent,
@@ -410,15 +393,12 @@ function Picker({
           harness: draft.harness,
           name: draft.name.trim(),
           permissions: draft.permissions,
-          defaultProject: project,
+          folders: draft.folders,
           config: {
             ...options,
             model: options.model || null,
             reasoning_effort: options.reasoning_effort || null,
             channel: draft.channel || null,
-            ...(draft.mode === "isolated" && {
-              workspace_directory_mode: draft.mode,
-            }),
           },
         };
       }
@@ -433,7 +413,7 @@ function Picker({
       const issued = await requestAutoConnect(path, submission, headers);
       proof();
       // The same receipt is returned on replay. Only a first POST can prove
-      // that we wrote these options, even if the Project import had to retry.
+      // that we wrote these options.
       if (account && !draft.submission && !renewalOf)
         rememberOptions(
           preferenceKey(account, path, draft.harness, draft.channel),
@@ -454,8 +434,6 @@ function Picker({
               : "draft"
             : "failed",
         error: rejected ? error : undefined,
-        projectConflict:
-          resolvingProject && error instanceof ApiError && error.status === 409,
       });
     } finally {
       inFlight.current.delete(draft.id);
@@ -612,26 +590,47 @@ function Picker({
               ))}
             </div>
           </details>
-          <AgentProjectPicker
-            path={path}
-            attached={connected}
+          <h4>{t("folders.title")}</h4>
+          {canReuse && (
+            <div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={frozen}
+                onClick={() =>
+                  update(active.id, {
+                    folders: [...previous],
+                    error: undefined,
+                  })
+                }
+              >
+                {t("folders.usePrevious")}
+              </Button>
+            </div>
+          )}
+          <AgentFoldersEditor
+            inventory={inventory}
+            selected={active.folders}
             harness={active.harness}
-            value={active.project}
-            onChange={(project) =>
-              update(active.id, {
-                project,
-                projectConflict: false,
-                error: undefined,
-              })
-            }
+            limit={limit}
             disabled={frozen}
+            onChange={
+              owned
+                ? (folders) => update(active.id, { folders, error: undefined })
+                : undefined
+            }
           />
-          {runtimeDirectorySupported(active.harness, active.channel) && (
-            <AgentDirectoryMode
-              mode={active.mode}
-              disabled={frozen}
-              onChange={(mode) => update(active.id, { mode })}
-            />
+          {owned && connected && (
+            <div>
+              <Button
+                type="button"
+                size="sm"
+                disabled={frozen}
+                onClick={() => void foldersQuery.refetch()}
+              >
+                {t("folders.refresh")}
+              </Button>
+            </div>
           )}
           <AgentOptionEditor
             path={path}
@@ -643,22 +642,7 @@ function Picker({
             canEditExtras={owned}
             disabled={frozen}
           />
-          {active.project?.kind === "folders" && (
-            <SelectedAgentFolders
-              value={active.project}
-              onChange={(project) =>
-                update(active.id, {
-                  project,
-                  projectConflict: false,
-                  error: undefined,
-                })
-              }
-              disabled={frozen}
-            />
-          )}
-          {active.projectConflict ? (
-            <p role="alert">{t("agentSetup.projectNameConflict")}</p>
-          ) : active.progress === "failed" && !active.error ? (
+          {active.progress === "failed" && !active.error ? (
             <p role="status">{t("agentSetup.addUncertain")}</p>
           ) : (
             <ErrorState error={active.error} />
@@ -669,9 +653,9 @@ function Picker({
               pending={active.progress === "posting"}
               disabled={
                 !active.name.trim() ||
-                !active.project ||
-                (active.project.kind === "folders" &&
-                  !active.project.name.trim()) ||
+                (!active.submission &&
+                  (active.folders.length > limit ||
+                    active.folders.some((path) => !folderPaths.has(path)))) ||
                 !validOptions(active.options)
               }
               onClick={() => void add(active, true)}
@@ -762,12 +746,9 @@ function Picker({
                   {stage !== "skipped" && (
                     <div className="stack agent-setup-result-meta">
                       <small>
-                        {t("agentSetup.workingProject")}:{" "}
-                        <bdi>
-                          {draft.project?.kind === "inherit"
-                            ? t("agentSetup.inheritProject")
-                            : draft.project?.name}
-                        </bdi>
+                        {t("folders.selection", {
+                          count: draft.folders.length,
+                        })}
                       </small>
                       <small>
                         {t("agentSetup.runtimeOptions")}:{" "}

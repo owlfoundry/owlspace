@@ -54,7 +54,7 @@ export function workspaceEventQuery(
     return boardEventQueries(key, scope, topic.slice(6));
   if (topic === "fleet")
     return (
-      workspaceDomains(key, scope, "fleet", "project") ||
+      workspaceDomains(key, scope, "fleet", "agent-folders") ||
       isFleetAuthorityQuery(key)
     );
   return workspaceDomains(key, scope, topic);

@@ -112,7 +112,8 @@ export function refreshRuntime(org: string, workspace?: string) {
         path?.org === org &&
         (!workspace || !path.workspace || path.workspace === workspace) &&
         (isFleetAuthorityQuery(queryKey) ||
-          (queryKey[0] === "workspace" && queryKey[3] === "fleet"))
+          (queryKey[0] === "workspace" &&
+            (queryKey[3] === "fleet" || queryKey[3] === "agent-folders")))
       );
     },
   });
@@ -908,9 +909,15 @@ export function AgentsPage(props: FleetProps) {
           dismissOnBackdrop
         >
           <AgentInspectorDrawer
-            key={inspector.agent.agent_id}
+            key={`${inspector.agent.agent_id}${where.hash}`}
             inspector={inspector}
-            initialTab={requestedAgent ? "overview" : inspectorTab}
+            initialTab={
+              where.hash === "#agent-folders"
+                ? "runtime"
+                : requestedAgent
+                  ? "overview"
+                  : inspectorTab
+            }
             roster={roster}
             props={props}
             runtime={runtime}
@@ -1202,6 +1209,7 @@ function AgentInspectorDrawer({
                 authority.workspaceWrite
               }
               edit={editSettings}
+              foldersOwner={machine.owned_by_me}
               editLane={machine.owned_by_me && editSettings}
               floatingSaveBar
               includeInstructions={false}

@@ -1,20 +1,20 @@
 ---
-description: Map multi-folder Projects across Machines, enroll multiple Organizations, and recover or retire a local daemon.
+description: Choose workspace folders for each local Agent, sync folder selections, and manage enrolled Machines and profiles.
 ---
 
-# Projects and Machines {#projects-and-fleet}
+# Agent folders and Machines {#projects-and-fleet}
 
-A Workspace Project gives the same body of work one logical name even when different Machines use different paths. For example, map a project with *web* as **Primary folder** and *api* as an additional folder on both your laptop and workstation.
+Workspace folders tell a local Agent where to run. Each Agent has its own selection on its Machine, used for Cards, Channels, Agent DMs, and automation.
 
-## Map a project
+## Choose an Agent’s workspace folders
 
-1. From **Organization settings → Machines**, attach the enrolled Machine to the Workspace. On the Machine, `owlspace project list` shows reported folders; `owlspace project add DIRECTORY` and `owlspace project remove DIRECTORY` change the inventory without deleting local files.
-2. Under **Workspace settings → Projects → New project**, choose the required folders and mark the primary one. Use **Machine mappings → Save mappings** to choose per-Machine directories. You can also choose a reported folder during [local onboarding](./getting-started.md) and add it or map it to a project there.
-3. Choose the project for the Card or set a default on the Board or Workspace. Inspect the mapping on each Machine before dispatching multi-folder work.
+1. Attach the Machine to your Workspace under **Organization settings → Machines**. As the Machine owner, choose folders while [connecting the Agent](./getting-started.md) or open its **Workspace folders** settings later.
+2. Pick a folder from the Machine’s inventory, or add all roots from a suggested group if the runtime supports multiple folders. On the Machine, `owlspace folder list` lists the current discoveries. `owlspace folder add DIRECTORY` and `owlspace folder remove DIRECTORY` manage manual entries without deleting local files.
+3. Save to apply the selection to new work. Running turns keep their existing folders. To reuse a saved selection, choose **Sync folders to other Agents** and select the folders and compatible Agents on this Machine in the same Workspace. Sync replaces the selected targets’ choices without copying files or linking future edits.
 
-For Cards, OwlSpace checks the Card, Board, and Workspace in that order and uses the first project it finds. For Channels and Agent DMs, it checks the conversation and then the Workspace. If no project is set, OwlSpace creates a working directory.
+With no folders selected, the Agent runs in its private built-in work folder, also called a greenfield folder. One selection makes that directory the working directory. With multiple selections, the Agent starts in its built-in work folder and the runtime opens all selected folders as additional directories. The built-in folder retains its contents when you change the selection.
 
-An explicit mapping requires the exact path in the Machine's latest report. If the path disappears, OwlSpace marks the mapping as stale and keeps the selected project. Update the mapping to use a different path. A single-folder project can use a generated directory if the folder is unavailable. Multi-folder projects require every folder and a runtime that supports them.
+Only the Machine owner can see its paths. A missing selection stays marked as unavailable until you refresh the inventory, reselect a folder, or remove it. If a selected folder cannot be opened, the Agent rejects that work; fix its selection before retrying.
 
 ## Manage Machines and profiles {#manage-the-fleet-and-profiles}
 

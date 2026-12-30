@@ -14,21 +14,6 @@ const button = (dom, predicate) =>
     (el) => el.tagName === "BUTTON" && predicate(el),
   )[0];
 const named = (dom, text) => button(dom, (el) => el.textContent === text);
-async function skipProject(dom, container = dom.container) {
-  const [label] = dom.findAll(
-    container,
-    (el) =>
-      el.tagName === "LABEL" &&
-      el.textContent.startsWith("Skip choosing a project"),
-  );
-  assert.ok(label);
-  const [radio] = dom.findAll(
-    label,
-    (el) => el.tagName === "INPUT" && el.type === "radio",
-  );
-  assert.ok(radio);
-  await act(() => dom.reactProps(radio).onChange());
-}
 const permissionCheckboxes = (dom, container = dom.container) =>
   dom.findAll(
     container,
@@ -340,9 +325,7 @@ for (const contextual of [true, false]) {
               expires_at: new Date(Date.now() + 60_000).toISOString(),
               redeemed_machine_id: redeemed ? machineId : null,
             });
-          if (path.endsWith("/projects"))
-            return Response.json({ projects: [] });
-          if (path.endsWith("/project-directories")) {
+          if (path.endsWith("/agent-folders")) {
             calls.push("directories");
             assert.match(
               path,
@@ -352,9 +335,9 @@ for (const contextual of [true, false]) {
             );
             assert.ok(attached.has(contextual ? a : b));
             return Response.json({
-              directories: [],
-              mappings: [],
-              projects: [],
+              inventory: { directories: [], suggestions: [] },
+              agents: [],
+              multi_folder_lanes: [],
             });
           }
           if (path.endsWith("/auto-connect")) {
@@ -488,7 +471,6 @@ for (const contextual of [true, false]) {
       assert.deepEqual(calls, []);
       rejectAttach = false;
       await click("Configure 1 selected");
-      await skipProject(dom, dialog());
       await click("Add and continue");
       await act(() => delay(25));
       assert.deepEqual(puts, contextual ? [a, a] : [b, b]);
@@ -1433,9 +1415,12 @@ test("AddMachine empty runtime report stays neutral with discover steps, and exp
             expires_at: new Date(Date.now() + 60_000).toISOString(),
           });
         }
-        if (path.endsWith("/projects")) return Response.json({ projects: [] });
-        if (path.endsWith("/project-directories"))
-          return Response.json({ directories: [], mappings: [], projects: [] });
+        if (path.endsWith("/agent-folders"))
+          return Response.json({
+            inventory: { directories: [], suggestions: [] },
+            agents: [],
+            multi_folder_lanes: [],
+          });
         if (path.endsWith(`/machines/${machId}`)) {
           return Response.json({
             machine: {
@@ -2217,6 +2202,7 @@ test("prewarmed shared ['machine-binding', path] credential_active:true cache ne
             cleanup: true,
             reconnect: true,
             includeInstructions: false,
+            foldersOwner: false,
             refresh: async () => {},
           }),
         ),
@@ -2430,9 +2416,12 @@ test("FirstDeviceGuide auto-connect refreshes Fleet and AgentsPage preserves an 
       navigator: { platform: "Linux" },
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
-        if (path.endsWith("/projects")) return Response.json({ projects: [] });
-        if (path.endsWith("/project-directories"))
-          return Response.json({ directories: [], mappings: [], projects: [] });
+        if (path.endsWith("/agent-folders"))
+          return Response.json({
+            inventory: { directories: [], suggestions: [] },
+            agents: [],
+            multi_folder_lanes: [],
+          });
 
         if (path.endsWith("/auth/session"))
           return Response.json({
@@ -2556,7 +2545,6 @@ test("FirstDeviceGuide auto-connect refreshes Fleet and AgentsPage preserves an 
       dom.reactProps(named(dom, "Configure 1 selected")).onClick();
       await turn();
     });
-    await skipProject(dom);
     await act(async () => {
       dom.reactProps(named(dom, "Add and continue")).onClick();
       await turn();
@@ -2835,15 +2823,21 @@ test("organization-only enrollment without workspace write access states the req
       },
     ];
     redeemed = true;
-    await act(async () => {
+    const requirement =
+      /Workspace write access is required to attach this machine and add an Agent/;
+    await act(() => {
       dom.reactProps(named(dom, "Refresh status")).onClick();
-      await delay(10);
     });
+    // Redemption and the subsequent Machine summary are separate query updates.
+    for (
+      let retries = 0;
+      retries < 100 && !requirement.test(dom.container.textContent);
+      retries++
+    ) {
+      await act(() => delay(10));
+    }
+    assert.match(dom.container.textContent, requirement);
     assert.doesNotMatch(dom.container.textContent, /Attach to workspaces/);
-    assert.match(
-      dom.container.textContent,
-      /Workspace write access is required to attach this machine and add an Agent/,
-    );
     assert.equal(named(dom, "Attach selected workspaces"), undefined);
     assert.equal(named(dom, "Add Agent"), undefined);
     assert.ok(named(dom, "Done"));
@@ -2948,9 +2942,12 @@ test("AgentsPage, inspector, and onboarding wizard enforce server dm_eligible ac
       navigator: { platform: "Linux" },
       fetch: async (request) => {
         const path = new URL(request.url).pathname;
-        if (path.endsWith("/projects")) return Response.json({ projects: [] });
-        if (path.endsWith("/project-directories"))
-          return Response.json({ directories: [], mappings: [], projects: [] });
+        if (path.endsWith("/agent-folders"))
+          return Response.json({
+            inventory: { directories: [], suggestions: [] },
+            agents: [],
+            multi_folder_lanes: [],
+          });
 
         if (path.endsWith("/auth/session"))
           return Response.json({

@@ -2,11 +2,11 @@
 
 mod auto_connect;
 mod carrier;
+pub(crate) mod folders;
 pub mod ipc;
 mod orchestrator;
 mod pinning;
 mod profile;
-mod projects;
 mod report;
 mod runtime;
 mod skills;
@@ -748,7 +748,7 @@ async fn stopping_daemon_observes_fetched_input_for_a_live_pty_fence() {
         delivery_id: Uuid::new_v4(),
         attempt_generation: 1,
     };
-    let (_epoch, epoch) = watch::channel(Some(2));
+    let (_epoch, epoch) = crate::daemon::carrier::test_link(2);
     let (_epochs, epochs) = watch::channel([(key.workspace_id, epoch)].into());
     profile.set_test_epochs(epochs);
     let state = profile.state.clone();

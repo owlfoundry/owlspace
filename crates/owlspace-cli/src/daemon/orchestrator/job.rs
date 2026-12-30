@@ -13,7 +13,7 @@ use owlspace_types::{
         AutomationInput, ClaimDelivery, CompleteDelivery, DeliveryClaim, DeliveryClaimFence,
         DeliveryContext, DeliveryFailureReason, DeliveryInput, DeliveryLease, DeliveryOutcome,
         DeliveryReconciliation, DeliveryReportRequest, DeliverySkillEntry, ReconcileDelivery,
-        RenewDelivery, RouteResolution,
+        RenewDelivery,
     },
     fleet::DeliveryPurpose,
 };
@@ -433,10 +433,7 @@ impl Job {
             .await;
             return;
         }
-        let Some((mut authority, input)) = self
-            .acquire(recover, attempt.claim_for_project_failure)
-            .await
-        else {
+        let Some((mut authority, input)) = self.acquire(recover).await else {
             return;
         };
         let Some(adapter) = self.adapter.as_ref() else {
@@ -450,8 +447,8 @@ impl Job {
             || !authority.current()
         {
             if authority.current() {
-                let outcome = if self.project_roots_unavailable() {
-                    DeliveryOutcome::ProjectRootsUnavailable
+                let outcome = if self.folders_unavailable() {
+                    DeliveryOutcome::FoldersUnavailable
                 } else {
                     DeliveryOutcome::Failed
                 };
@@ -493,11 +490,7 @@ impl Job {
         self.invoke(adapter, scope, &mut authority, turn).await;
     }
 
-    async fn acquire(
-        &mut self,
-        recover: bool,
-        mut project_failure: bool,
-    ) -> Option<(Authority, DeliveryInput)> {
+    async fn acquire(&mut self, recover: bool) -> Option<(Authority, DeliveryInput)> {
         let reconcile_only = self.execution.is_none() && self.blocker.is_none();
         let lease = if recover {
             match reconcile(&self.client, self.key).await {
@@ -526,7 +519,7 @@ impl Job {
                 // Keep ClaimUnknown until Core confirms a lease or closes the attempt.
                 return None;
             }
-            let (lease, input) = self.claim(epoch, &mut project_failure).await?;
+            let (lease, input) = self.claim(epoch).await?;
             initial = Some(input);
             lease
         };
@@ -557,12 +550,6 @@ impl Job {
         if !authority.current() {
             return None;
         }
-        if project_failure {
-            authority
-                .complete(DeliveryOutcome::ProjectRootsUnavailable)
-                .await;
-            return None;
-        }
         let input = if let Some(input) = initial {
             input
         } else {
@@ -571,11 +558,7 @@ impl Job {
         Some((authority, input))
     }
 
-    async fn claim(
-        &self,
-        epoch: i64,
-        project_failure: &mut bool,
-    ) -> Option<(DeliveryLease, DeliveryInput)> {
+    async fn claim(&self, epoch: i64) -> Option<(DeliveryLease, DeliveryInput)> {
         let mut stop = self.context.stop.clone();
         let Some(adapter) = self.adapter.as_ref() else {
             settle(&self.context, self.key);
@@ -585,35 +568,36 @@ impl Job {
             settle(&self.context, self.key);
             return None;
         };
-        let mut project_pin_changed = false;
-        if !self.context.project_current(&self.plan, &binding) {
-            match binding.project.as_ref() {
-                Some(_) if self.plan.pin.requires_existing_roots(&self.plan.offer) => {
-                    // Claim solely to settle the unusable multi-root attempt.
-                    *project_failure = true;
-                }
-                Some(project) if project.roots.len() == 1 => {
-                    project_pin_changed = true;
-                }
-                _ => {
-                    settle(&self.context, self.key);
-                    return None;
-                }
-            }
+        if pinning::resolve(
+            &self.context.state,
+            &self.plan.offer,
+            &self
+                .context
+                .settings
+                .borrow()
+                .directories
+                .content
+                .directories,
+        )
+        .as_ref()
+            != Some(&self.plan.pin)
+        {
+            self.context.refuse_folders(&self.plan, epoch);
+            // A WS write is not confirmation. Reconcile until Core closes the attempt.
+            return None;
         }
         let version = binding.version;
         self.context
             .admit(|| {
-                self.context.update_ledger(|ledger| {
-                    ledger.record_claim_intent(self.key, version, *project_failure)
-                })
+                self.context
+                    .update_ledger(|ledger| ledger.record_claim_intent(self.key, version))
             })?
             .ok()?;
         let claim = ClaimDelivery {
             carrier_epoch: epoch,
             attempt_generation: self.key.attempt_generation,
             applied_binding_version: version,
-            project_pin_changed,
+            folders_revision: self.plan.offer.folders_revision,
             runtime_account_slot: self.plan.account.slot_id,
             runtime_account_generation: self
                 .plan
@@ -670,12 +654,8 @@ impl Job {
                 || adapter.multi_root_support() == MultiRootSupport::Resume)
     }
 
-    fn project_roots_unavailable(&self) -> bool {
-        self.plan.pin.requires_existing_roots(&self.plan.offer)
-            && self
-                .context
-                .binding(&self.plan.offer)
-                .is_some_and(|binding| !self.context.project_current(&self.plan, &binding))
+    fn folders_unavailable(&self) -> bool {
+        !pinning::still_available(&self.context.state, &self.plan.offer, &self.plan.pin)
     }
 
     fn resume(&self, scope: Option<ThreadScope>) -> Option<String> {
@@ -853,7 +833,7 @@ impl Job {
                 Some(
                     adapter.start(PinnedTurn {
                         cwd: self.plan.pin.cwd.clone(),
-                        additional_dirs: self.plan.pin.additional_dirs().cloned().collect(),
+                        additional_dirs: self.plan.pin.additional_dirs.clone(),
                         state_root: self
                             .context
                             .state
@@ -1073,9 +1053,9 @@ impl Job {
                 .revalidate(&self.plan, adapter.as_ref())
                 .is_none()
         {
-            if authority.safe() && self.project_roots_unavailable() {
+            if authority.safe() && self.folders_unavailable() {
                 authority
-                    .complete(DeliveryOutcome::ProjectRootsUnavailable)
+                    .complete(DeliveryOutcome::FoldersUnavailable)
                     .await;
             }
             return;
@@ -1103,9 +1083,9 @@ impl Job {
             scope,
             None,
         ) else {
-            if authority.safe() && self.project_roots_unavailable() {
+            if authority.safe() && self.folders_unavailable() {
                 authority
-                    .complete(DeliveryOutcome::ProjectRootsUnavailable)
+                    .complete(DeliveryOutcome::FoldersUnavailable)
                     .await;
             }
             return;
@@ -1174,6 +1154,10 @@ impl Job {
                     if !authority.safe() {
                         break request_stop(&mut active).await;
                     }
+                    if self.folders_unavailable() {
+                        let (stop, _) = request_stop(&mut active).await;
+                        break (stop, TurnOutcome::ExplicitResult { outcome: DeliveryOutcome::FoldersUnavailable, summary: None });
+                    }
                     let epoch = self.context.epoch(self.key.workspace_id);
                     let new_carrier = epoch.is_some() && epoch != observed_epoch;
                     observed_epoch = epoch;
@@ -1207,11 +1191,6 @@ impl Job {
                 self.key.delivery_id,
                 &DeliveryReportRequest {
                     fence: authority.fence(),
-                    route_resolution: self
-                        .plan
-                        .pin
-                        .greenfield_fallback()
-                        .then_some(RouteResolution::GreenfieldFallback),
                 },
             ),
         )
@@ -1856,6 +1835,9 @@ mod tests {
             )
             .unwrap();
         let state = home.profile(&alias).unwrap();
+        let cwd = state
+            .builtin_workspace(profile.machine_id, workspace_id, agent, true)
+            .unwrap();
         state
             .sync_agents(&MachineBindingSnapshot {
                 runtime_option_catalog_request: None,
@@ -1866,8 +1848,6 @@ mod tests {
                     workspace_id,
                     workspace_name: "test".into(),
                     default_agent_id: Some(agent),
-                    default_project_id: None,
-                    projects: Vec::new(),
                     agents: vec![MachineBindingAgent {
                         auto_connect_request_id: None,
                         auto_connect_expires_at: None,
@@ -1878,8 +1858,6 @@ mod tests {
                         runtime_account_policy_revision: None,
                         runtime_account_generation: 0,
                         runtime_account_eligible: true,
-                        desired_workspace_directory_mode: None,
-                        desired_acp_config_options: None,
                         desired_runtime_config: None,
                     }],
                 }],
@@ -1903,13 +1881,13 @@ mod tests {
         let (_settings, settings) = watch::channel(Settings {
             overrides: AgentConfigs::default(),
             inventory: InventoryState::Probed(Inventory::default()),
-            directories: crate::daemon::projects::DirectoryInventory::default(),
+            directories: crate::daemon::folders::DirectoryInventory::default(),
         });
         let (_applied, applied) = watch::channel(Applied {
             version: Some(1),
             ..Default::default()
         });
-        let (_epoch, epoch) = watch::channel(Some(1));
+        let (_epoch, epoch) = crate::daemon::carrier::test_link(1);
         let (_epochs, epochs) = watch::channel([(workspace_id, epoch)].into());
         let (_stop, stop) = watch::channel(false);
         let context = Arc::new(Context {
@@ -1945,17 +1923,17 @@ mod tests {
             board_id: Some(board_id),
             channel_id: None,
             thread_epoch: None,
-            require_project_root: None,
+            folders_revision: 0,
+            folder_keys: Vec::new(),
             automation_run_id: None,
-            route: WakeupRoute::Greenfield,
+            route: WakeupRoute::Local,
         };
         let (_, adapter) = context.integration(&offer).unwrap();
         let plan = AttemptPlan {
             offer,
-            pin: crate::state::RoutePin {
-                mode: owlspace_types::fleet::WorkspaceDirectoryMode::Direct,
+            pin: crate::state::WorkspacePin {
                 cwd: cwd.clone(),
-                project: None,
+                additional_dirs: Vec::new(),
             },
             applied_binding_version: 1,
             adapter: selection.harness,

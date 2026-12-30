@@ -94,7 +94,7 @@ impl<'a> DeliveryHttp<'a> {
     }
 
     pub async fn claim(&self, binding_version: i64, status: S) -> Value {
-        self.post("claim", json!({"attempt_generation":self.attempt,"carrier_epoch":self.epoch,"applied_binding_version":binding_version}), status).await
+        self.post("claim", json!({"attempt_generation":self.attempt,"carrier_epoch":self.epoch,"applied_binding_version":binding_version,"folders_revision":0}), status).await
     }
 
     pub async fn reconcile(&self, status: S) -> Value {
@@ -196,7 +196,7 @@ async fn delivery_routes_reject_other_credentials_and_recheck_agent_revocation_u
         (
             Method::POST,
             "claim".into(),
-            json!({"attempt_generation":api.attempt,"carrier_epoch":api.epoch,"applied_binding_version":FIXTURE_BINDING_VERSION}),
+            json!({"attempt_generation":api.attempt,"carrier_epoch":api.epoch,"applied_binding_version":FIXTURE_BINDING_VERSION,"folders_revision":0}),
         ),
         (
             Method::GET,
@@ -632,7 +632,7 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
     let browser = Credential::Browser(&owner);
     let gateway = Gateway::start().await;
     let worker = agent(&f, DeliveryPurpose::Work).await;
-    let (machine, epoch) = open_carrier(&f, worker.agent_id, &gateway, true).await;
+    let (_, epoch) = open_carrier(&f, worker.agent_id, &gateway, true).await;
     let built = core(url, |builder| {
         builder.with_delivery_instructions_provider(FixtureDeliveryInstructions)
     })
@@ -678,7 +678,7 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         .card
         .unwrap();
     let card = f.move_default(&card, Category::Ready).await;
-    let (milestone, label, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (milestone, label) = (Uuid::new_v4(), Uuid::new_v4());
     for (sql, id) in [
         (
             "INSERT INTO milestones(organization_id,workspace_id,id,name) VALUES($1,$2,$3,'Milestone')",
@@ -687,10 +687,6 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         (
             "INSERT INTO labels(organization_id,workspace_id,id,name,color) VALUES($1,$2,$3,'Label','#333333')",
             label,
-        ),
-        (
-            "WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,'new-project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p",
-            project,
         ),
     ] {
         sqlx::query(sql)
@@ -841,47 +837,19 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
     };
     assert!(deadline(&renewed) > deadline(&claim));
     api.post("report", fence.clone(), S::NO_CONTENT).await;
-    let mut report = fence.clone();
-    report["route_resolution"] = json!("/not-a-resolution");
-    api.post("report", report.clone(), S::UNPROCESSABLE_ENTITY)
-        .await;
-    report["route_resolution"] = json!("greenfield_fallback");
-    let mut path = report.clone();
+    let mut path = fence.clone();
     path["path"] = json!("/private/path");
     api.post("report", path, S::UNPROCESSABLE_ENTITY).await;
-    let mut stale = report.clone();
+    let mut stale = fence.clone();
     stale["claim_generation"] = json!(Uuid::new_v4());
     assert_eq!(
         api.post("report", stale, S::CONFLICT).await["code"],
         "stale_delivery"
     );
-    let observation_row = || {
-        sqlx::query_as::<_, (i64, Option<String>)>(
-            "SELECT status_dirty_generation, route_resolution FROM deliveries WHERE id=$1",
-        )
-        .bind(id)
-        .fetch_one(&f.pool)
-    };
-    let previous = observation_row().await.unwrap();
-    assert_eq!(previous.1, None);
-    api.post("report", report, S::NO_CONTENT).await;
-    assert_eq!(
-        observation_row().await.unwrap(),
-        (previous.0 + 1, Some("greenfield_fallback".into()))
-    );
-    api.post("report", fence.clone(), S::NO_CONTENT).await;
     let renewed = api.post("renew", fence.clone(), S::OK).await;
-    assert_eq!(
-        observation_row().await.unwrap(),
-        (previous.0 + 1, Some("greenfield_fallback".into()))
-    );
     let running = expect(get(&card_path).await, S::OK).await;
     assert_eq!(running["revision"], revision);
     assert_eq!(running["task_status"]["status"], "running");
-    assert_eq!(
-        running["task_status"]["route_resolution"],
-        "greenfield_fallback"
-    );
     let listing = expect(get(&board_cards).await, S::OK).await;
     assert_eq!(
         listing
@@ -900,6 +868,12 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         )
         .await;
     assert_eq!(observed["lease_until"], renewed["lease_until"]);
+    let observation_row = || {
+        sqlx::query_scalar::<_, i64>("SELECT status_dirty_generation FROM deliveries WHERE id=$1")
+            .bind(id)
+            .fetch_one(&f.pool)
+    };
+    let previous = observation_row().await.unwrap();
     for (minutes, expected) in [(4, "running"), (6, "unknown")] {
         sqlx::query("UPDATE deliveries SET task_observed_at=clock_timestamp()-$2::int*interval '1 minute' WHERE id=$1")
             .bind(id).bind(minutes).execute(&f.pool).await.unwrap();
@@ -907,8 +881,8 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
         assert_eq!(projected["task_status"]["status"], expected);
         assert_eq!(projected["revision"], revision);
         api.post("report", fence.clone(), S::NO_CONTENT).await;
-        let (generation, _) = observation_row().await.unwrap();
-        assert_eq!(generation, previous.0 + if minutes == 4 { 1 } else { 2 });
+        let generation = observation_row().await.unwrap();
+        assert_eq!(generation, previous + i64::from(minutes == 6));
     }
     let dependency = &input["prerequisites"][0];
     assert_eq!(dependency["id"], json!(prerequisite.id));
@@ -963,49 +937,12 @@ async fn work_claim_recovers_card_context_and_settles_once_over_http() {
     let id = uid(&receipt["delivery_id"]);
     jobs.run_due_jobs(None).await.unwrap();
     let offer = from_offer(&f, id).await;
-    sqlx::query("INSERT INTO machine_project_directories(organization_id,machine_id,name,path,slot) VALUES($1,$2,'new-project','/route/new-project',1)")
-        .bind(f.scope.organization_id).bind(machine).execute(&f.pool).await.unwrap();
     let next_card_path = format!("{browser_root}/cards/{}", next.id);
-    let before = expect(get(&next_card_path).await, S::OK).await;
-    expect(
-        call(
-            &f.app,
-            Method::PATCH,
-            &next_card_path,
-            json!({"action":"update","expected_revision":before["revision"],"project_id":project}),
-            Some(&owner),
-        )
-        .await,
-        S::OK,
-    )
-    .await;
     let api = DeliveryHttp::new(
         &f,
         &built.router,
         &worker.credential,
         id,
-        offer.attempt.attempt_generation,
-        epoch,
-    );
-    assert_eq!(
-        api.claim(FIXTURE_BINDING_VERSION, S::CONFLICT).await["code"],
-        "routing_stale"
-    );
-    jobs.run_due_jobs(None).await.unwrap();
-    jobs.run_due_jobs(None).await.unwrap();
-    let replacement: Uuid =
-        sqlx::query_scalar("SELECT id FROM deliveries WHERE card_id=$1 AND state='offered'")
-            .bind(next.id)
-            .fetch_one(&f.pool)
-            .await
-            .unwrap();
-    assert_ne!(replacement, id);
-    let offer = from_offer(&f, replacement).await;
-    let api = DeliveryHttp::new(
-        &f,
-        &built.router,
-        &worker.credential,
-        replacement,
         offer.attempt.attempt_generation,
         epoch,
     );

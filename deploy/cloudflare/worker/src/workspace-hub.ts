@@ -59,7 +59,8 @@ function parseMachineFrame(
   const fields = { delivery_id, attempt_generation };
   if (frame.type === "receipt") return { type: frame.type, ...fields };
 
-  const { reason } = frame;
+  const { reason, folders_revision } = frame;
+  if (!isInteger(folders_revision) || folders_revision < 0) return null;
   const blocker_delivery_id = parseUuid(frame.blocker_delivery_id);
   const blocker_claim_generation = parseUuid(frame.blocker_claim_generation);
   if (
@@ -73,6 +74,7 @@ function parseMachineFrame(
       ? {
           type: frame.type,
           ...fields,
+          folders_revision,
           reason,
           blocker_delivery_id,
           blocker_claim_generation,
@@ -84,11 +86,12 @@ function parseMachineFrame(
     (reason === "capacity" ||
       reason === "draining" ||
       reason === "incompatible" ||
-      reason === "project_roots_unavailable" ||
+      reason === "folders_unavailable" ||
       reason === "multi_root_unsupported")
     ? {
         type: frame.type,
         ...fields,
+        folders_revision,
         reason,
         ...(reason === "incompatible" && frame.confirmed_incompatible === true
           ? { confirmed_incompatible: true }

@@ -519,7 +519,7 @@ async fn reserve(tx: &mut Tx<'_>, input: Reservation<'_>) -> Result<()> {
         item,
         settlement,
         target,
-        route,
+        managed,
         board,
         actor,
         now,
@@ -531,15 +531,15 @@ async fn reserve(tx: &mut Tx<'_>, input: Reservation<'_>) -> Result<()> {
     sqlx::query("INSERT INTO deliveries (organization_id, workspace_id, id, machine_id, target_agent_id,
         purpose, input_kind, source_kind, source_id, source_revision, schedule_run_id, trigger_run_id,
         actor_kind, actor_account_id, actor_principal_id, authorizer_account_id, authorizer_principal_id,
-        correlation_id, causation_id, card_id, board_id, route_mode, project_id,
+        correlation_id, causation_id, card_id, board_id, route_mode,
         state, retry_at, reserved_at, updated_at, pending_since, status_dirty_generation, status_dirty_at)
         VALUES ($1, $2, $3, $4, $5, 'automation', 'automation', $6, $7, $8, $9, $10,
-            $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, 'pending', $22, $22, $22, $22, 1, $22)")
+            $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, 'pending', $21, $21, $21, $21, 1, $21)")
         .bind(key.organization_id).bind(key.workspace_id).bind(id).bind(target.machine_id).bind(target.id)
         .bind(kind.source()).bind(settlement.run).bind(item.revision()).bind(schedule).bind(trigger)
         .bind(actor.0).bind(actor.1.0).bind(actor.1.1).bind(authorizer_account).bind(authorizer_principal)
         .bind(settlement.correlation).bind(settlement.causation).bind(item.anchor().card).bind(board)
-        .bind(route.0).bind(route.1).bind(now).execute(&mut **tx).await?;
+        .bind(crate::dispatch::route_mode(managed)).bind(now).execute(&mut **tx).await?;
     Ok(())
 }
 
@@ -549,7 +549,7 @@ struct Reservation<'a> {
     item: &'a Occurrence,
     settlement: &'a Settlement,
     target: Target,
-    route: (&'static str, Option<Uuid>),
+    managed: bool,
     board: Option<Uuid>,
     actor: (&'a str, Identity),
     now: OffsetDateTime,
@@ -854,11 +854,9 @@ async fn commit_firing(
     if matches!(kind, Kind::Schedule) && human_authorizer.is_some() {
         actor.0 = "member";
     }
-    let (board, logical_project) =
-        admission::project_anchor(&mut tx, scope, anchor.card, anchor.board).await?;
+    let board = admission::anchor_board(&mut tx, scope, anchor.card, anchor.board).await?;
     let mut effects = ObserverEffects::default();
-    let mut route = None;
-    if let Decision::Selected(target, managed) = decision {
+    if let Decision::Selected(target, _) = decision {
         let guard = admission::GuardCheck {
             scope,
             card: anchor.card.zip(board),
@@ -878,8 +876,6 @@ async fn commit_firing(
                     .notices
                     .extend(notices(scope, anchor, reason, source, reason, recipients));
             }
-        } else {
-            route = Some(admission::reservation_route(managed, logical_project));
         }
     }
     let settlement = match item {
@@ -896,7 +892,7 @@ async fn commit_firing(
             }
         }
     };
-    if let Decision::Selected(target, _) = decision {
+    if let Decision::Selected(target, managed) = decision {
         reserve(
             &mut tx,
             Reservation {
@@ -905,7 +901,7 @@ async fn commit_firing(
                 item,
                 settlement: &settlement,
                 target,
-                route: route.expect("selected target has a frozen route"),
+                managed,
                 board,
                 actor,
                 now,

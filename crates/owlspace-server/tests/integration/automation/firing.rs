@@ -158,7 +158,7 @@ async fn concurrent_due_passes_keep_one_occurrence_and_skip_overlaps() {
     .unwrap();
     assert_eq!(
         (delivery.0.as_str(), delivery.1, delivery.2.as_str()),
-        ("offered", flow.agent_id, "greenfield")
+        ("offered", flow.agent_id, "local")
     );
     assert_eq!(
         count(
@@ -435,14 +435,14 @@ async fn managed_probe_leaves_locks_free_and_stale_revision_cannot_reserve() {
         (state.as_str(), selected),
         ("pending", Some(online.agent_id))
     );
-    let route: (String, Option<Uuid>, i64) = sqlx::query_as(
-        "SELECT route_mode, project_id, source_revision FROM deliveries WHERE schedule_run_id = $1",
+    let route: (String, i64) = sqlx::query_as(
+        "SELECT route_mode, source_revision FROM deliveries WHERE schedule_run_id = $1",
     )
     .bind(run)
     .fetch_one(&f.pool)
     .await
     .unwrap();
-    assert_eq!(route, ("managed".into(), None, 2));
+    assert_eq!(route, ("managed".into(), 2));
 }
 
 pub(super) async fn comment(

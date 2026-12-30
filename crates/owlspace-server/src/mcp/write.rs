@@ -70,8 +70,8 @@ macro_rules! write_tools {
 }
 
 write_tools! {
-    create_card: "Create a Card at a revision-fenced Board and Column position.", Add, "board_id:u column_id:u expected_board_revision:i expected_column_revision:i position:i title:s description:s? project_id:u? priority:p? parent_card_id:u? milestone_id:u? label_ids:U? source_channel_id:u? source_message_id:u?";
-    update_card: "Update, archive or reopen a Card at its current revision.", Replace, "card_id:c expected_revision:i run_fence:u? action:a title:s? description:s? project_id:u? priority:p? parent_card_id:u? milestone_id:u? label_ids:U?";
+    create_card: "Create a Card at a revision-fenced Board and Column position.", Add, "board_id:u column_id:u expected_board_revision:i expected_column_revision:i position:i title:s description:s? priority:p? parent_card_id:u? milestone_id:u? label_ids:U? source_channel_id:u? source_message_id:u?";
+    update_card: "Update, archive or reopen a Card at its current revision.", Replace, "card_id:c expected_revision:i run_fence:u? action:a title:s? description:s? priority:p? parent_card_id:u? milestone_id:u? label_ids:U?";
     move_card: "Move a Card between revision-fenced Board and Column positions.", Replace, "card_id:c expected_revision:i run_fence:u? from:l to:l position:i";
     open_blocking_gate: "Open a Blocking Gate on a Card at its current revision.", Add, "card_id:c expected_revision:i reason:s";
     resolve_blocking_gate: "Resolve a specific Blocking Gate and select the next Card state.", Replace, "card_id:c gate_id:u expected_revision:i destination:d note:s?";
@@ -121,9 +121,7 @@ fn definition(name: &str, description: &str, mode: Mode, params: &str) -> Tool {
         let (field, ty) = field.split_once(':').expect("field:type");
         let optional = ty.ends_with('?');
         let mut schema = schema(ty.trim_end_matches('?'));
-        if name == "update_card"
-            && matches!(field, "project_id" | "parent_card_id" | "milestone_id")
-        {
+        if name == "update_card" && matches!(field, "parent_card_id" | "milestone_id") {
             schema["type"] = json!(["string", "null"]);
         }
         if !optional {
@@ -546,7 +544,7 @@ impl Write<'_> {
                 CardAction::Update(kanban::CardUpdate {
                     title: fields.title,
                     description: fields.description,
-                    project_id: fields.project_id,
+
                     priority: fields.priority.map(Into::into),
                     parent_card_id: fields.parent_card_id,
                     milestone_id: fields.milestone_id,

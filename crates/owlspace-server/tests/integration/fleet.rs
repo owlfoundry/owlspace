@@ -1,8 +1,8 @@
 mod auto_connect;
 mod avatars;
 mod connect_codes;
+mod folders;
 pub(super) mod gateway;
-mod projects;
 mod retirement;
 mod runtime_accounts;
 
@@ -1209,7 +1209,7 @@ async fn dispatch_grants_follow_live_policy_and_agent_authority_intersects_owner
 
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
-async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
+async fn binding_changes_coalesce_without_publishing_folder_paths() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -1226,12 +1226,12 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     let approval = snapshot(&f, &token).await;
     assert_eq!(approval["binding_version"], 1);
     let root = "/local/hello";
-    let directories = format!("{M}/project-directories");
-    let too_many = json!({"directories": (0..2049).map(|i| json!({"name":"hello", "path":format!("/local/p{i}")})).collect::<Vec<_>>()});
+    let directories = format!("{M}/folders/v2");
+    let too_many = json!({"suggestions":[], "directories": (0..2049).map(|i| json!({"name":"hello", "path":format!("/local/p{i}")})).collect::<Vec<_>>()});
     for invalid in [
         too_many,
-        json!({"directories":[{"name":"hello","path":""}]}),
-        json!({"directories":[{"name":"hi","path":root},{"name":"hi","path":root}]}),
+        json!({"suggestions":[],"directories":[{"name":"hello","path":""}]}),
+        json!({"suggestions":[],"directories":[{"name":"hi","path":root},{"name":"hi","path":root}]}),
     ] {
         expect(
             transport(&f.app, Method::PUT, &directories, invalid, Some(&token)).await,
@@ -1239,7 +1239,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         )
         .await;
     }
-    let report = json!({"directories":[{"name":"hello","path":root},{"name":"hello","path":"/other/hello"}]});
+    let report = json!({"suggestions":[],"directories":[{"name":"hello","path":root},{"name":"hello","path":"/other/hello"}]});
     expect(
         transport(
             &f.app,
@@ -1256,7 +1256,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         call(
             &f.app,
             Method::GET,
-            &format!("{path}/project-directories"),
+            &format!("{path}/agent-folders"),
             Value::Null,
             Some(&f.owner),
         )
@@ -1264,94 +1264,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
         S::OK,
     )
     .await;
-    assert_eq!(view["directories"], report["directories"]);
-    assert_eq!(view["mappings"], json!([]));
-    let project = expect(
-        call(
-            &f.app,
-            Method::POST,
-            &format!("{}/projects", ws(f.scope)),
-            json!({"name":"hello"}),
-            Some(&f.owner),
-        )
-        .await,
-        S::CREATED,
-    )
-    .await;
-    let root_id = id(&project, "primary_root_id");
-    let project_definition = project;
-    let project = id(&project_definition, "project_id");
-    expect(
-        call(
-            &f.app,
-            Method::PUT,
-            &format!("{}/default-project", ws(f.scope)),
-            json!({"default_project_id":project}),
-            Some(&f.owner),
-        )
-        .await,
-        S::NO_CONTENT,
-    )
-    .await;
-    let mapping = format!("{}/projects/{project}/machines/{machine}", ws(f.scope));
-    expect(
-        call(
-            &f.app,
-            Method::PUT,
-            &mapping,
-            json!({"roots":[{"root_id":root_id,"path":"/forged"}]}),
-            Some(&f.owner),
-        )
-        .await,
-        S::BAD_REQUEST,
-    )
-    .await;
-    for _ in 0..2 {
-        expect(
-            call(
-                &f.app,
-                Method::PUT,
-                &mapping,
-                json!({"roots":[{"root_id":root_id,"path":root}]}),
-                Some(&f.owner),
-            )
-            .await,
-            S::NO_CONTENT,
-        )
-        .await;
-    }
-    let directory_response = call(
-        &f.app,
-        Method::GET,
-        &format!("{path}/project-directories"),
-        Value::Null,
-        Some(&f.owner),
-    )
-    .await;
-    assert!(
-        directory_response
-            .headers()
-            .contains_key("x-owlspace-replay-cursor")
-    );
-    let view = expect(directory_response, S::OK).await;
-    assert_eq!(
-        view["mappings"],
-        json!([{"project_id":project,"root_id":root_id,"path":root}])
-    );
-    let projects = expect(
-        call(
-            &f.app,
-            Method::GET,
-            &format!("{}/projects", ws(f.scope)),
-            Value::Null,
-            Some(&f.owner),
-        )
-        .await,
-        S::OK,
-    )
-    .await;
-    assert_eq!(projects["default_project_id"], json!(project));
-    assert_eq!(projects["projects"], json!([project_definition]));
+    assert_eq!(view["inventory"]["directories"], report["directories"]);
     let agent = expect(
         call(
             &f.app,
@@ -1378,24 +1291,20 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     )
     .await;
     let current = snapshot(&f, &token).await;
-    assert_eq!(current["binding_version"], 6);
-    assert_eq!(current["bindings"][0]["default_project_id"], json!(project));
-    assert_eq!(
-        current["bindings"][0]["projects"][0]["mappings"][root_id.to_string()],
-        root
-    );
+    assert_eq!(current["binding_version"], 3);
+    assert!(!current.to_string().contains(root));
     let state = || {
         sqlx::query_as::<_, (i64, i64, Option<OffsetDateTime>)>("SELECT binding_version, acked_binding_version, binding_retry_at FROM machines WHERE (organization_id, id) = ($1,$2)")
         .bind(f.scope.organization_id).bind(machine).fetch_one(&pool)
     };
     let carrier = open_machine(&f.app, f.scope.workspace_id, &token).await;
     let original_deadline = state().await.unwrap().2.unwrap();
-    for (version, status) in [(1, S::NO_CONTENT), (0, S::NO_CONTENT), (7, S::FORBIDDEN)] {
+    for (version, status) in [(1, S::NO_CONTENT), (0, S::NO_CONTENT), (4, S::FORBIDDEN)] {
         expect(acknowledge(&f.app, &carrier, json!(version)).await, status).await;
     }
-    assert_eq!(state().await.unwrap(), (6, 1, Some(original_deadline)));
-    expect(acknowledge(&f.app, &carrier, json!(6)).await, S::NO_CONTENT).await;
-    assert_eq!(state().await.unwrap(), (6, 6, None));
+    assert_eq!(state().await.unwrap(), (3, 1, Some(original_deadline)));
+    expect(acknowledge(&f.app, &carrier, json!(3)).await, S::NO_CONTENT).await;
+    assert_eq!(state().await.unwrap(), (3, 3, None));
 
     let mut tx = pool.begin().await.unwrap();
     let team = Authority::new(TenancyMode::MultiOrganization)
@@ -1450,7 +1359,7 @@ async fn binding_changes_coalesce_and_project_paths_stay_machine_scoped() {
     )
     .await;
     let latest = snapshot(&f, &token).await;
-    assert_eq!(latest["binding_version"], 7);
+    assert_eq!(latest["binding_version"], 4);
     assert_eq!(latest["bindings"][0]["default_agent_id"], Value::Null);
 }
 
@@ -1810,50 +1719,29 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
     )
     .await;
 
-    let root = "/org-member/project";
-    expect(
-        transport(
-            &f.app,
-            Method::PUT,
-            &format!("{M}/project-directories"),
-            json!({"directories":[{"name":"project","path":root}]}),
-            Some(&machine_token),
-        )
-        .await,
-        S::NO_CONTENT,
-    )
-    .await;
-    let project = expect(
-        call(
-            &f.app,
-            Method::POST,
-            &format!("{}/projects", ws(scope)),
-            json!({"name":"project"}),
-            Some(&member.owner),
-        )
-        .await,
-        S::CREATED,
-    )
-    .await;
-    let root_id = id(&project, "primary_root_id");
-    let project = id(&project, "project_id");
-    let mapping = format!("{}/projects/{project}/machines/{machine}", ws(scope));
+    let folders = format!("{path}/agent-folders");
     expect(
         call(
             &f.app,
-            Method::PUT,
-            &mapping,
-            json!({"roots":[{"root_id":root_id,"path":root}]}),
+            Method::GET,
+            &folders,
+            Value::Null,
             Some(&member.owner),
         )
         .await,
-        S::NO_CONTENT,
+        S::OK,
     )
     .await;
-    assert_eq!(
-        snapshot(&f, &machine_token).await["bindings"][0]["projects"][0]["mappings"]
-            [root_id.to_string()],
-        root
+    expect(
+        call(&f.app, Method::GET, &folders, Value::Null, Some(&f.owner)).await,
+        S::FORBIDDEN,
+    )
+    .await;
+    assert!(
+        !snapshot(&f, &machine_token)
+            .await
+            .to_string()
+            .contains("workspace_folders")
     );
 
     let default_group: Uuid = sqlx::query_scalar(
@@ -1899,12 +1787,12 @@ async fn open_workspace_org_member_can_use_fleet_without_a_local_member_row() {
         call(
             &f.app,
             Method::PUT,
-            &mapping,
-            json!({"roots":[{"root_id":root_id,"path":root}]}),
+            &folders,
+            json!({"folders":[],"targets":[{"agent_id":agent,"expected_folders_revision":0}]}),
             Some(&member.owner),
         )
         .await,
-        S::FORBIDDEN,
+        S::OK,
     )
     .await;
     let mut tx = f.auth.begin().await.unwrap();
@@ -2172,8 +2060,8 @@ async fn fleet_reads_skip_row_locks_and_machine_directory_writes_fence_organizat
             transport(
                 &f.app,
                 Method::PUT,
-                &format!("{M}/project-directories"),
-                json!({"directories":[{"name":"project","path":"/local/project"}]}),
+                &format!("{M}/folders/v2"),
+                json!({"suggestions":[],"directories":[{"name":"project","path":"/local/project"}]}),
                 Some(&token),
             )
             .await
@@ -2220,9 +2108,8 @@ async fn fleet_reads_skip_row_locks_and_machine_directory_writes_fence_organizat
         path.clone(),
         format!("{path}/instructions"),
         format!("{path}/agents/{agent}/instructions"),
-        format!("{path}/project-directories"),
+        format!("{path}/agent-folders"),
         format!("{}/instructions", ws(scope)),
-        format!("{}/projects", ws(scope)),
     ] {
         let response = timeout(
             window,
@@ -2498,21 +2385,6 @@ async fn organization_fleet_cap_serializes_machine_and_agent_admission_and_proje
     assert_eq!(usage["min_schedule_interval_seconds"], 90);
     assert_eq!(usage["automation_run_retention_days"], 21);
     assert_eq!(usage["manage_url"], PLAN_URL);
-    let project = expect(
-        call(
-            &f.app,
-            Method::POST,
-            &format!("{}/projects", ws(f.scope)),
-            json!({"name":"Retention"}),
-            Some(&f.owner),
-        )
-        .await,
-        S::CREATED,
-    )
-    .await;
-    let retained: bool = sqlx::query_scalar("SELECT expires_at - occurred_at = interval '14 days' FROM workspace_events WHERE resource_id = $1")
-        .bind(id(&project, "project_id")).fetch_one(&pool).await.unwrap();
-    assert!(retained);
 }
 
 #[derive(Clone)]
@@ -4045,13 +3917,13 @@ async fn runtime_capabilities(f: &Fixture, machine_id: Uuid) -> Value {
 }
 
 #[tokio::test]
-async fn machine_project_directories_round_trip_large_inventory_on_the_baseline() {
+async fn machine_folders_round_trip_large_inventory() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url, &pool).await;
     let (machine_id, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
-    let report_path = format!("{M}/project-directories");
+    let report_path = format!("{M}/folders/v2");
     let directories = |suffix: &str| {
         (0..2048)
             .map(|index| json!({"name":"project","path":format!("/local/{index:04}/{suffix}")}))
@@ -4062,17 +3934,23 @@ async fn machine_project_directories_round_trip_large_inventory_on_the_baseline(
             &f.app,
             Method::PUT,
             &report_path,
-            json!({"directories":directories}),
+            json!({"suggestions":[],"directories":directories}),
             Some(&token),
         )
     };
     let expected = directories(&"x".repeat(1100));
-    assert!(json!({"directories":expected}).to_string().len() > 2 * 1024 * 1024);
+    assert!(
+        json!({"suggestions":[],"directories":expected})
+            .to_string()
+            .len()
+            > 2 * 1024 * 1024
+    );
     expect(report(&expected).await, S::NO_CONTENT).await;
 
     // A valid replacement inventory padded beyond the shared wire budget is rejected.
-    let mut oversized = json!({"directories":directories("different")}).to_string();
-    let limit = owlspace_types::fleet::MAX_PROJECT_REPORT_BYTES;
+    let mut oversized =
+        json!({"suggestions":[],"directories":directories("different")}).to_string();
+    let limit = owlspace_types::fleet::MAX_FOLDER_REPORT_BYTES;
     oversized.extend(std::iter::repeat_n(' ', limit + 1 - oversized.len()));
     let request = Request::builder()
         .method(Method::PUT)
@@ -4088,7 +3966,7 @@ async fn machine_project_directories_round_trip_large_inventory_on_the_baseline(
     let response = call(
         &f.app,
         Method::GET,
-        &format!("{}/project-directories", binding(f.scope, machine_id)),
+        &format!("{}/agent-folders", binding(f.scope, machine_id)),
         Value::Null,
         Some(&f.owner),
     )
@@ -4099,7 +3977,7 @@ async fn machine_project_directories_round_trip_large_inventory_on_the_baseline(
         .unwrap();
     let actual: Value = serde_json::from_slice(&bytes).unwrap();
     assert!(
-        actual["directories"] == json!(expected),
+        actual["inventory"]["directories"] == json!(expected),
         "directory inventory changed"
     );
 }

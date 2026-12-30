@@ -1071,34 +1071,11 @@ a.message-reply:is(:hover, :focus-visible) {
   min-inline-size: 0;
 }
 
-.topbar-page-actions .thread-project-pill {
-  min-inline-size: 32px;
-  max-inline-size: min(204px, 23vw);
-  border-radius: 99px;
-  font-weight: 530;
-}
-.thread-project-pill bdi {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
 @media (width < 520px) {
   .thread-title[data-dm] {
     gap: 4px;
   }
   .thread-title[data-dm] .agent-label {
-    display: none;
-  }
-  .topbar-page-actions:has(.thread-project-pill) {
-    gap: 2px;
-  }
-  .topbar-page-actions .thread-project-pill {
-    max-inline-size: 16vw;
-    gap: 2px;
-  }
-}
-@media (width < 365px) {
-  .topbar-page-actions .thread-project-pill bdi {
     display: none;
   }
 }

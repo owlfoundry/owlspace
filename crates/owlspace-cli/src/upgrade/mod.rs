@@ -1061,7 +1061,7 @@ fn verify_local(home: &StateHome) -> Result<()> {
         profile.local_agents()?;
         profile.synced_agents()?;
         profile.threads()?;
-        profile.projects()?;
+        profile.folders()?;
     }
     Ok(())
 }

@@ -39,11 +39,7 @@ import {
   type Scope,
 } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
-import {
-  isProjectFailure,
-  ProjectFailure,
-} from "../../components/ProjectFailure";
-import { ProjectPicker } from "../../components/ProjectPicker";
+import { isFolderFailure, FolderFailure } from "../../components/FolderFailure";
 import {
   Button,
   Dialog,
@@ -98,7 +94,6 @@ const satisfied = (card: CardSnapshot, cards: Card[]) =>
   );
 function Gate({
   card,
-  board,
   cards,
   writable,
   columns,
@@ -204,8 +199,8 @@ function Gate({
   const stale = revision !== undefined && revision !== card.revision;
   const agentOpened =
     !gate.opened_by_account_id && !!gate.opened_by_principal_id;
-  const projectFailure =
-    (gate.system_opened || agentOpened) && isProjectFailure(gate.reason);
+  const folderFailure =
+    (gate.system_opened || agentOpened) && isFolderFailure(gate.reason);
   const executor = gate.system_opened
     ? card.execution_agent_id
     : gate.opened_by_principal_id;
@@ -221,11 +216,11 @@ function Gate({
         <StatusIcon kind="blocked" />
         <strong>{t("card.decision")}</strong>
       </div>
-      {projectFailure ? (
-        <ProjectFailure
+      {folderFailure ? (
+        <FolderFailure
           scope={scope}
           reason={gate.reason}
-          project={card.project_id ?? board.project_id}
+          agent={executor}
           machine={
             people.agents.find(({ agent_id }) => agent_id === executor)
               ?.machine_id
@@ -360,7 +355,6 @@ function Properties({
   milestones,
   people,
   writable,
-  canManage,
   refresh,
 }: Model & { requestDecision: (() => void) | undefined }) {
   const { t } = useLocale();
@@ -674,31 +668,6 @@ function Properties({
           (milestone?.name ?? t("cardInspector.none"))
         )}
       </PropertyRow>
-      <details className="property-project">
-        <summary>
-          <PropertyRow label={t("card.project")}>
-            {card.project_id
-              ? t("cardInspector.projectOverride")
-              : t("cardInspector.inheritBoardOrWorkspace")}
-          </PropertyRow>
-        </summary>
-        <ProjectPicker
-          scope={scope}
-          label={t("card.project")}
-          selection={card.project_id ?? null}
-          boardProject={board.project_id ?? null}
-          emptyLabel={t("cardInspector.inheritBoardOrWorkspace")}
-          canSelect={writable}
-          canManageProjects={canManage}
-          onSelect={async (id) => {
-            try {
-              await patchCard(scope, card, { project_id: id });
-            } finally {
-              await refresh();
-            }
-          }}
-        />
-      </details>
       <ErrorState error={action.error} />
     </section>
   );

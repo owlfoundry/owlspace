@@ -28,7 +28,7 @@ Claude Code 还为符合条件的本地登录提供 `interactive-pty`；用它�
    owlspace integrate qualify --harness codex --channel app-server --exercise-turn
    ```
 
-3. 分派前检查项目对应的本地目录。更新本地运行环境后，重新检查验证结果，并针对该集成执行 `owlspace integrate sync`，刷新仍由集成管理且未被手动修改的文件。
+3. 分派前检查 Agent 的工作文件夹。Claude `interactive-pty` 最多可选一个，Claude `headless-stream` 和 Codex 可使用多个。其他运行环境的上限以文件夹编辑器为准。更新本地运行环境后，重新检查验证结果，并针对该集成执行 `owlspace integrate sync`，刷新仍由集成管理且未被手动修改的文件。
 
 `--exercise-turn` 会在临时目录中发起一次有时间限制的真实模型调用，可能消耗服务商额度。若只想查看已有验证结果，运行 `qualify` 时省略 `--exercise-turn` 即可。
 
@@ -42,4 +42,4 @@ Claude Code 还为符合条件的本地登录提供 `interactive-pty`；用它�
 
 ## 排查未启动的卡片
 
-在目标机器上运行 `owlspace daemon status` 和 `owlspace doctor --profile PROFILE --probe`。检查 Agent、运行环境、[项目映射](./projects-and-fleet.md)和发起人的分派授权。完整检查步骤见[故障排查](./troubleshooting.md)。
+在目标机器上运行 `owlspace daemon status` 和 `owlspace doctor --profile PROFILE --probe`。检查 Agent、运行环境、[工作文件夹](./projects-and-fleet.md)和发起人的分派授权。完整检查步骤见[故障排查](./troubleshooting.md)。

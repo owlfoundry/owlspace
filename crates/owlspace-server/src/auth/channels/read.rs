@@ -99,13 +99,6 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
             })
             .collect::<Result<Vec<_>>>()?
     };
-    let (effective_project_id, project_source) = if channel.kind == channels::Kind::Dm {
-        let (project, source) =
-            crate::dispatch::channel_project(&mut tx, ctx.scope, channel.id).await?;
-        (project, Some(source))
-    } else {
-        (None, None)
-    };
     let mut channel = channel_dto(channel)?;
     let loop_guard_paused = if matches!(
         channel.kind,
@@ -136,8 +129,7 @@ pub(super) async fn channel_snapshot(ctx: &Context, id: uuid::Uuid) -> Result<Re
         cursor,
         dto::ChannelSnapshot {
             channel,
-            effective_project_id,
-            project_source,
+
             members: members.into_iter().map(member_dto).collect(),
             agent_activities,
             loop_guard_paused,
@@ -354,7 +346,7 @@ pub(crate) fn channel_dto(channel: Channel) -> Result<dto::Channel> {
             .collect(),
         tags: channel.tags,
         instructions: channel.instructions,
-        project_id: channel.project_id,
+
         is_default: channel.is_default,
         default_response_agent_id: channel.default_response_agent_id,
         posting_policy: channel.posting_policy.map(|policy| match policy {

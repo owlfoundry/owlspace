@@ -1,26 +1,53 @@
 export const en = {
-  "agentSetup.workingProject": "Working project",
+  "folders.title": "Agent folders",
+  "folders.builtin": "Built-in work folder · always available",
+  "folders.cwdBuiltin": "Starts in the built-in work folder.",
+  "folders.cwdSingle": "Starts directly in the selected folder.",
+  "folders.cwdMultiple":
+    "Starts in the built-in work folder with {count} additional folders.",
+  "folders.singleLimit": "This runtime channel supports one folder at a time.",
+  "folders.recommended": "Recommended by this runtime",
+  "folders.suggestedGroup": "Discovered folder group",
+  "folders.addGroup": "Add all {count} folders",
+  "folders.search": "Search all discovered folders",
+  "folders.selected": "Selected",
+  "folders.select": "Select",
+  "folders.noInventory": "No folders have been reported by this machine.",
+  "folders.noMatches": "No unselected folders match.",
+  "folders.moreMatches": "Search to narrow the results.",
+  "folders.selection": "Selected folders · {count}",
+  "folders.noSelection": "Only the built-in work folder will be used.",
+  "folders.missing": "Missing from the latest machine inventory",
+  "folders.remove": "Remove",
+  "folders.repair":
+    "Refresh the machine inventory, then reselect or remove missing folders before retrying the delivery.",
+  "folders.save": "Save folders",
+  "folders.refresh": "Refresh folder inventory",
+  "folders.sync": "Sync folders to other Agents",
+  "folders.saveBeforeSync":
+    "Save this Agent’s folder changes before syncing to others.",
+  "folders.usePrevious": "Use the previous Agent’s folders",
+  "folders.statusChanged": "Changed",
+  "folders.statusUnchanged": "Unchanged",
+  "folders.statusConflict": "Changed elsewhere. Refresh and review.",
+  "folders.statusIncompatible":
+    "Runtime channel does not support this many folders.",
+  "folders.statusStale": "A folder is missing from the latest inventory.",
+  "folders.applied": "Folder settings saved.",
+  "folders.notApplied":
+    "No Agent was changed. Review the results before retrying.",
+  "folders.replaceTargets": "Replace selected Agents’ folders",
+  "folders.replaceExplanation":
+    "Replace the selected Agents’ folder selections. This will not copy files or keep their choices linked.",
+  "folders.contentRange": "Folders to sync",
+  "folders.clearTargets":
+    "Clear the selected Agents’ folders. Each Agent will use its own built-in work folder.",
+  "folders.targetRange": "Agents to update",
+  "folders.selectCompatible": "Select all compatible Agents",
+  "folders.replaceCount": "{before} now → {after} after replacement",
+  "folders.openSettings": "Open Agent folder settings",
   "agentSetup.discovered": "Discovered by {runtime}",
-  "agentSetup.primaryFolder": "Primary",
-  "agentSetup.selectedFolders": "Selected folders",
-  "agentSetup.projectNameConflict":
-    "A project with this name already exists. Rename this project or select an existing one.",
   "agentSetup.showMore": "Show more",
-  "agentSetup.unmapped": "Some folders still need a mapping on this machine.",
-  "agentSetup.noProjects": "No projects in this Workspace yet.",
-  "agentSetup.otherFolders": "Other folders on this machine",
-  "agentSetup.searchFolders": "Find a local folder",
-  "agentSetup.inheritProject": "Skip choosing a project",
-  "agentSetup.inheritNamed": "Uses the Workspace default: {name}.",
-  "agentSetup.inheritEmpty":
-    "Uses the Workspace default, or an empty directory if none is set.",
-  "agentSetup.directoryMode": "Working directory",
-  "agentSetup.mode.direct": "Use the project directory",
-  "agentSetup.mode.isolated": "Use a separate OwlSpace directory",
-  "agentSetup.modeHelp.direct":
-    "Starts the runtime in the project’s primary folder.",
-  "agentSetup.modeHelp.isolated":
-    "Starts in an Agent-specific directory and attaches the selected project folders as additional directories.",
   "agentSetup.followDefault": "Follow runtime default",
   "agentSetup.runtimeOptions": "Runtime options",
   "agentSetup.availableChoices":
@@ -34,8 +61,6 @@ export const en = {
     "The options preview did not finish. Refresh to try again.",
   "agentSetup.addUncertain":
     "OwlSpace could not confirm this request. Retry to submit the same setup safely.",
-  "timeline.inheritAgentProject": "Inherit Agent default · {name}",
-  "timeline.inheritProjectDefaults": "Inherit defaults",
   "agentSetup.previewUnavailable":
     "No options are available for preview. You can follow the runtime default or enter a value.",
   "agentSetup.manualOptions": "Enter options manually",
@@ -54,71 +79,8 @@ export const en = {
   "agentSetup.localResolution": "Resolved on this machine",
   "agentSetup.sessionConfirmation": "Last session confirmation",
   "agentSetup.notObserved": "Not reported yet",
-  "agentSetup.saveProject": "Save working project",
-  "settings.projects": "Projects",
-  "projectPicker.project": "Project",
-  "projectPicker.folderCount": "{count} folders",
-  "projectPicker.oneFolder": "1 folder",
-  "projectPicker.workspaceProjects": "Workspace projects",
-  "projectPicker.reportedFolders": "Folders on machine",
-  "projectPicker.sourceMachine": "Machine",
-  "projectPicker.chooseMachine": "Choose a Machine",
-  "projectPicker.connectMachineHelp":
-    "Connect a local Machine to this Workspace to choose its folders.",
-  "projectPicker.openMachines": "Open Machines",
-  "projectPicker.searchFolders": "Search reported folders",
-  "projectPicker.noMatchingFolders": "No folders match your search.",
-  "projectPicker.noFoldersReported":
-    "This Machine hasn’t reported any folders.",
-  "projectPicker.addFoldersHelp":
-    "On this Machine, run {command} or configure {setting}. Then refresh the list.",
-  "projectPicker.refreshFolders": "Refresh folders",
-  "projectPicker.createdNotApplied":
-    "“{name}” is saved. Retry to select it here.",
-  "projectPicker.selectionChanged":
-    "This item changed before the project could be selected.",
-  "projectPicker.primaryFolder": "Primary folder",
-  "projectPicker.primary": "Primary",
-  "projectPicker.additional": "Additional",
-  "projectPicker.saving": "Saving…",
-  "projectPicker.useSavedProject": "Retry using project",
-  "projectPicker.createAndUse": "Create and use",
-  "projectPicker.folders": "Folders",
-  "projectPicker.noProjects": "No projects yet.",
-  "projectPicker.editProject": "Edit project",
-  "projectPicker.folderName": "Folder {number} name",
-  "projectPicker.primaryNamed": "Use {name} as the primary folder",
-  "projectPicker.addFolders": "Add folders",
-  "projectPicker.uniqueFolderNames": "Use a different name for each folder.",
-  "projectPicker.folderLimit":
-    "This project has the maximum of {count} folders. Remove a folder to add another.",
-  "projectPicker.projectChanged":
-    "This project changed while you were editing. Close and reopen the editor to see the latest version.",
-  "projectPicker.machineMappings": "Machine mappings",
-  "projectPicker.statusStale": "Folder no longer available",
-  "projectPicker.statusAmbiguous": "Multiple matches",
-  "projectPicker.statusMissing": "Missing",
-  "projectPicker.statusDuplicate": "Shared folder",
-  "projectPicker.chooseMatchingFolder":
-    "More than one reported folder has this name. Choose which one to use.",
-  "projectPicker.replaceStaleFolder":
-    "This Machine no longer reports the mapped folder. Replace the mapping or switch to automatic matching.",
-  "projectPicker.chooseDistinctFolder":
-    "Another root resolves to this folder. Map the roots to different folders.",
-  "projectPicker.reportMissingFolder":
-    "Report a folder named {name} or select a different folder.",
-  "projectPicker.mappingNamed": "Mapping for {name}",
-  "projectPicker.matchByFolderName": "Match {name} automatically",
-  "projectPicker.saveMappings": "Save mappings",
-  "projectPicker.unresolvedOnMachine": "Unavailable on {machine}: {roots}.",
-  "projectPicker.fixFolders":
-    "Fix the folder mappings in Projects, then retry. Or assign the work to an authorized Agent on a Machine with these folders.",
-  "projectPicker.chooseSupportedAgent":
-    "Choose an authorized Agent whose runtime supports multiple project folders.",
-  "projectPicker.openProjects": "Open Projects settings",
-  "display.project_roots_unavailable": "Not all project folders are available.",
-  "display.multi_root_unsupported":
-    "This Agent cannot use multiple project folders.",
+  "display.folders_unavailable": "An Agent folder is unavailable.",
+  "display.multi_root_unsupported": "This Agent cannot use multiple folders.",
   "chat.archiveChannel": "Archive channel",
   "chat.archiveChannelDetail": "History stays readable. Posting stops.",
   "message.edit": "Edit message",
@@ -1186,8 +1148,6 @@ export const en = {
   "fleet.machines": "Machines",
   "fleet.loadingMachines": "Loading Machines",
   "fleet.noMachines": "No visible Machines",
-  "fleet.projects": "Local projects",
-  "fleet.projectDefault": "Workspace default project",
   "inbox.settings": "Notification settings",
   "inbox.view": "Inbox view",
   "inbox.archived": "Archived",
@@ -1361,7 +1321,6 @@ export const en = {
   "card.addLabels": "Add labels…",
   "card.milestone": "Milestone",
   "card.noMilestone": "No milestone",
-  "card.project": "Card project",
   "card.parent": "Parent",
   "card.parentCard": "Parent Card",
   "card.noParent": "No parent",
@@ -1374,7 +1333,6 @@ export const en = {
   "cardInspector.openDecisionGate": "Request decision",
   "cardInspector.setParent": "Set parent…",
   "cardInspector.addDescription": "Add description…",
-  "cardInspector.projectOverride": "Card override",
   "cardInspector.dropComment": "Drop to add to comment",
   "cardInspector.dropCard": "Drop to attach to card",
   "cardInspector.attach": "Attach",
@@ -1571,25 +1529,6 @@ export const en = {
     "Choose how many wakes a thread can issue before Automatic run limits intervenes.",
   "loopGuard.resumeResetsTheWakeupCounterItDoes":
     "Resuming only resets the count. It doesn’t start a run or record a decision.",
-  "projectPicker.loadingReportedDirectories": "Loading reported directories",
-  "projectPicker.runsUseTheDefaultWorkingDirectory":
-    "Runs use the default working directory.",
-  "projectPicker.reportedDirectories": "Reported directories ·",
-  "projectPicker.matchByProjectName": "Match by project name",
-  "projectPicker.unavailable": "Unavailable:",
-  "projectPicker.createWorkspaceProject": "Create Workspace project",
-  "projectPicker.projectName": "Project name",
-  "projectPicker.useTheSameNameAsAMachine":
-    "Use the same name as a Machine directory to match it automatically.",
-  "projectPicker.createProject": "Create project",
-  "projectPicker.loadingWorkspaceProjects": "Loading Workspace projects",
-  "projectPicker.projectUnavailable": "Project unavailable",
-  "projectPicker.newProject": "New project",
-  "projectPicker.machineDirectories": "Machine directories",
-  "projectPicker.pathsLiveOnTheMachineAddOr":
-    "Paths live on the Machine. Add or update a local directory with",
-  "projectPicker.loadingAttachedMachines": "Loading attached Machines",
-  "projectPicker.noLocalMachinesAreAttached": "No local machines are attached.",
   "auth.setUpTheOwnerAccountAndDefault":
     "Set up the owner account and default Workspace.",
   "auth.newAccount": "New account",
@@ -1819,7 +1758,6 @@ export const en = {
   "boardSettings.boardInterval": "Board interval",
   "boardSettings.boardArchiveInterval": "Board archive interval",
   "boardSettings.days": "Days",
-  "boardSettings.boardProject": "Board project",
   "boardToolbar.anyColumn": "Any column",
   "boardToolbar.anyCategory": "Any category",
   "boardToolbar.anyLabel": "Any label",
@@ -1950,7 +1888,6 @@ export const en = {
   "settings.managersOnly": "Managers only",
   "settings.controlHowManyAutomaticAgentWakesThis":
     "Control how many automatic Agent wakes this Channel allows.",
-  "settings.channelProject": "Channel project",
   "settings.changeVisibility": "Change visibility",
   "composer.noMentionTargets": "No more people to mention",
   "timeline.queuedMessage": "Queued",
@@ -1961,7 +1898,6 @@ export const en = {
     "Delivery unconfirmed. Retry to send without duplicates.",
   "timeline.theCurrentAccountNoLongerHasAccess":
     "The current account no longer has access to this discussion.",
-  "timeline.agentDmProject": "Agent DM project",
   "chatFilesTab.visibleUsage": "Visible usage",
   "chatFilesTab.organizationPool": "· Organization pool",
   "chatFilesTab.attachmentSources":
@@ -2220,17 +2156,6 @@ export const en = {
   "loopGuard.custom": "Custom",
   "loopGuard.organizationAutomaticRunLimits":
     "Organization Automatic run limits",
-  "projectPicker.explicitMapping": "Direct mapping",
-  "projectPicker.automaticMatch": "Automatic match",
-  "projectPicker.defaultWorkingDirectory": "Default working directory",
-  "projectPicker.theMappedPathIsNoLongerReported":
-    "The mapped path is no longer reported.",
-  "projectPicker.moreThanOneDirectoryUsesThisProject":
-    "More than one directory uses this project name.",
-  "projectPicker.noReportedDirectoryMatchesThisProject":
-    "No reported directory matches this project.",
-  "projectPicker.noProjectSelectedForThisPreview":
-    "No project selected for this preview.",
   "auth.settingUp": "Setting up…",
   "auth.createOwnerAccount": "Create owner account",
   "auth.openInvitation": "Open invitation",
@@ -2292,7 +2217,6 @@ export const en = {
   "discussions.selfProfile": "This is your profile.",
   "discussions.unknownProfile":
     "This participant is no longer in the directory.",
-  "discussions.noDmProject": "No project · Choose directory",
   "discussions.directoryLabel": "Members & Agents",
   "discussions.showDirectory": "Show members and Agents",
   "discussions.hideDirectory": "Hide members and Agents",
@@ -2685,16 +2609,13 @@ export const en = {
   "members.unlimited": "unlimited",
   "workspace.noEmailAvailable": "No email available",
   "select.options": "Options",
-  "boardSettings.inheritWorkspaceDefault": "Inherit Workspace default",
   "cardInspector.noVisibleHumanAssignees": "No visible human assignees",
   "cardInspector.unassigned": "Unassigned",
   "cardInspector.archived": "· Archived",
-  "cardInspector.inheritBoardOrWorkspace": "Inherit Board or Workspace",
   "promoteDialog.publishesANewVersion": "· Publishes a new version",
   "agents.noInstructionsConfigured": "No instructions configured.",
   "app.loadingWorkspace": "Loading Workspace",
   "app.signedInAs": "Signed in as {account}.",
-  "project.overrideNamed": "Directory override for {machine}",
   "auth.joinNamed": "Join {organization}",
   "auth.invitedTo": "You’ve been invited to the {workspace} Workspace.",
   "credential.total": "{count} total",
@@ -2778,7 +2699,6 @@ export const en = {
     "The download destination is not available.",
   "validation.previewUnavailable": "An isolated preview is unavailable.",
   "validation.pushKeys": "The browser did not provide push keys.",
-  "validation.projectName": "Enter a project name.",
   "validation.role": "Select a valid role.",
   "validation.inviteToken":
     "The invitation exists, but its one-time token is unavailable.",
@@ -2793,7 +2713,6 @@ export const en = {
   "validation.webhookSecret":
     "Enter a whsec_ secret with a valid Base64 value.",
   "cloud.configureMcp": "Configure Remote MCP",
-  "project.none": "No project",
   "board.archiveSummary": "Workspace: {workspace} · Board: {board}",
   "board.archiveDays": "{count} d",
   "fleet.namedAgent": "{name} (Agent)",
@@ -3017,7 +2936,6 @@ export const en = {
   "onboarding.attachOnly": "Attach Machine",
   "onboarding.addAgent": "Add 1 Agent",
   "onboarding.attachAddAgent": "Attach and add 1 Agent",
-  "onboarding.addProject": "Add 1 project",
   "onboarding.addAgents": "Add {count} Agents",
   "onboarding.attachAddAgents": "Attach and add {count} Agents",
   "onboarding.refreshDirectories": "Refresh folders",
@@ -3032,30 +2950,4 @@ export const en = {
   "onboarding.agentStage.accessLost": "Machine access unavailable",
   "onboarding.startConversation": "Start conversation",
   "onboarding.startWith": "Start conversation with {name}",
-  "onboarding.optionalProject": "Project (optional)",
-  "onboarding.foldersFound":
-    "{count} local folders found · Choose projects (optional)",
-  "onboarding.noFolders": "No folders found yet",
-  "onboarding.addAndUse": "Add and use",
-  "onboarding.addSelectedProjects": "Add selected projects",
-  "onboarding.addProjects": "Add {count} projects",
-  "onboarding.useProject": "Use {name}",
-  "onboarding.inheritWorkspace": "Inherit Workspace · {name}",
-  "onboarding.inheritBoard": "Inherit Board · {name}",
-  "onboarding.mapProject": "Map to existing project · {name}",
-  "onboarding.projectCollision":
-    "Review the existing project mapping before using this folder.",
-  "onboarding.projectSaveFailed": "Could not save this folder. Try again.",
-  "onboarding.projectPrivacy":
-    "Workspace members can see project and root folder names.",
-  "onboarding.useProjectFailed":
-    "Could not use this project. Select it again to retry.",
-  "onboarding.retryProjects": "Reload Workspace projects",
-  "onboarding.directoryReadFailed": "Could not read reported folders.",
-  "onboarding.duplicateProjectSelection":
-    "Choose only one folder per project name.",
-  "onboarding.projectCreated": "Created project · {name}",
-  "onboarding.setWorkspaceDefault": "Set {name} as Workspace default",
-  "onboarding.defaultFailed":
-    "Workspace default not changed. Review the latest projects.",
 } as const;

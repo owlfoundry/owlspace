@@ -3,8 +3,8 @@ use std::time::Duration;
 
 use owlspace_client::{ClientError, MachineClient};
 use owlspace_types::fleet::{
-    AgentRuntimeConfig, MachineBindingSnapshot, ProjectDirectories, ProjectDirectoriesV2,
-    ReportAgentRuntimeState, ReportRuntimeState, RuntimeConfigSource, normalize_runtime_model_id,
+    AgentRuntimeConfig, FolderInventory, MachineBindingSnapshot, ReportAgentRuntimeState,
+    ReportRuntimeState, RuntimeConfigSource, normalize_runtime_model_id,
 };
 use tokio::{sync::watch, time};
 
@@ -18,8 +18,8 @@ use crate::{
 
 use super::{
     carrier::unauthorized,
+    folders::DirectoryInventory,
     orchestrator::runtime_execution_limit,
-    projects::DirectoryInventory,
     runtime::{self, RuntimeAdapter, accounts::AccountTarget, qualification::InventoryState},
 };
 
@@ -224,7 +224,7 @@ impl Settings {
                             None,
                         )
                     } else {
-                        self.select(key, agent.runtime_config().as_ref(), manifest(key))
+                        self.select(key, agent.desired_runtime_config.as_ref(), manifest(key))
                     };
                 unavailable += usize::from(selected.is_none());
                 if let Some((_, adapter)) = &selected
@@ -310,8 +310,7 @@ impl Settings {
 
 #[derive(Default)]
 struct DirectoryPublication {
-    settled: Option<ProjectDirectoriesV2>,
-    legacy_generation: Option<uuid::Uuid>,
+    settled: Option<FolderInventory>,
 }
 
 impl DirectoryPublication {
@@ -321,34 +320,14 @@ impl DirectoryPublication {
         inventory: &DirectoryInventory,
     ) -> Result<(), ClientError> {
         let content = &inventory.content;
-        if self
-            .legacy_generation
-            .is_some_and(|generation| generation != inventory.generation)
-        {
-            self.legacy_generation = None;
-            self.settled = None;
-        }
         if self.settled.as_ref() == Some(content) {
             return Ok(());
         }
-        let result = if self.legacy_generation.is_none() {
-            match machine.put_project_directories_v2(content).await {
-                Err(
-                    ClientError::NotFound
-                    | ClientError::HttpStatus(reqwest::StatusCode::METHOD_NOT_ALLOWED),
-                ) => {
-                    self.legacy_generation = Some(inventory.generation);
-                    Self::publish_legacy(machine, content).await
-                }
-                result => result,
-            }
-        } else {
-            Self::publish_legacy(machine, content).await
-        };
+        let result = machine.put_folder_inventory(content).await;
         let result = match result {
             Err(ClientError::HttpStatus(status)) if status.as_u16() == 413 => {
                 eprintln!(
-                    "owlspace daemon: project directory report rejected (HTTP 413, {} directories); reduce project scan roots or raise the ingress request-body limit",
+                    "owlspace daemon: folder inventory rejected (HTTP 413, {} directories); reduce folder scan roots or raise the ingress request-body limit",
                     content.directories.len()
                 );
                 Ok(())
@@ -358,17 +337,6 @@ impl DirectoryPublication {
         // A lost response can follow a committed PUT, so clear the previous settlement on failure.
         self.settled = result.is_ok().then(|| content.clone());
         result
-    }
-
-    async fn publish_legacy(
-        machine: &MachineClient,
-        content: &ProjectDirectoriesV2,
-    ) -> Result<(), ClientError> {
-        machine
-            .put_project_directories(&ProjectDirectories {
-                directories: content.directories.clone(),
-            })
-            .await
     }
 }
 
@@ -537,7 +505,7 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
         inventory: InventoryState::Probed(super::runtime::qualification::Inventory::default()),
         directories: DirectoryInventory::default(),
     };
-    let remote = owlspace_types::fleet::MachineBindingRuntimeConfig {
+    let remote = owlspace_types::fleet::AgentRuntimeConfig {
         harness: Some("codex".into()),
         channel: Some("app_server".into()),
         model: Some("remote-model".into()),
@@ -553,8 +521,6 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
             workspace_id: workspace,
             workspace_name: "workspace".into(),
             default_agent_id: None,
-            default_project_id: None,
-            projects: Vec::new(),
             agents: (1..=2049)
                 .map(|id| MachineBindingAgent {
                     auto_connect_request_id: None,
@@ -566,10 +532,8 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
                     runtime_account_policy_revision: None,
                     runtime_account_generation: 0,
                     runtime_account_eligible: true,
-                    desired_workspace_directory_mode: None,
-                    desired_acp_config_options: None,
                     desired_runtime_config: Some(if id == 2049 {
-                        owlspace_types::fleet::MachineBindingRuntimeConfig {
+                        owlspace_types::fleet::AgentRuntimeConfig {
                             channel: Some("incompatible".into()),
                             ..remote.clone()
                         }
@@ -611,74 +575,46 @@ fn runtime_report_preserves_field_precedence_and_bounds_each_batch() {
 }
 
 #[tokio::test]
-async fn directory_report_falls_back_only_when_the_v2_route_is_unavailable() {
+async fn failed_folder_report_retries_v2_and_success_settles_identical_content() {
     use axum::{Router, http::StatusCode, routing::put};
     use owlspace_client::{MachineCredential, OwlSpaceClient};
-    use owlspace_types::fleet::ProjectDirectory;
-    use std::sync::{Arc, Mutex};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
 
-    for (status, fallback) in [
-        (StatusCode::NOT_FOUND, true),
-        (StatusCode::METHOD_NOT_ALLOWED, true),
-        (StatusCode::FORBIDDEN, false),
-        (StatusCode::SERVICE_UNAVAILABLE, false),
-    ] {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let v2 = calls.clone();
-        let v1 = calls.clone();
-        let router = Router::new()
-            .route(
-                "/api/machine/project-directories/v2",
-                put(move || async move {
-                    v2.lock().unwrap().push(2);
-                    status
-                }),
-            )
-            .route(
-                "/api/machine/project-directories",
-                put(move || async move {
-                    v1.lock().unwrap().push(1);
-                    StatusCode::NO_CONTENT
-                }),
-            );
-        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let machine = OwlSpaceClient::new(&format!("http://{}", listener.local_addr().unwrap()))
-            .unwrap()
-            .machine(MachineCredential::new("fixture").unwrap());
-        let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
-        let mut state = DirectoryPublication::default();
-        let mut report = DirectoryInventory {
-            generation: uuid::Uuid::new_v4(),
-            content: ProjectDirectoriesV2 {
-                directories: vec![ProjectDirectory {
-                    name: "alpha".into(),
-                    path: "/alpha".into(),
-                }],
-                suggestions: Vec::new(),
-            },
-        };
-        assert_eq!(state.publish(&machine, &report).await.is_ok(), fallback);
-        report.content.directories[0].path = "/beta".into();
-        assert_eq!(state.publish(&machine, &report).await.is_ok(), fallback);
-        report.generation = uuid::Uuid::new_v4();
-        assert_eq!(state.publish(&machine, &report).await.is_ok(), fallback);
-        assert_eq!(
-            calls.lock().unwrap().as_slice(),
-            if fallback {
-                &[2, 1, 1, 2, 1][..]
+    let calls = Arc::new(AtomicUsize::new(0));
+    let watched = calls.clone();
+    let router = Router::new().route(
+        "/api/machine/folders/v2",
+        put(move || async move {
+            if watched.fetch_add(1, Ordering::SeqCst) == 0 {
+                StatusCode::NOT_FOUND
             } else {
-                &[2, 2, 2]
+                StatusCode::NO_CONTENT
             }
-        );
-        server.abort();
-    }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let machine = OwlSpaceClient::new(&format!("http://{}", listener.local_addr().unwrap()))
+        .unwrap()
+        .machine(MachineCredential::new("fixture").unwrap());
+    let server = tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+    let mut state = DirectoryPublication::default();
+    let report = DirectoryInventory::default();
+    assert!(state.publish(&machine, &report).await.is_err());
+    assert!(state.settled.is_none());
+    state.publish(&machine, &report).await.unwrap();
+    state.publish(&machine, &report).await.unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    server.abort();
 }
 
 #[tokio::test]
 async fn directory_report_does_not_retry_413_until_the_inventory_changes() {
     use axum::{Router, http::StatusCode, routing::put};
     use owlspace_client::{MachineCredential, OwlSpaceClient};
-    use owlspace_types::fleet::ProjectDirectory;
+    use owlspace_types::fleet::DiscoveredFolder;
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -689,7 +625,7 @@ async fn directory_report_does_not_retry_413_until_the_inventory_changes() {
     let (runtime_sent, mut runtime_received) = tokio::sync::mpsc::unbounded_channel();
     let router = Router::new()
         .route(
-            "/api/machine/project-directories/v2",
+            "/api/machine/folders/v2",
             put(move || async move {
                 if count.fetch_add(1, Ordering::SeqCst) == 0 {
                     StatusCode::PAYLOAD_TOO_LARGE
@@ -724,14 +660,13 @@ async fn directory_report_does_not_retry_413_until_the_inventory_changes() {
             codex_targets: Vec::new(),
             shared_targets: std::collections::BTreeMap::new(),
             directories: DirectoryInventory {
-                content: ProjectDirectoriesV2 {
-                    directories: vec![ProjectDirectory {
+                content: FolderInventory {
+                    directories: vec![DiscoveredFolder {
                         name: "project".into(),
                         path: path.into(),
                     }],
                     suggestions: Vec::new(),
                 },
-                generation: uuid::Uuid::nil(),
             },
             unavailable: 0,
         })));

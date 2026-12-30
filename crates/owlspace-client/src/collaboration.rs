@@ -1,6 +1,5 @@
 use owlspace_types::{
     InboxNoticesResponse, InboxResponse, NotificationCategory, NotificationIdsRequest,
-    fleet::{WorkspaceProject, WorkspaceProjectName, WorkspaceProjects},
     identity::{DirectoryAgents, DirectoryMembers, WhoAmI},
     kanban::{AttachmentOwnerKind, AttachmentPage, CardFollow},
 };
@@ -107,15 +106,6 @@ impl<C> WorkspaceClient<C> {
         "/directory/agents",
         query(query),
         query(&[("dispatchable_only", dispatchable_only)])
-    );
-    endpoint!(list_projects() -> WorkspaceProjects, General, json, GET, "/projects");
-    endpoint!(
-        create_project(request: &WorkspaceProjectName) -> WorkspaceProject,
-        General,
-        json,
-        POST,
-        "/projects",
-        json(request)
     );
     endpoint!(
         list_attachments(query: &AttachmentQuery<'_>) -> AttachmentPage,

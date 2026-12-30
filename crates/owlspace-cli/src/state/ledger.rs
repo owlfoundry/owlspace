@@ -2,7 +2,6 @@ use std::{collections::BTreeMap, path::PathBuf};
 
 use owlspace_types::{
     dispatch::{DeliveryClaimFence, DeliveryFailureReason, DeliveryOutcome},
-    fleet::WorkspaceDirectoryMode,
     ws::WakeupOffer,
 };
 use serde::{Deserialize, Serialize};
@@ -16,7 +15,8 @@ use super::{
 
 const MAX_UNRESOLVED_LEDGER_RECORDS: usize = 128;
 const SETTLED_REPLAY_WINDOW: Duration = Duration::hours(24);
-const EXECUTION_SCHEMA: u32 = 2;
+const EXECUTION_SCHEMA: u32 = 3;
+const PREVIOUS_EXECUTION_SCHEMA: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 pub struct AttemptKey {
@@ -26,39 +26,15 @@ pub struct AttemptKey {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub(crate) struct RoutePin {
+pub(crate) struct WorkspacePin {
     pub cwd: PathBuf,
-    pub project: Option<ProjectPin>,
-    #[serde(default)]
-    pub mode: WorkspaceDirectoryMode,
+    /// Canonical paths in sorted order; offer display order does not change a session.
+    pub additional_dirs: Vec<PathBuf>,
 }
 
-impl RoutePin {
-    pub(crate) fn additional_dirs(&self) -> impl Iterator<Item = &PathBuf> {
-        self.project.iter().flat_map(|project| {
-            let primary = (self.mode == WorkspaceDirectoryMode::Isolated)
-                .then(|| project.roots.get(&project.primary_root_id))
-                .flatten();
-            primary.into_iter().chain(project.additional_dirs())
-        })
-    }
-
+impl WorkspacePin {
     pub(crate) fn is_multi_root(&self) -> bool {
-        self.additional_dirs().next().is_some()
-    }
-
-    pub(crate) fn requires_existing_roots(&self, offer: &WakeupOffer) -> bool {
-        offer.require_project_root == Some(true)
-            || self
-                .project
-                .as_ref()
-                .is_some_and(|project| project.roots.len() > 1)
-    }
-
-    pub(crate) fn greenfield_fallback(&self) -> bool {
-        self.project
-            .as_ref()
-            .is_some_and(|pin| pin.roots.is_empty())
+        !self.additional_dirs.is_empty()
     }
 }
 
@@ -90,25 +66,9 @@ pub(crate) struct InvocationRef {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
-pub(crate) struct ProjectPin {
-    pub project_id: Uuid,
-    pub primary_root_id: Uuid,
-    /// The resolved roots; empty only for a single-root Greenfield fallback.
-    pub roots: BTreeMap<Uuid, PathBuf>,
-}
-
-impl ProjectPin {
-    pub(crate) fn additional_dirs(&self) -> impl Iterator<Item = &PathBuf> {
-        self.roots
-            .iter()
-            .filter_map(|(id, path)| (*id != self.primary_root_id).then_some(path))
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
 pub(crate) struct AttemptPlan {
     pub offer: WakeupOffer,
-    pub pin: RoutePin,
+    pub pin: WorkspacePin,
     pub applied_binding_version: i64,
     pub adapter: String,
     pub channel: String,
@@ -133,8 +93,6 @@ pub struct Attempt {
     pub(crate) plan: Option<AttemptPlan>,
     #[serde(default)]
     pub(crate) evidence: Evidence,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
-    pub(crate) claim_for_project_failure: bool,
     #[serde(default, with = "time::serde::rfc3339::option")]
     pub(crate) lease_until: Option<time::OffsetDateTime>,
     #[serde(default)]
@@ -163,7 +121,6 @@ impl Attempt {
             claim_by,
             plan: None,
             evidence: Evidence::ReceiptPersisted,
-            claim_for_project_failure: false,
             lease_until: None,
             invocation_ref: None,
             native_input_id: None,
@@ -257,17 +214,11 @@ impl DeliveryLedger {
         Ok(())
     }
 
-    pub(crate) fn record_claim_intent(
-        &mut self,
-        key: AttemptKey,
-        version: i64,
-        project_failure: bool,
-    ) -> StateResult<()> {
+    pub(crate) fn record_claim_intent(&mut self, key: AttemptKey, version: i64) -> StateResult<()> {
         let attempt = self.open_attempt(key)?;
         let plan = attempt.plan.as_mut().ok_or(StateError::AttemptMismatch)?;
         plan.applied_binding_version = version;
         attempt.evidence = Evidence::ClaimUnknown;
-        attempt.claim_for_project_failure |= project_failure;
         Ok(())
     }
 
@@ -575,7 +526,7 @@ pub(crate) struct CurrentThread {
     pub runtime_identity: String,
     #[serde(default)]
     pub account: super::AccountSelection,
-    pub pin: RoutePin,
+    pub pin: WorkspacePin,
     pub native_thread_id: String,
 }
 
@@ -612,17 +563,79 @@ impl ThreadMap {
     }
 }
 
+#[derive(Deserialize)]
+struct V2Ledger {
+    workspaces: BTreeMap<Uuid, BTreeMap<Uuid, V2Delivery>>,
+}
+
+#[derive(Deserialize)]
+struct V2Delivery {
+    attempts: BTreeMap<i64, serde_json::Value>,
+    invocation: Option<InvocationIntent>,
+}
+
+impl V2Ledger {
+    fn drained(self) -> StateResult<DeliveryLedger> {
+        let mut ledger = DeliveryLedger::default();
+        let now = OffsetDateTime::now_utc();
+        for (workspace, records) in self.workspaces {
+            let upgraded = ledger.workspaces.entry(workspace).or_default();
+            for (delivery, record) in records {
+                let mut attempts = BTreeMap::new();
+                for (generation, mut value) in record.attempts {
+                    // The v2 pin never identifies a v3 native session. Remove only the
+                    // plan, and preserve claim fences and invocation identity even after settlement.
+                    value
+                        .as_object_mut()
+                        .ok_or(StateError::InvalidState)?
+                        .remove("plan");
+                    let mut attempt: Attempt =
+                        serde_json::from_value(value).map_err(|_| StateError::InvalidState)?;
+                    if attempt.blocks_drain()
+                        || (!attempt.settled
+                            && (attempt.invocation_ref.is_some()
+                                || attempt.native_input_id.is_some()
+                                || record
+                                    .invocation
+                                    .is_some_and(|intent| intent.attempt_generation == generation)))
+                    {
+                        return Err(StateError::ExecutionUpgradePending);
+                    }
+                    if !attempt.settled {
+                        // An unclaimed receipt cannot start anything. Core reoffers those
+                        // attempts under a new generation with the original deadline.
+                        attempt.settled = true;
+                        attempt.settled_at = Some(now);
+                    }
+                    attempts.insert(generation, attempt);
+                }
+                upgraded.insert(
+                    delivery,
+                    DeliveryRecord {
+                        attempts,
+                        invocation: record.invocation,
+                    },
+                );
+            }
+        }
+        Ok(ledger)
+    }
+}
+
 impl ProfileState {
     /// Load durable delivery decision records.
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn ledger(&self) -> StateResult<DeliveryLedger> {
-        Ok(storage::load_versioned(
-            &self.dir.join("ledger.json"),
-            Format::Json,
-            EXECUTION_SCHEMA,
-        )?
-        .unwrap_or_default())
+        let path = self.dir.join("ledger.json");
+        match storage::load_versioned(&path, Format::Json, EXECUTION_SCHEMA) {
+            Ok(ledger) => Ok(ledger.unwrap_or_default()),
+            Err(StateError::InvalidState) => {
+                storage::load_versioned::<V2Ledger>(&path, Format::Json, PREVIOUS_EXECUTION_SCHEMA)?
+                    .map_or_else(|| Ok(DeliveryLedger::default()), V2Ledger::drained)
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Commit a typed ledger change under the profile lock.
@@ -650,12 +663,22 @@ impl ProfileState {
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn threads(&self) -> StateResult<ThreadMap> {
-        Ok(storage::load_versioned(
-            &self.dir.join("threads.json"),
-            Format::Json,
-            EXECUTION_SCHEMA,
-        )?
-        .unwrap_or_default())
+        let path = self.dir.join("threads.json");
+        match storage::load_versioned(&path, Format::Json, EXECUTION_SCHEMA) {
+            Ok(threads) => Ok(threads.unwrap_or_default()),
+            Err(StateError::InvalidState) => {
+                storage::load_versioned::<serde_json::Value>(
+                    &path,
+                    Format::Json,
+                    PREVIOUS_EXECUTION_SCHEMA,
+                )?;
+                // Start a new native session, but only after the corresponding v2
+                // ledger has no in-flight or uncertain claims.
+                self.ledger()?;
+                Ok(ThreadMap::default())
+            }
+            Err(error) => Err(error),
+        }
     }
 
     /// Commit a typed thread map change under the profile lock.
@@ -713,14 +736,14 @@ mod recovery_tests {
                 board_id: None,
                 channel_id: None,
                 thread_epoch: None,
-                require_project_root: None,
+                folders_revision: 0,
+                folder_keys: Vec::new(),
                 automation_run_id: None,
-                route: WakeupRoute::Greenfield,
+                route: WakeupRoute::Local,
             },
-            pin: RoutePin {
-                mode: WorkspaceDirectoryMode::Direct,
+            pin: WorkspacePin {
                 cwd: PathBuf::from("project"),
-                project: None,
+                additional_dirs: Vec::new(),
             },
             applied_binding_version: 11,
             adapter: "custom".into(),
@@ -895,25 +918,13 @@ mod recovery_tests {
     }
 
     #[test]
-    fn project_pin_controls_resume_and_steer_for_single_and_multiple_roots() {
+    fn canonical_workspace_pin_controls_resume_and_steer() {
         let (key, scope, mut plan) = card_plan();
-        let primary = Uuid::new_v4();
-        let additional = Uuid::new_v4();
-        let project_id = Uuid::new_v4();
-        plan.offer.route = WakeupRoute::Project {
-            project_id,
-            binding_version: 11,
-        };
-        for multiple in [false, true] {
-            let mut roots = BTreeMap::from([(primary, plan.pin.cwd.clone())]);
-            if multiple {
-                roots.insert(additional, PathBuf::from("other"));
-            }
-            plan.pin.project = Some(ProjectPin {
-                project_id,
-                primary_root_id: primary,
-                roots,
-            });
+        for additional_dirs in [
+            Vec::new(),
+            vec![PathBuf::from("alpha"), PathBuf::from("beta")],
+        ] {
+            plan.pin.additional_dirs = additional_dirs;
             let mut map = ThreadMap::default();
             let thread = CurrentThread {
                 scope,
@@ -925,25 +936,20 @@ mod recovery_tests {
                 native_thread_id: "existing".into(),
             };
             map.bind(serde_json::from_value(serde_json::to_value(&thread).unwrap()).unwrap());
-            assert_eq!(map.current(scope, &plan), Some("existing"));
-            for change in 0..4 {
-                let mut incoming = plan.clone();
-                let pin = incoming.pin.project.as_mut().unwrap();
-                match change {
-                    0 => pin.project_id = Uuid::new_v4(),
-                    1 => pin.primary_root_id = Uuid::new_v4(),
-                    2 if multiple => {
-                        pin.roots.remove(&additional);
-                    }
-                    2 => {
-                        pin.roots.clear();
-                    }
-                    _ => incoming.pin.project = None,
-                }
-                assert!(!plan.same_session_workspace(&incoming));
-                assert_eq!(map.current(scope, &incoming), None);
-            }
-            assert!(plan.same_session_workspace(&plan.clone()));
+            let mut incoming = plan.clone();
+            incoming.offer.folders_revision += 1;
+            incoming.applied_binding_version += 1;
+            assert!(plan.same_session_workspace(&incoming));
+            assert_eq!(map.current(scope, &incoming), Some("existing"));
+
+            incoming.pin.cwd = PathBuf::from("other");
+            assert!(!plan.same_session_workspace(&incoming));
+            assert_eq!(map.current(scope, &incoming), None);
+
+            incoming.pin.cwd = plan.pin.cwd.clone();
+            incoming.pin.additional_dirs.push(PathBuf::from("other"));
+            assert!(!plan.same_session_workspace(&incoming));
+            assert_eq!(map.current(scope, &incoming), None);
         }
 
         let temp = tempfile::tempdir().unwrap();
@@ -963,6 +969,81 @@ mod recovery_tests {
             profile.ledger().unwrap().attempt(key).unwrap().plan,
             Some(plan)
         );
+    }
+
+    #[test]
+    fn v2_upgrade_fences_uncertain_execution_and_keeps_settled_identity() {
+        let (key, scope, _) = card_plan();
+        let temp = tempfile::tempdir().unwrap();
+        let profile = ProfileState {
+            dir: temp.path().canonicalize().unwrap().join("profile"),
+        };
+        storage::private_dir(&profile.dir).unwrap();
+        let path = profile.dir.join("ledger.json");
+        let threads_path = profile.dir.join("threads.json");
+        let input_id = Uuid::new_v4();
+        let invocation_id = Uuid::new_v4();
+        let work = key.workspace_id.to_string();
+        let delivery = key.delivery_id.to_string();
+        let attempt = key.attempt_generation.to_string();
+        let mut fixture = serde_json::json!({"workspaces":{(work.clone()):{(delivery.clone()):{
+            "attempts":{(attempt.clone()):{
+                "agent_id": scope.agent_id, "claim_by":"2030-01-01T00:00:00Z",
+                "evidence":"stop_unknown", "invocation_ref":{"id":invocation_id},
+                "plan":{"obsolete_project_pin":true}
+            }},
+            "invocation":{"attempt_generation":key.attempt_generation,"input_id":input_id}
+        }}}});
+        storage::save_versioned(
+            &threads_path,
+            Format::Json,
+            &serde_json::json!({"current":[{"obsolete_project_pin":true}]}),
+            true,
+            PREVIOUS_EXECUTION_SCHEMA,
+        )
+        .unwrap();
+        storage::save_versioned(
+            &path,
+            Format::Json,
+            &fixture,
+            true,
+            PREVIOUS_EXECUTION_SCHEMA,
+        )
+        .unwrap();
+        let before = std::fs::read(&path).unwrap();
+        assert!(matches!(
+            profile.threads(),
+            Err(StateError::ExecutionUpgradePending)
+        ));
+        assert!(matches!(
+            profile.update_ledger(|_| Ok(())),
+            Err(StateError::ExecutionUpgradePending)
+        ));
+        assert_eq!(std::fs::read(&path).unwrap(), before);
+
+        let settled = &mut fixture["workspaces"][&work][&delivery]["attempts"][&attempt];
+        settled["settled"] = serde_json::json!(true);
+        storage::save_versioned(
+            &path,
+            Format::Json,
+            &fixture,
+            true,
+            PREVIOUS_EXECUTION_SCHEMA,
+        )
+        .unwrap();
+        assert_eq!(profile.threads().unwrap().current, []);
+        profile.update_ledger(|_| Ok(())).unwrap();
+        profile.update_threads(|_| Ok(())).unwrap();
+        let upgraded = profile.ledger().unwrap();
+        let recorded = upgraded.attempt(key).unwrap();
+        assert!(recorded.is_settled() && recorded.plan.is_none());
+        assert_eq!(recorded.invocation_ref.as_ref().unwrap().id, invocation_id);
+        assert_eq!(upgraded.invocation(key).unwrap().input_id, input_id);
+        for path in [path, threads_path] {
+            let disk: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+            assert_eq!(disk["schema_version"], EXECUTION_SCHEMA);
+        }
     }
 
     #[test]

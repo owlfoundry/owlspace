@@ -27,7 +27,6 @@ pub enum AssignedAgentAttention {
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
 pub struct BoardFields {
     pub name: String,
-    pub project_id: Option<Uuid>,
     #[serde(default)]
     /// Up to 32,000 Unicode characters.
     #[schema(max_length = 32000)]
@@ -145,7 +144,6 @@ pub struct CardFields {
     pub title: String,
     #[serde(default)]
     pub description: String,
-    pub project_id: Option<Uuid>,
 }
 
 #[derive(Debug, Serialize, Deserialize, ToSchema)]
@@ -666,13 +664,6 @@ pub struct CardPatch {
     )]
     #[schema(nullable = false)]
     pub description: Option<String>,
-    #[serde(
-        default,
-        deserialize_with = "present",
-        skip_serializing_if = "Option::is_none"
-    )]
-    #[schema(value_type = Option<Uuid>)]
-    pub project_id: Option<Option<Uuid>>,
     #[serde(
         default,
         deserialize_with = "optional_value",

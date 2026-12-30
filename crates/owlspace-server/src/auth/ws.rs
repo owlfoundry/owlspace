@@ -326,6 +326,7 @@ impl CoreWs {
             MachineWsFrame::NotAccepted {
                 delivery_id,
                 attempt_generation,
+                folders_revision,
                 reason,
                 confirmed_incompatible,
                 blocker_delivery_id,
@@ -333,7 +334,8 @@ impl CoreWs {
             } => (
                 delivery_id,
                 attempt_generation,
-                Some(
+                Some((
+                    folders_revision,
                     match (reason, blocker_delivery_id, blocker_claim_generation) {
                         (WakeupRefusalReason::Capacity, None, None) => Refusal::Capacity,
                         (WakeupRefusalReason::Draining, None, None) => Refusal::Draining,
@@ -344,8 +346,8 @@ impl CoreWs {
                                 Refusal::Incompatible
                             }
                         }
-                        (WakeupRefusalReason::ProjectRootsUnavailable, None, None) => {
-                            Refusal::ProjectRootsUnavailable
+                        (WakeupRefusalReason::FoldersUnavailable, None, None) => {
+                            Refusal::FoldersUnavailable
                         }
                         (WakeupRefusalReason::MultiRootUnsupported, None, None) => {
                             Refusal::MultiRootUnsupported
@@ -360,7 +362,7 @@ impl CoreWs {
                         }),
                         _ => return Err(AuthError::Invalid),
                     },
-                ),
+                )),
             ),
             MachineWsFrame::BindingAck { .. } => {
                 unreachable!("binding acknowledgement handled separately")
@@ -378,7 +380,7 @@ impl CoreWs {
         let service = self.jobs.dispatch();
         let result = match refusal {
             None => service.receipt(fence).await,
-            Some(refusal) => service.not_accepted(fence, refusal).await,
+            Some((revision, refusal)) => service.not_accepted(fence, revision, refusal).await,
         };
         match result {
             Ok(_) => Ok(StatusCode::NO_CONTENT),

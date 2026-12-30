@@ -1048,7 +1048,6 @@ mod tests {
                 installation: None,
                 model: None,
                 effort: None,
-                workspace_directory_mode: None,
                 acp_config_options: std::collections::BTreeMap::new(),
             };
             let adapter = super::super::acp::Acp(launch);

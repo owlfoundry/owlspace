@@ -44,13 +44,13 @@ scripts/docker/rehearse-self-host.sh owlspace-server:rehearsal
 
 ## 单独执行数据库升级
 
-先备份并查看目标版本的迁移说明。迁移只能向前执行。扩展数据库结构且兼容旧版本时，可以先迁移再替换服务副本；如果旧代码无法读取新的数据库结构，须先停掉所有旧 Core。例如，多目录项目迁移 `20261223110407_multi_root_projects.sql` 要求先停旧 Core。
+先备份并查看目标版本的迁移说明。迁移只能向前执行。扩展数据库结构且兼容旧版本时，可以先迁移再替换服务副本；如果旧代码无法读取新的数据库结构，须先停掉所有旧 Core。升级到 v0.16.0 时，先等本地任务执行完毕，再停掉所有旧 Core，执行 `20261230000001_agent_folders.sql`。恢复任务前，将 Gateway 和本机 CLI、守护进程一起升级到支持新投递协议的版本。已有本地 Agent 会使用各自的内置工作目录，可在 Agent 设置中按需重新选择工作文件夹。机器发现清单和本地文件会保留。
 
 执行 `owlspace-server --migrate-only`，在 `OWLSPACE_MIGRATION_DATABASE_URL` 或其 `_FILE` 变量中配置具备迁移权限的直连地址。提供服务的副本使用独立的 `OWLSPACE_DATABASE_URL`（可经过事务连接池），并设置 `migration_mode = "verify"`。分离部署时，通过环境变量为 Compose 的 `migrate` 服务提供配置。`verify` 模式会检查迁移历史。新旧版本同时运行前，还需确认数据库结构兼容。
 
 ## 替换 Core，保留 Gateway 连接
 
-设置目标镜像。在分离部署目录中执行迁移，然后只替换 Core：
+以下步骤适用于兼容且只需替换 Core 的升级。设置目标镜像后，在分离部署目录中执行迁移，再替换 Core：
 
 ```bash
 (

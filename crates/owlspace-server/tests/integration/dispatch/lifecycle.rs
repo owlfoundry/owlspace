@@ -233,33 +233,15 @@ async fn hot_drain_and_recovery_share_offer_deadline_and_transport_dispositions(
     assert_eq!(generation, 1);
     assert_eq!(body["epoch"], epoch);
     let fields = body["frame"].as_object().unwrap();
-    assert_eq!(fields.len(), 12);
+    assert_eq!(fields.len(), 14);
     assert_eq!(fields["type"], "wakeup");
     assert_eq!(fields["target_agent_id"], target.agent_id.to_string());
-    assert_eq!(fields["route"], json!({"mode":"greenfield"}));
+    assert_eq!(fields["route"], json!({"mode":"local"}));
     assert!(!body.to_string().contains("PRIVATE"));
-    // Model retained observation metadata at the offer boundary to exercise both
-    // same-generation retry and generation advance on this exact delivery row.
-    sqlx::query("UPDATE deliveries SET route_resolution='greenfield_fallback' WHERE id=$1")
-        .bind(id)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let resolution = || {
-        sqlx::query_scalar::<_, Option<String>>(
-            "SELECT route_resolution FROM deliveries WHERE id=$1",
-        )
-        .bind(id)
-        .fetch_one(&f.pool)
-    };
     gateway.status.store(503, Ordering::Relaxed);
     due(&f, id).await;
     assert_eq!(jobs.run_due_jobs(None).await.unwrap().processed, 1);
     assert_eq!(row(&f, id).await, (before.clone(), generation, deadline));
-    assert_eq!(
-        resolution().await.unwrap().as_deref(),
-        Some("greenfield_fallback")
-    );
     gateway.status.store(410, Ordering::Relaxed);
     due(&f, id).await;
     jobs.run_due_jobs(None).await.unwrap();
@@ -277,7 +259,146 @@ async fn hot_drain_and_recovery_share_offer_deadline_and_transport_dispositions(
     due(&f, id).await;
     jobs.run_due_jobs(None).await.unwrap();
     assert_eq!(row(&f, id).await, (before, generation + 1, deadline));
-    assert_eq!(resolution().await.unwrap(), None);
+}
+
+#[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "one lifecycle crosses offer, receipt, save, claim, and refusal"
+)]
+async fn local_folder_revisions_fence_attempts_without_stopping_claims() {
+    use crate::common::auth::{PASSWORD, call, expect, login};
+    use owlspace_types::fleet::folder_key;
+
+    let Some((_db, url, pool)) = common::postgres_migrated().await else {
+        return;
+    };
+    let f = fixture(url.clone(), pool).await;
+    let gateway = Gateway::start().await;
+    let target = agent(&f, DeliveryPurpose::Work).await;
+    let (machine, epoch) = open_carrier(&f, target.agent_id, &gateway, true).await;
+    sqlx::query("UPDATE machines SET owner_account_id=$2 WHERE id=$1")
+        .bind(machine)
+        .bind(f.owner)
+        .execute(&f.pool)
+        .await
+        .unwrap();
+    let directory = "/private/ONLY_FOLDER";
+    sqlx::query("INSERT INTO machine_folders (organization_id,machine_id,name,path,slot) VALUES($1,$2,'Fixture',$3,1)")
+        .bind(f.scope.organization_id).bind(machine).bind(directory).execute(&f.pool).await.unwrap();
+    let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
+    let path = format!(
+        "/api/browser/organizations/{}/workspaces/{}/machines/{machine}/agent-folders",
+        f.scope.organization_id, f.scope.workspace_id
+    );
+    let edit = async |folders: Value, revision| {
+        expect(call(&f.app,Method::PUT,&path,
+            json!({"folders":folders,"targets":[{"agent_id":target.agent_id,"expected_folders_revision":revision}]}),Some(&browser)).await,
+            StatusCode::OK).await
+    };
+    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
+    let d = jobs.dispatch();
+    let (_, id) = reserved(&f, target.agent_id).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let first = from_offer(&f, id).await;
+    let deadline = row(&f, id).await.2;
+    assert_eq!(
+        d.receipt(first).await.unwrap(),
+        TransportDisposition::Accepted
+    );
+    assert_eq!(
+        edit(json!([directory]), 0).await["targets"][0]["folders_revision"],
+        1
+    );
+    assert_eq!(row(&f, id).await, ("pending".into(), 1, deadline));
+    assert!(
+        d.claim(
+            &target.credential,
+            first.attempt,
+            Some((FIXTURE_BINDING_VERSION, 0))
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        d.not_accepted(first, 0, Refusal::FoldersUnavailable)
+            .await
+            .is_err()
+    );
+    jobs.run_due_jobs(None).await.unwrap();
+    let second = from_offer(&f, id).await;
+    assert_eq!(row(&f, id).await, ("offered".into(), 2, deadline));
+    let push = gateway.wakeup(id, epoch, 2).unwrap();
+    assert_eq!(push["frame"]["wire_version"], 3);
+    assert_eq!(push["frame"]["folders_revision"], 1);
+    assert_eq!(push["frame"]["folder_keys"], json!([folder_key(directory)]));
+    assert!(!push.to_string().contains(directory));
+    assert!(
+        d.claim(
+            &target.credential,
+            second.attempt,
+            Some((FIXTURE_BINDING_VERSION, 0))
+        )
+        .await
+        .is_err()
+    );
+    assert!(
+        d.not_accepted(second, 0, Refusal::FoldersUnavailable)
+            .await
+            .is_err()
+    );
+    let Claim::Held { lease, .. } = d
+        .claim(
+            &target.credential,
+            second.attempt,
+            Some((FIXTURE_BINDING_VERSION, 1)),
+        )
+        .await
+        .unwrap()
+    else {
+        panic!("claim not held")
+    };
+    assert!(
+        d.not_accepted(second, 1, Refusal::FoldersUnavailable)
+            .await
+            .is_err()
+    );
+    edit(json!([]), 1).await;
+    assert_eq!(row(&f, id).await.0, "claimed");
+    let renewed = d
+        .renew(
+            &target.credential,
+            ClaimFence {
+                attempt: second.attempt,
+                claim_generation: lease.claim_generation,
+                carrier_epoch: Some(epoch),
+            },
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(renewed.claim_generation, lease.claim_generation);
+
+    let (_, other) = reserved(&f, target.agent_id).await;
+    jobs.run_due_jobs(None).await.unwrap();
+    let offer = from_offer(&f, other).await;
+    d.receipt(offer).await.unwrap();
+    assert_eq!(
+        d.not_accepted(offer, 2, Refusal::FoldersUnavailable)
+            .await
+            .unwrap(),
+        TransportDisposition::Refused
+    );
+    let failure: (String, Option<String>, Option<Uuid>) =
+        sqlx::query_as("SELECT state,reason,claim_generation FROM deliveries WHERE id=$1")
+            .bind(other)
+            .fetch_one(&f.pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        failure,
+        ("failed".into(), Some("folders_unavailable".into()), None)
+    );
 }
 
 #[tokio::test]
@@ -345,126 +466,6 @@ async fn external_tick_returns_the_settled_five_second_retry() {
     assert!((start + delay..=end + delay).contains(&retry));
 }
 
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one carrier and project cover the offer, configuration fence and terminal refusals"
-)]
-async fn multi_root_offers_keep_the_project_and_stop_retrying_on_refusal() {
-    use crate::common::auth::{PASSWORD, call, expect, login};
-
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let f = fixture(url.clone(), pool).await;
-    let gateway = Gateway::start().await;
-    let target = agent(&f, DeliveryPurpose::Work).await;
-    let (machine, epoch) = open_carrier(&f, target.agent_id, &gateway, true).await;
-    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
-    let (project, primary, extra) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
-    sqlx::query("WITH p AS (INSERT INTO workspace_projects
-        (organization_id,workspace_id,id,name,primary_root_id) VALUES($1,$2,$3,'Project',$4)
-        RETURNING organization_id,workspace_id,id) INSERT INTO workspace_project_roots
-        (organization_id,workspace_id,project_id,id,logical_name,match_name,position)
-        SELECT p.organization_id,p.workspace_id,p.id,root.id,root.name,root.name,root.position FROM p
-        CROSS JOIN (VALUES($4::uuid,'frontend',0),($5::uuid,'backend',1)) root(id,name,position)")
-        .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(project).bind(primary).bind(extra)
-        .execute(&f.pool).await.unwrap();
-    sqlx::query("UPDATE workspaces SET default_project_id=$2 WHERE id=$1")
-        .bind(f.scope.workspace_id)
-        .bind(project)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let (_, first) = reserved(&f, target.agent_id).await;
-    jobs.run_due_jobs(None).await.unwrap();
-    let frame = gateway.wakeup(first, epoch, 1).unwrap();
-    let version: i64 = sqlx::query_scalar("SELECT binding_version FROM machines WHERE id=$1")
-        .bind(machine)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(frame["frame"]["wire_version"], 2);
-    assert_eq!(
-        frame["frame"]["route"],
-        json!({"mode":"project","project_id":project,
-        "binding_version":version})
-    );
-
-    let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
-    let endpoint = format!(
-        "/api/browser/organizations/{}/workspaces/{}/projects/{project}",
-        f.scope.organization_id, f.scope.workspace_id
-    );
-    for (revision, flip) in [(1, false), (2, true)] {
-        expect(
-            call(
-                &f.app,
-                Method::PUT,
-                &endpoint,
-                json!({
-                    "expected_revision":revision,"name":"Renamed",
-                    "roots":[{"root_id":primary,"logical_name":"frontend","primary":!flip},
-                        {"root_id":extra,"logical_name":"backend","primary":flip}]
-                }),
-                Some(&browser),
-            )
-            .await,
-            StatusCode::OK,
-        )
-        .await;
-        let (state, route_project, reason): (String, Option<Uuid>, Option<String>) =
-            sqlx::query_as("SELECT state,project_id,reason FROM deliveries WHERE id=$1")
-                .bind(first)
-                .fetch_one(&f.pool)
-                .await
-                .unwrap();
-        assert_eq!(route_project, Some(project));
-        if flip {
-            assert_eq!(
-                (state.as_str(), reason.as_deref()),
-                ("superseded", Some("project_route_changed"))
-            );
-        } else {
-            assert_eq!((state.as_str(), reason.as_deref()), ("offered", None));
-        }
-    }
-    let new_version: i64 = sqlx::query_scalar("SELECT binding_version FROM machines WHERE id=$1")
-        .bind(machine)
-        .fetch_one(&f.pool)
-        .await
-        .unwrap();
-    assert_eq!(new_version, version + 1);
-    for (refusal, reason) in [
-        (
-            Refusal::ProjectRootsUnavailable,
-            "project_roots_unavailable",
-        ),
-        (Refusal::MultiRootUnsupported, "multi_root_unsupported"),
-    ] {
-        let (_, next) = reserved(&f, target.agent_id).await;
-        jobs.run_due_jobs(None).await.unwrap();
-        assert_eq!(
-            gateway.wakeup(next, epoch, 1).unwrap()["frame"]["route"]["binding_version"],
-            new_version
-        );
-        assert_eq!(
-            jobs.dispatch()
-                .not_accepted(from_offer(&f, next).await, refusal)
-                .await
-                .unwrap(),
-            TransportDisposition::Refused
-        );
-        let settled: (String, String, Option<OffsetDateTime>) =
-            sqlx::query_as("SELECT state,reason,retry_at FROM deliveries WHERE id=$1")
-                .bind(next)
-                .fetch_one(&f.pool)
-                .await
-                .unwrap();
-        assert_eq!(settled, ("failed".into(), reason.into(), None));
-    }
-}
-
 async fn machine_event(
     app: &Router,
     offer: CarrierFence,
@@ -490,7 +491,7 @@ async fn machine_event(
 }
 
 fn refusal_frame(offer: CarrierFence, reason: &str, confirmed: bool) -> Value {
-    let mut frame = json!({"type":"not_accepted","delivery_id":offer.attempt.delivery_id,
+    let mut frame = json!({"type":"not_accepted","folders_revision":0,"delivery_id":offer.attempt.delivery_id,
         "attempt_generation":offer.attempt.attempt_generation,"reason":reason});
     if confirmed {
         frame["confirmed_incompatible"] = json!(true);
@@ -651,6 +652,14 @@ async fn websocket_incompatible_ends_confirmed_offers_and_two_legacy_refusals() 
     }
 }
 
+async fn offered_revision(f: &Fixture, id: Uuid) -> Option<i64> {
+    sqlx::query_scalar("SELECT offered_folders_revision FROM deliveries WHERE id=$1")
+        .bind(id)
+        .fetch_one(&f.pool)
+        .await
+        .unwrap()
+}
+
 #[tokio::test]
 async fn ordinary_refusals_keep_the_first_claim_deadline_until_expiry() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
@@ -676,12 +685,16 @@ async fn ordinary_refusals_keep_the_first_claim_deadline_until_expiry() {
         .enumerate()
     {
         let offer = from_offer(&f, id).await;
+        assert_eq!(offered_revision(&f, id).await, Some(0));
         assert_eq!(
             offer.attempt.attempt_generation,
             first_generation + i64::try_from(index).unwrap()
         );
         assert_eq!(
-            jobs.dispatch().not_accepted(offer, refusal).await.unwrap(),
+            jobs.dispatch()
+                .not_accepted(offer, 0, refusal)
+                .await
+                .unwrap(),
             TransportDisposition::Refused
         );
         let (state, generation, deadline) = row(&f, id).await;
@@ -690,6 +703,7 @@ async fn ordinary_refusals_keep_the_first_claim_deadline_until_expiry() {
             ("pending", offer.attempt.attempt_generation, first_claim_by)
         );
         assert_eq!(pending_since().await.unwrap(), initial_pending);
+        assert_eq!(offered_revision(&f, id).await, None);
         if index < 2 {
             due(&f, id).await;
             jobs.run_due_jobs(None).await.unwrap();
@@ -729,14 +743,6 @@ async fn claimed_work_can_write_renew_complete_and_expire_after_an_active_cross_
     let jobs = core(url, std::convert::identity).await.jobs.unwrap();
     let dispatch = jobs.dispatch();
     let destination = f.board("Destination").await;
-    let other_project = Uuid::new_v4();
-    sqlx::query("WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,'Destination project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p").bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(other_project).execute(&f.pool).await.unwrap();
-    sqlx::query("UPDATE boards SET project_id=$2 WHERE id=$1")
-        .bind(destination)
-        .bind(other_project)
-        .execute(&f.pool)
-        .await
-        .unwrap();
     for expire_lease in [false, true] {
         let (card, id) = reserved(&f, target.agent_id).await;
         jobs.run_due_jobs(None).await.unwrap();
@@ -745,7 +751,7 @@ async fn claimed_work_can_write_renew_complete_and_expire_after_an_active_cross_
             .claim(
                 &target.credential,
                 offer.attempt,
-                Some(FIXTURE_BINDING_VERSION),
+                Some((FIXTURE_BINDING_VERSION, 0)),
             )
             .await
             .unwrap()
@@ -767,13 +773,13 @@ async fn claimed_work_can_write_renew_complete_and_expire_after_an_active_cross_
             .move_to(&active, f.location(destination, Category::Active).await)
             .await;
         assert_eq!(moved.board_id, destination);
-        let binding: (Uuid, Option<Uuid>, String) =
-            sqlx::query_as("SELECT board_id,project_id,state FROM deliveries WHERE id=$1")
+        let binding: (Uuid, String) =
+            sqlx::query_as("SELECT board_id,state FROM deliveries WHERE id=$1")
                 .bind(id)
                 .fetch_one(&f.pool)
                 .await
                 .unwrap();
-        assert_eq!(binding, (card.board_id, None, "claimed".into()));
+        assert_eq!(binding, (card.board_id, "claimed".into()));
         let renewed = dispatch
             .renew(&target.credential, fence, true)
             .await
@@ -854,7 +860,7 @@ async fn direct_claim_preserves_selection_and_transport_refusal_cannot_overwrite
     let transport = from_offer(&f, id).await;
     let d = jobs.dispatch();
     assert!(matches!(
-        d.claim(&target.credential, transport.attempt, Some(-1))
+        d.claim(&target.credential, transport.attempt, Some((-1, 0)))
             .await,
         Err(DeliveryError::BindingStale { .. })
     ));
@@ -871,7 +877,7 @@ async fn direct_claim_preserves_selection_and_transport_refusal_cannot_overwrite
         .claim(
             &target.credential,
             transport.attempt,
-            Some(FIXTURE_BINDING_VERSION),
+            Some((FIXTURE_BINDING_VERSION, 0)),
         )
         .await
         .unwrap()
@@ -890,7 +896,7 @@ async fn direct_claim_preserves_selection_and_transport_refusal_cannot_overwrite
     assert_eq!(selection, recorded);
     let (ack, refusal) = tokio::join!(
         d.receipt(transport),
-        d.not_accepted(transport, Refusal::Capacity)
+        d.not_accepted(transport, 0, Refusal::Capacity)
     );
     assert_eq!(ack.unwrap(), TransportDisposition::AlreadyAccepted);
     assert_eq!(refusal.unwrap(), TransportDisposition::AlreadyAccepted);
@@ -921,7 +927,7 @@ async fn direct_claim_preserves_selection_and_transport_refusal_cannot_overwrite
             .await,
         Err(DeliveryError::TerminalConflict)
     ));
-    assert!(d.report(&target.credential, fence, None).await.is_err());
+    assert!(d.report(&target.credential, fence).await.is_err());
     let (system_opened, opener): (bool, Option<Uuid>) =
         sqlx::query_as("SELECT system_opened,opener_principal_id FROM blocking_gates WHERE id=$1")
             .bind(done.gate_id)
@@ -950,12 +956,15 @@ async fn claim_attention(
 ) -> (ClaimFence, Box<owlspace_server::dispatch::ChannelInput>) {
     let transport = from_offer(f, id).await;
     let attempt = transport.attempt;
+    let applied = offered_revision(f, id)
+        .await
+        .map(|revision| (FIXTURE_BINDING_VERSION, revision));
     let Claim::Held {
         lease,
         input: DeliveryInput::Channel(input),
     } = jobs
         .dispatch()
-        .claim(&agent.credential, attempt, None)
+        .claim(&agent.credential, attempt, applied)
         .await
         .unwrap()
     else {
@@ -1000,7 +1009,7 @@ async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
     let f = fixture(url.clone(), pool).await;
     let gateway = Gateway::start().await;
     let target = agent(&f, DeliveryPurpose::Attention).await;
-    open_carrier(&f, target.agent_id, &gateway, false).await;
+    open_carrier(&f, target.agent_id, &gateway, true).await;
     let jobs = core(url, std::convert::identity).await.jobs.unwrap();
     let channels = Channels::new(&f.auth);
     let human = channels::Caller::Human(account(&f));
@@ -1046,13 +1055,14 @@ async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
     let parked = channel_delivery(&f, msg).await;
     jobs.run_due_jobs(None).await.unwrap();
     let transport = from_offer(&f, parked).await;
+    assert_eq!(offered_revision(&f, parked).await, Some(0));
     let referral = AttentionBlocker {
         delivery_id: blocker,
         claim_generation: claim.claim_generation,
     };
     assert_eq!(
         jobs.dispatch()
-            .not_accepted(transport, Refusal::Deferred(referral))
+            .not_accepted(transport, 0, Refusal::Deferred(referral))
             .await
             .unwrap(),
         TransportDisposition::Parked
@@ -1060,6 +1070,7 @@ async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
     let timers:(Option<OffsetDateTime>,Option<OffsetDateTime>,Option<OffsetDateTime>,Option<OffsetDateTime>)=
         sqlx::query_as("SELECT retry_at,claim_by,attempt_lease_until,lease_until FROM deliveries WHERE id=$1 AND state='parked'").bind(parked).fetch_one(&f.pool).await.unwrap();
     assert_eq!(timers, (None, None, None, None));
+    assert_eq!(offered_revision(&f, parked).await, None);
     let browser = owner(&f).await;
     let path = format!("{}/channels/{}", root(&f, BROWSER), channel.id);
     let activity = super::retry::activities(&f.app, Credential::Browser(&browser), &path).await;
@@ -1074,6 +1085,7 @@ async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
     expire(&f, blocker, "lease_until").await;
     jobs.run_due_jobs(None).await.unwrap();
     assert_eq!(row(&f, parked).await.0, "pending");
+    assert_eq!(offered_revision(&f, parked).await, None);
     jobs.run_due_jobs(None).await.unwrap();
     let fresh = from_offer(&f, parked).await;
     assert_eq!(
@@ -1082,7 +1094,11 @@ async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
     );
     assert!(
         jobs.dispatch()
-            .claim(&target.credential, transport.attempt, None)
+            .claim(
+                &target.credential,
+                transport.attempt,
+                Some((FIXTURE_BINDING_VERSION, 0))
+            )
             .await
             .is_err()
     );
@@ -1093,138 +1109,6 @@ async fn parked_channel_offer_waits_for_the_exact_blocker_across_epochs() {
             .unwrap(),
         Reconciliation::TerminalOrSuperseded
     );
-}
-
-#[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one conversation exercises all three project precedence levels"
-)]
-async fn local_dm_project_precedence_supersedes_only_changed_unclaimed_routes() {
-    use crate::common::auth::{PASSWORD, call, expect, login};
-
-    let Some((_db, url, pool)) = common::postgres_migrated().await else {
-        return;
-    };
-    let f = fixture(url.clone(), pool).await;
-    let gateway = Gateway::start().await;
-    let target = agent(&f, DeliveryPurpose::Attention).await;
-    let (machine, epoch) = open_carrier(&f, target.agent_id, &gateway, true).await;
-    let jobs = core(url, std::convert::identity).await.jobs.unwrap();
-    let (browser, _) = login(&f.app, "owner@example.test", PASSWORD).await;
-    let base = format!(
-        "/api/browser/organizations/{}/workspaces/{}",
-        f.scope.organization_id, f.scope.workspace_id
-    );
-    let mut projects = Vec::new();
-    for name in ["Workspace default", "Agent default", "DM override"] {
-        let response = expect(
-            call(
-                &f.app,
-                Method::POST,
-                &format!("{base}/projects"),
-                json!({"name":name}),
-                Some(&browser),
-            )
-            .await,
-            StatusCode::CREATED,
-        )
-        .await;
-        projects.push(Uuid::parse_str(response["project_id"].as_str().unwrap()).unwrap());
-    }
-    let [workspace, agent_project, explicit] = projects.try_into().unwrap();
-    sqlx::query("UPDATE workspaces SET default_project_id=$2 WHERE id=$1")
-        .bind(f.scope.workspace_id)
-        .bind(workspace)
-        .execute(&f.pool)
-        .await
-        .unwrap();
-    let set_agent = |expected, selection| {
-        let f = &f;
-        let browser = &browser;
-        let endpoint = format!(
-            "{base}/machines/{machine}/agents/{}/default-project",
-            target.agent_id
-        );
-        async move {
-            expect(
-                call(
-                    &f.app,
-                    Method::PUT,
-                    &endpoint,
-                    json!({"expected_default_project_id":expected,"default_project_id":selection}),
-                    Some(browser),
-                )
-                .await,
-                StatusCode::NO_CONTENT,
-            )
-            .await;
-        }
-    };
-    let channels = Channels::new(&f.auth);
-    let caller = channels::Caller::Human(account(&f));
-    let first = channels
-        .send_dm(
-            f.scope,
-            caller,
-            target.agent_id,
-            1,
-            message("Workspace", None),
-        )
-        .await
-        .unwrap();
-    let mut dm = first.channel.unwrap();
-    let assert_route = |delivery, state, project| {
-        let f = &f;
-        async move {
-            let row: (String, Option<Uuid>, Option<String>) =
-                sqlx::query_as("SELECT state,project_id,reason FROM deliveries WHERE id=$1")
-                    .bind(delivery)
-                    .fetch_one(&f.pool)
-                    .await
-                    .unwrap();
-            assert_eq!(row.0, state);
-            assert_eq!(row.1, Some(project));
-            if state == "superseded" {
-                assert_eq!(row.2.as_deref(), Some("project_route_changed"));
-            }
-        }
-    };
-    let first_id = channel_delivery(&f, first.message_id.unwrap()).await;
-    jobs.run_due_jobs(None).await.unwrap();
-    assert_route(first_id, "offered", workspace).await;
-    set_agent(None, Some(agent_project)).await;
-    assert_route(first_id, "superseded", workspace).await;
-
-    let second = send(&f, &channels, caller, &dm, "Agent", None).await;
-    let second_id = channel_delivery(&f, second.message_id.unwrap()).await;
-    jobs.run_due_jobs(None).await.unwrap();
-    assert_route(second_id, "offered", agent_project).await;
-    let frame = gateway.wakeup(second_id, epoch, 1).unwrap();
-    assert_eq!(frame["frame"]["require_project_root"], true);
-    assert_eq!(frame["frame"]["route"]["project_id"], json!(agent_project));
-
-    dm = channels
-        .apply(
-            f.scope,
-            caller,
-            dm.id,
-            channels::Command::SetProject {
-                expected_revision: dm.revision,
-                project_id: Some(explicit),
-            },
-        )
-        .await
-        .unwrap()
-        .channel
-        .unwrap();
-    assert_route(second_id, "superseded", agent_project).await;
-    let third = send(&f, &channels, caller, &dm, "Explicit", None).await;
-    let third_id = channel_delivery(&f, third.message_id.unwrap()).await;
-    jobs.run_due_jobs(None).await.unwrap();
-    assert_route(third_id, "offered", explicit).await;
-    set_agent(Some(agent_project), None).await;
-    assert_route(third_id, "offered", explicit).await;
 }
 
 #[tokio::test]
@@ -1622,12 +1506,16 @@ async fn durable_receipt_and_held_claim_survive_carrier_reconnect() {
             .unwrap(),
         Reconciliation::Claimable
     );
-    assert!(d.not_accepted(transport, Refusal::Capacity).await.is_err());
+    assert!(
+        d.not_accepted(transport, 0, Refusal::Capacity)
+            .await
+            .is_err()
+    );
     let Claim::Held { lease, .. } = d
         .claim(
             &target.credential,
             transport.attempt,
-            Some(FIXTURE_BINDING_VERSION),
+            Some((FIXTURE_BINDING_VERSION, 0)),
         )
         .await
         .unwrap()
@@ -1684,9 +1572,13 @@ async fn refusal_receipt_and_claim_serialize_on_the_same_offer() {
     let t = from_offer(&f, id).await;
     let d = jobs.dispatch();
     let (claim, receipt, refusal) = tokio::join!(
-        d.claim(&target.credential, t.attempt, Some(FIXTURE_BINDING_VERSION)),
+        d.claim(
+            &target.credential,
+            t.attempt,
+            Some((FIXTURE_BINDING_VERSION, 0))
+        ),
         d.receipt(t),
-        d.not_accepted(t, Refusal::Draining)
+        d.not_accepted(t, 0, Refusal::Draining)
     );
     match refusal.unwrap() {
         TransportDisposition::Refused => {
@@ -1709,27 +1601,24 @@ async fn refusal_receipt_and_claim_serialize_on_the_same_offer() {
 }
 
 #[tokio::test]
-async fn work_claim_returns_current_card_context_and_routes_never_retarget() {
+async fn work_claim_returns_current_card_context() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
     let f = fixture(url.clone(), pool).await;
     let gateway = Gateway::start().await;
     let target = agent(&f, DeliveryPurpose::Work).await;
-    let (machine, epoch) = open_carrier(&f, target.agent_id, &gateway, true).await;
+    let (_, epoch) = open_carrier(&f, target.agent_id, &gateway, true).await;
     let jobs = core(url, std::convert::identity).await.jobs.unwrap();
-    let (card, old) = reserved(&f, target.agent_id).await;
+    let (card, id) = reserved(&f, target.agent_id).await;
     let parent = f.create(human(f.owner), card.board_id, "Parent card").await;
-    let (milestone, label, project) = (Uuid::new_v4(), Uuid::new_v4(), Uuid::new_v4());
+    let (milestone, label) = (Uuid::new_v4(), Uuid::new_v4());
     for statement in [
         "INSERT INTO milestones(organization_id,workspace_id,id,name) VALUES($1,$2,$3,'Milestone')",
         "INSERT INTO labels(organization_id,workspace_id,id,name,color) VALUES($1,$2,$3,'Label','#333333')",
-        "WITH p AS (INSERT INTO workspace_projects (organization_id,workspace_id,id,name,primary_root_id) VALUES ($1,$2,$3,'new-project', $3) RETURNING organization_id,workspace_id,id,name) INSERT INTO workspace_project_roots (organization_id,workspace_id,project_id,id,logical_name,match_name,position) SELECT organization_id,workspace_id,id,id,name,name,0 FROM p",
-    ].into_iter().zip([milestone,label,project]) {
+    ].into_iter().zip([milestone,label]) {
         sqlx::query(statement.0).bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(statement.1).execute(&f.pool).await.unwrap();
     }
-    sqlx::query("INSERT INTO machine_project_directories(organization_id,machine_id,name,path,slot) VALUES($1,$2,'new-project','/route/new-project',1)")
-        .bind(f.scope.organization_id).bind(machine).execute(&f.pool).await.unwrap();
     sqlx::query("UPDATE cards SET parent_card_id=$2,milestone_id=$3,priority='high' WHERE id=$1")
         .bind(card.id)
         .bind(parent.id)
@@ -1740,49 +1629,18 @@ async fn work_claim_returns_current_card_context_and_routes_never_retarget() {
     sqlx::query("INSERT INTO card_labels(organization_id,workspace_id,card_id,label_id) VALUES($1,$2,$3,$4)")
         .bind(f.scope.organization_id).bind(f.scope.workspace_id).bind(card.id).bind(label).execute(&f.pool).await.unwrap();
     jobs.run_due_jobs(None).await.unwrap();
-    let t = from_offer(&f, old).await;
-    let before = f.state(card.id).await;
-    let current = f
-        .kanban()
-        .get_card(
-            f.scope,
-            human(f.owner),
-            owlspace_server::kanban::links::CardReference::Id(card.id),
-        )
-        .await
-        .unwrap()
-        .card;
-    f.action(
-        human(f.owner),
-        &current,
-        CardAction::Update(owlspace_server::kanban::CardUpdate {
-            project_id: Some(Some(project)),
-            ..Default::default()
-        }),
-    )
-    .await
-    .unwrap();
-    jobs.run_due_jobs(None).await.unwrap();
-    assert!(matches!(
-        jobs.dispatch()
-            .claim(&target.credential, t.attempt, Some(FIXTURE_BINDING_VERSION))
-            .await,
-        Err(DeliveryError::RoutingStale)
-    ));
-    let (next,target_id,next_epoch):(Uuid,Uuid,i64)=sqlx::query_as("SELECT id,target_agent_id,eligibility_generation FROM deliveries WHERE card_id=$1 AND state='pending'")
-        .bind(card.id).fetch_one(&f.pool).await.unwrap();
-    assert_ne!(next, old);
-    assert_eq!(target_id, target.agent_id);
-    assert!(next_epoch > before.2);
-    jobs.run_due_jobs(None).await.unwrap();
-    let t = from_offer(&f, next).await;
+    let t = from_offer(&f, id).await;
     assert_eq!(t.carrier_epoch, epoch);
     let Claim::Held {
         input: DeliveryInput::Card(input),
         ..
     } = jobs
         .dispatch()
-        .claim(&target.credential, t.attempt, Some(FIXTURE_BINDING_VERSION))
+        .claim(
+            &target.credential,
+            t.attempt,
+            Some((FIXTURE_BINDING_VERSION, 0)),
+        )
         .await
         .unwrap()
     else {
@@ -1831,7 +1689,11 @@ async fn coalesced_status_hints_only_reach_current_browser_sessions() {
     let t = from_offer(&f, id).await;
     let d = jobs.dispatch();
     let Claim::Held { lease, .. } = d
-        .claim(&target.credential, t.attempt, Some(FIXTURE_BINDING_VERSION))
+        .claim(
+            &target.credential,
+            t.attempt,
+            Some((FIXTURE_BINDING_VERSION, 0)),
+        )
         .await
         .unwrap()
     else {
@@ -1842,8 +1704,8 @@ async fn coalesced_status_hints_only_reach_current_browser_sessions() {
         claim_generation: lease.claim_generation,
         carrier_epoch: Some(t.carrier_epoch),
     };
-    d.report(&target.credential, fence, None).await.unwrap();
-    d.report(&target.credential, fence, None).await.unwrap();
+    d.report(&target.credential, fence).await.unwrap();
+    d.report(&target.credential, fence).await.unwrap();
     jobs.run_due_jobs(None).await.unwrap();
     jobs.run_due_jobs(None).await.unwrap();
     let pushes = gateway.pushes.lock().unwrap();
@@ -1862,10 +1724,6 @@ async fn coalesced_status_hints_only_reach_current_browser_sessions() {
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "Exercise the same settled phase and invalidation on actual Channel and DM claims"
-)]
 async fn channel_and_dm_only_show_running_after_a_fresh_report_and_republish_status() {
     use super::{
         http::{owner, root},
@@ -1925,7 +1783,7 @@ async fn channel_and_dm_only_show_running_after_a_fresh_report_and_republish_sta
             .claim(
                 &target.credential,
                 offer.attempt,
-                Some(FIXTURE_BINDING_VERSION),
+                Some((FIXTURE_BINDING_VERSION, 0)),
             )
             .await
             .unwrap()
@@ -1943,14 +1801,8 @@ async fn channel_and_dm_only_show_running_after_a_fresh_report_and_republish_sta
             claim_generation: lease.claim_generation,
             carrier_epoch: Some(offer.carrier_epoch),
         };
-        dispatch
-            .report(&target.credential, fence, None)
-            .await
-            .unwrap();
-        dispatch
-            .report(&target.credential, fence, None)
-            .await
-            .unwrap();
+        dispatch.report(&target.credential, fence).await.unwrap();
+        dispatch.report(&target.credential, fence).await.unwrap();
         assert_eq!(activities(&f.app, auth, &path).await[0]["phase"], "running");
         jobs.run_due_jobs(None).await.unwrap();
         jobs.run_due_jobs(None).await.unwrap();
@@ -2018,7 +1870,11 @@ async fn private_attention_is_busy_only_for_readers_who_can_see_it() {
     let attempt = from_offer(&f, id).await.attempt;
     assert!(matches!(
         jobs.dispatch()
-            .claim(&target.credential, attempt, Some(FIXTURE_BINDING_VERSION))
+            .claim(
+                &target.credential,
+                attempt,
+                Some((FIXTURE_BINDING_VERSION, 0))
+            )
             .await
             .unwrap(),
         Claim::Held { .. }
@@ -2712,7 +2568,7 @@ async fn managed_dm_retry_pins_first_claim_across_a_preclaim_timeout() {
     };
     let claim_body = |api: &DeliveryHttp<'_>, binding, slot, generation| {
         json!({
-        "attempt_generation":api.attempt,"carrier_epoch":api.epoch,"applied_binding_version":binding,
+        "attempt_generation":api.attempt,"carrier_epoch":api.epoch,"applied_binding_version":binding,"folders_revision":0,
         "runtime_account_slot":slot,"runtime_account_generation":generation})
     };
 
@@ -4297,7 +4153,6 @@ impl ManagedDiscussionFixture<'_> {
                     name: "Claim-bound Loop Guard".into(),
                     topic: String::new(),
                     instructions: String::new(),
-                    project_id: None,
                     posting_policy: PostingPolicy::AllMembers,
                     loop_guard_warning_override: None,
                     loop_guard_hard_stop_override: Some(1),
@@ -4386,7 +4241,6 @@ impl ManagedDiscussionFixture<'_> {
                         name: target.name.unwrap(),
                         topic: String::new(),
                         instructions: String::new(),
-                        project_id: None,
                         posting_policy: PostingPolicy::ManagersOnly,
                         loop_guard_warning_override: None,
                         loop_guard_hard_stop_override: None,

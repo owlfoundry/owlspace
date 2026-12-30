@@ -3,7 +3,7 @@ import { lazy, Suspense, useState } from "react";
 import { Navigate, useLocation } from "react-router";
 import type { Schema } from "../api/session";
 import { SurfaceSkeleton } from "../components/ui/Loading";
-import { workspaceMachineOptions } from "../api/projects";
+import { workspaceMachineOptions } from "../api/agent-folders";
 import { readable } from "../api/workspace";
 import { SettingsShell } from "../shell/SettingsShell";
 import {
@@ -37,9 +37,6 @@ const DispatchGroups = lazy(() =>
   import("./Fleet").then(({ DispatchGroupsPage }) => ({
     default: DispatchGroupsPage,
   })),
-);
-const Projects = lazy(() =>
-  import("./Projects").then(({ Projects }) => ({ default: Projects })),
 );
 const Machines = lazy(() =>
   import("./Machines").then(({ MachinesPage }) => ({ default: MachinesPage })),
@@ -213,9 +210,6 @@ export function SettingsExperience({
                 )}
                 {target.page === "members" && (
                   <Members {...target} tenancy={tenancy} session={session} />
-                )}
-                {target.page === "projects" && (
-                  <Projects {...target} tenancy={tenancy} />
                 )}
                 {target.page === "dispatch-groups" && (
                   <DispatchGroups

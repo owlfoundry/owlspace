@@ -529,7 +529,6 @@ impl AuthService {
     ) -> axum::Router {
         use files::Surface;
         axum::Router::new()
-            .merge(Self::machine_project_routes())
             .merge(feed::machine_routes())
             .merge(directory::routes())
             .merge(channels::routes(Surface::Machine, files))

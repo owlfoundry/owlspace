@@ -6,7 +6,7 @@ use crate::authority::{
     AuthorityError, Authorizer, DispatchAction, WorkspaceAction, WorkspaceScope,
 };
 
-use super::{Agent, Anchor, ObserverEffects, PRODUCTION, guard, human, route, store};
+use super::{Agent, Anchor, ObserverEffects, PRODUCTION, guard, human, store};
 
 pub(crate) async fn member_account(
     tx: &mut Transaction<'_, Postgres>,
@@ -90,16 +90,19 @@ pub(crate) async fn carrier_available(
         .is_some())
 }
 
-pub(crate) async fn project_anchor(
+pub(crate) async fn anchor_board(
     tx: &mut Transaction<'_, Postgres>,
     scope: WorkspaceScope,
     card: Option<Uuid>,
     board: Option<Uuid>,
-) -> Result<(Option<Uuid>, Option<Uuid>), sqlx::Error> {
-    route::automation_anchor(tx, scope, card, board).await
+) -> Result<Option<Uuid>, sqlx::Error> {
+    sqlx::query_scalar("SELECT b.id FROM workspaces w
+        LEFT JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(w.organization_id,w.id,$3)
+        LEFT JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(w.organization_id,w.id,COALESCE(c.board_id,$4))
+        WHERE (w.organization_id,w.id)=($1,$2)")
+        .bind(scope.organization_id).bind(scope.workspace_id).bind(card).bind(board)
+        .fetch_one(&mut **tx).await
 }
-
-pub(crate) use super::route::reservation as reservation_route;
 
 pub(crate) struct GuardCheck {
     pub scope: WorkspaceScope,
@@ -157,7 +160,7 @@ pub(crate) async fn guard_reservation(
     Ok(None)
 }
 
-// Legacy policy and route mutations can supersede a reservation before the
+// Policy and workflow mutations can supersede a reservation before the
 // run-aware claim path is involved. Settle both rows under the same fence.
 pub(super) async fn settle_superseded_runs(
     db: &mut PgConnection,
@@ -185,10 +188,7 @@ pub(super) async fn anchor(
 ) -> super::lifecycle::Result<Option<store::AnchorState>> {
     let s = key.scope;
     if d.state == "claimed" {
-        return Ok(Some(store::AnchorState {
-            project: d.project_id,
-            dm_owner: None,
-        }));
+        return Ok(Some(store::AnchorState { dm_owner: None }));
     }
     // Once schedules complete their configuration at firing, before an executor can claim.
     let current: bool = if let Some(run) = d.schedule_run_id {
@@ -212,7 +212,7 @@ pub(super) async fn anchor(
     if !current {
         return Ok(None);
     }
-    Ok(sqlx::query_as("SELECT COALESCE(c.project_id,b.project_id,w.default_project_id) AS project,NULL::uuid AS dm_owner
+    Ok(sqlx::query_as("SELECT NULL::uuid AS dm_owner
         FROM workspaces w
         LEFT JOIN cards c ON (c.organization_id,c.workspace_id,c.id)=(w.organization_id,w.id,$3)
         LEFT JOIN boards b ON (b.organization_id,b.workspace_id,b.id)=(w.organization_id,w.id,COALESCE(c.board_id,$4))

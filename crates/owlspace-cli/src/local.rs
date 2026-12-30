@@ -2,14 +2,13 @@ use std::{collections::BTreeSet, path::PathBuf, time::Duration};
 
 use clap::{Args, Subcommand, ValueEnum};
 use owlspace_cli::state::{
-    CredentialIdentity, CredentialStoreMode, EnrollmentOptions, LocalProject,
-    MAX_PROJECT_DIRECTORIES, ProfileAlias, Secret, StateError, StateHome, StoredPat,
-    merge_runtime_config,
+    CredentialIdentity, CredentialStoreMode, EnrollmentOptions, LocalFolder, MAX_MACHINE_FOLDERS,
+    ProfileAlias, Secret, StateError, StateHome, StoredPat, merge_runtime_config,
 };
 use owlspace_client::{MachineCredential, OwlSpaceClient, deployment_origin};
 use owlspace_types::{
     auth::PatExchange,
-    fleet::{AgentRuntimeConfig, ProjectDirectory},
+    fleet::{AgentRuntimeConfig, DiscoveredFolder},
 };
 use serde_json::json;
 use uuid::Uuid;
@@ -102,7 +101,7 @@ pub(super) enum ProfileCommand {
 }
 
 #[derive(Subcommand)]
-pub(super) enum Project {
+pub(super) enum Folder {
     List,
     Add {
         path: PathBuf,
@@ -110,7 +109,7 @@ pub(super) enum Project {
         name: Option<String>,
     },
     Remove {
-        project: String,
+        folder: String,
     },
 }
 
@@ -684,40 +683,20 @@ pub(super) async fn machine(context: &mut Context<'_>, command: Machine) -> Resu
 
 #[expect(
     clippy::too_many_lines,
-    reason = "share the Machine and scope resolution across project commands"
+    reason = "share the Machine and scope resolution across folder commands"
 )]
-pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Result {
+pub(super) async fn folder(context: &mut Context<'_>, command: Folder) -> Result {
     let home = StateHome::discover_read_only()?;
-    let write = !matches!(command, Project::List);
+    let write = !matches!(command, Folder::List);
     let profile = context.profile(&home, write)?;
     let managed = write && daemon_command::daemon_manages(&home, &profile.alias).await?;
-    let workspace = if let Some(requested) = context.options.workspace.as_deref().filter(|_| write)
-    {
-        let id = context.workspace_id(&profile, true).await?;
-        if requested.parse::<Uuid>().is_ok()
-            && !profile
-                .bindings()
-                .await?
-                .bindings
-                .iter()
-                .any(|binding| binding.workspace_id == id)
-        {
-            return Err(Failure::input(
-                "workspace_not_bound",
-                "The Machine is not attached to the selected Workspace.",
-            ));
-        }
-        Some(id)
-    } else {
-        None
-    };
     match command {
-        Project::List => encode(profile.state.projects()?),
-        Project::Add { path, name } => {
+        Folder::List => encode(profile.state.discover_folders().await?.directories),
+        Folder::Add { path, name } => {
             let path = path.canonicalize().map_err(|_| {
                 Failure::input(
-                    "invalid_project_path",
-                    "Project path must identify an existing directory.",
+                    "invalid_folder_path",
+                    "Folder path must identify an existing directory.",
                 )
             })?;
             let name = name.or_else(|| {
@@ -732,48 +711,47 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
             });
             let name = name.ok_or_else(|| {
                 Failure::input(
-                    "invalid_project_name",
-                    "Specify a nonempty project name up to 128 characters.",
+                    "invalid_folder_name",
+                    "Specify a nonempty folder name up to 128 characters.",
                 )
             })?;
             let directory = path.to_str().filter(|path| {
-                path.len() <= owlspace_types::fleet::MAX_PROJECT_PATH_BYTES
+                path.len() <= owlspace_types::fleet::MAX_FOLDER_PATH_BYTES
                     && !path.chars().any(char::is_control)
             });
             let directory = directory.filter(|_| path.is_dir()).ok_or_else(|| {
                 Failure::input(
-                    "invalid_project_path",
-                    "Project path must be an existing directory with a UTF-8 path of at most 2,048 bytes.",
+                    "invalid_folder_path",
+                    "Folder path must be an existing directory with a UTF-8 path of at most 2,048 bytes.",
                 )
             })?;
-            let project = LocalProject {
-                workspace_id: workspace,
-                directory: ProjectDirectory {
+            let folder = LocalFolder {
+                directory: DiscoveredFolder {
                     name,
                     path: directory.into(),
                 },
             };
-            context.announce("Publish Machine project directories");
-            let edit = |projects: &mut Vec<LocalProject>| {
-                if projects.len() >= MAX_PROJECT_DIRECTORIES
-                    || projects
+            context.announce("Publish Machine folder directories");
+            let edit = |folders: &mut Vec<LocalFolder>| {
+                if folders.len() >= MAX_MACHINE_FOLDERS
+                    || folders
                         .iter()
-                        .any(|other| other.directory.path == project.directory.path)
+                        .any(|other| other.directory.path == folder.directory.path)
                 {
-                    return Err(StateError::ProjectSelection);
+                    return Err(StateError::FolderSelection);
                 }
-                projects.push(project.clone());
-                Ok(project)
+                folders.push(folder.clone());
+                Ok(folder)
             };
             let added = if managed {
                 profile
                     .state
-                    .stage_projects(profile.identity.installation_id, edit)
+                    .stage_folders(profile.identity.installation_id, edit)
                     .await?
             } else {
                 profile
                     .state
-                    .update_projects(&profile.machine()?, profile.identity.installation_id, edit)
+                    .update_folders(&profile.machine()?, profile.identity.installation_id, edit)
                     .await?
             };
             let mut data = encode(added)?;
@@ -781,34 +759,15 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
                 json!(daemon_command::request_reload(&home, &profile.alias).await);
             Ok(data)
         }
-        Project::Remove { project } => {
-            let is_id = project.parse::<Uuid>();
-            let match_paths: BTreeSet<_> = if let Ok(id) = is_id {
-                let snapshot = profile.bindings().await?;
-                snapshot
-                    .bindings
-                    .into_iter()
-                    .filter(|binding| workspace.is_none_or(|id| id == binding.workspace_id))
-                    .flat_map(|binding| binding.projects)
-                    .filter(|project| project.project_id == id)
-                    .flat_map(|project| project.mappings.into_values())
-                    .collect()
-            } else {
-                BTreeSet::from([project])
-            };
+        Folder::Remove { folder } => {
             let selections = profile
                 .state
-                .projects()?
+                .folders()?
                 .into_iter()
-                .filter(|entry| {
-                    workspace.is_none_or(|id| {
-                        entry.workspace_id.is_none_or(|configured| configured == id)
-                    }) && (match_paths.contains(&entry.directory.path)
-                        || (is_id.is_err() && match_paths.contains(&entry.directory.name)))
-                })
+                .filter(|entry| entry.directory.path == folder || entry.directory.name == folder)
                 .collect();
             let selected = context.choose(
-                "project",
+                "folder",
                 selections,
                 |entry| {
                     format!(
@@ -819,26 +778,23 @@ pub(super) async fn project(context: &mut Context<'_>, command: Project) -> Resu
                 },
                 true,
             )?;
-            context.announce("Remove from Machine project directory report");
-            let edit = |projects: &mut Vec<LocalProject>| {
-                let index = projects
+            context.announce("Remove from Machine folder directory report");
+            let edit = |folders: &mut Vec<LocalFolder>| {
+                let index = folders
                     .iter()
-                    .position(|entry| {
-                        entry.directory == selected.directory
-                            && entry.workspace_id == selected.workspace_id
-                    })
-                    .ok_or(StateError::ProjectSelection)?;
-                Ok(projects.remove(index))
+                    .position(|entry| entry.directory == selected.directory)
+                    .ok_or(StateError::FolderSelection)?;
+                Ok(folders.remove(index))
             };
             let removed = if managed {
                 profile
                     .state
-                    .stage_projects(profile.identity.installation_id, edit)
+                    .stage_folders(profile.identity.installation_id, edit)
                     .await?
             } else {
                 profile
                     .state
-                    .update_projects(&profile.machine()?, profile.identity.installation_id, edit)
+                    .update_folders(&profile.machine()?, profile.identity.installation_id, edit)
                     .await?
             };
             let mut data = encode(removed)?;

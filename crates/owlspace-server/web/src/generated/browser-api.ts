@@ -2308,22 +2308,6 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/browser/organizations/{org}/workspaces/{workspace}/default-project": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["set_default_project"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/event-triggers": {
         parameters: {
             query?: never;
@@ -2740,6 +2724,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agent-folders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["get_agent_folders"];
+        put: operations["set_agent_folders"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents": {
         parameters: {
             query?: never;
@@ -2799,22 +2799,6 @@ export interface paths {
         put?: never;
         post: operations["replace_agent_credential"];
         delete: operations["revoke_agent"];
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/default-project": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["set_agent_default_project"];
-        post?: never;
-        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -2941,22 +2925,6 @@ export interface paths {
         };
         get: operations["get_machine_instructions"];
         put: operations["set_machine_instructions"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/project-directories": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["get_project_directories"];
-        put?: never;
         post?: never;
         delete?: never;
         options?: never;
@@ -3106,54 +3074,6 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["update_milestone"];
-        trace?: never;
-    };
-    "/api/browser/organizations/{org}/workspaces/{workspace}/projects": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["list_workspace_projects"];
-        put?: never;
-        post: operations["create_project"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["update_project"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/browser/organizations/{org}/workspaces/{workspace}/projects/{project}/machines/{machine}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get?: never;
-        put: operations["set_project_mapping"];
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
         trace?: never;
     };
     "/api/browser/organizations/{org}/workspaces/{workspace}/reopen": {
@@ -3846,8 +3766,8 @@ export interface components {
         AgentAutoConnect: {
             /** @description A stable Agent registration. Reauthorization retains the existing name and permissions. */
             agent: components["schemas"]["AgentRegistrationRequest"];
-            /** Format: uuid */
-            default_project_id?: string | null;
+            /** @description Initial selection, used only when the Agent is inserted. */
+            folders?: string[];
             harness: components["schemas"]["AutoConnectHarness"];
             /**
              * Format: uuid
@@ -3881,6 +3801,32 @@ export interface components {
             agent_id: string;
             credential: string;
         };
+        AgentFolders: {
+            /** Format: uuid */
+            agent_id: string;
+            /** Format: int64 */
+            folders_revision: number;
+            max_folders: number;
+            name: string;
+            stale_folders: string[];
+            workspace_folders: string[];
+        };
+        AgentFoldersResult: {
+            /** Format: uuid */
+            agent_id: string;
+            applied: boolean;
+            /** Format: int64 */
+            folders_revision: number;
+            status: components["schemas"]["AgentFoldersStatus"];
+        };
+        /** @enum {string} */
+        AgentFoldersStatus: "changed" | "unchanged" | "conflict" | "incompatible" | "stale";
+        AgentFoldersTarget: {
+            /** Format: uuid */
+            agent_id: string;
+            /** Format: int64 */
+            expected_folders_revision: number;
+        };
         /** @enum {string} */
         AgentPermission: "read" | "write" | "automation_write" | "dispatch";
         /** @enum {string} */
@@ -3889,8 +3835,6 @@ export interface components {
             /** Format: uuid */
             agent_id: string;
             credential_active: boolean;
-            /** Format: uuid */
-            default_project_id?: string | null;
             delivery_purposes: components["schemas"]["DeliveryPurpose"][];
             desired_runtime_config?: components["schemas"]["AgentRuntimeConfig"] | null;
             /** @description Whether the caller can target this Agent for automation, independent of presence. */
@@ -3927,7 +3871,6 @@ export interface components {
             max_concurrent_turns?: number | null;
             model?: string | null;
             reasoning_effort?: string | null;
-            workspace_directory_mode?: components["schemas"]["WorkspaceDirectoryMode"] | null;
         };
         AgentRuntimeUsage: {
             account?: components["schemas"]["RuntimeAccountSummary"] | null;
@@ -4137,8 +4080,6 @@ export interface components {
             /** Format: int32 */
             loop_guard_warning_override?: number | null;
             name: string;
-            /** Format: uuid */
-            project_id?: string | null;
         };
         BoardMutation: components["schemas"]["ResourceRevision"] & {
             effective_loop_guard: components["schemas"]["EffectiveLoopGuard"];
@@ -4250,8 +4191,6 @@ export interface components {
         };
         CardFields: {
             description?: string;
-            /** Format: uuid */
-            project_id?: string | null;
             title: string;
         };
         CardFollow: {
@@ -4287,8 +4226,6 @@ export interface components {
             /** Format: uuid */
             parent_card_id?: string | null;
             priority?: components["schemas"]["Priority"];
-            /** Format: uuid */
-            project_id?: string | null;
             title?: string;
         };
         CardRevision: {
@@ -4343,8 +4280,6 @@ export interface components {
             loop_guard_warning_override?: number | null;
             name?: string | null;
             posting_policy?: components["schemas"]["PostingPolicy"] | null;
-            /** Format: uuid */
-            project_id?: string | null;
             /** Format: int64 */
             revision: number;
             /** @description Locale-independent grouping keys in the same order as the displayed tags. */
@@ -4390,8 +4325,6 @@ export interface components {
             loop_guard_warning_override?: number | null;
             name: string;
             posting_policy?: components["schemas"]["PostingPolicy"];
-            /** Format: uuid */
-            project_id?: string | null;
             topic?: string;
         };
         ChannelHistory: {
@@ -4426,8 +4359,6 @@ export interface components {
             /** Format: uuid */
             message_id: string;
         };
-        /** @enum {string} */
-        ChannelProjectSource: "dm" | "agent" | "workspace" | "none";
         ChannelReadCursor: {
             /** Format: int64 */
             last_read_message_seq: number;
@@ -4437,11 +4368,8 @@ export interface components {
         ChannelSnapshot: components["schemas"]["Channel"] & {
             agent_activities: components["schemas"]["ChannelAgentActivity"][];
             can_send?: boolean | null;
-            /** Format: uuid */
-            effective_project_id?: string | null;
             loop_guard_paused?: boolean | null;
             members: components["schemas"]["ChannelMember"][];
-            project_source?: components["schemas"]["ChannelProjectSource"] | null;
         };
         ChannelSummary: components["schemas"]["Channel"] & {
             can_manage?: boolean | null;
@@ -4938,11 +4866,6 @@ export interface components {
             target_workspace_ids?: string[] | null;
             url: string;
         };
-        CreateProjectRoot: {
-            logical_name?: string | null;
-            path: string;
-            primary: boolean;
-        };
         CreateSavedView: {
             /** Format: uuid */
             board_id?: string | null;
@@ -4969,12 +4892,6 @@ export interface components {
             /** @description Lowercase, hex-encoded SHA-256 of the exact payload. */
             sha256: string;
         };
-        CreateWorkspaceProject: {
-            /** Format: uuid */
-            machine_id?: string | null;
-            name: string;
-            roots?: components["schemas"]["CreateProjectRoot"][] | null;
-        };
         /** @enum {string} */
         CreationPolicy: "members_and_admins" | "admins_only";
         /** @enum {string} */
@@ -4982,10 +4899,6 @@ export interface components {
         DefaultAgentSelection: {
             /** Format: uuid */
             default_agent_id?: string | null;
-        };
-        DefaultProjectSelection: {
-            /** Format: uuid */
-            default_project_id?: string | null;
         };
         DefinitionMutation_Label: (components["schemas"]["LabelFields"] & {
             /** Format: date-time */
@@ -5071,6 +4984,10 @@ export interface components {
             available_channels: string[];
             harness: string;
             version?: string | null;
+        };
+        DiscoveredFolder: {
+            name: string;
+            path: string;
         };
         DispatchCard: {
             /** Format: int64 */
@@ -5206,6 +5123,16 @@ export interface components {
             /** Format: int32 */
             replay_retention_days: number;
             space_files: components["schemas"]["StorageUsage"];
+        };
+        FolderInventory: {
+            directories: components["schemas"]["DiscoveredFolder"][];
+            suggestions: components["schemas"]["FolderSuggestion"][];
+        };
+        FolderSuggestion: {
+            harness: string;
+            name?: string | null;
+            /** @description Zero-based indices into the enclosing directory array, in source display order. */
+            roots: number[];
         };
         /** @enum {string} */
         FollowState: "following" | "unfollowed";
@@ -5457,26 +5384,14 @@ export interface components {
             /** Format: int32 */
             value: number;
         };
+        /** @description Browser response visible only to the owner of this attached local Machine. */
+        MachineAgentFolders: {
+            agents: components["schemas"]["AgentFolders"][];
+            inventory: components["schemas"]["FolderInventory"];
+            multi_folder_lanes: components["schemas"]["MultiFolderLane"][];
+        };
         /** @enum {string} */
         MachineKind: "local_daemon" | "managed_service";
-        MachineProjectDirectories: {
-            directories: components["schemas"]["ProjectDirectory"][];
-            mappings: components["schemas"]["MachineProjectMapping"][];
-            projects: components["schemas"]["MachineProjectStatus"][];
-            suggestions?: components["schemas"]["ProjectSuggestion"][] | null;
-        };
-        MachineProjectMapping: {
-            path: string;
-            /** Format: uuid */
-            project_id: string;
-            /** Format: uuid */
-            root_id: string;
-        };
-        MachineProjectStatus: {
-            /** Format: uuid */
-            project_id: string;
-            roots: components["schemas"]["ResolvedProjectRoot"][];
-        };
         MachineRegistration: {
             credential_active: boolean;
             kind: components["schemas"]["MachineKind"];
@@ -5655,6 +5570,12 @@ export interface components {
             /** Format: int64 */
             position: number;
             to: components["schemas"]["CardLocation"];
+        };
+        MultiFolderLane: {
+            /** @description A single-channel harness needs no explicit channel override. */
+            allow_unspecified_channel: boolean;
+            channel: string;
+            harness: string;
         };
         /** @enum {string} */
         NotificationCategory: "needs_action" | "mention" | "system" | "update";
@@ -6081,55 +6002,6 @@ export interface components {
         ProfileUpdate: {
             display_name: string;
         };
-        ProjectDirectory: {
-            name: string;
-            /** @description An exact OS-local path of at most 2,048 UTF-8 bytes. */
-            path: string;
-        };
-        ProjectRoot: {
-            logical_name: string;
-            match_name: string;
-            /** Format: uuid */
-            root_id: string;
-        };
-        ProjectRootMapping: {
-            /** @description A reported path of at most 2,048 UTF-8 bytes. Null removes the mapping. */
-            path?: string | null;
-            /** Format: uuid */
-            root_id: string;
-        };
-        ProjectRootMappings: {
-            roots: components["schemas"]["ProjectRootMapping"][];
-        };
-        ProjectRootResolution: {
-            path: string;
-            /** @enum {string} */
-            status: "mapped";
-        } | {
-            path: string;
-            /** @enum {string} */
-            status: "matched";
-        } | {
-            path: string;
-            /** @enum {string} */
-            status: "stale";
-        } | {
-            /** @enum {string} */
-            status: "ambiguous";
-        } | {
-            /** @enum {string} */
-            status: "missing";
-        } | {
-            path: string;
-            /** @enum {string} */
-            status: "duplicate";
-        };
-        ProjectSuggestion: {
-            harness: string;
-            name?: string | null;
-            /** @description Zero-based indices into the enclosing directory array. The first root is Primary. */
-            roots: number[];
-        };
         PromoteAttachment: {
             /** Format: uuid */
             delivery_id?: string | null;
@@ -6203,11 +6075,6 @@ export interface components {
             expected_revision: number;
             note?: string | null;
         };
-        ResolvedProjectRoot: {
-            resolution: components["schemas"]["ProjectRootResolution"];
-            /** Format: uuid */
-            root_id: string;
-        };
         ResourceName: {
             name: string;
         };
@@ -6230,8 +6097,6 @@ export interface components {
             /** Format: uuid */
             delivery_id: string;
         };
-        /** @enum {string} */
-        RouteResolution: "greenfield_fallback";
         RuntimeAccountChoice: {
             /** @enum {string} */
             mode: "native_default";
@@ -6570,11 +6435,13 @@ export interface components {
             /** Format: uuid */
             workspace_id: string;
         };
-        SetAgentDefaultProject: {
-            /** Format: uuid */
-            default_project_id: string | null;
-            /** Format: uuid */
-            expected_default_project_id: string | null;
+        SetAgentFolders: {
+            folders: string[];
+            targets: components["schemas"]["AgentFoldersTarget"][];
+        };
+        SetAgentFoldersResult: {
+            applied: boolean;
+            targets: components["schemas"]["AgentFoldersResult"][];
         };
         SetAgentRuntimeConfig: components["schemas"]["AgentRuntimeConfig"] | null;
         SetAutoArchivePolicy: {
@@ -6799,7 +6666,6 @@ export interface components {
             intervention_reason?: components["schemas"]["CloudInterventionReason"] | null;
             /** Format: date-time */
             observed_at?: string | null;
-            route_resolution?: components["schemas"]["RouteResolution"] | null;
             status: components["schemas"]["TaskStatus"];
         };
         /** @enum {string} */
@@ -6897,13 +6763,6 @@ export interface components {
             tags?: string[] | null;
         } | {
             /** @enum {string} */
-            action: "set_project";
-            /** Format: int64 */
-            expected_revision: number;
-            /** Format: uuid */
-            project_id?: string | null;
-        } | {
-            /** @enum {string} */
             action: "make_private";
             /** Format: int64 */
             expected_revision: number;
@@ -6952,21 +6811,6 @@ export interface components {
             /** @description Omit to keep the selection; null restores all Workspaces. */
             target_workspace_ids?: string[] | null;
         };
-        UpdateProjectRoot: {
-            logical_name?: string | null;
-            /**
-             * Format: uuid
-             * @description A source Machine for a new root.
-             */
-            machine_id?: string | null;
-            path?: string | null;
-            primary: boolean;
-            /**
-             * Format: uuid
-             * @description An existing root, exclusive with `machine_id` and `path`.
-             */
-            root_id?: string | null;
-        };
         UpdateSavedView: {
             definition: components["schemas"]["SavedViewDefinition"];
             /** Format: int64 */
@@ -6981,12 +6825,6 @@ export interface components {
             /** Format: int64 */
             expected_revision?: number | null;
             files: components["schemas"]["SkillFileInput"][];
-        };
-        UpdateWorkspaceProject: {
-            /** Format: int64 */
-            expected_revision: number;
-            name: string;
-            roots: components["schemas"]["UpdateProjectRoot"][];
         };
         /** @enum {string} */
         ViewGroup: "column" | "none" | "board" | "category" | "priority" | "milestone";
@@ -7025,8 +6863,6 @@ export interface components {
             default_access?: components["schemas"]["DefaultAccess"] | null;
             name: string;
         };
-        /** @enum {string} */
-        WorkspaceDirectoryMode: "direct" | "isolated";
         /** @description A replayable, Workspace-authorized event. */
         WorkspaceEvent: {
             /** Format: uuid */
@@ -7113,21 +6949,6 @@ export interface components {
         };
         WorkspaceMembershipUpdate: {
             role: components["schemas"]["WorkspaceRole"];
-        };
-        WorkspaceProject: {
-            name: string;
-            /** Format: uuid */
-            primary_root_id: string;
-            /** Format: uuid */
-            project_id: string;
-            /** Format: int64 */
-            revision: number;
-            roots: components["schemas"]["ProjectRoot"][];
-        };
-        WorkspaceProjects: {
-            /** Format: uuid */
-            default_project_id?: string | null;
-            projects: components["schemas"]["WorkspaceProject"][];
         };
         /** @enum {string} */
         WorkspaceRole: "viewer" | "member" | "admin";
@@ -15028,42 +14849,6 @@ export interface operations {
             };
         };
     };
-    set_default_project: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                org: string;
-                workspace: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["DefaultProjectSelection"];
-            };
-        };
-        responses: {
-            /** @description Workspace default project updated */
-            204: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
     list_event_triggers: {
         parameters: {
             query?: never;
@@ -16786,6 +16571,86 @@ export interface operations {
             };
         };
     };
+    get_agent_folders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Private directory inventory and Agent folder selections */
+            200: {
+                headers: {
+                    /** @description no-store */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MachineAgentFolders"];
+                };
+            };
+            /** @description Authentication or action failed */
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
+    set_agent_folders: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                machine: string;
+                org: string;
+                workspace: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SetAgentFolders"];
+            };
+        };
+        responses: {
+            /** @description All targets validated and applied */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetAgentFoldersResult"];
+                };
+            };
+            /** @description No target was changed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SetAgentFoldersResult"];
+                };
+            };
+            default: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthFailure"];
+                };
+            };
+        };
+    };
     list_agents: {
         parameters: {
             query?: never;
@@ -17017,44 +16882,6 @@ export interface operations {
         requestBody?: never;
         responses: {
             /** @description Agent Credential revoked */
-            204: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    set_agent_default_project: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                agent: string;
-                machine: string;
-                org: string;
-                workspace: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["SetAgentDefaultProject"];
-            };
-        };
-        responses: {
-            /** @description Agent default project saved */
             204: {
                 headers: {
                     /** @description no-store */
@@ -17475,40 +17302,6 @@ export interface operations {
                 content?: never;
             };
             /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    get_project_directories: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                machine: string;
-                org: string;
-                workspace: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Authorized Machine directories and Workspace project mappings */
-            200: {
-                headers: {
-                    /** @description Start Workspace replay with resource_kind=project after this snapshot */
-                    "x-owlspace-replay-cursor"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["MachineProjectDirectories"];
-                };
-            };
             default: {
                 headers: {
                     [name: string]: unknown;
@@ -18198,155 +17991,6 @@ export interface operations {
                     "application/json": components["schemas"]["KanbanConflict"];
                 };
             };
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    list_workspace_projects: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                org: string;
-                workspace: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Workspace logical projects */
-            200: {
-                headers: {
-                    /** @description Start Workspace replay with resource_kind=project after this snapshot */
-                    "x-owlspace-replay-cursor"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkspaceProjects"];
-                };
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    create_project: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                org: string;
-                workspace: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CreateWorkspaceProject"];
-            };
-        };
-        responses: {
-            /** @description Workspace project created */
-            201: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkspaceProject"];
-                };
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    update_project: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                org: string;
-                project: string;
-                workspace: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["UpdateWorkspaceProject"];
-            };
-        };
-        responses: {
-            /** @description Workspace project definition updated */
-            200: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["WorkspaceProject"];
-                };
-            };
-            /** @description Authentication or action failed */
-            default: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["AuthFailure"];
-                };
-            };
-        };
-    };
-    set_project_mapping: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                machine: string;
-                org: string;
-                project: string;
-                workspace: string;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["ProjectRootMappings"];
-            };
-        };
-        responses: {
-            /** @description Project mapping on this Machine updated */
-            204: {
-                headers: {
-                    /** @description no-store */
-                    "Cache-Control"?: string;
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            /** @description Authentication or action failed */
             default: {
                 headers: {
                     [name: string]: unknown;

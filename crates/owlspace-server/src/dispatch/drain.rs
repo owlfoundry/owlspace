@@ -1,4 +1,7 @@
-use owlspace_types::{fleet::DeliveryPurpose, ws::GatewayPushRequest};
+use owlspace_types::{
+    fleet::{DeliveryPurpose, folder_key},
+    ws::GatewayPushRequest,
+};
 use sqlx::{PgPool, Postgres, Transaction};
 use time::{Duration, OffsetDateTime};
 use tokio::{sync::watch, task::JoinHandle, time::Instant};
@@ -167,12 +170,6 @@ async fn pass_one(
         tx.commit().await?;
         return Ok(Attempt::Performed(1));
     };
-    if d.state != "claimed" && !store::route_matches(&d, &anchor) {
-        store::terminal(&mut tx, k, "superseded", "project_route_changed").await?;
-        dispatch.refresh_route(&mut tx, k, &d).await?;
-        tx.commit().await?;
-        return Ok(Attempt::Performed(1));
-    }
     if let Some(reason) = failure_reason(&d, now) {
         let (_, effects) = dispatch
             .fail(
@@ -214,14 +211,29 @@ async fn pass_one(
     let deadline = d
         .claim_by
         .unwrap_or_else(|| (now + CLAIM_WINDOW).min(d.pending_since + MAX_PENDING_AGE));
-    let route = route(&mut tx, k, &d).await?;
+    let folders = folders(&mut tx, k, &d).await?;
     if Instant::now() >= admission_deadline {
         tx.rollback().await?;
         return Ok(Attempt::Stale);
     }
-    mark_offered(&mut tx, k, generation, epoch, now, deadline).await?;
+    mark_offered(
+        &mut tx,
+        k,
+        generation,
+        epoch,
+        now,
+        deadline,
+        folders.as_ref().map(|(revision, _)| *revision),
+    )
+    .await?;
     tx.commit().await?;
     drop(lane);
+    let route = if d.local() {
+        OfferRoute::Local
+    } else {
+        OfferRoute::Managed
+    };
+    let (folders_revision, folder_keys) = folders.unwrap_or_default();
     let offer = Offer {
         wire_version: owlspace_types::ws::WAKEUP_WIRE_VERSION,
         delivery_id: k.id,
@@ -236,7 +248,8 @@ async fn pass_one(
         channel_id: d.channel_id,
         thread_epoch: d.thread_epoch,
         automation_run_id: d.schedule_run_id.or(d.trigger_run_id),
-        require_project_root: d.requires_project_root().then_some(true),
+        folders_revision,
+        folder_keys,
         route,
     };
     let result = send_offer(dispatch, executor, &candidate, gateway, k, offer, ws).await;
@@ -271,11 +284,12 @@ async fn mark_offered(
     epoch: Option<i64>,
     now: OffsetDateTime,
     deadline: OffsetDateTime,
+    folders_revision: Option<i64>,
 ) -> Result<()> {
     // Offers are still queued in the user-visible projection.
     sqlx::query("UPDATE deliveries SET state='offered',attempt_generation=$4,offer_epoch=$5,
         first_offered_at=COALESCE(first_offered_at,$6),claim_by=$7,attempt_lease_until=$8,retry_at=NULL,
-        receipted_at=NULL,route_resolution=CASE WHEN attempt_generation<>$4 THEN NULL ELSE route_resolution END
+        receipted_at=NULL,offered_folders_revision=$9
         WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
         .bind(k.scope.organization_id)
         .bind(k.scope.workspace_id)
@@ -285,6 +299,7 @@ async fn mark_offered(
         .bind(now)
         .bind(deadline)
         .bind(now + ATTEMPT_LEASE)
+        .bind(folders_revision)
         .execute(&mut **tx)
         .await?;
     Ok(())
@@ -365,24 +380,28 @@ async fn retry(tx: &mut Transaction<'_, Postgres>, k: Key, when: OffsetDateTime)
     Ok(())
 }
 
-async fn route(tx: &mut Transaction<'_, Postgres>, k: Key, d: &Delivery) -> Result<OfferRoute> {
+async fn folders(
+    tx: &mut Transaction<'_, Postgres>,
+    k: Key,
+    d: &Delivery,
+) -> Result<Option<(i64, Vec<String>)>> {
     if !d.local() {
-        return Ok(OfferRoute::Managed);
+        return Ok(None);
     }
-    let Some(project_id) = d.project_id else {
-        return Ok(OfferRoute::Greenfield);
-    };
-    let binding_version = sqlx::query_scalar(
-        "SELECT binding_version FROM machines WHERE (organization_id,id)=($1,$2)",
+    let (revision, paths): (i64, Vec<String>) = sqlx::query_as(
+        "SELECT folders_revision, workspace_folders FROM agents
+        WHERE (organization_id,workspace_id,machine_id,id)=($1,$2,$3,$4) AND removed_at IS NULL",
     )
     .bind(k.scope.organization_id)
+    .bind(k.scope.workspace_id)
     .bind(d.machine_id)
+    .bind(d.target_agent_id)
     .fetch_one(&mut **tx)
     .await?;
-    Ok(OfferRoute::Project {
-        project_id,
-        binding_version,
-    })
+    Ok(Some((
+        revision,
+        paths.iter().map(|path| folder_key(path)).collect(),
+    )))
 }
 
 async fn settle(
@@ -421,44 +440,39 @@ async fn settle(
         tx.commit().await?;
         return Ok(());
     };
-    if store::route_matches(&d, &anchor) {
-        let result = if let Some(epoch) = epoch
-            && result != GatewayAttempt::Gone
-            && store::carrier(&mut tx, k.scope, d.machine_id)
-                .await?
-                .is_none_or(|c| c.epoch != epoch)
-        {
-            GatewayAttempt::Retry
-        } else {
-            result
-        };
-        match result {
-            GatewayAttempt::Gone => {
-                sqlx::query("DELETE FROM ws_connections WHERE (organization_id,workspace_id,machine_id,connection_epoch)=($1,$2,$3,$4)")
-                    .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(d.machine_id).bind(epoch).execute(&mut *tx).await?;
-                retry(&mut tx, k, now + RETRY_DELAY).await?;
-            }
-            GatewayAttempt::Permanent => {
-                let (_, effects) = dispatch
-                    .fail(
-                        &mut tx,
-                        k,
-                        &d,
-                        &anchor,
-                        "executor_refused",
-                        (None, admission.replay_ttl),
-                    )
-                    .await?;
-                tx.commit().await?;
-                dispatch.committed_effects(k.scope, now, effects).await;
-                return Ok(());
-            }
-            GatewayAttempt::Delivered => retry(&mut tx, k, now + RECEIPT_RETRY).await?,
-            GatewayAttempt::Retry => retry(&mut tx, k, now + RETRY_DELAY).await?,
-        }
+    let result = if let Some(epoch) = epoch
+        && result != GatewayAttempt::Gone
+        && store::carrier(&mut tx, k.scope, d.machine_id)
+            .await?
+            .is_none_or(|c| c.epoch != epoch)
+    {
+        GatewayAttempt::Retry
     } else {
-        store::terminal(&mut tx, k, "superseded", "project_route_changed").await?;
-        dispatch.refresh_route(&mut tx, k, &d).await?;
+        result
+    };
+    match result {
+        GatewayAttempt::Gone => {
+            sqlx::query("DELETE FROM ws_connections WHERE (organization_id,workspace_id,machine_id,connection_epoch)=($1,$2,$3,$4)")
+                .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(d.machine_id).bind(epoch).execute(&mut *tx).await?;
+            retry(&mut tx, k, now + RETRY_DELAY).await?;
+        }
+        GatewayAttempt::Permanent => {
+            let (_, effects) = dispatch
+                .fail(
+                    &mut tx,
+                    k,
+                    &d,
+                    &anchor,
+                    "executor_refused",
+                    (None, admission.replay_ttl),
+                )
+                .await?;
+            tx.commit().await?;
+            dispatch.committed_effects(k.scope, now, effects).await;
+            return Ok(());
+        }
+        GatewayAttempt::Delivered => retry(&mut tx, k, now + RECEIPT_RETRY).await?,
+        GatewayAttempt::Retry => retry(&mut tx, k, now + RETRY_DELAY).await?,
     }
     tx.commit().await?;
     Ok(())

@@ -79,6 +79,7 @@ pub enum MachineWsFrame {
     NotAccepted {
         delivery_id: Uuid,
         attempt_generation: i64,
+        folders_revision: i64,
         reason: WakeupRefusalReason,
         /// The daemon has ruled out a transient preparation race.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -96,7 +97,7 @@ pub enum WakeupRefusalReason {
     Capacity,
     Draining,
     Incompatible,
-    ProjectRootsUnavailable,
+    FoldersUnavailable,
     MultiRootUnsupported,
     Deferred,
 }
@@ -109,7 +110,7 @@ pub enum GatewayMachineFrame {
     Wakeup(Box<WakeupOffer>),
 }
 
-pub const WAKEUP_WIRE_VERSION: u32 = 2;
+pub const WAKEUP_WIRE_VERSION: u32 = 3;
 
 /// Credential-free admission envelope. Authorized input is fetched after claim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
@@ -133,9 +134,9 @@ pub struct WakeupOffer {
     pub thread_epoch: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub automation_run_id: Option<Uuid>,
-    /// A local Agent DM must run in the selected project's real Primary directory.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub require_project_root: Option<bool>,
+    pub folders_revision: i64,
+    #[schema(max_items = 64)]
+    pub folder_keys: Vec<String>,
     pub route: WakeupRoute,
 }
 
@@ -143,12 +144,7 @@ pub struct WakeupOffer {
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum WakeupRoute {
     Managed,
-    Greenfield,
-    Project {
-        project_id: Uuid,
-        /// Minimum Machine binding version required to resolve the complete root set.
-        binding_version: i64,
-    },
+    Local,
 }
 
 /// Targeted push to one Machine epoch or explicit Workspace Browser recipients.

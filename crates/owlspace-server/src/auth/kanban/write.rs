@@ -178,7 +178,7 @@ pub(super) async fn update_card(
             CardAction::Update(kanban::CardUpdate {
                 title: fields.title,
                 description: fields.description,
-                project_id: fields.project_id,
+
                 priority: fields.priority.map(Into::into),
                 parent_card_id: fields.parent_card_id,
                 milestone_id: fields.milestone_id,
@@ -565,7 +565,7 @@ pub(crate) const fn location(
 fn board_fields(body: dto::BoardFields) -> kanban::BoardFields {
     kanban::BoardFields {
         name: body.name,
-        project_id: body.project_id,
+
         instructions: body.instructions,
         attention: match body.assigned_agent_attention {
             dto::AssignedAgentAttention::All => kanban::AssignedAgentAttention::All,
@@ -590,7 +590,6 @@ pub(crate) fn card_fields(body: dto::CardFields) -> kanban::CardFields {
     kanban::CardFields {
         title: body.title,
         description: body.description,
-        project_id: body.project_id,
     }
 }
 

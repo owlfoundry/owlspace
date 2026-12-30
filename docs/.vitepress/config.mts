@@ -20,7 +20,7 @@ const guideSections = [
   ]],
   ["Connect agents", "连接 Agent", [
     ["runtimes", "Local runtimes", "本地运行环境"],
-    ["projects-and-fleet", "Projects and Machines", "项目与机器"],
+    ["projects-and-fleet", "Agent folders and Machines", "Agent 文件夹与机器"],
     ["cloud-agents", "Cloud runtimes", "云端运行环境"],
     ["connectors", "Connectors", "连接器"],
   ]],

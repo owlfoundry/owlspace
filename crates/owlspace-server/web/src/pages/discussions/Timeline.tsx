@@ -1,4 +1,3 @@
-import { useQuery } from "@tanstack/react-query";
 import { Tooltip } from "../../components/ui/Tooltip";
 import { codeLabel } from "../../i18n/labels";
 import { acknowledgedHistory } from "../../api/channel-history";
@@ -35,11 +34,9 @@ import {
   useCapabilities,
   type Schema,
 } from "../../api/session";
-import { projectsOptions } from "../../api/projects";
 import type { PromoteOrg } from "../../api/space-files-model";
-import { accessLost, readable } from "../../api/workspace";
+import { accessLost } from "../../api/workspace";
 import { GuardPaused } from "../../components/LoopGuard";
-import { ProjectPicker } from "../../components/ProjectPicker";
 import { formatBytes } from "../../api/format";
 import {
   AgentBadge,
@@ -65,7 +62,6 @@ import {
   useComposerMentions,
   type MentionChoice,
 } from "../../components/ui/ComposerMentions";
-import { FirstDmProject } from "./FirstDmProject";
 import { ChannelSettings } from "./Settings";
 import { useReadCursor } from "./useReadCursor";
 import { useChannelHistory } from "./useChannelHistory";
@@ -412,18 +408,6 @@ export function Timeline({
       currentRoute.current = null;
     };
   }, [locationKey]);
-  const effectiveProjectId = channel.effective_project_id ?? channel.project_id;
-  const projects = useQuery({
-    ...projectsOptions(path),
-    enabled: channel.kind === "dm" && !!effectiveProjectId,
-  });
-  const projectLabel =
-    readable(projects)?.projects.find(
-      ({ project_id }) => project_id === effectiveProjectId,
-    )?.name ??
-    (effectiveProjectId
-      ? t("timeline.agentDmProject")
-      : t("discussions.noDmProject"));
   const mayToggleDm = Boolean(dmVisibility && !channel.dm_agent_removed);
   const toggleDmVisibility = () =>
     mayToggleDm &&
@@ -497,7 +481,6 @@ export function Timeline({
     ? ""
     : `message-${entries.at(-1)?.id ?? ""}`;
   const { interruptedAt } = useWorkspaceProjection();
-  const [dmProject, setDmProject] = useState(false);
   const identity = discussionIdentity(channel, account, people, t);
   const day = (at: string) => formatDate(locale, at, { dateStyle: "full" });
   const ready = history.selected ? history.selectedReady : !!history.tail.data;
@@ -625,18 +608,6 @@ export function Timeline({
           </span>
         }
       >
-        {channel.kind === "dm" && canSend && (
-          <Button
-            size="sm"
-            className="thread-project-pill"
-            title={projectLabel}
-            aria-label={projectLabel}
-            icon={<Icon name="folder" />}
-            onClick={() => setDmProject(true)}
-          >
-            <bdi>{projectLabel}</bdi>
-          </Button>
-        )}
         {!isDm(channel.kind) && unread && lastReadable && (
           <Button
             size="sm"
@@ -687,44 +658,6 @@ export function Timeline({
           </ActionMenu>
         )}
       </WorkBar>
-      {dmProject && channel.kind === "dm" && canSend && (
-        <Dialog
-          open
-          title={t("timeline.agentDmProject")}
-          close={() => setDmProject(false)}
-        >
-          <ProjectPicker
-            scope={path}
-            label={t("timeline.agentDmProject")}
-            selection={channel.project_id ?? null}
-            dmInheritance={
-              effectiveProjectId &&
-              (channel.project_source === "agent" ||
-                channel.project_source === "workspace")
-                ? { id: effectiveProjectId, source: channel.project_source }
-                : null
-            }
-            canSelect
-            canManageProjects={canWrite}
-            onSelect={async (project_id) => {
-              try {
-                required(
-                  await api.PATCH(channelApi, {
-                    params: { path },
-                    body: {
-                      action: "set_project",
-                      expected_revision: channel.revision,
-                      project_id,
-                    },
-                  }),
-                );
-              } finally {
-                await refreshDiscussions(path);
-              }
-            }}
-          />
-        </Dialog>
-      )}
       {!selected &&
         unreadBoundary != null &&
         (historyRows[0]?.seq ?? 0) > unreadBoundary && (
@@ -740,23 +673,6 @@ export function Timeline({
               {t("chat.firstUnread")}
             </Button>
           </div>
-        )}
-      {channel.kind === "dm" &&
-        canWrite &&
-        canSend &&
-        !effectiveProjectId &&
-        channel.thread_epoch === 1 &&
-        !!history.tail.data &&
-        entries.length === 0 &&
-        submission.entries.length === 0 && (
-          <FirstDmProject
-            key={path.channel}
-            path={path}
-            agent={channel.dm_agent_id}
-            people={people}
-            generation={generation}
-            visible={!selected && history.tailFresh}
-          />
         )}
       <div
         className="discussion-history"
@@ -915,7 +831,6 @@ export function Timeline({
                   key={activity.delivery_id}
                   activity={activity}
                   path={path}
-                  project={effectiveProjectId}
                   people={people}
                   canRetry={canWrite && canSend && !readOnly}
                   onError={onError}
@@ -965,7 +880,6 @@ export function Timeline({
           path={path}
           channel={channel}
           people={people}
-          canManageProjects={canWrite}
           close={() => setSettings(false)}
           onError={onError}
         />

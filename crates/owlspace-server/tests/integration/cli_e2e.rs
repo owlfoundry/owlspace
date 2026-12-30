@@ -103,7 +103,7 @@ impl Cli {
     async fn run(&self, args: &[&str], stdin: Option<&str>, expected_exit: i32) -> Value {
         let mut command = Command::new(&self.binary);
         if let Some(bin) = self.fixture_path() {
-            command.env("PATH", bin);
+            command.env("PATH", &bin).env("HOME", bin.parent().unwrap());
         }
         command
             .env("OWLSPACE_HOME", &self.home)
@@ -178,6 +178,12 @@ impl Cli {
             assert_eq!(response["scope"]["workspace_id"], workspace);
         }
         response
+    }
+
+    async fn machine_scoped(&self, args: &[&str], exit: i32) -> Value {
+        let mut all = vec!["--profile", ALIAS];
+        all.extend_from_slice(args);
+        self.run(&all, None, exit).await
     }
 
     fn stored_secret(&self, prefix: &str) -> String {
@@ -344,7 +350,7 @@ async fn pg17_cli_business_commands_and_gateway() {
         cli.workspace,
         AgentCredential::new(&agent_token).unwrap(),
     );
-    project_commands(&cli, &fixture, &owner, machine_id, scratch.path()).await;
+    folder_commands(&cli, &fixture, &owner, machine_id, scratch.path()).await;
     let (board, card) = card_commands(&cli, &fixture, &workspace).await;
     channel_commands(&cli, &workspace, board).await;
     gateway_and_delivery(
@@ -388,7 +394,7 @@ async fn profile_removal(cli: &Cli, f: &Fixture, owner: &Browser, origin: &str) 
     let pending = json!({
         "schema_version":2,
         "workspaces":{(cli.workspace.to_string()):{(Uuid::new_v4().to_string()):{
-            "attempts":{"1":{"agent_id":Uuid::new_v4(),"claim_by":"2026-12-12T00:00:00Z","settled":false}},
+            "attempts":{"1":{"agent_id":Uuid::new_v4(),"claim_by":"2026-12-12T00:00:00Z","evidence":"claim_unknown","settled":false}},
             "invocation":null
         }}}
     }).to_string();
@@ -1110,81 +1116,64 @@ async fn pg17_cli_discards_confirmed_uncommitted_enrollment() {
         .await;
 }
 
-async fn project_commands(cli: &Cli, f: &Fixture, owner: &Browser, machine: Uuid, scratch: &Path) {
+async fn folder_commands(cli: &Cli, f: &Fixture, owner: &Browser, machine: Uuid, scratch: &Path) {
     let root = format!(
         "{BROWSER}/organizations/{}/workspaces/{}",
         f.scope.organization_id, cli.workspace
     );
-    let report = format!("{root}/machines/{machine}/project-directories");
+    let report = format!("{root}/machines/{machine}/agent-folders");
     let path = scratch.join("project");
     fs::create_dir(&path).unwrap();
     let path = path.to_str().unwrap();
-    cli.scoped(&["project", "add", path, "--name", "cli-project"], None, 0)
+    cli.machine_scoped(&["folder", "add", path, "--name", "cli-project"], 0)
         .await;
     let list = cli
-        .run(&["project", "list", "--profile", ALIAS], None, 0)
+        .run(&["folder", "list", "--profile", ALIAS], None, 0)
         .await;
-    assert_eq!(list["data"][0]["path"], path);
+    assert!(
+        list["data"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name":"cli-project","path":path}))
+    );
     let dirs = expect(
         call(&f.app, Method::GET, &report, Value::Null, Some(owner)).await,
         StatusCode::OK,
     )
     .await;
-    assert_eq!(
-        dirs["directories"],
-        json!([{"name":"cli-project","path":path}])
+    assert!(
+        dirs["inventory"]["directories"]
+            .as_array()
+            .unwrap()
+            .contains(&json!({"name":"cli-project","path":path}))
     );
     let second_dir = scratch.join("second-project");
     fs::create_dir(&second_dir).unwrap();
     let second_path = second_dir.to_str().unwrap();
-    cli.scoped(
-        &["project", "add", second_path, "--name", "cli-project"],
-        None,
-        0,
-    )
-    .await;
+    cli.machine_scoped(&["folder", "add", second_path, "--name", "cli-project"], 0)
+        .await;
     let ambiguous = cli
-        .scoped(&["project", "remove", "cli-project"], None, 2)
+        .machine_scoped(&["folder", "remove", "cli-project"], 2)
         .await;
     assert_eq!(ambiguous["reason_codes"], json!(["scope_ambiguous"]));
-    cli.scoped(&["project", "remove", second_path], None, 0)
+    cli.machine_scoped(&["folder", "remove", second_path], 0)
         .await;
-    let project = expect(
-        call(
-            &f.app,
-            Method::POST,
-            &format!("{root}/projects"),
-            json!({"name":"cli-project"}),
-            Some(owner),
-        )
-        .await,
-        StatusCode::CREATED,
-    )
-    .await;
-    let root_id = &project["primary_root_id"];
-    let project = project["project_id"].as_str().unwrap();
-    expect(
-        call(
-            &f.app,
-            Method::PUT,
-            &format!("{root}/projects/{project}/machines/{machine}"),
-            json!({"roots":[{"root_id":root_id,"path":path}]}),
-            Some(owner),
-        )
-        .await,
-        StatusCode::NO_CONTENT,
-    )
-    .await;
-    cli.scoped(&["project", "remove", project], None, 0).await;
+    cli.machine_scoped(&["folder", "remove", path], 0).await;
     let dirs = expect(
         call(&f.app, Method::GET, &report, Value::Null, Some(owner)).await,
         StatusCode::OK,
     )
     .await;
-    assert_eq!(dirs["directories"], json!([]));
+    assert!(
+        dirs["inventory"]["directories"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|entry| entry["path"] != path)
+    );
     assert!(
         Path::new(path).is_dir(),
-        "project removal must not touch local project data"
+        "folder removal must not touch local files"
     );
 }
 
@@ -1683,7 +1672,7 @@ async fn gateway_and_delivery(
                 attempt_generation: offer.attempt_generation,
                 carrier_epoch: epoch,
                 applied_binding_version: version,
-                project_pin_changed: false,
+                folders_revision: 0,
             },
         )
         .await

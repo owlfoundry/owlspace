@@ -14,7 +14,7 @@ Start with the symptom and check each boundary in order. Leave the original Card
 
 1. Confirm the Card is **Ready**. Check the **Execution Agent** field to see which Agent will receive the work. Check that all prerequisites are satisfied and no decision is pending.
 2. Check that the sender has [dispatch authority to that Machine](./security.md), the Machine is attached to this Workspace, and the Agent credential is current.
-3. Run `owlspace daemon status` on the Machine. A connected socket confirms transport connectivity. Run `owlspace doctor --profile PROFILE --probe` to test the connection and supported adapters. Verify the runtime channel, provider login, available capacity, and project mapping.
+3. Run `owlspace daemon status` on the Machine. A connected socket confirms transport connectivity. Run `owlspace doctor --profile PROFILE --probe` to test the connection and supported adapters. Verify the runtime channel, provider login, available capacity, and the Agent’s [workspace folders](./projects-and-fleet.md). For an unavailable folder, have the Machine owner refresh the inventory and reselect or remove missing entries. For a channel that cannot use multiple folders, select at most one or choose a multi-folder channel before retrying.
 4. Check any active claim before requesting another run. If the thread reached its **Automatic run limits**, fix the loop before resuming it.
 
 ## The daemon is offline or its credential was revoked

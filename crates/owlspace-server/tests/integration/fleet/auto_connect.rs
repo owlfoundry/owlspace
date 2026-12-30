@@ -1,41 +1,5 @@
 use super::*;
 
-fn assert_machine_binding_compatible(agent: &Value) {
-    // The v0.14 agent accepts additive sibling fields, but its runtime config is strict.
-    #[derive(Debug, PartialEq, serde::Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct LegacyConfig {
-        harness: Option<String>,
-        channel: Option<String>,
-        model: Option<String>,
-        reasoning_effort: Option<String>,
-        max_concurrent_turns: Option<u32>,
-    }
-    #[derive(serde::Deserialize)]
-    struct LegacyAgent {
-        desired_runtime_config: LegacyConfig,
-    }
-    let decoded: LegacyAgent = serde_json::from_value(agent.clone()).unwrap();
-    assert_eq!(
-        decoded.desired_runtime_config,
-        LegacyConfig {
-            harness: Some("a13n-harness-ui".into()),
-            channel: None,
-            model: Some("first-model".into()),
-            reasoning_effort: Some("high".into()),
-            max_concurrent_turns: None,
-        }
-    );
-    let current: owlspace_types::fleet::MachineBindingAgent =
-        serde_json::from_value(agent.clone()).unwrap();
-    let config = current.runtime_config().unwrap();
-    assert_eq!(
-        config.workspace_directory_mode,
-        Some(owlspace_types::fleet::WorkspaceDirectoryMode::Isolated)
-    );
-    assert_eq!(config.acp_config_options["fast"], "on");
-}
-
 fn request(agent: Uuid) -> Value {
     json!({"agent":{"agent_id":agent,"name":"Auto-connected Agent","permissions":["read","write"]},"harness":"codex"})
 }
@@ -244,11 +208,7 @@ async fn owner_approval_does_not_allow_admin_provider_changes_or_stale_runtime_r
 }
 
 #[tokio::test]
-#[expect(
-    clippy::too_many_lines,
-    reason = "one initial receipt is exercised across commit, claim, edit and cleanup"
-)]
-async fn initial_runtime_and_project_commit_once_and_replay_after_claim_and_cleanup() {
+async fn initial_runtime_and_folders_commit_once_and_replay_after_claim_and_cleanup() {
     let Some((_db, url, pool)) = common::postgres_migrated().await else {
         return;
     };
@@ -256,31 +216,30 @@ async fn initial_runtime_and_project_commit_once_and_replay_after_claim_and_clea
     let (machine, token) = machine(&f, "local_daemon", &[f.scope.workspace_id]).await;
     let path = binding(f.scope, machine);
     let agent = Uuid::new_v4();
-    let create = format!("{}/projects", ws(f.scope));
-    let project = expect(
-        call(
+    let folder = "/private/initial-folder";
+    expect(
+        transport(
             &f.app,
-            Method::POST,
-            &create,
-            json!({"name":"Initial project"}),
-            Some(&f.owner),
+            Method::PUT,
+            &format!("{M}/folders/v2"),
+            json!({"suggestions":[],"directories":[{"name":"initial","path":folder}]}),
+            Some(&token),
         )
         .await,
-        S::CREATED,
+        S::NO_CONTENT,
     )
     .await;
-    let project_id = id(&project, "project_id");
     let body = json!({"agent":{"agent_id":agent,"name":"Initial ACP","permissions":["read","write"]},
-        "harness":"a13n-harness-ui", "intent_id":Uuid::new_v4(), "default_project_id":project_id,
-        "runtime_config":{"model":"first-model","reasoning_effort":"high","workspace_directory_mode":"isolated","acp_config_options":{"fast":"on"}}});
+        "harness":"a13n-harness-ui", "intent_id":Uuid::new_v4(), "folders":[folder],
+        "runtime_config":{"model":"first-model","reasoning_effort":"high","acp_config_options":{"fast":"on"}}});
     let mut invalid = body.clone();
-    invalid["default_project_id"] = json!(Uuid::new_v4());
+    invalid["folders"] = json!(["/unreported"]);
     let approve = |body| {
         let endpoint = format!("{path}/agents/auto-connect");
         let f = &f;
         async move { call(&f.app, Method::POST, &endpoint, body, Some(&f.owner)).await }
     };
-    expect(approve(invalid).await, S::NOT_FOUND).await;
+    expect(approve(invalid).await, S::CONFLICT).await;
     assert_eq!(
         snapshot(&f, &token).await["bindings"][0]["agents"],
         json!([])
@@ -295,16 +254,24 @@ async fn initial_runtime_and_project_commit_once_and_replay_after_claim_and_clea
         .await
     };
     let registered = get().await;
-    assert_eq!(registered["default_project_id"], json!(project_id));
     assert_eq!(
         registered["desired_runtime_config"]["acp_config_options"]["fast"],
         "on"
     );
+    assert!(!registered.to_string().contains(folder));
+    assert!(!snapshot(&f, &token).await.to_string().contains(folder));
+    let private = format!("{path}/agent-folders");
+    let read = || async {
+        expect(
+            call(&f.app, Method::GET, &private, Value::Null, Some(&f.owner)).await,
+            S::OK,
+        )
+        .await
+    };
     assert_eq!(
-        registered["desired_runtime_config"]["workspace_directory_mode"],
-        "isolated"
+        read().await["agents"][0]["workspace_folders"],
+        json!([folder])
     );
-    assert_machine_binding_compatible(&snapshot(&f, &token).await["bindings"][0]["agents"][0]);
     expect(claim(&f, &token, &intent).await, S::OK).await;
     expect(
         call(
@@ -318,23 +285,14 @@ async fn initial_runtime_and_project_commit_once_and_replay_after_claim_and_clea
         S::NO_CONTENT,
     )
     .await;
-    let update = |expected, target| {
-        let endpoint = format!("{endpoint}/default-project");
-        let f = &f;
-        async move {
-            call(
-                &f.app,
-                Method::PUT,
-                &endpoint,
-                json!({"expected_default_project_id":expected,"default_project_id":target}),
-                Some(&f.owner),
-            )
-            .await
-        }
-    };
-    expect(update(None::<Uuid>, None::<Uuid>).await, S::CONFLICT).await;
-    expect(update(Some(project_id), None).await, S::NO_CONTENT).await;
-    expect(update(Some(project_id), None).await, S::NO_CONTENT).await;
+    let folders = read().await;
+    let edit = json!({"folders":[],"targets":[{"agent_id":agent,
+        "expected_folders_revision":folders["agents"][0]["folders_revision"]}]});
+    expect(
+        call(&f.app, Method::PUT, &private, edit, Some(&f.owner)).await,
+        S::OK,
+    )
+    .await;
     sqlx::query("DELETE FROM agent_connect_codes WHERE agent_id=$1")
         .bind(agent)
         .execute(&pool)
@@ -342,19 +300,8 @@ async fn initial_runtime_and_project_commit_once_and_replay_after_claim_and_clea
         .unwrap();
     assert_eq!(expect(approve(body).await, S::CREATED).await, intent);
     let updated = get().await;
-    assert!(updated["default_project_id"].is_null());
+    assert_eq!(read().await["agents"][0]["workspace_folders"], json!([]));
     assert_eq!(updated["desired_runtime_config"]["model"], "edited-model");
-    expect(update(None, Some(project_id)).await, S::NO_CONTENT).await;
-    sqlx::query(
-        "DELETE FROM workspace_projects WHERE organization_id=$1 AND workspace_id=$2 AND id=$3",
-    )
-    .bind(f.scope.organization_id)
-    .bind(f.scope.workspace_id)
-    .bind(project_id)
-    .execute(&pool)
-    .await
-    .unwrap();
-    assert!(get().await["default_project_id"].is_null());
 }
 
 #[tokio::test]

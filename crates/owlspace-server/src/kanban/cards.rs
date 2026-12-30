@@ -17,7 +17,7 @@ pub struct Card {
     pub id: Uuid,
     pub board_id: Uuid,
     pub column_id: Uuid,
-    pub project_id: Option<Uuid>,
+
     pub category: Category,
     pub card_number: i64,
     pub title: String,
@@ -75,7 +75,7 @@ pub struct CardOrganization {
 pub struct CardUpdate {
     pub title: Option<String>,
     pub description: Option<String>,
-    pub project_id: Option<Option<Uuid>>,
+
     pub priority: Option<Priority>,
     pub parent_card_id: Option<Option<Uuid>>,
     pub milestone_id: Option<Option<Uuid>>,
@@ -87,7 +87,7 @@ impl From<CardFields> for CardUpdate {
         Self {
             title: Some(fields.title),
             description: Some(fields.description),
-            project_id: Some(fields.project_id),
+
             ..Self::default()
         }
     }
@@ -97,7 +97,6 @@ impl From<CardFields> for CardUpdate {
 pub struct CardFields {
     pub title: String,
     pub description: String,
-    pub project_id: Option<Uuid>,
 }
 
 pub struct NewCard {
@@ -211,7 +210,7 @@ impl Operation<'_, '_> {
         } = new;
         let source = source_channel_id.zip(source_message_id);
         check_title(&fields.title)?;
-        self.project(fields.project_id).await?;
+
         self.lock_resources(&[location.board.id], &[]).await?;
         self.board_revision(location.board).await?;
         let column = self.checked_column(location).await?;
@@ -233,10 +232,10 @@ impl Operation<'_, '_> {
         .bind(self.scope.workspace_id)
         .fetch_one(&mut **self.tx)
         .await?;
-        sqlx::query("INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,project_id,card_number,title,description,position,
-            priority,parent_card_id,milestone_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13)")
+        sqlx::query("INSERT INTO cards (organization_id,workspace_id,id,board_id,column_id,card_number,title,description,position,
+            priority,parent_card_id,milestone_id) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12)")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(id).bind(column.board_id).bind(column.id)
-            .bind(fields.project_id).bind(number).bind(fields.title.trim()).bind(&fields.description).bind(position)
+            .bind(number).bind(fields.title.trim()).bind(&fields.description).bind(position)
             .bind(organization.priority).bind(organization.parent_card_id).bind(organization.milestone_id)
             .execute(&mut **self.tx).await?;
         self.change_labels(id, &labels, &[]).await?;
@@ -358,15 +357,6 @@ impl Operation<'_, '_> {
         {
             diff.insert("description".into(), json!({"changed": true}));
             card.description = description;
-        }
-        if let Some(project) = fields.project_id.filter(|value| *value != card.project_id) {
-            self.project(project).await?;
-            diff.insert(
-                "project_id".into(),
-                json!({"from": card.project_id, "to": project}),
-            );
-            card.project_id = project;
-            self.card_route_changed = true;
         }
         if let Some(priority) = fields.priority.filter(|value| *value != card.priority) {
             diff.insert(
@@ -563,13 +553,13 @@ impl Operation<'_, '_> {
 
     pub(super) async fn save_card(&mut self, card: &mut Card, rotate: bool) -> Result<()> {
         (card.revision, card.eligibility_generation, card.updated_at) = sqlx::query_as("UPDATE cards
-            SET board_id=$4,column_id=$5,project_id=$6,title=$7,description=$8,position=$9,execution_agent_id=$10,
-                execution_authorizer_account_id=$11,execution_authorizer_principal_id=$12,
-                revision=revision+1,eligibility_generation=eligibility_generation+$13,updated_at=clock_timestamp(),
-                priority=$14,parent_card_id=$15,milestone_id=$16,completed_at=$17
+            SET board_id=$4,column_id=$5,title=$6,description=$7,position=$8,execution_agent_id=$9,
+                execution_authorizer_account_id=$10,execution_authorizer_principal_id=$11,
+                revision=revision+1,eligibility_generation=eligibility_generation+$12,updated_at=clock_timestamp(),
+                priority=$13,parent_card_id=$14,milestone_id=$15,completed_at=$16
             WHERE (organization_id,workspace_id,id)=($1,$2,$3) RETURNING revision, eligibility_generation, updated_at")
             .bind(self.scope.organization_id).bind(self.scope.workspace_id).bind(card.id)
-            .bind(card.board_id).bind(card.column_id).bind(card.project_id).bind(&card.title).bind(&card.description).bind(card.position)
+            .bind(card.board_id).bind(card.column_id).bind(&card.title).bind(&card.description).bind(card.position)
             .bind(card.execution_agent_id).bind(card.execution_authorizer_account_id).bind(card.execution_authorizer_principal_id)
             .bind(i64::from(rotate)).bind(card.priority).bind(card.parent_card_id).bind(card.milestone_id)
             .bind(card.completed_at).fetch_one(&mut **self.tx).await?;
@@ -622,7 +612,7 @@ impl Operation<'_, '_> {
         rotate: bool,
     ) -> Result<Value> {
         let from = (card.board_id, card.column_id, card.category, card.position);
-        self.card_route_changed |= from.0 != target.board_id;
+
         card.board_id = target.board_id;
         card.column_id = target.id;
         card.category = target.category;
@@ -795,7 +785,7 @@ macro_rules! card_joins {
 }
 pub(crate) const CARD_JOINS: &str = card_joins!();
 macro_rules! card_projection {
-    () => { concat!("SELECT c.id,c.board_id,c.column_id,c.project_id,k.category,c.card_number,c.title,c.description,
+    () => { concat!("SELECT c.id,c.board_id,c.column_id,k.category,c.card_number,c.title,c.description,
         c.position,c.revision,c.eligibility_generation,c.execution_agent_id,c.execution_authorizer_account_id,c.execution_authorizer_principal_id,
         c.priority,c.parent_card_id,c.milestone_id,c.completed_at,c.archived_at,c.updated_at, ", card_relationships!(),
         " FROM cards c ", card_joins!(), " ", child_counts!()) };

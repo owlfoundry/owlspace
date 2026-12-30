@@ -18,23 +18,22 @@ use crate::{
     },
 };
 
-type BindingRow = (Uuid, i16, Uuid, Uuid, Json<MachineBindingEntry>);
-type BindingCursor = (Option<Uuid>, i16, Uuid, Uuid);
+type BindingRow = (Uuid, i16, Uuid, Json<MachineBindingEntry>);
+type BindingCursor = (Option<Uuid>, i16, Uuid);
 
 fn parse_binding_cursor(cursor: Option<&str>) -> Result<BindingCursor> {
     let Some(cursor) = cursor else {
-        return Ok((None, 0, Uuid::nil(), Uuid::nil()));
+        return Ok((None, 0, Uuid::nil()));
     };
     let mut fields = cursor.split(':');
     let mut part = || fields.next().ok_or(AuthError::Invalid);
     let workspace = part()?.parse().map_err(|_| AuthError::Invalid)?;
     let kind = part()?.parse().map_err(|_| AuthError::Invalid)?;
     let id = part()?.parse().map_err(|_| AuthError::Invalid)?;
-    let root = part()?.parse().map_err(|_| AuthError::Invalid)?;
-    if !matches!(kind, 0..=2) || fields.next().is_some() {
+    if !matches!(kind, 0..=1) || fields.next().is_some() {
         return Err(AuthError::Invalid);
     }
-    Ok((Some(workspace), kind, id, root))
+    Ok((Some(workspace), kind, id))
 }
 
 type WorkspaceMachineRow = (
@@ -298,11 +297,11 @@ impl AuthService {
         cursor: Option<&str>,
     ) -> Result<MachineBindingPage> {
         const LIMIT: usize = 128;
-        let (workspace, kind, id, root) = parse_binding_cursor(cursor)?;
+        let (workspace, kind, id) = parse_binding_cursor(cursor)?;
         let mut tx = self.begin_read().await?;
         let machine = self.read_machine_credential(&mut tx, bearer).await?;
-        let (current, machine_kind): (i64, String) = sqlx::query_as(
-            "SELECT binding_version, kind FROM machines WHERE (organization_id,id)=($1,$2) AND retired_at IS NULL",
+        let current: i64 = sqlx::query_scalar(
+            "SELECT binding_version FROM machines WHERE (organization_id,id)=($1,$2) AND retired_at IS NULL",
         )
         .bind(machine.organization_id)
         .bind(machine.id)
@@ -313,26 +312,21 @@ impl AuthService {
         }
         let rows: Vec<BindingRow> = sqlx::query_as(
             "WITH bindings AS NOT MATERIALIZED (
-                SELECT b.*, w.name, w.default_project_id FROM workspace_machines b
+                SELECT b.*, w.name FROM workspace_machines b
                 JOIN workspaces w ON (w.organization_id,w.id)=(b.organization_id,b.workspace_id)
                 WHERE (b.organization_id,b.machine_id)=($1,$2) AND b.detached_at IS NULL AND w.status<>'deleted'
             ), page AS (
-                (SELECT b.workspace_id, 0::smallint AS kind, '00000000-0000-0000-0000-000000000000'::uuid AS id, '00000000-0000-0000-0000-000000000000'::uuid AS root,
+                (SELECT b.workspace_id, 0::smallint AS kind, '00000000-0000-0000-0000-000000000000'::uuid AS id,
                     jsonb_build_object('kind','workspace','workspace_id',b.workspace_id,
-                      'name',b.name,'default_agent_id',b.default_agent_id,'default_project_id',b.default_project_id) AS entry
+                      'name',b.name,'default_agent_id',b.default_agent_id) AS entry
                  FROM bindings b
                  WHERE $3::uuid IS NULL OR (b.workspace_id,0) > ($3,$4::smallint)
-                 ORDER BY b.workspace_id LIMIT $8)
+                 ORDER BY b.workspace_id LIMIT $6)
                 UNION ALL
-                (SELECT a.workspace_id, 1::smallint, a.id, '00000000-0000-0000-0000-000000000000'::uuid,
+                (SELECT a.workspace_id, 1::smallint, a.id,
                     jsonb_build_object('kind','agent','workspace_id',a.workspace_id,'agent',jsonb_build_object(
                         'agent_id',a.id,'name',a.name,
-                        'desired_runtime_config',CASE WHEN jsonb_typeof(a.desired_runtime_config) = 'object' THEN jsonb_build_object(
-                            'harness',a.desired_runtime_config->'harness','channel',a.desired_runtime_config->'channel',
-                            'model',a.desired_runtime_config->'model','reasoning_effort',a.desired_runtime_config->'reasoning_effort',
-                            'max_concurrent_turns',a.desired_runtime_config->'max_concurrent_turns') END,
-                        'desired_workspace_directory_mode',a.desired_runtime_config->'workspace_directory_mode',
-                        'desired_acp_config_options',a.desired_runtime_config->'acp_config_options',
+                        'desired_runtime_config',a.desired_runtime_config,
                         'auto_connect_request_id',intent.auto_request_id,'auto_connect_expires_at',intent.expires_at,
                         'auto_connect_harness',intent.approved_harness,
                         'desired_runtime_account',a.desired_runtime_account,'runtime_account_generation',a.runtime_account_generation,
@@ -352,39 +346,26 @@ impl AuthService {
                     ORDER BY c.created_at DESC LIMIT 1
                  ) intent ON true
                  WHERE a.removed_at IS NULL AND ($3 IS NULL OR (a.workspace_id,1,a.id) > ($3,$4,$5::uuid))
-                 ORDER BY a.workspace_id,a.id LIMIT $8)
-                UNION ALL
-                (SELECT r.workspace_id, 2::smallint, r.project_id, r.id,
-                    jsonb_build_object('kind','project_root','workspace_id',r.workspace_id,'project_id',r.project_id,
-                        'primary_root_id',p.primary_root_id,'position',r.position,'path',mm.path,
-                        'root',jsonb_build_object('root_id',r.id,'logical_name',r.logical_name,'match_name',r.match_name))
-                 FROM bindings b JOIN workspace_project_roots r USING (organization_id,workspace_id)
-                 JOIN workspace_projects p ON (p.organization_id,p.workspace_id,p.id)=(r.organization_id,r.workspace_id,r.project_id)
-                 LEFT JOIN workspace_project_machines mm
-                    ON (mm.organization_id,mm.workspace_id,mm.project_id,mm.machine_id,mm.root_id)
-                     = (r.organization_id,r.workspace_id,r.project_id,b.machine_id,r.id)
-                 WHERE $7 AND ($3 IS NULL OR (r.workspace_id,2,r.project_id,r.id) > ($3,$4,$5,$6::uuid))
-                 ORDER BY r.workspace_id,r.project_id,r.id LIMIT $8)
-            ) SELECT * FROM page ORDER BY workspace_id,kind,id,root LIMIT $8",
+                 ORDER BY a.workspace_id,a.id LIMIT $6)
+
+            ) SELECT * FROM page ORDER BY workspace_id,kind,id LIMIT $6",
         )
         .bind(machine.organization_id)
         .bind(machine.id)
         .bind(workspace)
         .bind(kind)
         .bind(id)
-        .bind(root)
-        .bind(machine_kind == MachineKind::LocalDaemon.as_str())
         .bind(i64::try_from(LIMIT + 1).unwrap())
         .fetch_all(&mut *tx)
         .await?;
         tx.commit().await?;
         let next_cursor = (rows.len() > LIMIT).then(|| {
-            let (workspace, kind, id, root, _) = &rows[LIMIT - 1];
-            format!("{workspace}:{kind}:{id}:{root}")
+            let (workspace, kind, id, _) = &rows[LIMIT - 1];
+            format!("{workspace}:{kind}:{id}")
         });
         Ok(MachineBindingPage {
             binding_version: version,
-            entries: rows.into_iter().take(LIMIT).map(|row| row.4.0).collect(),
+            entries: rows.into_iter().take(LIMIT).map(|row| row.3.0).collect(),
             next_cursor,
         })
     }
@@ -733,7 +714,7 @@ pub(super) const AGENT_REGISTRATION_COLUMNS: &str = "a.id, a.name, to_jsonb(a.de
               (a.organization_id, a.workspace_id, a.id, a.credential_version) AND credential.revoked_at IS NULL)) AS credential_active,
     a.permissions @> ARRAY['read'] AS can_read,
     a.permissions @> ARRAY['read','write'] AS can_respond,
-    a.desired_runtime_config, a.observed_runtime_state, a.default_project_id";
+    a.desired_runtime_config, a.observed_runtime_state";
 
 #[derive(sqlx::FromRow)]
 pub(super) struct AgentRegistrationRow {
@@ -743,7 +724,6 @@ pub(super) struct AgentRegistrationRow {
     pub(super) credential_active: bool,
     can_read: bool,
     pub(super) can_respond: bool,
-    default_project_id: Option<Uuid>,
     desired_runtime_config: Option<Json<AgentRuntimeConfig>>,
     observed_runtime_state: Option<Json<ObservedAgentRuntimeState>>,
 }
@@ -760,7 +740,6 @@ impl AgentRegistrationRow {
         let purposes = self.delivery_purposes.0;
         AgentRegistration {
             agent_id: self.id,
-            default_project_id: self.default_project_id,
             name: self.name,
             dm_eligible: eligible && self.can_read && !organization_suspended,
             response_eligible: eligible

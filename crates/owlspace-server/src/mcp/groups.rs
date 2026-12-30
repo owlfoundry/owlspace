@@ -200,8 +200,6 @@ registry! {
     "kanban"."create_saved_view" => Collaboration(Write, Write, Both, true, false, false, Local32, collaboration::Route::new("post", "/saved-views"));
     "kanban"."update_saved_view" => Collaboration(Write, Write, Both, true, false, false, Local32, collaboration::Route::new("patch", "/saved-views/{id}").id("view_id"));
     "kanban"."delete_saved_view" => Collaboration(Write, Write, Both, true, false, false, Local32, collaboration::Route::new("delete", "/saved-views/{id}").id("view_id"));
-    "kanban"."list_projects" => Collaboration(Read, Read, Both, true, false, true, Local32, collaboration::Route::new("get", "/projects"));
-    "kanban"."create_project" => Collaboration(Write, Write, Both, true, false, false, Local32, collaboration::Route::new("post", "/projects"));
     "kanban"."get_card_follow" => Collaboration(Read, Read, Human, true, false, true, Local32, collaboration::Route::new("get", "/cards/{card}/follow"));
     "kanban"."set_card_follow" => Collaboration(Read, Write, Human, true, false, false, Local32, collaboration::Route::new("put", "/cards/{card}/follow"));
     "kanban"."resume_card_guard" => Collaboration(Write, Write, Human, true, true, false, Local32, collaboration::Route::new("post", "/cards/{card}/loop-guard/resume"));

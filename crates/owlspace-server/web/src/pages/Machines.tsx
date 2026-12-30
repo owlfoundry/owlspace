@@ -20,7 +20,7 @@ import {
   type Schema,
 } from "../api/session";
 import { readable } from "../api/workspace";
-import { workspaceMachineOptions } from "../api/projects";
+import { workspaceMachineOptions } from "../api/agent-folders";
 import {
   Button,
   Checkbox,

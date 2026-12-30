@@ -16,27 +16,17 @@ import {
   useNavigationLock,
 } from "../../components/ui/navigation-lock";
 import { useLocale, type Key } from "../../i18n/provider";
-import { useId, useRef, useState } from "react";
+import { useId, useState } from "react";
 import {
-  AgentDirectoryMode,
   AgentOptionEditor,
-  AgentProjectPicker,
-  SelectedAgentFolders,
   preferenceKey,
   rememberOptions,
-  resolveSetupProject,
-  runtimeDirectorySupported,
-  useSetupProjects,
   validOptions,
-  type DirectoryMode,
-  type ProjectDraft,
-  type ProjectReceipts,
 } from "./AgentSetupFields";
 import {
   api,
   appUrl,
   ensureOk,
-  scopedSessionProof,
   useScopeGeneration,
   useSession,
   type Schema,
@@ -52,8 +42,8 @@ import {
   Input,
   Pill,
 } from "../../components/ui";
-import { isRevisionConflict, useAction } from "../../components/ui/action";
-import type { Scope as ProjectScope } from "../../api/workspace-cache";
+import { useAction } from "../../components/ui/action";
+import type { Scope } from "../../api/workspace-cache";
 
 const runtimes: Record<string, { label: string; icon?: string }> = {
   claude: { label: "Claude Code", icon: "claude-color.svg" },
@@ -86,7 +76,7 @@ const runtimes: Record<string, { label: string; icon?: string }> = {
   kiro: { label: "Kiro" },
   windsurf: { label: "Windsurf", icon: "windsurf.svg" },
 };
-export type AgentPath = ProjectScope & { machine: string; agent: string };
+export type AgentPath = Scope & { machine: string; agent: string };
 export type BindingPath = Omit<AgentPath, "agent">;
 export function runtimeName(harness: string) {
   return Object.hasOwn(runtimes, harness)
@@ -371,7 +361,6 @@ export function AgentRuntime({
   const action = useAction();
   const [draft, setDraft] = useState<Partial<RuntimeDraft>>({});
   const [extras, setExtras] = useState<Record<string, string>>();
-  const [mode, setMode] = useState<DirectoryMode>();
   const heading = useId();
   const config = agent.desired_runtime_config;
   const observed = agent.observed_runtime_state;
@@ -406,29 +395,20 @@ export function AgentRuntime({
     effective?.harness === harness && (effective.channel ?? "") === channel
       ? observed?.session_options
       : undefined;
-  const supportsDirectoryMode = runtimeDirectorySupported(
-    harness,
-    harness === "claude" ? values.channel : channel,
-  );
   const switched =
     values.harness !== saved.harness || values.channel !== saved.channel;
   const savedExtras = config?.acp_config_options ?? {};
-  const savedMode = config?.workspace_directory_mode ?? "direct";
   const options = {
     model: values.model,
     reasoning_effort: values.reasoning_effort,
     acp_config_options: extras ?? (switched ? {} : savedExtras),
   };
-  const directoryMode =
-    mode ?? (switched && !supportsDirectoryMode ? "direct" : savedMode);
   const dirty =
     Object.keys(runtimeEdits(saved, values)).length > 0 ||
-    !sameRuntimeExtras(options.acp_config_options, savedExtras) ||
-    directoryMode !== savedMode;
+    !sameRuntimeExtras(options.acp_config_options, savedExtras);
   function discard() {
     setDraft({});
     setExtras(undefined);
-    setMode(undefined);
   }
   useNavigationDraft(edit && dirty, "machine");
   useNavigationLock(action.pending);
@@ -446,8 +426,6 @@ export function AgentRuntime({
     ((Object.keys(saved) as (keyof RuntimeDraft)[]).some(
       (key) => saved[key] && saved[key] !== String(effective[key] ?? ""),
     ) ||
-      (!!config?.workspace_directory_mode &&
-        savedMode !== (effective.workspace_directory_mode ?? "direct")) ||
       Object.entries(savedExtras).some(
         ([key, value]) => effective.acp_config_options?.[key] !== value,
       ));
@@ -457,7 +435,6 @@ export function AgentRuntime({
       value.channel,
       value.model,
       value.reasoning_effort,
-      t(`agentSetup.mode.${value.workspace_directory_mode ?? "direct"}`),
       ...Object.entries(value.acp_config_options ?? {}).map(
         ([key, extra]) => `${key}: ${extra}`,
       ),
@@ -582,8 +559,6 @@ export function AgentRuntime({
               void save({
                 ...replaceRuntime(values),
                 acp_config_options: options.acp_config_options,
-                workspace_directory_mode:
-                  directoryMode === "direct" ? null : directoryMode,
               });
           }}
         >
@@ -605,7 +580,6 @@ export function AgentRuntime({
                   }),
                 );
                 setExtras(undefined);
-                setMode(undefined);
               }}
             >
               <Option value="">{t("runtime.automatic")}</Option>
@@ -626,13 +600,6 @@ export function AgentRuntime({
               ))}
             </Select>
           </Field>
-          {supportsDirectoryMode && (
-            <AgentDirectoryMode
-              mode={directoryMode}
-              onChange={setMode}
-              disabled={action.pending}
-            />
-          )}
           <AgentOptionEditor
             key={JSON.stringify([generation, harness, channel])}
             path={path}
@@ -665,7 +632,6 @@ export function AgentRuntime({
                   onValueChange={(channel) => {
                     set("channel", channel);
                     setExtras(undefined);
-                    setMode(undefined);
                   }}
                 >
                   <Option value="">{t("runtime.automatic")}</Option>
@@ -725,149 +691,6 @@ export function AgentRuntime({
             </div>
           )}
         </form>
-      )}
-    </section>
-  );
-}
-
-export function AgentDefaultProject({
-  path,
-  agent,
-  edit,
-  owner,
-  refresh,
-}: {
-  path: AgentPath;
-  agent: Schema<"AgentRegistration">;
-  edit: boolean;
-  owner: boolean;
-  refresh: () => Promise<unknown>;
-}) {
-  const { t } = useLocale();
-  const action = useAction();
-  const [draft, setDraft] = useState<{
-    base: string | null;
-    choice: ProjectDraft;
-  }>();
-  const receipts = useRef<ProjectReceipts>(new Map());
-  const [projectConflict, setProjectConflict] = useState(false);
-  const { workspace, report } = useSetupProjects(path, owner);
-  const current = agent.default_project_id ?? null;
-  const existing = workspace?.projects?.find(
-    (project) => project.project_id === current,
-  );
-  const saved: ProjectDraft = existing
-    ? { kind: "existing", id: existing.project_id, name: existing.name }
-    : { kind: "inherit" };
-  const changed =
-    !!draft &&
-    (draft.choice.kind === "folders" ||
-      (draft.choice.kind === "existing" ? draft.choice.id : null) !== current);
-  useNavigationDraft(edit && changed, "machine");
-  useNavigationLock(action.pending);
-  function choose(choice: ProjectDraft) {
-    action.clear();
-    setProjectConflict(false);
-    setDraft((prior) => ({ base: prior ? prior.base : current, choice }));
-  }
-  async function saveProject({ base, choice }: NonNullable<typeof draft>) {
-    setProjectConflict(false);
-    const proof = await scopedSessionProof(path);
-    let project: string | null;
-    try {
-      project = await resolveSetupProject(
-        path,
-        choice,
-        proof,
-        receipts.current,
-        workspace?.projects ?? [],
-        report,
-      );
-    } catch (error) {
-      if (choice.kind !== "folders" || !isRevisionConflict(error)) throw error;
-      setProjectConflict(true);
-      return;
-    }
-    ensureOk(
-      (
-        await api.PUT(
-          "/api/browser/organizations/{org}/workspaces/{workspace}/machines/{machine}/agents/{agent}/default-project",
-          {
-            params: { path },
-            headers: proof(),
-            body: {
-              expected_default_project_id: base,
-              default_project_id: project,
-            },
-          },
-        )
-      ).response,
-    );
-    proof();
-    await refresh();
-    setDraft(undefined);
-  }
-  return (
-    <section className="stack agent-default-project">
-      {edit ? (
-        <>
-          <AgentProjectPicker
-            path={path}
-            attached={owner}
-            existingOnly={!owner}
-            harness={
-              agent.observed_runtime_state?.effective.harness ??
-              agent.desired_runtime_config?.harness ??
-              ""
-            }
-            disabled={action.pending}
-            value={draft?.choice ?? saved}
-            onChange={choose}
-          />
-          {draft?.choice.kind === "folders" && (
-            <SelectedAgentFolders
-              value={draft.choice}
-              onChange={choose}
-              disabled={action.pending}
-            />
-          )}
-          {projectConflict && (
-            <p role="alert">{t("agentSetup.projectNameConflict")}</p>
-          )}
-          <ErrorState error={action.error} />
-          {changed && draft && (
-            <div className="row operation-wrap">
-              <Button
-                size="sm"
-                variant="primary"
-                pending={action.pending}
-                disabled={
-                  draft.choice.kind === "folders" && !draft.choice.name.trim()
-                }
-                onClick={() => void action.run(() => saveProject(draft))}
-              >
-                {t("agentSetup.saveProject")}
-              </Button>
-              <Button
-                size="sm"
-                variant="quiet"
-                disabled={action.pending}
-                onClick={() => {
-                  action.clear();
-                  setProjectConflict(false);
-                  setDraft(undefined);
-                }}
-              >
-                {t("agents.discardChanges")}
-              </Button>
-            </div>
-          )}
-        </>
-      ) : (
-        <div className="row spread">
-          <strong>{t("agentSetup.workingProject")}</strong>
-          <span>{existing?.name ?? t("agentSetup.inheritProject")}</span>
-        </div>
       )}
     </section>
   );

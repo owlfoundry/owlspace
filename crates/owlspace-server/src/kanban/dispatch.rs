@@ -265,35 +265,3 @@ pub(crate) async fn fail_delivery_work(
     let effects = op.flush(service.observer).await?;
     Ok((gate, effects))
 }
-
-pub(crate) async fn refresh_delivery_work(
-    auth: &crate::auth::AuthService,
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    scope: WorkspaceScope,
-    card: Uuid,
-) -> Result<()> {
-    let service = Kanban::new(auth);
-    let op = service.operation(tx, scope, super::Actor::SYSTEM);
-    sqlx::query(
-        "UPDATE cards SET eligibility_generation=eligibility_generation+1
-        WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
-    )
-    .bind(scope.organization_id)
-    .bind(scope.workspace_id)
-    .bind(card)
-    .execute(&mut **op.tx)
-    .await?;
-    let (_, effects) = service
-        .dispatch
-        .explicit_work(
-            op.tx,
-            op.authz,
-            scope,
-            card,
-            crate::dispatch::Initiator::System,
-            op.source,
-        )
-        .await?;
-    crate::inbox::record_batch(op.tx, scope, effects.notices).await?;
-    Ok(())
-}

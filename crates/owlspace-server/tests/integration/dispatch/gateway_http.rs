@@ -375,6 +375,8 @@ async fn wakeup(
         "target_agent_id",
         "purpose",
         "claim_by",
+        "folders_revision",
+        "folder_keys",
         "route",
     ]
     .into_iter()
@@ -390,7 +392,7 @@ async fn wakeup(
             .collect::<std::collections::BTreeSet<_>>(),
         expected
     );
-    assert_eq!(offer["route"], json!({"mode":"greenfield"}));
+    assert_eq!(offer["route"], json!({"mode":"local"}));
     offer
 }
 
@@ -604,7 +606,7 @@ async fn rust_gateway_deferred_attention_parks_and_reoffers_after_completion() {
     expect(call(Method::POST, &messages, json!({"expected_thread_epoch":1,"body":"Private deferred contents","mentioned_agent_ids":[agent],"card_ids":[linked.id]})).await, S::CREATED).await;
     let pending = wakeup(&mut socket, machine, agent, "attention", channel.id).await;
     let id = uid(&pending["delivery_id"]);
-    send_frame(&mut socket,json!({"type":"not_accepted","reason":"deferred","delivery_id":id,"attempt_generation":pending["attempt_generation"],"blocker_delivery_id":blocker["delivery_id"],"blocker_claim_generation":held["claim_generation"]})).await;
+    send_frame(&mut socket,json!({"type":"not_accepted","folders_revision":0,"reason":"deferred","delivery_id":id,"attempt_generation":pending["attempt_generation"],"blocker_delivery_id":blocker["delivery_id"],"blocker_claim_generation":held["claim_generation"]})).await;
     ready(&f,"SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=$1 AND state='parked' AND retry_at IS NULL AND claim_by IS NULL)",id).await;
     let blocker_key: (Uuid,Uuid) = sqlx::query_as("SELECT parked_blocker_delivery_id,parked_blocker_claim_generation FROM deliveries WHERE id=$1").bind(id).fetch_one(&f.pool).await.unwrap();
     assert_eq!(
@@ -682,7 +684,7 @@ async fn rust_gateway_deferred_attention_parks_and_reoffers_after_completion() {
     .await;
     let offered = wakeup(&mut socket, machine, agent, "attention", dm).await;
     let id = uid(&offered["delivery_id"]);
-    send_frame(&mut socket,json!({"type":"not_accepted","reason":"capacity","delivery_id":id,"attempt_generation":offered["attempt_generation"]})).await;
+    send_frame(&mut socket,json!({"type":"not_accepted","folders_revision":0,"reason":"capacity","delivery_id":id,"attempt_generation":offered["attempt_generation"]})).await;
     ready(
         &f,
         "SELECT EXISTS(SELECT 1 FROM deliveries WHERE id=$1 AND reason='capacity')",

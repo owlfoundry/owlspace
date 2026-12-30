@@ -53,6 +53,7 @@ const AGENT_CONTEXT_BASELINE_VERSION: i64 = 20_261_215_000_006;
 const CONNECTORS_VERSION: i64 = 20_261_215_000_007;
 const VIEWER_POSTING_VERSION: i64 = 20_261_218_000_001;
 const CHANNEL_TAGS_VERSION: i64 = 20_261_229_000_001;
+const AGENT_FOLDERS_VERSION: i64 = 20_261_230_000_001;
 const DM_VISIBILITY_VERSION: i64 = 20_261_229_000_002;
 
 fn inline(url: &str) -> SecretSource {
@@ -169,7 +170,11 @@ async fn appended_migration_preserves_core_history_for_rolling_verification() {
 }
 
 #[tokio::test]
-async fn project_root_migration_rekeys_legacy_mappings_and_backfills_unmapped_projects() {
+#[expect(
+    clippy::too_many_lines,
+    reason = "exercise the same populated database across both schema boundaries"
+)]
+async fn agent_folders_upgrade_preserves_v015_inventory_and_cleanup_checkpoints() {
     let Some((_db, url, pool)) = postgres_empty().await else {
         return;
     };
@@ -197,7 +202,7 @@ async fn project_root_migration_rekeys_legacy_mappings_and_backfills_unmapped_pr
         .execute(&mut *tx)
         .await
         .unwrap();
-    sqlx::query("INSERT INTO organizations (id,kind,name,default_workspace_id) VALUES ($1,'team','Upgrade',$2)").bind(org).bind(space).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO organizations (id,kind,name,default_workspace_id) VALUES ($1,'fixed','Upgrade',$2)").bind(org).bind(space).execute(&mut *tx).await.unwrap();
     sqlx::query("INSERT INTO workspaces (organization_id,id,name) VALUES ($1,$2,'Upgrade')")
         .bind(org)
         .bind(space)
@@ -225,7 +230,16 @@ async fn project_root_migration_rekeys_legacy_mappings_and_backfills_unmapped_pr
     sqlx::query("INSERT INTO workspace_project_machines (organization_id,workspace_id,project_id,machine_id,path) VALUES ($1,$2,$3,$4,'/legacy/different-basename')").bind(org).bind(space).bind(mapped).bind(machine).execute(&mut *tx).await.unwrap();
     tx.commit().await.unwrap();
 
-    migrations::apply(&inline(&url)).await.unwrap();
+    Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version <= MULTI_ROOT_PROJECTS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
     let roots: Vec<(Uuid, Uuid, String, String, i64)> = sqlx::query_as(
         "SELECT p.id,p.primary_root_id,r.logical_name,r.match_name,p.revision FROM workspace_projects p JOIN workspace_project_roots r
            ON (p.organization_id,p.workspace_id,p.id,p.primary_root_id)=(r.organization_id,r.workspace_id,r.project_id,r.id) ORDER BY p.name",
@@ -272,6 +286,220 @@ async fn project_root_migration_rekeys_legacy_mappings_and_backfills_unmapped_pr
             .await
             .unwrap();
     assert_eq!(row, (mapped, "/legacy/different-basename".into()));
+
+    Migrator::with_migrations(
+        CORE_MIGRATOR
+            .iter()
+            .filter(|m| m.version < AGENT_FOLDERS_VERSION)
+            .cloned()
+            .collect::<Vec<_>>(),
+    )
+    .run(&pool)
+    .await
+    .unwrap();
+    let prior_history: Vec<Vec<u8>> =
+        sqlx::query_scalar("SELECT checksum FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(prior_history.len(), 32);
+    let agent = Uuid::new_v4();
+    let board = Uuid::new_v4();
+    let channel = Uuid::new_v4();
+    let before_idempotency = Uuid::new_v4();
+    let after_idempotency = Uuid::new_v4();
+    let mut tx = pool.begin().await.unwrap();
+    sqlx::query("INSERT INTO agents (organization_id,workspace_id,machine_id,id,owner_account_id,name,delivery_purposes,permissions,default_project_id,desired_runtime_config,observed_runtime_state)
+        VALUES ($1,$2,$3,$4,$5,'Local Agent',ARRAY['attention'],ARRAY['read'],$6,$7,$8)")
+        .bind(org).bind(space).bind(machine).bind(agent).bind(owner).bind(mapped)
+        .bind(json!({"model":"preserved","workspace_directory_mode":"direct"}))
+        .bind(json!({"desired_config_revision":2,"effective":{"model":"preserved","workspace_directory_mode":"direct"}}))
+        .execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO principals (organization_id,workspace_id,id,kind,agent_id) VALUES ($1,$2,$3,'agent',$3)")
+        .bind(org).bind(space).bind(agent).execute(&mut *tx).await.unwrap();
+    let suggestions = json!([{"harness":"codex","name":"Indexed","roots":[0,1]}]);
+    sqlx::query("INSERT INTO machine_project_directories (organization_id,machine_id,slot,name,path,sources)
+        VALUES ($1,$2,2,'Canonical B','C:\\work\\第二','[]'),($1,$2,1,'Canonical A','/legacy/different-basename',$3)")
+        .bind(org).bind(machine).bind(&suggestions).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO boards (organization_id,workspace_id,id,name,project_id) VALUES ($1,$2,$3,'Existing board',$4)")
+        .bind(org).bind(space).bind(board).bind(mapped).execute(&mut *tx).await.unwrap();
+    sqlx::query(
+        "INSERT INTO channels (organization_id,workspace_id,id,kind,name,posting_policy,project_id)
+        VALUES ($1,$2,$3,'public','Existing channel','writers_only',$4)",
+    )
+    .bind(org)
+    .bind(space)
+    .bind(channel)
+    .bind(mapped)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    let historical_channel = Uuid::new_v4();
+    let historical_message = Uuid::new_v4();
+    let historical_failure = Uuid::new_v4();
+    sqlx::query(
+        "INSERT INTO channels (organization_id,workspace_id,id,kind,name,posting_policy,project_id)
+        VALUES ($1,$2,$3,'public','Historical failure','writers_only',$4)",
+    )
+    .bind(org)
+    .bind(space)
+    .bind(historical_channel)
+    .bind(mapped)
+    .execute(&mut *tx)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO channel_messages (organization_id,workspace_id,channel_id,id,seq,entry_kind,thread_epoch,author_account_id,body,mentioned_agent_ids)
+        VALUES ($1,$2,$3,$4,1,'message',1,$5,'Check the project',ARRAY[$6]::uuid[])")
+        .bind(org).bind(space).bind(historical_channel).bind(historical_message).bind(owner).bind(agent).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO deliveries (organization_id,workspace_id,id,machine_id,target_agent_id,purpose,input_kind,actor_kind,authorizer_account_id,correlation_id,channel_id,thread_epoch,source_kind,source_id,route_mode,project_id,state,reason,failure_channel_seq)
+        VALUES ($1,$2,$3,$4,$5,'attention','explicit_mention','system',$6,$3,$7,1,'channel_message',$8,'project',$9,'failed','project_roots_unavailable',1)")
+        .bind(org).bind(space).bind(historical_failure).bind(machine).bind(agent).bind(owner).bind(historical_channel).bind(historical_message).bind(mapped)
+        .execute(&mut *tx).await.unwrap();
+    let deadline = time::OffsetDateTime::UNIX_EPOCH + time::Duration::days(32_000);
+    for state in ["offered", "receipted", "claimed"] {
+        sqlx::query("INSERT INTO deliveries (organization_id,workspace_id,id,machine_id,target_agent_id,purpose,input_kind,actor_kind,authorizer_account_id,correlation_id,channel_id,thread_epoch,route_mode,project_id,state,offer_epoch,receipted_at,attempt_lease_until,claim_by,claim_generation,lease_until)
+            VALUES ($1,$2,$3,$4,$5,'attention','explicit_mention','system',$6,$3,$7,1,'project',$8,$9,1,
+                CASE WHEN $9 <> 'offered' THEN now() END,CASE WHEN $9='offered' THEN now() END,$10,
+                CASE WHEN $9='claimed' THEN gen_random_uuid() END,CASE WHEN $9='claimed' THEN now() END)")
+            .bind(org).bind(space).bind(Uuid::new_v4()).bind(machine).bind(agent).bind(owner).bind(channel).bind(mapped).bind(state).bind(deadline)
+            .execute(&mut *tx).await.unwrap();
+    }
+    sqlx::query("INSERT INTO workspaces (organization_id,id,name,status,deleted_at,cleanup_step)
+        VALUES ($1,$2,'Before idempotency','deleted',now(),52),($1,$3,'After idempotency','deleted',now(),53)")
+        .bind(org).bind(before_idempotency).bind(after_idempotency).execute(&mut *tx).await.unwrap();
+    sqlx::query("INSERT INTO idempotency_records (organization_id,workspace_id,actor_account_id,operation,key,request_hash,result_id,expires_at)
+        VALUES ($1,$2,$3,'upgrade-test','cursor',decode(repeat('00',32),'hex'),$2,now()+interval '1 day')")
+        .bind(org).bind(before_idempotency).bind(owner).execute(&mut *tx).await.unwrap();
+    tx.commit().await.unwrap();
+
+    migrations::apply(&inline(&url)).await.unwrap();
+    assert_full_history(&pool).await;
+    let history: Vec<Vec<u8>> = sqlx::query_scalar(
+        "SELECT checksum FROM _sqlx_migrations WHERE version<$1 ORDER BY version",
+    )
+    .bind(AGENT_FOLDERS_VERSION)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(history, prior_history);
+    let inventory: Vec<(String, String, Value)> =
+        sqlx::query_as("SELECT name,path,sources FROM machine_folders ORDER BY slot")
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+    assert_eq!(
+        inventory,
+        [
+            (
+                "Canonical A".into(),
+                "/legacy/different-basename".into(),
+                suggestions
+            ),
+            ("Canonical B".into(), r"C:\work\第二".into(), json!([])),
+        ]
+    );
+    let stored: (Vec<String>, i64, Value, Value) = sqlx::query_as(
+        "SELECT workspace_folders,folders_revision,desired_runtime_config,observed_runtime_state FROM agents WHERE id=$1",
+    ).bind(agent).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        stored,
+        (
+            vec![],
+            0,
+            json!({"model":"preserved"}),
+            json!({"desired_config_revision":2,"effective":{"model":"preserved"}})
+        )
+    );
+    let cleanup: Vec<(i16, bool)> = sqlx::query_as("SELECT cleanup_step, EXISTS (SELECT 1 FROM idempotency_records r WHERE r.workspace_id=w.id)
+        FROM workspaces w WHERE id IN ($1,$2) ORDER BY cleanup_step")
+        .bind(before_idempotency).bind(after_idempotency).fetch_all(&pool).await.unwrap();
+    assert_eq!(cleanup, [(51, true), (52, false)]);
+    let attempts: Vec<(String, String, bool, bool, Option<i64>, time::OffsetDateTime)> = sqlx::query_as(
+        "SELECT state,route_mode,receipted_at IS NOT NULL,offer_epoch IS NOT NULL,offered_folders_revision,claim_by FROM deliveries WHERE channel_id=$1 ORDER BY state",
+    ).bind(channel).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        attempts,
+        [
+            ("claimed".into(), "local".into(), true, true, None, deadline),
+            (
+                "pending".into(),
+                "local".into(),
+                false,
+                false,
+                None,
+                deadline
+            ),
+            (
+                "pending".into(),
+                "local".into(),
+                false,
+                false,
+                None,
+                deadline
+            ),
+        ]
+    );
+    assert_migrated_folder_failure_is_retryable(
+        &url,
+        org,
+        space,
+        historical_channel,
+        historical_failure,
+    )
+    .await;
+    let removed: bool = sqlx::query_scalar("SELECT to_regclass('workspace_projects') IS NULL AND to_regclass('workspace_project_roots') IS NULL
+        AND to_regclass('workspace_project_machines') IS NULL AND NOT EXISTS (SELECT FROM information_schema.columns
+            WHERE table_schema='public' AND table_name IN ('workspaces','agents','boards','cards','channels','deliveries')
+              AND column_name IN ('project_id','default_project_id','route_resolution'))")
+        .fetch_one(&pool).await.unwrap();
+    assert!(removed);
+    let valid: Vec<bool> = sqlx::query_scalar("SELECT owlspace_valid_workspace_folders(folders) FROM (VALUES
+        (1,ARRAY['/Data','/data','/数据']), (2,ARRAY['/same','/same']), (3,ARRAY['/good',NULL]), (4,ARRAY[['/a'],['/b']]),
+        (5,ARRAY[repeat('你',683)]), (6,ARRAY(SELECT '/f/'||x FROM generate_series(1,65) x))) AS f(position,folders) ORDER BY position")
+        .fetch_all(&pool).await.unwrap();
+    assert_eq!(valid, [true, false, false, false, false, false]);
+}
+
+async fn assert_migrated_folder_failure_is_retryable(
+    url: &str,
+    org: Uuid,
+    workspace: Uuid,
+    channel: Uuid,
+    delivery: Uuid,
+) {
+    use axum::http::Method;
+    use common::auth::{BROWSER, build, call, expect, registration, session};
+
+    let (app, _) = build(ServerConfig {
+        mode: ServerMode::All,
+        database_url: Some(inline(url)),
+        auth_local_password_enabled: true,
+        auth_local_signup_enabled: true,
+        ..ServerConfig::default()
+    })
+    .await;
+    let (reader, _) = session(
+        call(
+            &app,
+            Method::POST,
+            &format!("{BROWSER}/auth/signup"),
+            registration("upgrade-reader@example.test"),
+            None,
+        )
+        .await,
+    )
+    .await;
+    let path = format!("{BROWSER}/organizations/{org}/workspaces/{workspace}/channels/{channel}");
+    let snapshot = expect(
+        call(&app, Method::GET, &path, Value::Null, Some(&reader)).await,
+        StatusCode::OK,
+    )
+    .await;
+    let activity = &snapshot["agent_activities"][0];
+    assert_eq!(activity["delivery_id"], json!(delivery));
+    assert_eq!(activity["status"], "failed");
+    assert_eq!(activity["reason"], "folders_unavailable");
+    assert_eq!(activity["retryable"], true);
 }
 
 #[tokio::test]
@@ -711,6 +939,7 @@ async fn assert_full_history(pool: &PgPool) {
             CHANNEL_TAGS_VERSION,
             DM_VISIBILITY_VERSION,
             20_261_229_000_003,
+            AGENT_FOLDERS_VERSION,
         ]
     );
     migrations::verify(pool).await.unwrap();
@@ -744,8 +973,7 @@ async fn assert_baseline_tables(pool: &PgPool) {
         "workspace_machines",
         "agents",
         "agent_connect_codes",
-        "machine_project_directories",
-        "workspace_project_roots",
+        "machine_folders",
         "machine_runtime_observations",
         "machine_runtime_slots",
         "machine_runtime_accounts",
@@ -813,11 +1041,7 @@ async fn assert_baseline_columns(pool: &PgPool) {
         ),
         ("agents", "observed_runtime_state", ("jsonb", "YES", None)),
         ("agents", "desired_runtime_config", ("jsonb", "YES", None)),
-        (
-            "machine_project_directories",
-            "slot",
-            ("smallint", "NO", None),
-        ),
+        ("machine_folders", "slot", ("smallint", "NO", None)),
         (
             "cloud_service_connections",
             "workspace_scope",
@@ -912,7 +1136,6 @@ async fn assert_baseline_constraints_and_seed(pool: &PgPool) {
     }
     for name in [
         "organizations_default_workspace_fk",
-        "workspaces_default_project_fk",
         "workspace_machines_default_agent_fk",
         "principals_agent_fk",
         "cards_execution_assignee_fk",

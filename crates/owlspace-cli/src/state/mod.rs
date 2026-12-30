@@ -38,14 +38,12 @@ pub use ledger::{
     Attempt, AttemptKey, DeliveryLedger, InvocationIntent, PendingOutcome, ThreadMap,
 };
 pub(crate) use ledger::{
-    AttemptPlan, CurrentThread, Evidence, InvocationRef, ProjectPin, RoutePin, ScopeKey,
-    ThreadScope,
+    AttemptPlan, CurrentThread, Evidence, InvocationRef, ScopeKey, ThreadScope, WorkspacePin,
 };
-pub use profiles::{LocalProject, MAX_PROJECT_DIRECTORIES, PreparedPurge};
+pub use profiles::{LocalFolder, MAX_MACHINE_FOLDERS, PreparedPurge};
 pub(crate) use runtime::AccountSelection;
 pub use runtime::{
-    AgentConfigs, AgentKey, BindingConfig, EffectiveRuntimeConfig, WorkspaceRoute,
-    merge_runtime_config,
+    AgentConfigs, AgentKey, BindingConfig, EffectiveRuntimeConfig, merge_runtime_config,
 };
 use storage::Format;
 pub(crate) use storage::Lock;
@@ -78,6 +76,10 @@ pub enum StateError {
     FutureSchema { version: u32 },
     #[error("invalid local state document")]
     InvalidState,
+    #[error(
+        "pending v2 delivery recovery: drain this profile with the previous CLI before upgrading; do not delete its ledger"
+    )]
+    ExecutionUpgradePending,
     #[error("profile is missing or not activated")]
     ProfileMissing,
     #[error("profile is drained pending local removal")]
@@ -116,9 +118,9 @@ pub enum StateError {
         origin: String,
     },
     #[error("the project selection is missing, invalid, or ambiguous")]
-    ProjectSelection,
+    FolderSelection,
     #[error("Core accepted the project directory report, but local state could not be saved")]
-    ProjectReportCommitted,
+    FolderReportCommitted,
     #[error("delivery attempt does not match its durable fence")]
     AttemptMismatch,
     #[error("the profile has reached its unresolved delivery ledger limit")]
@@ -789,8 +791,11 @@ impl StateHome {
             // An inactive or pending-enrollment directory can still have a ledger.
             // Validate both documents even when the profile is not active.
             profile.active_profile()?;
-            let ledger = profile.ledger()?;
-            pending |= ledger.blocks_drain();
+            match profile.ledger() {
+                Ok(ledger) => pending |= ledger.blocks_drain(),
+                Err(StateError::ExecutionUpgradePending) => pending = true,
+                Err(error) => return Err(error),
+            }
         }
         Ok(!pending)
     }
@@ -1007,7 +1012,7 @@ impl ProfileState {
         self.dir.parent().and_then(Path::parent)
     }
 
-    pub(crate) fn isolated_workspace(
+    pub(crate) fn builtin_workspace(
         &self,
         machine: Uuid,
         workspace: Uuid,

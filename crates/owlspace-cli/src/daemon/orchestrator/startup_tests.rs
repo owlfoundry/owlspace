@@ -104,6 +104,9 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
     let operation_id = Uuid::new_v4();
     let claim_generation = Uuid::new_v4();
     let state = home.profile(&alias).unwrap();
+    let cwd = state
+        .builtin_workspace(profile.machine_id, workspace_id, agent, true)
+        .unwrap();
     state
         .sync_agents(&MachineBindingSnapshot {
             runtime_option_catalog_request: None,
@@ -114,8 +117,6 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                 workspace_id,
                 workspace_name: "test".into(),
                 default_agent_id: Some(agent),
-                default_project_id: None,
-                projects: Vec::new(),
                 agents: vec![MachineBindingAgent {
                     auto_connect_request_id: None,
                     auto_connect_expires_at: None,
@@ -126,8 +127,6 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
                     runtime_account_policy_revision: None,
                     runtime_account_generation: 0,
                     runtime_account_eligible: true,
-                    desired_workspace_directory_mode: None,
-                    desired_acp_config_options: None,
                     desired_runtime_config: None,
                 }],
             }],
@@ -162,14 +161,14 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
             board_id: Some(board_id),
             channel_id: None,
             thread_epoch: None,
-            require_project_root: None,
+            folders_revision: 0,
+            folder_keys: Vec::new(),
             automation_run_id: None,
-            route: WakeupRoute::Greenfield,
+            route: WakeupRoute::Local,
         },
-        pin: crate::state::RoutePin {
-            mode: owlspace_types::fleet::WorkspaceDirectoryMode::Direct,
+        pin: crate::state::WorkspacePin {
             cwd: cwd.clone(),
-            project: None,
+            additional_dirs: Vec::new(),
         },
         applied_binding_version: 1,
         account: crate::state::AccountSelection::default(),
@@ -215,13 +214,13 @@ async fn cold_inventory_defers_native_receipt_but_replays_saved_terminal_report(
     let (publish, settings) = watch::channel(Settings {
         overrides: AgentConfigs::default(),
         inventory: InventoryState::Unprobed,
-        directories: crate::daemon::projects::DirectoryInventory::default(),
+        directories: crate::daemon::folders::DirectoryInventory::default(),
     });
     let (_applied, applied) = watch::channel(Applied {
         version: Some(1),
         ..Applied::default()
     });
-    let (_epoch, epoch) = watch::channel(Some(1));
+    let (_epoch, epoch) = crate::daemon::carrier::test_link(1);
     let (_epochs, epochs) = watch::channel([(workspace_id, epoch)].into());
     let (_stop, stop) = watch::channel(false);
     let mut engine = Engine::new(Arc::new(Context {

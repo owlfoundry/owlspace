@@ -179,8 +179,6 @@ pub(super) struct CreateCard {
     #[arg(long)]
     column: String,
     #[arg(long)]
-    project: Option<String>,
-    #[arg(long)]
     milestone: Option<String>,
     #[arg(long = "label")]
     labels: Vec<String>,
@@ -337,10 +335,6 @@ pub(super) async fn create_card(context: &mut Context<'_>, args: CreateCard) -> 
     with_workspace!(&workspace, client => {
         let board = shortcut_board(context, client, true).await?;
         let column = column(client, board.id, &args.column).await?;
-        let project_id = if let Some(selector) = args.project.as_deref() {
-            let projects = client.list_projects().await?.projects;
-            Some(unique("Project", selector, projects.iter().map(|p| (p.project_id, p.name.as_str(), p.project_id)))?)
-        } else { None };
         let milestone_id = if let Some(selector) = args.milestone.as_deref() {
             let milestones = client.list_milestones().await?;
             Some(unique("Milestone", selector, milestones.iter().filter(|m| m.archived_at.is_none()).map(|m| (m.id, m.fields.name.as_str(), m.id)))?)
@@ -353,7 +347,7 @@ pub(super) async fn create_card(context: &mut Context<'_>, args: CreateCard) -> 
         let result = client.create_card(board.id, &dto::CreateCard {
             column_id: column.id, revisions: dto::ColumnRevisions { expected_board_revision: board.revision, expected_column_revision: column.revision },
             position: args.position, source_channel_id: None, source_message_id: None, priority: args.priority, parent_card_id: None,
-            milestone_id, label_ids, fields: dto::CardFields { project_id, title: args.title, description: args.description },
+            milestone_id, label_ids, fields: dto::CardFields { title: args.title, description: args.description },
         }).await;
         let mut outcome = write_result(result, None);
         if let Err(failure) = &mut outcome && failure.reason == "revision_conflict" {

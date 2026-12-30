@@ -7,7 +7,6 @@ use owlspace_client::{
 };
 use owlspace_types::{
     NotificationCategory, NotificationIdsRequest,
-    fleet::WorkspaceProjectName,
     identity::{DirectoryAgent, DirectoryMember, WhoAmI},
 };
 use uuid::Uuid;
@@ -205,28 +204,6 @@ fn require_new_cursor<T: std::hash::Hash + Eq>(seen: &mut HashSet<T>, next: T) -
             "Directory pagination repeated a cursor; no complete match set is available.",
         ))
     }
-}
-
-#[derive(Subcommand)]
-pub(super) enum Project {
-    List,
-    Create {
-        #[arg(long)]
-        name: String,
-    },
-}
-
-pub(super) async fn projects(context: &mut Context<'_>, command: Project) -> Result {
-    let workspace = context
-        .workspace(
-            matches!(command, Project::Create { .. }),
-            Authority::Workspace,
-        )
-        .await?;
-    with_workspace!(&workspace, client => match command {
-        Project::List => encode(client.list_projects().await?),
-        Project::Create { name } => encode(client.create_project(&WorkspaceProjectName { name }).await?),
-    })
 }
 
 #[derive(Args)]

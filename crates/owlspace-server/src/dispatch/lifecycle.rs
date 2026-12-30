@@ -1,6 +1,4 @@
-use owlspace_types::dispatch::{
-    ClaimDelivery, DeliveryAccountPin, DeliveryFailureReason, RouteResolution,
-};
+use owlspace_types::dispatch::{ClaimDelivery, DeliveryAccountPin, DeliveryFailureReason};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use sqlx::{Postgres, Transaction};
@@ -27,7 +25,7 @@ pub(super) struct ClaimBinding {
     version: i64,
     account_slot: Option<Uuid>,
     account_generation: Option<i64>,
-    project_pin_changed: bool,
+    folders_revision: i64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -111,7 +109,7 @@ pub enum Refusal {
     Draining,
     Incompatible,
     ConfirmedIncompatible,
-    ProjectRootsUnavailable,
+    FoldersUnavailable,
     MultiRootUnsupported,
     Deferred(AttentionBlocker),
 }
@@ -164,7 +162,7 @@ pub enum Reconciliation {
 pub enum CompletionOutcome {
     Succeeded,
     Failed,
-    ProjectRootsUnavailable,
+    FoldersUnavailable,
     MultiRootUnsupported,
     BusinessSkip(BusinessSkipReason),
 }
@@ -173,7 +171,7 @@ impl CompletionOutcome {
     const fn failure_reason(self) -> Option<&'static str> {
         match self {
             Self::Failed => Some("executor_failed"),
-            Self::ProjectRootsUnavailable => Some("project_roots_unavailable"),
+            Self::FoldersUnavailable => Some("folders_unavailable"),
             Self::MultiRootUnsupported => Some("multi_root_unsupported"),
             _ => None,
         }
@@ -252,15 +250,17 @@ impl Dispatch {
     pub async fn not_accepted(
         &self,
         fence: CarrierFence,
+        folders_revision: i64,
         refusal: Refusal,
     ) -> Result<TransportDisposition> {
-        self.transport(fence, Some(refusal)).await
+        self.transport(fence, Some((folders_revision, refusal)))
+            .await
     }
 
     async fn transport(
         &self,
         fence: CarrierFence,
-        refusal: Option<Refusal>,
+        refusal: Option<(i64, Refusal)>,
     ) -> Result<TransportDisposition> {
         let key = fence.attempt.key();
         let (mut tx, d, admission) = store::lock_with_policy(
@@ -276,8 +276,23 @@ impl Dispatch {
         {
             return Err(DeliveryError::Stale);
         }
-        store::check_carrier(&mut tx, key, &d, fence.carrier_epoch).await?;
-        self.set_transport(tx, key, d, refusal, false, admission.replay_ttl)
+        let (refusal, after_receipt) = if let Some((revision, refusal)) = refusal {
+            if d.local() {
+                store::check_folders_revision(&mut tx, key, &d, revision).await?;
+            }
+            let terminal_folder_failure = matches!(
+                refusal,
+                Refusal::FoldersUnavailable | Refusal::MultiRootUnsupported
+            );
+            if terminal_folder_failure && (!d.local() || d.state == "claimed") {
+                return Err(DeliveryError::Stale);
+            }
+            (Some(refusal), terminal_folder_failure)
+        } else {
+            (None, false)
+        };
+        store::check_carrier(&mut tx, key, &d, fence.carrier_epoch, after_receipt).await?;
+        self.set_transport(tx, key, d, refusal, after_receipt, admission.replay_ttl)
             .await
     }
 
@@ -288,6 +303,12 @@ impl Dispatch {
         refusal: Option<Refusal>,
         cloud_offer: Option<&super::Offer>,
     ) -> Result<TransportDisposition> {
+        if matches!(
+            refusal,
+            Some(Refusal::FoldersUnavailable | Refusal::MultiRootUnsupported)
+        ) {
+            return Err(DeliveryError::Stale);
+        }
         let key = attempt.key();
         let (mut tx, d, admission) = self.agent_tx(caller, key, Policy::Read).await?;
         if d.attempt_generation != attempt.attempt_generation
@@ -317,20 +338,16 @@ impl Dispatch {
         Ok(result)
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "transport admission and workflow effects share one fence and transaction"
-    )]
     async fn set_transport(
         &self,
         mut tx: Transaction<'_, Postgres>,
         key: Key,
         d: Delivery,
         refusal: Option<Refusal>,
-        deferred_after_receipt: bool,
+        after_receipt: bool,
         replay_ttl: std::result::Result<Duration, AuthorityError>,
     ) -> Result<TransportDisposition> {
-        if d.state == "claimed" || (d.state == "receipted" && !deferred_after_receipt) {
+        if d.state == "claimed" || (d.state == "receipted" && !after_receipt) {
             if refusal.is_none() {
                 ObserverEffects::committed(d.claim_by);
             }
@@ -343,24 +360,8 @@ impl Dispatch {
             .ok_or(DeliveryError::Stale)?;
         let s = key.scope;
         let terminal = match refusal {
-            Some(Refusal::ProjectRootsUnavailable | Refusal::MultiRootUnsupported) => {
-                let project = d
-                    .project_id
-                    .filter(|_| d.local())
-                    .ok_or(DeliveryError::Stale)?;
-                if !d.requires_project_root()
-                    && !super::route::project_is_multi(&mut tx, s, project).await?
-                {
-                    return Err(DeliveryError::Stale);
-                }
-                Some(
-                    if matches!(refusal, Some(Refusal::ProjectRootsUnavailable)) {
-                        "project_roots_unavailable"
-                    } else {
-                        "multi_root_unsupported"
-                    },
-                )
-            }
+            Some(Refusal::FoldersUnavailable) => Some("folders_unavailable"),
+            Some(Refusal::MultiRootUnsupported) => Some("multi_root_unsupported"),
             Some(Refusal::ConfirmedIncompatible) => Some("executor_refused"),
             Some(Refusal::Incompatible) if !d.local() || d.legacy_incompatible_retried => {
                 Some("executor_refused")
@@ -371,7 +372,6 @@ impl Dispatch {
             let anchor = self
                 .live_anchor(&mut tx, key, &d, true)
                 .await?
-                .filter(|anchor| store::route_matches(&d, anchor))
                 .ok_or(DeliveryError::Stale)?;
             let (_, effects) = self
                 .fail(&mut tx, key, &d, &anchor, reason, (None, replay_ttl))
@@ -407,7 +407,8 @@ impl Dispatch {
                     return Err(DeliveryError::Stale);
                 }
                 sqlx::query("UPDATE deliveries SET state='parked',reason='deferred',retry_at=NULL,claim_by=NULL,
-                    attempt_lease_until=NULL,lease_until=NULL,parked_blocker_delivery_id=$4,parked_blocker_claim_generation=$5
+                    attempt_lease_until=NULL,lease_until=NULL,offered_folders_revision=NULL,
+                    parked_blocker_delivery_id=$4,parked_blocker_claim_generation=$5
                     WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
                     .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(blocker.delivery_id).bind(blocker.claim_generation)
                     .execute(&mut *tx).await?;
@@ -420,7 +421,7 @@ impl Dispatch {
                     Refusal::Incompatible => ("incompatible", true),
                     Refusal::ConfirmedIncompatible
                     | Refusal::Deferred(_)
-                    | Refusal::ProjectRootsUnavailable
+                    | Refusal::FoldersUnavailable
                     | Refusal::MultiRootUnsupported => unreachable!(),
                 };
                 let delay = if legacy {
@@ -430,7 +431,7 @@ impl Dispatch {
                 };
                 let retry = claim_by.min(now + delay);
                 sqlx::query("UPDATE deliveries SET state='pending',reason=$4,retry_at=$5,attempt_lease_until=NULL,
-                    transport_refusal_count=least(transport_refusal_count+(NOT $6::boolean)::int,5),
+                    offered_folders_revision=NULL,transport_refusal_count=least(transport_refusal_count+(NOT $6::boolean)::int,5),
                     legacy_incompatible_retried=legacy_incompatible_retried OR $6
                     WHERE (organization_id,workspace_id,id)=($1,$2,$3)")
                     .bind(s.organization_id).bind(s.workspace_id).bind(key.id).bind(reason).bind(retry).bind(legacy)
@@ -450,13 +451,14 @@ impl Dispatch {
         &self,
         bearer: &str,
         attempt: AttemptFence,
-        applied_binding_version: Option<i64>,
+        applied_binding: Option<(i64, i64)>,
     ) -> Result<Claim> {
         self.claim_as(
             Executor::Agent(bearer),
             attempt,
-            applied_binding_version.map(|version| ClaimBinding {
+            applied_binding.map(|(version, folders_revision)| ClaimBinding {
                 version,
+                folders_revision,
                 ..ClaimBinding::default()
             }),
             None,
@@ -477,7 +479,7 @@ impl Dispatch {
                 version: request.applied_binding_version,
                 account_slot: request.runtime_account_slot,
                 account_generation: request.runtime_account_generation,
-                project_pin_changed: request.project_pin_changed,
+                folders_revision: request.folders_revision,
             }),
             Some(request.carrier_epoch),
         )
@@ -527,10 +529,6 @@ impl Dispatch {
         }
         let now = store::now(&mut tx).await?;
         if d.route_superseded() {
-            admission.write?;
-            self.refresh_route(&mut tx, k, &d).await?;
-            tx.commit().await?;
-            self.committed(Some(now));
             return Err(DeliveryError::RoutingStale);
         }
         if !d.claimable(now) {
@@ -555,45 +553,18 @@ impl Dispatch {
         } else {
             None
         };
-        let Some(anchor) = anchor else {
+        if anchor.is_none() {
             store::terminal(&mut tx, k, "superseded", "admission_changed").await?;
             tx.commit().await?;
             self.committed(Some(now));
             return Err(DeliveryError::Stale);
-        };
-        if !store::route_matches(&d, &anchor) {
-            store::terminal(&mut tx, k, "superseded", "project_route_changed").await?;
-            self.refresh_route(&mut tx, k, &d).await?;
-            tx.commit().await?;
-            self.committed(Some(now));
-            return Err(DeliveryError::RoutingStale);
         }
         let carrier_epoch = transport_fence(&mut tx, k, &d, caller).await?;
-        let runtime_account = check_binding(&mut tx, k, &d, applied).await?;
-        if applied.is_some_and(|binding| binding.project_pin_changed) {
-            let Some(project) = d.project_id.filter(|_| d.local()) else {
-                return Err(DeliveryError::Stale);
-            };
-            if super::route::project_is_multi(&mut tx, k.scope, project).await? {
-                return Err(DeliveryError::Stale);
-            }
-            // Pending is not claimable. Drain advances the generation on the same ID
-            // and preserves the deadline so a changed local pin cannot extend admission.
-            sqlx::query(
-                "UPDATE deliveries SET state='pending',receipted_at=NULL,
-                attempt_lease_until=NULL,retry_at=$4,updated_at=$4
-                WHERE (organization_id,workspace_id,id)=($1,$2,$3)",
-            )
-            .bind(k.scope.organization_id)
-            .bind(k.scope.workspace_id)
-            .bind(k.id)
-            .bind(now)
-            .execute(&mut *tx)
-            .await?;
-            tx.commit().await?;
-            self.committed(Some(now));
-            return Err(DeliveryError::RoutingStale);
+        if d.local() {
+            let binding = applied.ok_or(DeliveryError::Stale)?;
+            store::check_folders_revision(&mut tx, k, &d, binding.folders_revision).await?;
         }
+        let runtime_account = check_binding(&mut tx, k, &d, applied).await?;
         if let Some(Worker::Byo(worker)) = worker
             && !crate::cloud_agents::fence_pending_claim(&mut tx, attempt, worker).await?
         {
@@ -770,29 +741,17 @@ impl Dispatch {
     /// # Errors
     /// Returns a masked authority, stale fence, or persistence error.
     pub async fn renew(&self, bearer: &str, fence: ClaimFence, running: bool) -> Result<HeldClaim> {
-        self.observe(Executor::Agent(bearer), fence, true, running, None, None)
+        self.observe(Executor::Agent(bearer), fence, true, running, None)
             .await
     }
 
     /// Record evidence that this lease is executing, without extending the lease.
     /// # Errors
     /// Returns a masked authority, stale fence, or persistence error.
-    pub async fn report(
-        &self,
-        bearer: &str,
-        fence: ClaimFence,
-        route_resolution: Option<RouteResolution>,
-    ) -> Result<()> {
-        self.observe(
-            Executor::Agent(bearer),
-            fence,
-            false,
-            true,
-            route_resolution,
-            None,
-        )
-        .await
-        .map(|_| ())
+    pub async fn report(&self, bearer: &str, fence: ClaimFence) -> Result<()> {
+        self.observe(Executor::Agent(bearer), fence, false, true, None)
+            .await
+            .map(|_| ())
     }
 
     pub(super) async fn observe(
@@ -801,7 +760,6 @@ impl Dispatch {
         fence: ClaimFence,
         renew: bool,
         running: bool,
-        route_resolution: Option<RouteResolution>,
         worker: Option<Worker<'_>>,
     ) -> Result<HeldClaim> {
         let k = fence.attempt.key();
@@ -831,21 +789,16 @@ impl Dispatch {
         if renew {
             lease.lease_until = now + RUN_LEASE;
         }
-        let route_resolution = route_resolution.map(|resolution| match resolution {
-            RouteResolution::GreenfieldFallback => "greenfield_fallback",
-        });
         let dirty: bool = sqlx::query_scalar(
             "UPDATE deliveries d SET lease_until=$4,
             status_dirty_generation=status_dirty_generation+change.dirty::int,
             status_dirty_at=CASE WHEN change.dirty AND status_dirty_generation=status_notified_generation THEN $6 ELSE status_dirty_at END,
-            route_resolution=COALESCE($8, d.route_resolution),
             task_status=CASE WHEN $5 THEN 'running' ELSE task_status END,
             task_observed_at=CASE WHEN $5 THEN $6 ELSE task_observed_at END,
             task_carrier_epoch=CASE WHEN $5 THEN $7 ELSE task_carrier_epoch END,updated_at=$6
             FROM (SELECT ($5 AND (card_id IS NOT NULL OR channel_id IS NOT NULL) AND (
-                      task_status IS DISTINCT FROM 'running' OR task_observed_at<=$9
-                      OR task_carrier_epoch IS DISTINCT FROM $7))
-                  OR ($8::text IS NOT NULL AND route_resolution IS DISTINCT FROM $8) AS dirty
+                      task_status IS DISTINCT FROM 'running' OR task_observed_at<=$8
+                      OR task_carrier_epoch IS DISTINCT FROM $7)) AS dirty
                   FROM deliveries WHERE (organization_id,workspace_id,id)=($1,$2,$3)) change
             WHERE (d.organization_id,d.workspace_id,d.id)=($1,$2,$3)
             RETURNING change.dirty",
@@ -857,7 +810,6 @@ impl Dispatch {
         .bind(running)
         .bind(now)
         .bind(fence.carrier_epoch)
-        .bind(route_resolution)
         .bind(now - RUN_LEASE)
         .fetch_one(&mut *tx)
         .await?;
@@ -1464,26 +1416,6 @@ impl Dispatch {
         store::anchor(tx, k, d).await
     }
 
-    pub(super) async fn refresh_route(
-        &self,
-        tx: &mut Transaction<'_, Postgres>,
-        k: Key,
-        d: &Delivery,
-    ) -> Result<()> {
-        if d.work()
-            && let Some(card) = d.card_id
-            && self.live_anchor(tx, k, d, true).await?.is_some()
-        {
-            let reserved:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM deliveries WHERE
-                (organization_id,workspace_id,card_id)=($1,$2,$3) AND purpose='work' AND state IN ('pending','offered','receipted','claimed'))")
-                .bind(k.scope.organization_id).bind(k.scope.workspace_id).bind(card).fetch_one(&mut **tx).await?;
-            if !reserved {
-                kanban::refresh_delivery_work(&self.auth, tx, k.scope, card).await?;
-            }
-        }
-        Ok(())
-    }
-
     pub(super) async fn fail(
         &self,
         tx: &mut Transaction<'_, Postgres>,
@@ -1533,11 +1465,11 @@ fn completion_hash(fence: ClaimFence, outcome: CompletionOutcome, local: bool) -
     let reason = match outcome {
         CompletionOutcome::Succeeded => "succeeded",
         CompletionOutcome::Failed => "failed",
-        CompletionOutcome::ProjectRootsUnavailable | CompletionOutcome::MultiRootUnsupported => {
+        CompletionOutcome::FoldersUnavailable | CompletionOutcome::MultiRootUnsupported => {
             if !local {
                 return Err(DeliveryError::Stale);
             }
-            outcome.failure_reason().expect("project failure reason")
+            outcome.failure_reason().expect("folder failure reason")
         }
         CompletionOutcome::BusinessSkip(_) => unreachable!("business skips settle separately"),
     };
