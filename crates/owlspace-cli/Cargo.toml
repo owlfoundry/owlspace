@@ -48,7 +48,7 @@ portable-pty = "=0.8.1"
 tokio-tungstenite = { version = "0.30.0", default-features = false, features = ["connect", "rustls-tls-native-roots"] }
 mime_guess = "2.0.5"
 percent-encoding = "2.3.2"
-rpassword = "7.5.5"
+rpassword = "8.0.0"
 rusqlite = { version = "0.43", default-features = false, features = ["bundled"] }
 serde = { version = "1.0.230", features = ["derive"] }
 sha2 = "0.11.3"
