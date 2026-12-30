@@ -26,7 +26,11 @@ export function HeaderControls({
             <GlobeIcon className="ui-icon" />
             <span>{localeMeta(locale).shortLabel}</span>
           </summary>
-          <ul id="header-languages" className="language-list">
+          <ul
+            id="header-languages"
+            className="language-list"
+            data-cloud-languages
+          >
             {LOCALES.map((code) => {
               const item = localeMeta(code);
               const href = languagePaths ? languagePaths[code] : item.prefix;

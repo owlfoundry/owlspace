@@ -178,8 +178,13 @@ const jsonLd = {
 ---
 
 <!doctype html>
-<html lang={meta.htmlLang} dir={meta.dir} data-theme="light">
-  <head>
+<html
+  lang={meta.htmlLang}
+  dir={meta.dir}
+  data-theme="light"
+  data-cloud-shell="document"
+>
+  <head data-cloud-shell="head">
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <meta
@@ -188,10 +193,20 @@ const jsonLd = {
       data-light="#fbf9f5"
       data-dark="#1c1918"
     />
-    <script is:inline src="/theme-init.js"></script>
-    <script is:inline src="/header-controls.js" defer></script>
+    <script is:inline src="/theme-init.js" data-cloud-script="theme"></script>
+    <script
+      is:inline
+      src="/header-controls.js"
+      defer
+      data-cloud-script="header-controls"
+    ></script>
     {props.isLanding && locale === "en" && (
-      <script is:inline src="/locale-init.js" defer></script>
+      <script
+        is:inline
+        src="/locale-init.js"
+        defer
+        data-cloud-script="locale-suggestion"
+      ></script>
     )}
     <title>{title}</title>
     <meta name="description" content={description} />

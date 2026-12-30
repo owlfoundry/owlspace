@@ -55,19 +55,25 @@ const extraRuntimes: readonly RuntimeEntry[] = [
 ---
 
 <BaseLayout isLanding {locale} {copy}>
-  <a class="skip-link" href="#main">
+  <a class="skip-link" href="#main" data-cloud-shell="skip-link">
     {copy.nav.skip}
   </a>
-  <header class="site-header" data-owl-site-header>
+  <header class="site-header" data-owl-site-header data-cloud-shell="header">
     <div class="wide-shell header-inner">
       <a class="site-brand" href={home}>
         <img src="/favicon.svg" width="26" height="26" alt="" />
         <bdi>OwlSpace</bdi>
       </a>
-      <nav class="header-nav">
-        <a href="#mechanism">{copy.nav.workflow}</a>
-        <a href="#capabilities">{copy.nav.capabilities}</a>
-        <a href="#deploy">{copy.nav.deploy}</a>
+      <nav class="header-nav" data-cloud-nav="landing">
+        <a href="#mechanism" data-cloud-nav="mechanism">
+          {copy.nav.workflow}
+        </a>
+        <a href="#capabilities" data-cloud-nav="capabilities">
+          {copy.nav.capabilities}
+        </a>
+        <a href="#deploy" data-cloud-nav="deploy">
+          {copy.nav.deploy}
+        </a>
         <a href="#faq" data-cloud-nav="faq">
           {copy.nav.faq}
         </a>
@@ -126,6 +132,7 @@ const extraRuntimes: readonly RuntimeEntry[] = [
           <a
             class="site-button site-button--large site-button--secondary hero-github"
             href={repo}
+            data-cloud-hero-action="secondary"
           >
             <GitHubIcon className="ui-icon" />
             <span>{copy.hero.github}</span>
@@ -215,11 +222,18 @@ const extraRuntimes: readonly RuntimeEntry[] = [
       {spec}
       guideHref={guidePath(editorialLocale, "agents/claude-code")}
     />
-    <section class="wide-shell faq" id="faq" data-reveal>
+    <section
+      class="wide-shell faq"
+      id="faq"
+      data-reveal
+      data-cloud-section="faq"
+    >
       <div class="faq-layout">
         <div class="faq-head">
           <p class="eyebrow">
-            <span aria-hidden="true">05</span>
+            <span aria-hidden="true" data-cloud-section-index="faq">
+              05
+            </span>
             {copy.faq.eyebrow}
           </p>
           <h2 class="display-title">{copy.faq.title}</h2>
@@ -264,7 +278,9 @@ const extraRuntimes: readonly RuntimeEntry[] = [
           <div class="finale-brand-head">
             <img src="/favicon.svg" width="28" height="28" alt="" />
             <p class="eyebrow">
-              <span aria-hidden="true">06</span>
+              <span aria-hidden="true" data-cloud-section-index="finale">
+                06
+              </span>
               <bdi>OwlSpace</bdi>
             </p>
           </div>
