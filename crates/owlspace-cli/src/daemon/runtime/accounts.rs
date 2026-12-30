@@ -13,12 +13,10 @@ use std::{
 use owlspace_client::{ClientError, MachineClient};
 use owlspace_types::runtime_accounts::{
     MAX_RUNTIME_ACCOUNT_OBSERVATIONS, ReportRuntimeAccounts, RuntimeAccountLink,
-    RuntimeAccountObservation, RuntimeAccountProvider, RuntimeDeviceChallenge, RuntimeDevicePage,
-    RuntimeLoginClaim, RuntimeLoginProvider, RuntimeLoginUpdate, RuntimeNativeLogin,
-    RuntimeQuotaBucket, RuntimeQuotaWindow, RuntimeUsage, RuntimeUsageStatus,
+    RuntimeAccountObservation, RuntimeAccountProvider, RuntimeLoginClaim, RuntimeLoginProvider,
+    RuntimeLoginUpdate, RuntimeNativeLogin, RuntimeUsage, RuntimeUsageStatus,
 };
-use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
+use serde_json::Value;
 use tokio::{io::AsyncReadExt, process::Command, sync::watch, time};
 use uuid::Uuid;
 
@@ -34,7 +32,10 @@ use crate::{
     state::{ProfileState, StateError, StateResult},
 };
 
+pub(super) mod acp;
+mod antigravity;
 pub(super) mod claude;
+pub(super) mod codex;
 mod copilot;
 pub(super) mod grok;
 pub(super) mod kimi;
@@ -46,7 +47,6 @@ mod qoder;
 pub(super) mod qwen;
 pub(super) mod trae;
 
-const DEVICE_URL: &str = "https://auth.openai.com/codex/device";
 const REQUEST: Duration = Duration::from_secs(5);
 const PROBE: Duration = Duration::from_secs(6);
 const LOGIN_RETRY_DELAYS: [Duration; 3] = [
@@ -54,17 +54,6 @@ const LOGIN_RETRY_DELAYS: [Duration; 3] = [
     Duration::from_secs(10),
     Duration::from_secs(15),
 ];
-const CODEX_OVERRIDES: &[&str] = &[
-    "OPENAI_API_KEY",
-    "CODEX_API_KEY",
-    "OPENAI_BASE_URL",
-    "OPENAI_ORG_ID",
-    "OPENAI_PROJECT_ID",
-    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
-    "CODEX_CHATGPT_BASE_URL",
-    "CODEX_OPENAI_BASE_URL",
-];
-
 async fn json_command(command: Command) -> io::Result<Value> {
     let (status, value) = json_command_status(command).await?;
     if status != 0 {
@@ -119,75 +108,12 @@ pub(in crate::daemon) struct AccountTarget {
     pub runtime_identity: String,
 }
 
-pub(super) fn isolated(command: &mut Command, home: &Path) {
-    // The file backend is scoped to CODEX_HOME; keychain entries and ambient API
-    // keys are shared by the OS user and cannot participate in an isolated slot.
-    for key in CODEX_OVERRIDES {
-        command.env_remove(key);
-    }
-    command
-        .env("CODEX_HOME", home)
-        .env_remove("CODEX_USE_KEYRING")
-        .args([
-            "-c",
-            "cli_auth_credentials_store=\"file\"",
-            "-c",
-            "forced_login_method=\"chatgpt\"",
-            "-c",
-            "model_provider=\"openai\"",
-        ]);
-}
-
-pub(super) async fn initialize(rpc: &mut Rpc, experimental: bool) -> io::Result<()> {
-    let capabilities = if experimental {
-        json!({"experimentalApi":true})
-    } else {
-        Value::Null
-    };
-    let id = rpc.request("initialize", json!({"clientInfo":{"name":"owlspace","version":env!("CARGO_PKG_VERSION")},"capabilities":capabilities})).await?;
-    let initialized = rpc.reply(id, |_| None).await?;
-    if !initialized["userAgent"].is_string() {
-        return Err(invalid());
-    }
-    rpc.notify("initialized", None).await
-}
-
-async fn codex_account(rpc: &mut Rpc) -> io::Result<(Value, bool)> {
-    let id = rpc
-        .request("account/read", json!({"refreshToken":false}))
-        .await?;
-    let mut reply = rpc.reply(id, |_| None).await?;
-    let requires_auth = reply["requiresOpenaiAuth"] == true;
-    let account = reply.get_mut("account").ok_or_else(invalid)?.take();
-    Ok((account, requires_auth))
-}
-
-pub(super) async fn fingerprint(rpc: &mut Rpc) -> io::Result<String> {
-    codex_fingerprint(&codex_account(rpc).await?.0).ok_or_else(invalid)
-}
-
-fn codex_fingerprint(account: &Value) -> Option<String> {
-    let email = account["email"]
-        .as_str()
-        .filter(|value| !value.is_empty() && value.len() <= 254)?;
-    (account["type"] == "chatgpt").then(|| hex::encode(Sha256::digest(email.as_bytes())))
-}
-
 fn probe_command(entry: impl AsRef<Path>) -> io::Result<Command> {
     let program = toolchain::executable(entry).ok_or(io::ErrorKind::NotFound)?;
     let mut command = Command::new(program.canonical_exe);
     scrub(&mut command);
     command.env("PATH", program.child_path);
     Ok(command)
-}
-
-fn app_server(program: &Path, home: &Path) -> io::Result<Rpc> {
-    let mut command = probe_command(program)?;
-    command
-        .current_dir(home)
-        .args(["app-server", "--listen", "stdio://"]);
-    isolated(&mut command, home);
-    Ok(Rpc::new(Stdio::spawn(command)?, false))
 }
 
 fn unavailable() -> RuntimeUsage {
@@ -199,295 +125,12 @@ fn unavailable() -> RuntimeUsage {
     }
 }
 
-fn read_window(frame: &Value, bucket: RuntimeQuotaBucket) -> Option<RuntimeQuotaWindow> {
-    let used_percent = frame["usedPercent"]
-        .as_f64()
-        .filter(|p| (0.0..=100.0).contains(p))?;
-    Some(RuntimeQuotaWindow {
-        bucket: Some(bucket),
-        used_percent: Some(used_percent),
-        duration_minutes: frame["windowDurationMins"]
-            .as_u64()
-            .and_then(|n| u32::try_from(n).ok())
-            .filter(|n| (1..=525_600).contains(n)),
-        resets_at: frame["resetsAt"]
-            .as_i64()
-            .filter(|n| (0..=253_402_300_799).contains(n)),
-    })
-}
-
-fn read_credits(value: &Value) -> Option<String> {
-    let text = value.as_str()?;
-    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
-    (!whole.is_empty()
-        && whole.len() <= 12
-        && whole.bytes().all(|b| b.is_ascii_digit())
-        && !fraction.is_empty()
-        && fraction.len() <= 6
-        && fraction.bytes().all(|b| b.is_ascii_digit()))
-    .then(|| text.to_owned())
-}
-
-fn codex_bucket(id: &str, snapshot: &Value) -> RuntimeQuotaBucket {
-    match id {
-        "codex" => return RuntimeQuotaBucket::Codex,
-        "codex_bengalfox" => return RuntimeQuotaBucket::CodexSpark,
-        "gpt-reserve" | "gpt_reserve" => return RuntimeQuotaBucket::CodexReserve,
-        "codex_other" => return RuntimeQuotaBucket::CodexOther,
-        _ => {}
-    }
-    // Pass known public model/pool names through a closed vocabulary. Upstream
-    // free-form names and opaque IDs are never included in the observation.
-    for field in ["limitName", "normalModelSlug"] {
-        if let Some(name) = snapshot[field].as_str() {
-            if name.eq_ignore_ascii_case("GPT-5.3-Codex-Spark") {
-                return RuntimeQuotaBucket::CodexSpark;
-            }
-            if name.eq_ignore_ascii_case("gpt-reserve") {
-                return RuntimeQuotaBucket::CodexReserve;
-            }
-        }
-    }
-    RuntimeQuotaBucket::CodexAdditional
-}
-
-fn bucket_windows<'a>(
-    id: &str,
-    snapshot: &'a Value,
-) -> impl Iterator<Item = RuntimeQuotaWindow> + use<'a> {
-    let bucket = codex_bucket(id, snapshot);
-    ["primary", "secondary"]
-        .into_iter()
-        .filter_map(move |key| read_window(&snapshot[key], bucket))
-}
-
-fn limited_credits(snapshot: &Value) -> Option<String> {
-    let credits = &snapshot["credits"];
-    (credits["unlimited"] == false)
-        .then(|| read_credits(&credits["balance"]))
-        .flatten()
-}
-
-fn rate_limits(frame: &Value) -> RuntimeUsage {
-    let legacy = &frame["rateLimits"];
-    let legacy_id = legacy["limitId"].as_str().unwrap_or("codex");
-    let by_id = frame["rateLimitsByLimitId"].as_object();
-    let primary = by_id.and_then(|map| map.get(legacy_id));
-    let bucket = codex_bucket(legacy_id, primary.unwrap_or(legacy));
-    let mut windows: Vec<_> = ["primary", "secondary"]
-        .into_iter()
-        .filter_map(|key| {
-            primary
-                .and_then(|snapshot| read_window(&snapshot[key], bucket))
-                .or_else(|| read_window(&legacy[key], bucket))
-        })
-        .collect();
-    if let Some(map) = by_id {
-        windows.extend(
-            map.iter()
-                .filter(|(id, _)| id.as_str() != legacy_id)
-                .flat_map(|(id, snapshot)| bucket_windows(id, snapshot))
-                .take(8 - windows.len()),
-        );
-    }
-    let credits = primary
-        .filter(|snapshot| snapshot["credits"].is_object())
-        .map_or_else(|| limited_credits(legacy), limited_credits);
-    if windows.is_empty() && credits.is_none() {
-        return unavailable();
-    }
-    RuntimeUsage {
-        status: RuntimeUsageStatus::Available,
-        windows,
-        credits,
-        balance: None,
-    }
-}
-
-async fn inspect(
-    program: &Path,
-    home: &Path,
-    include_usage: bool,
-) -> io::Result<(String, RuntimeUsage)> {
-    time::timeout(PROBE, async {
-        let mut rpc = app_server(program, home)?;
-        initialize(&mut rpc, false).await?;
-        let id = fingerprint(&mut rpc).await?;
-        let usage = if include_usage {
-            time::timeout(Duration::from_secs(3), async {
-                let request = rpc.request("account/rateLimits/read", Value::Null).await?;
-                let output = rpc.reply(request, |_| None).await?;
-                Ok::<_, io::Error>(rate_limits(&output))
-            })
-            .await
-            .ok()
-            .and_then(Result::ok)
-            .unwrap_or_else(unavailable)
-        } else {
-            unavailable()
-        };
-        rpc.finish().await;
-        Ok((id, usage))
-    })
-    .await?
-}
-
-async fn inspect_default_codex(program: &Path, with_usage: bool) -> io::Result<NativeObservation> {
-    // Keep the native credential context intact. An ambient authentication or
-    // endpoint override makes this source ambiguous, even if account/read says ChatGPT.
-    if CODEX_OVERRIDES
-        .iter()
-        .any(|key| std::env::var_os(key).is_some())
-    {
-        return Ok(NativeObservation::from_login(None));
-    }
-    let work = tempfile::tempdir()?;
-    let mut command = probe_command(program)?;
-    command.current_dir(work.path());
-    if !with_usage {
-        // The native status command only loads the stored login. The app-server's
-        // backend usage and startup routing can refresh it, so keep that probe
-        // in the existing Agent usage lane.
-        command.args(["login", "status"]);
-        let (code, output) = account_status_output(command, true).await?;
-        let status = std::str::from_utf8(&output).map_err(|_| invalid())?.trim();
-        let login = match (code, status) {
-            (0, "Logged in using ChatGPT") => Some(RuntimeNativeLogin::SignedIn),
-            (1, "Not logged in") => Some(RuntimeNativeLogin::SignedOut),
-            _ => None,
-        };
-        return Ok(NativeObservation::from_login(login));
-    }
-    command.args(["app-server", "--listen", "stdio://"]);
-    let mut rpc = Rpc::new(Stdio::spawn(command)?, false);
-    let result = probe_default_codex(&mut rpc).await;
-    rpc.finish().await;
-    result
-}
-
-async fn probe_default_codex(rpc: &mut Rpc) -> io::Result<NativeObservation> {
-    let (account, requires_auth) = time::timeout(PROBE, async {
-        initialize(rpc, false).await?;
-        let id = rpc
-            .request("config/read", json!({"includeLayers":false}))
-            .await?;
-        let conf = rpc.reply(id, |_| None).await?;
-        if !default_codex_provider(&conf["config"]) {
-            return Ok((Value::Null, false));
-        }
-        codex_account(rpc).await
-    })
-    .await??;
-    let Some(identity) = codex_fingerprint(&account) else {
-        return Ok(NativeObservation::from_login(
-            (account.is_null() && requires_auth).then_some(RuntimeNativeLogin::SignedOut),
-        ));
-    };
-    let quota = time::timeout(Duration::from_secs(3), async {
-        let id = rpc.request("account/rateLimits/read", Value::Null).await?;
-        rpc.reply(id, |_| None).await
-    })
-    .await;
-    // The account read establishes the sign-in even without a quota sample.
-    // Attribute quota only after a second account read matches the first.
-    let signed_in = || NativeObservation::from_login(Some(RuntimeNativeLogin::SignedIn));
-    Ok(
-        match time::timeout(Duration::from_secs(2), codex_account(rpc)).await {
-            Ok(Ok((current, _))) if codex_fingerprint(&current).as_deref() == Some(&identity) => {
-                NativeObservation {
-                    usage: quota
-                        .ok()
-                        .and_then(Result::ok)
-                        .as_ref()
-                        .map_or_else(unavailable, rate_limits),
-                    ..signed_in()
-                }
-            }
-            Ok(Ok((current, requires_auth))) => NativeObservation::from_login(
-                (current.is_null() && requires_auth).then_some(RuntimeNativeLogin::SignedOut),
-            ),
-            _ => signed_in(),
-        },
-    )
-}
-
-fn default_codex_provider(config: &Value) -> bool {
-    config.is_object()
-        && (config["model_provider"].is_null() || config["model_provider"] == "openai")
-        && config["openai_base_url"].is_null()
-        && config["chatgpt_base_url"].is_null()
-        && config["model_providers"]["openai"].is_null()
-}
-
 async fn request<T>(
     future: impl Future<Output = Result<T, owlspace_client::ClientError>>,
 ) -> io::Result<T> {
     time::timeout(REQUEST, future)
         .await?
         .map_err(|_| io::ErrorKind::ConnectionAborted.into())
-}
-
-async fn authenticate_codex(
-    program: &Path,
-    home: &Path,
-    machine: &MachineClient,
-    claim: &RuntimeLoginClaim,
-) -> io::Result<String> {
-    let mut rpc = app_server(program, home)?;
-    let response = time::timeout(PROBE, async {
-        initialize(&mut rpc, false).await?;
-        let id = rpc
-            .request("account/login/start", json!({"type":"chatgptDeviceCode"}))
-            .await?;
-        rpc.reply(id, |_| None).await
-    })
-    .await??;
-    if response["type"] != "chatgptDeviceCode" || response["verificationUrl"] != DEVICE_URL {
-        return Err(invalid());
-    }
-    let login = response["loginId"]
-        .as_str()
-        .and_then(|id| Uuid::parse_str(id).ok())
-        .ok_or_else(invalid)?;
-    let code = response["userCode"].as_str().ok_or_else(invalid)?;
-    if !valid_user_code(code) {
-        return Err(invalid());
-    }
-    request(machine.update_runtime_login(
-        claim.operation_id,
-        &RuntimeLoginUpdate::Challenge {
-            claim_id: claim.claim_id,
-            challenge: RuntimeDeviceChallenge {
-                page: RuntimeDevicePage::Codex,
-                user_code: code.to_owned(),
-            },
-        },
-    ))
-    .await?;
-    loop {
-        let frame = rpc.next().await?;
-        if frame["method"] != "account/login/completed" {
-            if frame.get("id").is_some() && frame.get("method").is_some() {
-                return Err(invalid());
-            }
-            continue;
-        }
-        let params = &frame["params"];
-        if params["loginId"]
-            .as_str()
-            .and_then(|id| Uuid::parse_str(id).ok())
-            != Some(login)
-        {
-            continue;
-        }
-        if params["success"] != true {
-            return Err(invalid());
-        }
-        break;
-    }
-    rpc.finish().await;
-    let (identity, _) = inspect(program, home, false).await?;
-    Ok(identity)
 }
 
 fn valid_user_code(code: &str) -> bool {
@@ -504,7 +147,7 @@ async fn authenticate(
     claim: &RuntimeLoginClaim,
 ) -> io::Result<String> {
     match claim.provider {
-        RuntimeLoginProvider::Codex => authenticate_codex(program, home, machine, claim).await,
+        RuntimeLoginProvider::Codex => codex::authenticate(program, home, machine, claim).await,
         RuntimeLoginProvider::KimiCode => {
             kimi::authenticate(program, home, async |challenge| {
                 request(machine.update_runtime_login(
@@ -654,7 +297,7 @@ async fn report_native(
         let from_usage = |usage| (NativeObservation::from_usage(usage), defaults().collect());
         let probe = match provider {
             RuntimeAccountProvider::Codex => {
-                inspect_default_codex(program, defaults().next().is_some())
+                codex::inspect_default(program, defaults().next().is_some())
                     .await
                     .map(|observation| (observation, defaults().collect()))
             }
@@ -664,7 +307,9 @@ async fn report_native(
             RuntimeAccountProvider::KimiCode if kimi_web(report) => {
                 kimi::usage(program, targets).await
             }
-            RuntimeAccountProvider::Antigravity => antigravity_usage(program).await.map(from_usage),
+            RuntimeAccountProvider::Antigravity => {
+                antigravity::usage(program).await.map(from_usage)
+            }
             RuntimeAccountProvider::GrokBuild if defaults().next().is_some() => {
                 grok::usage(program, targets)
                     .await
@@ -909,7 +554,7 @@ async fn inspect_local(
     usage: bool,
 ) -> io::Result<(String, RuntimeUsage, IsolatedModels)> {
     let (identity, usage) = match provider {
-        RuntimeAccountProvider::Codex => inspect(program, home, usage).await?,
+        RuntimeAccountProvider::Codex => codex::inspect(program, home, usage).await?,
         RuntimeAccountProvider::Claude => claude::inspect(program, home, usage).await?,
         RuntimeAccountProvider::GrokBuild => {
             let (identity, usage, model) = grok::inspect(program, home).await?;
@@ -976,7 +621,7 @@ pub async fn login_local_account(
     }
     match provider {
         RuntimeAccountProvider::Codex => {
-            isolated(&mut command, &home);
+            codex::isolated(&mut command, &home);
             command.arg("login");
         }
         RuntimeAccountProvider::Claude => {
@@ -1064,66 +709,16 @@ async fn report_isolated_slots(
     proof
 }
 
-fn antigravity_windows(frame: &Value) -> RuntimeUsage {
-    let mut windows = Vec::new();
-    let Some(groups) = frame["command"]["data"]["groups"].as_array() else {
-        return unavailable();
-    };
-    for bucket in groups
-        .iter()
-        .filter_map(|group| group["buckets"].as_array())
-        .flatten()
-    {
-        let (kind, duration_minutes) = match bucket["id"].as_str() {
-            Some("gemini-5h") => (RuntimeQuotaBucket::Gemini, 300),
-            Some("gemini-weekly") => (RuntimeQuotaBucket::Gemini, 10_080),
-            Some("3p-5h") => (RuntimeQuotaBucket::ClaudeAndGpt, 300),
-            Some("3p-weekly") => (RuntimeQuotaBucket::ClaudeAndGpt, 10_080),
-            Some("gemini-argon-5h") => (RuntimeQuotaBucket::GeminiArgon, 300),
-            Some("gemini-argon-weekly") => (RuntimeQuotaBucket::GeminiArgon, 10_080),
-            _ => continue,
-        };
-        if bucket["disabled"] == true
-            || windows.iter().any(|w: &RuntimeQuotaWindow| {
-                w.bucket == Some(kind) && w.duration_minutes == Some(duration_minutes)
-            })
-        {
-            continue;
-        }
-        let Some(fraction) = bucket["remaining_fraction"]
-            .as_f64()
-            .filter(|f| (0.0..=1.0).contains(f))
-        else {
-            continue;
-        };
-        windows.push(RuntimeQuotaWindow {
-            bucket: Some(kind),
-            duration_minutes: Some(duration_minutes),
-            used_percent: Some((1.0 - fraction) * 100.0),
-            resets_at: bucket["reset_time"].as_str().and_then(reset_timestamp),
-        });
-    }
-    let mut usage = unavailable();
-    if !windows.is_empty() {
-        usage.status = RuntimeUsageStatus::Available;
-        usage.windows = windows;
-    }
-    usage
-}
-
-fn reset_timestamp(raw: &str) -> Option<i64> {
-    ::time::OffsetDateTime::parse(raw, &::time::format_description::well_known::Rfc3339)
-        .ok()
-        .map(::time::OffsetDateTime::unix_timestamp)
-        .filter(|reset| (0..=253_402_300_799).contains(reset))
-}
-
-async fn antigravity_usage(program: &Path) -> io::Result<RuntimeUsage> {
-    let mut command = probe_command(program)?;
-    command.args(["usage", "--json"]);
-    Ok(antigravity_windows(
-        &time::timeout(PROBE, native_json(command)).await??,
-    ))
+fn read_credits(value: &Value) -> Option<String> {
+    let text = value.as_str()?;
+    let (whole, fraction) = text.split_once('.').unwrap_or((text, "0"));
+    (!whole.is_empty()
+        && whole.len() <= 12
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && !fraction.is_empty()
+        && fraction.len() <= 6
+        && fraction.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| text.to_owned())
 }
 
 async fn native_json(command: Command) -> io::Result<Value> {
@@ -1141,6 +736,13 @@ async fn native_json(command: Command) -> io::Result<Value> {
         return Err(invalid());
     }
     serde_json::from_slice(&buffer).map_err(|_| invalid())
+}
+
+fn reset_timestamp(raw: &str) -> Option<i64> {
+    ::time::OffsetDateTime::parse(raw, &::time::format_description::well_known::Rfc3339)
+        .ok()
+        .map(::time::OffsetDateTime::unix_timestamp)
+        .filter(|reset| (0..=253_402_300_799).contains(reset))
 }
 
 async fn collect_probe(
@@ -1343,6 +945,7 @@ pub(in crate::daemon) async fn publish(
 
 #[cfg(test)]
 mod tests {
+    use sha2::{Digest, Sha256};
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use axum::{
@@ -1558,7 +1161,7 @@ mod tests {
         let home = staging.path().join("account");
         std::fs::write(home.join("fixture-auth"), "alternate").unwrap();
         let program = fixture_bin();
-        let (identity, _) = inspect(program, &home, false).await.unwrap();
+        let (identity, _) = codex::inspect(program, &home, false).await.unwrap();
         // Start with the same persisted Pending slot as a completed Web login.
         state
             .prepare_runtime_account(slot, RuntimeLoginProvider::Codex, &staging, identity)
@@ -1648,7 +1251,9 @@ mod tests {
 
         let home = tempfile::tempdir().unwrap();
         std::fs::write(home.path().join("fixture-auth"), "alternate").unwrap();
-        let (identity, value) = inspect(fixture_bin(), home.path(), true).await.unwrap();
+        let (identity, value) = codex::inspect(fixture_bin(), home.path(), true)
+            .await
+            .unwrap();
         assert_eq!(
             identity,
             hex::encode(Sha256::digest(b"fixture-alternate@example.test"))
@@ -1658,88 +1263,6 @@ mod tests {
             !serde_json::to_string(&value)
                 .unwrap()
                 .contains("example.test")
-        );
-    }
-
-    #[test]
-    fn codex_uses_populated_buckets_without_repeating_the_legacy_default() {
-        let snapshot = json!({
-            "accountId":"private-id",
-            "rateLimits":{
-                "limitId":"codex", "primary":{"usedPercent":16},
-                "credits":{"unlimited":false,"balance":"4.20"}
-            },
-            "rateLimitsByLimitId":{
-                "codex":{"limitId":"codex","primary":{"usedPercent":32,"windowDurationMins":300},
-                         "secondary":{"usedPercent":45,"windowDurationMins":10080}},
-                "codex_bengalfox":{"limitId":"codex_bengalfox","limitName":"GPT-5.3-Codex-Spark",
-                                    "primary":{"usedPercent":77}},
-                "gpt-reserve":{"limitId":"gpt-reserve","primary":{"usedPercent":1}},
-                "private-id":{"limitName":"private@example.test","primary":{"usedPercent":14}},
-                "empty":null
-            }
-        });
-        let usage = rate_limits(&snapshot);
-        assert_eq!(usage.status, RuntimeUsageStatus::Available);
-        assert_eq!(usage.credits.as_deref(), Some("4.20"));
-        assert_eq!(usage.windows.len(), 5);
-        assert_eq!(usage.windows[0].bucket, Some(RuntimeQuotaBucket::Codex));
-        assert!((usage.windows[0].used_percent.unwrap() - 32.0).abs() < f64::EPSILON);
-        assert_eq!(usage.windows[1].duration_minutes, Some(10_080));
-        assert_eq!(
-            usage.windows[2].bucket,
-            Some(RuntimeQuotaBucket::CodexSpark)
-        );
-        assert_eq!(
-            usage.windows[3].bucket,
-            Some(RuntimeQuotaBucket::CodexReserve)
-        );
-        assert_eq!(
-            usage.windows[4].bucket,
-            Some(RuntimeQuotaBucket::CodexAdditional)
-        );
-        assert!(!serde_json::to_string(&usage).unwrap().contains("private"));
-    }
-
-    #[test]
-    fn codex_prefers_valid_new_windows_individually_and_fills_missing_or_invalid_ones() {
-        for modern_secondary in [Value::Null, json!({"usedPercent": 101})] {
-            let usage = rate_limits(&json!({
-                "rateLimits": {
-                    "limitId":"codex", "primary":{"usedPercent":10,"windowDurationMins":300},
-                    "secondary":{"usedPercent":55,"windowDurationMins":10080}
-                },
-                "rateLimitsByLimitId": {
-                    "codex": {"primary":{"usedPercent":25,"windowDurationMins":300},"secondary":modern_secondary},
-                    "codex_bengalfox":{"primary":{"usedPercent":85,"windowDurationMins":300}}
-                }
-            }));
-            assert_eq!(
-                usage
-                    .windows
-                    .iter()
-                    .map(|window| (window.bucket, window.used_percent, window.duration_minutes))
-                    .collect::<Vec<_>>(),
-                [
-                    (Some(RuntimeQuotaBucket::Codex), Some(25.0), Some(300)),
-                    (Some(RuntimeQuotaBucket::Codex), Some(55.0), Some(10_080)),
-                    (Some(RuntimeQuotaBucket::CodexSpark), Some(85.0), Some(300)),
-                ]
-            );
-        }
-    }
-
-    #[test]
-    fn codex_keeps_legacy_windows_when_the_corresponding_bucket_is_empty() {
-        let usage = rate_limits(&json!({
-            "rateLimits":{"primary":{"usedPercent":32}},
-            "rateLimitsByLimitId":{"codex": {"primary":null}, "codex_other": {"primary":{"usedPercent":16}}}
-        }));
-        assert_eq!(usage.windows.len(), 2);
-        assert_eq!(usage.windows[0].bucket, Some(RuntimeQuotaBucket::Codex));
-        assert_eq!(
-            usage.windows[1].bucket,
-            Some(RuntimeQuotaBucket::CodexOther)
         );
     }
 }

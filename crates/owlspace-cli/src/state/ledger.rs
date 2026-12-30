@@ -268,7 +268,7 @@ impl DeliveryLedger {
             !attempt.unresolved()
                 && attempt
                     .settled_at
-                    .is_none_or(|at| at <= now - SETTLED_REPLAY_WINDOW)
+                    .is_some_and(|at| at <= now - SETTLED_REPLAY_WINDOW)
         })
     }
 
@@ -277,8 +277,8 @@ impl DeliveryLedger {
         self.workspaces.retain(|_, records| {
             records.retain(|_, record| {
                 record.attempts.retain(|_, attempt| {
-                    // Legacy settlements receive one full window from first maintenance.
-                    attempt.unresolved() || *attempt.settled_at.get_or_insert(now) > cutoff
+                    // An undated migrated settlement must keep its invocation identity.
+                    attempt.unresolved() || attempt.settled_at.is_none_or(|at| at > cutoff)
                 });
                 !record.attempts.is_empty()
             });
@@ -909,11 +909,12 @@ mod recovery_tests {
         );
         assert_eq!(ledger.invocation(open), Some(intent));
         assert!(ledger.attempt(recent).is_some());
-        assert_eq!(ledger.attempt(legacy).unwrap().settled_at, Some(now));
+        assert_eq!(ledger.attempt(legacy).unwrap().settled_at, None);
         assert!(ledger.attempt(pending).unwrap().pending_outcome().is_some());
         assert!(!ledger.needs_maintenance(now));
         ledger.prune_settled(now + SETTLED_REPLAY_WINDOW);
-        assert!(ledger.attempt(recent).is_none() && ledger.attempt(legacy).is_none());
+        assert!(ledger.attempt(recent).is_none());
+        assert_eq!(ledger.attempt(legacy).unwrap().settled_at, None);
         assert!(ledger.attempt(open).is_some() && ledger.attempt(pending).is_some());
     }
 
@@ -1037,6 +1038,7 @@ mod recovery_tests {
         let upgraded = profile.ledger().unwrap();
         let recorded = upgraded.attempt(key).unwrap();
         assert!(recorded.is_settled() && recorded.plan.is_none());
+        assert_eq!(recorded.settled_at, None);
         assert_eq!(recorded.invocation_ref.as_ref().unwrap().id, invocation_id);
         assert_eq!(upgraded.invocation(key).unwrap().input_id, input_id);
         for path in [path, threads_path] {

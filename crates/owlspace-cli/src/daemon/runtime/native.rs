@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use tokio::{process, sync::mpsc, time};
 
 use crate::{
-    harnesses::ChannelSpec,
+    harnesses::{ChannelSpec, Protocol},
     state::{qualifications::Installation, skills::MaterializedSkills},
 };
 
@@ -135,7 +135,7 @@ impl Launch {
                 }
             }
         }
-        if self.channel.has_acp_launch_override() {
+        if self.channel.protocol == Protocol::AcpV1 {
             hash.update(self.channel.launch_digest().as_bytes());
         }
         hex::encode(hash.finalize())

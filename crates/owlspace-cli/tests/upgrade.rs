@@ -166,7 +166,7 @@ fn install_defaults_do_not_opt_in_or_replace_explicit_user_policy() {
 }
 
 #[test]
-fn install_defaults_preserve_legacy_cdn_provenance() {
+fn install_defaults_set_policy_without_rewriting_cdn_provenance() {
     let scratch = tempfile::tempdir().unwrap();
     let root = scratch.path().canonicalize().unwrap().join("state");
     for args in [
@@ -186,7 +186,10 @@ fn install_defaults_preserve_legacy_cdn_provenance() {
         );
     }
     let home = StateHome::open(root).unwrap();
-    assert!(home.config().unwrap().upgrade.source.is_none());
+    assert_eq!(
+        home.config().unwrap().upgrade.source,
+        Some(owlspace_cli::state::UpgradeSource::Github)
+    );
     assert_eq!(
         home.upgrade().unwrap().unwrap().installed_source,
         Some(owlspace_cli::state::UpgradeSource::Cdn)

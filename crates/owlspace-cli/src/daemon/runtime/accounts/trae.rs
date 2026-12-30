@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::time;
 
-use super::{PROBE, initialize, invalid, observed::Sink, probe_command, read_credits};
+use super::{PROBE, codex::initialize, invalid, observed::Sink, probe_command, read_credits};
 use crate::daemon::runtime::{rpc::Rpc, stdio::Stdio};
 
 pub(in crate::daemon::runtime) fn observe(program: PathBuf, cwd: PathBuf, sink: Sink) {
