@@ -173,9 +173,6 @@ pub(in crate::daemon) async fn preview(
         A13nHarnessUi => "acp",
         Codex => "app-server",
     })?;
-    if channel.has_acp_launch_override() {
-        return None;
-    }
     let installation = &inventory
         .preferred(Some(spec.canonical_id), Some(channel.canonical_id))?
         .installation;
@@ -198,7 +195,7 @@ pub(in crate::daemon) async fn preview(
         let result = match harness {
             A13nHarnessUi => super::acp::preview_options(&mut rpc, &cwd).await,
             Codex => {
-                accounts::initialize(&mut rpc, false).await?;
+                accounts::codex::initialize(&mut rpc, false).await?;
                 let id = rpc
                     .request("model/list", json!({"limit":64,"includeHidden":false}))
                     .await?;
@@ -265,6 +262,57 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a13n_preview_enumerates_options_from_the_discovered_acp_installation() {
+        use std::{env, fs, process::Command};
+
+        // Isolate discovery without mutating the environment of parallel tests.
+        let fixture = "OWLSPACE_TEST_A13N_PREVIEW";
+        if env::var_os(fixture).is_none() {
+            let root = tempfile::tempdir().unwrap();
+            let program = root.path().join("a13n-harness-ui");
+            fs::copy(super::super::protocol_tests::fixture_bin(), &program).unwrap();
+            fs::write(program.with_extension("options-preview"), "").unwrap();
+            let output = Command::new(env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    concat!(
+                        module_path!(),
+                        "::a13n_preview_enumerates_options_from_the_discovered_acp_installation"
+                    )
+                    .trim_start_matches("owlspace_cli::"),
+                    "--nocapture",
+                ])
+                .env(fixture, root.path())
+                .env("PATH", root.path())
+                .env("HOME", root.path())
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}\n{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"));
+            return;
+        }
+
+        let root = std::path::PathBuf::from(env::var_os(fixture).unwrap());
+        let home =
+            crate::state::StateHome::open(root.canonicalize().unwrap().join("state")).unwrap();
+        let inventory = super::super::qualification::Inventory::load(&home).await;
+        let options = preview(
+            owlspace_types::fleet::RuntimeCatalogHarness::A13nHarnessUi,
+            &inventory,
+        )
+        .await
+        .expect("qualified a13n ACP installation can enumerate options");
+        assert!(options.iter().any(|option| option.id == "provider_model"
+            && option.current_value.as_deref() == Some("next")));
+    }
 
     #[test]
     fn catalog_strips_opaque_fields_paths_and_privilege_escalation() {

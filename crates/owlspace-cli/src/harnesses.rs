@@ -1,5 +1,6 @@
 //! Built-in harness catalog. Order is the daemon's automatic selection precedence.
 
+use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 
@@ -57,20 +58,13 @@ impl ChannelSpec {
         .expect("static launch fields are serializable");
         let mut hash = Sha256::new();
         hash.update(bytes);
-        if self.has_acp_launch_override() {
+        if self.protocol == Protocol::AcpV1 {
             hash.update(
                 serde_json::to_vec(&(self.acp_dialect, self.allow_remote_http_mcp))
                     .expect("static ACP launch fields are serializable"),
             );
         }
         hex::encode(hash.finalize())
-    }
-
-    pub(crate) fn has_acp_launch_override(&self) -> bool {
-        // The legacy digest implied standard ACP with HTTP enabled; keep that
-        // encoding for unchanged channels and bind overrides explicitly.
-        self.acp_dialect != AcpDialect::Standard
-            || self.allow_remote_http_mcp != (self.protocol == Protocol::AcpV1)
     }
 
     pub(crate) fn qualification_blocker(&self) -> Option<&'static str> {
@@ -87,6 +81,7 @@ pub(crate) struct HarnessSpec {
     pub canonical_id: &'static str,
     pub candidates: &'static [&'static str],
     pub channels: &'static [ChannelSpec],
+    pub acp_account: Option<RuntimeAccountProvider>,
     pub version_args: &'static [&'static str],
     pub version_home_env: &'static [&'static str],
     pub version_clear_env: &'static [&'static str],
@@ -94,6 +89,11 @@ pub(crate) struct HarnessSpec {
 }
 
 impl HarnessSpec {
+    const fn with_acp_account(mut self, provider: RuntimeAccountProvider) -> Self {
+        self.acp_account = Some(provider);
+        self
+    }
+
     pub(crate) fn channel(&self, id: &str) -> Option<&'static ChannelSpec> {
         self.channels.iter().find(|spec| spec.canonical_id == id)
     }
@@ -112,6 +112,7 @@ const fn harness(
         canonical_id,
         candidates,
         channels,
+        acp_account: None,
         version_args: &["--version"],
         version_home_env: &[],
         version_clear_env: &[],
@@ -227,7 +228,8 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             }],
         )
     },
-    harness("antigravity", &["agy"], &[ACP_HTTP]),
+    harness("antigravity", &["agy"], &[ACP_HTTP])
+        .with_acp_account(RuntimeAccountProvider::Antigravity),
     HarnessSpec {
         version_clear_env: &[
             "OPENCODE_CONFIG",
@@ -235,6 +237,7 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             "OPENCODE_CONFIG_DIR",
         ],
         ..harness("opencode", &["opencode"], &[ACP_HTTP])
+            .with_acp_account(RuntimeAccountProvider::OpenCode)
     },
     HarnessSpec {
         version_home_env: &["GEMINI_CLI_HOME"],
@@ -314,6 +317,7 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
                 ..ACP
             }],
         )
+        .with_acp_account(RuntimeAccountProvider::QwenCode)
     },
     HarnessSpec {
         version_home_env: &["KIMI_CODE_HOME"],
@@ -326,6 +330,7 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
                 ..ACP
             }],
         )
+        .with_acp_account(RuntimeAccountProvider::KimiCode)
     },
     HarnessSpec {
         version_home_env: &["CODEBUDDY_CONFIG_DIR", "WORKBUDDY_CONFIG_DIR"],
@@ -359,7 +364,8 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             args: &["acp", "serve"],
             ..ACP
         }],
-    ),
+    )
+    .with_acp_account(RuntimeAccountProvider::Trae),
     HarnessSpec {
         version_home_env: &["QODER_HOME"],
         ..harness(
@@ -370,8 +376,10 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
                 ..ACP
             }],
         )
+        .with_acp_account(RuntimeAccountProvider::Qoder)
     },
-    harness("minimax-code", &["mcode"], &[ACP]),
+    harness("minimax-code", &["mcode"], &[ACP])
+        .with_acp_account(RuntimeAccountProvider::MiniMaxCode),
     harness(
         "deepseek-harness",
         &["dsh"],
@@ -387,7 +395,8 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             args: &["agent", "stdio"],
             ..ACP
         }],
-    ),
+    )
+    .with_acp_account(RuntimeAccountProvider::GrokBuild),
     harness(
         "copilot",
         &["copilot"],
@@ -395,8 +404,9 @@ pub(crate) static HARNESSES: &[HarnessSpec] = &[
             args: &["--acp", "--stdio"],
             ..ACP
         }],
-    ),
-    harness("kiro", &["kiro-cli"], &[ACP]),
+    )
+    .with_acp_account(RuntimeAccountProvider::Copilot),
+    harness("kiro", &["kiro-cli"], &[ACP]).with_acp_account(RuntimeAccountProvider::Kiro),
     harness("exec", &[], &[channel("exec", Protocol::Exec, &[])]),
 ];
 
@@ -482,16 +492,23 @@ mod tests {
                     channel.acp_dialect == AcpDialect::A13nHarnessUi,
                     harness.canonical_id == "a13n-harness-ui"
                 );
-                if !channel.has_acp_launch_override() {
-                    let legacy = serde_json::to_vec(&(
-                        channel.protocol,
-                        channel.args,
-                        channel.env,
-                        channel.model_flag,
-                        channel.effort_flag,
-                    ))
-                    .unwrap();
-                    assert_eq!(channel.launch_digest(), hex::encode(Sha256::digest(legacy)));
+                if channel.protocol == Protocol::AcpV1 {
+                    let mut hash = Sha256::new();
+                    hash.update(
+                        serde_json::to_vec(&(
+                            channel.protocol,
+                            channel.args,
+                            channel.env,
+                            channel.model_flag,
+                            channel.effort_flag,
+                        ))
+                        .unwrap(),
+                    );
+                    hash.update(
+                        serde_json::to_vec(&(channel.acp_dialect, channel.allow_remote_http_mcp))
+                            .unwrap(),
+                    );
+                    assert_eq!(channel.launch_digest(), hex::encode(hash.finalize()));
                 }
             }
         }

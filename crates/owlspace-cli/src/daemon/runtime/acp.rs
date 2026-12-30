@@ -9,31 +9,37 @@ use owlspace_types::{
 };
 
 use serde_json::{Value, json};
-use tokio::{sync::oneshot, time};
+use tokio::time;
 use uuid::Uuid;
 
 use crate::harnesses::{AcpDialect, ChannelSpec};
 
 use super::{
-    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, MultiRootSupport, PinnedTurn,
-    RuntimeAdapter, STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome,
-    accounts::{kimi, observed, opencode, qwen, trae},
-    native::{Driver, Launch, MultiRootUnsupported, STOP_GRACE, explicit, invalid, required_str},
+    ActiveInvocation, InvocationRef, MultiRootSupport, PinnedTurn, RuntimeAdapter, SteerResult,
+    TurnInput, TurnOutcome,
+    accounts::{self, acp::UsageEvidence, kimi, observed, opencode, qwen, trae},
+    native::{Driver, Launch, MultiRootUnsupported, explicit, invalid, required_str},
     options::{allowed_extra, choices},
     rpc::{InteractiveRequestDeclined, ResponseError, Rpc, result, server_request},
     setup_timeout,
     stdio::Stdio,
+    supervisor::{self, TurnEvent, TurnLoop},
 };
 
 pub(super) struct Acp(pub Launch);
 
-enum UsageEvidence {
-    Kimi(PathBuf),
-    MiniMax(PathBuf),
-    Grok(tempfile::TempDir),
-    OpenCode(PathBuf),
-    Qwen(Option<PathBuf>),
-    Trae(PathBuf),
+impl Acp {
+    fn account_provider(&self) -> Option<RuntimeAccountProvider> {
+        let provider = crate::harnesses::find(self.0.harness)?.acp_account?;
+        // OpenCode account evidence assumes its standard, HTTP-capable channel.
+        if provider == RuntimeAccountProvider::OpenCode
+            && (self.0.channel.acp_dialect != AcpDialect::Standard
+                || !self.0.channel.allow_remote_http_mcp)
+        {
+            return None;
+        }
+        Some(provider)
+    }
 }
 
 impl RuntimeAdapter for Acp {
@@ -42,21 +48,7 @@ impl RuntimeAdapter for Acp {
     }
 
     fn shared_account_program(&self) -> Option<(RuntimeAccountProvider, PathBuf)> {
-        let provider = match self.0.harness {
-            "antigravity" => RuntimeAccountProvider::Antigravity,
-            "kimi-code" => RuntimeAccountProvider::KimiCode,
-            "grok-build" => RuntimeAccountProvider::GrokBuild,
-            "copilot" => RuntimeAccountProvider::Copilot,
-            "qoder" => RuntimeAccountProvider::Qoder,
-            "kiro" => RuntimeAccountProvider::Kiro,
-            "minimax-code" => RuntimeAccountProvider::MiniMaxCode,
-            "qwen-code" => RuntimeAccountProvider::QwenCode,
-            "trae" => RuntimeAccountProvider::Trae,
-            "opencode" if !self.0.channel.has_acp_launch_override() => {
-                RuntimeAccountProvider::OpenCode
-            }
-            _ => return None,
-        };
+        let provider = self.account_provider()?;
         self.0.program().map(|program| (provider, program))
     }
 
@@ -67,43 +59,12 @@ impl RuntimeAdapter for Acp {
             turn.input.resume_thread = None;
         }
         let mut command = self.0.command(&turn)?;
-        let mut grok_socket = None;
-        if let Some(account) = &turn.account {
-            if account.provider.harness() != self.0.harness {
-                return Err(invalid());
-            }
-            match account.provider {
-                RuntimeAccountProvider::KimiCode => kimi::isolate(&mut command, &account.home),
-                RuntimeAccountProvider::GrokBuild => {
-                    super::accounts::grok::isolate(&mut command, &account.home);
-                    grok_socket = Some(super::accounts::grok::isolated_socket(&mut command)?);
-                }
-                RuntimeAccountProvider::QwenCode => qwen::isolate(&mut command, &account.home),
-                RuntimeAccountProvider::OpenCode if !self.0.channel.has_acp_launch_override() => {
-                    opencode::isolate(&mut command, &account.home);
-                }
-                RuntimeAccountProvider::MiniMaxCode => {
-                    let (region, _) = super::accounts::minimax::region(&account.fingerprint)?;
-                    super::accounts::minimax::acp(&mut command, &account.home, region);
-                }
-                _ => return Err(invalid()),
-            }
-        }
-        let usage_evidence = match self.0.harness {
-            "grok-build" => grok_socket.map(UsageEvidence::Grok),
-            "kimi-code" if turn.account.is_some() => self.0.program().map(UsageEvidence::Kimi),
-            "minimax-code" if turn.account.is_some() => {
-                self.0.program().map(UsageEvidence::MiniMax)
-            }
-            "opencode" if !self.0.channel.has_acp_launch_override() => {
-                self.0.program().map(UsageEvidence::OpenCode)
-            }
-            "qwen-code" => Some(UsageEvidence::Qwen(
-                turn.account.as_ref().and_then(|_| self.0.program()),
-            )),
-            "trae" => self.0.program().map(UsageEvidence::Trae),
-            _ => None,
-        };
+        let usage_evidence = accounts::acp::prepare(
+            self.account_provider(),
+            &mut command,
+            turn.account.as_ref(),
+            || self.0.program(),
+        )?;
         let io = Stdio::spawn(command)?;
         let (active, driver) = Driver::open(&turn);
         let settings = AcpSettings {
@@ -458,10 +419,12 @@ async fn own(
         }
         Ok(result)
     };
-    let setup = tokio::select! {
-        () = driver.stop() => None,
-        result = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), start) => Some(result),
-    };
+    let setup = supervisor::setup(
+        &mut driver,
+        setup_timeout(turn.input.resume_thread.is_some()),
+        start,
+    )
+    .await;
     let outcome = match setup {
         Some(Ok(Ok((session, model)))) => {
             let quota_sink = match (usage_evidence.as_ref(), turn.observed_usage.take()) {
@@ -535,71 +498,33 @@ fn terminal(response: &Value) -> TurnOutcome {
     }
 }
 
-struct PendingSteer {
+fn steer_evidence(
     request_id: u64,
     input_id: Uuid,
-    reply: oneshot::Sender<SteerResult>,
-    deadline: time::Instant,
-}
-
-impl PendingSteer {
-    async fn send(
-        rpc: &mut Rpc,
-        session: &str,
-        turn_id: &str,
-        input: &TurnInput,
-        reply: oneshot::Sender<SteerResult>,
-    ) -> io::Result<Self> {
-        // The subprocess fixture deliberately drops a steer acknowledgement.
-        let timeout = if cfg!(test) {
-            Duration::from_secs(2)
-        } else {
-            STEER_TIMEOUT
-        };
-        let deadline = time::Instant::now() + timeout;
-        let params = json!({"sessionId":session,"turnId":turn_id,"inputId":input.input_id,"text":input.prompt()});
-        match rpc.request("_a13n/steer", params).await {
-            Ok(request_id) => Ok(Self {
-                request_id,
-                input_id: input.input_id,
-                reply,
-                deadline,
-            }),
-            Err(error) => {
-                let _ = reply.send(SteerResult::Unknown);
-                Err(error)
-            }
-        }
+    frame: &Value,
+    session: &str,
+    turn_id: Option<&str>,
+) -> Option<SteerResult> {
+    match result(frame, request_id) {
+        Some(Err(_)) => return Some(SteerResult::Unknown),
+        Some(Ok(reply)) => match reply["delivery"].as_str() {
+            Some("unknown") => return Some(SteerResult::Unknown),
+            Some("not_delivered") => return Some(SteerResult::NotIncorporatedNoLateArrival),
+            _ => (),
+        },
+        None => (),
     }
-
-    fn resolve(pending: &mut Option<Self>, evidence: SteerResult) {
-        if let Some(steer) = pending.take() {
-            let _ = steer.reply.send(evidence);
-        }
-    }
-
-    fn evidence(&self, frame: &Value, session: &str, turn_id: Option<&str>) -> Option<SteerResult> {
-        match result(frame, self.request_id) {
-            Some(Err(_)) => return Some(SteerResult::Unknown),
-            Some(Ok(reply)) => match reply["delivery"].as_str() {
-                Some("unknown") => return Some(SteerResult::Unknown),
-                Some("not_delivered") => return Some(SteerResult::NotIncorporatedNoLateArrival),
-                _ => (),
-            },
-            None => (),
-        }
-        // The exact checkpoint can arrive before the RPC reply; a success reply
-        // on its own is not evidence that the input reached the running turn.
-        let params = &frame["params"];
-        (frame["method"] == "_a13n/input_accepted"
-            && frame.get("id").is_none()
-            && frame.get("result").is_none()
-            && frame.get("error").is_none()
-            && params["sessionId"] == session
-            && turn_id.is_some_and(|turn_id| params["turnId"] == turn_id)
-            && params["inputId"] == self.input_id.to_string())
-        .then_some(SteerResult::Incorporated(self.input_id))
-    }
+    // The exact checkpoint can arrive before the RPC reply; a success reply
+    // on its own is not evidence that the input reached the running turn.
+    let params = &frame["params"];
+    (frame["method"] == "_a13n/input_accepted"
+        && frame.get("id").is_none()
+        && frame.get("result").is_none()
+        && frame.get("error").is_none()
+        && params["sessionId"] == session
+        && turn_id.is_some_and(|turn_id| params["turnId"] == turn_id)
+        && params["inputId"] == input_id.to_string())
+    .then_some(SteerResult::Incorporated(input_id))
 }
 
 enum PromptExit {
@@ -629,42 +554,42 @@ async fn prompt(
     let Ok(id) = rpc.request("session/prompt", params).await else {
         return Ok(TurnOutcome::AcpFailure(AcpPromptStartUnconfirmed));
     };
-    let mut running = false;
-    let start_deadline = time::Instant::now() + FIRST_ACTIVITY_TIMEOUT;
-    let mut pending: Option<PendingSteer> = None;
+    let mut state = TurnLoop::new();
     let outcome = async {
         loop {
-            let steer_deadline = pending.as_ref().map(|steer| steer.deadline);
-            let frame = tokio::select! {
-                biased;
-                () = time::sleep_until(start_deadline), if !running => {
-                    break Ok(PromptExit::Cancel(TurnOutcome::AcpFailure(AcpPromptStartUnconfirmed)));
-                }
-                () = time::sleep_until(steer_deadline.unwrap_or(start_deadline)), if steer_deadline.is_some() => {
-                    PendingSteer::resolve(&mut pending, SteerResult::Unknown);
+            let frame = match state.next(driver, turn_id.is_some(), rpc.next()).await? {
+                TurnEvent::Frame(frame) => frame,
+                TurnEvent::Steer(input, reply) => {
+                    let turn_id = turn_id.as_deref().expect("only the a13n dialect supports steer");
+                    // The subprocess fixture deliberately drops a steer acknowledgement.
+                    let deadline = if cfg!(test) {
+                        time::Instant::now() + Duration::from_secs(2)
+                    } else {
+                        supervisor::steer_deadline()
+                    };
+                    let params = json!({"sessionId":session,"turnId":turn_id,"inputId":input.input_id,"text":input.prompt()});
+                    match rpc.request("_a13n/steer", params).await {
+                        Ok(request) => state.track_steer(input.input_id, request, reply, deadline),
+                        Err(error) => {
+                            let _ = reply.send(SteerResult::Unknown);
+                            return Err(error);
+                        }
+                    }
                     continue;
                 }
-                command = Command::recv(&mut driver.commands) => {
-                    match command {
-                        Some(Command::Steer(input, reply)) => {
-                            if let Some(turn_id) = &turn_id && running && pending.is_none() {
-                                pending = Some(PendingSteer::send(rpc, session, turn_id, &input, reply).await?);
-                            } else {
-                                let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival);
-                            }
-                            continue;
-                        }
-                        Some(Command::Stop(_)) | None => break Ok(PromptExit::Cancel(TurnOutcome::Interrupted)),
-                    }
+                TurnEvent::Stop => break Ok(PromptExit::Cancel(TurnOutcome::Interrupted)),
+                TurnEvent::StartTimedOut => {
+                    break Ok(PromptExit::Cancel(TurnOutcome::AcpFailure(AcpPromptStartUnconfirmed)));
                 }
-                frame = rpc.next() => frame?,
             };
             if let Some((id, method)) = server_request(&frame) {
                 let _ = rpc.respond(id, decline(method)).await;
                 break Ok(PromptExit::Cancel(TurnOutcome::AcpFailure(AcpInteractiveRequestDeclined)));
             }
-            if let Some(evidence) = pending.as_ref().and_then(|steer| steer.evidence(&frame, session, turn_id.as_deref())) {
-                PendingSteer::resolve(&mut pending, evidence);
+            if let Some(evidence) = state.pending().and_then(|steer| {
+                steer_evidence(steer.evidence, steer.input_id, &frame, session, turn_id.as_deref())
+            }) {
+                state.resolve_steer(evidence);
             }
             let update = &frame["params"];
             if frame["method"] == "session/update" && update["sessionId"] == session
@@ -674,11 +599,11 @@ async fn prompt(
                 sink.record(harness, &update["update"]);
             }
             let response = result(&frame, id);
-            if !running
+            if !state.running()
                 && (activity(&frame, session)
                     || matches!(response.as_ref(), Some(Ok(r)) if r["stopReason"] == "end_turn"))
             {
-                running = true;
+                state.mark_running();
                 driver.adopt(session.to_owned())?;
                 driver.running(&turn.input, turn_id.is_some())?;
             }
@@ -700,9 +625,9 @@ async fn prompt(
             }
         }
     }.await;
-    PendingSteer::resolve(&mut pending, SteerResult::Unknown);
+    state.resolve_steer(SteerResult::Unknown);
     match outcome {
-        Err(_) | Ok(PromptExit::Terminal(TurnOutcome::Uncertain)) if !running => {
+        Err(_) | Ok(PromptExit::Terminal(TurnOutcome::Uncertain)) if !state.running() => {
             Ok(TurnOutcome::AcpFailure(AcpPromptStartUnconfirmed))
         }
         Err(error) => Err(error),
@@ -725,7 +650,7 @@ async fn prompt(
 
 async fn cancel_prompt(rpc: &mut Rpc, session: &str, id: u64) -> TurnOutcome {
     let mut declined = false;
-    let response = time::timeout(STOP_GRACE, async {
+    let response = supervisor::with_stop_grace(async {
         rpc.notify("session/cancel", Some(json!({"sessionId":session})))
             .await?;
         loop {
@@ -750,7 +675,7 @@ async fn cancel_prompt(rpc: &mut Rpc, session: &str, id: u64) -> TurnOutcome {
         return TurnOutcome::AcpFailure(AcpInteractiveRequestDeclined);
     }
     match response {
-        Ok(Ok(outcome)) => outcome,
+        Ok(outcome) => outcome,
         _ => TurnOutcome::Uncertain,
     }
 }
@@ -764,14 +689,8 @@ mod tests {
 
     #[test]
     fn only_associated_negative_replies_or_exact_notifications_settle_steer() {
-        let (reply, _) = oneshot::channel();
-        let steer = PendingSteer {
-            request_id: 7,
-            input_id: Uuid::new_v4(),
-            reply,
-            deadline: time::Instant::now(),
-        };
-        let evidence = |frame: Value| steer.evidence(&frame, "session", Some("turn"));
+        let input_id = Uuid::new_v4();
+        let evidence = |frame: Value| steer_evidence(7, input_id, &frame, "session", Some("turn"));
         assert_eq!(
             evidence(json!({"id":7,"result":{"delivery":"not_delivered"}})),
             Some(SteerResult::NotIncorporatedNoLateArrival)
@@ -792,13 +711,13 @@ mod tests {
             evidence(json!({"id":7,"result":{"delivery":"accepted"}})),
             None
         );
-        let checkpoint = json!({"method":"_a13n/input_accepted","params":{"sessionId":"session","turnId":"turn","inputId":steer.input_id}});
+        let checkpoint = json!({"method":"_a13n/input_accepted","params":{"sessionId":"session","turnId":"turn","inputId":input_id}});
         let mut malformed = checkpoint.clone();
         malformed["result"] = json!(null);
         assert_eq!(evidence(malformed), None);
         assert_eq!(
             evidence(checkpoint),
-            Some(SteerResult::Incorporated(steer.input_id))
+            Some(SteerResult::Incorporated(input_id))
         );
     }
 

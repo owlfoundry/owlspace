@@ -18,13 +18,14 @@ use tokio::{process::Command, time};
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
-    SETUP_TIMEOUT, SteerResult, TurnOutcome,
+    ActiveInvocation, InvocationRef, PinnedTurn, RuntimeAdapter, SETUP_TIMEOUT, SteerResult,
+    TurnOutcome,
     fetch::FetchNotice,
-    native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
+    native::{Driver, Launch, explicit, intervention, invalid, required_str},
     process::Tree,
     setup_timeout,
     stdio::Stdio,
+    supervisor::{self, TurnEvent, TurnLoop},
     websocket::Ws,
 };
 
@@ -254,14 +255,16 @@ async fn gateway(
     model: Option<String>,
     effort: Option<String>,
 ) {
-    let setup = tokio::select! {
-        () = driver.stop() => None,
-        setup = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), async {
+    let setup = supervisor::setup(
+        &mut driver,
+        setup_timeout(turn.input.resume_thread.is_some()),
+        async {
             let mut ws = connect(port, tree.leader().ok_or_else(invalid)?, &token).await?;
             let session = session(&mut ws, &turn, model).await?;
-            Ok::<_, io::Error>((ws, session))
-        }) => Some(setup),
-    };
+            Ok((ws, session))
+        },
+    )
+    .await;
     let (outcome, no_active_run) = match setup {
         Some(Ok(Ok((mut ws, session)))) => (
             run(&mut ws, &turn, &mut driver, &session, effort)
@@ -324,15 +327,14 @@ async fn run(
         params["thinking"] = json!(effort);
     }
     let id = request(ws, "chat.send", params).await?;
-    let mut running = false;
+    let mut state = TurnLoop::<()>::new();
     let mut disposition = None;
-    let deadline = time::sleep(FIRST_ACTIVITY_TIMEOUT);
-    tokio::pin!(deadline);
     let outcome = loop {
-        let frame = tokio::select! {
-            () = driver.stop() => break TurnOutcome::Interrupted,
-            () = &mut deadline, if !running => break intervention("openclaw_run_start_unconfirmed"),
-            frame = ws.next() => frame?,
+        let frame = match state.next(driver, false, ws.next()).await? {
+            TurnEvent::Frame(frame) => frame,
+            TurnEvent::Stop => break TurnOutcome::Interrupted,
+            TurnEvent::StartTimedOut => break intervention("openclaw_run_start_unconfirmed"),
+            TurnEvent::Steer(..) => unreachable!("OpenClaw does not support live steer"),
         };
         if let Some(result) = reply(&frame, &id)
             && result?["runId"] != run
@@ -342,26 +344,26 @@ async fn run(
         if let Some(event) = scoped_lifecycle(&frame, &session.key, &run) {
             match event["phase"].as_str() {
                 Some("start") => {
-                    if !running {
+                    if !state.running() {
                         driver.adopt(serde_json::to_string(session).map_err(|_| invalid())?)?;
                         driver.running(&turn.input, false)?;
-                        running = true;
+                        state.mark_running();
                     }
                     disposition = None;
                 }
-                Some("end") if running => disposition = Some(normal_gateway_end(event)),
-                Some("error") if running => disposition = Some(false),
+                Some("end") if state.running() => disposition = Some(normal_gateway_end(event)),
+                Some("error") if state.running() => disposition = Some(false),
                 _ => (),
             }
         }
         if let Some(state @ ("final" | "aborted" | "error")) =
             scoped_chat(&frame, &session.key, &run)
         {
-            let verified = time::timeout(STOP_GRACE, settled(ws, &run)).await??;
+            let verified = supervisor::with_stop_grace(settled(ws, &run)).await?;
             return Ok(gateway_outcome(state, disposition, &verified));
         }
     };
-    let _ = time::timeout(STOP_GRACE, async {
+    let _ = supervisor::with_stop_grace(async {
         call(
             ws,
             "chat.abort",
@@ -426,10 +428,12 @@ async fn one_shot(
         {
             config.env("PATH", path);
         }
-        let verified = tokio::select! {
-            () = driver.stop() => None,
-            result = time::timeout(SETUP_TIMEOUT, one_shot_project(config, &turn.cwd)) => Some(result),
-        };
+        let verified = supervisor::setup(
+            &mut driver,
+            SETUP_TIMEOUT,
+            one_shot_project(config, &turn.cwd),
+        )
+        .await;
         match verified {
             None => TurnOutcome::Interrupted,
             Some(Ok(Ok(()))) => {
@@ -491,7 +495,7 @@ async fn one_shot_result(
     let mut incorporated = false;
     // The one-shot command emits JSON only at settlement. The fenced fetch,
     // not the final document, is its startup signal.
-    let start = time::sleep(FIRST_ACTIVITY_TIMEOUT);
+    let start = time::sleep_until(supervisor::first_activity_deadline());
     tokio::pin!(start, response, fetched);
     loop {
         tokio::select! {

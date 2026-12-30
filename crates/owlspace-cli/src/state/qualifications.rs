@@ -60,7 +60,7 @@ pub(crate) struct Installation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_dir: Option<PathBuf>,
     pub binary_fingerprint: BinaryFingerprint,
-    // Older evidence loads for compatibility but cannot match a current launch.
+    // Records without a launch digest remain readable but cannot qualify a launch.
     #[serde(default)]
     pub launch_digest: String,
 }

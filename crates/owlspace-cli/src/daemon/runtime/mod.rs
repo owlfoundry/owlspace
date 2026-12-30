@@ -28,6 +28,7 @@ pub(super) mod qualification;
 mod registry;
 mod rpc;
 mod stdio;
+mod supervisor;
 pub(in crate::daemon) mod toolchain;
 mod websocket;
 #[cfg(all(test, unix))]
@@ -74,6 +75,24 @@ pub(super) struct TurnInput {
 }
 
 impl TurnInput {
+    #[cfg(test)]
+    pub(super) fn fixture(input: serde_json::Value) -> Self {
+        Self {
+            input_id: Uuid::new_v4(),
+            delivery_id: Uuid::new_v4(),
+            attempt_generation: 1,
+            claim_generation: Uuid::new_v4(),
+            carrier_epoch: 1,
+            run_fence: None,
+            resume_thread: None,
+            tool: vec!["owlspace".into()],
+            skills: MaterializedSkills::default(),
+            skill_catalog: Arc::from([]),
+            skill_delivery_id: None,
+            input,
+        }
+    }
+
     pub fn has_personal_skills(&self) -> bool {
         self.skill_catalog
             .iter()

@@ -35,6 +35,8 @@ use super::{
 };
 
 mod job;
+mod lease;
+mod payload;
 use job::{Control, Job, Live};
 
 const OUTSTANDING: usize = 16;
@@ -784,13 +786,11 @@ impl Engine {
             if draining && !attempt.blocks_drain() {
                 continue;
             }
+            let Some(plan) = attempt.plan.as_ref() else {
+                continue;
+            };
             let pending = attempt.pending_outcome().is_some();
-            if !warmed
-                && !draining
-                && attempt.plan.is_some()
-                && !pending
-                && attempt.evidence != Evidence::ClaimUnknown
-            {
+            if !warmed && !draining && !pending && attempt.evidence != Evidence::ClaimUnknown {
                 continue;
             }
             if self
@@ -807,12 +807,7 @@ impl Engine {
             let Some(receipt) = self.limits.receipt() else {
                 break;
             };
-            let Some(plan) = attempt.plan.clone() else {
-                // Legacy receipts did not pin the actual cwd or runtime. They may
-                // be reconciled or replayed to Core, but cannot launch new work.
-                self.launch_legacy(key, client, receipt);
-                continue;
-            };
+            let plan = plan.clone();
             if draining || !warmed || pending {
                 self.launch(key, plan, None, client, receipt, None, None, None, None);
                 continue;
@@ -861,20 +856,6 @@ impl Engine {
                 );
             }
         }
-    }
-
-    fn launch_legacy(&mut self, key: AttemptKey, client: AgentClient, receipt: Permits) {
-        // Legacy recovery is rare. Hold the one task entry until it finishes, using
-        // its actual key rather than generating a new outcome or input identity.
-        if self.jobs.len() >= OUTSTANDING {
-            return;
-        }
-        let context = self.context.clone();
-        let task = self.jobs.spawn(async move {
-            let _receipt = receipt;
-            job::legacy(&context, key, &client).await;
-        });
-        self.task_ids.insert(task.id(), key.delivery_id);
     }
 
     #[allow(clippy::too_many_arguments)]

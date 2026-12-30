@@ -3,15 +3,15 @@ use std::{collections::HashSet, io, path::PathBuf};
 use owlspace_types::runtime_accounts::RuntimeAccountProvider;
 
 use serde_json::{Value, json};
-use tokio::time;
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, FIRST_ACTIVITY_TIMEOUT, InvocationRef, MultiRootSupport, PinnedTurn,
-    RuntimeAdapter, SteerResult, TurnOutcome,
+    ActiveInvocation, InvocationRef, MultiRootSupport, PinnedTurn, RuntimeAdapter, SteerResult,
+    TurnOutcome,
     accounts::claude::{self, Reader},
-    native::{Driver, Launch, MultiRootUnsupported, STOP_GRACE, explicit, intervention, invalid},
+    native::{Driver, Launch, MultiRootUnsupported, explicit, intervention, invalid},
     stdio::Stdio,
+    supervisor::{self, TurnEvent, TurnLoop},
 };
 
 pub(super) struct Claude(pub Launch);
@@ -168,16 +168,15 @@ async fn own(
     managed_program: Option<PathBuf>,
 ) {
     if let (Some(program), Some(account)) = (managed_program, &turn.account) {
-        let proof = time::timeout(std::time::Duration::from_secs(18), async {
+        let proof = supervisor::setup(&mut driver, std::time::Duration::from_secs(18), async {
             claude::status(&program, &account.home, &turn.cwd).await?;
             claude::verify(&mut io).await
-        });
-        let failure = tokio::select! {
-            () = driver.stop() => Some(TurnOutcome::Interrupted),
-            result = proof => match result {
-                Ok(Ok(identity)) if identity == account.fingerprint => None,
-                _ => Some(intervention("claude_runtime_account_unverified")),
-            },
+        })
+        .await;
+        let failure = match proof {
+            None => Some(TurnOutcome::Interrupted),
+            Some(Ok(Ok(identity))) if identity == account.fingerprint => None,
+            _ => Some(intervention("claude_runtime_account_unverified")),
         };
         if let Some(outcome) = failure {
             driver.finish(outcome, io.finish().await).await;
@@ -215,21 +214,19 @@ async fn run(
         "message":{"role":"user","content":turn.input.prompt()},"parent_tool_use_id":null}),
     )
     .await?;
-    let mut running = false;
-    let deadline = time::sleep(FIRST_ACTIVITY_TIMEOUT);
-    tokio::pin!(deadline);
+    let mut state = TurnLoop::<()>::new();
     let session_id = session.to_string();
     loop {
-        let frame: Value = tokio::select! {
-            () = driver.stop() => {
-                return Ok(time::timeout(STOP_GRACE, interrupt(io, session, turn.input.input_id))
-                    .await
-                    .ok()
-                    .and_then(Result::ok)
-                    .unwrap_or(TurnOutcome::Uncertain));
+        let frame: Value = match state.next(driver, false, io.next()).await? {
+            TurnEvent::Frame(Some(frame)) => frame,
+            TurnEvent::Frame(None) => return Ok(TurnOutcome::Uncertain),
+            TurnEvent::Stop => {
+                return Ok(
+                    supervisor::stop_outcome(interrupt(io, session, turn.input.input_id)).await,
+                );
             }
-            () = &mut deadline, if !running => return Ok(intervention("claude_run_start_unconfirmed")),
-            frame = io.next() => match frame? { Some(frame) => frame, None => return Ok(TurnOutcome::Uncertain) },
+            TurnEvent::StartTimedOut => return Ok(intervention("claude_run_start_unconfirmed")),
+            TurnEvent::Steer(..) => unreachable!("Claude does not support live steer"),
         };
         if let Some(reply) = decline(&frame) {
             io.send(&reply).await?;
@@ -238,7 +235,7 @@ async fn run(
         if let Some(reader) = reader.as_deref_mut() {
             reader.observe(io, &frame).await;
         }
-        if !running
+        if !state.running()
             && frame["type"] == "result"
             && frame["session_id"] == session_id
             && frame["startup_failure_reason"].is_string()
@@ -249,13 +246,13 @@ async fn run(
         let activity = frame["session_id"] == session_id
             && frame["type"] == "assistant"
             && frame["parent_tool_use_id"].is_null();
-        if !running
+        if !state.running()
             && (activity
                 || result && matches!(terminal(&frame), TurnOutcome::ExplicitResult { .. }))
         {
             driver.adopt(session_id.clone())?;
             driver.running(&turn.input, false)?;
-            running = true;
+            state.mark_running();
         }
         if result {
             return Ok(terminal(&frame));

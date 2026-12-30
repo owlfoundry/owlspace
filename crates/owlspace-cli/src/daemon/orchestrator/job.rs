@@ -7,17 +7,14 @@ use std::{
 };
 
 use ::time::OffsetDateTime;
-use owlspace_client::{ClientError, DeliveryInputQuery, OwlSpaceClient};
+use owlspace_client::OwlSpaceClient;
 use owlspace_types::{
     dispatch::{
-        AutomationInput, ClaimDelivery, CompleteDelivery, DeliveryClaim, DeliveryClaimFence,
-        DeliveryContext, DeliveryFailureReason, DeliveryInput, DeliveryLease, DeliveryOutcome,
-        DeliveryReconciliation, DeliveryReportRequest, DeliverySkillEntry, ReconcileDelivery,
-        RenewDelivery,
+        ClaimDelivery, DeliveryClaim, DeliveryInput, DeliveryLease, DeliveryOutcome,
+        DeliveryReconciliation, DeliveryReportRequest,
     },
     fleet::DeliveryPurpose,
 };
-use serde_json::{Value, json};
 use tokio::{
     sync::{mpsc, oneshot, watch},
     time::{self, Instant},
@@ -26,28 +23,29 @@ use uuid::Uuid;
 
 use crate::state::{
     AttemptKey, AttemptPlan, CredentialIdentity, CurrentThread, Evidence, InvocationRef,
-    PendingOutcome, StateError, StateResult, ThreadScope,
+    StateError, ThreadScope,
     skills::{MaterializedSkills, SkillSource},
 };
 
-use super::{AgentClient, Blocker, Context, Execution, Limits, Refresh, pinning};
+use super::{
+    AgentClient, Blocker, Context, Execution, Limits, Refresh,
+    lease::{
+        Authority, AuthorityState, CLEANUP_RESERVE, RENEW, REQUEST, closed, conflict, lease_cutoff,
+        reconcile, replay, request, settle,
+    },
+    payload::{PreparedInput, build_input, channel_needs_input_read, fit_turn_input, incremental},
+    pinning,
+};
 use crate::daemon::runtime::{
     ActiveInvocation, Command, Event, MultiRootSupport, PinnedTurn, RemoteMcp, RuntimeAdapter,
     SteerResult, StopEvidence, TurnInput, TurnOutcome,
 };
 
-const REQUEST: Duration = Duration::from_secs(20);
-const RENEW: Duration = Duration::from_secs(25);
 const STEER_WAIT: Duration = Duration::from_secs(20);
 const STOP_WAIT: Duration = Duration::from_secs(20);
-// Start stopping early on a missed heartbeat, and keep a separate hard cutoff
-// for an in-flight renewal so it cannot spend the native cleanup reserve.
-const STOP_MARGIN: ::time::Duration = ::time::Duration::seconds(65);
-const CLEANUP_RESERVE: ::time::Duration = ::time::Duration::seconds(25);
 const _: () = assert!(CLEANUP_RESERVE.unsigned_abs().as_secs() > STOP_WAIT.as_secs());
 // Reserve five minutes each for reopening and first activity, plus control and cleanup time.
 const CONTROL_WAIT: Duration = Duration::from_mins(12);
-const CHANNEL_PAGES: usize = 8;
 
 struct InvocationTiming {
     renew: Duration,
@@ -104,294 +102,6 @@ pub(super) struct Job {
     pub blocker: Option<Blocker>,
     pub execution: Option<Execution>,
     pub executing: Arc<AtomicBool>,
-}
-
-fn fence(key: AttemptKey, claim_generation: Uuid, carrier_epoch: i64) -> DeliveryClaimFence {
-    DeliveryClaimFence {
-        attempt_generation: key.attempt_generation,
-        claim_generation,
-        carrier_epoch,
-    }
-}
-
-fn closed(error: &ClientError) -> bool {
-    matches!(
-        error,
-        ClientError::NotFound | ClientError::Auth(_) | ClientError::CredentialScope
-    ) || conflict(error, "routing_stale")
-}
-
-fn conflict(error: &ClientError, code: &str) -> bool {
-    matches!(error, ClientError::Conflict(details) if details.code() == Some(code))
-}
-
-async fn request<T>(
-    future: impl Future<Output = Result<T, ClientError>>,
-) -> Result<T, ClientError> {
-    time::timeout(REQUEST, future)
-        .await
-        .unwrap_or(Err(ClientError::Transport))
-}
-
-async fn reconcile(
-    client: &AgentClient,
-    key: AttemptKey,
-) -> Result<DeliveryReconciliation, ClientError> {
-    request(client.reconcile_delivery(
-        key.delivery_id,
-        &ReconcileDelivery {
-            attempt_generation: key.attempt_generation,
-        },
-    ))
-    .await
-}
-
-fn settle(context: &Context, key: AttemptKey) {
-    let _ = context.update_ledger(|ledger| ledger.settle(key));
-}
-
-async fn replay(
-    context: &Context,
-    key: AttemptKey,
-    client: &AgentClient,
-    claim: Uuid,
-    pending: PendingOutcome,
-) {
-    let Some(epoch) = context.epoch(key.workspace_id) else {
-        return;
-    };
-    let done = request(client.complete_delivery(
-        key.delivery_id,
-        &CompleteDelivery {
-            fence: fence(key, claim, epoch),
-            terminal_operation_id: pending.operation_id,
-            outcome: pending.outcome,
-            failure_reason: pending.failure_reason,
-        },
-    ))
-    .await;
-    match done {
-        Ok(_) => settle(context, key),
-        Err(ref error) if closed(error) || conflict(error, "terminal_operation_conflict") => {
-            settle(context, key);
-        }
-        Err(ref error)
-            if conflict(error, "stale_delivery")
-                && context.epoch(key.workspace_id) == Some(epoch) =>
-        {
-            if matches!(
-                reconcile(client, key).await,
-                Ok(DeliveryReconciliation::TerminalOrSuperseded)
-            ) {
-                settle(context, key);
-            }
-        }
-        Err(_) => (),
-    }
-}
-
-pub(super) async fn legacy(context: &Context, key: AttemptKey, client: &AgentClient) {
-    let Ok(ledger) = context.state.ledger() else {
-        return;
-    };
-    let Some(attempt) = ledger.attempt(key) else {
-        return;
-    };
-    if let (Some(pending), Some(owner)) = (attempt.pending_outcome(), attempt.fence()) {
-        replay(context, key, client, owner.claim_generation, pending).await;
-    } else {
-        match reconcile(client, key).await {
-            Ok(DeliveryReconciliation::TerminalOrSuperseded) => settle(context, key),
-            Err(error) if closed(&error) => settle(context, key),
-            _ => (),
-        }
-    }
-}
-
-struct Authority {
-    context: Arc<Context>,
-    client: AgentClient,
-    key: AttemptKey,
-    claim: Uuid,
-    epoch: i64,
-    run_fence: Option<Uuid>,
-    valid_until: OffsetDateTime,
-}
-
-impl Authority {
-    fn fence(&self) -> DeliveryClaimFence {
-        fence(self.key, self.claim, self.epoch)
-    }
-
-    fn stamp(&self, turn: &mut TurnInput) {
-        turn.delivery_id = self.key.delivery_id;
-        turn.attempt_generation = self.key.attempt_generation;
-        turn.claim_generation = self.claim;
-        turn.carrier_epoch = self.epoch;
-        turn.run_fence = self.run_fence;
-    }
-
-    fn persist(&self) -> StateResult<()> {
-        self.context.update_ledger(|ledger| {
-            ledger.record_claim(self.key, self.fence(), self.run_fence)?;
-            ledger.set_lease(self.key, self.valid_until)
-        })
-    }
-
-    fn safe(&self) -> bool {
-        self.valid_until > OffsetDateTime::now_utc() + STOP_MARGIN
-    }
-
-    fn current(&self) -> bool {
-        !*self.context.stop.borrow()
-            && self.safe()
-            && self.context.epoch(self.key.workspace_id) == Some(self.epoch)
-    }
-
-    async fn renew(&mut self, running: bool) -> AuthorityState {
-        self.renew_with_reserve(running, CLEANUP_RESERVE).await
-    }
-
-    async fn renew_with_reserve(
-        &mut self,
-        running: bool,
-        reserve: ::time::Duration,
-    ) -> AuthorityState {
-        before_lease_cutoff(self.valid_until, reserve, self.renew_inner(running)).await
-    }
-
-    async fn renew_inner(&mut self, running: bool) -> AuthorityState {
-        let Some(epoch) = self.context.epoch(self.key.workspace_id) else {
-            return AuthorityState::Retry;
-        };
-        if epoch != self.epoch {
-            match reconcile(&self.client, self.key).await {
-                Ok(DeliveryReconciliation::HeldByCaller { lease })
-                    if lease.claim_generation == self.claim
-                        && lease.run_fence == self.run_fence => {}
-                Ok(_) => return AuthorityState::Closed,
-                Err(error) if closed(&error) => return AuthorityState::Closed,
-                Err(_) => return AuthorityState::Retry,
-            }
-        }
-        let result = request(self.client.renew_delivery(
-            self.key.delivery_id,
-            &RenewDelivery {
-                fence: fence(self.key, self.claim, epoch),
-                running,
-            },
-        ))
-        .await;
-        match result {
-            Ok(lease)
-                if lease.claim_generation == self.claim && lease.run_fence == self.run_fence =>
-            {
-                self.epoch = epoch;
-                self.valid_until = lease.lease_until;
-                if self.persist().is_ok() {
-                    AuthorityState::Held
-                } else {
-                    AuthorityState::Retry
-                }
-            }
-            Ok(_) => AuthorityState::Closed,
-            Err(error) if closed(&error) => AuthorityState::Closed,
-            Err(error)
-                if conflict(&error, "stale_delivery")
-                    && self.context.epoch(self.key.workspace_id) == Some(epoch) =>
-            {
-                if matches!(
-                    reconcile(&self.client, self.key).await,
-                    Ok(DeliveryReconciliation::TerminalOrSuperseded)
-                ) {
-                    AuthorityState::Closed
-                } else {
-                    AuthorityState::Retry
-                }
-            }
-            Err(_) => AuthorityState::Retry,
-        }
-    }
-
-    async fn confirm(&mut self, reserve: ::time::Duration) -> AuthorityState {
-        if *self.context.stop.borrow() {
-            return AuthorityState::Closed;
-        }
-        match self.renew_with_reserve(false, reserve).await {
-            AuthorityState::Held if !self.current() => AuthorityState::Retry,
-            state => state,
-        }
-    }
-
-    async fn confirm_idle(&mut self) -> AuthorityState {
-        self.confirm(::time::Duration::ZERO).await
-    }
-
-    async fn complete(&self, outcome: DeliveryOutcome) {
-        self.complete_with_reason(outcome, None).await;
-    }
-
-    async fn complete_with_reason(
-        &self,
-        outcome: DeliveryOutcome,
-        failure_reason: Option<DeliveryFailureReason>,
-    ) {
-        let pending = PendingOutcome {
-            operation_id: Uuid::new_v4(),
-            outcome,
-            failure_reason,
-        };
-        let written = self
-            .context
-            .update_ledger(|ledger| ledger.queue_outcome(self.key, &self.fence(), pending));
-        if written.is_ok() {
-            replay(&self.context, self.key, &self.client, self.claim, pending).await;
-        }
-    }
-
-    async fn channel_current(&self, channel_id: Uuid, epoch: i64) -> bool {
-        matches!(self.input(None).await, Ok(DeliveryInput::Channel(channel))
-            if channel.channel_id == channel_id && channel.thread_epoch == epoch)
-            && self.current()
-    }
-
-    async fn input(&self, cursor: Option<i64>) -> Result<DeliveryInput, ClientError> {
-        request(self.client.delivery_input(
-            self.key.delivery_id,
-            &DeliveryInputQuery {
-                attempt_generation: self.key.attempt_generation,
-                claim_generation: self.claim,
-                carrier_epoch: self.epoch,
-                cursor,
-            },
-        ))
-        .await
-    }
-}
-
-fn lease_cutoff(valid_until: OffsetDateTime, reserve: ::time::Duration) -> Option<Instant> {
-    let remaining = Duration::try_from(valid_until - OffsetDateTime::now_utc() - reserve).ok()?;
-    (!remaining.is_zero()).then(|| Instant::now() + remaining)
-}
-
-async fn before_lease_cutoff(
-    valid_until: OffsetDateTime,
-    reserve: ::time::Duration,
-    renewal: impl Future<Output = AuthorityState>,
-) -> AuthorityState {
-    let Some(deadline) = lease_cutoff(valid_until, reserve) else {
-        return AuthorityState::Closed;
-    };
-    time::timeout_at(deadline, renewal)
-        .await
-        .unwrap_or(AuthorityState::Closed)
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum AuthorityState {
-    Held,
-    Retry,
-    Closed,
 }
 
 impl Job {
@@ -1565,221 +1275,10 @@ async fn request_stop(active: &mut ActiveInvocation) -> (StopEvidence, TurnOutco
     .unwrap_or((StopEvidence::Unknown, TurnOutcome::Uncertain))
 }
 
-struct PreparedInput {
-    payload: Value,
-    skill_catalog: Arc<[DeliverySkillEntry]>,
-}
-
-async fn build_input(
-    authority: &Authority,
-    plan: &AttemptPlan,
-    mut input: DeliveryInput,
-    turn_budget: usize,
-) -> Option<PreparedInput> {
-    // The first page owns context. Keep it out of the budget for primary input
-    // and Channel continuation, including when the catalog cannot fit inline.
-    let context = match &mut input {
-        DeliveryInput::Card(card) if plan.offer.card_id == Some(card.card_id) => {
-            card.context.take()
-        }
-        DeliveryInput::Channel(channel)
-            if plan.offer.channel_id == Some(channel.channel_id)
-                && plan.offer.thread_epoch == Some(channel.thread_epoch) =>
-        {
-            let context = channel.context.take();
-            // Leave room for fences and the rest of the turn envelope.
-            let body_budget = turn_budget - 2048;
-            let mut bytes = serde_json::to_vec(channel).ok()?.len();
-            for _ in 1..CHANNEL_PAGES {
-                let Some(cursor) = channel.omitted_after_seq.filter(|_| bytes < body_budget) else {
-                    break;
-                };
-                let Ok(DeliveryInput::Channel(mut page)) = authority.input(Some(cursor)).await
-                else {
-                    break;
-                };
-                if page.channel_id != channel.channel_id
-                    || page.thread_epoch != channel.thread_epoch
-                    || (page.from_seq, page.to_seq) != (channel.from_seq, channel.to_seq)
-                    || page.omitted_after_seq.is_some_and(|next| next <= cursor)
-                {
-                    return None;
-                }
-                bytes += serde_json::to_vec(&page.messages).ok()?.len();
-                if bytes > body_budget {
-                    break;
-                }
-                channel.messages.append(&mut page.messages);
-                channel.omitted_after_seq = page.omitted_after_seq;
-            }
-            context
-        }
-        DeliveryInput::Automation(automation)
-            if plan.offer.purpose == DeliveryPurpose::Automation =>
-        {
-            let (run, context) = match automation.as_mut() {
-                AutomationInput::Schedule(schedule) => {
-                    (schedule.schedule_run_id, &mut schedule.context)
-                }
-                AutomationInput::Trigger(trigger) => (trigger.trigger_run_id, &mut trigger.context),
-            };
-            if plan
-                .offer
-                .automation_run_id
-                .is_some_and(|expected| expected != run)
-            {
-                return None;
-            }
-            context.take()
-        }
-        _ => return None,
-    };
-    with_context(serde_json::to_value(input).ok()?, context)
-}
-
-fn with_context(mut payload: Value, context: Option<DeliveryContext>) -> Option<PreparedInput> {
-    let skill_catalog = if let Some(mut context) = context {
-        let skills = context.skills.take().unwrap_or_default();
-        let mut context = serde_json::to_value(context).ok()?;
-        if !skills.is_empty() {
-            context["skills"] = serde_json::to_value(&skills).ok()?;
-        }
-        if context.as_object().is_some_and(|fields| !fields.is_empty()) {
-            payload["context"] = context;
-        }
-        Arc::from(skills)
-    } else {
-        Arc::from([])
-    };
-    Some(PreparedInput {
-        payload,
-        skill_catalog,
-    })
-}
-
-fn drop_context_field(input: &mut Value, field: &str) {
-    if let Some(context) = input.get_mut("context").and_then(Value::as_object_mut) {
-        context.remove(field);
-        if context.is_empty()
-            && let Some(input) = input.as_object_mut()
-        {
-            input.remove("context");
-        }
-    }
-}
-
-fn json_fits(input: &impl serde::Serialize, budget: usize) -> bool {
-    serde_json::to_vec(input).is_ok_and(|bytes| bytes.len() <= budget)
-}
-
-fn fit_turn_input(turn: &mut TurnInput, budget: usize) -> bool {
-    for field in ["connectors", "skills", "memory", "instructions", "self"] {
-        if json_fits(turn, budget) {
-            return true;
-        }
-        drop_context_field(&mut turn.input, field);
-    }
-    if json_fits(turn, budget) {
-        return true;
-    }
-    if !turn.skills.is_empty() {
-        // Prefer primary input over optional local Skill paths.
-        turn.skills = MaterializedSkills::default();
-        if json_fits(turn, budget) {
-            return true;
-        }
-    }
-    turn.input["kind"] == "channel" && fit_channel_messages(turn, budget).is_some()
-}
-
-fn channel_needs_input_read(input: &Value) -> bool {
-    let reference = |message: &Value| message.is_object() && message.get("body").is_none();
-    input["kind"] == "channel"
-        && (input["omitted_after_seq"].is_i64()
-            || input["trigger_ref"].is_object()
-                && !input["messages"].as_array().is_some_and(|rows| {
-                    rows.iter()
-                        .any(|row| row["id"] == input["trigger_ref"]["id"] && !reference(row))
-                })
-            || input["messages"]
-                .as_array()
-                .is_some_and(|messages| messages.iter().any(reference)))
-}
-
-fn message_reference(message: &Value) -> Value {
-    json!({"id": message["id"], "seq": message["seq"], "revision": message["revision"]})
-}
-
-fn fit_channel_messages(turn: &mut TurnInput, budget: usize) -> Option<()> {
-    let mut messages = std::mem::take(turn.input["messages"].as_array_mut()?);
-    let original_len = messages.len();
-    let to = turn.input["to_seq"].as_i64()?;
-    // Reserve the cursor at its widest value for any prefix of the claimed range.
-    let cursor = turn
-        .input
-        .as_object_mut()?
-        .insert("omitted_after_seq".into(), json!(to));
-    let size = |value: &Value| serde_json::to_vec(value).ok().map(|bytes| bytes.len());
-    let first_bytes = messages.first().map_or(Some(0), size)?;
-    let mut bytes = serde_json::to_vec(turn).ok()?.len();
-    if bytes + first_bytes > budget
-        && let Some(first) = messages.first_mut()
-    {
-        *first = message_reference(first);
-    }
-    let mut retained = 0;
-    for message in &messages {
-        bytes += size(message)? + usize::from(retained > 0);
-        if bytes > budget {
-            break;
-        }
-        retained += 1;
-    }
-    if original_len > 0 && retained == 0 {
-        return None;
-    }
-    messages.truncate(retained);
-    if retained < original_len {
-        let after = messages.last()?["seq"].as_i64()?;
-        turn.input["omitted_after_seq"] = json!(after);
-    } else if let Some(cursor) = cursor {
-        turn.input["omitted_after_seq"] = cursor;
-    } else {
-        turn.input.as_object_mut()?.remove("omitted_after_seq");
-    }
-    turn.input["messages"] = Value::Array(messages);
-    json_fits(turn, budget).then_some(())
-}
-
-fn incremental(input: &Value) -> Value {
-    if input["kind"] != "card" {
-        return input.clone();
-    }
-    json!({"kind": "card", "card_id": input["card_id"], "category": input["category"],
-        "revision": input["revision"], "source": input["source"], "triggering_comment": input["triggering_comment"]})
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::daemon::runtime::NATIVE_TURN_BYTES;
-
-    fn input_for_test(input: PreparedInput) -> TurnInput {
-        TurnInput {
-            input_id: Uuid::new_v4(),
-            delivery_id: Uuid::new_v4(),
-            attempt_generation: 1,
-            claim_generation: Uuid::new_v4(),
-            carrier_epoch: 1,
-            run_fence: None,
-            resume_thread: None,
-            tool: vec!["owlspace".into()],
-            skills: MaterializedSkills::default(),
-            skill_catalog: input.skill_catalog,
-            skill_delivery_id: None,
-            input: input.payload,
-        }
-    }
+    use serde_json::{Value, json};
 
     #[cfg(unix)]
     #[tokio::test]
@@ -2013,13 +1512,8 @@ mod tests {
                 stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{response}", response.len()).as_bytes()).await.unwrap();
             }
         });
-        let attention = input_for_test(
-            with_context(
-                json!({"kind":"card", "revision":99, "card_id":card_id}),
-                None,
-            )
-            .unwrap(),
-        );
+        let attention =
+            TurnInput::fixture(json!({"kind":"card", "revision":99, "card_id":card_id}));
         let (result, receiver) = oneshot::channel();
         drop(receiver);
         let restarted = time::timeout(
@@ -2073,107 +1567,11 @@ mod tests {
         replies.await.unwrap();
     }
 
-    #[test]
-    fn large_catalog_does_not_displace_delivery_input_or_continuation() {
-        use owlspace_types::skills::SkillScope;
-
-        let payload =
-            json!({"kind":"channel", "messages":[{"content":"message"}], "omitted_after_seq":21});
-        let mut turn = input_for_test(
-            with_context(
-                payload,
-                Some(DeliveryContext {
-                    self_identity: None,
-                    instructions: Some("<instructions>Keep this instruction</instructions>".into()),
-                    memory: None,
-                    skills: Some(
-                        (0..200)
-                            .map(|index| DeliverySkillEntry {
-                                scope: if index == 199 {
-                                    SkillScope::Personal
-                                } else {
-                                    SkillScope::Workspace
-                                },
-                                slug: format!("skill-{index}"),
-                                digest: "a".repeat(64),
-                                description: "技".repeat(1024),
-                            })
-                            .collect(),
-                    ),
-                    connectors: Vec::new(),
-                }),
-            )
-            .unwrap(),
-        );
-        assert!(!json_fits(&turn, NATIVE_TURN_BYTES));
-        assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
-        assert!(json_fits(&turn, NATIVE_TURN_BYTES));
-        assert_eq!(turn.input["messages"][0]["content"], "message");
-        assert_eq!(turn.input["omitted_after_seq"], 21);
-        assert_eq!(
-            turn.input["context"]["instructions"],
-            "<instructions>Keep this instruction</instructions>"
-        );
-        assert!(turn.input["context"].get("skills").is_none());
-        assert_eq!(turn.skill_catalog.len(), 200);
-        assert!(turn.has_personal_skills());
-    }
-
-    #[test]
-    fn connector_only_overflow_keeps_other_context_and_primary_input() {
-        let payload = json!({"kind":"card", "card_id":"card", "context": {
-            "skills":[{"slug":"skill"}], "memory":{"workspace":{}}, "instructions":"Keep these",
-            "connectors":[{"slug":"warehouse", "description":"界".repeat(NATIVE_TURN_BYTES / 3)}]
-        }});
-        let mut turn = input_for_test(with_context(payload, None).unwrap());
-        assert!(!json_fits(&turn, NATIVE_TURN_BYTES));
-        assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
-        assert_eq!(
-            turn.input,
-            json!({"kind":"card", "card_id":"card", "context": {
-                "skills":[{"slug":"skill"}], "memory":{"workspace":{}}, "instructions":"Keep these"
-            }})
-        );
-    }
-
-    #[test]
-    fn oversized_first_channel_page_keeps_trigger_and_resumes_after_last_retained_message() {
-        let message = |seq| json!({"id": Uuid::new_v4(), "seq": seq, "revision": 1, "body": "x".repeat(180 * 1024)});
-        let trigger = message(18);
-        let payload = json!({
-            "kind": "channel", "from_seq": 16, "to_seq": 23,
-            "trigger_ref": message_reference(&trigger), "messages": [message(17), trigger, message(20)],
-            "omitted_after_seq": 20, "context": { "instructions": "<instructions>notes</instructions>" },
-        });
-        let mut turn = input_for_test(with_context(payload, None).unwrap());
-        assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
-        assert_eq!(turn.input["trigger_ref"], message_reference(&trigger));
-        assert_eq!(turn.input["messages"].as_array().unwrap().len(), 2);
-        assert_eq!(turn.input["messages"][0]["seq"], 17);
-        assert_eq!(turn.input["omitted_after_seq"], 18);
-        assert!(turn.input.get("context").is_none());
-    }
-
-    #[test]
-    fn oversized_channel_message_can_be_represented_by_its_reference() {
-        let message = json!({"id": Uuid::new_v4(), "seq": 19, "revision": 1, "body": "x".repeat(NATIVE_TURN_BYTES)});
-        let payload = json!({
-            "kind": "channel", "from_seq": 16, "to_seq": 19,
-            "trigger_ref": message_reference(&message), "messages": [message],
-        });
-        let mut turn = input_for_test(with_context(payload, None).unwrap());
-        assert!(fit_turn_input(&mut turn, NATIVE_TURN_BYTES));
-        assert_eq!(turn.input["trigger_ref"], message_reference(&message));
-        assert_eq!(turn.input["messages"][0], message_reference(&message));
-        assert!(turn.input.get("omitted_after_seq").is_none());
-        assert!(channel_needs_input_read(&turn.input));
-    }
-
     #[tokio::test]
     async fn non_personal_followup_never_reaches_personal_mounted_process() {
         let (mut active, mut sent, _finished) = runtime();
         active.personal_skills_mounted = true;
-        let turn = input_for_test(with_context(json!({"kind":"card"}), None).unwrap());
+        let turn = TurnInput::fixture(json!({"kind":"card"}));
         assert_eq!(
             send_steer(&active, &turn).await,
             SteerResult::NotIncorporatedNoLateArrival
@@ -2196,34 +1594,6 @@ mod tests {
         };
         let (result, ()) = tokio::join!(submitted, receive);
         assert_eq!(result, SteerResult::Incorporated(turn.input_id));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn renewal_chain_leaves_the_cleanup_reserve_intact() {
-        let start = Instant::now();
-        let valid_until = OffsetDateTime::now_utc() + ::time::Duration::seconds(66);
-        let result = before_lease_cutoff(valid_until, CLEANUP_RESERVE, async {
-            for _ in 0..3 {
-                time::sleep(REQUEST).await;
-            }
-            AuthorityState::Held
-        })
-        .await;
-        assert_eq!(result, AuthorityState::Closed);
-        assert!(start.elapsed() >= Duration::from_secs(40));
-        assert!(start.elapsed() < Duration::from_secs(42));
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn recovery_can_renew_a_short_lease_before_starting_a_writer() {
-        let valid_until = OffsetDateTime::now_utc() + ::time::Duration::seconds(10);
-        assert!(lease_cutoff(valid_until, CLEANUP_RESERVE).is_none());
-        let result = before_lease_cutoff(valid_until, ::time::Duration::ZERO, async {
-            time::sleep(Duration::from_secs(1)).await;
-            AuthorityState::Held
-        })
-        .await;
-        assert_eq!(result, AuthorityState::Held);
     }
 
     fn runtime() -> (

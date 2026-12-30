@@ -1,22 +1,16 @@
 use std::{collections::HashSet, io, path::Path};
 
 use serde_json::{Value, json};
-use tokio::{
-    sync::oneshot,
-    time::{self, Instant},
-};
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, MultiRootSupport, PinnedTurn,
-    RuntimeAdapter, STEER_TIMEOUT, SteerResult, TurnInput, TurnOutcome, accounts,
-    native::{
-        Driver, Launch, MultiRootUnsupported, STOP_GRACE, explicit, intervention, invalid,
-        required_str,
-    },
+    ActiveInvocation, InvocationRef, MultiRootSupport, PinnedTurn, RuntimeAdapter, SteerResult,
+    TurnInput, TurnOutcome, accounts,
+    native::{Driver, Launch, MultiRootUnsupported, explicit, intervention, invalid, required_str},
     rpc::{Rpc, result, server_request},
     setup_timeout,
     stdio::Stdio,
+    supervisor::{self, TurnEvent, TurnLoop},
 };
 
 pub(super) struct Codex(pub Launch);
@@ -37,7 +31,7 @@ impl RuntimeAdapter for Codex {
                 return Err(invalid());
             }
             command.current_dir(&account.home);
-            accounts::isolated(&mut command, &account.home);
+            accounts::codex::isolated(&mut command, &account.home);
         }
         let io = Stdio::spawn(command)?;
         let (active, driver) = Driver::open(&turn);
@@ -70,9 +64,9 @@ fn decline(method: &str) -> Option<Value> {
 
 async fn setup(rpc: &mut Rpc, turn: &PinnedTurn) -> io::Result<String> {
     let multi = !turn.additional_dirs.is_empty();
-    accounts::initialize(rpc, multi).await?;
+    accounts::codex::initialize(rpc, multi).await?;
     if let Some(account) = &turn.account
-        && accounts::fingerprint(rpc).await? != account.fingerprint
+        && accounts::codex::fingerprint(rpc).await? != account.fingerprint
     {
         return Err(invalid());
     }
@@ -136,10 +130,12 @@ async fn own(
     model: Option<String>,
     effort: Option<String>,
 ) {
-    let setup = tokio::select! {
-        () = driver.stop() => None,
-        result = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), setup(&mut rpc, &turn)) => Some(result),
-    };
+    let setup = supervisor::setup(
+        &mut driver,
+        setup_timeout(turn.input.resume_thread.is_some()),
+        setup(&mut rpc, &turn),
+    )
+    .await;
     let outcome = match setup {
         Some(Ok(Ok(thread))) => run(&mut rpc, &turn, &mut driver, &thread, model, effort)
             .await
@@ -185,13 +181,6 @@ fn terminal(turn: &Value) -> TurnOutcome {
     }
 }
 
-struct Pending {
-    input: Uuid,
-    request: u64,
-    reply: oneshot::Sender<SteerResult>,
-    deadline: Instant,
-}
-
 async fn run(
     rpc: &mut Rpc,
     pinned: &PinnedTurn,
@@ -204,33 +193,20 @@ async fn run(
     let mut native = None::<String>;
     let mut started = None::<String>;
     let mut completed = None::<(String, TurnOutcome)>;
-    let mut running = false;
-    let mut pending = None::<Pending>;
-    let deadline = time::sleep(FIRST_ACTIVITY_TIMEOUT);
-    tokio::pin!(deadline);
+    let mut state = TurnLoop::new();
     let outcome = loop {
-        let ack_deadline = pending.as_ref().map(|p| p.deadline);
-        let frame = tokio::select! {
-            command = Command::recv(&mut driver.commands) => match command {
-                Some(Command::Steer(turn, reply)) => {
-                    if let Some(native) = native.as_ref().filter(|_| running && pending.is_none()) {
-                        match rpc.request("turn/steer", json!({"threadId":thread,"expectedTurnId":native,"clientUserMessageId":turn.input_id,"input":input(&turn)})).await {
-                            Ok(request) => pending = Some(Pending { input: turn.input_id, request, reply, deadline: Instant::now() + STEER_TIMEOUT }),
-                            Err(error) => { let _ = reply.send(SteerResult::Unknown); return Err(error); }
-                        }
-                    } else {
-                        let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival);
-                    }
-                    continue;
+        let frame = match state.next(driver, native.is_some(), rpc.next()).await? {
+            TurnEvent::Frame(frame) => frame,
+            TurnEvent::Steer(turn, reply) => {
+                let native = native.as_deref().expect("steer requires a native turn");
+                match rpc.request("turn/steer", json!({"threadId":thread,"expectedTurnId":native,"clientUserMessageId":turn.input_id,"input":input(&turn)})).await {
+                    Ok(request) => state.track_steer(turn.input_id, request, reply, supervisor::steer_deadline()),
+                    Err(error) => { let _ = reply.send(SteerResult::Unknown); return Err(error); }
                 }
-                Some(Command::Stop(_)) | None => break TurnOutcome::Interrupted,
-            },
-            () = &mut deadline, if !running => break intervention("codex_turn_start_unconfirmed"),
-            () = async { if let Some(at) = ack_deadline { time::sleep_until(at).await; } }, if ack_deadline.is_some() => {
-                if let Some(pending) = pending.take() { let _ = pending.reply.send(SteerResult::Unknown); }
                 continue;
-            },
-            frame = rpc.next() => frame?,
+            }
+            TurnEvent::Stop => break TurnOutcome::Interrupted,
+            TurnEvent::StartTimedOut => break intervention("codex_turn_start_unconfirmed"),
         };
         if let Some((id, method)) = server_request(&frame) {
             rpc.respond(id, decline(method)).await?;
@@ -250,23 +226,21 @@ async fn run(
             }
         }
         if let Some(native) = native.as_deref() {
-            if !running
+            if !state.running()
                 && (started.as_deref() == Some(native)
                     || completed.as_ref().is_some_and(|(id, _)| id == native))
             {
                 driver.adopt(thread.to_owned())?;
                 driver.running(&pinned.input, true)?;
-                running = true;
+                state.mark_running();
             }
-            if let Some(steer) = pending.as_ref() {
-                if observed_input(&frame, thread, native, steer.input) {
-                    let steer = pending.take().expect("pending steer");
-                    let _ = steer.reply.send(SteerResult::Incorporated(steer.input));
-                } else if let Some(response) = result(&frame, steer.request)
+            if let Some(steer) = state.pending() {
+                if observed_input(&frame, thread, native, steer.input_id) {
+                    state.resolve_steer(SteerResult::Incorporated(steer.input_id));
+                } else if let Some(response) = result(&frame, steer.evidence)
                     && !matches!(response, Ok(response) if response["turnId"] == native)
                 {
-                    let steer = pending.take().expect("pending steer");
-                    let _ = steer.reply.send(SteerResult::Unknown);
+                    state.resolve_steer(SteerResult::Unknown);
                 }
             }
             if completed.as_ref().is_some_and(|(id, _)| id == native) {
@@ -274,16 +248,12 @@ async fn run(
             }
         }
     };
-    let terminal = if let Some(native) = native {
-        time::timeout(STOP_GRACE, interrupt(rpc, thread, &native))
-            .await
-            .ok()
-            .and_then(Result::ok)
-    } else {
-        None
+    let terminal = match native {
+        Some(native) => supervisor::stop_outcome(interrupt(rpc, thread, &native)).await,
+        None => TurnOutcome::Uncertain,
     };
     if matches!(outcome, TurnOutcome::Interrupted) {
-        Ok(terminal.unwrap_or(TurnOutcome::Uncertain))
+        Ok(terminal)
     } else {
         Ok(outcome)
     }

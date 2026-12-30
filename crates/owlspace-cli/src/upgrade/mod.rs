@@ -298,9 +298,7 @@ fn configure(home: &StateHome, args: Upgrade) -> Result {
             if settings.source.is_none() && settings.base_url.is_none() {
                 if args.base_url.is_some() {
                     settings.base_url = args.base_url;
-                } else if state.installed_source.is_none() {
-                    // A legacy source recorded before config supported explicit
-                    // policies already supplies the default for this install.
+                } else {
                     settings.source = source;
                 }
             }

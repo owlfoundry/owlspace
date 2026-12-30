@@ -1101,7 +1101,11 @@ fn main() {
         }
         "a13n-harness-ui" => {
             assert_eq!(&args[1..], &["--no-update-check", "acp", "--unattended"]);
-            "acp-a13n"
+            if Path::new(&args[0]).with_extension("options-preview").is_file() {
+                "acp-options-preview"
+            } else {
+                "acp-a13n"
+            }
         }
         "agy" if args.get(1).is_some_and(|arg| arg == "usage") => "agy-usage",
         "agy" | "opencode" | "gemini" | "cursor-agent" => "acp",

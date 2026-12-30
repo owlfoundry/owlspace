@@ -7,18 +7,15 @@ use std::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::{
-    sync::oneshot,
-    time::{self, Instant},
-};
+use tokio::time::{self, Instant};
 use uuid::Uuid;
 
 use super::{
-    ActiveInvocation, Command, FIRST_ACTIVITY_TIMEOUT, InvocationRef, PinnedTurn, RuntimeAdapter,
-    STEER_TIMEOUT, SteerResult, TurnOutcome,
+    ActiveInvocation, InvocationRef, PinnedTurn, RuntimeAdapter, SteerResult, TurnOutcome,
     native::{Driver, Launch, STOP_GRACE, explicit, intervention, invalid, required_str},
     setup_timeout,
     stdio::Stdio,
+    supervisor::{self, TurnEvent, TurnLoop},
 };
 
 pub(super) struct Pi(pub Launch);
@@ -183,10 +180,12 @@ async fn setup(io: &mut Stdio, turn: &PinnedTurn, effort: Option<String>) -> io:
 }
 
 async fn own(mut io: Stdio, turn: PinnedTurn, mut driver: Driver, effort: Option<String>) {
-    let setup = tokio::select! {
-        () = driver.stop() => None,
-        result = time::timeout(setup_timeout(turn.input.resume_thread.is_some()), setup(&mut io, &turn, effort)) => Some(result),
-    };
+    let setup = supervisor::setup(
+        &mut driver,
+        setup_timeout(turn.input.resume_thread.is_some()),
+        setup(&mut io, &turn, effort),
+    )
+    .await;
     let outcome = match setup {
         Some(Ok(Ok(session))) => run(&mut io, &turn, &mut driver, &session)
             .await
@@ -208,13 +207,6 @@ fn user_content(frame: &Value) -> Option<&str> {
             .then(|| parts[0]["text"].as_str())
             .flatten()
     })
-}
-
-struct Pending {
-    input_id: Uuid,
-    digest: [u8; 32],
-    reply: oneshot::Sender<SteerResult>,
-    deadline: Instant,
 }
 
 #[derive(Clone, Copy)]
@@ -307,35 +299,26 @@ async fn run(
     let message = turn.input.prompt();
     let input_digest: [u8; 32] = Sha256::digest(message.as_bytes()).into();
     let prompt = request(io, "prompt", json!({"message":message})).await?;
-    let mut running = false;
-    let mut pending = None::<Pending>;
+    let mut state = TurnLoop::<[u8; 32]>::new();
     let mut settlement = Settlement::default();
-    let deadline = time::sleep(FIRST_ACTIVITY_TIMEOUT);
-    tokio::pin!(deadline);
     let outcome = loop {
-        let pending_until = pending.as_ref().map(|p| p.deadline);
-        let frame = tokio::select! {
-            command = Command::recv(&mut driver.commands) => match command {
-                Some(Command::Steer(input, reply)) => {
-                    if running && pending.is_none() {
-                        let message = input.prompt();
-                        let digest = Sha256::digest(message.as_bytes()).into();
-                        if request(io, "steer", json!({"message":message})).await.is_err() {
-                            let _ = reply.send(SteerResult::Unknown);
-                            break TurnOutcome::Uncertain;
-                        }
-                        pending = Some(Pending { input_id:input.input_id, digest, reply, deadline: Instant::now() + STEER_TIMEOUT });
-                    } else { let _ = reply.send(SteerResult::NotIncorporatedNoLateArrival); }
-                    continue;
+        let frame = match state.next(driver, true, next(io)).await? {
+            TurnEvent::Frame(frame) => frame,
+            TurnEvent::Steer(input, reply) => {
+                let message = input.prompt();
+                let digest = Sha256::digest(message.as_bytes()).into();
+                if request(io, "steer", json!({"message":message}))
+                    .await
+                    .is_err()
+                {
+                    let _ = reply.send(SteerResult::Unknown);
+                    break TurnOutcome::Uncertain;
                 }
-                Some(Command::Stop(_)) | None => break TurnOutcome::Interrupted,
-            },
-            () = &mut deadline, if !running => break intervention("pi_prompt_start_unconfirmed"),
-            () = async { if let Some(at) = pending_until { time::sleep_until(at).await; } }, if pending_until.is_some() => {
-                if let Some(pending) = pending.take() { let _ = pending.reply.send(SteerResult::Unknown); }
+                state.track_steer(input.input_id, digest, reply, supervisor::steer_deadline());
                 continue;
             }
-            frame = next(io) => frame?,
+            TurnEvent::Stop => break TurnOutcome::Interrupted,
+            TurnEvent::StartTimedOut => break intervention("pi_prompt_start_unconfirmed"),
         };
         if let Some(reply) = decline(&frame) {
             io.send(&reply).await?;
@@ -349,29 +332,30 @@ async fn run(
         }
         if let Some(content) = user_content(&frame) {
             let digest: [u8; 32] = Sha256::digest(content.as_bytes()).into();
-            if !running && digest == input_digest {
+            if !state.running() && digest == input_digest {
                 driver.running(&turn.input, true)?;
-                running = true;
+                state.mark_running();
             }
-            if pending.as_ref().is_some_and(|p| p.digest == digest) {
-                let pending = pending.take().expect("matching steer");
-                let _ = pending
-                    .reply
-                    .send(SteerResult::Incorporated(pending.input_id));
+            if let Some(steer) = state.pending().filter(|steer| steer.evidence == digest) {
+                state.resolve_steer(SteerResult::Incorporated(steer.input_id));
             }
         }
-        if running {
+        if state.running() {
             settlement.observe(&frame);
             if settlement.settled.is_some() {
-                return time::timeout(STOP_GRACE, settlement.verify(io, turn, driver, session))
-                    .await?;
+                return supervisor::with_stop_grace(settlement.verify(io, turn, driver, session))
+                    .await;
             }
         }
     };
     settlement
-        .after_stop(io, outcome, running, abort, async |io, settlement| {
-            settlement.verify(io, turn, driver, session).await
-        })
+        .after_stop(
+            io,
+            outcome,
+            state.running(),
+            abort,
+            async |io, settlement| settlement.verify(io, turn, driver, session).await,
+        )
         .await
 }
 
