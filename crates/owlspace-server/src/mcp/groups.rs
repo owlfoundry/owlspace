@@ -434,7 +434,97 @@ mod tests {
             let schema = argument_schema(&builtin.definition());
             assert_eq!(schema["type"], "object", "{}", builtin.full_name);
             assert!(schema["properties"].get("workspace_id").is_none());
-            assert!(!schema.to_string().contains("x-mcp-header"));
+            let name = builtin.full_name;
+            let serialized = schema.to_string();
+            assert!(!serialized.contains("x-mcp-header"), "{name}");
+            if matches!(builtin.target.handler, Handler::Write | Handler::Context) {
+                assert!(!serialized.contains(r#""$ref""#), "{name}");
+                assert!(!serialized.contains(r#""$defs""#), "{name}");
+                assert_eq!(schema["additionalProperties"], false, "{name}");
+                let properties = schema["properties"].as_object().expect(name);
+                for field in schema["required"].as_array().expect(name) {
+                    assert!(
+                        properties.contains_key(field.as_str().expect(name)),
+                        "{name}: {field}"
+                    );
+                }
+            }
         }
+    }
+
+    #[test]
+    fn typed_arguments_preserve_discovery_projections() {
+        let discover = |name| {
+            let builtin = BUILTINS
+                .iter()
+                .find(|builtin| builtin.full_name == name)
+                .expect(name);
+            argument_schema(&builtin.definition())
+        };
+        let update = discover("kanban.update_card");
+        let mut required = update["required"].as_array().unwrap().clone();
+        required.sort_by_cached_key(Value::to_string);
+        assert_eq!(required, ["action", "card_id", "expected_revision"]);
+        let fields = update["properties"].as_object().unwrap();
+        assert_eq!(
+            fields["action"],
+            json!({"type":"string","enum":["update","archive","reopen"]})
+        );
+        for (field, property) in fields {
+            if matches!(field.as_str(), "parent_card_id" | "milestone_id") {
+                assert_eq!(property["type"], json!(["string", "null"]), "{field}");
+            } else {
+                assert!(property["type"].is_string(), "{field}: {property}");
+            }
+        }
+        assert!(fields.contains_key("parent_card_id") && fields.contains_key("milestone_id"));
+
+        let notify = discover("automation.agent_notify");
+        assert_eq!(notify["required"], json!(["summary"]));
+        let fields = &notify["properties"];
+        assert_eq!(
+            fields["card_id"],
+            json!({"type":"string","description":"Card UUID or Workspace reference such as #42."})
+        );
+        assert_eq!(fields["fence"]["additionalProperties"], false);
+
+        let schedule = discover("automation.create_schedule");
+        let timing = &schedule["properties"]["timing"];
+        assert_eq!(timing["type"], "object");
+        let branches = timing["oneOf"].as_array().unwrap();
+        assert_eq!(branches.len(), 3);
+        for (branch, kind) in branches.iter().zip(["once", "interval", "cron"]) {
+            assert_eq!(branch["properties"]["kind"], json!({"const":kind}));
+        }
+        assert_eq!(branches[0]["properties"]["once_at"]["format"], "date-time");
+        assert_eq!(schedule["properties"]["idempotency_key"]["type"], "string");
+        assert!(
+            !schedule["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|field| field == "idempotency_key")
+        );
+
+        let promotion = discover("files.promote_attachment_to_space_file");
+        assert_eq!(
+            promotion["properties"]["scope"]["enum"],
+            json!(["workspace"])
+        );
+        assert_eq!(
+            promotion["properties"]["target_scope"]["enum"],
+            json!(["workspace", "organization", "personal"])
+        );
+
+        let grep = discover("context.memory_file_grep");
+        assert_eq!(
+            grep["properties"]["limit"],
+            json!({"type":"integer","minimum":1,"maximum":100,"default":20})
+        );
+        let instruction = discover("context.instruction_update");
+        assert_eq!(
+            instruction["properties"]["position"],
+            json!({"type":"integer","minimum":i32::MIN,"maximum":i32::MAX})
+        );
     }
 }
