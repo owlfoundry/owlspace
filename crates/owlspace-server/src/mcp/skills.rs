@@ -4,12 +4,13 @@ use owlspace_types::skills::{SkillFilter, SkillScope};
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ContentBlock, ErrorData, Tool, ToolAnnotations,
 };
+use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Server, context::claimed_error, managed::InvocationCaller, read};
+use super::{Server, context::claimed_error, managed::InvocationCaller, read, schema};
 use crate::{
     auth::McpPrincipal,
     authority::WorkspaceScope,
@@ -21,46 +22,17 @@ use crate::{
 const SUMMARY_BYTES: usize = 128 * 1024;
 
 pub(super) fn tool(name: &str) -> Option<Tool> {
-    let description = match name {
-        "list_skills" => {
-            "List Organization, Workspace, and eligible Personal Skill packages. Continue with next_cursor."
-        }
-        "read_skill" => "Read a Skill file and discover its companion paths. Defaults to SKILL.md.",
+    let (description, schema) = match name {
+        "list_skills" => (
+            "List Organization, Workspace, and eligible Personal Skill packages. Continue with next_cursor.",
+            schema::object::<List>(),
+        ),
+        "read_skill" => (
+            "Read a Skill file and discover its companion paths. Defaults to SKILL.md.",
+            schema::object::<Read>(),
+        ),
         _ => return None,
     };
-    let mut properties = Map::from_iter([
-        (
-            "workspace_id".into(),
-            json!({"type": "string", "format": "uuid", "x-mcp-header": "Workspace-Id"}),
-        ),
-        (
-            "delivery_id".into(),
-            json!({"type": "string", "format": "uuid"}),
-        ),
-    ]);
-    let mut required = vec!["workspace_id"];
-    if name == "list_skills" {
-        properties.insert("scope".into(), json!({"type": "string", "enum": ["all", "organization", "workspace", "personal"], "default": "all"}));
-        properties.insert("limit".into(), json!({"type": "integer", "minimum": 1, "maximum": read::LIMIT, "default": read::LIMIT}));
-        properties.insert("cursor".into(), json!({"type": "string"}));
-    } else {
-        properties.insert(
-            "scope".into(),
-            json!({"type": "string", "enum": ["organization", "workspace", "personal"]}),
-        );
-        properties.insert("slug".into(), json!({"type": "string"}));
-        properties.insert(
-            "path".into(),
-            json!({"type": "string", "default": "SKILL.md"}),
-        );
-        required.extend(["scope", "slug"]);
-    }
-    let schema = Map::from_iter([
-        ("type".into(), json!("object")),
-        ("properties".into(), json!(properties)),
-        ("required".into(), json!(required)),
-        ("additionalProperties".into(), json!(false)),
-    ]);
     Some(
         Tool::new(name.to_owned(), description, schema).with_annotations(
             ToolAnnotations::new()
@@ -71,13 +43,18 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
     )
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct List {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
     #[serde(default)]
+    #[schemars(with = "schema::DriveFilter", extend("x-mcp-default" = "all"))]
     scope: SkillFilter,
+    #[schemars(with = "Option<schema::Uuid>")]
     delivery_id: Option<Uuid>,
+    #[schemars(range(min = 1, max = read::LIMIT), extend("x-mcp-default" = read::LIMIT))]
     limit: Option<i64>,
     cursor: Option<String>,
 }
@@ -90,13 +67,18 @@ struct SkillReader<'a> {
     generation: Option<Uuid>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Read {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "schema::DriveScope")]
     scope: SkillScope,
     slug: String,
+    #[schemars(extend("x-mcp-default" = "SKILL.md"))]
     path: Option<String>,
+    #[schemars(with = "Option<schema::Uuid>")]
     delivery_id: Option<Uuid>,
 }
 

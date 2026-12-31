@@ -16,7 +16,6 @@ use super::{
 const MAX_UNRESOLVED_LEDGER_RECORDS: usize = 128;
 const SETTLED_REPLAY_WINDOW: Duration = Duration::hours(24);
 const EXECUTION_SCHEMA: u32 = 3;
-const PREVIOUS_EXECUTION_SCHEMA: u32 = 2;
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd, Deserialize, Serialize)]
 pub struct AttemptKey {
@@ -162,6 +161,10 @@ impl Attempt {
     fn unresolved(&self) -> bool {
         !self.settled || self.pending_outcome.is_some()
     }
+
+    fn expired_at(&self, cutoff: OffsetDateTime) -> bool {
+        !self.unresolved() && self.settled_at.is_some_and(|at| at <= cutoff)
+    }
 }
 
 #[derive(Debug, Default, Deserialize, Serialize)]
@@ -264,22 +267,17 @@ impl DeliveryLedger {
     }
 
     pub(crate) fn needs_maintenance(&self, now: OffsetDateTime) -> bool {
-        self.attempts().any(|attempt| {
-            !attempt.unresolved()
-                && attempt
-                    .settled_at
-                    .is_some_and(|at| at <= now - SETTLED_REPLAY_WINDOW)
-        })
+        let cutoff = now - SETTLED_REPLAY_WINDOW;
+        self.attempts().any(|attempt| attempt.expired_at(cutoff))
     }
 
     fn prune_settled(&mut self, now: OffsetDateTime) {
         let cutoff = now - SETTLED_REPLAY_WINDOW;
         self.workspaces.retain(|_, records| {
             records.retain(|_, record| {
-                record.attempts.retain(|_, attempt| {
-                    // An undated migrated settlement must keep its invocation identity.
-                    attempt.unresolved() || attempt.settled_at.is_none_or(|at| at > cutoff)
-                });
+                record
+                    .attempts
+                    .retain(|_, attempt| !attempt.expired_at(cutoff));
                 !record.attempts.is_empty()
             });
             !records.is_empty()
@@ -563,79 +561,24 @@ impl ThreadMap {
     }
 }
 
-#[derive(Deserialize)]
-struct V2Ledger {
-    workspaces: BTreeMap<Uuid, BTreeMap<Uuid, V2Delivery>>,
-}
-
-#[derive(Deserialize)]
-struct V2Delivery {
-    attempts: BTreeMap<i64, serde_json::Value>,
-    invocation: Option<InvocationIntent>,
-}
-
-impl V2Ledger {
-    fn drained(self) -> StateResult<DeliveryLedger> {
-        let mut ledger = DeliveryLedger::default();
-        let now = OffsetDateTime::now_utc();
-        for (workspace, records) in self.workspaces {
-            let upgraded = ledger.workspaces.entry(workspace).or_default();
-            for (delivery, record) in records {
-                let mut attempts = BTreeMap::new();
-                for (generation, mut value) in record.attempts {
-                    // The v2 pin never identifies a v3 native session. Remove only the
-                    // plan, and preserve claim fences and invocation identity even after settlement.
-                    value
-                        .as_object_mut()
-                        .ok_or(StateError::InvalidState)?
-                        .remove("plan");
-                    let mut attempt: Attempt =
-                        serde_json::from_value(value).map_err(|_| StateError::InvalidState)?;
-                    if attempt.blocks_drain()
-                        || (!attempt.settled
-                            && (attempt.invocation_ref.is_some()
-                                || attempt.native_input_id.is_some()
-                                || record
-                                    .invocation
-                                    .is_some_and(|intent| intent.attempt_generation == generation)))
-                    {
-                        return Err(StateError::ExecutionUpgradePending);
-                    }
-                    if !attempt.settled {
-                        // An unclaimed receipt cannot start anything. Core reoffers those
-                        // attempts under a new generation with the original deadline.
-                        attempt.settled = true;
-                        attempt.settled_at = Some(now);
-                    }
-                    attempts.insert(generation, attempt);
-                }
-                upgraded.insert(
-                    delivery,
-                    DeliveryRecord {
-                        attempts,
-                        invocation: record.invocation,
-                    },
-                );
-            }
-        }
-        Ok(ledger)
-    }
-}
-
 impl ProfileState {
     /// Load durable delivery decision records.
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn ledger(&self) -> StateResult<DeliveryLedger> {
-        let path = self.dir.join("ledger.json");
-        match storage::load_versioned(&path, Format::Json, EXECUTION_SCHEMA) {
-            Ok(ledger) => Ok(ledger.unwrap_or_default()),
-            Err(StateError::InvalidState) => {
-                storage::load_versioned::<V2Ledger>(&path, Format::Json, PREVIOUS_EXECUTION_SCHEMA)?
-                    .map_or_else(|| Ok(DeliveryLedger::default()), V2Ledger::drained)
-            }
-            Err(error) => Err(error),
+        let ledger: DeliveryLedger = storage::load_versioned(
+            &self.dir.join("ledger.json"),
+            Format::Json,
+            EXECUTION_SCHEMA,
+        )?
+        .unwrap_or_default();
+        if ledger
+            .attempts()
+            .any(|attempt| attempt.settled != attempt.settled_at.is_some())
+        {
+            return Err(StateError::InvalidState);
         }
+        Ok(ledger)
     }
 
     /// Commit a typed ledger change under the profile lock.
@@ -663,22 +606,12 @@ impl ProfileState {
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn threads(&self) -> StateResult<ThreadMap> {
-        let path = self.dir.join("threads.json");
-        match storage::load_versioned(&path, Format::Json, EXECUTION_SCHEMA) {
-            Ok(threads) => Ok(threads.unwrap_or_default()),
-            Err(StateError::InvalidState) => {
-                storage::load_versioned::<serde_json::Value>(
-                    &path,
-                    Format::Json,
-                    PREVIOUS_EXECUTION_SCHEMA,
-                )?;
-                // Start a new native session, but only after the corresponding v2
-                // ledger has no in-flight or uncertain claims.
-                self.ledger()?;
-                Ok(ThreadMap::default())
-            }
-            Err(error) => Err(error),
-        }
+        Ok(storage::load_versioned(
+            &self.dir.join("threads.json"),
+            Format::Json,
+            EXECUTION_SCHEMA,
+        )?
+        .unwrap_or_default())
     }
 
     /// Commit a typed thread map change under the profile lock.
@@ -854,17 +787,13 @@ mod recovery_tests {
             delivery_id: Uuid::new_v4(),
             ..old
         };
-        let legacy = AttemptKey {
-            delivery_id: Uuid::new_v4(),
-            ..old
-        };
         let open = AttemptKey {
             attempt_generation: 2,
             ..old
         };
         let now = OffsetDateTime::now_utc();
         let mut ledger = DeliveryLedger::default();
-        for key in [old, recent, pending, legacy, open] {
+        for key in [old, recent, pending, open] {
             ledger
                 .record_receipt(
                     key,
@@ -881,11 +810,11 @@ mod recovery_tests {
                 .attempts
                 .get_mut(&key.attempt_generation)
                 .unwrap();
-            attempt.settled_at = match key {
-                k if k == legacy => None,
-                k if k == recent => Some(now - Duration::hours(1)),
-                _ => Some(now - SETTLED_REPLAY_WINDOW),
-            };
+            attempt.settled_at = Some(if key == recent {
+                now - Duration::hours(1)
+            } else {
+                now - SETTLED_REPLAY_WINDOW
+            });
             if key == pending {
                 attempt.pending_outcome = Some(PendingOutcome {
                     operation_id: Uuid::new_v4(),
@@ -909,12 +838,10 @@ mod recovery_tests {
         );
         assert_eq!(ledger.invocation(open), Some(intent));
         assert!(ledger.attempt(recent).is_some());
-        assert_eq!(ledger.attempt(legacy).unwrap().settled_at, None);
         assert!(ledger.attempt(pending).unwrap().pending_outcome().is_some());
         assert!(!ledger.needs_maintenance(now));
         ledger.prune_settled(now + SETTLED_REPLAY_WINDOW);
         assert!(ledger.attempt(recent).is_none());
-        assert_eq!(ledger.attempt(legacy).unwrap().settled_at, None);
         assert!(ledger.attempt(open).is_some() && ledger.attempt(pending).is_some());
     }
 
@@ -973,79 +900,37 @@ mod recovery_tests {
     }
 
     #[test]
-    fn v2_upgrade_fences_uncertain_execution_and_keeps_settled_identity() {
+    fn ledger_rejects_undated_settlement() {
         let (key, scope, _) = card_plan();
         let temp = tempfile::tempdir().unwrap();
         let profile = ProfileState {
             dir: temp.path().canonicalize().unwrap().join("profile"),
         };
         storage::private_dir(&profile.dir).unwrap();
-        let path = profile.dir.join("ledger.json");
-        let threads_path = profile.dir.join("threads.json");
-        let input_id = Uuid::new_v4();
-        let invocation_id = Uuid::new_v4();
-        let work = key.workspace_id.to_string();
-        let delivery = key.delivery_id.to_string();
-        let attempt = key.attempt_generation.to_string();
-        let mut fixture = serde_json::json!({"workspaces":{(work.clone()):{(delivery.clone()):{
-            "attempts":{(attempt.clone()):{
-                "agent_id": scope.agent_id, "claim_by":"2030-01-01T00:00:00Z",
-                "evidence":"stop_unknown", "invocation_ref":{"id":invocation_id},
-                "plan":{"obsolete_project_pin":true}
-            }},
-            "invocation":{"attempt_generation":key.attempt_generation,"input_id":input_id}
-        }}}});
+        let mut ledger = DeliveryLedger::default();
+        ledger
+            .record_receipt(
+                key,
+                Attempt::receipt(scope.agent_id, "2030-01-01T00:00:00Z".into()),
+            )
+            .unwrap();
+        ledger.settle(key).unwrap();
+        ledger
+            .record_mut(key)
+            .unwrap()
+            .attempts
+            .get_mut(&key.attempt_generation)
+            .unwrap()
+            .settled_at = None;
         storage::save_versioned(
-            &threads_path,
+            &profile.dir.join("ledger.json"),
             Format::Json,
-            &serde_json::json!({"current":[{"obsolete_project_pin":true}]}),
+            &ledger,
             true,
-            PREVIOUS_EXECUTION_SCHEMA,
+            EXECUTION_SCHEMA,
         )
         .unwrap();
-        storage::save_versioned(
-            &path,
-            Format::Json,
-            &fixture,
-            true,
-            PREVIOUS_EXECUTION_SCHEMA,
-        )
-        .unwrap();
-        let before = std::fs::read(&path).unwrap();
-        assert!(matches!(
-            profile.threads(),
-            Err(StateError::ExecutionUpgradePending)
-        ));
-        assert!(matches!(
-            profile.update_ledger(|_| Ok(())),
-            Err(StateError::ExecutionUpgradePending)
-        ));
-        assert_eq!(std::fs::read(&path).unwrap(), before);
-
-        let settled = &mut fixture["workspaces"][&work][&delivery]["attempts"][&attempt];
-        settled["settled"] = serde_json::json!(true);
-        storage::save_versioned(
-            &path,
-            Format::Json,
-            &fixture,
-            true,
-            PREVIOUS_EXECUTION_SCHEMA,
-        )
-        .unwrap();
-        assert_eq!(profile.threads().unwrap().current, []);
-        profile.update_ledger(|_| Ok(())).unwrap();
-        profile.update_threads(|_| Ok(())).unwrap();
-        let upgraded = profile.ledger().unwrap();
-        let recorded = upgraded.attempt(key).unwrap();
-        assert!(recorded.is_settled() && recorded.plan.is_none());
-        assert_eq!(recorded.settled_at, None);
-        assert_eq!(recorded.invocation_ref.as_ref().unwrap().id, invocation_id);
-        assert_eq!(upgraded.invocation(key).unwrap().input_id, input_id);
-        for path in [path, threads_path] {
-            let disk: serde_json::Value =
-                serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-            assert_eq!(disk["schema_version"], EXECUTION_SCHEMA);
-        }
+        assert!(matches!(profile.ledger(), Err(StateError::InvalidState)));
     }
 
     #[test]
@@ -1065,7 +950,13 @@ mod recovery_tests {
                     version: EXECUTION_SCHEMA
                 })
             ));
-            storage::save_versioned(&file, Format::Json, &serde_json::json!({}), true, 1).unwrap();
+            storage::save_versioned(&file, Format::Json, &serde_json::json!({}), true, 2).unwrap();
+            let result = if name == "threads.json" {
+                profile.threads().map(|_| ())
+            } else {
+                profile.ledger().map(|_| ())
+            };
+            assert!(matches!(result, Err(StateError::InvalidState)));
             assert!(matches!(
                 storage::load_versioned::<serde_json::Value>(&file, Format::Json, EXECUTION_SCHEMA),
                 Err(StateError::InvalidState)

@@ -345,7 +345,8 @@ jobs:
           cp deploy/self-host/.env.example release-assets/owlspace.env.example
           cp deploy/self-host/owlspace.example.toml deploy/self-host/owlspace-gateway.example.toml release-assets/
           cp scripts/release/install.sh scripts/release/install.ps1 release-assets/
-          python3 scripts/release/prepare_release.py --generate-manifest "$VERSION" release-assets
+          python3 scripts/release/prepare_release.py --generate-manifest "$VERSION" release-assets \
+            --upgrade-policy scripts/release/upgrade-policy.json
           python3 scripts/release/prepare_release.py --generate-checksums release-assets
 
       - name: Check assembled release assets

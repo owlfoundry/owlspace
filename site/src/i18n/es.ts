@@ -330,7 +330,7 @@ export const es: SiteCopy = {
         question:
           "¿En qué se diferencia OwlSpace de un framework de agentes o de un chat?",
         answer:
-          "Coordina Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code y otros agentes compatibles con ACP en un solo tablero. Los proyectos con varias raíces abarcan los repositorios y directorios necesarios para cada tarea.",
+          "Coordina Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code y otros agentes compatibles con ACP en un solo tablero. Elige las carpetas de trabajo de cada agente en su equipo. Si el entorno de ejecución lo permite, puedes elegir varios repositorios.",
       },
       {
         question:

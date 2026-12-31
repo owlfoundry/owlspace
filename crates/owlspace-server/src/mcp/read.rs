@@ -7,12 +7,13 @@ use rmcp::model::{
     ListResourcesResult, PaginatedRequestParams, ReadResourceResult, Resource, ResourceContents,
     ResourceTemplate, Tool, ToolAnnotations,
 };
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Server, collaboration, managed::InvocationCaller};
+use super::{Server, collaboration, managed::InvocationCaller, schema};
 use crate::{
     auth::{AuthError, BearerSurface, McpCaller, McpPrincipal, VisibleWorkspace},
     authority::{HumanCaller, WorkspaceAction, WorkspaceScope},
@@ -34,109 +35,70 @@ const INLINE_BYTES: usize = 128 * 1024;
 const INLINE_HELP: &str =
     "This Space File cannot be inlined as bounded UTF-8 text; use the Space File download tool.";
 
-fn uuid_header(suffix: &str) -> Value {
-    json!({"type": "string", "format": "uuid", "x-mcp-header": suffix})
-}
-
 pub(super) fn tool(name: &str) -> Option<Tool> {
-    let mut properties = Map::new();
-    let mut required = Vec::new();
-    if !matches!(name, "whoami" | "list_workspaces") {
-        properties.insert("workspace_id".into(), uuid_header("Workspace-Id"));
-        required.push("workspace_id");
-    }
-    if name.starts_with("list_") || name == "whoami" {
-        properties.insert("cursor".into(), json!({"type": "string"}));
-    }
-    if name.starts_with("list_") || matches!(name, "get_channel_messages" | "whoami") {
-        properties.insert(
-            "limit".into(),
-            json!({"type": "integer", "minimum": 1, "maximum": 50, "default": 50}),
-        );
-    }
-    let description = match name {
-        "whoami" => "Inspect the live identity and capabilities of the presented credential.",
-        "list_workspaces" => "List Workspaces accessible with this credential.",
-        "list_boards" => "List active Boards in an authorized Workspace.",
-        "list_schedules" => "List visible schedules in the Workspace. Continue with next_cursor.",
-        "list_event_triggers" => {
-            "List visible event triggers in the Workspace. Continue with next_cursor."
-        }
-        "list_columns" => {
-            properties.insert("board_id".into(), uuid_header("Board-Id"));
-            required.push("board_id");
-            "List a Board's active Columns and the Board revision. Continue with next_cursor."
-        }
+    let (description, schema) = match name {
+        "whoami" => (
+            "Inspect the live identity and capabilities of the presented credential.",
+            schema::object::<crate::auth::identity::WhoAmIQuery>(),
+        ),
+        "list_workspaces" => (
+            "List Workspaces accessible with this credential.",
+            schema::object::<Workspaces>(),
+        ),
+        "list_boards" => (
+            "List active Boards in an authorized Workspace.",
+            schema::object::<WorkspacePage>(),
+        ),
+        "list_schedules" => (
+            "List visible schedules in the Workspace. Continue with next_cursor.",
+            schema::object::<WorkspacePage>(),
+        ),
+        "list_event_triggers" => (
+            "List visible event triggers in the Workspace. Continue with next_cursor.",
+            schema::object::<WorkspacePage>(),
+        ),
+        "list_columns" => (
+            "List a Board's active Columns and the Board revision. Continue with next_cursor.",
+            schema::object::<Columns>(),
+        ),
         "list_cards" => {
-            properties.insert("board_id".into(), uuid_header("Board-Id"));
-            properties.extend(
-                collaboration::card_filters()
-                    .as_object()
-                    .expect("card filters")
-                    .clone(),
-            );
-            "List Cards with Workspace, Board, Saved View or inline filters. Continue with next_cursor."
+            let mut input = schema::object::<Cards>();
+            // The query filters share the existing OpenAPI contract for Card views.
+            schema::properties_mut(&mut input).extend(collaboration::card_filters());
+            (
+                "List Cards with Workspace, Board, Saved View or inline filters. Continue with next_cursor.",
+                input,
+            )
         }
-        "get_card" => {
-            properties.insert("card_id".into(), json!({"type": "string", "description": "Card UUID or a Workspace reference such as #42.", "x-mcp-header": "Card-Id"}));
-            required.push("card_id");
-            "Read a Card's details, assignees, prerequisites, Blocking Gate, and visible linked discussions."
-        }
-        "list_channels" => "List visible Channels and DMs in an authorized Workspace.",
-        "get_channel_messages" => {
-            properties.insert("channel_id".into(), uuid_header("Channel-Id"));
-            properties.insert(
-                "after_seq".into(),
-                json!({"type": "integer", "minimum": 0, "default": 0}),
-            );
-            required.push("channel_id");
-            "Read visible Channel and DM messages in sequence order. Continue with next_after_seq."
-        }
-        "get_channel_message" | "get_card_comment" => {
-            let is_message = name == "get_channel_message";
-            let (parent, item) = if is_message {
-                ("channel_id", "message_id")
-            } else {
-                ("card_id", "comment_id")
-            };
-            properties.insert(parent.into(), if is_message { uuid_header("Channel-Id") } else {
-                json!({"type": "string", "description": "Card UUID or a Workspace reference such as #42.", "x-mcp-header": "Card-Id"})
-            });
-            properties.insert(
-                item.into(),
-                uuid_header(if is_message {
-                    "Message-Id"
-                } else {
-                    "Comment-Id"
-                }),
-            );
-            required.extend([parent, item]);
-            properties.insert(
-                "byte_offset".into(),
-                json!({"type": "integer", "minimum": 0, "default": 0}),
-            );
-            properties.insert("revision".into(), json!({"type": "integer", "minimum": 1}));
-            "Read a UTF-8 discussion body fragment. Continue with next_byte_offset and the returned revision."
-        }
-        "list_space_files" => {
-            properties.insert(
-                "prefix".into(),
-                json!({"type": "string", "maxLength": 1024}),
-            );
-            properties.insert("scope".into(), json!({"type":"string","enum":["workspace","organization","personal"],"default":"workspace"}));
-            properties.insert("delivery_id".into(), json!({"type":"string","format":"uuid","description":"Live owner DM or Schedule claim for Agent Personal files"}));
-            "List active Space File paths within a drive, optionally by literal prefix."
-        }
+        "get_card" => (
+            "Read a Card's details, assignees, prerequisites, Blocking Gate, and visible linked discussions.",
+            schema::object::<Card>(),
+        ),
+        "list_channels" => (
+            "List visible Channels and DMs in an authorized Workspace.",
+            schema::object::<WorkspacePage>(),
+        ),
+        "get_channel_messages" => (
+            "Read visible Channel and DM messages in sequence order. Continue with next_after_seq.",
+            schema::object::<History>(),
+        ),
+        "get_channel_message" => (
+            "Read a UTF-8 discussion body fragment. Continue with next_byte_offset and the returned revision.",
+            schema::object::<MessageFragment>(),
+        ),
+        "get_card_comment" => (
+            "Read a UTF-8 discussion body fragment. Continue with next_byte_offset and the returned revision.",
+            schema::object::<CommentFragment>(),
+        ),
+        "list_space_files" => (
+            "List active Space File paths within a drive, optionally by literal prefix.",
+            schema::object::<Files>(),
+        ),
         _ => return None,
     };
-    let schema = json!({"type": "object", "properties": properties, "required": required, "additionalProperties": false});
     Some(
-        Tool::new(
-            name.to_owned(),
-            description,
-            schema.as_object().expect("tool schema object").clone(),
-        )
-        .with_annotations(ToolAnnotations::new().read_only(true)),
+        Tool::new(name.to_owned(), description, schema)
+            .with_annotations(ToolAnnotations::new().read_only(true)),
     )
 }
 
@@ -243,58 +205,85 @@ pub(super) fn workspace_caller(caller: &McpCaller) -> crate::auth::Caller<'_> {
         crate::auth::Caller::Delegated(caller.token.expose(), BearerSurface::Mcp)
     }
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Workspaces {
     cursor: Option<String>,
+    #[schemars(range(min = 1, max = LIMIT), extend("x-mcp-default" = LIMIT))]
     limit: Option<i64>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct WorkspacePage {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
     cursor: Option<String>,
+    #[schemars(range(min = 1, max = LIMIT), extend("x-mcp-default" = LIMIT))]
     limit: Option<i64>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Columns {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "schema::Uuid")]
     board_id: Uuid,
     cursor: Option<String>,
+    #[schemars(range(min = 1, max = LIMIT), extend("x-mcp-default" = LIMIT))]
     limit: Option<i64>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Cards {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "Option<schema::Uuid>")]
     board_id: Option<Uuid>,
     cursor: Option<String>,
+    #[schemars(range(min = 1, max = LIMIT), extend("x-mcp-default" = LIMIT))]
     limit: Option<i64>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Card {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(extend("description" = "Card UUID or a Workspace reference such as #42."))]
     card_id: String,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct History {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "schema::Uuid")]
     channel_id: Uuid,
+    #[schemars(range(min = 0), extend("x-mcp-default" = 0))]
     after_seq: Option<i64>,
+    #[schemars(range(min = 1, max = LIMIT), extend("x-mcp-default" = LIMIT))]
     limit: Option<i64>,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Files {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
     #[serde(default)]
+    #[schemars(with = "schema::DriveScope", extend("x-mcp-default" = "workspace"))]
     scope: SpaceFileScope,
+    #[schemars(with = "Option<schema::Uuid>", extend("description" = "Live owner DM or Schedule claim for Agent Personal files"))]
     delivery_id: Option<Uuid>,
+    #[schemars(length(max = 1024))]
     prefix: Option<String>,
     cursor: Option<String>,
+    #[schemars(range(min = 1, max = LIMIT), extend("x-mcp-default" = LIMIT))]
     limit: Option<i64>,
 }
 
@@ -318,23 +307,35 @@ struct FilePath {
     version_id: Option<Uuid>,
     revision: i64,
 }
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct MessageFragment {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "schema::Uuid")]
     channel_id: Uuid,
+    #[schemars(with = "schema::Uuid")]
     message_id: Uuid,
+    #[schemars(range(min = 0), extend("x-mcp-default" = 0))]
     byte_offset: Option<usize>,
+    #[schemars(range(min = 1))]
     revision: Option<i64>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct CommentFragment {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(extend("description" = "Card UUID or a Workspace reference such as #42."))]
     card_id: String,
+    #[schemars(with = "schema::Uuid")]
     comment_id: Uuid,
+    #[schemars(range(min = 0), extend("x-mcp-default" = 0))]
     byte_offset: Option<usize>,
+    #[schemars(range(min = 1))]
     revision: Option<i64>,
 }
 

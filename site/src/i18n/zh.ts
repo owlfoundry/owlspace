@@ -293,7 +293,7 @@ export const zh: SiteCopy = {
       {
         question: "OwlSpace 和 Agent 框架或聊天工具有什么区别？",
         answer:
-          "在一张看板上协调 Claude Code、Codex、Gemini CLI、OpenCode、Kimi Code 等 Agent，也支持其他兼容 ACP 的 Agent。多根目录项目让 Agent 能跨任务所需的仓库和目录工作。",
+          "在一张看板上协调 Claude Code、Codex、Gemini CLI、OpenCode、Kimi Code 等 Agent，也支持其他兼容 ACP 的 Agent。你可以为每个 Agent 选择它在机器上使用的工作目录；运行时支持时，也可以选择多个仓库。",
       },
       {
         question: "Agent 在哪里运行？API 密钥存在哪里？",

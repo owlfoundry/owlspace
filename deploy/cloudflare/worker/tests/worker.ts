@@ -8,29 +8,6 @@ import type { GatewayEnv } from "../src/index";
 class WorkspaceHubDO extends GatewayHub {
   private readonly instance = crypto.randomUUID();
 
-  override async fetch(request: Request): Promise<Response> {
-    if (new URL(request.url).pathname !== "/__fixture/legacy-browser")
-      return super.fetch(request);
-
-    const pair = new WebSocketPair();
-    // This is the pre-limit hibernation attachment and per-principal tag format.
-    this.ctx.acceptWebSocket(pair[1], ["browser:legacy"]);
-    pair[1].serializeAttachment({
-      carrier: {
-        kind: "browser",
-        workspace_id: this.ctx.id.name,
-        principal_id: "legacy",
-        epoch: 10000,
-      },
-      state: "open",
-    });
-    return new Response(null, {
-      status: 101,
-      webSocket: pair[0],
-      headers: { "X-Fixture-Hub-Instance": this.instance },
-    });
-  }
-
   override async webSocketMessage(
     socket: WebSocket,
     message: string | ArrayBuffer,
@@ -82,13 +59,6 @@ export { WorkspaceHubDO, TestScheduler };
 export default {
   fetch(request: Request, env: TestEnv, ctx: ExecutionContext) {
     const { pathname, searchParams } = new URL(request.url);
-    if (pathname === "/__fixture/legacy-browser") {
-      const workspace = searchParams.get("workspace_id");
-      if (!workspace) return new Response(null, { status: 400 });
-      return env.WORKSPACE_HUB.get(
-        env.WORKSPACE_HUB.idFromName(workspace),
-      ).fetch(request);
-    }
     if (pathname.startsWith("/__fixture/private/")) {
       const url = new URL(request.url);
       url.pathname = pathname.replace("/__fixture/private", "");

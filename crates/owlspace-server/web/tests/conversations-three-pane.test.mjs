@@ -1732,15 +1732,8 @@ test("Same-workspace route switch invalidates in-flight DM PUT on both delayed s
   }
 });
 
-test("ConversationDirectory keeps active filter clearable when totalCount drops below 8, and mobile /dms?new=1 keeps directory drawer open after stripping query", async (t) => {
+test("ConversationDirectory keeps active filter clearable when totalCount drops below 8", async (t) => {
   const dom = createTestDom();
-  // Simulate mobile viewport (< 1024px)
-  dom.window.matchMedia = () => ({
-    matches: false,
-    media: "",
-    addEventListener() {},
-    removeEventListener() {},
-  });
   const { vite, root } = await lifecycleHarness(
     t,
     { HTMLElement: dom.HTMLElement },
@@ -1749,11 +1742,6 @@ test("ConversationDirectory keeps active filter clearable when totalCount drops 
   const { ConversationDirectory } = await vite.ssrLoadModule(
     "/src/pages/discussions/ConversationDirectory.tsx",
   );
-  const { Discussions } = await vite.ssrLoadModule(
-    "/src/pages/Discussions.tsx",
-  );
-  const { queryClient } = await vite.ssrLoadModule("/src/api/session.ts");
-
   const makeRoster = (count) =>
     Array.from({ length: count }, (_, idx) => ({
       account_id: `0194f320-0003-7000-8000-0000000000${String(idx + 1).padStart(2, "0")}`,
@@ -1838,66 +1826,7 @@ test("ConversationDirectory keeps active filter clearable when totalCount drops 
       ).length,
       7,
     );
-
-    // Part 2: Mobile /dms?new=1 strips ?new=1 via replace WITHOUT closing the mobile directory drawer!
-    let loc;
-    function MobileNewHost() {
-      loc = useLocation();
-      return h(Discussions, {
-        org: {
-          organization_id: oid,
-          name: "OwlFoundry",
-          role: "owner",
-          suspended: false,
-          workspaces: [],
-        },
-        workspace: {
-          workspace_id: wid,
-          name: "Studio",
-          lifecycle: "active",
-          effective_role: "admin",
-          default_access: "write",
-          is_default: true,
-        },
-        tenancy: "multi_organization",
-        direct: true,
-        reference: undefined,
-        account: accAlex,
-      });
-    }
-    queryClient.setQueryData(
-      workspaceKey({ org: oid, workspace: wid }, "channels", "list"),
-      [],
-    );
-    await act(async () => {
-      root.render(
-        h(
-          QueryClientProvider,
-          { client: queryClient },
-          h(
-            MemoryRouter,
-            { initialEntries: [`/${oid}/${wid}/dms?new=1`] },
-            h(MobileNewHost),
-          ),
-        ),
-      );
-      await setImmediate();
-      await setImmediate();
-    });
-    assert.equal(loc.search, "");
-    const mobileDialogs = dom.findAll(
-      dom.container,
-      (el) =>
-        el.tagName === "DIALOG" &&
-        el.getAttribute("data-dialog-kind") === "conversation-directory",
-    );
-    assert.equal(
-      mobileDialogs.length,
-      1,
-      "mobile directory drawer must remain open after stripping ?new=1",
-    );
   } finally {
     await act(() => root.unmount());
-    queryClient.clear();
   }
 });

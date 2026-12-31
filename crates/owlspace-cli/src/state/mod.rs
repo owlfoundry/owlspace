@@ -76,10 +76,6 @@ pub enum StateError {
     FutureSchema { version: u32 },
     #[error("invalid local state document")]
     InvalidState,
-    #[error(
-        "pending v2 delivery recovery: drain this profile with the previous CLI before upgrading; do not delete its ledger"
-    )]
-    ExecutionUpgradePending,
     #[error("profile is missing or not activated")]
     ProfileMissing,
     #[error("profile is drained pending local removal")]
@@ -786,26 +782,9 @@ impl StateHome {
             // An inactive or pending-enrollment directory can still have a ledger.
             // Validate both documents even when the profile is not active.
             profile.active_profile()?;
-            match profile.ledger() {
-                Ok(ledger) => pending |= ledger.blocks_drain(),
-                Err(StateError::ExecutionUpgradePending) => pending = true,
-                Err(error) => return Err(error),
-            }
+            pending |= profile.ledger()?.blocks_drain();
         }
         Ok(!pending)
-    }
-
-    /// Run the supported forward migration pass for config, profiles and ledgers.
-    /// The first on-disk schema is v1, which already has the current shape. Future
-    /// versions migrate older documents here before normal startup opens them.
-    /// # Errors
-    /// Rejects unsafe, invalid or future state.
-    pub fn migrate_upgrade_state(&self) -> StateResult<()> {
-        self.config()?;
-        for alias in self.profiles()? {
-            self.profile(&alias)?.ledger()?;
-        }
-        Ok(())
     }
 
     /// Open and verify an already enrolled profile by its local alias.

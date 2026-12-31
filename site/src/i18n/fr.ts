@@ -333,7 +333,7 @@ export const fr: SiteCopy = {
         question:
           "En quoi OwlSpace se distingue-t-il d’un framework d’agents ou d’un outil de chat ?",
         answer:
-          "Coordonnez Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code et les autres agents compatibles ACP sur un même tableau. Les projets multiracines regroupent les dépôts et répertoires nécessaires à chaque tâche.",
+          "Coordonnez Claude Code, Codex, Gemini CLI, OpenCode, Kimi Code et les autres agents compatibles ACP sur un même tableau. Choisissez les dossiers de travail de chaque agent sur sa machine. Vous pouvez sélectionner plusieurs dépôts si son environnement d’exécution le permet.",
       },
       {
         question:

@@ -8,6 +8,7 @@ use std::{
 
 use futures_util::TryStreamExt;
 use owlspace_types::connectors::ConnectorScope;
+use rmcp::schemars::{self, JsonSchema};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
@@ -25,7 +26,8 @@ const DESCRIPTION_CHARS: usize = 512;
 pub(crate) const PAGE_LIMIT: usize = 50;
 const SINGLE_PASS_RANKS: usize = 1024;
 
-#[derive(Clone, Copy, Default, Deserialize)]
+#[derive(Clone, Copy, Default, Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(rename_all = "snake_case")]
 pub(crate) enum Detail {
     #[default]

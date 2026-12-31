@@ -1196,9 +1196,10 @@ async fn scheduler_file_maintenance_resumes_after_failure_and_reconciles_tail() 
     seed_retiring_file(&pool, account, organization, head).await;
     sqlx::query(
         "INSERT INTO workspace_usage (organization_id,workspace_id,space_files_bytes)
-        VALUES ($1,$2,41),($1,$3,42)",
+        VALUES ($1,$2,0),($1,$3,41),($1,$4,42)",
     )
     .bind(organization)
+    .bind(head)
     .bind(bad)
     .bind(good)
     .execute(&pool)
@@ -1342,9 +1343,14 @@ async fn file_maintenance_keeps_the_backoff_ramp_across_healthy_pages() {
     let (_, org, _) = seed_cleanup_organization(&pool).await;
     let tail = Uuid::from_u128(u128::MAX);
     sqlx::query(
-        "INSERT INTO workspaces (organization_id,id,name)
-        SELECT $1::uuid,gen_random_uuid(),'Healthy' FROM generate_series(1,24)
-        UNION ALL SELECT $1,$2,'Locked tail'",
+        "WITH created AS (
+            INSERT INTO workspaces (organization_id,id,name)
+            SELECT $1::uuid,gen_random_uuid(),'Healthy' FROM generate_series(1,24)
+            UNION ALL SELECT $1,$2,'Locked tail'
+            RETURNING organization_id,id
+        )
+        INSERT INTO workspace_usage (organization_id,workspace_id)
+        SELECT organization_id,id FROM created",
     )
     .bind(org)
     .bind(tail)

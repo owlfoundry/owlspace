@@ -18,6 +18,38 @@ impl JsonSchema for Uuid {
     }
 }
 
+// Discovery reuses these scope values across independent domain enums.
+#[derive(JsonSchema)]
+#[schemars(crate = "rmcp::schemars", rename_all = "snake_case")]
+#[allow(dead_code, reason = "schema projection of the domain's scope values")]
+pub(super) enum DriveScope {
+    Organization,
+    Workspace,
+    Personal,
+}
+
+#[derive(JsonSchema)]
+#[schemars(crate = "rmcp::schemars", rename_all = "snake_case")]
+#[allow(dead_code, reason = "schema projection of the domain's scope filters")]
+pub(super) enum DriveFilter {
+    All,
+    Organization,
+    Workspace,
+    Personal,
+}
+
+pub(super) struct Object;
+
+impl JsonSchema for Object {
+    fn schema_name() -> Cow<'static, str> {
+        "Object".into()
+    }
+
+    fn json_schema(_: &mut SchemaGenerator) -> Schema {
+        json_schema!({ "type": "object" })
+    }
+}
+
 pub(super) fn object<T: JsonSchema>() -> Map<String, Value> {
     let mut generator = SchemaSettings::draft2020_12()
         .with(|settings| settings.inline_subschemas = true)
@@ -37,7 +69,7 @@ pub(super) fn properties(schema: &Map<String, Value>) -> &Map<String, Value> {
     schema["properties"].as_object().expect("MCP properties")
 }
 
-fn properties_mut(schema: &mut Map<String, Value>) -> &mut Map<String, Value> {
+pub(super) fn properties_mut(schema: &mut Map<String, Value>) -> &mut Map<String, Value> {
     schema
         .get_mut("properties")
         .and_then(Value::as_object_mut)
@@ -46,14 +78,14 @@ fn properties_mut(schema: &mut Map<String, Value>) -> &mut Map<String, Value> {
 
 pub(super) fn merge(target: &mut Map<String, Value>, mut envelope: Map<String, Value>) {
     properties_mut(target).append(properties_mut(&mut envelope));
-    let Some(Value::Array(mut required)) = envelope.remove("required") else {
-        unreachable!("MCP required fields")
-    };
-    target
+    required_mut(target).append(required_mut(&mut envelope));
+}
+
+pub(super) fn required_mut(schema: &mut Map<String, Value>) -> &mut Vec<Value> {
+    schema
         .get_mut("required")
         .and_then(Value::as_array_mut)
         .expect("MCP required fields")
-        .append(&mut required);
 }
 
 fn project(object: &mut Map<String, Value>) {
@@ -77,7 +109,7 @@ fn project(object: &mut Map<String, Value>) {
     if object.get("const").is_some_and(Value::is_string) {
         object.remove("type");
     }
-    // Only the memory grep limit has a published default.
+    // Preserve defaults explicitly advertised by MCP, not Serde-only defaults.
     if let Some(default) = object.remove("x-mcp-default") {
         object.insert("default".into(), default);
     } else {

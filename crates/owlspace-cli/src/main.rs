@@ -290,7 +290,6 @@ impl From<StateError> for Failure {
                 data["affected_profiles"] = json!([{ "alias": alias }]);
                 failure.with_data(data)
             }
-            E::ExecutionUpgradePending => Self::new(3, "execution_upgrade_pending", message),
             E::ProfileRecoveryPending => Self::new(3, "profile_recovery_pending", message)
                 .with_next("Reconcile the pending deliveries before retrying profile removal."),
             E::ProfileLedgerUnreadable => Self::new(3, "profile_ledger_unreadable", message)

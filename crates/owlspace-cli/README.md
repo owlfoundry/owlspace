@@ -1,6 +1,6 @@
 # OwlSpace CLI
 
-`owlspace` connects the agents you already run to a self-hosted OwlSpace or OwlSpace Cloud Workspace. The per-user daemon receives work from OwlSpace and runs the selected Agent in its project on your Machine.
+`owlspace` connects the agents you already run to a self-hosted OwlSpace or OwlSpace Cloud Workspace. The per-user daemon receives work from OwlSpace and runs the selected Agent with its configured workspace folders on your Machine.
 
 ## Install
 
@@ -26,7 +26,7 @@ The installer verifies the binary archive against `SHA256SUMS`, adds `owlspace` 
 
 1. In OwlSpace, open **Settings → Machines**, add a local Machine, and follow the **Terminal** instructions. Or select **Copy to your agent** and paste the instructions into Claude Code, Codex, Gemini CLI, or OpenCode on the target Machine to install the CLI and enroll it.
 2. Register an Agent for the Machine and Workspace in the browser. Run the generated connection command on the Machine, or copy the binding instructions to the runtime you want to connect.
-3. Run `owlspace daemon status` to check the daemon. Use the [first-task guide](../../spec/cli/README.md#first-task) to choose a project for the Agent.
+3. Run `owlspace daemon status` to check the daemon. Follow the [first-task guide](../../spec/cli/README.md#first-task) to register an Agent and dispatch a Card. Configure the Agent’s [workspace folders](../../spec/cli/project-workspaces.md#discover-and-report-folders) for that Machine.
 
 ## Qualify the runtime for automatic dispatch
 

@@ -407,19 +407,7 @@ pub(super) fn argument_schema(definition: &Tool) -> Value {
     if let Some(required) = schema.get_mut("required").and_then(Value::as_array_mut) {
         required.retain(|item| item != "workspace_id");
     }
-    strip_headers(&mut schema);
     schema
-}
-
-fn strip_headers(value: &mut Value) {
-    match value {
-        Value::Object(object) => {
-            object.remove("x-mcp-header");
-            object.values_mut().for_each(strip_headers);
-        }
-        Value::Array(items) => items.iter_mut().for_each(strip_headers),
-        _ => {}
-    }
 }
 
 #[cfg(test)]
@@ -437,7 +425,10 @@ mod tests {
             let name = builtin.full_name;
             let serialized = schema.to_string();
             assert!(!serialized.contains("x-mcp-header"), "{name}");
-            if matches!(builtin.target.handler, Handler::Write | Handler::Context) {
+            if !matches!(
+                builtin.target.handler,
+                Handler::Collaboration(_) | Handler::Extension
+            ) {
                 assert!(!serialized.contains(r#""$ref""#), "{name}");
                 assert!(!serialized.contains(r#""$defs""#), "{name}");
                 assert_eq!(schema["additionalProperties"], false, "{name}");
@@ -449,6 +440,56 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn typed_reads_and_connector_variants_keep_their_discovery_contracts() {
+        let discover = |name| {
+            let builtin = BUILTINS
+                .iter()
+                .find(|builtin| builtin.full_name == name)
+                .expect(name);
+            argument_schema(&builtin.definition())
+        };
+        let files = discover("files.list_space_files");
+        assert_eq!(files["properties"]["scope"]["default"], "workspace");
+        assert_eq!(
+            files["properties"]["prefix"],
+            json!({"type":"string","maxLength":1024})
+        );
+        assert_eq!(
+            files["properties"]["limit"],
+            json!({"type":"integer","minimum":1,"maximum":50,"default":50})
+        );
+        let cards = discover("kanban.list_cards");
+        assert_eq!(cards["required"], json!([]));
+        assert_eq!(
+            cards["properties"]["board_id"],
+            json!({"type":"string","format":"uuid"})
+        );
+        assert_eq!(cards["properties"]["priorities"]["type"], "array");
+        let skill = discover("skills.read_skill");
+        assert_eq!(skill["required"], json!(["scope", "slug"]));
+        assert_eq!(skill["properties"]["path"]["default"], "SKILL.md");
+        let browse = discover("connectors.list_connector_tools");
+        let search = discover("connectors.discover_connector_tools");
+        assert!(browse["properties"].get("query").is_none());
+        assert_eq!(browse["properties"]["detail"]["default"], "auto");
+        assert_eq!(search["required"], json!(["query"]));
+        let describe = discover("connectors.describe_connector_tool");
+        let call = discover("connectors.call_tool");
+        assert!(describe["properties"].get("arguments").is_none());
+        let mut required = call["required"].as_array().unwrap().clone();
+        required.sort_by_cached_key(Value::to_string);
+        assert_eq!(required, ["arguments", "connector", "scope", "tool"]);
+        assert_eq!(call["properties"]["arguments"], json!({"type": "object"}));
+        for name in [READ, WRITE] {
+            let public = public_tool(name).unwrap();
+            assert_eq!(
+                public.input_schema["properties"]["workspace_id"]["x-mcp-header"],
+                "Workspace-Id"
+            );
         }
     }
 

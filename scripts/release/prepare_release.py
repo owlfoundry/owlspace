@@ -25,6 +25,13 @@ CLI_TARGETS: dict[str, str] = {
 
 NUMERIC_ID = r"(?:0|[1-9][0-9]*)"
 RC_ID = r"[1-9][0-9]*"
+PRERELEASE_ID = rf"(?:{NUMERIC_ID}|[0-9]*[A-Za-z-][0-9A-Za-z-]*)"
+BUILD_ID = r"[0-9A-Za-z-]+"
+SEMVER_RE = re.compile(
+    rf"(?P<core>{NUMERIC_ID}\.{NUMERIC_ID}\.{NUMERIC_ID})"
+    rf"(?:-{PRERELEASE_ID}(?:\.{PRERELEASE_ID})*)?"
+    rf"(?:\+{BUILD_ID}(?:\.{BUILD_ID})*)?"
+)
 RELEASE_VERSION_RE = re.compile(
     rf"^(?P<core>{NUMERIC_ID}\.{NUMERIC_ID}\.{NUMERIC_ID})(?:-rc\.(?P<rc>{RC_ID}))?$"
 )
@@ -279,7 +286,42 @@ def sha256_file(path: Path) -> str:
         return file_digest(asset, "sha256").hexdigest()
 
 
-def generate_manifest(version: str, directory: Path) -> Path:
+def load_upgrade_policy(path: Path) -> dict[str, tuple[bool, str | None]]:
+    try:
+        policies = json.loads(path.read_text(encoding="utf-8"))
+    except (ValueError, UnicodeError) as error:
+        raise PrepareError(f"invalid release upgrade policy: {error}") from error
+    if not isinstance(policies, dict):
+        raise PrepareError("release upgrade policy must be an object keyed by version")
+    validated = {}
+    for version, policy in policies.items():
+        validate_release_version(version)
+        if not isinstance(policy, dict) or policy.keys() - {"breaking", "min_auto_upgrade_from"}:
+            raise PrepareError(f"invalid upgrade policy for release {version}")
+        breaking = policy.get("breaking", False)
+        if not isinstance(breaking, bool):
+            raise PrepareError(f"invalid breaking gate for release {version}; expected a boolean")
+        try:
+            minimum = validate_min_auto_upgrade_from(policy.get("min_auto_upgrade_from"))
+        except PrepareError as error:
+            raise PrepareError(f"invalid upgrade policy for release {version}: {error}") from error
+        validated[version] = breaking, minimum
+    return validated
+
+
+def validate_min_auto_upgrade_from(value: object) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str) and (match := SEMVER_RE.fullmatch(value)) is not None:
+        if all(len(part) <= 20 and int(part) < 2**64 for part in match.group("core").split(".")):
+            return value
+    raise PrepareError(f"invalid minimum auto-upgrade SemVer: {value!r}")
+
+
+def generate_manifest(
+    version: str, directory: Path, *, breaking: bool = False, min_auto_upgrade_from: str | None = None,
+) -> Path:
+    validate_min_auto_upgrade_from(min_auto_upgrade_from)
     targets = []
     for target in CLI_TARGETS:
         name = cli_archive_name(version, target)
@@ -291,8 +333,8 @@ def generate_manifest(version: str, directory: Path) -> Path:
     manifest.write_text(
         json.dumps({
             "version": version,
-            "breaking": False,
-            "min_auto_upgrade_from": None,
+            "breaking": breaking,
+            "min_auto_upgrade_from": min_auto_upgrade_from,
             "targets": targets,
         }, indent=2) + "\n",
         encoding="utf-8",
@@ -321,7 +363,7 @@ def main(argv: list[str] | None = None) -> int:
     group.add_argument(
         "--check-dev",
         action="store_true",
-        help="Verify all manifests and Cargo.lock use the 0.0.0-dev sentinel",
+        help="Verify the development versions and repository upgrade policy",
     )
     group.add_argument(
         "--parse-ref",
@@ -359,11 +401,20 @@ def main(argv: list[str] | None = None) -> int:
         "--generate-checksums", type=Path, metavar="ASSETS_DIR",
         help="Hash the final release assets (excluding SHA256SUMS itself)",
     )
+    parser.add_argument("--breaking", action="store_true", help="Disable unattended upgrade to this release")
+    parser.add_argument("--min-auto-upgrade-from", metavar="SEMVER", help="Oldest version eligible for unattended upgrade")
+    parser.add_argument("--upgrade-policy", type=Path, help="Read upgrade gates keyed by release version from JSON")
     args = parser.parse_args(argv)
+    explicit_gate = args.breaking or args.min_auto_upgrade_from is not None
+    if args.generate_manifest is None and (explicit_gate or args.upgrade_policy is not None):
+        parser.error("upgrade gates require --generate-manifest")
+    if explicit_gate and args.upgrade_policy is not None:
+        parser.error("use --upgrade-policy or explicit upgrade gates, not both")
 
     try:
         if args.check_dev:
             verify_version_state(args.root, CARGO_DEV_VERSION)
+            load_upgrade_policy(args.root / "scripts/release/upgrade-policy.json")
         elif args.parse_ref is not None:
             ref_type, ref_name = args.parse_ref
             parsed = parse_release_ref(ref_type, ref_name)
@@ -388,7 +439,10 @@ def main(argv: list[str] | None = None) -> int:
             package_cli(args.root, version, target, Path(executable), Path(out_dir))
         elif args.generate_manifest is not None:
             version, assets_dir = args.generate_manifest
-            generate_manifest(version, Path(assets_dir))
+            breaking, minimum = args.breaking, args.min_auto_upgrade_from
+            if args.upgrade_policy is not None:
+                breaking, minimum = load_upgrade_policy(args.upgrade_policy).get(version, (False, None))
+            generate_manifest(version, Path(assets_dir), breaking=breaking, min_auto_upgrade_from=minimum)
         elif args.generate_checksums is not None:
             generate_checksums(args.generate_checksums)
     except (OSError, PrepareError) as error:

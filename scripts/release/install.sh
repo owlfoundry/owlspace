@@ -262,14 +262,6 @@ else
 fi
 actual_version=$("$verified" --version) || fail 'The verified CLI executable cannot run'
 [ "$actual_version" = "owlspace $resolved_version" ] || fail 'The CLI executable did not report the requested version'
-supports_policy=false
-if "$verified" upgrade --help | grep -q -- '--configure'; then
-    supports_policy=true
-elif [ "$auto_upgrade" = true ] || [ -n "$base_url" ] || [ "$installed_source" = cdn ]; then
-    fail 'This release cannot persist the requested update policy. Choose a release that supports upgrade --configure.'
-elif [ "$no_daemon" = false ]; then
-    fail 'This release defaults to automatic upgrades. Choose a newer release or pass --no-daemon for a CLI-only install.'
-fi
 if [ "$verified" = "$executable" ]; then
     printf 'Verified existing %s at %s\n' "$actual_version" "$executable"
 else
@@ -283,17 +275,12 @@ else
     printf 'Installed %s at %s\n' "$actual_version" "$executable"
 fi
 
-if [ "$supports_policy" = true ]; then
-    set -- upgrade --apply-install-defaults
-    if [ -n "$installed_source" ]; then set -- "$@" --source "$installed_source"; fi
-    if [ -n "$base_url" ]; then set -- "$@" --base-url "$base_url"; fi
-    if [ "$auto_upgrade" = true ]; then set -- "$@" --auto-upgrade; fi
-    "$executable" "$@" >/dev/null ||
-        fail 'The binary is ready, but its update policy was not recorded. Run the installer again to retry.'
-else
-    "$executable" upgrade --record-installed-source github >/dev/null ||
-        fail 'The binary is ready, but its release source was not recorded. Run the installer again to retry.'
-fi
+set -- upgrade --apply-install-defaults
+if [ -n "$installed_source" ]; then set -- "$@" --source "$installed_source"; fi
+if [ -n "$base_url" ]; then set -- "$@" --base-url "$base_url"; fi
+if [ "$auto_upgrade" = true ]; then set -- "$@" --auto-upgrade; fi
+"$executable" "$@" >/dev/null ||
+    fail 'The binary is ready, but its update policy was not recorded. Run the installer again to retry.'
 
 safe_profile_dir() (
     dir=$1

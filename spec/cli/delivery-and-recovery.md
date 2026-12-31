@@ -144,7 +144,7 @@ Publish only bounded [northbound observations](../09-http-ws-cli-and-mcp-contrac
 
 Persist receipts by `(workspace_id, delivery_id, attempt_generation)` within the profile. Record timing, selected Agent, pinned local resolution, and the disposition. Track invocation and send intent by stable delivery ID across attempts so a retry cannot launch it twice. Repeated offers preserve the original claim deadline. The adapter that confirms a claim owns renewal and settlement under its Agent identity; when it cannot establish authority, it stops queuing new input and OwlSpace writes. Before any side-effecting input or launch, persist the confirmed claim, exact input ID, and send intent. Bootstrap has no work input or authority.
 
-The receipt ledger and native thread map use schema version 3. Upgrade only after old unresolved claims and uncertain stops are drained. Preserve settled invocation identity; v2 receipt-only attempts can be re-offered by the upgraded Core. Start the v3 thread map empty because a v2 workspace identity cannot be reused as a v3 pin.
+The receipt ledger and native thread map require schema version 3. Settled attempts record a settlement timestamp. Keep their invocation identity for the 24-hour replay window, and keep unresolved evidence until it is reconciled.
 
 | Evidence                           | Next action                                                                                                                   |
 | ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |

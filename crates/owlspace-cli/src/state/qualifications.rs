@@ -60,8 +60,6 @@ pub(crate) struct Installation {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub entry_dir: Option<PathBuf>,
     pub binary_fingerprint: BinaryFingerprint,
-    // Records without a launch digest remain readable but cannot qualify a launch.
-    #[serde(default)]
     pub launch_digest: String,
 }
 
@@ -94,6 +92,14 @@ impl Qualifications {
 }
 
 impl StateHome {
+    /// Verify that any persisted qualification records use the current schema.
+    ///
+    /// # Errors
+    /// Rejects unsafe, unreadable, or invalid qualification state.
+    pub fn verify_qualifications(&self) -> StateResult<()> {
+        self.qualifications().map(|_| ())
+    }
+
     pub(crate) fn qualifications(&self) -> StateResult<Qualifications> {
         if !self.exists()? {
             return Ok(Qualifications::default());
@@ -121,7 +127,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn v1_cache_without_launch_digest_remains_readable_but_cannot_qualify() {
+    fn qualification_records_require_a_launch_digest() {
         let temp = tempfile::tempdir().unwrap();
         let dir = temp.path().canonicalize().unwrap();
         let home = StateHome::open(dir.join("state")).unwrap();
@@ -145,19 +151,9 @@ mod tests {
         storage::private_dir(&home.root).unwrap();
         storage::save(&home.root.join(FILE), Format::Json, &legacy, true).unwrap();
 
-        let cache = home.qualifications().unwrap();
-        assert_eq!(cache.records.len(), 1);
-        assert_eq!(cache.records[0].evidence, evidence);
-        assert_eq!(cache.records[0].installation.launch_digest, "");
-        let current = Installation {
-            launch_digest: crate::harnesses::find("codex")
-                .unwrap()
-                .channel("app-server")
-                .unwrap()
-                .launch_digest(),
-            ..cache.records[0].installation.clone()
-        };
-        assert!(current.binary_fingerprint.matches_file(&binary));
-        assert!(cache.lookup(&current).is_none());
+        assert!(matches!(
+            home.qualifications(),
+            Err(crate::state::StateError::InvalidState)
+        ));
     }
 }

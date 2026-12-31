@@ -309,7 +309,7 @@ export const ja: SiteCopy = {
         question:
           "OwlSpaceはエージェントフレームワークやチャットアプリとどう違いますか？",
         answer:
-          "Claude Code、Codex、Gemini CLI、OpenCode、Kimi Code やその他の ACP 対応エージェントを一つのボードで連携できます。マルチルートプロジェクトなら、必要なリポジトリやディレクトリをまたいで作業できます。",
+          "Claude Code、Codex、Gemini CLI、OpenCode、Kimi Code やその他の ACP 対応エージェントを一つのボードで連携できます。エージェントごとに端末上の作業フォルダーを選べます。ランタイムが対応していれば、複数のリポジトリも選択できます。",
       },
       {
         question: "エージェントはどこで動き、APIキーはどこに保存されますか？",

@@ -4,12 +4,15 @@ use owlspace_types::connectors::{ConnectorDriverKind, ConnectorFilter, Connector
 use rmcp::model::{
     CallToolRequestParams, CallToolResult, ErrorData, JsonObject, Tool, ToolAnnotations,
 };
+use rmcp::schemars::{self, JsonSchema};
 use serde::{Deserialize, de::DeserializeOwned};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::{Server, ToolResponseBudget, compact_tool_result, context::claimed_error, read};
+use super::{
+    Server, ToolResponseBudget, compact_tool_result, context::claimed_error, read, schema,
+};
 use crate::{
     auth::{AuthError, McpCaller, McpPrincipal},
     authority::{WorkspaceAction, WorkspaceScope, records::AuditActor},
@@ -27,78 +30,45 @@ const SEARCH: &str = "discover_connector_tools";
 const DESCRIBE: &str = "describe_connector_tool";
 
 pub(super) fn tool(name: &str) -> Option<Tool> {
-    let description = match name {
-        LIST => {
-            "List enabled connectors in the Workspace. Use next_offset to continue. Agent Personal connectors require a live, owner-authorized delivery."
-        }
+    let (description, schema) = match name {
+        LIST => (
+            "List enabled connectors in the Workspace. Use next_offset to continue. Agent Personal connectors require a live, owner-authorized delivery.",
+            schema::object::<List>(),
+        ),
         BROWSE => {
-            "Browse cached connector tools. Use next_offset to continue; request full detail only when needed."
+            let mut schema = schema::object::<Browse>();
+            schema::properties_mut(&mut schema).remove("query");
+            (
+                "Browse cached connector tools. Use next_offset to continue; request full detail only when needed.",
+                schema,
+            )
         }
         SEARCH => {
-            "Find connector tools by name, description, connector, or input parameters. Auto detail returns a full definition for a small, unique exact match."
+            let mut schema = schema::object::<Browse>();
+            schema::required_mut(&mut schema).push(json!("query"));
+            (
+                "Find connector tools by name, description, connector, or input parameters. Auto detail returns a full definition for a small, unique exact match.",
+                schema,
+            )
         }
         DESCRIBE => {
-            "Return the complete input schema, annotations, and upstream instructions for one visible connector tool."
+            let mut schema = schema::object::<Selected>();
+            schema::properties_mut(&mut schema).remove("arguments");
+            (
+                "Return the complete input schema, annotations, and upstream instructions for one visible connector tool.",
+                schema,
+            )
         }
         CALL => {
-            "Run one visible connector tool with the described arguments. If the outcome is unknown, inspect external state before retrying."
+            let mut schema = schema::object::<Selected>();
+            schema::required_mut(&mut schema).push(json!("arguments"));
+            (
+                "Run one visible connector tool with the described arguments. If the outcome is unknown, inspect external state before retrying.",
+                schema,
+            )
         }
         _ => return None,
     };
-    let mut properties = Map::from_iter([
-        (
-            "workspace_id".into(),
-            json!({"type":"string","format":"uuid","x-mcp-header":"Workspace-Id"}),
-        ),
-        (
-            "delivery_id".into(),
-            json!({"type":"string","format":"uuid"}),
-        ),
-        (
-            "scope".into(),
-            json!({"type":"string","enum": if matches!(name, DESCRIBE | CALL) {
-            json!(["organization","workspace","personal"])
-        } else { json!(["all","organization","workspace","personal"]) }}),
-        ),
-    ]);
-    let mut required = vec!["workspace_id"];
-    if name != LIST {
-        properties.insert("connector".into(), json!({"type":"string"}));
-    }
-    if matches!(name, BROWSE | SEARCH) {
-        properties.insert(
-            "detail".into(),
-            json!({"type":"string","enum":["auto","summary","full"],"default":"auto"}),
-        );
-    }
-    if matches!(name, LIST | BROWSE | SEARCH) {
-        properties.insert(
-            "limit".into(),
-            json!({"type":"integer","minimum":1,"maximum":search::PAGE_LIMIT,"default":search::PAGE_LIMIT}),
-        );
-        properties.insert(
-            "offset".into(),
-            json!({"type":"integer","minimum":0,"default":0}),
-        );
-    }
-    if name == SEARCH {
-        properties.insert("query".into(), json!({"type":"string"}));
-        required.push("query");
-    }
-    if matches!(name, DESCRIBE | CALL) {
-        properties.insert("tool".into(), json!({"type":"string"}));
-        required.extend(["scope", "connector", "tool"]);
-    }
-    if name == CALL {
-        properties.insert("arguments".into(), json!({"type":"object"}));
-        required.push("arguments");
-    }
-    let schema = Map::from_iter([
-        ("type".into(), json!("object")),
-        ("properties".into(), Value::Object(properties)),
-        ("required".into(), json!(required)),
-        ("additionalProperties".into(), json!(false)),
-    ]);
     let definition = Tool::new(name.to_owned(), description, schema);
     Some(if name == CALL {
         definition
@@ -112,42 +82,60 @@ pub(super) fn tool(name: &str) -> Option<Tool> {
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct List {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "Option<schema::Uuid>")]
     delivery_id: Option<Uuid>,
     #[serde(default)]
+    #[schemars(with = "schema::DriveFilter")]
     scope: ConnectorFilter,
+    #[schemars(range(min = 1, max = search::PAGE_LIMIT), extend("x-mcp-default" = search::PAGE_LIMIT))]
     limit: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 0), extend("x-mcp-default" = 0))]
     offset: usize,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Browse {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "Option<schema::Uuid>")]
     delivery_id: Option<Uuid>,
     #[serde(default)]
+    #[schemars(with = "schema::DriveFilter")]
     scope: ConnectorFilter,
     connector: Option<String>,
     query: Option<String>,
     #[serde(default)]
+    #[schemars(extend("x-mcp-default" = "auto"))]
     detail: Detail,
+    #[schemars(range(min = 1, max = search::PAGE_LIMIT), extend("x-mcp-default" = search::PAGE_LIMIT))]
     limit: Option<usize>,
     #[serde(default)]
+    #[schemars(range(min = 0), extend("x-mcp-default" = 0))]
     offset: usize,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, JsonSchema)]
+#[schemars(crate = "schemars")]
 #[serde(deny_unknown_fields)]
 struct Selected {
+    #[schemars(with = "schema::Uuid")]
     workspace_id: Uuid,
+    #[schemars(with = "Option<schema::Uuid>")]
     delivery_id: Option<Uuid>,
+    #[schemars(with = "schema::DriveScope")]
     scope: ConnectorScope,
     connector: String,
     tool: String,
+    #[schemars(with = "Option<schema::Object>")]
     arguments: Option<JsonObject>,
 }
 

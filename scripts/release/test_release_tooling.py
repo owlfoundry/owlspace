@@ -284,6 +284,73 @@ def test_final_release_assets() -> None:
             raise AssertionError("generating a manifest with an incomplete matrix must fail")
 
 
+def test_release_manifest_upgrade_gates() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        directory = root / "assets"
+        version = "0.17.0"
+        package_release(directory, version)
+        manifest = directory / "release-manifest.json"
+        args = ["--generate-manifest", version, str(directory)]
+        policy = root / "policy.json"
+        policy.write_text(json.dumps({"0.18.0": {"breaking": True}}))
+        assert pr.main([*args, "--upgrade-policy", str(policy)]) == 0
+        default = json.loads(manifest.read_text())
+        assert (default["breaking"], default["min_auto_upgrade_from"]) == (False, None)
+
+        floor = "0.16.1-dev.0+build.01"
+        assert pr.main([*args, "--breaking", "--min-auto-upgrade-from", floor]) == 0
+        gated = json.loads(manifest.read_text())
+        assert (gated["breaking"], gated["min_auto_upgrade_from"]) == (True, floor)
+        assert gated["targets"] == default["targets"]
+
+        policy.write_text(json.dumps({version: {"min_auto_upgrade_from": "0.16.1"}}))
+        assert pr.main([*args, "--upgrade-policy", str(policy)]) == 0
+        configured = json.loads(manifest.read_text())
+        assert (configured["breaking"], configured["min_auto_upgrade_from"]) == (False, "0.16.1")
+
+        for invalid in ("", "v0.16.0", "01.0.0", "0.16", "0.16.0-dev.01", "0.16.0+build.", "0.16.18446744073709551616"):
+            assert pr.main([*args, "--min-auto-upgrade-from", invalid]) == 1
+        policy.write_text(json.dumps({version: {"breaking": "true"}}))
+        assert pr.main([*args, "--upgrade-policy", str(policy)]) == 1
+        assert json.loads(manifest.read_text()) == configured
+
+
+def test_check_dev_validates_all_upgrade_policy_entries() -> None:
+    with tempfile.TemporaryDirectory() as tmp:
+        root = Path(tmp)
+        _copy_workspace_manifests(root)
+        policy = root / "scripts/release/upgrade-policy.json"
+        policy.parent.mkdir(parents=True)
+        args = ["--root", str(root), "--check-dev"]
+        for key, invalid in (
+            ("v0.18.0", {"breaking": True}),
+            ("0.18.0", []),
+            ("0.18.0", {"broken": True}),
+            ("0.18.0", {"breaking": "true"}),
+            ("0.18.0", {"min_auto_upgrade_from": False}),
+            ("0.18.0", {"min_auto_upgrade_from": "0.16.0-dev.01"}),
+        ):
+            policy.write_text(json.dumps({"0.17.0": {"breaking": True}, key: invalid}))
+            assert pr.main(args) == 1, (key, invalid)
+        policy.write_text('{}')
+        assert pr.main(args) == 0
+
+
+def test_repository_upgrade_policy_blocks_unattended_v017() -> None:
+    assert pr.main(["--root", str(REPO), "--check-dev"]) == 0
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp) / "assets"
+        package_release(directory, "0.17.0")
+        assert pr.main([
+            "--generate-manifest", "0.17.0", str(directory),
+            "--upgrade-policy", str(SCRIPTS / "upgrade-policy.json"),
+        ]) == 0
+        manifest = json.loads((directory / "release-manifest.json").read_text())
+        assert manifest["breaking"] is True
+        assert manifest["min_auto_upgrade_from"] is None
+
+
 def test_binstall_metadata_matches_packaged_cli() -> None:
     manifest = tomllib.loads((REPO / "crates/owlspace-cli/Cargo.toml").read_text(encoding="utf-8"))
     metadata = manifest["package"]["metadata"]["binstall"]
@@ -543,7 +610,7 @@ def test_shell_updates_known_profiles_idempotently() -> None:
     with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp).resolve()
         cli = root / "fixture"
-        cli.write_text("#!/bin/sh\ncase \"$*\" in\n  --version) echo 'owlspace 0.1.0';;\n  'upgrade --help') echo --configure;;\n  'upgrade --apply-install-defaults'*) exit 0;;\n  *) exit 1;;\nesac\n", encoding="utf-8")
+        cli.write_text("#!/bin/sh\ncase \"$*\" in\n  --version) echo 'owlspace 0.1.0';;\n  'upgrade --apply-install-defaults'*) exit 0;;\n  *) exit 1;;\nesac\n", encoding="utf-8")
         cli.chmod(0o755)
         assets = root / "assets"
         pr.package_cli(REPO, "0.1.0", native_target(), cli, assets)
@@ -561,7 +628,7 @@ def test_shell_updates_known_profiles_idempotently() -> None:
                 case_root.mkdir()
                 env, executable = isolated_install(case_root)
                 home = Path(env["HOME"])
-                env.update(SHELL=f"/bin/{shell}", ZDOTDIR=str(home / "zsh"), XDG_CONFIG_HOME=str(home / "config"))
+                env.update(PATH=os.defpath, SHELL=f"/bin/{shell}", ZDOTDIR=str(home / "zsh"), XDG_CONFIG_HOME=str(home / "config"))
                 (home / "zsh").mkdir()  # Existing non-default zsh configuration directory.
                 if shell == "bash" or profiles[0].endswith(".zshrc"):
                     (home / profiles[-1]).write_bytes(b"# Existing profile without a final newline")
@@ -588,7 +655,7 @@ def test_shell_updates_known_profiles_idempotently() -> None:
             case_root.mkdir()
             env, executable = isolated_install(case_root)
             profile = Path(env["HOME"]) / ".profile"
-            env["PATH"] += f"{os.pathsep}{executable.parent}"
+            env["PATH"] = f"{os.defpath}{os.pathsep}{executable.parent}"
             result = run_command(command, env)
             assert not profile.exists() and f"PATH resolves owlspace to {executable}" in result.stdout
             env["PATH"] = env["PATH"].rsplit(os.pathsep, 1)[0]
@@ -758,14 +825,6 @@ if [ "$1" = --version ]; then echo 'owlspace 0.1.0'; else printf '%s\\n' "$*" > 
         assert "Release unavailable" in result.stderr and requests.read_text().splitlines() == [cdn]
         assert not executable.exists()
 
-        mocked, _ = curl_fixture(root, env, routes)
-        no_policy = run_command(install_command(), mocked, success=False)
-        assert "defaults to automatic upgrades" in no_policy.stderr
-        assert not executable.exists()
-        opted_in = run_command([*command, "--auto-upgrade"], mocked, success=False)
-        assert "cannot persist the requested update policy" in opted_in.stderr
-        assert not executable.exists()
-
         for args, install_env, expected in (
             ([], env, list(routes)),
             (["--version", "0.1.0"], env, list(routes)[1:]),
@@ -774,7 +833,7 @@ if [ "$1" = --version ]; then echo 'owlspace 0.1.0'; else printf '%s\\n' "$*" > 
             mocked, requests = curl_fixture(root, install_env, routes)
             run_command([*command, *args], mocked)
             assert requests.read_text().splitlines() == expected
-            assert (root / "record-call").read_text().strip() == "upgrade --record-installed-source github"
+            assert (root / "record-call").read_text().strip() == "upgrade --apply-install-defaults --source github"
 
 
 def verify_cdn_first_install(root: Path, archive: Path) -> None:
@@ -801,13 +860,10 @@ def verify_cdn_first_install(root: Path, archive: Path) -> None:
     assert json.loads(journal.read_text())["installed_source"] == "cdn"
     assert requests.read_text().splitlines() == [latest_sums, f"{tagged}/{archive.name}",
                                                 f"{tagged}/SHA256SUMS", f"{tagged}/{archive.name}"]
-    run_command([executable, "upgrade", "--record-installed-source", "auto"], mocked, success=False)
-    run_command([executable, "upgrade", "--record-installed-source", "github", "--check"], mocked, success=False)
-    assert json.loads(journal.read_text())["installed_source"] == "cdn"
 
 
 def seed_upgrade_state(state: Path) -> dict[Path, bytes]:
-    """Seed a profile and a schema-v2 unclaimed receipt without remote enrollment."""
+    """Seed a profile and a current-schema unclaimed receipt without remote enrollment."""
     profile = state / "profiles/release-acceptance"
     for directory in (state, profile.parent, profile, profile / "credentials"):
         directory.mkdir(mode=0o700)
@@ -815,8 +871,8 @@ def seed_upgrade_state(state: Path) -> dict[Path, bytes]:
     credential_key = sha256(
         b"owlspace-credential-v1\0https://example.invalid/\0" + org.bytes + machine.bytes + installation.bytes + b"\0"
     ).hexdigest()
-    ledger = {"schema_version": 2, "workspaces": {str(workspace): {str(delivery): {"attempts": {"1": {
-        "agent_id": str(agent), "claim_by": "2030-01-01T00:00:00Z",
+    ledger = {"schema_version": 3, "workspaces": {str(workspace): {str(delivery): {"invocation": None, "attempts": {"1": {
+        "agent_id": str(agent), "claim_by": "2030-01-01T00:00:00Z", "settled": False, "settled_at": None,
     }}}}}}
     documents = {
         state / "config.toml": 'schema_version = 1\nactive_profile = "release-acceptance"\n[upgrade]\nmode = "off"\n',
@@ -939,6 +995,9 @@ def main() -> int:
         test_classify_and_render_release_notes,
         test_initial_release_notes,
         test_final_release_assets,
+        test_release_manifest_upgrade_gates,
+        test_check_dev_validates_all_upgrade_policy_entries,
+        test_repository_upgrade_policy_blocks_unattended_v017,
         test_powershell_installer_uses_named_arguments_only,
         test_shell_install_and_supervisor_failure,
         test_shell_updates_known_profiles_idempotently,

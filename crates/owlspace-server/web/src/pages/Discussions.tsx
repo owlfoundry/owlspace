@@ -501,21 +501,6 @@ export function Discussions({
 
   const openNew = search.get("new") === "1";
 
-  // Gracefully route legacy /dms?new=1 links straight into the Members & Agents directory.
-  useEffect(() => {
-    if (!direct || !openNew) return;
-    if (isDesktopDirectory) setDesktopDirectoryOpen(true);
-    else setMobileDirectoryOpen(true);
-    setSearch(
-      (previous) => {
-        const next = new URLSearchParams(previous);
-        next.delete("new");
-        return next;
-      },
-      { replace: true },
-    );
-  }, [direct, openNew, isDesktopDirectory, setSearch]);
-
   const setOpenCreate = (value: boolean) =>
     setSearch(
       (previous) => {

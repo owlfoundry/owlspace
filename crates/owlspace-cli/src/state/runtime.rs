@@ -1,7 +1,7 @@
-use std::{collections::BTreeMap, path::Path};
+use std::collections::BTreeMap;
 
 use owlspace_types::fleet::{AgentRuntimeConfig, MachineBindingSnapshot, RuntimeConfigSource};
-use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize};
 use time::{OffsetDateTime, format_description::well_known::Rfc3339};
 use uuid::Uuid;
 
@@ -141,44 +141,19 @@ pub fn merge_runtime_config(
     EffectiveRuntimeConfig { config, source }
 }
 
-// The retired v0.15 directory mode can survive in an on-disk runtime cache or override.
-fn load_local_runtime<T: DeserializeOwned>(path: &Path) -> StateResult<Option<T>> {
-    storage::load::<toml::Table>(path, Format::Toml)?
-        .map(|mut document| {
-            if let Some(workspaces) = document
-                .get_mut("workspaces")
-                .and_then(toml::Value::as_table_mut)
-            {
-                for agents in workspaces
-                    .iter_mut()
-                    .filter_map(|(_, value)| value.as_table_mut())
-                {
-                    for config in agents
-                        .iter_mut()
-                        .filter_map(|(_, value)| value.as_table_mut())
-                    {
-                        config.remove("workspace_directory_mode");
-                    }
-                }
-            }
-            document.try_into().map_err(|_| StateError::InvalidState)
-        })
-        .transpose()
-}
-
 impl ProfileState {
     /// Load daemon-managed desired runtime configuration, if present.
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn synced_agents(&self) -> StateResult<Option<BindingConfig>> {
-        load_local_runtime(&self.dir.join(SYNCED))
+        storage::load(&self.dir.join(SYNCED), Format::Toml)
     }
 
     /// Load user-owned runtime overrides, if present.
     /// # Errors
     /// Rejects unsafe, invalid or future state.
     pub fn local_agents(&self) -> StateResult<Option<AgentConfigs>> {
-        load_local_runtime(&self.dir.join(LOCAL))
+        storage::load(&self.dir.join(LOCAL), Format::Toml)
     }
 
     /// Apply desired config from a newer binding snapshot; never write the user-owned file.

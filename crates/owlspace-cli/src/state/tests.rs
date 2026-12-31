@@ -549,14 +549,14 @@ fn runtime_config_export_is_fenced_to_the_selected_installation() {
 }
 
 #[test]
-fn legacy_local_and_synced_runtime_configs_ignore_only_the_retired_directory_mode() {
+fn local_and_synced_runtime_configs_reject_the_retired_directory_mode() {
     let (_temp, home) = home();
     let state = write_profile(&home, CredentialBackend::File);
     let key = AgentKey {
         workspace_id: WORKSPACE,
         agent_id: AGENT,
     };
-    let mut config = json!({ "harness": "codex", "workspace_directory_mode": "isolated" });
+    let mut config = json!({ "harness": "codex" });
     let local = state.dir.join("agents.local.toml");
     let synced = state.dir.join("agents.synced.toml");
     let write = |config: &serde_json::Value| {
@@ -584,7 +584,7 @@ fn legacy_local_and_synced_runtime_configs_ignore_only_the_retired_directory_mod
         cached.configs.get(key).unwrap().harness.as_deref(),
         Some("codex")
     );
-    config["unknown_future_key"] = json!(true);
+    config["workspace_directory_mode"] = json!("isolated");
     write(&config);
     assert!(matches!(
         state.local_agents(),
@@ -1763,13 +1763,13 @@ async fn folder_report_releases_state_lock_and_preserves_a_concurrent_legacy_edi
         home.remove_profile(&alias, INSTALLATION, false),
         Err(StateError::Locked)
     ));
-    // Simulate a previously started CLI which only takes the old state lock.
+    // Simulate an out-of-band folder index edit under the profile state lock.
     {
         let _state = state.try_lock().unwrap();
         storage::save(
-            &state.dir.join("projects.json"),
+            &state.dir.join("folders.json"),
             Format::Json,
-            &json!({"projects": [{"name": "legacy", "path": "/legacy"}]}),
+            &json!({"folders": [{"name": "edited", "path": "/edited"}]}),
             true,
         )
         .unwrap();
@@ -1780,7 +1780,7 @@ async fn folder_report_releases_state_lock_and_preserves_a_concurrent_legacy_edi
         Err(StateError::FolderReportCommitted)
     ));
     server.join().unwrap();
-    assert_eq!(state.folders().unwrap()[0].directory.name, "legacy");
+    assert_eq!(state.folders().unwrap()[0].directory.name, "edited");
     assert!(state.runtime_accounts_enabled().unwrap());
 }
 
@@ -1955,9 +1955,9 @@ async fn active_profile_recovery_replaces_only_machine_credential_and_matches_al
         .put(agent_id, Secret::new("owls_agent_keep".into()))
         .unwrap();
     storage::save(
-        &state_b.dir.join("projects.json"),
+        &state_b.dir.join("folders.json"),
         Format::Json,
-        &json!({"projects": [{"name": "repo", "path": "/repo"}]}),
+        &json!({"folders": [{"name": "repo", "path": "/repo"}]}),
         false,
     )
     .unwrap();

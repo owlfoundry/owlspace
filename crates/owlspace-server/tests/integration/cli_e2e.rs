@@ -392,7 +392,7 @@ async fn profile_removal(cli: &Cli, f: &Fixture, owner: &Browser, origin: &str) 
     let ledger = profile.join("ledger.json");
     fs::copy(&overrides, &ledger).unwrap();
     let pending = json!({
-        "schema_version":2,
+        "schema_version":3,
         "workspaces":{(cli.workspace.to_string()):{(Uuid::new_v4().to_string()):{
             "attempts":{"1":{"agent_id":Uuid::new_v4(),"claim_by":"2026-12-12T00:00:00Z","evidence":"claim_unknown","settled":false}},
             "invocation":null
@@ -440,7 +440,7 @@ async fn profile_removal(cli: &Cli, f: &Fixture, owner: &Browser, origin: &str) 
             "blocked removal changed profile state or credentials"
         );
     }
-    fs::write(&ledger, r#"{"schema_version":2,"workspaces":{}}"#).unwrap();
+    fs::write(&ledger, r#"{"schema_version":3,"workspaces":{}}"#).unwrap();
     let removed = cli
         .run(&["profile", "remove", ALIAS, "--yes"], None, 0)
         .await;
