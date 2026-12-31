@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { URL } from "node:url";
 import {
-  pageManagementHref,
   publishableFolders,
   publishedPageHref,
   workspacePageSource,
@@ -111,13 +110,7 @@ test("Hosted Pages API rejects unsafe paths before fetch and scopes same-origin 
   ]);
 });
 
-test("Hosted Pages distinguishes management links from published links", () => {
-  assert.equal(
-    pageManagementHref("/status?section=pages"),
-    "/status?section=pages",
-  );
-  assert.equal(pageManagementHref("//elsewhere.test/"), undefined);
-  assert.equal(pageManagementHref("https://elsewhere.test/"), undefined);
+test("Hosted Pages only opens valid published links", () => {
   assert.equal(
     publishedPageHref("https://pages.example.test/demo"),
     "https://pages.example.test/demo",

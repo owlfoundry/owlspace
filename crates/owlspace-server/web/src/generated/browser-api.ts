@@ -5103,12 +5103,23 @@ export interface components {
             /** Format: int64 */
             expected_thread_epoch: number;
         };
+        /** @description Contextual action advertised with an extension surface. */
+        ExtensionContextAction: {
+            /** @description Stable neutral context identifier (for example, `seats`, `workspaces`, `storage`, `pages_ttl`, `pages_count`, `schedule_interval`). */
+            context: string;
+            /** @description Same-origin route path for this contextual action. */
+            href: string;
+            /** @description Human-readable action label. */
+            label: string;
+        };
         /** @description Caller-scoped extension surface descriptor returned by Browser discovery. */
         ExtensionSurface: {
             /** @description Optional concise badge label rendered alongside the navigation item. */
             badge?: string | null;
             /** @description Optional semantic tone for the badge (`neutral`, `accent`, or `warning`). */
             badge_tone?: string | null;
+            /** @description Actions for specific contexts in the surface's scope. */
+            context_actions?: components["schemas"]["ExtensionContextAction"][];
             /** @description Same-origin route path for the surface. */
             href: string;
             /** @description Human-readable navigation label. */

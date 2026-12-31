@@ -9,7 +9,7 @@ import {
   type FormEvent,
   type ReactNode,
 } from "react";
-import { ensureOk, required, type Schema } from "../../api/session";
+import { checkApiResult, required, type Schema } from "../../api/session";
 import {
   Button,
   CodeBlock,
@@ -22,14 +22,12 @@ import {
 import { useAction } from "./action";
 import { useNavigationDraft } from "./navigation-lock";
 
-export function authorized<T>({
-  response,
-}: {
+export function authorized<T>(result: {
   response: Response;
   data?: T;
   error?: unknown;
 }) {
-  ensureOk(response);
+  checkApiResult(result);
 }
 
 export function authorizedData<T>(result: {
@@ -52,6 +50,7 @@ export function OperationForm({
   formId,
   hideActions = false,
   hideError = false,
+  quotaOrg,
   resetKey,
 }: {
   label: string;
@@ -65,6 +64,7 @@ export function OperationForm({
   formId?: string | undefined;
   hideActions?: boolean;
   hideError?: boolean;
+  quotaOrg?: string | undefined;
   resetKey?: string | number | undefined;
 }) {
   const { t } = useLocale();
@@ -109,7 +109,7 @@ export function OperationForm({
   return (
     <form id={formId} className="stack" onSubmit={submit}>
       {typeof children === "function" ? children(action.pending) : children}
-      {!hideError && <ErrorState error={action.error} />}
+      {!hideError && <ErrorState error={action.error} quotaOrg={quotaOrg} />}
       {!hideActions && (
         <div className="form-actions verified-actions">
           {actionNote}

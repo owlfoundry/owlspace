@@ -152,7 +152,7 @@ export function Upload({
             {t("uploadDialog.thisFileChangedCloseThisDialogAnd")}
           </p>
         ) : (
-          <ErrorState error={action.error} />
+          <ErrorState error={action.error} quotaOrg={lockedDrive.org} />
         )}
         <Button variant="primary" type="submit" disabled={locked}>
           {action.pending

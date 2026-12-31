@@ -1,4 +1,6 @@
 import { orgKey, workspaceKey } from "../api/query-keys.ts";
+import { organizationUsageOptions } from "../api/files";
+import { OrganizationLimitAction } from "../components/ui/Surface";
 import { workspaceRoleFallback } from "../api/membership-fallback";
 import { ActionMenu } from "../components/ui/ActionMenu";
 import { SegmentedControl } from "../components/ui";
@@ -157,6 +159,7 @@ export function Members({
           key="workspace"
           path={path}
           scope="workspace"
+          canReadUsage={organizationAdmin}
           editable={allowWorkspace}
           revocable={!org.suspended && workspace.lifecycle !== "deleted"}
         />
@@ -194,7 +197,12 @@ export function OrganizationMemberships({
           tenancy === "single_organization"
         }
       />
-      <Invites path={path} scope="organization" editable={!org.suspended} />
+      <Invites
+        path={path}
+        scope="organization"
+        canReadUsage
+        editable={!org.suspended}
+      />
     </>
   );
 }
@@ -331,13 +339,11 @@ function WorkspaceMembers({
   };
   const set = (account: string, role: Schema<"WorkspaceRole">) =>
     action.run(async () => {
-      ensureOk(
-        (
-          await api.PUT(
-            "/api/browser/organizations/{org}/workspaces/{workspace}/memberships/{account}",
-            { params: { path: { ...path, account } }, body: { role } },
-          )
-        ).response,
+      checkApiResult(
+        await api.PUT(
+          "/api/browser/organizations/{org}/workspaces/{workspace}/memberships/{account}",
+          { params: { path: { ...path, account } }, body: { role } },
+        ),
       );
       await finish();
     });
@@ -485,7 +491,7 @@ function WorkspaceMembers({
           </Button>
         </div>
       )}
-      {!target && <ErrorState error={action.error} />}
+      {!target && <ErrorState error={action.error} quotaOrg={path.org} />}
       <Dialog
         open={
           (removing ? revocable : editable) &&
@@ -564,7 +570,7 @@ function WorkspaceMembers({
                   {roleChoices(t)}
                 </Select>
               </Field>
-              <ErrorState error={action.error} />
+              <ErrorState error={action.error} quotaOrg={path.org} />
               <div className="row">
                 <Button
                   variant="primary"
@@ -978,6 +984,7 @@ function EditOrgMemberRoleDialog({
     <Dialog open close={close} title={t("org.changeRole")}>
       <OperationForm
         label={t("common.save")}
+        quotaOrg={org}
         onSubmit={async (data) => {
           const value = field(data, "role");
           if (
@@ -1092,7 +1099,9 @@ function Invites({
   scope,
   editable,
   revocable = editable,
+  canReadUsage,
 }: {
+  canReadUsage: boolean;
   editable: boolean;
   revocable?: boolean;
 } & (
@@ -1103,7 +1112,21 @@ function Invites({
   const action = useAction();
   const [url, setUrl] = useState("");
   const [create, setCreate] = useState(false);
+  const submitButton = useRef<HTMLButtonElement>(null);
+  const [inviteRole, setInviteRole] =
+    useState<Schema<"WorkspaceRole">>("member");
   const orgOnly = scope === "organization";
+  const usage = readable(
+    useQuery({
+      ...organizationUsageOptions(path.org),
+      enabled: canReadUsage && editable && create && !url,
+    }),
+  );
+  const seats = canReadUsage ? usage?.seats : undefined;
+  const needsSeat =
+    inviteRole !== "viewer" &&
+    seats?.limit != null &&
+    seats.used >= seats.limit;
   const invites = useQuery({
     queryKey:
       scope === "workspace"
@@ -1139,6 +1162,7 @@ function Invites({
               variant="primary"
               onClick={() => {
                 setUrl("");
+                setInviteRole("member");
                 setCreate(true);
               }}
             >
@@ -1253,13 +1277,51 @@ function Invites({
             }}
           >
             <Field label={t("auth.inviteRole")}>
-              <Select name="role" defaultValue="member">
+              <Select
+                name="role"
+                value={inviteRole}
+                onValueChange={(role) => {
+                  if (
+                    role === "viewer" ||
+                    role === "member" ||
+                    role === "admin"
+                  )
+                    setInviteRole(role);
+                }}
+              >
                 {roleChoices(t)}
               </Select>
             </Field>
+            {needsSeat && (
+              <aside className="notice stack" role="status">
+                <span>{t("limits.inviteNeedsSeat")}</span>
+                <div className="row collab-wrap">
+                  <Button
+                    size="sm"
+                    disabled={action.pending}
+                    onClick={() => {
+                      setInviteRole("viewer");
+                      submitButton.current?.focus();
+                    }}
+                  >
+                    {t("limits.inviteAsViewer")}
+                  </Button>
+                  <OrganizationLimitAction
+                    org={path.org}
+                    context="seats"
+                    manageUrl={usage?.manage_url}
+                  />
+                </div>
+              </aside>
+            )}
             <p>{t("members.theLinkCanBeUsedOnceAnd")}</p>
-            <ErrorState error={action.error} />
-            <Button type="submit" variant="primary" disabled={action.pending}>
+            <ErrorState error={action.error} quotaOrg={path.org} />
+            <Button
+              ref={submitButton}
+              type="submit"
+              variant="primary"
+              disabled={action.pending}
+            >
               {t("members.createInvitationLink")}
             </Button>
           </form>

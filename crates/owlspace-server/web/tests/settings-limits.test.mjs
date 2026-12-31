@@ -1097,7 +1097,21 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     makeWs(ws1Id, "Studio", "admin"),
   ]);
   const orgB = makeOrg(orgBId, "Bravo Labs", "owner", []);
-  let activeSession = makeSession([orgA, orgB]);
+  let activeSession = {
+    ...makeSession([orgA, orgB]),
+    capabilities: {
+      surfaces: [
+        {
+          surface_id: "management",
+          scope: "organization",
+          scope_id: orgAId,
+          slot: "navigation",
+          label: "Organization limits",
+          href: `/example/orgs/${orgAId}`,
+        },
+      ],
+    },
+  };
 
   let orgUsageGate = Promise.withResolvers();
   let orgUsageFail = false;
@@ -1402,7 +1416,7 @@ test("Organization & Workspace usage render real metrics without fake zeros, avo
     assert.match(dom.container.textContent, /20 MiB reserved/);
     assert.ok(
       button(dom, "Manage limits"),
-      "same-origin manage_url button shown",
+      "authorized Organization manage_url button shown",
     );
 
     // 1. Default personal quota edit: guards leave & Manage limits (openExternal skips second beforeunload),

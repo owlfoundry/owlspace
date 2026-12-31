@@ -181,7 +181,7 @@ function WorkspaceCreationForm({
         <Field label={t("org.workspaceName")}>
           <Input name="name" required autoFocus disabled={action.pending} />
         </Field>
-        <ErrorState error={action.error} />
+        <ErrorState error={action.error} quotaOrg={org.organization_id} />
         <Button type="submit" variant="primary" disabled={action.pending}>
           {t("workspace.createWorkspace")}
         </Button>

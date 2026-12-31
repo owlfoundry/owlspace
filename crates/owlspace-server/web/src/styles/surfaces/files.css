@@ -194,18 +194,10 @@ dialog[data-dialog-kind="file-details"][open] {
 }
 .pages-quota-note {
   display: flex;
+  align-items: center;
   flex-wrap: wrap;
   gap: 4px 10px;
   margin-block-start: 10px;
-}
-.pages-quota-note:empty {
-  display: none;
-}
-.pages-quota-note a,
-.pages-fields > a {
-  color: var(--owl-accent);
-  text-decoration: underline;
-  text-underline-offset: 2px;
 }
 .pages-selection {
   gap: 8px;
@@ -238,10 +230,6 @@ dialog[data-dialog-kind="file-details"][open] {
   margin: 0;
   padding: 0;
   border: 0;
-}
-.pages-fields > a {
-  justify-self: start;
-  font-size: 13px;
 }
 .pages-ttl-label {
   display: flex;

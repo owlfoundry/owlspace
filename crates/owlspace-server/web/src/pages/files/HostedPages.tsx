@@ -30,7 +30,7 @@ import { useLocale } from "../../i18n/provider";
 import {
   ConfigurePageDialog,
   CopyPageLink,
-  ManagementLink,
+  HostedPageLimitAction,
   PageReceipt,
   PublishPageDialog,
   type PublishSource,
@@ -105,7 +105,7 @@ export function HostedPages({ scope }: { scope: PagesScope }) {
   return (
     <section className="stack" aria-label={t("pages.title")}>
       <div className="files-action-bar">
-        {limits && <PageQuotas limits={limits} />}
+        {limits && <PageQuotas scope={scope} limits={limits} />}
         <Button
           className="files-transfer-actions"
           variant="primary"
@@ -321,12 +321,16 @@ export function HostedPages({ scope }: { scope: PagesScope }) {
   );
 }
 
-function PageQuotas({ limits }: { limits: PageLimits }) {
+function PageQuotas({
+  scope,
+  limits,
+}: {
+  scope: PagesScope;
+  limits: PageLimits;
+}) {
   const { t, locale } = useLocale();
   const buckets = [limits.counts.public, limits.counts.private];
-  const full = buckets.some(
-    ({ current, limit }) => current > 0 && current >= limit,
-  );
+  const full = buckets.filter(({ current, limit }) => current >= limit);
   return (
     <div className="pages-quota">
       <div className="pages-quota-grid">
@@ -351,10 +355,22 @@ function PageQuotas({ limits }: { limits: PageLimits }) {
           );
         })}
       </div>
-      <div className="pages-quota-note meta">
-        {full && <span>{t("pages.freeCapacity")}</span>}
-        <ManagementLink url={limits.manage_url} />
-      </div>
+      {full.length > 0 && (
+        <div className="pages-quota-note meta">
+          <span>
+            {t(
+              full.some(({ current }) => current > 0)
+                ? "pages.freeCapacity"
+                : "pages.countUnavailable",
+            )}
+          </span>
+          <HostedPageLimitAction
+            scope={scope}
+            limits={limits}
+            context="pages_count"
+          />
+        </div>
+      )}
     </div>
   );
 }

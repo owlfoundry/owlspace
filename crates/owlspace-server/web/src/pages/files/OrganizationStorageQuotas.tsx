@@ -37,6 +37,7 @@ import {
   Toast,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
+import { OrganizationLimitAction } from "../../components/ui/Surface";
 import {
   useNavigationDraft,
   useNavigationLock,
@@ -253,6 +254,13 @@ export function OrganizationStorageQuotas({
                       className="storage-meter"
                       value={Math.min(poolCommitted, poolLimit)}
                       max={poolLimit}
+                    />
+                  )}
+                  {poolLimit != null && poolCommitted >= poolLimit && (
+                    <OrganizationLimitAction
+                      org={orgId}
+                      context="storage"
+                      manageUrl={usage.manage_url}
                     />
                   )}
                 </div>

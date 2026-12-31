@@ -65,6 +65,56 @@ export function sameOriginPath(
   return url.origin === origin ? url.href : null;
 }
 
+/** The extension provider supplies only descriptors authorized for the caller. */
+function organizationSurface(
+  surface: Surface,
+  scopeId: string,
+  origin: string,
+) {
+  return (
+    surface.scope === "organization" &&
+    surface.scope_id === scopeId &&
+    sameOriginPath(surface.href, origin)
+  );
+}
+
+export function surfaceContextAction(
+  surfaces: readonly Surface[] | undefined,
+  scopeId: string,
+  context: string,
+  origin = location.origin,
+) {
+  for (const surface of surfaces ?? []) {
+    if (!organizationSurface(surface, scopeId, origin)) continue;
+    for (const action of surface.context_actions ?? []) {
+      if (action.context !== context) continue;
+      const href = sameOriginPath(action.href, origin);
+      const label = action.label.trim();
+      if (href && label) return { href, label };
+    }
+  }
+}
+
+export function authorizedManagementPath(
+  surfaces: readonly Surface[] | undefined,
+  scopeId: string,
+  manageUrl: string | null | undefined,
+  origin = location.origin,
+) {
+  const href = sameOriginPath(manageUrl, origin);
+  if (!href) return;
+  const { pathname } = new URL(href);
+  // Match route segments, excluding encodings that a server may decode differently.
+  if (pathname.includes("%") || pathname.includes("//")) return;
+  for (const surface of surfaces ?? []) {
+    const target = organizationSurface(surface, scopeId, origin);
+    if (!target) continue;
+    const base = new URL(target).pathname.replace(/\/+$/, "");
+    if (base && (pathname === base || pathname.startsWith(`${base}/`)))
+      return href;
+  }
+}
+
 export function surfaceLinks(
   surfaces: readonly Surface[],
   origin = location.origin,

@@ -23,8 +23,8 @@ use owlspace_server::{
     migrations::{self, MigrationError},
 };
 use owlspace_types::{
-    ApiCapability, CliInstall, CliInstallSource, DeploymentNotice, ExtensionSurface,
-    OrganizationBadge, SurfaceScope,
+    ApiCapability, CliInstall, CliInstallSource, DeploymentNotice, ExtensionContextAction,
+    ExtensionSurface, OrganizationBadge, SurfaceScope,
 };
 use serde_json::{Value, json};
 use sqlx::{
@@ -1314,13 +1314,18 @@ impl CapabilitiesProvider for ExtensionCapabilities {
                 BrowserCapabilities {
                     surfaces: vec![ExtensionSurface {
                         surface_id: "example".into(),
-                        scope: SurfaceScope::Workspace,
-                        scope_id: None,
+                        scope: SurfaceScope::Organization,
+                        scope_id: Some(organization_id),
                         slot: "nav".into(),
                         label: "Example".into(),
                         href: "/example".into(),
                         badge: Some("New".into()),
                         badge_tone: Some("accent".into()),
+                        context_actions: vec![ExtensionContextAction {
+                            context: "seats".into(),
+                            label: "Manage seats".into(),
+                            href: "/example/seats".into(),
+                        }],
                     }],
                     notices: Some(vec![DeploymentNotice {
                         notice_id: "example-notice".into(),

@@ -15,7 +15,7 @@ import {
   pageManifestDigest,
   type PagePlan,
 } from "../../api/page-preflight";
-import { pageManagementHref, workspacePageSource } from "../../api/page-paths";
+import { workspacePageSource } from "../../api/page-paths";
 import {
   configurePage,
   listPages,
@@ -44,6 +44,7 @@ import {
   Skeleton,
 } from "../../components/ui";
 import { useAction } from "../../components/ui/action";
+import { OrganizationLimitAction } from "../../components/ui/Surface";
 import { copyText } from "../../components/ui/clipboard";
 import { useLocale } from "../../i18n/provider";
 import { ValidationError } from "../../i18n/validation-error.ts";
@@ -159,10 +160,29 @@ const ttlLabels = {
   never: "pages.never",
 } as const satisfies Record<Ttl, string>;
 
-export function ManagementLink({ url }: { url?: string | null | undefined }) {
-  const { t } = useLocale();
-  const href = pageManagementHref(url);
-  return href ? <a href={href}>{t("pages.manageLimits")}</a> : null;
+const pageLimitKeys = (scope: PagesScope) => [
+  pagesKey(scope, "limits"),
+  pagesKey(scope, "list"),
+];
+
+export function HostedPageLimitAction({
+  scope,
+  limits,
+  context,
+}: {
+  scope: PagesScope;
+  limits: PageLimits;
+  context: "pages_ttl" | "pages_count";
+}) {
+  return (
+    <OrganizationLimitAction
+      org={scope.org}
+      context={context}
+      manageUrl={limits.manage_url}
+      refreshKeys={pageLimitKeys(scope)}
+      explain
+    />
+  );
 }
 
 export function PublishPageDialog({
@@ -340,8 +360,14 @@ function PageEditor({
         : "pages.publish",
   );
   const privatePage = visibility === "private";
-  const allowsVisibility =
-    baseline?.visibility === visibility || limits.can_publish[visibility];
+  function visibilityAtCapacity(value: Visibility) {
+    const { current, limit } = limits.counts[value];
+    return baseline?.visibility !== value && current >= limit;
+  }
+  const allowsVisibility = (value: Visibility) =>
+    baseline?.visibility === value ||
+    (limits.can_publish[value] && !visibilityAtCapacity(value));
+  const atCapacity = visibilityAtCapacity(visibility);
   const allowsTtl =
     (Boolean(page) && !ttl) ||
     limits.ttl_options.some((item) => item.preset === ttl && item.allowed);
@@ -353,7 +379,8 @@ function PageEditor({
     (privatePage && (password || rotate));
 
   function submit() {
-    if (!resumeKey && (!allowsVisibility || !allowsTtl || !changed)) return;
+    if (!resumeKey && (!allowsVisibility(visibility) || !allowsTtl || !changed))
+      return;
     void action.run(async () => {
       let result: Receipt;
       if ("page" in target) {
@@ -596,16 +623,12 @@ function PageEditor({
                       {
                         value: "public",
                         label: t("pages.public"),
-                        disabled:
-                          baseline?.visibility !== "public" &&
-                          !limits.can_publish.public,
+                        disabled: !allowsVisibility("public"),
                       },
                       {
                         value: "private",
                         label: t("pages.private"),
-                        disabled:
-                          baseline?.visibility !== "private" &&
-                          !limits.can_publish.private,
+                        disabled: !allowsVisibility("private"),
                       },
                     ]}
                   />
@@ -641,8 +664,37 @@ function PageEditor({
                       })),
                     ]}
                   />
+                  {limits.ttl_options.some((option) => !option.allowed) && (
+                    <div className="row collab-wrap">
+                      <HostedPageLimitAction
+                        scope={scope}
+                        limits={limits}
+                        context="pages_ttl"
+                      />
+                    </div>
+                  )}
                 </Field>
               </div>
+              {atCapacity ? (
+                <div className="row collab-wrap" role="status">
+                  <span className="meta">
+                    {t(
+                      limits.counts[visibility].current > 0
+                        ? "pages.freeCapacity"
+                        : "pages.visibilityUnavailable",
+                    )}
+                  </span>
+                  <HostedPageLimitAction
+                    scope={scope}
+                    limits={limits}
+                    context="pages_count"
+                  />
+                </div>
+              ) : (
+                !allowsVisibility(visibility) && (
+                  <p className="meta">{t("pages.visibilityUnavailable")}</p>
+                )
+              )}
               {privatePage && !replacing && (
                 <>
                   <Field
@@ -694,10 +746,6 @@ function PageEditor({
                   {t("pages.spa")}
                 </label>
               )}
-              <ManagementLink url={limits.manage_url} />
-              {!allowsVisibility && (
-                <p className="meta">{t("pages.visibilityUnavailable")}</p>
-              )}
             </fieldset>
           )}
           {"source" in target &&
@@ -726,7 +774,11 @@ function PageEditor({
               {t("pages.publishUnconfirmed")}
             </p>
           )}
-          <ErrorState error={action.error} />
+          <ErrorState
+            error={action.error}
+            quotaOrg={scope.org}
+            quotaRefreshKeys={pageLimitKeys(scope)}
+          />
           <FormActions>
             <Button onClick={close} disabled={action.pending}>
               {t("common.cancel")}
@@ -736,7 +788,8 @@ function PageEditor({
               variant="primary"
               disabled={
                 action.pending ||
-                (!resumeKey && (!allowsVisibility || !allowsTtl || !changed))
+                (!resumeKey &&
+                  (!allowsVisibility(visibility) || !allowsTtl || !changed))
               }
             >
               {action.pending

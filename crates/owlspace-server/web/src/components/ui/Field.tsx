@@ -5,6 +5,7 @@ import {
   useId,
   type ComponentPropsWithRef,
   type ReactNode,
+  type Ref,
 } from "react";
 import { Button } from "./Button";
 import { Icon } from "./Icon";
@@ -117,6 +118,7 @@ export function FormActions({ children }: { children: ReactNode }) {
 }
 
 export function NumberStepper({
+  inputRef,
   name,
   value,
   min = 0,
@@ -127,6 +129,7 @@ export function NumberStepper({
   label,
   controlSize,
 }: {
+  inputRef?: Ref<HTMLInputElement>;
   name?: string;
   value: string;
   min?: number;
@@ -150,6 +153,7 @@ export function NumberStepper({
         onClick={() => onChange(String(Math.max(min, number - 1)))}
       />
       <Input
+        ref={inputRef}
         aria-label={label}
         type="number"
         disabled={disabled}
