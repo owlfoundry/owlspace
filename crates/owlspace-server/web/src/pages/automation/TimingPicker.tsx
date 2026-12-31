@@ -1,6 +1,7 @@
 import { useLocale } from "../../i18n/provider";
 import { useRef, useState } from "react";
 import type { QueryKey } from "@tanstack/react-query";
+import type { Schema } from "../../api/session";
 import {
   OrganizationLimitAction,
   scheduleIntervalLabel,
@@ -24,6 +25,7 @@ export function TimingPicker({
   timezone,
   org,
   minInterval,
+  intervalQuota,
   manageUrl,
   usageKey,
 }: {
@@ -33,6 +35,8 @@ export function TimingPicker({
   timezone: string;
   org: string;
   minInterval?: number | undefined;
+  intervalQuota?:
+    Pick<Schema<"QuotaExceeded">, "current" | "manage_url"> | undefined;
   manageUrl?: string | null | undefined;
   usageKey: QueryKey;
   setMode: (_mode: Timing["kind"]) => void;
@@ -50,16 +54,23 @@ export function TimingPicker({
       ? new Date(prior.once_at).toISOString().slice(0, 16)
       : "",
   );
+  const requestedInterval = Number(interval);
   const intervalTooShort =
     minInterval != null &&
-    Number(interval) > 0 &&
-    Number(interval) < minInterval;
+    requestedInterval > 0 &&
+    requestedInterval < minInterval;
+  const preferredManageUrl =
+    intervalQuota &&
+    (intervalQuota.current == null ||
+      requestedInterval === intervalQuota.current)
+      ? intervalQuota.manage_url
+      : undefined;
   const minimum = intervalTooShort
     ? scheduleIntervalLabel(minInterval, locale)
     : undefined;
   const preview = schedulePreview(
     mode === "interval"
-      ? { kind: mode, interval_seconds: Number(interval) }
+      ? { kind: mode, interval_seconds: requestedInterval }
       : mode === "cron"
         ? { kind: mode, cron_expr: cron }
         : { kind: mode, once_at: once ? `${once}Z` : "" },
@@ -138,6 +149,7 @@ export function TimingPicker({
                 <OrganizationLimitAction
                   org={org}
                   context="schedule_interval"
+                  preferredManageUrl={preferredManageUrl}
                   manageUrl={manageUrl}
                   refreshKeys={[usageKey]}
                 />

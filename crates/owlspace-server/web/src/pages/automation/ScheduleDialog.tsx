@@ -304,9 +304,8 @@ export function EditAutomation({
                   timezone={timezone.trim()}
                   org={scope.org}
                   minInterval={minInterval}
-                  manageUrl={
-                    intervalQuota?.manage_url ?? readable(usage)?.manage_url
-                  }
+                  intervalQuota={intervalQuota}
+                  manageUrl={readable(usage)?.manage_url}
                   usageKey={usageOptions.queryKey}
                 />
                 <SettingRow label={t("scheduleDialog.timezone")}>
@@ -448,9 +447,7 @@ export function EditAutomation({
         )}
         <ErrorState
           error={
-            (intervalQuota && timing === "interval"
-              ? undefined
-              : action.error) ??
+            (intervalQuota ? undefined : action.error) ??
             boards.error ??
             columns.error
           }
