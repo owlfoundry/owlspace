@@ -369,12 +369,14 @@ function quotaContext(error: QuotaError) {
 export function OrganizationLimitAction({
   org,
   context,
+  preferredManageUrl,
   manageUrl,
   refreshKeys = [],
   explain = false,
 }: {
   org: string;
   context: string;
+  preferredManageUrl?: string | null | undefined;
   manageUrl?: string | null | undefined;
   refreshKeys?: readonly QueryKey[] | undefined;
   explain?: boolean;
@@ -383,7 +385,9 @@ export function OrganizationLimitAction({
   const surfaces = useCapabilities(true).data?.surfaces;
   const contextual = surfaceContextAction(surfaces, org, context);
   const href =
-    contextual?.href ?? authorizedManagementPath(surfaces, org, manageUrl);
+    authorizedManagementPath(surfaces, org, preferredManageUrl) ??
+    contextual?.href ??
+    authorizedManagementPath(surfaces, org, manageUrl);
   const cancel = useRef<() => void>(undefined);
   useEffect(() => () => cancel.current?.(), [org, href]);
   if (!href)
@@ -503,7 +507,7 @@ export function ErrorState({
           <OrganizationLimitAction
             org={quotaOrg}
             context={context}
-            manageUrl={error.quota.manage_url}
+            preferredManageUrl={error.quota.manage_url}
             refreshKeys={quotaRefreshKeys}
             explain
           />

@@ -213,7 +213,7 @@ test("operation errors preserve quota details while unrelated limits cannot show
   await ui.render(h(ErrorState, { error: storage, quotaOrg: orgId }));
   assert.equal(
     ui.link("Storage capacity").getAttribute("href"),
-    `${origin}${manageUrl}/storage`,
+    `${origin}${manageUrl}?section=limits`,
   );
   await ui.render(h(ErrorState, { error: storage, quotaOrg: "other-org" }));
   assert.equal(ui.link("Manage limits"), undefined);
@@ -246,6 +246,111 @@ test("operation errors preserve quota details while unrelated limits cannot show
   await ui.render(h(ErrorState, { error: min }));
   assert.match(ui.text(), /Shortest allowed interval: 30 minutes/);
   assert.doesNotMatch(ui.text(), /900|used/);
+});
+
+test("quota errors prefer the authorized response URL without changing the discovery label", async (t) => {
+  const scenarios = [
+    [
+      "organization",
+      "max_public_pages",
+      "pages_count",
+      "容量设置",
+      "reason=pages_count&visibility=public",
+    ],
+    [
+      "organization",
+      "max_page_ttl_seconds",
+      "pages_ttl",
+      "有效期设置",
+      "reason=pages_ttl&ttl=30d",
+    ],
+    [
+      "workspace",
+      "min_schedule_interval_seconds",
+      "schedule_interval",
+      "调度设置",
+      "reason=schedule_interval&interval=60",
+    ],
+  ];
+  const ui = await harness(
+    t,
+    sessionWith(
+      ...scenarios.map(([, , context, label]) =>
+        action(context, label, context),
+      ),
+    ),
+  );
+  const { ErrorState } = await ui.load("/src/components/ui/Surface.tsx");
+  for (const [scope, metric, , label, query] of scenarios) {
+    const error = new ui.api.QuotaError({
+      ...rejection(scope, metric, 1800, 60),
+      manage_url: `${manageUrl}?${query}`,
+    });
+    await ui.render(h(ErrorState, { error, quotaOrg: orgId }));
+    assert.equal(
+      ui.link(label)?.getAttribute("href"),
+      `${origin}${manageUrl}?${query}`,
+    );
+  }
+});
+
+test("unsafe preferred URLs and proactive usage links keep the authorized discovery action", async (t) => {
+  const ui = await harness(
+    t,
+    sessionWith(action("pages_count", "Page capacity", "pages")),
+  );
+  const { OrganizationLimitAction } = await ui.load(
+    "/src/components/ui/Surface.tsx",
+  );
+  const props = { org: orgId, context: "pages_count", manageUrl };
+  for (const preferredManageUrl of [
+    undefined,
+    `/unadvertised/organizations/${orgId}`,
+    `${manageUrl}-other`,
+    `/manage/organizations/${workspaceId}`,
+    `https://external.test${manageUrl}`,
+    `//external.test${manageUrl}`,
+    `${manageUrl}/encoded%2froute`,
+    `${manageUrl}//child`,
+  ]) {
+    await ui.render(
+      h(OrganizationLimitAction, { ...props, preferredManageUrl }),
+    );
+    assert.equal(
+      ui.link("Page capacity")?.getAttribute("href"),
+      `${origin}${manageUrl}/pages`,
+      preferredManageUrl,
+    );
+  }
+});
+
+test("quota recovery cannot link to a surface the caller was not granted", async (t) => {
+  const session = sessionWith();
+  session.capabilities.surfaces = [];
+  const ui = await harness(t, session);
+  const { ErrorState, OrganizationLimitAction } = await ui.load(
+    "/src/components/ui/Surface.tsx",
+  );
+  const preferredManageUrl = `${manageUrl}?reason=pages_count`;
+  const error = new ui.api.QuotaError({
+    ...rejection("organization", "max_public_pages", 3, 3),
+    manage_url: preferredManageUrl,
+  });
+  await ui.render(h(ErrorState, { error, quotaOrg: orgId }));
+  assert.match(ui.text(), /Ask an Organization admin/);
+  assert.equal(
+    ui.find((el) => el.tagName === "A"),
+    undefined,
+  );
+  await ui.render(
+    h(OrganizationLimitAction, {
+      org: orgId,
+      context: "pages_count",
+      preferredManageUrl,
+      manageUrl,
+    }),
+  );
+  assert.equal(ui.text(), "");
 });
 
 test("a rejected Workspace viewer promotion keeps the role dialog open and offers authorized seat management", async (t) => {
@@ -314,7 +419,10 @@ test("a rejected Workspace viewer promotion keeps the role dialog open and offer
     form,
     (el) => el.tagName === "A" && el.textContent.startsWith("Seat capacity"),
   );
-  assert.equal(seatAction?.getAttribute("href"), `${origin}${manageUrl}/seats`);
+  assert.equal(
+    seatAction?.getAttribute("href"),
+    `${origin}${manageUrl}?section=limits`,
+  );
 });
 
 test("invitation seat advisory falls back to the authorized usage URL without context actions", async (t) => {
@@ -575,6 +683,101 @@ test("schedule interval advisory falls back to the authorized usage URL without 
     ui.link("Manage limits")?.getAttribute("href"),
     `${origin}${usageUrl}`,
   );
+});
+
+test("a rejected schedule interval keeps the precise URL only for the rejected value", async (t) => {
+  const requests = [];
+  const refusedUrl = `${manageUrl}?reason=schedule_interval&interval=60`;
+  const ui = await harness(
+    t,
+    sessionWith(action("schedule_interval", "Schedule settings", "schedules")),
+    async (url, request) => {
+      if (url.pathname.includes("/schedules/") && request.method === "PATCH") {
+        requests.push(await request.json());
+        return Response.json(
+          {
+            ...rejection(
+              "workspace",
+              "min_schedule_interval_seconds",
+              1800,
+              60,
+            ),
+            manage_url: refusedUrl,
+          },
+          { status: 409 },
+        );
+      }
+      if (url.pathname.endsWith("/usage"))
+        return Response.json({
+          min_schedule_interval_seconds: 1800,
+          manage_url: manageUrl,
+        });
+      return Response.json([]);
+    },
+  );
+  const { EditAutomation } = await ui.load(
+    "/src/pages/automation/ScheduleDialog.tsx",
+  );
+  const agent = {
+    agent_id: "0194f320-9003-7000-8000-000000000000",
+    name: "Scheduler",
+    dispatch_eligible: true,
+    credential_active: true,
+    delivery_purposes: ["automation"],
+  };
+  const entry = {
+    id: workspaceId,
+    revision: 1,
+    name: "Draft schedule",
+    timing: { kind: "interval", interval_seconds: 3600 },
+    timezone: "UTC",
+    prompt: "Summarize open work",
+    failure_limit: 3,
+    target_agent_ids: [agent.agent_id],
+  };
+  await ui.render(
+    h(EditAutomation, {
+      scope: path,
+      kind: "schedule",
+      entry,
+      agents: [agent],
+      agentsReady: true,
+      close() {
+        assert.fail("A rejected schedule must remain open");
+      },
+    }),
+  );
+  const input = ui.named("interval");
+  const setInterval = (value) =>
+    act(async () =>
+      ui.dom.reactProps(input).onChange({ currentTarget: { value } }),
+    );
+  await setInterval("60");
+  await ui.waitFor(() => ui.link("Schedule settings"));
+  assert.equal(
+    ui.link("Schedule settings")?.getAttribute("href"),
+    `${origin}${manageUrl}/schedules`,
+  );
+  await ui.submit();
+  await ui.waitFor(() => requests.length === 1 && !ui.button("Save").disabled);
+  assert.deepEqual(requests[0].timing, {
+    kind: "interval",
+    interval_seconds: 60,
+  });
+  assert.equal(
+    ui.link("Schedule settings")?.getAttribute("href"),
+    `${origin}${refusedUrl}`,
+  );
+  await setInterval("120");
+  assert.equal(
+    ui.link("Schedule settings")?.getAttribute("href"),
+    `${origin}${manageUrl}/schedules`,
+  );
+  for (const mode of ["Cron", "One-time"]) {
+    await ui.click(ui.button(mode));
+    assert.equal(ui.link("Schedule settings"), undefined);
+    assert.doesNotMatch(ui.text(), /Shortest allowed interval/);
+  }
 });
 
 test("Schedule uses the Workspace minimum, keeps draft text and offers a one-click minimum on self-host", async (t) => {
